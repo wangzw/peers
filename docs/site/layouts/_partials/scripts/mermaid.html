@@ -1,0 +1,162 @@
+{{- /*
+  Mirrors the Hextra v0.13.0 scripts/mermaid.html partial. Every difference
+  from the theme:
+
+  - This header comment is added.
+  - The bundle is not emitted as a <script> element. The fingerprinted
+    resource is created as before, and its URL and integrity are handed to the
+    inline script, which injects the <script> the first time a diagram comes
+    within 600 px of the viewport. A reader who never scrolls to a diagram
+    therefore never downloads the 5.5 MB bundle, while a diagram in or just
+    below the initial viewport is loaded and rendered without waiting for a
+    scroll.
+  - The theme's inline script runs at DOMContentLoaded and initialises and
+    renders with the bundle already present. This one runs at DOMContentLoaded
+    too, but its initialisation and rendering run in the bundle's load handler,
+    after `mermaid.initialize({ startOnLoad: false })`, so mermaid's own
+    window-load auto-start never renders a diagram. The render queue, the
+    visible-diagram filter, the reveal observer and the theme-change re-render
+    are the theme's, moved behind the load.
+  - The theme renders once at DOMContentLoaded and on reveal. This version
+    renders once when the bundle loads and on reveal, and re-renders on a
+    theme change only after the bundle has loaded.
+
+  The initialisation, rendering and theme handling are otherwise the theme's,
+  so the override stays easy to compare.
+*/ -}}
+
+{{- $mermaidBase := "" -}}
+{{- $useDefaultCdn := true -}}
+{{- with site.Params.mermaid.base -}}
+  {{- $mermaidBase = . -}}
+  {{- $useDefaultCdn = false -}}
+{{- end -}}
+
+{{- $mermaidJsAsset := "" -}}
+{{- with site.Params.mermaid.js -}}
+  {{- $mermaidJsAsset = . -}}
+{{- end -}}
+
+{{- /* If only js is set without base, use local asset loading */ -}}
+{{- if and $useDefaultCdn (ne $mermaidJsAsset "") -}}
+  {{- $useDefaultCdn = false -}}
+{{- end -}}
+
+{{- /* Set default CDN base if needed */ -}}
+{{- if $useDefaultCdn -}}
+  {{- $mermaidBase = "https://cdn.jsdelivr.net/npm/mermaid@latest/dist" -}}
+{{- end -}}
+
+{{- $isRemoteBase := or (strings.HasPrefix $mermaidBase "http://") (strings.HasPrefix $mermaidBase "https://") -}}
+{{- $minSuffix := cond hugo.IsProduction ".min" "" -}}
+
+{{- /* JS retrieval: the theme emits the script here; this partial keeps only
+       the fingerprinted resource and its URL and integrity. */ -}}
+{{- $mermaidJsURL := "" -}}
+{{- $mermaidIntegrity := "" -}}
+{{- if $isRemoteBase -}}
+  {{- $jsPath := cond (ne $mermaidJsAsset "") $mermaidJsAsset (printf "mermaid%s.js" $minSuffix) -}}
+  {{- $mermaidJsUrl := urls.JoinPath $mermaidBase $jsPath -}}
+  {{- with try (resources.GetRemote $mermaidJsUrl) -}}
+    {{- with .Err -}}
+      {{- errorf "Could not retrieve Mermaid js file from %s. Reason: %s." $mermaidJsUrl . -}}
+    {{- else with .Value -}}
+      {{- with resources.Copy (printf "js/mermaid%s.js" $minSuffix) . -}}
+        {{- $mermaidJs := . | fingerprint -}}
+        {{- $mermaidJsURL = $mermaidJs.RelPermalink -}}
+        {{- $mermaidIntegrity = $mermaidJs.Data.Integrity -}}
+      {{- end -}}
+    {{- end -}}
+  {{- end -}}
+{{- else if $mermaidJsAsset -}}
+  {{- with resources.Get $mermaidJsAsset -}}
+    {{- $mermaidJs := . | fingerprint -}}
+    {{- $mermaidJsURL = $mermaidJs.RelPermalink -}}
+    {{- $mermaidIntegrity = $mermaidJs.Data.Integrity -}}
+  {{- else -}}
+    {{- errorf "Mermaid js asset not found at %q" $mermaidJsAsset -}}
+  {{- end -}}
+{{- end -}}
+
+<script>
+  document.addEventListener("DOMContentLoaded", () => {
+    const diagrams = Array.from(document.querySelectorAll(".mermaid"));
+    if (!diagrams.length) return;
+
+    // Store original mermaid code for each diagram
+    diagrams.forEach((el) => {
+      el.dataset.original = el.innerHTML;
+    });
+
+    const bundleURL = {{ $mermaidJsURL | jsonify | safeJS }};
+    const bundleIntegrity = {{ $mermaidIntegrity | jsonify | safeJS }};
+    let bundle = null;
+    let bundleLoaded = false;
+
+    // Render only visible diagrams; hidden ones render truncated
+    let queue = Promise.resolve();
+    const renderVisible = () => {
+      queue = queue.then(() => {
+        const theme = document.documentElement.classList.contains("dark") ? "dark" : "default";
+        mermaid.initialize({ startOnLoad: false, theme: theme });
+        const nodes = Array.from(document.querySelectorAll(".mermaid:not([data-processed])")).filter((el) => el.offsetParent !== null);
+        if (nodes.length) return mermaid.run({ nodes }).catch(console.error);
+      });
+    };
+
+    // Load the bundle the first time a diagram comes near the viewport. A
+    // configured bundle URL loads the fingerprinted asset; without one, the
+    // theme expects a mermaid global that another script provides.
+    const loadBundle = () => {
+      if (bundle) return bundle;
+      bundle = new Promise((resolve, reject) => {
+        if (!bundleURL) {
+          resolve();
+          return;
+        }
+        const script = document.createElement("script");
+        script.src = bundleURL;
+        if (bundleIntegrity) {
+          script.integrity = bundleIntegrity;
+          script.crossOrigin = "anonymous";
+        }
+        script.onload = () => resolve();
+        script.onerror = () => reject(new Error("Could not load Mermaid bundle " + bundleURL));
+        document.head.appendChild(script);
+      }).then(() => {
+        bundleLoaded = true;
+        // Disable auto-start before mermaid's own load handler runs
+        mermaid.initialize({ startOnLoad: false });
+        renderVisible();
+      });
+      return bundle;
+    };
+
+    // Render diagrams as they approach the viewport, which also loads the
+    // bundle on first approach, and as they are revealed (e.g. tab switch,
+    // details toggle)
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting && !e.target.dataset.processed)) {
+        loadBundle().catch(console.error);
+      }
+    }, { rootMargin: "600px 0px" });
+    diagrams.forEach((el) => observer.observe(el));
+
+    // Re-render diagrams on theme change
+    let timeout;
+    new MutationObserver(() => {
+      if (!bundleLoaded) return;
+      clearTimeout(timeout);
+      timeout = setTimeout(() => {
+        document.querySelectorAll(".mermaid[data-processed]").forEach((el) => {
+          el.innerHTML = el.dataset.original;
+          el.removeAttribute("data-processed");
+        });
+        renderVisible();
+      }, 150);
+    }).observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["class"],
+    });
+  });
+</script>

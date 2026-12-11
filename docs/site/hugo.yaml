@@ -156,6 +156,13 @@ params:
   theme:
     default: system
     displayToggle: true
+  # Diagrams use Hextra's Mermaid support. The exact version pins what the
+  # build fetches from jsDelivr at build time and serves from the site's own
+  # assets, so the library cannot change between builds; 12.3.0 was released
+  # on 2026-11-03. The scripts/mermaid.html override loads the bundle only
+  # when a diagram comes near the viewport.
+  mermaid:
+    base: https://cdn.jsdelivr.net/npm/mermaid@12.3.0/dist
 
 languages:
   en:
