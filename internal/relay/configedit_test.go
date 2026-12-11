@@ -92,6 +92,9 @@ func TestListConfigValues(t *testing.T) {
 		if byKey["relay.trusted_gateways"].Type != ConfigTypeStringList {
 			t.Errorf("relay.trusted_gateways type = %q, want %q", byKey["relay.trusted_gateways"].Type, ConfigTypeStringList)
 		}
+		if got, want := byKey["relay.max_connections"].Doc, configKeySpecs["relay.max_connections"].doc; got != want || got == "" {
+			t.Errorf("relay.max_connections doc = %q, want %q", got, want)
+		}
 		if byKey["relay.max_connections"].Type != ConfigTypeInt {
 			t.Errorf("relay.max_connections type = %q, want %q", byKey["relay.max_connections"].Type, ConfigTypeInt)
 		}
@@ -130,6 +133,9 @@ user_limits:
 		checkConfigEntry(t, byKey, "limits.control_connections", int64(256))
 		if _, ok := byKey["user_limits.alice.relayed_connections"]; ok {
 			t.Error("list returned a per-user limit the file does not set")
+		}
+		if got, want := byKey["user_limits.alice.registrations"].Doc, configKeySpecs["user_limits.<user>.registrations"].doc; got != want || got == "" {
+			t.Errorf("user_limits.alice.registrations doc = %q, want %q", got, want)
 		}
 	})
 
@@ -195,6 +201,9 @@ func TestGetConfigValue(t *testing.T) {
 		if entry.Key != key {
 			t.Errorf("GetConfigValue(%s) key = %q", key, entry.Key)
 		}
+		if entry.Doc != configKeySpecs[key].doc || entry.Doc == "" {
+			t.Errorf("GetConfigValue(%s) doc = %q, want %q", key, entry.Doc, configKeySpecs[key].doc)
+		}
 		if !reflect.DeepEqual(entry.Value, want) {
 			t.Errorf("GetConfigValue(%s) = %#v, want %#v", key, entry.Value, want)
 		}
@@ -225,6 +234,9 @@ func TestGetConfigValue(t *testing.T) {
 	}
 	if !reflect.DeepEqual(entry.Value, int64(128)) {
 		t.Errorf("per-user value = %#v, want 128", entry.Value)
+	}
+	if got, want := entry.Doc, configKeySpecs["user_limits.<user>.registrations"].doc; got != want || got == "" {
+		t.Errorf("per-user doc = %q, want %q", got, want)
 	}
 }
 

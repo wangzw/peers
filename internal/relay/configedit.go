@@ -31,11 +31,13 @@ const (
 
 // ConfigEntry is one key of a relay configuration file. Type is one of the
 // ConfigType constants and Value matches it: a string for ConfigTypeString, a
-// bool, an int64, a Go duration string such as "15m0s", or a []string.
+// bool, an int64, a Go duration string such as "15m0s", or a []string. Doc is
+// the key's one-sentence description.
 type ConfigEntry struct {
 	Key   string
 	Type  string
 	Value any
+	Doc   string
 }
 
 // ConfigChange reports one change a call to SetConfigValue made, or the change
@@ -276,6 +278,7 @@ func (r configKeyRef) entry(cfg Config, defaultDataDir string) ConfigEntry {
 		return ConfigEntry{
 			Key: r.name, Type: ConfigTypeInt,
 			Value: userLimitValue(cfg, r.user, r.leaf),
+			Doc:   r.spec.doc,
 		}
 	}
 	return configEntryFor(cfg, r.spec, defaultDataDir)
@@ -339,7 +342,7 @@ func parseConfigKeyRef(key string) (configKeyRef, error) {
 
 // configEntryFor returns the fixed key's entry from cfg.
 func configEntryFor(cfg Config, spec *configKey, defaultDataDir string) ConfigEntry {
-	return ConfigEntry{Key: spec.name, Type: configTypeName(spec.format), Value: configValue(cfg, spec, defaultDataDir)}
+	return ConfigEntry{Key: spec.name, Type: configTypeName(spec.format), Value: configValue(cfg, spec, defaultDataDir), Doc: spec.doc}
 }
 
 // configTypeName returns the configuration document's name for a key format.
@@ -454,6 +457,7 @@ func userLimitEntries(cfg Config) []ConfigEntry {
 					Key:   "user_limits." + name + "." + leaf,
 					Type:  ConfigTypeInt,
 					Value: value,
+					Doc:   spec.doc,
 				})
 			}
 		}

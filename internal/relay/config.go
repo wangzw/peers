@@ -94,10 +94,12 @@ const (
 
 // configKey is one key of the relay configuration file. def is the default as
 // the reference page shows it; empty and derived mark the keys whose default is
-// spelled as a word there.
+// spelled as a word there. doc is the one-sentence description the text output
+// of config list and config get prints below the key.
 type configKey struct {
 	name    string
 	format  configKeyFormat
+	doc     string
 	def     string
 	empty   bool
 	derived bool
@@ -128,41 +130,41 @@ var quotaKeys = map[string]bool{
 const quotaNotImplemented = "the traffic quota is not implemented in this release"
 
 var configKeyTable = []configKey{
-	{name: "relay.address", format: formatAddress, empty: true},
-	{name: "relay.tls", format: formatTLSMode, def: string(relayserver.ModeSelfSigned)},
-	{name: "relay.listen", format: formatListen, derived: true},
-	{name: "relay.data_dir", format: formatDataDir, derived: true},
-	{name: "relay.trusted_gateways", format: formatGatewayList, empty: true},
-	{name: "relay.client_address_header", format: formatHeader, def: relayserver.DefaultConfig().ClientAddressHeader},
-	{name: "relay.max_connections", format: formatInt, def: strconv.Itoa(relayserver.DefaultConfig().MaxConnections), minInt: 1},
-	{name: "relay.max_unauthenticated", format: formatInt, def: strconv.Itoa(relayserver.DefaultConfig().MaxUnauthenticated), minInt: 1},
-	{name: "relay.max_unauthenticated_per_source", format: formatInt, def: strconv.Itoa(relayserver.DefaultConfig().MaxUnauthenticatedPerSource), minInt: 1},
-	{name: "relay.max_relayed_connections", format: formatInt, def: strconv.Itoa(relayserver.DefaultConfig().MaxRelayedConnections), minInt: 1},
-	{name: "relay.bandwidth", format: formatInt, def: strconv.FormatInt(relayserver.DefaultConfig().Bandwidth, 10), minInt: 1},
-	{name: "relay.handshake_timeout", format: formatDuration, def: shortestDuration(relayserver.DefaultConfig().HandshakeTimeout)},
-	{name: "relay.heartbeat_interval", format: formatDuration, def: shortestDuration(relayserver.DefaultConfig().HeartbeatInterval), minDur: 5 * time.Second, maxDur: 60 * time.Second},
-	{name: "relay.registration_timeout", format: formatDuration, def: shortestDuration(relayserver.DefaultConfig().RegistrationTimeout)},
-	{name: "relay.stream_write_timeout", format: formatDuration, def: shortestDuration(relayserver.DefaultConfig().StreamWriteTimeout)},
-	{name: "relay.accept_timeout", format: formatDuration, def: shortestDuration(relayserver.DefaultConfig().AcceptTimeout)},
-	{name: "relay.token_lifetime", format: formatDuration, def: shortestDuration(relayserver.DefaultConfig().TokenLifetime)},
-	{name: "relay.pair_timeout", format: formatDuration, def: shortestDuration(relayserver.DefaultConfig().PairTimeout)},
-	{name: "relay.idle_timeout", format: formatDuration, def: shortestDuration(relayserver.DefaultConfig().IdleTimeout)},
-	{name: "relay.usage_log_interval", format: formatDuration, def: shortestDuration(relayserver.DefaultConfig().UsageLogInterval), minDur: time.Minute},
-	{name: "limits.registrations", format: formatInt, def: strconv.Itoa(relayserver.DefaultLimits().Registrations), minInt: 1},
-	{name: "limits.relayed_connections", format: formatInt, def: strconv.Itoa(relayserver.DefaultLimits().RelayedConnections), minInt: 1},
-	{name: "limits.control_connections", format: formatInt, derived: true, minInt: 1},
-	{name: "limits.attempts_per_minute", format: formatInt, def: strconv.Itoa(relayserver.DefaultLimits().AttemptsPerMinute), minInt: 1},
-	{name: "limits.dials_per_target_per_minute", format: formatInt, def: strconv.Itoa(relayserver.DefaultLimits().DialsPerTargetPerMinute), minInt: 1},
-	{name: "limits.bandwidth", format: formatInt, def: strconv.FormatInt(relayserver.DefaultLimits().Bandwidth, 10), minInt: 1},
-	{name: "user_limits.<user>.registrations", format: formatInt, derived: true, minInt: 1},
-	{name: "user_limits.<user>.relayed_connections", format: formatInt, derived: true, minInt: 1},
-	{name: "user_limits.<user>.control_connections", format: formatInt, derived: true, minInt: 1},
-	{name: "user_limits.<user>.attempts_per_minute", format: formatInt, derived: true, minInt: 1},
-	{name: "user_limits.<user>.dials_per_target_per_minute", format: formatInt, derived: true, minInt: 1},
-	{name: "user_limits.<user>.bandwidth", format: formatInt, derived: true, minInt: 1},
-	{name: "log.level", format: formatLogLevel, def: "info"},
-	{name: "update.check", format: formatBool, def: "true"},
-	{name: "update.check_interval", format: formatDuration, def: "24h", minDur: time.Hour},
+	{name: "relay.address", format: formatAddress, doc: "The address Brokers use to reach this relay, as host or host:port; the port defaults to 443.", empty: true},
+	{name: "relay.tls", format: formatTLSMode, doc: "How TLS is terminated on the listener: self_signed or off.", def: string(relayserver.ModeSelfSigned)},
+	{name: "relay.listen", format: formatListen, doc: "Address and port to listen on; an empty host means every local address.", derived: true},
+	{name: "relay.data_dir", format: formatDataDir, doc: "The data directory relay.data_dir names must already exist, with owner the relay's account, group the relay's group and mode 0700; without it the level's data directory is used.", derived: true},
+	{name: "relay.trusted_gateways", format: formatGatewayList, doc: "Gateways whose forwarding headers are trusted, as IP addresses or prefixes.", empty: true},
+	{name: "relay.client_address_header", format: formatHeader, doc: "The header a trusted gateway sets with the client's address.", def: relayserver.DefaultConfig().ClientAddressHeader},
+	{name: "relay.max_connections", format: formatInt, doc: "Largest number of open TCP connections of every kind.", def: strconv.Itoa(relayserver.DefaultConfig().MaxConnections), minInt: 1},
+	{name: "relay.max_unauthenticated", format: formatInt, doc: "Largest number of connections held before authentication.", def: strconv.Itoa(relayserver.DefaultConfig().MaxUnauthenticated), minInt: 1},
+	{name: "relay.max_unauthenticated_per_source", format: formatInt, doc: "Largest number of unauthenticated connections from one source.", def: strconv.Itoa(relayserver.DefaultConfig().MaxUnauthenticatedPerSource), minInt: 1},
+	{name: "relay.max_relayed_connections", format: formatInt, doc: "Largest number of relayed connections, pending dials included.", def: strconv.Itoa(relayserver.DefaultConfig().MaxRelayedConnections), minInt: 1},
+	{name: "relay.bandwidth", format: formatInt, doc: "Bytes per second forwarded for the whole relay.", def: strconv.FormatInt(relayserver.DefaultConfig().Bandwidth, 10), minInt: 1},
+	{name: "relay.handshake_timeout", format: formatDuration, doc: "Time allowed to send a complete request.", def: shortestDuration(relayserver.DefaultConfig().HandshakeTimeout)},
+	{name: "relay.heartbeat_interval", format: formatDuration, doc: "Interval of a registration stream's heartbeats.", def: shortestDuration(relayserver.DefaultConfig().HeartbeatInterval), minDur: 5 * time.Second, maxDur: 60 * time.Second},
+	{name: "relay.registration_timeout", format: formatDuration, doc: "Time a registration may go without a keepalive.", def: shortestDuration(relayserver.DefaultConfig().RegistrationTimeout)},
+	{name: "relay.stream_write_timeout", format: formatDuration, doc: "Time allowed for one write to a registration stream.", def: shortestDuration(relayserver.DefaultConfig().StreamWriteTimeout)},
+	{name: "relay.accept_timeout", format: formatDuration, doc: "Time a target has to accept or decline a dial.", def: shortestDuration(relayserver.DefaultConfig().AcceptTimeout)},
+	{name: "relay.token_lifetime", format: formatDuration, doc: "Lifetime of a data connection's token.", def: shortestDuration(relayserver.DefaultConfig().TokenLifetime)},
+	{name: "relay.pair_timeout", format: formatDuration, doc: "Time one data connection waits for its peer.", def: shortestDuration(relayserver.DefaultConfig().PairTimeout)},
+	{name: "relay.idle_timeout", format: formatDuration, doc: "Time a relayed connection may carry no payload byte.", def: shortestDuration(relayserver.DefaultConfig().IdleTimeout)},
+	{name: "relay.usage_log_interval", format: formatDuration, doc: "Interval of the usage log lines.", def: shortestDuration(relayserver.DefaultConfig().UsageLogInterval), minDur: time.Minute},
+	{name: "limits.registrations", format: formatInt, doc: "Registrations each relay user may hold.", def: strconv.Itoa(relayserver.DefaultLimits().Registrations), minInt: 1},
+	{name: "limits.relayed_connections", format: formatInt, doc: "Relayed connections each relay user may have joined or pending.", def: strconv.Itoa(relayserver.DefaultLimits().RelayedConnections), minInt: 1},
+	{name: "limits.control_connections", format: formatInt, doc: "Control-plane connections each relay user may hold; four times that user's registrations unless set.", derived: true, minInt: 1},
+	{name: "limits.attempts_per_minute", format: formatInt, doc: "Registration and dial attempts each relay user may make per minute.", def: strconv.Itoa(relayserver.DefaultLimits().AttemptsPerMinute), minInt: 1},
+	{name: "limits.dials_per_target_per_minute", format: formatInt, doc: "Dials each relay user may make to one rendezvous id per minute.", def: strconv.Itoa(relayserver.DefaultLimits().DialsPerTargetPerMinute), minInt: 1},
+	{name: "limits.bandwidth", format: formatInt, doc: "Bytes per second each relay user may send.", def: strconv.FormatInt(relayserver.DefaultLimits().Bandwidth, 10), minInt: 1},
+	{name: "user_limits.<user>.registrations", format: formatInt, doc: "Override of limits.registrations for one relay user; unset, the limits value applies.", derived: true, minInt: 1},
+	{name: "user_limits.<user>.relayed_connections", format: formatInt, doc: "Override of limits.relayed_connections for one relay user; unset, the limits value applies.", derived: true, minInt: 1},
+	{name: "user_limits.<user>.control_connections", format: formatInt, doc: "Override of limits.control_connections for one relay user; unset, the limits value applies.", derived: true, minInt: 1},
+	{name: "user_limits.<user>.attempts_per_minute", format: formatInt, doc: "Override of limits.attempts_per_minute for one relay user; unset, the limits value applies.", derived: true, minInt: 1},
+	{name: "user_limits.<user>.dials_per_target_per_minute", format: formatInt, doc: "Override of limits.dials_per_target_per_minute for one relay user; unset, the limits value applies.", derived: true, minInt: 1},
+	{name: "user_limits.<user>.bandwidth", format: formatInt, doc: "Override of limits.bandwidth for one relay user; unset, the limits value applies.", derived: true, minInt: 1},
+	{name: "log.level", format: formatLogLevel, doc: "Log level: debug, info, warn or error.", def: "info"},
+	{name: "update.check", format: formatBool, doc: "Whether to check GitHub for a newer release.", def: "true"},
+	{name: "update.check_interval", format: formatDuration, doc: "Interval between the checks, at least 1h.", def: "24h", minDur: time.Hour},
 }
 
 var configKeySpecs = func() map[string]*configKey {

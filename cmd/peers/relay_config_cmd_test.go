@@ -21,12 +21,12 @@ const (
 // names, deliberately out of key order.
 func relayConfigTestEntries() []relay.ConfigEntry {
 	return []relay.ConfigEntry{
-		{Key: "update.check", Type: relay.ConfigTypeBool, Value: true},
-		{Key: "relay.trusted_gateways", Type: relay.ConfigTypeStringList, Value: []string{"127.0.0.1", "10.0.0.0/8"}},
-		{Key: "relay.max_connections", Type: relay.ConfigTypeInt, Value: int64(2048)},
-		{Key: "relay.address", Type: relay.ConfigTypeString, Value: ""},
-		{Key: "relay.handshake_timeout", Type: relay.ConfigTypeDuration, Value: "10s"},
-		{Key: "log.level", Type: relay.ConfigTypeString, Value: "debug"},
+		{Key: "update.check", Type: relay.ConfigTypeBool, Value: true, Doc: "Whether to check for updates."},
+		{Key: "relay.trusted_gateways", Type: relay.ConfigTypeStringList, Value: []string{"127.0.0.1", "10.0.0.0/8"}, Doc: "Gateways whose forwarding headers are trusted."},
+		{Key: "relay.max_connections", Type: relay.ConfigTypeInt, Value: int64(2048), Doc: "Largest number of open connections."},
+		{Key: "relay.address", Type: relay.ConfigTypeString, Value: "", Doc: "The address Brokers use to reach this relay."},
+		{Key: "relay.handshake_timeout", Type: relay.ConfigTypeDuration, Value: "10s", Doc: "Time allowed to send a complete request."},
+		{Key: "log.level", Type: relay.ConfigTypeString, Value: "debug", Doc: "Log level."},
 	}
 }
 
@@ -40,8 +40,9 @@ func relayConfigTestPaths(gotEUID *int) func(int) (relay.Paths, error) {
 }
 
 // TestRelayConfigList checks the text lines of peers-relay config list: every
-// entry sorted by key, with the value spellings the Broker's list uses, reached
-// through the seams with the level's file and data directory.
+// entry sorted by key, its value line and its description indented four spaces,
+// with the value spellings the Broker's list uses, reached through the seams
+// with the level's file and data directory.
 func TestRelayConfigList(t *testing.T) {
 	var gotEUID int
 	var gotFile, gotDataDir string
@@ -61,11 +62,17 @@ func TestRelayConfigList(t *testing.T) {
 	}
 	want := "" +
 		"log.level = debug\n" +
+		"    Log level.\n" +
 		"relay.address = -\n" +
+		"    The address Brokers use to reach this relay.\n" +
 		"relay.handshake_timeout = 10s\n" +
+		"    Time allowed to send a complete request.\n" +
 		"relay.max_connections = 2048\n" +
+		"    Largest number of open connections.\n" +
 		"relay.trusted_gateways = [127.0.0.1, 10.0.0.0/8]\n" +
-		"update.check = true\n"
+		"    Gateways whose forwarding headers are trusted.\n" +
+		"update.check = true\n" +
+		"    Whether to check for updates.\n"
 	if got := stdout.String(); got != want {
 		t.Errorf("stdout = %q, want %q", got, want)
 	}
@@ -106,8 +113,8 @@ func TestRelayConfigListJSON(t *testing.T) {
 	}
 }
 
-// TestRelayConfigGet checks the one line of peers-relay config get and that the
-// seam receives the key.
+// TestRelayConfigGet checks the value line and the description line of
+// peers-relay config get and that the seam receives the key.
 func TestRelayConfigGet(t *testing.T) {
 	var gotKey string
 	a, stdout, stderr := newRelayTestApp(1000, func(d *deps) {
@@ -118,7 +125,10 @@ func TestRelayConfigGet(t *testing.T) {
 					path, defaultDataDir, relayConfigTestFile, relayConfigTestDataDir)
 			}
 			gotKey = key
-			return relay.ConfigEntry{Key: key, Type: relay.ConfigTypeString, Value: "relay.example.test:17444"}, nil
+			return relay.ConfigEntry{
+				Key: key, Type: relay.ConfigTypeString, Value: "relay.example.test:17444",
+				Doc: "The address Brokers use to reach this relay.",
+			}, nil
 		}
 	})
 
@@ -128,7 +138,9 @@ func TestRelayConfigGet(t *testing.T) {
 	if gotKey != "relay.address" {
 		t.Errorf("relayConfigGet received key %q, want %q", gotKey, "relay.address")
 	}
-	if want := "relay.address = relay.example.test:17444\n"; stdout.String() != want {
+	want := "relay.address = relay.example.test:17444\n" +
+		"    The address Brokers use to reach this relay.\n"
+	if stdout.String() != want {
 		t.Errorf("stdout = %q, want %q", stdout.String(), want)
 	}
 }
@@ -138,7 +150,10 @@ func TestRelayConfigGetJSON(t *testing.T) {
 	a, stdout, stderr := newRelayTestApp(1000, func(d *deps) {
 		d.relayConfigPaths = relayConfigTestPaths(new(int))
 		d.relayConfigGet = func(_, _, key string) (relay.ConfigEntry, error) {
-			return relay.ConfigEntry{Key: key, Type: relay.ConfigTypeString, Value: "relay.example.test:17444"}, nil
+			return relay.ConfigEntry{
+				Key: key, Type: relay.ConfigTypeString, Value: "relay.example.test:17444",
+				Doc: "The address Brokers use to reach this relay.",
+			}, nil
 		}
 	})
 

@@ -54,14 +54,19 @@ func TestREQRelay115_RelayConfigCommands(t *testing.T) {
 		}
 	}
 
-	get := rn.Command(t, "config", "get", "relay.max_connections")
-	if get.ExitCode != 0 || get.Stdout != "relay.max_connections = 1024\n" {
-		t.Errorf("peers-relay config get relay.max_connections = exit %d, stdout %q, stderr %q; want exit 0 and %q",
-			get.ExitCode, get.Stdout, get.Stderr, "relay.max_connections = 1024\n")
-	}
-	if got := rn.Command(t, "config", "get", "relay.address"); got.ExitCode != 0 || got.Stdout != "relay.address = "+address+"\n" {
-		t.Errorf("peers-relay config get relay.address = exit %d, stdout %q, stderr %q; want the canonical address %q",
-			got.ExitCode, got.Stdout, got.Stderr, address)
+	for _, tc := range []struct{ key, value string }{
+		{"relay.max_connections", "1024"},
+		{"relay.address", address},
+	} {
+		got := rn.Command(t, "config", "get", tc.key)
+		if got.ExitCode != 0 {
+			t.Fatalf("peers-relay config get %s = exit %d, stderr %q", tc.key, got.ExitCode, got.Stderr)
+		}
+		lines := strings.Split(strings.TrimSuffix(got.Stdout, "\n"), "\n")
+		if len(lines) != 2 || lines[0] != tc.key+" = "+tc.value || !strings.HasPrefix(lines[1], "    ") || strings.TrimSpace(lines[1]) == "" {
+			t.Errorf("peers-relay config get %s printed %q, want %q and an indented description",
+				tc.key, got.Stdout, tc.key+" = "+tc.value)
+		}
 	}
 
 	// The JSON document gives format 1 and entries sorted by key, each with its

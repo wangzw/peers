@@ -69,8 +69,10 @@ func TestREQRelay116_RelayConfigSystemFile(t *testing.T) {
 	}
 
 	get := rccRun(t, syscontainer.Command("root", nil, rccRelayBinary, "config", "get", "relay.max_connections"))
-	if get.ExitCode != 0 || get.Stdout != "relay.max_connections = 2048\n" {
-		t.Errorf("peers-relay config get relay.max_connections as root = exit %d, stdout %q, stderr %q; want the new value",
+	getLines := strings.Split(strings.TrimSuffix(get.Stdout, "\n"), "\n")
+	if get.ExitCode != 0 || len(getLines) != 2 || getLines[0] != "relay.max_connections = 2048" ||
+		!strings.HasPrefix(getLines[1], "    ") || strings.TrimSpace(getLines[1]) == "" {
+		t.Errorf("peers-relay config get relay.max_connections as root = exit %d, stdout %q, stderr %q; want the new value and an indented description",
 			get.ExitCode, get.Stdout, get.Stderr)
 	}
 

@@ -242,7 +242,7 @@ peers-relay key revoke <key id> [flags]
 peers-relay config list [flags]
 ```
 
-打印中继配置文件的各个固定键，取值为文件设置的值或默认值，每行一个，写成 `<key> = <value>`，按 `key` 排序。文件设置的每个 `user_limits.<user>.<limit>` 也会列出，按同样的键序。推导得到的默认值打印其实际取值：`relay.listen` 为中继绑定的地址，`relay.data_dir` 为该级别的数据目录，`limits.control_connections` 为 `limits.registrations` 的四倍。地址按规范形式打印，带端口。空值打印 `-`，时长用 Go 的形式如 `10s`，布尔值写成 `true` 或 `false`，整数按十进制，列表写成 `[127.0.0.1, 10.0.0.0/8]`。
+打印中继配置文件的各个固定键，取值为文件设置的值或默认值；每项先打印 `<key> = <value>` 一行，下一行是缩进四个空格的键描述；按 `key` 排序。文件设置的每个 `user_limits.<user>.<limit>` 也会列出，按同样的键序。推导得到的默认值打印其实际取值：`relay.listen` 为中继绑定的地址，`relay.data_dir` 为该级别的数据目录，`limits.control_connections` 为 `limits.registrations` 的四倍。地址按规范形式打印，带端口。空值打印 `-`，时长用 Go 的形式如 `10s`，布尔值写成 `true` 或 `false`，整数按十进制，列表写成 `[127.0.0.1, 10.0.0.0/8]`。
 
 用户级文件为 `~/.peers/relay.yaml`，系统级为 `/etc/peers/relay.yaml`；命令读取运行它的账户所在级别的文件，需要对它有读权限；没有权限时命令失败，输出 `<path>: permission denied`。文件不存在时命令失败，输出 `<path>: the relay configuration file does not exist; run peers-relay install to create it`。加载器会拒绝的文件让命令失败，并按文件顺序列出每一个错误。
 
@@ -260,7 +260,7 @@ peers-relay config list [flags]
 peers-relay config get <key> [flags]
 ```
 
-打印指定的配置项，写成 `<key> = <value>`，取值写法与 `peers-relay config list` 相同；地址按规范形式打印，带端口。未知的键会失败。已废弃的键 `relay.tls_cert_file` 与 `relay.tls_key_file` 会失败，并指出该键已不再使用；配额键会失败，说明尚未实现。shell 补全会给出固定键。需要对所在级别配置文件的读权限，规则见 `peers-relay config list`。
+打印指定的配置项：先打印 `<key> = <value>` 一行，下一行是缩进四个空格的键描述；取值写法与 `peers-relay config list` 相同；地址按规范形式打印，带端口。未知的键会失败。已废弃的键 `relay.tls_cert_file` 与 `relay.tls_key_file` 会失败，并指出该键已不再使用；配额键会失败，说明尚未实现。shell 补全会给出固定键。需要对所在级别配置文件的读权限，规则见 `peers-relay config list`。
 
 - `--json` 打印与 `peers-relay config list` 相同的文档，只含一项。例如：
 

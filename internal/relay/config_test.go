@@ -632,6 +632,28 @@ func TestConfigTemplate(t *testing.T) {
 	}
 }
 
+// TestConfigKeyDescriptions checks that every key of the table carries the
+// description the text output of config list and config get prints below it.
+func TestConfigKeyDescriptions(t *testing.T) {
+	for i := range configKeyTable {
+		if strings.TrimSpace(configKeyTable[i].doc) == "" {
+			t.Errorf("key %s has no description", configKeyTable[i].name)
+		}
+	}
+}
+
+// TestConfigKeyTemplateNames checks that the template names every key of the
+// table under its section and leaf, so a key added to the table without a
+// template explanation is caught.
+func TestConfigKeyTemplateNames(t *testing.T) {
+	counts := templateKeyCounts(string(ConfigTemplate()))
+	for i := range configKeyTable {
+		if counts[configKeyTable[i].name] == 0 {
+			t.Errorf("key %s is not named in the template", configKeyTable[i].name)
+		}
+	}
+}
+
 // templateKeyCounts counts the key lines of the template, commented or not,
 // by the section they appear in.
 func templateKeyCounts(template string) map[string]int {

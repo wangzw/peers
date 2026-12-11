@@ -72,7 +72,8 @@ func (a *app) newRelayConfigSetCommand() *cobra.Command {
 }
 
 // runRelayConfigList prints every key of the level's relay configuration file,
-// one per line as "<key> = <value>", or as one JSON document with asJSON.
+// each as a "<key> = <value>" line and its description indented four spaces, or
+// as one JSON document with asJSON.
 func (a *app) runRelayConfigList(asJSON bool) error {
 	paths, err := a.deps.relayConfigPaths(a.deps.euid())
 	if err != nil {
@@ -88,8 +89,9 @@ func (a *app) runRelayConfigList(asJSON bool) error {
 	return writeRelayConfigEntries(a.stdout, entries)
 }
 
-// runRelayConfigGet prints one key of the level's relay configuration file as
-// "<key> = <value>", or as one JSON document with asJSON.
+// runRelayConfigGet prints one key of the level's relay configuration file as a
+// "<key> = <value>" line and its description indented four spaces, or as one
+// JSON document with asJSON.
 func (a *app) runRelayConfigGet(key string, asJSON bool) error {
 	paths, err := a.deps.relayConfigPaths(a.deps.euid())
 	if err != nil {
@@ -135,6 +137,11 @@ func writeRelayConfigEntries(w io.Writer, entries []relay.ConfigEntry) error {
 	for _, entry := range sorted {
 		if _, err := fmt.Fprintf(w, "%s = %s\n", entry.Key, relayConfigValueText(entry.Value)); err != nil {
 			return err
+		}
+		if entry.Doc != "" {
+			if _, err := fmt.Fprintf(w, "    %s\n", entry.Doc); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

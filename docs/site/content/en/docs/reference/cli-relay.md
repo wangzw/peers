@@ -242,7 +242,7 @@ The command takes no options apart from `-h`/`--help`. It needs write permission
 peers-relay config list [flags]
 ```
 
-Prints the fixed keys of the relay's configuration file with the value the file sets or the default, one per line as `<key> = <value>`, sorted by `key`. Every `user_limits.<user>.<limit>` the file sets is listed too, in the same key order. A derived default is printed at its effective value: `relay.listen` as the address the relay binds, `relay.data_dir` as the level's data directory and `limits.control_connections` as four times `limits.registrations`. An address is printed in canonical form, with its port. An empty value is printed `-`, a duration in Go's form such as `10s`, a boolean as `true` or `false`, an integer in decimal and a list as `[127.0.0.1, 10.0.0.0/8]`.
+Prints the fixed keys of the relay's configuration file with the value the file sets or the default, each entry as its `<key> = <value>` line followed by the key's description indented four spaces, sorted by `key`. Every `user_limits.<user>.<limit>` the file sets is listed too, in the same key order. A derived default is printed at its effective value: `relay.listen` as the address the relay binds, `relay.data_dir` as the level's data directory and `limits.control_connections` as four times `limits.registrations`. An address is printed in canonical form, with its port. An empty value is printed `-`, a duration in Go's form such as `10s`, a boolean as `true` or `false`, an integer in decimal and a list as `[127.0.0.1, 10.0.0.0/8]`.
 
 The file is `~/.peers/relay.yaml` at the user level and `/etc/peers/relay.yaml` at the system level; the command reads the one of the level of the account that runs it and needs read permission on it; without that permission it fails with `<path>: permission denied`. A file that does not exist fails with `<path>: the relay configuration file does not exist; run peers-relay install to create it`. A file the relay would refuse fails, naming every error the loader reports in file order.
 
@@ -260,7 +260,7 @@ A usage error exits with code 2; any other failure exits with code 1.
 peers-relay config get <key> [flags]
 ```
 
-Prints the named configuration item as `<key> = <value>`, with the value spellings of `peers-relay config list`; an address is in canonical form, with its port. An unknown key fails. The obsolete keys `relay.tls_cert_file` and `relay.tls_key_file` fail, each naming the key as no longer used, and a quota key fails as not implemented. The shell completion offers the fixed keys. The command needs read permission on the configuration file of its level, as `peers-relay config list` states.
+Prints the named configuration item as its `<key> = <value>` line followed by the key's description indented four spaces, with the value spellings of `peers-relay config list`; an address is in canonical form, with its port. An unknown key fails. The obsolete keys `relay.tls_cert_file` and `relay.tls_key_file` fail, each naming the key as no longer used, and a quota key fails as not implemented. The shell completion offers the fixed keys. The command needs read permission on the configuration file of its level, as `peers-relay config list` states.
 
 - `--json` prints the same document as `peers-relay config list`, with one entry. For example:
 
