@@ -146,9 +146,16 @@ func TestOpencodeSubagentParent(t *testing.T) {
 		e := ocsEnv(t)
 		rootAddr := e.selfAddress(t, "")
 
+		// The root joins its default topic after its registration answers
+		// (REQ-topics-016), so wait until the second agent is visible to it
+		// before the first send.
+		secondAddr := e.secondAddress(t)
+		if got := ocWaitNamed(t, e.session, ocAgentName(secondAddr), 1); len(got) != 1 {
+			t.Fatalf("the root session lists %d agents named %s, want exactly 1", len(got), ocAgentName(secondAddr))
+		}
+
 		// A send from the child reaches the second agent signed by the root's
 		// agent.
-		secondAddr := e.secondAddress(t)
 		marker := vrMark("ocs-req142-")
 		e.session.Call(t, "send_message", map[string]any{"to": secondAddr, "message": marker}).MustOK(t)
 		frame := e.second.WaitFrame(t, harness.EventTimeout)
