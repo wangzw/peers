@@ -1042,6 +1042,7 @@ github.com/wangzw/peers/test/e2e/syscontainer TestWritePairFile 0.00
 github.com/wangzw/peers/test/e2e/syscontainer TestWritePairFileRejectsInvalidNames 0.00
 github.com/wangzw/peers/test/e2e/syscontainer TestWriteSystemRelays 0.00
 github.com/wangzw/peers/test/e2e/system TestBrokerHelperRealIdentity 3.17
+github.com/wangzw/peers/test/e2e/system TestBrokerRunLevel 7.00
 github.com/wangzw/peers/test/e2e/system TestHarnessAccountsAndBinary 2.37
 github.com/wangzw/peers/test/e2e/system TestHarnessAlwaysFails 0.00
 github.com/wangzw/peers/test/e2e/system TestHarnessInnerFailurePropagates 40.01

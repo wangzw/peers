@@ -39,6 +39,10 @@ const (
 	// relayInstallSecondBrokerListen is the address of the second user-level
 	// Broker service, which would otherwise collide with the first on :17443.
 	relayInstallSecondBrokerListen = "127.0.0.1:17447"
+
+	// relayInstallBindCapability is CAP_NET_BIND_SERVICE, bit 10, the only
+	// capability the system relay's unit grants.
+	relayInstallBindCapability = uint64(1) << 10
 )
 
 // TestRelayServiceInstallUserLevel checks installing the relay service as an
@@ -256,23 +260,6 @@ func TestRelayServiceInstallSystemLevel(t *testing.T) {
 		}
 	})
 
-	t.Run("REQ-broker-config-089", func(t *testing.T) {
-		pid, running := relayMainPID(t, "root")
-		if !running {
-			t.Fatalf("the system relay service reports no main process")
-		}
-		relayUID, relayGID := accountIDs(t, "peers-relay")
-		if relayUID == 0 {
-			t.Fatalf("the relay account has user id 0")
-		}
-		if uid := relayInstallProcessUID(t, pid); uid != relayUID {
-			t.Errorf("the system relay's main process runs as uid %d, want the relay account's %d", uid, relayUID)
-		}
-		if gid := relayInstallProcessGID(t, pid); gid != relayGID {
-			t.Errorf("the system relay's main process runs with gid %d, want the relay group's %d", gid, relayGID)
-		}
-	})
-
 	t.Run("REQ-broker-config-124", func(t *testing.T) {
 		groupsAfter := mustRun(t, "root", nil, "getent", "group").Stdout
 		added := addedGroupLines(groupsBefore, groupsAfter)
@@ -367,6 +354,99 @@ func TestRelayServiceInstallSystemLevel(t *testing.T) {
 		}
 		if res := runWithEnv(t, "peers-relay", nil, "ls", brokerData); res.ExitCode == 0 {
 			t.Errorf("the relay account listed the Broker's data directory %s:\n%s", brokerData, res.Stdout)
+		}
+	})
+
+	// This subtest removes the relay account, so it runs after every subtest
+	// that needs the account or the relay.
+	t.Run("REQ-broker-config-089", func(t *testing.T) {
+		pid, running := relayMainPID(t, "root")
+		if !running {
+			t.Fatalf("the system relay service reports no main process")
+		}
+		relayUID, relayGID := accountIDs(t, "peers-relay")
+		if relayUID == 0 {
+			t.Fatalf("the relay account has user id 0")
+		}
+		if uid := relayInstallProcessUID(t, pid); uid != relayUID {
+			t.Errorf("the system relay's main process runs as uid %d, want the relay account's %d", uid, relayUID)
+		}
+		if gid := relayInstallProcessGID(t, pid); gid != relayGID {
+			t.Errorf("the system relay's main process runs with gid %d, want the relay group's %d", gid, relayGID)
+		}
+		for _, field := range []string{"CapEff", "CapPrm"} {
+			if got := relayInstallProcessCapability(t, pid, field); got != relayInstallBindCapability {
+				t.Errorf("%s of the relay process = %#x, want only CAP_NET_BIND_SERVICE (%#x)",
+					field, got, relayInstallBindCapability)
+			}
+		}
+
+		// A port below 1024 is what the capability is for: the restarted relay
+		// must listen on 443, and the process doing it must still be the relay
+		// account's.
+		setRelayConfig(t, "root", map[string]string{"relay.listen": ":443"})
+		res := runWithEnv(t, "root", nil, releaseRelay, "restart")
+		if res.ExitCode != 0 {
+			t.Fatalf("peers-relay restart after relay.listen :443: exit %d\nstdout: %s\nstderr: %s",
+				res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
+		}
+		var restarted int
+		harness.Eventually(t, relayReadyBound, "the restarted relay to listen on port 443", func() (bool, string) {
+			current, running := relayMainPID(t, "root")
+			if !running || current == 0 {
+				return false, "the service manager reports no relay main process"
+			}
+			if current == pid {
+				return false, fmt.Sprintf("relay MainPID is still %d", pid)
+			}
+			conn, err := net.DialTimeout("tcp", "127.0.0.1:443", time.Second)
+			if err != nil {
+				return false, err.Error()
+			}
+			_ = conn.Close()
+			restarted = current
+			return true, ""
+		})
+		if uid := relayInstallProcessUID(t, restarted); uid != relayUID {
+			t.Errorf("the relay listening on port 443 runs as uid %d, want the relay account's %d", uid, relayUID)
+		}
+		for _, field := range []string{"CapEff", "CapPrm"} {
+			if got := relayInstallProcessCapability(t, restarted, field); got != relayInstallBindCapability {
+				t.Errorf("%s of the relay listening on port 443 = %#x, want only CAP_NET_BIND_SERVICE (%#x)",
+					field, got, relayInstallBindCapability)
+			}
+		}
+
+		// The definition keeps running the relay as the relay account, so the
+		// start must refuse when that account no longer exists.
+		if res := runWithEnv(t, "root", nil, releaseRelay, "stop"); res.ExitCode != 0 {
+			t.Fatalf("peers-relay stop before removing the relay account: exit %d\nstdout: %s\nstderr: %s",
+				res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
+		}
+		harness.Eventually(t, relayReadyBound, "the relay service to stop", func() (bool, string) {
+			current, running := relayMainPID(t, "root")
+			return !running, fmt.Sprintf("relay MainPID = %d", current)
+		})
+		if res := runWithEnv(t, "root", nil, "userdel", "peers-relay"); res.ExitCode != 0 {
+			t.Fatalf("removing the relay account: exit %d\nstdout: %s\nstderr: %s",
+				res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
+		}
+
+		res = runWithEnv(t, "root", nil, releaseRelay, "start")
+		if res.ExitCode == 0 {
+			t.Fatalf("peers-relay start succeeded with no relay account\nstdout: %s\nstderr: %s",
+				strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
+		}
+		want := "cannot start the service: the relay account peers-relay does not exist; run sudo peers-relay install to create it"
+		if combined := res.Stdout + res.Stderr; !strings.Contains(combined, want) {
+			t.Errorf("the refusal does not state that the relay account is missing and that installing creates it:\n%s", combined)
+		}
+		if current, running := relayMainPID(t, "root"); running {
+			t.Errorf("the relay runs with MainPID %d after a start that failed for the missing account", current)
+		}
+		if conn, err := net.DialTimeout("tcp", "127.0.0.1:443", time.Second); err == nil {
+			_ = conn.Close()
+			t.Errorf("a process listens on port 443 after a start that failed for the missing account")
 		}
 	})
 }
@@ -771,6 +851,30 @@ func relayInstallProcessGID(t *testing.T, pid int) int {
 		return gid
 	}
 	t.Fatalf("pid %d has no Gid line", pid)
+	return 0
+}
+
+// relayInstallProcessCapability returns one capability set of a process, such
+// as CapEff or CapPrm, read from /proc/<pid>/status and parsed as a bit mask.
+func relayInstallProcessCapability(t *testing.T, pid int, field string) uint64 {
+	t.Helper()
+
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+	if err != nil {
+		t.Fatalf("reading the status of pid %d: %v", pid, err)
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		value, ok := strings.CutPrefix(line, field+":")
+		if !ok {
+			continue
+		}
+		got, err := strconv.ParseUint(strings.TrimSpace(value), 16, 64)
+		if err != nil {
+			t.Fatalf("parsing %s of pid %d: %v", field, pid, err)
+		}
+		return got
+	}
+	t.Fatalf("pid %d has no %s line", pid, field)
 	return 0
 }
 

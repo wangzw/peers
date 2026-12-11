@@ -832,8 +832,8 @@ The relay service MUST be installable and controllable at system level and at us
 A system-level relay MUST run as the relay account and never as root, except a relay that holds (`REQ-relay-060`) under a service definition an earlier release installed, which runs as root until `peers-relay install` replaces the definition: the service manager MUST start every other system-level relay as that account, with no privilege beyond binding a port below 1024, and starting a system-level relay service whose definition runs it as the relay account MUST fail, stating that the relay account is missing and that installing the relay service creates it, when that account does not exist.
 
 - **Acceptance**: After a system-level relay service is installed and started, its process runs with the relay account's user id, which is not 0, and the relay account's group, and it accepts relay registrations; on Linux its effective and permitted capability sets hold the capability to bind ports below 1024 and no other. Set `relay.listen` to `:443` and restart the service: the relay listens on port 443 and its process still runs as the relay account. Remove the relay account and run `sudo peers-relay start`: the command fails, stating that the relay account is missing and that installing the relay service creates it, and no relay process runs.
-- **Status**: Not implemented
-- **E2E test**: `test/e2e/system/relay_service_install_test.go` `TestRelayServiceInstallSystemLevel/REQ-broker-config-089`, `test/e2e/darwinservice/system/relay_test.go` `TestRelayServiceLaunchDaemon`; the capability sets, the :443 restart and the start without the account have no test yet, which keeps the status at Not implemented.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/relay_service_install_test.go` `TestRelayServiceInstallSystemLevel/REQ-broker-config-089`, `test/e2e/darwinservice/system/relay_test.go` `TestRelayServiceLaunchDaemon`
 
 ### REQ-broker-config-090
 
@@ -1009,7 +1009,7 @@ When the Broker is in [diagnostics only](../../glossary.md) degraded run, `peers
 
 - **Acceptance**: On a host with a system Broker service and account A's user Broker service, A's `peers-broker remove` removes only A's user Broker service and the system Broker keeps running. On another host with both levels installed, `sudo peers-broker remove` removes only the system Broker service and A's user Broker keeps running.
 - **Status**: Implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/system/service_control_test.go` `TestServiceControl/REQ-broker-config-115`
 
 ### REQ-broker-config-116
 
@@ -1017,7 +1017,7 @@ When no Broker service is installed at the level it acts on, `peers-broker stop`
 
 - **Acceptance**: On a host with no Broker service installed, run `sudo peers-broker stop` and `sudo peers-broker restart`: each command exits nonzero and states that no system-level service is installed.
 - **Status**: Implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/system/service_control_test.go` `TestServiceControl/REQ-broker-config-116`
 
 ### REQ-broker-config-117
 
@@ -1025,7 +1025,7 @@ The output of `peers-broker install`, `start` and `restart` MUST NOT state wheth
 
 - **Acceptance**: With `broker.offline` set to true, run `peers-broker install`, then `peers-broker restart`, then `peers-broker stop` and `peers-broker start`: no output of `install`, `restart` or `start` contains a line stating that the Broker is offline, while `peers-broker status` states that it is offline.
 - **Status**: Implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/system/service_control_test.go` `TestServiceControl/REQ-broker-config-117`
 
 ### REQ-broker-config-118
 
@@ -1033,7 +1033,7 @@ The output of `peers-broker install`, `start` and `restart` MUST NOT state wheth
 
 - **Acceptance**: On a host where the system level's and account A's configuration files set different aliases and listen ports, run `peers-broker run` as root: the Broker listens on the system level's port and a peer pairing with it sees the system level's alias. Stop it and run `peers-broker run` as A: the Broker listens on A's port and a peer pairing with it sees A's alias.
 - **Status**: Implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/system/broker_run_level_test.go` `TestBrokerRunLevel/REQ-broker-config-118`
 
 ### REQ-broker-config-119
 
