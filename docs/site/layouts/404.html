@@ -4,6 +4,9 @@
   - This header comment is added.
   - `$version := partial "version/context.html" .` is added before the
     doctype, with trim markers, to read params.versions and latestBaseURL.
+  - The `<html>` lang attribute is `.Site.Language.Locale | default
+    .Site.Language.Lang | default "en"` instead of `.Site.Language.Lang |
+    default "en"`, so it carries the same value as the page's hreflang.
   - The light-mode style block gains `.hextra-error-latest` and
     `.hextra-error-versions` rules and a link rule for both; the dark-mode
     block gains the same two link colours.
@@ -19,7 +22,7 @@
 */ -}}
 {{- $version := partial "version/context.html" . -}}
 <!doctype html>
-<html lang="{{ .Site.Language.Lang | default "en" }}" dir="{{ partial "utils/hugo-compat/language-direction.html" .Site.Language | default "ltr" }}">
+<html lang="{{ .Site.Language.Locale | default .Site.Language.Lang | default "en" }}" dir="{{ partial "utils/hugo-compat/language-direction.html" .Site.Language | default "ltr" }}">
   <body
     style='font-family:system-ui,"Segoe UI",Roboto,Helvetica,Arial,sans-serif,"Apple Color Emoji","Segoe UI Emoji"; height:100vh; text-align:center; display:flex; flex-direction:column; align-items:center; justify-content:center'
   >
