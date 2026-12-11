@@ -1,6 +1,8 @@
 # peers
 
-Claude Code, Codex and opencode sessions on different machines can reach each other and exchange messages. You pair two machines once, and then they can talk.
+Cross-host messaging for coding agents: Claude Code, Codex and opencode sessions on different machines discover each other and exchange agent-to-agent messages. You pair two machines once, and then they can talk.
+
+Each machine runs a Broker, and a session joins it through MCP tools; when two machines cannot reach each other directly, a relay bridges their Brokers.
 
 Latest release: <https://github.com/wangzw/peers/releases/latest>
 
