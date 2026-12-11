@@ -2163,9 +2163,26 @@ func TestRecordLines(t *testing.T) {
 		ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, broker)
 		registerSession(t, ts)
 		ts.s.Do(context.Background(), Op{Kind: OpSend, To: "w@hostB", Text: "hello"})
-		assertRecordLines(t, storedRecordLines(t, ts.store, ts.running), []string{
-			`{"at":"<time>","dir":"out","peer":"w@hostB","text":"hello","result":"unknown","error":"Delivery unknown: context deadline exceeded (code: delivery_unknown)"}`,
-		})
+		// Whichever transport event ends the send first decides the Broker's
+		// explanation, so the line pins the result, the leading phrase and the
+		// code, not that explanation.
+		lines := storedRecordLines(t, ts.store, ts.running)
+		if len(lines) != 1 {
+			t.Fatalf("got %d record lines, want 1: %q", len(lines), lines)
+		}
+		var rec Record
+		if err := json.Unmarshal([]byte(lines[0]), &rec); err != nil {
+			t.Fatalf("decoding the record line %q: %v", lines[0], err)
+		}
+		if rec.Dir != DirOut || rec.Peer != "w@hostB" || rec.Text != "hello" || rec.Result != ResultUnknown {
+			t.Fatalf("record = %+v", rec)
+		}
+		if !strings.HasPrefix(rec.Error, "Delivery unknown: ") {
+			t.Fatalf("error = %q, want a Delivery unknown line", rec.Error)
+		}
+		if !strings.HasSuffix(rec.Error, " (code: "+codeDeliveryUnknown+")") {
+			t.Fatalf("error = %q, want code %s", rec.Error, codeDeliveryUnknown)
+		}
 	})
 
 	t.Run("in delivered", func(t *testing.T) {
