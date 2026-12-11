@@ -144,7 +144,7 @@ func TestGetConfigOneKey(t *testing.T) {
 func TestSetConfigAlias(t *testing.T) {
 	tb := newTestBroker(t)
 	ctx := auditCallerContext(uint32(os.Geteuid()), "alice")
-	id, address := auditRegister(t, tb, "w")
+	id, address, uniqueAddress := auditRegister(t, tb, "w")
 	if address != "w@hostA" {
 		t.Fatalf("registration address = %q, want %q", address, "w@hostA")
 	}
@@ -162,7 +162,7 @@ func TestSetConfigAlias(t *testing.T) {
 		t.Fatalf("Set calls = %d, want 1", len(tb.cfg.setCalls))
 	}
 	call := tb.cfg.setCalls[0]
-	wantActor := config.Actor{UIDKnown: true, UID: uint32(os.Geteuid()), Account: "alice", Agent: address}
+	wantActor := config.Actor{UIDKnown: true, UID: uint32(os.Geteuid()), Account: "alice", Agent: uniqueAddress}
 	if call.Actor != wantActor {
 		t.Errorf("Set actor = %+v, want %+v", call.Actor, wantActor)
 	}

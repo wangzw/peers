@@ -54,8 +54,8 @@ func TestConfigToolsCluster(t *testing.T) {
 		a1 := srSession(t, aNode, "a1")
 		defer a1.End(t)
 
-		bAgent := ctcAgentAddress(t, b1, "b1")
-		aAgent := ctcAgentAddress(t, a1, "a1")
+		bAgent := ctcAgentUniqueAddress(t, b1, "b1")
+		aAgent := ctcAgentUniqueAddress(t, a1, "a1")
 		aFingerprint := pkIdentityFingerprint(t, aNode)
 		bAccount := ctcAccountName(t, bNode)
 		aAccount := ctcAccountName(t, aNode)
@@ -511,7 +511,7 @@ func ctcPeerConnected(t *testing.T, n *harness.Node, alias string) bool {
 	return false
 }
 
-func ctcAgentAddress(t *testing.T, s *harness.Session, name string) string {
+func ctcAgentUniqueAddress(t *testing.T, s *harness.Session, name string) string {
 	t.Helper()
 	out, state := srListAgents(t, s)
 	if state != "" {
@@ -520,7 +520,10 @@ func ctcAgentAddress(t *testing.T, s *harness.Session, name string) string {
 	if got, _, _ := srSplitAddress(out.Self); got != name {
 		t.Fatalf("self_address is %q, want the agent %s", out.Self, name)
 	}
-	return out.Self
+	if got, _, _ := srSplitAddress(out.SelfUniqueAddress); got != name {
+		t.Fatalf("self_unique_address is %q, want the agent %s", out.SelfUniqueAddress, name)
+	}
+	return out.SelfUniqueAddress
 }
 
 func ctcAccountName(t *testing.T, n *harness.Node) string {

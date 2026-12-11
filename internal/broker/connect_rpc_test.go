@@ -1022,7 +1022,7 @@ func TestConnectSucceededAudited(t *testing.T) {
 	const key = "K7QF-2M9X-HT4C-PWZ3"
 	p := &fakePairing{connectFn: connectFunc(connectSuccessPeer(), "hostA", nil)}
 	tb := newTestBroker(t, withPeers(p, &fakePeerLinks{}))
-	id, address := auditRegister(t, tb, "api-worker")
+	id, _, uniqueAddress := auditRegister(t, tb, "api-worker")
 
 	_, err := callTestConnect(t, tb, &localpb.ConnectRequest{
 		Address: "hostA(192.0.2.10:17443)",
@@ -1047,8 +1047,8 @@ func TestConnectSucceededAudited(t *testing.T) {
 	if e.Peer.Alias != "hostA" {
 		t.Fatalf("Peer.Alias = %q, want the peer's own alias %q", e.Peer.Alias, "hostA")
 	}
-	if e.Actor != address {
-		t.Fatalf("Actor = %q, want the registered address %q", e.Actor, address)
+	if e.Actor != uniqueAddress {
+		t.Fatalf("Actor = %q, want the registered unique address %q", e.Actor, uniqueAddress)
 	}
 	if want := usernameFor(uint32(os.Geteuid())); e.Account != want {
 		t.Fatalf("Account = %q, want %q", e.Account, want)

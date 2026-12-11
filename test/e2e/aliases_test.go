@@ -463,6 +463,11 @@ func alSelfAddress(t *testing.T, s *harness.Session, name string) string {
 	return registrationWaitRegistered(t, s, name).Self
 }
 
+func alSelfUniqueAddress(t *testing.T, s *harness.Session, name string) string {
+	t.Helper()
+	return registrationWaitRegistered(t, s, name).SelfUniqueAddress
+}
+
 // An address is "<name> [ref]@<alias>"; the ref exists only while two agents
 // share a name.
 func alAgentName(address string) string {

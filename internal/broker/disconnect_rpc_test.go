@@ -136,7 +136,7 @@ func TestDisconnectAuditsAliasBeforeRemoval(t *testing.T) {
 	}}
 	l := &fakePeerLinks{}
 	tb := newTestBroker(t, withPeers(p, l))
-	id, address := auditRegister(t, tb, "api-worker")
+	id, _, uniqueAddress := auditRegister(t, tb, "api-worker")
 
 	if _, err := tb.client.Disconnect(context.Background(), &localpb.DisconnectRequest{Broker: "hostB", AgentId: id}); err != nil {
 		t.Fatalf("Disconnect: %v", err)
@@ -156,8 +156,8 @@ func TestDisconnectAuditsAliasBeforeRemoval(t *testing.T) {
 	if e.Peer.Alias != "hostB" {
 		t.Fatalf("Peer.Alias = %q, want the alias before removal %q", e.Peer.Alias, "hostB")
 	}
-	if e.Actor != address {
-		t.Fatalf("Actor = %q, want the registered agent address %q", e.Actor, address)
+	if e.Actor != uniqueAddress {
+		t.Fatalf("Actor = %q, want the registered agent unique address %q", e.Actor, uniqueAddress)
 	}
 	if want := usernameFor(uint32(os.Geteuid())); e.Account != want {
 		t.Fatalf("Account = %q, want %q", e.Account, want)

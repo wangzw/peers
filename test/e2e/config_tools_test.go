@@ -186,7 +186,7 @@ func TestConfigTools(t *testing.T) {
 		defer a1.End(t)
 		topicsJoin(t, b1, "t")
 		topicsJoin(t, a1, "t")
-		selfB := alSelfAddress(t, b1, "b1")
+		selfB := alSelfUniqueAddress(t, b1, "b1")
 		alWaitAgentSuffix(t, a1, "b1", "@"+aliasB, harness.ListAgentsWaitBound)
 
 		beforeCall := time.Now()
@@ -220,7 +220,7 @@ func TestConfigTools(t *testing.T) {
 			t.Fatalf("the audit record's new value is %q, want build-box", got)
 		}
 		if last.GetActor() != selfB {
-			t.Fatalf("the audit record's actor is %q, want the agent address %q", last.GetActor(), selfB)
+			t.Fatalf("the audit record's actor is %q, want the agent unique address %q", last.GetActor(), selfB)
 		}
 		if got, want := last.GetAccount(), ctAccountName(); got != want {
 			t.Fatalf("the audit record's account is %q, want %q", got, want)

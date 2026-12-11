@@ -153,7 +153,7 @@ func TestCreatePairingKeyAudited(t *testing.T) {
 	expires := time.Date(2026, 11, 18, 10, 0, 0, 0, time.UTC)
 	p := newKeyPairing(key, expires, nil, nil)
 	tb := newTestBroker(t, withPeers(p, &fakePeerLinks{}))
-	id, address := auditRegister(t, tb, "api-worker")
+	id, _, uniqueAddress := auditRegister(t, tb, "api-worker")
 
 	if _, err := callCreatePairingKey(t, tb, &localpb.CreatePairingKeyRequest{AgentId: id}); err != nil {
 		t.Fatalf("CreatePairingKey: %v", err)
@@ -164,8 +164,8 @@ func TestCreatePairingKeyAudited(t *testing.T) {
 		t.Fatalf("pairing_key_created events = %d, want 1", len(evs))
 	}
 	ev := evs[0]
-	if ev.Actor != address {
-		t.Fatalf("Actor = %q, want the agent address %q", ev.Actor, address)
+	if ev.Actor != uniqueAddress {
+		t.Fatalf("Actor = %q, want the agent unique address %q", ev.Actor, uniqueAddress)
 	}
 	if want := usernameFor(uint32(os.Geteuid())); ev.Account != want {
 		t.Fatalf("Account = %q, want %q", ev.Account, want)

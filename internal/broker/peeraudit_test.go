@@ -22,14 +22,14 @@ func auditCallerContext(uid uint32, username string) context.Context {
 	return peer.NewContext(context.Background(), p)
 }
 
-// auditRegister registers an adapter agent and returns its id and address; the
-// registration stream stays open until the test ends because closing it
-// unregisters the agent.
-func auditRegister(t *testing.T, tb *testBroker, name string) (id, address string) {
+// auditRegister registers an adapter agent and returns its id, display address
+// and unique address; the registration stream stays open until the test ends
+// because closing it unregisters the agent.
+func auditRegister(t *testing.T, tb *testBroker, name string) (id, address, uniqueAddress string) {
 	t.Helper()
 
 	registered := registerAgentAs(t, tb, nil, name)
-	return string(registered.id), registered.address
+	return string(registered.id), registered.address, registered.uniqueAddress
 }
 
 // TestAuditActorEmptyAgent checks that an empty agent id gives an actor from the
@@ -52,12 +52,12 @@ func TestAuditActorEmptyAgent(t *testing.T) {
 }
 
 // TestAuditActorRegisteredAgent checks that a registered agent id gives the
-// caller's account and the agent's address.
+// caller's account and the agent's unique address.
 func TestAuditActorRegisteredAgent(t *testing.T) {
 	tb := newTestBroker(t)
 	ctx := auditCallerContext(uint32(os.Geteuid()), "alice")
 	registered := registerAgentAs(t, tb, nil, "api-worker")
-	id, address := string(registered.id), registered.address
+	id, address, uniqueAddress := string(registered.id), registered.address, registered.uniqueAddress
 	if address != "api-worker@hostA" {
 		t.Fatalf("registration address = %q, want %q", address, "api-worker@hostA")
 	}
@@ -72,8 +72,8 @@ func TestAuditActorRegisteredAgent(t *testing.T) {
 	if actor.Account != "alice" {
 		t.Fatalf("AuditActor.Account = %q, want %q", actor.Account, "alice")
 	}
-	if actor.Agent != address {
-		t.Fatalf("AuditActor.Agent = %q, want the registered address %q", actor.Agent, address)
+	if actor.Agent != uniqueAddress {
+		t.Fatalf("AuditActor.Agent = %q, want the registered unique address %q", actor.Agent, uniqueAddress)
 	}
 }
 

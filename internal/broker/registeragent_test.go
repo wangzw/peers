@@ -913,8 +913,9 @@ type testAdapter struct {
 	stream localpb.Local_RegisterAgentClient
 	cancel context.CancelFunc
 
-	id      AgentID
-	address string
+	id            AgentID
+	address       string
+	uniqueAddress string
 
 	mu                 sync.Mutex
 	answer             localpb.DeliveryOutcome
@@ -983,6 +984,7 @@ func registerAgentAs(t *testing.T, tb *testBroker, client localpb.LocalClient, n
 	case complete := <-a.complete:
 		a.id = AgentID(complete.GetAgentId())
 		a.address = complete.GetAgentAddress()
+		a.uniqueAddress = complete.GetAgentUniqueAddress()
 	case err := <-a.errs:
 		t.Fatalf("registration stream ended before registration_complete: %v", err)
 	case <-time.After(eventTimeout):

@@ -24,9 +24,9 @@ func (b *Broker) auditActor(ctx context.Context, agentID string) (config.Actor, 
 		return config.Actor{}, err
 	}
 	b.mu.Lock()
-	address := b.addressOf(a)
+	uniqueAddress := b.uniqueAddressOf(a)
 	b.mu.Unlock()
-	return config.Actor{UIDKnown: true, UID: caller.UID, Account: caller.Username, Agent: address}, nil
+	return config.Actor{UIDKnown: true, UID: caller.UID, Account: caller.Username, Agent: uniqueAddress}, nil
 }
 
 func pairingKeyCreatedEvent(actor config.Actor, expires time.Time) config.Event {
