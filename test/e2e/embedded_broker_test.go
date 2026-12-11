@@ -666,6 +666,38 @@ func TestEmbeddedBroker(t *testing.T) {
 		r.MustOK(t)
 	})
 
+	t.Run("REQ-broker-config-159 reaches the relay through HTTPS_PROXY", func(t *testing.T) {
+		t.Parallel()
+		c := ebRelayTopo(t, 2, 1)
+		hostA := c.Node("hostA")
+		relay := c.StartRelayNode(t, "relay1", harness.RelayNodeSpec{})
+		ebTrust(t, c, "hostA")
+		relay.AddUser(t, "emb")
+		keyEmb, _ := relay.IssueKey(t, "emb")
+		rsWaitKeys(t, relay, 1)
+
+		// The proxy runs on hostB, and hostA cannot reach the relay directly, so
+		// a registration proves the MCP server process dialed through the proxy
+		// its environment names.
+		proxy := c.StartTestConnectProxy(t, "hostB", "p", harness.TestConnectProxySpec{
+			Listen: net.JoinHostPort(c.Addr("hostB", "net"), "0"),
+		})
+		c.Block(t, "hostA", relay.Address())
+
+		env := relayProxyEnv("http://" + proxy.Addr())
+		env[ebRelayKeyEnv(ebRelayName)] = keyEmb
+		ebStartReady(t, hostA, ebSpec{
+			Name: "emb",
+			Args: []string{"--relay", ebRelayOption(ebRelayName, relay.Address(), true)},
+			Env:  env,
+		})
+		rsWaitRegistered(t, relay, 1)
+		harness.Eventually(t, harness.EventTimeout, "the proxy sees the CONNECT to the relay", func() (bool, string) {
+			n := relayProxyConnectCount(t, proxy, relay.Address())
+			return n > 0, fmt.Sprintf("%d CONNECTs to the relay", n)
+		})
+	})
+
 	t.Run("REQ-embedded-broker-010 writes no file", func(t *testing.T) {
 		t.Parallel()
 		c := ebFlat(t, 2)

@@ -1,14 +1,18 @@
 #!/bin/sh
-# The fake claude the system end-to-end tests run. It keeps one MCP
-# registration per host and appends every call to the state directory. umask
-# 000 and a world-writable state directory let every account read, replace and
-# append what another account wrote.
+# The fake claude the system end-to-end tests run. It keeps each account's MCP
+# registration in the state directory, beside the host-wide pair an account
+# reads when it added none itself, and appends every call to the log there.
+# umask 000 and a world-writable state directory let every account read, replace
+# and append what another account wrote.
 set -u
 umask 000
 
 state=/var/lib/peers-claude-state
 registered="$state/registered-peer"
 registered_args="$state/registered-peer-args"
+uid=$(id -u)
+account_registered="$state/registered-peer-$uid"
+account_registered_args="$state/registered-peer-$uid-args"
 log="$state/invocations"
 
 {
@@ -17,6 +21,11 @@ log="$state/invocations"
 } >> "$log" 2>/dev/null || true
 
 if [ "$#" -ge 3 ] && [ "$1" = mcp ] && [ "$2" = get ] && [ "$3" = peer ]; then
+	if [ -f "$account_registered" ]; then
+		printf 'peer:\n  Scope: user\n  Command: %s\n  Args: %s\n' \
+			"$(cat "$account_registered")" "$(cat "$account_registered_args" 2>/dev/null)"
+		exit 0
+	fi
 	if [ -f "$registered" ]; then
 		printf 'peer:\n  Scope: user\n  Command: %s\n  Args: %s\n' \
 			"$(cat "$registered")" "$(cat "$registered_args" 2>/dev/null)"
@@ -68,6 +77,8 @@ if [ "$#" -ge 2 ] && [ "$1" = mcp ] && [ "$2" = add ]; then
 		printf 'fake claude: mcp add without a name or command\n' >&2
 		exit 2
 	fi
+	printf '%s\n' "$path" > "$account_registered"
+	printf '%s\n' "$args" > "$account_registered_args"
 	printf '%s\n' "$path" > "$registered"
 	printf '%s\n' "$args" > "$registered_args"
 	exit 0
@@ -99,7 +110,13 @@ if [ "$#" -ge 2 ] && [ "$1" = mcp ] && [ "$2" = remove ]; then
 		printf 'No MCP server found with name: %s\n' "$name" >&2
 		exit 1
 	fi
-	rm -f "$registered" "$registered_args"
+	# A removal removes the registration for the account and the host-wide
+	# pair, as removing the one host-wide registration did.
+	rm -f "$registered" "$registered_args" "$account_registered" "$account_registered_args"
+	for file in "$state"/registered-peer-*; do
+		[ -e "$file" ] || continue
+		rm -f "$file"
+	done
 	exit 0
 fi
 
