@@ -116,8 +116,9 @@ func programTexts(prog string) (short, long string) {
 				"and manages its users and API keys."
 	default:
 		return "Run the MCP server, the local Broker client and the terminal commands",
-			"peers runs an MCP server for one Claude Code session and the terminal commands " +
-				"that manage pairings, relays and the installation."
+			"peers runs an MCP server for one agent session of the type --agent-type names " +
+				"(Claude Code, Codex or opencode) and the terminal commands that manage " +
+				"pairings, relays and the installation."
 	}
 }
 

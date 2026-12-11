@@ -7,7 +7,7 @@ description: "peers 命令运行 MCP 服务器，以及管理配对、中继与�
 `peers` 是客户端程序。同一个二进制还通过旁边的程序名链接响应 `peers-broker` 和 `peers-relay`；这两个名字运行 Broker 与中继的管理命令，分别见 [Broker 管理命令]({{< relref "docs/reference/cli-broker" >}}) 和 [中继管理命令]({{< relref "docs/reference/cli-relay" >}})。运行 `peers -h`、`peers --help` 或 `peers help` 打印下面的用法。每个命令也都接受 `-h` 与 `--help`。不带参数运行 `peers` 会把用法打印到标准错误并以退出码 2 结束。用法错误，例如未知命令、未知选项或参数个数不对，同样以退出码 2 结束。
 
 ```
-peers runs an MCP server for one Claude Code session and the terminal commands that manage pairings, relays and the installation.
+peers runs an MCP server for one agent session of the type --agent-type names (Claude Code, Codex or opencode) and the terminal commands that manage pairings, relays and the installation.
 
 Usage:
   peers [flags]

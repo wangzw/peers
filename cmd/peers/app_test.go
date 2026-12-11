@@ -137,6 +137,11 @@ func TestHelpPrintsUsageToStdout(t *testing.T) {
 			if !strings.Contains(out, "Usage:") {
 				t.Fatalf("stdout = %q, want the usage text", out)
 			}
+			for _, want := range []string{"--agent-type", "Claude Code, Codex or opencode"} {
+				if !strings.Contains(out, want) {
+					t.Errorf("help does not name %q: %q", want, out)
+				}
+			}
 			if strings.Contains(out, "internal") {
 				t.Fatalf("stdout leaks the hidden internal commands: %q", out)
 			}

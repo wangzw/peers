@@ -22,7 +22,7 @@ const mcpUsage = "usage: peers mcp --agent-type <claude-code|codex|opencode> [--
 func (a *app) addMCPCommand(root *cobra.Command) {
 	cmd := &cobra.Command{
 		Use:                "mcp",
-		Short:              "Run the MCP server for one Claude Code session",
+		Short:              "Run the MCP server for one agent session of the type --agent-type names (Claude Code, Codex or opencode)",
 		Hidden:             true,
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, args []string) error {

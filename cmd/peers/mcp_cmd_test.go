@@ -19,6 +19,7 @@ import (
 
 	"github.com/wangzw/peers/internal/broker"
 	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/internal/progname"
 	"github.com/wangzw/peers/internal/testkit/fakesession"
 	"github.com/wangzw/peers/pkg/peers/peerstest"
 )
@@ -474,6 +475,21 @@ func TestMCPHelp(t *testing.T) {
 		}
 		if stderr.Len() != 0 {
 			t.Fatalf("stderr = %q, want empty", stderr.String())
+		}
+	}
+}
+
+// TestMCPShortNamesAgentTypes checks that the command's short help names the
+// agent types --agent-type accepts.
+func TestMCPShortNamesAgentTypes(t *testing.T) {
+	a, _, _, _ := newDispatchApp("dev")
+	cmd, _, err := a.newRootCommandFor(progname.Client).Find([]string{"mcp"})
+	if err != nil {
+		t.Fatalf("finding the mcp command: %v", err)
+	}
+	for _, want := range []string{"--agent-type", "Claude Code", "Codex", "opencode"} {
+		if !strings.Contains(cmd.Short, want) {
+			t.Errorf("short help %q does not name %q", cmd.Short, want)
 		}
 	}
 }

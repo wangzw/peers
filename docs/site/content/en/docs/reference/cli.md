@@ -7,7 +7,7 @@ description: "The peers command runs the MCP server and the terminal commands th
 `peers` is the client program. The same binary also answers to `peers-broker` and `peers-relay` through a program-name link beside it; those names run the Broker and relay administration commands, documented in [Broker administration commands]({{< relref "docs/reference/cli-broker" >}}) and [Relay administration commands]({{< relref "docs/reference/cli-relay" >}}). Run `peers -h`, `peers --help` or `peers help` to print the usage below. Every command also accepts `-h` and `--help`. Running `peers` with no arguments prints the usage to standard error and exits with code 2. A usage error, such as an unknown command, an unknown option or the wrong number of arguments, also exits with code 2.
 
 ```
-peers runs an MCP server for one Claude Code session and the terminal commands that manage pairings, relays and the installation.
+peers runs an MCP server for one agent session of the type --agent-type names (Claude Code, Codex or opencode) and the terminal commands that manage pairings, relays and the installation.
 
 Usage:
   peers [flags]
