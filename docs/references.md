@@ -30,4 +30,3 @@
 | REF-codex-cli | Codex CLI | OpenAI's terminal coding agent, covering the app-server control socket's `thread/queue/add` request, `codex queue`, `codex mcp`, and its MCP client's tool-call `_meta` | <https://github.com/openai/codex> | 0.175.0 |
 | REF-opencode | opencode | An open-source terminal coding agent, covering its background service and service record, `POST /api/session/{sessionID}/synthetic`, its MCP client's tool-call `_meta`, and `opencode mcp add` | <https://github.com/anomalyco/opencode> | 2.5.0 |
 | REF-linux-execve | execve(2) | The Linux manual page for execve(2), stating the limits on argument size | <https://man7.org/linux/man-pages/man2/execve.2.html> | — |
-| REF-github-actions | GitHub Actions | GitHub's documentation for Actions, defining the workflow syntax and the job and step model | <https://docs.github.com/en/actions> | read 2026-12-11 |
