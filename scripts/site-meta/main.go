@@ -2,8 +2,9 @@
 // website: every index.html carries a consistent description, Open Graph,
 // Twitter card and schema.org summary, every sitemap URL a lastmod, and a
 // redirect page is skipped. Given the build's version class, it also checks
-// the robots, canonical, og:url and hreflang signals, the version selector and
-// banner, the Markdown and llms Version lines, and the presence of a sitemap.
+// the robots, canonical, og:url and hreflang signals, that the html lang
+// attribute equals the page's own hreflang, the version selector and banner,
+// the Markdown and llms Version lines, and the presence of a sitemap.
 // Every home page carries a SoftwareApplication JSON-LD object with a
 // softwareVersion that a dev build omits and an author whose url is in the
 // page's language and whose name on the Chinese page is the Chinese author's,
@@ -291,6 +292,12 @@ var (
 	}
 )
 
+// hreflangLink is one alternate link: its language code and the page it
+// targets.
+type hreflangLink struct {
+	code, href string
+}
+
 // parsedPage is the metadata and version markup read from one generated page.
 type parsedPage struct {
 	metas              map[metaTag]string
@@ -300,7 +307,8 @@ type parsedPage struct {
 	duplicateCanonical bool
 	mdAlt              string
 	hasMDAlt           bool
-	hreflangs          []string
+	lang               string
+	hreflangs          []hreflangLink
 	selector           bool
 	banner             bool
 	redirect           bool
@@ -330,6 +338,8 @@ func parsePage(p string) (*parsedPage, error) {
 				}
 			}
 			switch n.Data {
+			case "html":
+				pp.lang = attr(n, "lang")
 			case "head":
 				inHead = true
 			case "body":
@@ -409,8 +419,17 @@ func (pp *parsedPage) addLink(n *html.Node) {
 		pp.hasMDAlt = true
 	}
 	if hreflang != "" {
-		pp.hreflangs = append(pp.hreflangs, hreflang)
+		pp.hreflangs = append(pp.hreflangs, hreflangLink{code: hreflang, href: href})
 	}
+}
+
+// hreflangCodes returns the language code of every alternate link.
+func (pp *parsedPage) hreflangCodes() []string {
+	codes := make([]string, len(pp.hreflangs))
+	for i, hl := range pp.hreflangs {
+		codes[i] = hl.code
+	}
+	return codes
 }
 
 func attr(n *html.Node, key string) string {
@@ -499,13 +518,25 @@ func checkPage(pp *parsedPage, cls class, canonicalBase, rel, englishName string
 	}
 
 	if cls == classLatest {
+		codes := pp.hreflangCodes()
 		for _, want := range []string{"en", "zh-CN", "x-default"} {
-			if !slices.Contains(pp.hreflangs, want) {
+			if !slices.Contains(codes, want) {
 				problems = append(problems, fmt.Sprintf(`link rel="alternate" hreflang=%q is missing`, want))
 			}
 		}
+		for _, hl := range pp.hreflangs {
+			// x-default points at the English page, which on an English page is
+			// the page itself; it is not a language code to compare against.
+			if hl.code == "x-default" {
+				continue
+			}
+			if pp.hasCanonical && hl.href == pp.canonical && pp.lang != hl.code {
+				problems = append(problems, fmt.Sprintf(`html lang is %q, want %q, the page's own hreflang`, pp.lang, hl.code))
+				break
+			}
+		}
 	} else if len(pp.hreflangs) > 0 {
-		problems = append(problems, fmt.Sprintf("hreflang links are not allowed for class %s: %s", cls, strings.Join(pp.hreflangs, ", ")))
+		problems = append(problems, fmt.Sprintf("hreflang links are not allowed for class %s: %s", cls, strings.Join(pp.hreflangCodes(), ", ")))
 	}
 
 	if !pp.selector {

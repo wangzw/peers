@@ -35,6 +35,8 @@ type pageSpec struct {
 	robots              string
 	canonical           string
 	markdownAlt         string
+	lang                string
+	ownHreflang         string
 	hreflangs           []string
 	ogURL               string
 	jsonLD              string
@@ -44,7 +46,7 @@ type pageSpec struct {
 
 func renderPage(s pageSpec) string {
 	var b strings.Builder
-	b.WriteString("<!doctype html><html><head>")
+	fmt.Fprintf(&b, `<!doctype html><html lang="%s"><head>`, s.lang)
 	fmt.Fprintf(&b, `<meta name="description" content="%s">`, s.description)
 	fmt.Fprintf(&b, `<meta property="og:description" content="%s">`, s.ogDescription)
 	fmt.Fprintf(&b, `<meta property="og:type" content="%s">`, s.ogType)
@@ -58,7 +60,15 @@ func renderPage(s pageSpec) string {
 		fmt.Fprintf(&b, `<link rel="alternate" type="text/markdown" href="%s">`, s.markdownAlt)
 	}
 	for _, h := range s.hreflangs {
-		fmt.Fprintf(&b, `<link rel="alternate" hreflang="%s" href="https://peers.zhanwei.wang/%s/">`, h, h)
+		href := "https://peers.zhanwei.wang/" + h + "/"
+		switch h {
+		case s.ownHreflang:
+			href = s.canonical
+		case "x-default":
+			// The English page, which on an English page is the page itself.
+			href = strings.Replace(s.canonical, "/zh/", "/", 1)
+		}
+		fmt.Fprintf(&b, `<link rel="alternate" hreflang="%s" href="%s">`, h, href)
 	}
 	if s.ogURL != "" {
 		fmt.Fprintf(&b, `<meta property="og:url" content="%s">`, s.ogURL)
@@ -132,6 +142,15 @@ func hreflangs(cls class) []string {
 	return nil
 }
 
+// pageLang is the locale a page's html lang and its own hreflang carry: the
+// Chinese pages are under zh/, the others are English.
+func pageLang(rel string) string {
+	if strings.HasPrefix(rel, "zh/") {
+		return "zh-CN"
+	}
+	return "en"
+}
+
 func validPage(rel string, cls class) pageSpec {
 	alt := classBase(cls) + pageDir(rel) + "index.md"
 	canonical := strings.TrimSuffix(alt, "index.md")
@@ -147,6 +166,8 @@ func validPage(rel string, cls class) pageSpec {
 		robots:              cls.robots(),
 		canonical:           canonical,
 		markdownAlt:         alt,
+		lang:                pageLang(rel),
+		ownHreflang:         pageLang(rel),
 		hreflangs:           hreflangs(cls),
 		ogURL:               canonical,
 		selector:            true,
@@ -428,6 +449,16 @@ func TestHreflangOnDev(t *testing.T) {
 	s.hreflangs = []string{"en"}
 	files["docs/quickstart/index.html"] = renderPage(s)
 	wantProblems(t, checkSite(t, classDev, files), `docs/quickstart/index.html: hreflang links are not allowed for class dev`)
+}
+
+// TestHTMLLangDiffersFromOwnHreflang checks that a page whose html lang is not
+// its own hreflang's locale is reported.
+func TestHTMLLangDiffersFromOwnHreflang(t *testing.T) {
+	files := validFiles(classLatest)
+	s := validPage("zh/docs/quickstart/index.html", classLatest)
+	s.lang = "zh"
+	files["zh/docs/quickstart/index.html"] = renderPage(s)
+	wantProblems(t, checkSite(t, classLatest, files), `zh/docs/quickstart/index.html: html lang is "zh", want "zh-CN", the page's own hreflang`)
 }
 
 // TestMissingSelectorOnDocsPage checks that a page without the version
