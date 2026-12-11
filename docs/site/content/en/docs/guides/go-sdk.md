@@ -233,4 +233,4 @@ func main() {
 }
 ```
 
-The full API reference is in the package's Go documentation; run `go doc github.com/wangzw/peers/pkg/peers`.
+The full API reference is in the package's documentation on [pkg.go.dev](https://pkg.go.dev/github.com/wangzw/peers/pkg/peers).

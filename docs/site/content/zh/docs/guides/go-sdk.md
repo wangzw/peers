@@ -233,4 +233,4 @@ func main() {
 }
 ```
 
-完整的 API 参考在包的 Go 文档里：运行 `go doc github.com/wangzw/peers/pkg/peers`。
+完整的 API 参考见包在 [pkg.go.dev](https://pkg.go.dev/github.com/wangzw/peers/pkg/peers) 上的文档。
