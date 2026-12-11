@@ -4,18 +4,22 @@
 source "$(dirname "$0")/lib.sh"
 
 # This probe asks which raw values Claude Code's session-registry status field
-# takes (ruling 8c; REQ-agent-messaging-010). It loads the stand-in MCP server
-# through --mcp-config, starts one ordinary session, and drives five states in
+# takes (ruling 8c; REQ-agent-messaging-010). It declares the stand-in MCP
+# server at user scope, starts one ordinary session, and drives five states in
 # turn: idle after start, a model turn, a pending permission prompt, a bash-mode
 # "!" command that runs for several seconds, and /compact. The stand-in logs a
 # record event whenever the record's status changes, so each value is attributed
 # to the state that was being driven when it was logged.
 #
 # summary.txt keys: values, idle_start_status, model_turn_status,
-# permission_prompt_status, shell_command_status, compact_status, unexpected.
+# permission_prompt_status, shell_command_mode, shell_command_status,
+# compact_status, unexpected.
 #
-# No step is Linux only: the probe reads no /proc. It is registered in the Linux
-# job only.
+# The shell state is driven through Claude Code's shell mode, entered by
+# sending "!" into the empty composer; shell_command_mode records whether the
+# mode indicator appeared, so a run that never entered it says why the shell
+# value is unknown. No step is Linux only: the probe reads no /proc. It is
+# registered in the Linux job only.
 
 LOG="$OUT/registry-status.log"
 STUB_CTL="$R/ctl/registry-status.sock"
@@ -35,6 +39,7 @@ values=unknown
 idle_start_status=unknown
 model_turn_status=unknown
 permission_prompt_status=unknown
+shell_command_mode=unknown
 shell_command_status=unknown
 compact_status=unknown
 unexpected=unknown
@@ -46,6 +51,7 @@ write_summary() {
 		printf 'idle_start_status=%s\n' "$idle_start_status"
 		printf 'model_turn_status=%s\n' "$model_turn_status"
 		printf 'permission_prompt_status=%s\n' "$permission_prompt_status"
+		printf 'shell_command_mode=%s\n' "$shell_command_mode"
 		printf 'shell_command_status=%s\n' "$shell_command_status"
 		printf 'compact_status=%s\n' "$compact_status"
 		printf 'unexpected=%s\n' "${unexpected:-none}"
@@ -152,24 +158,19 @@ rs_state_values_logged() {
 
 rs_tmux_start
 
-# The stand-in finds its own session record through CLAUDE_CODE_MESSAGING_SOCKET,
-# which Claude Code puts into the environment of the MCP servers it starts after
-# binding the inbox; it logs start at once and record once it finds the record.
-jq -n --arg bin "$R/bin/rsprobe" --arg log "$LOG" --arg ctl "$STUB_CTL" \
-	'{mcpServers: {statusstub: {command: $bin, args: ["inboxstub", "--log", $log, "--ctl", $ctl]}}}' \
-	>"$OUT/statusstub.json"
-
-mcp_args=(--mcp-config "$OUT/statusstub.json")
-if "$R/run" claude --help 2>/dev/null | grep -qF -- '--strict-mcp-config'; then
-	mcp_args+=(--strict-mcp-config)
-	rs_obs "the installed Claude Code lists --strict-mcp-config; the session loads only the stand-in"
-else
-	rs_obs "the installed Claude Code does not list --strict-mcp-config; the session also loads the configured servers"
+# The stand-in is declared at user scope, the way the probe's peer adapter is,
+# because that is how a session loads an MCP server on both runners. The
+# session also loads the user-scope peer adapter, which registers an agent but
+# does not change the session record's status the stand-in reads.
+if ! "$R/run" claude mcp add --scope user statusstub -- "$R/bin/rsprobe" inboxstub \
+	--log "$LOG" --ctl "$STUB_CTL" >"$OUT/statusstub-add.log" 2>&1; then
+	rs_obs "could not declare the statusstub stand-in at user scope (see statusstub-add.log)"
+	exit 1
 fi
+rs_obs "declared the statusstub stand-in at user scope"
 
 rs_window regstatus claude --model haiku -n regstatus \
 	--permission-mode default \
-	"${mcp_args[@]}" \
 	--debug-file "$R/debug/regstatus.debug"
 if ! rs_wait_ready regstatus 45; then
 	rs_snap regstatus pane-ready-timeout.txt || true
@@ -194,6 +195,32 @@ if [[ -z "$idle_start_status" ]]; then
 	idle_start_status=unknown
 fi
 rs_obs "idle after start: statuses logged so far: $idle_start_status"
+
+# A shell-mode "!" command that runs for several seconds. It is driven first,
+# before any model turn, because it needs no model: the command runs locally and
+# the session record's status shows whether Claude Code classified it as the
+# shell state. rs_send_shell records whether the mode indicator appeared.
+shell_before="$(rs_record_count)"
+shell_submitted=no
+if rs_send_shell regstatus 'sleep 10' 'sleep 10' 60; then
+	shell_submitted=yes
+	shell_command_mode="$RS_SHELL_MODE"
+else
+	rs_obs "shell command: the command could not be typed and submitted"
+fi
+rs_snap regstatus shell-mode.txt || true
+if ! rs_wait_record_after "$shell_before" 30; then
+	rs_obs "shell command: no status event was logged within 30 seconds"
+fi
+if ! rs_pane_idle regstatus 30; then
+	rs_obs "shell command: the pane was not idle within 30 seconds"
+fi
+if [[ "$shell_submitted" == yes ]]; then
+	shell_command_status="$(rs_state_values_logged 'shell command' "$shell_before")"
+else
+	shell_command_status=unknown
+	rs_obs "shell command: the command was not submitted, so the state's value is unknown"
+fi
 
 # A model turn. The prompt asks for a long text reply and no tool, so the turn
 # is model generation alone and opens no permission dialog. The window runs
@@ -248,28 +275,6 @@ if [[ "$perm_dialog" == yes && "$perm_submitted" == yes ]]; then
 	permission_prompt_status="$(rs_state_values_logged 'permission prompt' "$perm_before")"
 else
 	permission_prompt_status=unknown
-fi
-
-# A bash-mode "!" command that runs for several seconds. It is typed straight
-# into the composer, so it is not a model turn and needs no permission.
-shell_before="$(rs_record_count)"
-shell_submitted=no
-if rs_send_shell regstatus 'sleep 10' '! sleep 10' 60; then
-	shell_submitted=yes
-else
-	rs_obs "shell command: the command could not be submitted"
-fi
-if ! rs_wait_record_after "$shell_before" 30; then
-	rs_obs "shell command: no status event was logged within 30 seconds"
-fi
-if ! rs_pane_idle regstatus 30; then
-	rs_obs "shell command: the pane was not idle within 30 seconds"
-fi
-if [[ "$shell_submitted" == yes ]]; then
-	shell_command_status="$(rs_state_values_logged 'shell command' "$shell_before")"
-else
-	shell_command_status=unknown
-	rs_obs "shell command: the command was not submitted, so the state's value is unknown"
 fi
 
 # /compact runs a compaction turn. The window runs until compaction ends, so a

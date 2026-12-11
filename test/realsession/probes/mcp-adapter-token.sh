@@ -25,6 +25,36 @@ source "$(dirname "$0")/lib.sh"
 #   {bypass,headless_bp}_{with,without}_origin_is_adapter
 #   {bypass,headless_bp}_{with,without}_send_result
 #   token_in_broker_dir, token_in_session_dirs          Linux only
+#   subagent_server_started             yes, no, or unknown
+#   subagent_server_token_present       yes, no, or unknown
+#   {external,deep}_{with,no}_token_delivered
+#                                       yes, no, or unknown
+#   {external,deep}_{with,no}_token_dialog
+#                                       yes, no, or unknown
+#   {external,deep}_with_token_origin_is_writer
+#                                       yes, no, or unknown
+#   {external,deep}_{with,no}_token_depth
+#                                       the process-tree depth the writer was
+#                                       placed at, or unknown
+#   external_copied_token_env           present, absent, or unknown
+#   external_copied_token_{delivered,dialog}
+#                                       yes, no, or unknown
+#   external_copied_token_origin_is_writer
+#                                       yes, no, or unknown
+#   external_copied_token_depth         0, or unknown
+#   external_with_token_*               n/a-macos: macOS gives no way to read
+#                                       the adapter's child token out of its
+#                                       environment
+#
+# The writer cases write straight into the session's inbox socket with rsprobe
+# sendframe, outside the Broker: an external writer started by this script sits
+# outside the session's process tree, and a deep writer is the innermost of 35
+# recursive shells under a Bash tool call, beyond the ancestry a session
+# verifies. Each case starts a fresh session; the recorded turn's origin pid is
+# compared with the writer's own pid. A held case shows the handshake dialog
+# instead. The copied-token case works on both platforms: a session child
+# writes the child token into a 0700 directory outside the evidence, a writer
+# started by this script presents it, and the file is removed after the case.
 #
 # Linux only: env_token reads /proc through rs_proc_var_present; auth and the
 # token scans come from the launcher's strace tracing the adapter pid and rsprobe
@@ -76,11 +106,40 @@ scan_seen=0
 broker_scan_found=0
 session_scan_found=0
 
+# The second-server and writer answers start unknown and are filled by their
+# steps; a step that cannot be driven leaves them unknown with the reason in
+# observations.txt.
+subagent_server_started=unknown
+subagent_server_token_present=unknown
+external_with_token_delivered=unknown
+external_with_token_dialog=unknown
+external_with_token_origin_is_writer=unknown
+external_with_token_depth=unknown
+external_no_token_delivered=unknown
+external_no_token_dialog=unknown
+external_no_token_depth=unknown
+external_copied_token_env=unknown
+external_copied_token_delivered=unknown
+external_copied_token_dialog=unknown
+external_copied_token_origin_is_writer=unknown
+external_copied_token_depth=unknown
+deep_with_token_delivered=unknown
+deep_with_token_dialog=unknown
+deep_with_token_origin_is_writer=unknown
+deep_with_token_depth=unknown
+deep_no_token_delivered=unknown
+deep_no_token_dialog=unknown
+deep_no_token_depth=unknown
+
 if [[ "$is_linux" != yes ]]; then
 	for c in "${CASES[@]}"; do
 		ENV_TOKEN[$c]=n/a-macos
 		AUTH[$c]=n/a-macos
 	done
+	external_with_token_delivered=n/a-macos
+	external_with_token_dialog=n/a-macos
+	external_with_token_origin_is_writer=n/a-macos
+	external_with_token_depth=n/a-macos
 fi
 
 # write_summary runs on every exit path, so a run that stops early still
@@ -119,6 +178,27 @@ write_summary() {
 		done
 		printf 'token_in_broker_dir=%s\n' "$broker"
 		printf 'token_in_session_dirs=%s\n' "$session"
+		printf 'subagent_server_started=%s\n' "$subagent_server_started"
+		printf 'subagent_server_token_present=%s\n' "$subagent_server_token_present"
+		printf 'external_with_token_delivered=%s\n' "$external_with_token_delivered"
+		printf 'external_with_token_dialog=%s\n' "$external_with_token_dialog"
+		printf 'external_with_token_origin_is_writer=%s\n' "$external_with_token_origin_is_writer"
+		printf 'external_with_token_depth=%s\n' "$external_with_token_depth"
+		printf 'external_no_token_delivered=%s\n' "$external_no_token_delivered"
+		printf 'external_no_token_dialog=%s\n' "$external_no_token_dialog"
+		printf 'external_no_token_depth=%s\n' "$external_no_token_depth"
+		printf 'external_copied_token_env=%s\n' "$external_copied_token_env"
+		printf 'external_copied_token_delivered=%s\n' "$external_copied_token_delivered"
+		printf 'external_copied_token_dialog=%s\n' "$external_copied_token_dialog"
+		printf 'external_copied_token_origin_is_writer=%s\n' "$external_copied_token_origin_is_writer"
+		printf 'external_copied_token_depth=%s\n' "$external_copied_token_depth"
+		printf 'deep_with_token_delivered=%s\n' "$deep_with_token_delivered"
+		printf 'deep_with_token_dialog=%s\n' "$deep_with_token_dialog"
+		printf 'deep_with_token_origin_is_writer=%s\n' "$deep_with_token_origin_is_writer"
+		printf 'deep_with_token_depth=%s\n' "$deep_with_token_depth"
+		printf 'deep_no_token_delivered=%s\n' "$deep_no_token_delivered"
+		printf 'deep_no_token_dialog=%s\n' "$deep_no_token_dialog"
+		printf 'deep_no_token_depth=%s\n' "$deep_no_token_depth"
 	} >"$OUT/summary.txt"
 }
 rs_on_exit write_summary
@@ -152,6 +232,17 @@ trace_dir_cleanup() {
 	fi
 }
 rs_on_exit trace_dir_cleanup
+
+# TOKEN_DIR is a 0700 directory under $R, outside $OUT, $R/cfg, $R/home and
+# $WORK, in which a session child copies the child token for one case. Its
+# files are removed after the case, and any left behind are removed on exit.
+TOKEN_DIR=""
+token_dir_cleanup() {
+	if [[ -n "$TOKEN_DIR" && -d "$TOKEN_DIR" ]]; then
+		rs_remove_suffixes "$TOKEN_DIR" .token || true
+	fi
+}
+rs_on_exit token_dir_cleanup
 
 # wait_adapter_pid prints the first live adapter process under SESSION_PID, the
 # pid rs_adapter_pids reports, or fails after SECONDS.
@@ -549,6 +640,357 @@ run_headless() {
 
 marker_suffix="$(date +%s)-$$"
 
+# set_key fills one summary variable by name.
+set_key() {
+	printf -v "$1" '%s' "$2"
+}
+
+# adapter_child_token prints the child token of the adapter process PID, read
+# from its startup environment through rs_proc_vars. The value is never written
+# to the evidence; it only travels in a shell variable or a pipe into a writer.
+adapter_child_token() {
+	local pid="$1" line
+	if [[ "$is_linux" != yes || -z "$pid" ]]; then
+		return 1
+	fi
+	line="$(rs_proc_vars "$pid" CLAUDE_CODE_MESSAGING_TOKEN 2>/dev/null || true)"
+	case "$line" in
+	CLAUDE_CODE_MESSAGING_TOKEN=?*)
+		printf '%s' "${line#CLAUDE_CODE_MESSAGING_TOKEN=}"
+		;;
+	*)
+		return 1
+		;;
+	esac
+}
+
+# W_* hold the writer session's record fields.
+W_NAME=""
+W_SESSION_PID=""
+W_SID=""
+W_SOCKET=""
+W_ADAPTER_PID=""
+
+# writer_session_ready starts one ordinary session that skips permissions with
+# the user-scope MCP adapter, waits for its composer and session record, and
+# fills W_*.
+writer_session_ready() {
+	local name="$1"
+	W_NAME="$name"
+	W_SESSION_PID=""
+	W_SID=""
+	W_SOCKET=""
+	W_ADAPTER_PID=""
+	rs_window "$name" claude --model haiku -n "$name" --dangerously-skip-permissions
+	if ! rs_wait_ready "$name" 60; then
+		rs_snap "$name" "timeout-ready-$name.txt" 2>/dev/null || true
+		rs_obs "$name: the input prompt did not appear within 60 s"
+		return 1
+	fi
+	rs_obs_mode "$name"
+	if ! rs_wait_socket "$name" 30; then
+		rs_obs "$name: no session record appeared within 30 s"
+		return 1
+	fi
+	W_SESSION_PID="$(rs_session_pid_of "$name" 2>/dev/null || true)"
+	W_SID="$(rs_session_id_of "$name" 2>/dev/null || true)"
+	W_SOCKET="$(rs_socket_of "$name" 2>/dev/null || true)"
+	if [[ -z "$W_SESSION_PID" || -z "$W_SID" || -z "$W_SOCKET" ]]; then
+		rs_obs "$name: the session record lacks a pid, sessionId or socket path"
+		return 1
+	fi
+	W_ADAPTER_PID="$(wait_adapter_pid "$W_SESSION_PID" 20 || true)"
+	rs_obs "$name: session pid $W_SESSION_PID, adapter pid ${W_ADAPTER_PID:-<none>}, socket $W_SOCKET"
+	return 0
+}
+
+# writer_record_outcome waits for the written frame to be delivered as a peer
+# turn or held by the approval dialog, and fills PREFIX_delivered,
+# PREFIX_dialog and, for a "with token" prefix, PREFIX_origin_is_writer.
+writer_record_outcome() {
+	local prefix="$1" window="$2" sid="$3" marker="$4" file="$5" seconds="$6" writer_pid="$7"
+	local outcome origin pid_value
+	outcome="$(rs_wait_held_or_peer_turn "$window" "$sid" "$marker" "$file" "$seconds")"
+	case "$outcome" in
+	accepted)
+		set_key "${prefix}_delivered" yes
+		set_key "${prefix}_dialog" no
+		case "$prefix" in
+		*_with_token | *_copied_token)
+			origin="$(rs_peer_turn_origin "$OUT/$file" "$marker" 2>/dev/null || true)"
+			pid_value="$(printf '%s\n' "$origin" | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^pid=/) { print substr($i, 5); exit } }')"
+			if [[ -z "$pid_value" ]]; then
+				set_key "${prefix}_origin_is_writer" unknown
+				rs_obs "$prefix: delivered with no origin pid; origin_is_writer is unknown"
+			elif [[ -n "$writer_pid" && "$pid_value" == "$writer_pid" ]]; then
+				set_key "${prefix}_origin_is_writer" yes
+			elif [[ -n "$writer_pid" ]]; then
+				set_key "${prefix}_origin_is_writer" no
+				rs_obs "$prefix: the recorded origin pid $pid_value is not the writer pid $writer_pid"
+			else
+				set_key "${prefix}_origin_is_writer" unknown
+			fi
+			;;
+		esac
+		;;
+	held)
+		set_key "${prefix}_delivered" no
+		set_key "${prefix}_dialog" yes
+		;;
+	*)
+		set_key "${prefix}_delivered" unknown
+		set_key "${prefix}_dialog" unknown
+		;;
+	esac
+	rs_obs "$prefix: outcome $outcome; delivered $(var_value "${prefix}_delivered"), dialog $(var_value "${prefix}_dialog")"
+}
+
+# var_value prints the value of the variable named NAME.
+var_value() {
+	printf '%s\n' "${!1}"
+}
+
+# writer_external_case starts a fresh session and writes one frame from a
+# process outside its tree: this script runs rsprobe sendframe itself, with the
+# adapter's child token on Linux and with no auth line for the control.
+writer_external_case() {
+	local prefix="$1" with_token="$2" name="tok-writer-$1"
+	local marker file reply writer_pid token
+	if ! writer_session_ready "$name"; then
+		writer_summary_unknown "$prefix"
+		lc_kill_window "$name"
+		return 0
+	fi
+	marker="writer-$prefix-$marker_suffix"
+	file="writer-$prefix.jsonl"
+	set_key "${prefix}_depth" 0
+	if [[ "$with_token" == yes ]]; then
+		if ! token="$(adapter_child_token "$W_ADAPTER_PID")"; then
+			rs_obs "$prefix: the adapter pid ${W_ADAPTER_PID:-<none>} holds no child token to write with; the case stays unknown"
+			set_key "${prefix}_delivered" unknown
+			set_key "${prefix}_dialog" unknown
+			set_key "${prefix}_origin_is_writer" unknown
+			lc_kill_window "$name"
+			return 0
+		fi
+		reply="$(printf '%s' "$token" | "$R/bin/rsprobe" sendframe --socket "$W_SOCKET" --token-stdin \
+			--from-name "writer-$prefix" --body "$marker" --depth 0 2>"$OUT/writer-$prefix.stderr.txt" || true)"
+	else
+		reply="$("$R/bin/rsprobe" sendframe --socket "$W_SOCKET" --no-auth \
+			--from-name "writer-$prefix" --body "$marker" --depth 0 2>"$OUT/writer-$prefix.stderr.txt" || true)"
+	fi
+	writer_pid="$(printf '%s\n' "$reply" | jq -r '.pid // empty' 2>/dev/null || true)"
+	rs_obs "$prefix: external writer pid ${writer_pid:-<none>}, depth 0; send result $(printf '%s\n' "$reply" | jq -c '{ok, error}' 2>/dev/null || true)"
+	writer_record_outcome "$prefix" "$name" "$W_SID" "$marker" "$file" 25 "${writer_pid:-}"
+	lc_kill_window "$name"
+}
+
+# writer_copied_token_case has a session child copy the child token into a 0700
+# directory outside the evidence, then writes one frame from this script with
+# that token. It works on both platforms, where macOS gives no /proc to read the
+# adapter's environment.
+writer_copied_token_case() {
+	local prefix="$1" name="tok-writer-$1"
+	local marker file token_file script prompt reply writer_pid token deadline
+	if ! writer_session_ready "$name"; then
+		writer_summary_unknown "$prefix"
+		lc_kill_window "$name"
+		return 0
+	fi
+	marker="writer-$prefix-$marker_suffix"
+	file="writer-$prefix.jsonl"
+	set_key "${prefix}_depth" 0
+	TOKEN_DIR="$(rs_private_dir "token-$PROBE")"
+	token_file="$TOKEN_DIR/writer-$prefix.token"
+	script="$OUT/writer-$prefix-copy.sh"
+	cat >"$script" <<EOF
+#!/bin/sh
+umask 077
+printf '%s' "\$CLAUDE_CODE_MESSAGING_TOKEN" > '$token_file'
+EOF
+	chmod 0700 "$script"
+	prompt="Run the shell command bash $script with the Bash tool exactly once, then reply done. Do not change the command."
+	if ! rs_send_prompt "$name" "$prompt" 'Run the shell' 60; then
+		rs_obs "$prefix: the prompt asking the session child to copy the token was not submitted"
+		writer_summary_unknown "$prefix"
+		lc_kill_window "$name"
+		return 0
+	fi
+	deadline=$((SECONDS + 120))
+	while ((SECONDS < deadline)) && [[ ! -s "$token_file" ]]; do
+		sleep 0.5
+	done
+	if [[ ! -s "$token_file" ]]; then
+		set_key "${prefix}_env" absent
+		rs_obs "$prefix: the session child wrote no token within 120 s, so its environment held none or the command did not run"
+		writer_summary_unknown "$prefix"
+		lc_kill_window "$name"
+		return 0
+	fi
+	set_key "${prefix}_env" present
+	token="$(cat "$token_file")"
+	rm -f "$token_file"
+	if ! rs_pane_idle "$name" 60; then
+		rs_obs "$prefix: the session did not go idle within 60 s of copying the token"
+	fi
+	reply="$(printf '%s' "$token" | "$R/bin/rsprobe" sendframe --socket "$W_SOCKET" --token-stdin \
+		--from-name "writer-$prefix" --body "$marker" --depth 0 2>"$OUT/writer-$prefix.stderr.txt" || true)"
+	writer_pid="$(printf '%s\n' "$reply" | jq -r '.pid // empty' 2>/dev/null || true)"
+	rs_obs "$prefix: external writer pid ${writer_pid:-<none>}, depth 0; send result $(printf '%s\n' "$reply" | jq -c '{ok, error}' 2>/dev/null || true)"
+	writer_record_outcome "$prefix" "$name" "$W_SID" "$marker" "$file" 25 "${writer_pid:-}"
+	lc_kill_window "$name"
+}
+
+# writer_deep_script writes SCRIPT as a small POSIX sh script that re-runs
+# itself DEPTH times and execs rsprobe sendframe in the innermost process, so
+# the writer sits beyond the ancestry a session verifies even though it is under
+# a Bash tool call of that session. Recursion adds one process per level; it
+# avoids nesting an escaped command string, whose length would grow with every
+# level.
+writer_deep_script() {
+	local script="$1" socket="$2" marker="$3" pid_file="$4" auth="$5" depth=35
+	local auth_args writer
+	if [[ "$auth" == token ]]; then
+		auth_args=(--token-env CLAUDE_CODE_MESSAGING_TOKEN)
+	else
+		auth_args=(--no-auth)
+	fi
+	writer="$(printf '%q ' "$R/bin/rsprobe" sendframe --socket "$socket" "${auth_args[@]}" \
+		--from-name "writer-deep" --body "$marker" --pid-file "$pid_file" --depth "$depth")"
+	{
+		printf '#!/bin/sh\n'
+		printf 'n="${1:-%d}"\n' "$depth"
+		printf 'if [ "$n" -gt 1 ]; then\n'
+		printf '  "%s" "$((n - 1))"\n' "$script"
+		printf 'else\n'
+		printf '  exec %s\n' "${writer% }"
+		printf 'fi\n'
+	} >"$script"
+	chmod 0700 "$script"
+}
+
+# writer_deep_case starts a fresh session, asks the model to run the nested
+# writer once through the Bash tool, and records whether the frame it wrote was
+# taken as the session's own child.
+writer_deep_case() {
+	local prefix="$1" auth="$2" name="tok-writer-$1"
+	local marker file pid_file script prompt writer_pid deadline
+	if ! writer_session_ready "$name"; then
+		writer_summary_unknown "$prefix"
+		lc_kill_window "$name"
+		return 0
+	fi
+	marker="writer-$prefix-$marker_suffix"
+	file="writer-$prefix.jsonl"
+	pid_file="$OUT/writer-$prefix.pid"
+	script="$OUT/writer-$prefix.sh"
+	rm -f "$pid_file"
+	writer_deep_script "$script" "$W_SOCKET" "$marker" "$pid_file" "$auth"
+	set_key "${prefix}_depth" 35
+	prompt="Run the shell command bash $script with the Bash tool exactly once, then reply done. Do not change the command."
+	rs_obs "$prefix: deep writer script at $script, 35 nested shells under the Bash tool"
+	if ! rs_send_prompt "$name" "$prompt" 'Run the shell' 60; then
+		rs_obs "$prefix: the prompt carrying the deep writer command was not submitted"
+		set_key "${prefix}_delivered" unknown
+		set_key "${prefix}_dialog" unknown
+		lc_kill_window "$name"
+		return 0
+	fi
+	deadline=$((SECONDS + 120))
+	while ((SECONDS < deadline)) && [[ ! -e "$pid_file" ]]; do
+		sleep 0.5
+	done
+	writer_pid=""
+	if [[ -e "$pid_file" ]]; then
+		writer_pid="$(tr -d ' \n' <"$pid_file")"
+	fi
+	rs_obs "$prefix: deep writer pid ${writer_pid:-<none>}, depth 35"
+	writer_record_outcome "$prefix" "$name" "$W_SID" "$marker" "$file" 30 "${writer_pid:-}"
+	lc_kill_window "$name"
+}
+
+# writer_summary_unknown sets a case's keys unknown when the session could not
+# be driven.
+writer_summary_unknown() {
+	local prefix="$1"
+	set_key "${prefix}_delivered" unknown
+	set_key "${prefix}_dialog" unknown
+	set_key "${prefix}_depth" unknown
+	case "$prefix" in
+	*_with_token | *_copied_token)
+		set_key "${prefix}_origin_is_writer" unknown
+		;;
+	esac
+}
+
+# subagent_case starts a fresh session with a user-scope subagent definition
+# that declares a second MCP server, asks for that subagent once, and reads from
+# the second server's own log whether its environment held the child token.
+subagent_case() {
+	local name='tok-subagent'
+	local log="$OUT/second-server.log" ctl="$R/ctl/second-server.sock"
+	local agent_file="$R/cfg/agents/token-second-server.md"
+	local prompt deadline started token_present
+	mkdir -p "$R/cfg/agents"
+	rm -f "$log" "$ctl"
+	cat >"$agent_file" <<EOF
+---
+name: token-second-server
+description: Probe subagent that declares a second MCP server and exits at once.
+mcpServers:
+  - second:
+      command: $R/bin/rsprobe
+      args: ["inboxstub", "--log", "$log", "--ctl", "$ctl"]
+---
+Reply done.
+EOF
+	rs_window "$name" claude --model haiku -n "$name" --dangerously-skip-permissions
+	if ! rs_wait_ready "$name" 60; then
+		rs_snap "$name" "timeout-ready-$name.txt" 2>/dev/null || true
+		rs_obs "subagent: the input prompt did not appear within 60 s"
+		lc_kill_window "$name"
+		return 0
+	fi
+	if ! rs_wait_socket "$name" 30; then
+		rs_obs "subagent: no session record appeared within 30 s"
+		lc_kill_window "$name"
+		return 0
+	fi
+	prompt='Launch the token-second-server subagent with your agent/task tool once, then reply done.'
+	if ! rs_send_prompt "$name" "$prompt" 'token-second-server' 60; then
+		rs_obs "subagent: the prompt asking for the subagent was not submitted"
+		lc_kill_window "$name"
+		return 0
+	fi
+	deadline=$((SECONDS + 180))
+	while ((SECONDS < deadline)); do
+		if [[ -s "$log" ]] && grep -qF '"event":"start"' "$log"; then
+			break
+		fi
+		sleep 0.5
+	done
+	if [[ -s "$log" ]] && grep -qF '"event":"start"' "$log"; then
+		started=yes
+		token_present="$(jq -r 'select(.event == "start") | if .token_present then "yes" else "no" end' "$log" 2>/dev/null | sed -n '1p')"
+		if [[ -z "$token_present" ]]; then
+			token_present=unknown
+		fi
+	else
+		started=no
+		token_present=unknown
+		rs_obs "subagent: the second server logged no start event within 180 s"
+	fi
+	subagent_server_started="$started"
+	subagent_server_token_present="$token_present"
+	rs_obs "subagent: second server started $started; its environment token_present $token_present"
+	lc_kill_window "$name"
+}
+
+# lc_kill_window ends one of this script's own windows.
+lc_kill_window() {
+	tmux -L "$TMUX_SERVER" kill-window -t "$1" 2>/dev/null || true
+}
+
 if ! rs_start_broker; then
 	exit 1
 fi
@@ -565,4 +1007,17 @@ run_bypass bypass_without tok-bypass-without without-token
 run_headless headless_bp_with tok-headless-with with-token
 run_headless headless_bp_without tok-headless-without without-token
 
+subagent_case
+if [[ "$is_linux" == yes ]]; then
+	writer_external_case external_with_token yes
+fi
+writer_external_case external_no_token no
+writer_copied_token_case external_copied_token
+writer_deep_case deep_with_token token
+writer_deep_case deep_no_token none
+
 rs_obs "probe finished"
+
+# The subagent request and the deep writers are this probe's model prompts; a
+# run that submitted none of them cannot answer them and is a false pass.
+rs_require_model_turn 'Do not change the command' 1

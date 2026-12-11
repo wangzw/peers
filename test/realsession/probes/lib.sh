@@ -294,15 +294,63 @@ rs_send_prompt() {
 	rs_submit_line "$window" "$prompt" "$needle" "$seconds"
 }
 
-# rs_send_shell submits one bash-mode command through rs_submit_line; pass it
-# without the leading "!", and NEEDLE defaults to the first 24 characters of the
-# "!" line.
+# rs_wait_shell_mode waits until the pane shows Claude Code's shell-mode
+# indicator. The normal-mode footer also carries the hint "! for shell mode",
+# so only a line with "shell mode" that is not that hint counts.
+rs_wait_shell_mode() {
+	local window="$1" seconds="$2"
+	local deadline=$((SECONDS + seconds)) pane="" line
+	while ((SECONDS < deadline)); do
+		pane="$(tmux -L "$TMUX_SERVER" capture-pane -p -t "$window" 2>/dev/null || true)"
+		while IFS= read -r line; do
+			case "$line" in
+			*'for shell mode'*) continue ;;
+			*'shell mode'*) return 0 ;;
+			esac
+		done <<<"$pane"
+		sleep 0.1
+	done
+	return 1
+}
+
+# RS_SHELL_MODE records what the last rs_send_shell saw: shell-mode when the
+# pane showed Claude Code's shell-mode indicator, unconfirmed when the command
+# was typed without it. A caller that needs the mode reports this value; the
+# command's effect is still visible in the session record's status.
+RS_SHELL_MODE=unknown
+
+# rs_send_shell submits one shell-mode command through the composer. Claude Code
+# enters shell mode when "!" is the first character of an empty composer, so the
+# "!" is sent as its own keystroke; the mode indicator is only recorded, not
+# required, because the effect on the session record is what a caller measures.
+# The "!" is not part of NEEDLE.
 rs_send_shell() {
 	local window="$1" command="$2" needle="${3:-}" seconds="${4:-60}"
 	if [[ -z "$needle" ]]; then
-		needle="! ${command:0:22}"
+		needle="${command:0:22}"
 	fi
-	rs_submit_line "$window" "! $command" "$needle" "$seconds"
+	RS_SHELL_MODE=unknown
+	if ! rs_wait_turn_idle "$window" "$seconds"; then
+		rs_snap "$window" "prompt-busy-$window.txt"
+		rs_obs "$window: previous turn still running after ${seconds}s, so the shell command was not typed"
+		return 1
+	fi
+	# Clear any leftover composer text so "!" is the first character.
+	rs_keys "$window" C-u
+	rs_keys_literal "$window" '!'
+	if rs_wait_shell_mode "$window" 5; then
+		RS_SHELL_MODE=shell-mode
+	else
+		rs_obs "$window: the shell-mode indicator did not appear after the leading !; typing the command anyway"
+	fi
+	rs_keys_literal "$window" "$command"
+	if ! rs_wait_pane_literal "$window" "$needle" 10; then
+		rs_obs "$window: the composer did not echo the typed shell command"
+		return 1
+	fi
+	# Pause so the last keystroke and Enter arrive in separate reads.
+	sleep 0.3
+	rs_keys "$window" Enter
 }
 
 rs_wait_file() {

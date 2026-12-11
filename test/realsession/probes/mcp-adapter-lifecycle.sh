@@ -30,6 +30,23 @@
 #   {exit,session_sigterm,session_sigkill,mcp_disable}_adapter_gone_ms
 #                           milliseconds, still-running, or unknown
 #
+# The stand-in steps drive the same four endings against an inboxstub MCP server
+# that records the registry record's deletion, any signal it receives and the
+# end of its standard input with a timestamp each. Their keys:
+#   standin_{exit,session_sigterm,session_sigkill,mcp_disable}_record_seen
+#                           yes when the stand-in found the session record first
+#   standin_{...}_events    the signal, stdin_eof and record_gone events in the
+#                           order the stand-in logged them, or none
+#   standin_{...}_first     the first of those events, or none
+#   standin_{...}_signal    the signal names received, or none
+#   standin_{...}_stdin_eof yes, no, or unknown
+#   standin_{...}_record_gone
+#                           yes, no, or unknown
+#
+# A SIGKILL to the session process is never observed as a signal by the
+# stand-in, which the probe states in observations.txt; its keys rest on the
+# stdin end and the record's deletion alone.
+#
 # No key is Linux only: every step uses the portable helpers, so this probe
 # answers on Linux and on macOS. A session that was never ready and listed
 # leaves that step's keys unknown, with the reason in observations.txt.
@@ -61,6 +78,32 @@ session_sigkill_adapter_gone_ms=unknown
 mcp_disable_agent_gone_ms=unknown
 mcp_disable_adapter_gone_ms=unknown
 
+# The stand-in steps' keys start unknown and are filled one ending at a time.
+standin_exit_record_seen=unknown
+standin_exit_events=unknown
+standin_exit_first=unknown
+standin_exit_signal=unknown
+standin_exit_stdin_eof=unknown
+standin_exit_record_gone=unknown
+standin_session_sigterm_record_seen=unknown
+standin_session_sigterm_events=unknown
+standin_session_sigterm_first=unknown
+standin_session_sigterm_signal=unknown
+standin_session_sigterm_stdin_eof=unknown
+standin_session_sigterm_record_gone=unknown
+standin_session_sigkill_record_seen=unknown
+standin_session_sigkill_events=unknown
+standin_session_sigkill_first=unknown
+standin_session_sigkill_signal=unknown
+standin_session_sigkill_stdin_eof=unknown
+standin_session_sigkill_record_gone=unknown
+standin_mcp_disable_record_seen=unknown
+standin_mcp_disable_events=unknown
+standin_mcp_disable_first=unknown
+standin_mcp_disable_signal=unknown
+standin_mcp_disable_stdin_eof=unknown
+standin_mcp_disable_record_gone=unknown
+
 lc_write_summary() {
 	[[ -d "$OUT" ]] || return 0
 	{
@@ -82,6 +125,14 @@ lc_write_summary() {
 		printf 'session_sigkill_adapter_gone_ms=%s\n' "$session_sigkill_adapter_gone_ms"
 		printf 'mcp_disable_agent_gone_ms=%s\n' "$mcp_disable_agent_gone_ms"
 		printf 'mcp_disable_adapter_gone_ms=%s\n' "$mcp_disable_adapter_gone_ms"
+		for key in exit session_sigterm session_sigkill mcp_disable; do
+			printf 'standin_%s_record_seen=%s\n' "$key" "$(lc_standin_key "$key" record_seen)"
+			printf 'standin_%s_events=%s\n' "$key" "$(lc_standin_key "$key" events)"
+			printf 'standin_%s_first=%s\n' "$key" "$(lc_standin_key "$key" first)"
+			printf 'standin_%s_signal=%s\n' "$key" "$(lc_standin_key "$key" signal)"
+			printf 'standin_%s_stdin_eof=%s\n' "$key" "$(lc_standin_key "$key" stdin_eof)"
+			printf 'standin_%s_record_gone=%s\n' "$key" "$(lc_standin_key "$key" record_gone)"
+		done
 	} >"$OUT/summary.txt"
 }
 rs_on_exit lc_write_summary
@@ -111,6 +162,18 @@ lc_set_gone() {
 
 lc_pid_alive() {
 	[[ -n "${1:-}" && "$1" != "0" ]] && kill -0 "$1" 2>/dev/null
+}
+
+# lc_set_standin and lc_standin_key keep the stand-in keys in plain variables,
+# so the summary needs no associative array.
+lc_set_standin() {
+	local var="standin_$1_$2"
+	printf -v "$var" '%s' "$3"
+}
+
+lc_standin_key() {
+	local var="standin_$1_$2"
+	printf '%s\n' "${!var}"
 }
 
 # lc_cmdline_has confirms through rs_proc_cmdline that a recorded pid still
@@ -486,6 +549,201 @@ lc_run_ending() {
 	lc_kill_window "$name"
 }
 
+# lc_standin_pid prints the pid of the stand-in that logged start in LOG, or
+# nothing.
+lc_standin_pid() {
+	local log="$1"
+	[[ -s "$log" ]] || return 0
+	jq -r 'select(.event == "start") | .pid' "$log" 2>/dev/null | sed -n '1p'
+}
+
+# lc_standin_wait_start waits until the stand-in has logged its start event.
+lc_standin_wait_start() {
+	local log="$1" seconds="$2" deadline
+	deadline=$((SECONDS + seconds))
+	while ((SECONDS < deadline)); do
+		if [[ -n "$(lc_standin_pid "$log")" ]]; then
+			return 0
+		fi
+		sleep 0.2
+	done
+	return 1
+}
+
+# lc_standin_record_seen reports whether the stand-in has logged a record event,
+# so a step only claims a record_gone absence against a record it found.
+lc_standin_record_seen() {
+	local log="$1"
+	[[ -s "$log" ]] || {
+		printf 'no\n'
+		return 0
+	}
+	if jq -e 'select(.event == "record")' "$log" >/dev/null 2>&1; then
+		printf 'yes\n'
+	else
+		printf 'no\n'
+	fi
+}
+
+# lc_standin_wait_events waits until an event after line FROM is logged, then a
+# short grace so a second event of the same ending is captured too.
+lc_standin_wait_events() {
+	local log="$1" from="$2" seconds="$3" deadline
+	deadline=$((SECONDS + seconds))
+	while ((SECONDS < deadline)); do
+		if tail -n +"$((from + 1))" "$log" 2>/dev/null |
+			jq -e 'select(.event == "signal" or .event == "stdin_eof" or .event == "record_gone")' >/dev/null 2>&1; then
+			sleep 2
+			return 0
+		fi
+		sleep 0.2
+	done
+	return 1
+}
+
+# lc_standin_summarize fills one ending's keys from the events logged after line
+# FROM of LOG.
+lc_standin_summarize() {
+	local key="$1" log="$2" from="$3" seen events first signal stdin_eof record_gone window
+	seen="$4"
+	window="$(tail -n +"$((from + 1))" "$log" 2>/dev/null)"
+	events="$(printf '%s\n' "$window" | jq -r 'select(.event == "signal" or .event == "stdin_eof" or .event == "record_gone") | .event' 2>/dev/null | paste -sd, -)"
+	if [[ -z "$events" ]]; then
+		events=none
+		first=none
+	else
+		first="${events%%,*}"
+	fi
+	signal="$(printf '%s\n' "$window" | jq -r 'select(.event == "signal") | .sig' 2>/dev/null | paste -sd, -)"
+	if [[ -z "$signal" ]]; then
+		signal=none
+	fi
+	if printf '%s\n' "$window" | jq -e 'select(.event == "stdin_eof")' >/dev/null 2>&1; then
+		stdin_eof=yes
+	else
+		stdin_eof=no
+	fi
+	if printf '%s\n' "$window" | jq -e 'select(.event == "record_gone")' >/dev/null 2>&1; then
+		record_gone=yes
+	else
+		record_gone=no
+	fi
+	lc_set_standin "$key" record_seen "$seen"
+	lc_set_standin "$key" events "$events"
+	lc_set_standin "$key" first "$first"
+	lc_set_standin "$key" signal "$signal"
+	lc_set_standin "$key" stdin_eof "$stdin_eof"
+	lc_set_standin "$key" record_gone "$record_gone"
+	rs_obs "$key: stand-in events in order: $events; record seen before the action: $seen; signals: $signal; stdin_eof: $stdin_eof; record_gone: $record_gone"
+}
+
+# lc_stop_standin stops the stand-in this step started, after confirming its
+# command line still names inboxstub so a recycled pid is never signalled.
+lc_stop_standin() {
+	local pid="$1" deadline
+	[[ -n "$pid" ]] || return 0
+	if ! lc_cmdline_has "$pid" inboxstub; then
+		return 0
+	fi
+	kill -TERM "$pid" 2>/dev/null || true
+	deadline=$((SECONDS + 3))
+	while ((SECONDS < deadline)) && lc_pid_alive "$pid"; do
+		sleep 0.1
+	done
+	if lc_pid_alive "$pid" && lc_cmdline_has "$pid" inboxstub; then
+		kill -KILL "$pid" 2>/dev/null || true
+	fi
+}
+
+# The stand-in is declared at user scope, the way the probe's peer adapter is,
+# because that is how a session loads an MCP server on both runners; the
+# stand-in steps start their sessions after the real-adapter steps, so the
+# declaration does not affect them.
+STANDIN_LOG="$OUT/standin.log"
+STANDIN_CTL="$R/ctl/standin.sock"
+rm -f "$STANDIN_LOG" "$STANDIN_CTL"
+if "$R/run" claude mcp add --scope user standin -- "$R/bin/rsprobe" inboxstub \
+	--log "$STANDIN_LOG" --ctl "$STANDIN_CTL" >"$OUT/standin-add.log" 2>&1; then
+	rs_obs "declared the inboxstub stand-in at user scope"
+else
+	rs_obs "could not declare the inboxstub stand-in at user scope (see standin-add.log)"
+fi
+
+# lc_standin_step starts a fresh session whose MCP servers include the
+# user-scope stand-in, drives one ending, and records which of the three events
+# the stand-in logged, in order. The stand-in cannot log a SIGKILL to the
+# session process as a signal; that ending's signal key is what it observed
+# instead.
+lc_standin_step() {
+	local key="$1" name="$2" action="$3"
+	local log="$STANDIN_LOG" ctl="$STANDIN_CTL"
+	local from=0 stub_pid="" seen=no deadline
+	rm -f "$log" "$ctl"
+	rs_window "$name" claude --model haiku -n "$name" --dangerously-skip-permissions \
+		--debug-file "$R/debug/standin-$key.debug"
+	if ! rs_wait_ready "$name" 60; then
+		rs_snap "$name" "timeout-ready-$name.txt" 2>/dev/null || true
+		rs_obs "$key: the input prompt did not appear within 60 s; the stand-in keys stay unknown"
+		lc_kill_window "$name"
+		return 0
+	fi
+	rs_snap "$name" "pane-standin-$key-ready.txt" 2>/dev/null || true
+	if ! lc_standin_wait_start "$log" 30; then
+		rs_snap "$name" "pane-standin-$key-nostart.txt" 2>/dev/null || true
+		rs_obs "$key: the stand-in logged no start event within 30 s; the stand-in keys stay unknown (see pane-standin-$key-nostart.txt and debug/standin-$key.debug)"
+		lc_kill_window "$name"
+		return 0
+	fi
+	stub_pid="$(lc_standin_pid "$log")"
+	LC_SESSION_PID="$(lc_wait_session_pid "$name" 30 || true)"
+	if [[ -z "$LC_SESSION_PID" ]]; then
+		rs_obs "$key: no session record named $name appeared within 30 s; the stand-in keys stay unknown"
+		lc_stop_standin "$stub_pid"
+		lc_kill_window "$name"
+		return 0
+	fi
+	# The stand-in polls for the record; wait for its record event before the
+	# action, so a record_gone can only be read against a record it found.
+	deadline=$((SECONDS + 10))
+	while ((SECONDS < deadline)) && [[ "$(lc_standin_record_seen "$log")" != yes ]]; do
+		sleep 0.2
+	done
+	seen="$(lc_standin_record_seen "$log")"
+	if [[ "$seen" != yes ]]; then
+		rs_obs "$key: the stand-in never logged the session record before the action"
+	fi
+	from="$(wc -l <"$log" | tr -d ' ')"
+	case "$action" in
+	exit)
+		rs_keys "$name" '/exit' Enter
+		;;
+	sigterm)
+		if ! lc_signal_session "$key" TERM; then
+			lc_stop_standin "$stub_pid"
+			lc_kill_window "$name"
+			return 0
+		fi
+		;;
+	sigkill)
+		if ! lc_signal_session "$key" KILL; then
+			lc_stop_standin "$stub_pid"
+			lc_kill_window "$name"
+			return 0
+		fi
+		;;
+	disable)
+		rs_keys "$name" '/mcp disable standin' Enter
+		;;
+	esac
+	if ! lc_standin_wait_events "$log" "$from" 20; then
+		rs_obs "$key: the stand-in logged no signal, stdin end or record deletion within 20 s of the action"
+	fi
+	lc_standin_summarize "$key" "$log" "$from" "$seen"
+	lc_stop_standin "$stub_pid"
+	rs_snap "$name" "pane-standin-$key-end.txt" 2>/dev/null || true
+	lc_kill_window "$name"
+}
+
 if ! rs_start_broker; then
 	exit 1
 fi
@@ -501,6 +759,13 @@ lc_run_ending exit lc-exit exit
 lc_run_ending session_sigterm lc-sigterm sigterm
 lc_run_ending session_sigkill lc-sigkill sigkill
 lc_run_ending mcp_disable lc-disable disable
+
+# Each stand-in step answers which of the record's deletion, any signal and the
+# end of standard input reached the MCP server process, and in which order.
+lc_standin_step exit lc-s-exit exit
+lc_standin_step session_sigterm lc-s-sigterm sigterm
+lc_standin_step session_sigkill lc-s-sigkill sigkill
+lc_standin_step mcp_disable lc-s-disable disable
 
 # The kill step's list_agents prompt is this probe's only model prompt; without
 # it the restart-on-tool-call answer could not have been observed.
