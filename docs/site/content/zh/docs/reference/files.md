@@ -131,6 +131,7 @@ Broker 每分钟把账户锁、运行时目录与本机 socket 的时间戳设�
 | `protocol_versions` | `[2]`。 |
 | `users`、`keys` | 采用的用户与密钥文件中的中继用户数，以及未撤销的中继 API 密钥数。 |
 | `users_digest` | 采用的中继用户与密钥文件的摘要：`sha256:` 加该文件字节的小写十六进制 SHA-256。 |
+| `config_digest` | 采用的配置文件的摘要，形式相同：`sha256:` 加该文件字节的小写十六进制 SHA-256。 |
 | `users_watch` | `ok`，或中继无法监视用户与密钥文件、改为每 2 秒读取时的 `failed: <reason>`。 |
 | `users_watch_failed_since` | 监视用户与密钥文件失败的起始时间；仅在失败期间出现。 |
 | `users_checked_at` | 最近一次比较用户与密钥文件摘要的时间。 |

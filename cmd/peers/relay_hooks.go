@@ -129,6 +129,7 @@ func relayStatusForService(status relay.Status) service.RelayStatus {
 		UsersError:                status.UsersError,
 		Users:                     status.Users,
 		Keys:                      status.Keys,
+		ConfigDigest:              status.ConfigDigest,
 		Connections:               status.Connections,
 		Unauthenticated:           status.Unauthenticated,
 		Evictions:                 status.Evictions,

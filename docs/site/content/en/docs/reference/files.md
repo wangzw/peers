@@ -131,6 +131,7 @@ The relay writes the status record file once its listener is bound and removes i
 | `protocol_versions` | `[2]`. |
 | `users`, `keys` | Relay users, and relay API keys that are not revoked, in the adopted users and keys file. |
 | `users_digest` | The digest of the adopted users and keys file: `sha256:` and the lowercase hexadecimal SHA-256 of its bytes. |
+| `config_digest` | The digest of the adopted configuration file, in the same form: `sha256:` and the lowercase hexadecimal SHA-256 of its bytes. |
 | `users_watch` | `ok`, or `failed: <reason>` while the relay cannot watch the users and keys file and reads it every 2 seconds. |
 | `users_watch_failed_since` | When watching the users and keys file failed; only while it fails. |
 | `users_checked_at` | The last comparison of the users and keys file's digest. |

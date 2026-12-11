@@ -108,7 +108,7 @@ func TestProgramWarningsOrder(t *testing.T) {
 	p := &program{startCfg: cfg, configPath: "/p/relay.yaml", usersPath: "/p/users.yaml"}
 	p.cfg.Store(&cfg)
 	p.plainHTTPExposed = true
-	p.setConfigState("relay.example at line 3: unknown key", nil, cfg.obsolete)
+	p.setConfigState("relay.example at line 3: unknown key", nil, cfg.obsolete, "")
 	p.setUsersError("/p/users.yaml: line 1: bad")
 	p.setUsersWatchFailed("injected", testRevokedTime())
 
@@ -609,7 +609,7 @@ func (h *statusLogHook) Write(p []byte) (int, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.prog != nil && bytes.Contains(p, []byte(h.marker)) {
-		configError, _, obsolete := h.prog.configStatus()
+		configError, _, obsolete, _ := h.prog.configStatus()
 		h.atLine = append(h.atLine, configStatusAtLog{configError: configError, obsolete: obsolete})
 	}
 	return h.buf.Write(p)

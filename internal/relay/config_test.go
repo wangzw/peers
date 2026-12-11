@@ -390,11 +390,11 @@ func TestConfigQuotaKeys(t *testing.T) {
 			log:   p.log,
 		}
 		w.applyConfig()
-		configError, _, _ := p.configStatus()
+		configError, _, _, _ := p.configStatus()
 		if want := "limits.quota at line 2: " + quotaReasonText; !strings.Contains(configError, want) {
 			t.Errorf("config_error = %q, want it to contain %q", configError, want)
 		}
-		if _, pending, _ := p.configStatus(); len(pending) != 0 {
+		if _, pending, _, _ := p.configStatus(); len(pending) != 0 {
 			t.Errorf("pending_restart = %v, want none", pending)
 		}
 	})

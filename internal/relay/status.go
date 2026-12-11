@@ -238,6 +238,7 @@ type Status struct {
 	Users                     int         `json:"users"`
 	Keys                      int         `json:"keys"`
 	UsersDigest               string      `json:"users_digest"`
+	ConfigDigest              string      `json:"config_digest"`
 	UsersWatch                string      `json:"users_watch"`
 	UsersWatchFailedSince     *time.Time  `json:"users_watch_failed_since,omitempty"`
 	UsersCheckedAt            *time.Time  `json:"users_checked_at"`
@@ -640,7 +641,7 @@ func (w *statusWriter) snapshot(now time.Time) Status {
 	snap := w.srv.Snapshot()
 	users, keys, usersDigest := w.prog.usersStatus()
 	usersWatch, failedSince, checkedAt, usersError := w.prog.usersWatchStatus()
-	configError, pendingRestart, obsoleteKeys := w.prog.configStatus()
+	configError, pendingRestart, obsoleteKeys, configDigest := w.prog.configStatus()
 	memory, memoryCaps := w.prog.memoryStatus()
 
 	warnings := make([]Warning, 0, len(snap.Warnings)+4)
@@ -665,6 +666,7 @@ func (w *statusWriter) snapshot(now time.Time) Status {
 		Users:                     users,
 		Keys:                      keys,
 		UsersDigest:               usersDigest,
+		ConfigDigest:              configDigest,
 		UsersWatch:                usersWatch,
 		UsersWatchFailedSince:     timePtr(failedSince),
 		UsersCheckedAt:            timePtr(checkedAt),

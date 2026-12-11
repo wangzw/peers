@@ -143,6 +143,7 @@ type program struct {
 	configError    string
 	pendingRestart []string
 	obsoleteKeys   []string
+	configDigest   string
 
 	memoryMu   sync.Mutex
 	memory     Memory
@@ -231,20 +232,21 @@ func (p *program) usersWatchStatus() (watch string, failedSince, checkedAt time.
 }
 
 // setConfigState records the configuration error, the keys that apply at the
-// next start and the obsolete keys the adopted file sets.
-func (p *program) setConfigState(configError string, pendingRestart, obsolete []string) {
+// next start, the obsolete keys and the digest of the adopted content.
+func (p *program) setConfigState(configError string, pendingRestart, obsolete []string, digest string) {
 	p.configMu.Lock()
 	p.configError = configError
 	p.pendingRestart = pendingRestart
 	p.obsoleteKeys = obsolete
+	p.configDigest = digest
 	p.configMu.Unlock()
 }
 
 // configStatus returns the configuration state for the status record.
-func (p *program) configStatus() (configError string, pendingRestart, obsolete []string) {
+func (p *program) configStatus() (configError string, pendingRestart, obsolete []string, digest string) {
 	p.configMu.Lock()
 	defer p.configMu.Unlock()
-	return p.configError, append([]string(nil), p.pendingRestart...), append([]string(nil), p.obsoleteKeys...)
+	return p.configError, append([]string(nil), p.pendingRestart...), append([]string(nil), p.obsoleteKeys...), p.configDigest
 }
 
 // setMemory records the memory object and the memory_caps message the check
@@ -324,7 +326,7 @@ func Run(ctx context.Context, opts Options) error {
 	// The obsolete-key lines come before the first status record carries
 	// obsolete_keys, so a reader that sees the keys finds their lines.
 	logObsoleteKeys(sc.cfg.obsolete, opts.Paths.ConfigFile, log)
-	prog.setConfigState("", nil, sc.cfg.obsolete)
+	prog.setConfigState("", nil, sc.cfg.obsolete, sc.digest)
 
 	st, err := startStatus(ctx, prog, opts.Paths, opts.Version, log)
 	if err != nil {

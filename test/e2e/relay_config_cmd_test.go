@@ -129,7 +129,8 @@ func TestREQRelay115_RelayConfigCommands(t *testing.T) {
 	// every key order, enables the debug log level and is adopted without a
 	// restart.
 	set := rn.Command(t, "config", "set", "log.level", "debug")
-	wantSet := "Changed log.level in the user-level relay configuration file " + paths.ConfigFile + ": info -> debug\n"
+	wantSet := "Changed log.level in the user-level relay configuration file " + paths.ConfigFile + ": info -> debug\n" +
+		fmt.Sprintf("The running user-level relay (pid %d) has adopted the change.\n", pid)
 	if set.ExitCode != 0 {
 		t.Fatalf("peers-relay config set log.level debug: exit %d\nstdout: %s\nstderr: %s", set.ExitCode, set.Stdout, set.Stderr)
 	}
