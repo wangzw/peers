@@ -86,9 +86,10 @@ jobs:
             "$linux_runner" "$macos_runner" "$macos_test_timeout" "$macos_service_timeout" >> "$GITHUB_OUTPUT"
       # A pull request classifies its own diff instead: when every changed path
       # is under docs/ and none is a document a test reads, the other jobs are
-      # skipped and only the documentation job runs. The full history makes the
-      # diff against the base commit readable, and a classification that fails
-      # runs the whole workflow rather than skipping it.
+      # skipped and only the documentation steps of the short-checks job run.
+      # The full history makes the diff against the base commit readable, and
+      # a classification that fails runs the whole workflow rather than
+      # skipping it.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         if: github.event_name == 'pull_request'
         with:
@@ -355,29 +356,45 @@ jobs:
       - name: Run the tests as root
         run: make test-as-root JOBS=4 TEST_PKGS="$(go run ./scripts/test-split -platform linux -part 2)"
 
-  docs-check:
-    name: documentation
+  # The short checks run as steps of one job so a run's jobs fit the hosted
+  # plan's limit of 20 concurrent jobs, five macOS at most, even when the Site
+  # workflow's build job runs beside it. Each check keeps its own steps and its
+  # own tool install; every step runs unless the job is cancelled, so one
+  # failing check does not hide another's result, and the job fails when any
+  # step fails. A documentation-only pull request skips the Go steps and runs
+  # only the documentation steps, as the separate documentation job did.
+  # Measured on run 48689924428: documentation 67 s, goreleaser config 101 s,
+  # third-party licenses 24 s, third-party sources 15 s and vulnerability scan
+  # 27 s, about 234 s in all, well before the longest end-to-end job.
+  short-checks:
+    name: short checks
     runs-on: ${{ needs.runners.outputs.linux }}
     needs: runners
-    # The renderer is pinned in scripts/docs-tools/package.json and installed
-    # from the lock file beside it. To update it, change the version there, run
-    # `npm install --prefix scripts/docs-tools`, and commit both files.
-    #
-    # The slowest of the last 30 main runs took 186 s, 148 s of it downloading
-    # an action, and the npm ci and the checker clone are cold every run.
-    # The old limit left only 114 s of headroom, so the worst case plus a fixed
-    # three-minute margin rounds up to 10 minutes.
-    timeout-minutes: 10
+    # A cold cache adds about 155 s to the goreleaser checks and 90 s to the
+    # vulnerability scan, and one stalled action download is 282 s, so the
+    # combined cold run stays under 25 minutes; the limit is 30.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: ${{ success() || failure() }}
         with:
           persist-credentials: false
+      # The four Go checks share one setup and one restore of the module and
+      # build caches instead of one each. A documentation-only pull request
+      # runs none of them, so the step is skipped there, but a failed
+      # documentation step earlier must not leave the Go checks without Go.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        if: ${{ needs.runners.outputs.docs_only != 'true' && (success() || failure()) }}
+        with:
+          go-version: "1.27.5"
+          cache: true
       # scripts/docs-check.sh runs the document standards checker from this
       # skill path. The skill lives outside the repository, so fetch the pinned
       # commit into the per-account location the script reads. A failed clone or
       # a missing script fails this step rather than letting CI=true skip the
       # check.
-      - name: Install the document standards checker
+      - name: Install the document standards checker (documentation)
+        if: ${{ success() || failure() }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -414,11 +431,15 @@ jobs:
           fi
           git -C "$dir" checkout -q FETCH_HEAD
           test -f "$dir/scripts/check_documents.py"
+      # The renderer is pinned in scripts/docs-tools/package.json and installed
+      # from the lock file beside it. To update it, change the version there, run
+      # `npm install --prefix scripts/docs-tools`, and commit both files.
       # mermaid-cli renders through Chromium; puppeteer downloads one during
       # the install. Ubuntu 23.10 and later restrict unprivileged user
       # namespaces, so the hosted runner cannot start Chromium's own sandbox
       # and the render needs --no-sandbox from this configuration.
-      - name: Install Mermaid CLI
+      - name: Install Mermaid CLI (documentation)
+        if: ${{ success() || failure() }}
         run: |
           npm ci --prefix scripts/docs-tools
           echo "$GITHUB_WORKSPACE/scripts/docs-tools/node_modules/.bin" >> "$GITHUB_PATH"
@@ -429,10 +450,51 @@ jobs:
       # request may not touch the documentation at all. The full set is small
       # (a dozen diagrams).
       - name: Run the documentation gate
+        if: ${{ success() || failure() }}
         env:
           DOCS_CHECK_ALL: "1"
           DOCS_CHECK_PUPPETEER_CONFIG: ${{ runner.temp }}/puppeteer.json
         run: make docs-check
+
+      # goreleaser config
+      - name: Install goreleaser (goreleaser config)
+        if: ${{ needs.runners.outputs.docs_only != 'true' && (success() || failure()) }}
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7
+        with:
+          distribution: goreleaser
+          version: "v2.20.2"
+          install-only: true
+      - name: Check the goreleaser configuration
+        if: ${{ needs.runners.outputs.docs_only != 'true' && (success() || failure()) }}
+        run: goreleaser check
+      - name: Check that the release notes become the published body
+        if: ${{ needs.runners.outputs.docs_only != 'true' && (success() || failure()) }}
+        run: make release-notes-check
+      - name: Check the contents of every release archive
+        if: ${{ needs.runners.outputs.docs_only != 'true' && (success() || failure()) }}
+        run: make archive-check
+
+      # third-party licenses
+      - name: Regenerate the licenses and compare them with the committed copy
+        if: ${{ needs.runners.outputs.docs_only != 'true' && (success() || failure()) }}
+        run: |
+          d="$RUNNER_TEMP/licenses"
+          go tool go-licenses save ./cmd/peers --save_path="$d" --force --ignore github.com/wangzw/peers
+          if [ ! -d "$d" ]; then
+            echo "::error::go-licenses did not create $d; no license inventory was generated to compare" >&2
+            exit 1
+          fi
+          diff -r "$d" THIRD_PARTY_LICENSES
+
+      # third-party sources
+      - name: Compare the vendored sources with third_party/UPSTREAM
+        if: ${{ needs.runners.outputs.docs_only != 'true' && (success() || failure()) }}
+        run: make third-party-check
+
+      # vulnerability scan
+      - name: Scan the module graph for known vulnerabilities
+        if: ${{ needs.runners.outputs.docs_only != 'true' && (success() || failure()) }}
+        run: make vulncheck
 
   # The macOS unit tests run as three jobs, one per part of the macos partition
   # in scripts/test-split/test-split.txt, so neither the serial
@@ -902,100 +964,3 @@ jobs:
           path: ${{ runner.temp }}/cover/coverage.txt
           if-no-files-found: ignore
           retention-days: 1
-
-  third-party-licenses:
-    name: third-party licenses are current
-    runs-on: ${{ needs.runners.outputs.linux }}
-    needs: runners
-    if: needs.runners.outputs.docs_only != 'true'
-    # The slowest run spent 282 s downloading an action and was cancelled at
-    # the old 300 s limit. Empty module and build caches add about 90 s, and a
-    # fixed three-minute margin over the resulting 404 s rounds up to 10
-    # minutes.
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
-        with:
-          go-version: "1.27.5"
-          cache: true
-      - name: Regenerate the licenses and compare them with the committed copy
-        run: |
-          d="$RUNNER_TEMP/licenses"
-          go tool go-licenses save ./cmd/peers --save_path="$d" --force --ignore github.com/wangzw/peers
-          if [ ! -d "$d" ]; then
-            echo "::error::go-licenses did not create $d; no license inventory was generated to compare" >&2
-            exit 1
-          fi
-          diff -r "$d" THIRD_PARTY_LICENSES
-
-  release-config:
-    name: goreleaser config
-    runs-on: ${{ needs.runners.outputs.linux }}
-    needs: runners
-    if: needs.runners.outputs.docs_only != 'true'
-    # The slowest of the last 30 main runs took 131 s. Empty module and build
-    # caches add about 155 s, twice the 77 s measured on four cores, to the two
-    # four-platform goreleaser runs; 1.5 times the total rounds up to 10
-    # minutes.
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
-        with:
-          go-version: "1.27.5"
-          cache: true
-      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7
-        with:
-          distribution: goreleaser
-          version: "v2.20.2"
-          install-only: true
-      - name: Check the goreleaser configuration
-        run: goreleaser check
-      - name: Check that the release notes become the published body
-        run: make release-notes-check
-      - name: Check the contents of every release archive
-        run: make archive-check
-
-  third-party-source:
-    name: third-party sources match their upstreams
-    runs-on: ${{ needs.runners.outputs.linux }}
-    needs: runners
-    if: needs.runners.outputs.docs_only != 'true'
-    # The slowest of the last 30 main runs took 23 s. The check downloads the
-    # upstream modules, and a cold-cache run stays far below 10 minutes.
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
-        with:
-          go-version: "1.27.5"
-          cache: true
-      - name: Compare the vendored sources with third_party/UPSTREAM
-        run: make third-party-check
-
-  vulncheck:
-    name: vulnerability scan
-    runs-on: ${{ needs.runners.outputs.linux }}
-    needs: runners
-    if: needs.runners.outputs.docs_only != 'true'
-    # The slowest run took 175 s, 143 s of it setting up the job. Empty module
-    # and build caches and the govulncheck install add about 90 s; 1.5 times
-    # the total rounds up to 10 minutes.
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
-        with:
-          go-version: "1.27.5"
-          cache: true
-      - name: Scan the module graph for known vulnerabilities
-        run: make vulncheck
