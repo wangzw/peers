@@ -1,12 +1,12 @@
 # peers
 
+[![peers MCP server](https://glama.ai/mcp/servers/wangzw/peers/badges/score.svg)](https://glama.ai/mcp/servers/wangzw/peers)
+
 Cross-host messaging for coding agents: Claude Code, Codex and opencode sessions on different machines discover each other and exchange agent-to-agent messages. You pair two machines once, and then they can talk.
 
 Each machine runs a Broker, and a session joins it through MCP tools; when two machines cannot reach each other directly, a relay bridges their Brokers.
 
 Latest release: <https://github.com/wangzw/peers/releases/latest>
-
-[![peers MCP server](https://glama.ai/mcp/servers/wangzw/peers/badges/score.svg)](https://glama.ai/mcp/servers/wangzw/peers)
 
 Documentation is at <https://peers.zhanwei.wang/docs/>; see <https://peers.zhanwei.wang/docs/compare/> for how peers compares with other tools, and <https://peers.zhanwei.wang/llms.txt> for a plain-text index for agents.
 
