@@ -260,7 +260,7 @@ peers-broker run
 
 ## 从源码构建
 
-从源码构建需要 Go 1.27。克隆仓库并构建：
+从源码构建需要 Go 1.27.5。克隆仓库并构建：
 
 ```sh
 VERSION={{< release >}}

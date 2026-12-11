@@ -260,7 +260,7 @@ Starting the Broker does not require reconnecting the MCP server. [Run the Broke
 
 ## Build from source
 
-To build from source you need Go 1.27. Clone the repository and build:
+To build from source you need Go 1.27.5. Clone the repository and build:
 
 ```sh
 VERSION={{< release >}}

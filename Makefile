@@ -467,8 +467,8 @@ _test:
 # daemon, and it is not part of make check. The container holds no added
 # capability, drops NET_RAW, has no network and mounts the source, the git
 # common directory and the module cache read-only, so it writes nothing on the
-# host. The image is golang:1.27-bookworm, pinned by digest.
-TEST_AS_ROOT_IMAGE ?= golang:1.27-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34
+# host. The image is golang:1.27.5-bookworm, pinned by digest.
+TEST_AS_ROOT_IMAGE ?= golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f
 TEST_AS_ROOT_GIT_COMMON = $(abspath $(shell $(GIT) rev-parse --git-common-dir))
 TEST_AS_ROOT_MODCACHE = $(shell go env GOMODCACHE)
 

@@ -97,7 +97,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         if: github.event_name == 'pull_request'
         with:
-          go-version: "1.27"
+          go-version: "1.27.5"
           cache: true
       - name: Decide whether the pull request changes documentation only
         id: docs_only
@@ -134,7 +134,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
-          go-version: "1.27"
+          go-version: "1.27.5"
           cache: true
       # Install the prebuilt releases instead of compiling from source with
       # go install. The versions are the ones this job installed before.
@@ -181,7 +181,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
-          go-version: "1.27"
+          go-version: "1.27.5"
           cache: true
       # Linux sun_path holds 108 bytes including the trailing NUL, so a TMPDIR
       # deep enough to push a test's socket path past that limit exposes sites
@@ -232,7 +232,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
-          go-version: "1.27"
+          go-version: "1.27.5"
           cache: true
       - name: Run the tests as root
         run: make test-as-root JOBS=4
@@ -338,7 +338,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
-          go-version: "1.27"
+          go-version: "1.27.5"
           cache: false
       # actions/setup-go's one key was shared with service end-to-end, and one
       # of the two jobs then failed to save it ("Unable to reserve cache").
@@ -377,7 +377,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
-          go-version: "1.27"
+          go-version: "1.27.5"
           cache: false
       - name: Locate the Go caches
         run: |
@@ -413,7 +413,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
-          go-version: "1.27"
+          go-version: "1.27.5"
           cache: false
       # This job keeps its own Go cache key, like the two test parts: a single
       # setup-go key let the jobs race to save it and fail with "Unable to
@@ -518,7 +518,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
-          go-version: "1.27"
+          go-version: "1.27.5"
           cache: true
       # The selection calls the shard tool, so build it once and reuse the
       # binary. It goes into the runner's temporary directory rather than the
@@ -609,7 +609,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
-          go-version: "1.27"
+          go-version: "1.27.5"
           cache: true
       # Download leaves one directory per artifact, named after it: coverage-test
       # holds unit/ and testenv/ below it once extracted, and each e2e shard's
@@ -733,7 +733,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
-          go-version: "1.27"
+          go-version: "1.27.5"
           cache: true
       - name: Regenerate the licenses and compare them with the committed copy
         run: |
@@ -761,7 +761,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
-          go-version: "1.27"
+          go-version: "1.27.5"
           cache: true
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7
         with:
@@ -789,7 +789,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
-          go-version: "1.27"
+          go-version: "1.27.5"
           cache: true
       - name: Compare the vendored sources with third_party/UPSTREAM
         run: make third-party-check
@@ -809,7 +809,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
-          go-version: "1.27"
+          go-version: "1.27.5"
           cache: true
       - name: Scan the module graph for known vulnerabilities
         run: make vulncheck
