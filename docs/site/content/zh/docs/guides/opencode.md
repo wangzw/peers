@@ -9,7 +9,7 @@ opencode 是一个开源的终端编码 agent。opencode 会话经与 Claude Cod
 
 ## 开始之前
 
-需要 opencode 2.5.0 或更高版本。可以从 opencode 的 GitHub release 安装；npm 包 `opencode-ai` 停在 1.x，没有 peers 需要的接口。`peers` 运行在 macOS 与 Linux 上，支持 amd64 和 arm64；macOS 上 opencode 服务记录的位置没有验证，[已知限制]({{< relref "/docs/limitations" >}})对此有记录。
+需要 opencode 2.5.0 或更高版本。可以从 opencode 的 GitHub release 安装；npm 包 `opencode-ai` 停在 1.x，没有 peers 需要的接口。`peers` 运行在 macOS 与 Linux 上，支持 amd64 和 arm64；macOS 上 opencode 服务记录的位置没有验证。
 
 ## 注册 MCP 服务
 

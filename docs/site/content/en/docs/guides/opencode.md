@@ -9,7 +9,7 @@ opencode is an open-source terminal coding agent. An opencode session uses `peer
 
 ## Before you start
 
-opencode 2.5.0 or later is required. Install it from opencode's GitHub releases; the npm package `opencode-ai` stops at 1.x and lacks the interfaces `peers` needs. `peers` runs on macOS and Linux, on amd64 and arm64; on macOS the location of opencode's service record was not verified, which [Known limitations]({{< relref "/docs/limitations" >}}) records.
+opencode 2.5.0 or later is required. Install it from opencode's GitHub releases; the npm package `opencode-ai` stops at 1.x and lacks the interfaces `peers` needs. `peers` runs on macOS and Linux, on amd64 and arm64; on macOS the location of opencode's service record was not verified.
 
 ## Register the MCP server
 

@@ -44,7 +44,7 @@ A Codex agent reports no status, so the list shows it as idle even while it work
 
 A session started with plain `codex` and one started with `codex --remote unix://` receive messages. A `codex exec` run receives only while its run is active and cannot take a message into a later run; a session that has called none of the `peers` tools has not registered and cannot receive.
 
-A message is delivered through Codex's daemon control socket. When that socket is absent or refuses the request, `peers` falls back to `codex queue`, and the run log records one warning per MCP server process. The [security model]({{< relref "/docs/security" >}}) describes the two routes and what each exposes. When the Codex home the MCP server uses holds no thread of the session, the send returns a not delivered error.
+A message is delivered through Codex's daemon control socket. When that socket is absent or refuses the request, `peers` falls back to `codex queue`, and the run log records one warning per MCP server process. On that route the message text appears in the process list while the command runs, readable by every account on the host; on the control socket it never appears on a command line. The [security model]({{< relref "/docs/security" >}}) describes the two routes and what each exposes. When the Codex home the MCP server uses holds no thread of the session, the send returns a not delivered error.
 
 ## Permissions
 

@@ -90,7 +90,7 @@ sudo peers update
 The user-level <kind> service of account <account> starts <binary> with a command path the installed release no longer accepts; it fails at its next start until <account> runs <program> install.
 ```
 
-`<kind>` 是 `Broker` 或 `relay`，`<binary>` 是定义里写的路径，`<program>` 是 `peers-broker` 或 `peers-relay`。没有符合条件的定义时不出任何行。账户列表或某个定义读不了不会让更新失败：它在标准错误上加一行 `peers update: …` 说明，结果与退出码都和没有这项检查时一样。这项检查不写任何文件，不改所有者或权限，也不运行服务管理器命令，最多运行 10 秒；没有检查到的账户就不检查。
+`<kind>` 是 `Broker` 或 `relay`，`<binary>` 是定义里写的路径，`<program>` 是 `peers-broker` 或 `peers-relay`。没有符合条件的定义时不出任何行。账户列表或某个定义读不了不会让更新失败：它在标准错误上加一行 `peers update: …` 说明，结果与退出码都和没有这项检查时一样。这项检查不写任何文件，不改所有者或权限，也不运行服务管理器命令，最多运行 10 秒；没有检查到的账户就不检查。在 Linux 上，它列出 NSS 配置枚举得到的账户；在每个家目录里只看 `~/.config` 下的用户级单元位置，因为 root 无法知道别的账户的 `XDG_CONFIG_HOME`；家目录在自动挂载文件系统上时，这次查找会把它挂载起来。因此，来自不枚举账户的 NSS 源的账户、`XDG_CONFIG_HOME` 不是 `~/.config` 的账户，以及家目录无法访问的账户都不会被列出。
 
 下载使用运行 `peers update` 的进程的代理环境变量。
 
