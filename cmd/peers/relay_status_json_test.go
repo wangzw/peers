@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -56,7 +57,8 @@ func TestRelayStatusJSONDocuments(t *testing.T) {
 			want: `{"format":1,"service":"relay","level":"user","state":"running","pid":4242,"stale":false,"record":{` +
 				`"pid":4242,"version":"0.8.0","started_at":"2026-12-03T10:00:00Z","updated_at":"2026-12-03T10:05:00Z",` +
 				`"listen":":17444","address":"relay.example.com:17444","tls":"self_signed",` +
-				`"self_signed_not_after":"2027-03-03T00:00:00Z","users":2,"keys":3,"connections":5,` +
+				`"self_signed_not_after":"2027-03-03T00:00:00Z","obsolete_keys":[],"config_error":"","users_error":"",` +
+				`"users":2,"keys":3,"connections":5,` +
 				`"unauthenticated":1,"evictions":0,"registrations":4,"pending_dials":0,"relayed_connections":1,` +
 				`"max_relayed_connections":512,"throttled_connections":0,"relay_throttled_connections":0,` +
 				`"bytes_forwarded":1258291,"memory":{"per_relayed_connection":245760},"usage":[` +
@@ -72,7 +74,8 @@ func TestRelayStatusJSONDocuments(t *testing.T) {
 			want: `{"format":1,"service":"relay","level":"user","state":"running","pid":4242,"stale":true,"record":{` +
 				`"pid":4242,"version":"0.8.0","available_version":"0.9.0","started_at":"2026-12-03T10:00:00Z",` +
 				`"updated_at":"2026-12-03T10:05:00Z","listen":":17444","address":"relay.example.com:17444",` +
-				`"tls":"self_signed","self_signed_not_after":"2027-03-03T00:00:00Z","users":2,"keys":3,"connections":5,` +
+				`"tls":"self_signed","self_signed_not_after":"2027-03-03T00:00:00Z",` +
+				`"obsolete_keys":[],"config_error":"","users_error":"","users":2,"keys":3,"connections":5,` +
 				`"unauthenticated":1,"evictions":0,"registrations":4,"pending_dials":0,"relayed_connections":1,` +
 				`"max_relayed_connections":512,"throttled_connections":0,"relay_throttled_connections":0,` +
 				`"bytes_forwarded":1258291,"memory":{"per_relayed_connection":245760},"usage":[` +
@@ -87,7 +90,8 @@ func TestRelayStatusJSONDocuments(t *testing.T) {
 			wantCode: exitFailure,
 			want: `{"format":1,"service":"relay","level":"user","state":"holding","pid":4242,"stale":false,"record":{` +
 				`"pid":4242,"version":"0.8.0","available_version":"0.9.0","started_at":"2026-12-03T10:00:00Z",` +
-				`"updated_at":"2026-12-03T10:05:00Z","warnings":[{"code":"address_not_set",` +
+				`"updated_at":"2026-12-03T10:05:00Z","obsolete_keys":[],"config_error":"","users_error":"",` +
+				`"warnings":[{"code":"address_not_set",` +
 				`"message":"relay.address is not set; the relay runs and serves nothing"}]}}` + "\n",
 		},
 		{
@@ -126,6 +130,74 @@ func TestRelayStatusJSONDocuments(t *testing.T) {
 			}
 			if stdout != tc.want {
 				t.Fatalf("stdout = %q, want %q", stdout, tc.want)
+			}
+		})
+	}
+}
+
+// TestRelayStatusJSONRecordWarnings checks the record's obsolete keys and
+// adoption errors, present with their values and in their empty form for a
+// record that carries none.
+func TestRelayStatusJSONRecordWarnings(t *testing.T) {
+	withValues := relayStatusRecord()
+	withValues.ObsoleteKeys = []string{"relay.tls_cert_file", "relay.tls_key_file"}
+	withValues.ConfigError = "/p/relay.yaml: line 1: bad"
+	withValues.UsersError = "/p/users.yaml: line 2: bad"
+
+	cases := []struct {
+		name       string
+		record     service.RelayStatus
+		wantKeys   []string
+		wantConfig string
+		wantUsers  string
+	}{
+		{
+			name:       "with values",
+			record:     withValues,
+			wantKeys:   []string{"relay.tls_cert_file", "relay.tls_key_file"},
+			wantConfig: "/p/relay.yaml: line 1: bad",
+			wantUsers:  "/p/users.yaml: line 2: bad",
+		},
+		{
+			name:     "without values",
+			record:   relayStatusRecord(),
+			wantKeys: []string{},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stdout, stderr, code := runRelayStatusJSON(t, 1000,
+				service.RelayView{Condition: service.RelayRunning, PID: 4242, Record: tc.record})
+			if code != exitOK || stderr != "" {
+				t.Fatalf("run = %d (stderr %q), want 0 with empty stderr", code, stderr)
+			}
+			var doc struct {
+				Record map[string]json.RawMessage `json:"record"`
+			}
+			if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+				t.Fatalf("decode %q: %v", stdout, err)
+			}
+			for _, name := range []string{"obsolete_keys", "config_error", "users_error"} {
+				if _, ok := doc.Record[name]; !ok {
+					t.Fatalf("record member %q is missing from %q", name, stdout)
+				}
+			}
+			var keys []string
+			if err := json.Unmarshal(doc.Record["obsolete_keys"], &keys); err != nil {
+				t.Fatalf("decode obsolete_keys %q: %v", doc.Record["obsolete_keys"], err)
+			}
+			if !slices.Equal(keys, tc.wantKeys) {
+				t.Errorf("obsolete_keys = %v, want %v", keys, tc.wantKeys)
+			}
+			var config, users string
+			if err := json.Unmarshal(doc.Record["config_error"], &config); err != nil {
+				t.Fatalf("decode config_error %q: %v", doc.Record["config_error"], err)
+			}
+			if err := json.Unmarshal(doc.Record["users_error"], &users); err != nil {
+				t.Fatalf("decode users_error %q: %v", doc.Record["users_error"], err)
+			}
+			if config != tc.wantConfig || users != tc.wantUsers {
+				t.Errorf("config_error, users_error = %q, %q, want %q, %q", config, users, tc.wantConfig, tc.wantUsers)
 			}
 		})
 	}

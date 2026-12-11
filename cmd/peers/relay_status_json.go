@@ -39,8 +39,10 @@ type relayStatusDocument struct {
 }
 
 // relayRecordDocument mirrors the relay's status record fields the text form
-// shows, named as the status record file names them. The fields that belong
-// only to a serving relay are left out for a holding one, as the text does.
+// shows, and the record's obsolete keys and adoption errors, which the text
+// leaves out. Members are named as the status record file names them. The
+// fields that belong only to a serving relay are left out for a holding one, as
+// the text does.
 type relayRecordDocument struct {
 	PID                       int                         `json:"pid"`
 	Version                   string                      `json:"version"`
@@ -53,6 +55,9 @@ type relayRecordDocument struct {
 	TLS                       string                      `json:"tls,omitempty"`
 	SelfSignedNotAfter        string                      `json:"self_signed_not_after,omitempty"`
 	PendingRestart            []string                    `json:"pending_restart,omitempty"`
+	ObsoleteKeys              []string                    `json:"obsolete_keys"`
+	ConfigError               string                      `json:"config_error"`
+	UsersError                string                      `json:"users_error"`
 	Users                     *int                        `json:"users,omitempty"`
 	Keys                      *int                        `json:"keys,omitempty"`
 	Connections               *int                        `json:"connections,omitempty"`
@@ -152,6 +157,9 @@ func relayRecordDocumentFor(view service.RelayView) relayRecordDocument {
 		AvailableVersion: record.AvailableVersion,
 		StartedAt:        formatRelayTime(record.StartedAt),
 		UpdatedAt:        formatRelayTime(record.UpdatedAt),
+		ObsoleteKeys:     relayObsoleteKeyList(record.ObsoleteKeys),
+		ConfigError:      record.ConfigError,
+		UsersError:       record.UsersError,
 		Warnings:         relayWarningDocuments(record.Warnings),
 	}
 	if view.Condition != service.RelayRunning {
@@ -183,6 +191,15 @@ func relayRecordDocumentFor(view service.RelayView) relayRecordDocument {
 	usage := relayUsageDocuments(record.Usage)
 	doc.Usage = &usage
 	return doc
+}
+
+// relayObsoleteKeyList renders the obsolete keys as an array, empty rather than
+// null when the record lists none.
+func relayObsoleteKeyList(keys []string) []string {
+	if keys == nil {
+		return []string{}
+	}
+	return keys
 }
 
 // relayWarningDocuments renders the warnings in record order, an empty list

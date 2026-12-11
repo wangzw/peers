@@ -97,6 +97,9 @@ type RelayStatus struct {
 	TLS                       string           // the deployment mode: "self_signed" or "off"
 	SelfSignedNotAfter        time.Time        // when the generated self-signed certificate expires; zero in off mode
 	PendingRestart            []string         // changed keys that take effect at the next start
+	ObsoleteKeys              []string         // obsolete keys the adopted configuration file sets; nil when none
+	ConfigError               string           // why the configuration file on disk is not adopted; empty while it is
+	UsersError                string           // why the users and keys file on disk is not adopted; empty while it is
 	Users                     int              // relay users
 	Keys                      int              // relay API keys that are not revoked
 	Connections               int              // open TCP connections

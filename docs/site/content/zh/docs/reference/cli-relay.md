@@ -412,7 +412,7 @@ Update: <available> available (running <version>); run [sudo ]peers update
 带 `--json` 时，命令改为写出一个文档，替代上面的文字：标准输出上一行紧凑 JSON，第一个成员为值为 1 的 `format`，遵循上面该标志条目给出的规则：
 
 ```json
-{"format":1,"service":"relay","level":"system","state":"running","pid":4242,"stale":false,"record":{"pid":4242,"version":"{{< release >}}","started_at":"2026-12-09T10:00:00Z","updated_at":"2026-12-09T10:05:00Z","listen":":17444","address":"relay.example.com:17444","tls":"self_signed","self_signed_not_after":"2027-03-03T00:00:00Z","users":2,"keys":3,"connections":5,"unauthenticated":1,"evictions":0,"registrations":4,"pending_dials":0,"relayed_connections":1,"max_relayed_connections":512,"throttled_connections":0,"relay_throttled_connections":0,"bytes_forwarded":1258291,"memory":{"per_relayed_connection":245760},"usage":[{"user":"alice","registrations":1,"relayed_connections":2,"control_connections":3,"bytes_sent":2048,"relayed_connections_opened":0,"throttled_ms":0}],"warnings":[]}}
+{"format":1,"service":"relay","level":"system","state":"running","pid":4242,"stale":false,"record":{"pid":4242,"version":"{{< release >}}","started_at":"2026-12-09T10:00:00Z","updated_at":"2026-12-09T10:05:00Z","listen":":17444","address":"relay.example.com:17444","tls":"self_signed","self_signed_not_after":"2027-03-03T00:00:00Z","obsolete_keys":[],"config_error":"","users_error":"","users":2,"keys":3,"connections":5,"unauthenticated":1,"evictions":0,"registrations":4,"pending_dials":0,"relayed_connections":1,"max_relayed_connections":512,"throttled_connections":0,"relay_throttled_connections":0,"bytes_forwarded":1258291,"memory":{"per_relayed_connection":245760},"usage":[{"user":"alice","registrations":1,"relayed_connections":2,"control_connections":3,"bytes_sent":2048,"relayed_connections_opened":0,"throttled_ms":0}],"warnings":[]}}
 ```
 
 | 成员 | 类型 | 出现时机 | 含义 |
@@ -424,9 +424,9 @@ Update: <available> available (running <version>); run [sudo ]peers update
 | `pid` | 整数 | 该状态带有进程号时 | 中继的进程号：`running`、`holding`、`starting` 与 `record_unreadable`。 |
 | `stale` | 布尔值 | 记录描述该中继时 | 记录是否已超过 30 秒未更新。 |
 | `detail` | 字符串 | `record_unreadable` | 记录读不出来的原因。 |
-| `record` | 对象 | 记录描述该中继时 | 记录中文字会显示的各字段，按[状态记录文件]({{< relref "docs/reference/files" >}})的字段名命名，另加 `warnings`、`usage` 与 `available_version`；只属于对外提供服务的中继的字段，在中继运行而不提供服务时略去，与文字一致。 |
+| `record` | 对象 | 记录描述该中继时 | 记录中文字会显示的各字段，另加 `obsolete_keys`、`config_error`、`users_error`、`warnings`、`usage` 与 `available_version`，按[状态记录文件]({{< relref "docs/reference/files" >}})的字段名命名；只属于对外提供服务的中继的字段，在中继运行而不提供服务时略去，与文字一致。 |
 
-`record.usage` 按记录顺序每个中继用户一项，成员名与状态记录文件一致；`record.warnings` 每条警告一项，给出 `code` 与 `message`。没有项目的列表写作 `[]`，值不适用的成员略去。
+`record.usage` 按记录顺序每个中继用户一项，成员名与状态记录文件一致；`record.warnings` 每条警告一项，给出 `code` 与 `message`。`record.obsolete_keys` 总是存在，给出采用的配置文件设置的不再使用的键，没有时写 `[]`；`record.config_error` 与 `record.users_error` 总是存在，给出磁盘上的配置文件或用户与密钥文件未被采用的原因，采用时为空。没有项目的列表写作 `[]`，其余值不适用的成员略去。
 
 中继未在运行或根本没有安装时，写出下面之一，标准错误为空，以退出码 1 结束：
 

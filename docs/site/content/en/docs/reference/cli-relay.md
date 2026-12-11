@@ -412,7 +412,7 @@ Text the relay supplies is printed with the same escapes as text the Broker supp
 With `--json`, the command writes one document instead of the text above, one compact line on standard output whose first member is `format` 1, under the rules the flag's paragraph gives above:
 
 ```json
-{"format":1,"service":"relay","level":"system","state":"running","pid":4242,"stale":false,"record":{"pid":4242,"version":"{{< release >}}","started_at":"2026-12-09T10:00:00Z","updated_at":"2026-12-09T10:05:00Z","listen":":17444","address":"relay.example.com:17444","tls":"self_signed","self_signed_not_after":"2027-03-03T00:00:00Z","users":2,"keys":3,"connections":5,"unauthenticated":1,"evictions":0,"registrations":4,"pending_dials":0,"relayed_connections":1,"max_relayed_connections":512,"throttled_connections":0,"relay_throttled_connections":0,"bytes_forwarded":1258291,"memory":{"per_relayed_connection":245760},"usage":[{"user":"alice","registrations":1,"relayed_connections":2,"control_connections":3,"bytes_sent":2048,"relayed_connections_opened":0,"throttled_ms":0}],"warnings":[]}}
+{"format":1,"service":"relay","level":"system","state":"running","pid":4242,"stale":false,"record":{"pid":4242,"version":"{{< release >}}","started_at":"2026-12-09T10:00:00Z","updated_at":"2026-12-09T10:05:00Z","listen":":17444","address":"relay.example.com:17444","tls":"self_signed","self_signed_not_after":"2027-03-03T00:00:00Z","obsolete_keys":[],"config_error":"","users_error":"","users":2,"keys":3,"connections":5,"unauthenticated":1,"evictions":0,"registrations":4,"pending_dials":0,"relayed_connections":1,"max_relayed_connections":512,"throttled_connections":0,"relay_throttled_connections":0,"bytes_forwarded":1258291,"memory":{"per_relayed_connection":245760},"usage":[{"user":"alice","registrations":1,"relayed_connections":2,"control_connections":3,"bytes_sent":2048,"relayed_connections_opened":0,"throttled_ms":0}],"warnings":[]}}
 ```
 
 | Member | Type | When present | Meaning |
@@ -424,9 +424,9 @@ With `--json`, the command writes one document instead of the text above, one co
 | `pid` | integer | when the state carries one | The relay's process id: `running`, `holding`, `starting` and `record_unreadable`. |
 | `stale` | boolean | while a record describes the relay | Whether the record is more than 30 seconds old. |
 | `detail` | string | `record_unreadable` | The reason the record cannot be read. |
-| `record` | object | while a record describes the relay | The record's fields the text shows, named as the [status record file]({{< relref "docs/reference/files" >}}) names them, with `warnings`, `usage` and `available_version`; the fields that belong only to a serving relay are left out for a holding one, as the text leaves them out. |
+| `record` | object | while a record describes the relay | The record's fields the text shows, plus `obsolete_keys`, `config_error`, `users_error`, `warnings`, `usage` and `available_version`, named as the [status record file]({{< relref "docs/reference/files" >}}) names them; the fields that belong only to a serving relay are left out for a holding one, as the text leaves them out. |
 
-`record.usage` is one item per relay user in the record's order, with the members the status record file names, and `record.warnings` is one item per warning with `code` and `message`. A list with no items is `[]`, and a member whose value does not apply is left out.
+`record.usage` is one item per relay user in the record's order, with the members the status record file names, and `record.warnings` is one item per warning with `code` and `message`. `record.obsolete_keys` is always present and lists the obsolete keys the adopted configuration file sets, `[]` when it sets none; `record.config_error` and `record.users_error` are always present and give why the configuration file or the users and keys file on disk is not adopted, empty while it is. A list with no items is `[]`, and any other member whose value does not apply is left out.
 
 A relay that is not running or not installed writes one of these documents, nothing to standard error and exits with code 1:
 
