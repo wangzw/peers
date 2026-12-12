@@ -42,12 +42,32 @@ func dockerfilePath() string {
 	return filepath.Join(filepath.Dir(file), "conformance.Dockerfile")
 }
 
+// conformanceImageLock serializes the image's inspect-and-build, so parallel
+// scenarios starting on a cold Docker daemon build it once instead of racing
+// to build the same content tag.
+var conformanceImageLock sync.Mutex
+
 // conformanceImage builds the scenario image through the content-tagged entry,
-// once per Docker daemon. The context the suite assembles holds nothing a Go
-// driver does not need; a later language adds its lock files there.
-func conformanceImage(t *testing.T) string {
-	t.Helper()
-	return driver.BuildImageContext(t, dockerfilePath(), t.TempDir(), "peers-conformance")
+// once per Docker daemon. The context holds the Python SDK's lock file, from
+// which the image fills its wheelhouse, so a changed lock file changes the
+// tag; the Go driver needs no context.
+func conformanceImage(tb testing.TB) string {
+	tb.Helper()
+	conformanceImageLock.Lock()
+	defer conformanceImageLock.Unlock()
+	root, err := moduleRoot()
+	if err != nil {
+		tb.Fatalf("locating the module root: %v", err)
+	}
+	contextDir := tb.TempDir()
+	lock, err := os.ReadFile(filepath.Join(root, "sdk/python/requirements-dev.txt"))
+	if err != nil {
+		tb.Fatalf("reading the Python SDK's lock file: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(contextDir, "requirements-dev.txt"), lock, 0o644); err != nil {
+		tb.Fatalf("writing the build context's lock file: %v", err)
+	}
+	return driver.BuildImageContext(tb, dockerfilePath(), contextDir, "peers-conformance")
 }
 
 // setupContainer builds the image, starts this scenario's container and copies

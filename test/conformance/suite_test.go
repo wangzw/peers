@@ -23,13 +23,14 @@ import (
 
 // language is the suite's extension point: its name as CONFORMANCE_LANGUAGES
 // spells it, a build step run once per run that yields a program directory on
-// the host, the driver's command relative to that directory, and the search
-// path entries the driver may have.
+// the host, the driver's command and arguments relative to that directory, and
+// the search path entries the driver may have, relative to it.
 type language struct {
 	name          string
 	driverCommand string
+	driverArgs    []string
 	pathEntries   []string
-	build         func(buildRequest) (string, error)
+	build         func(testing.TB, buildRequest) (string, error)
 
 	once sync.Once
 	dir  string
@@ -44,12 +45,16 @@ type buildRequest struct {
 	goarch string
 }
 
+// programPlaceholder is replaced by the program directory in a driver's
+// arguments and search path entries.
+const programPlaceholder = "{program}"
+
 // programDir returns the language's program directory, building it once per
 // run. A failure is returned with the build's output and fails every scenario
 // of that language while the others run.
-func (l *language) programDir(mode string) (string, error) {
+func (l *language) programDir(tb testing.TB, mode string) (string, error) {
 	l.once.Do(func() {
-		l.dir, l.err = l.build(buildRequest{mode: mode, goos: targetGOOS(mode), goarch: runtime.GOARCH})
+		l.dir, l.err = l.build(tb, buildRequest{mode: mode, goos: targetGOOS(mode), goarch: runtime.GOARCH})
 	})
 	return l.dir, l.err
 }
@@ -61,17 +66,19 @@ func targetGOOS(mode string) string {
 	return runtime.GOOS
 }
 
-// registeredLanguages lists the languages the suite knows. The conformance
-// skeleton registers Go only.
-var registeredLanguages = []*language{{
-	name:          "go",
-	driverCommand: "go-driver",
-	build:         buildGoDriver,
-}}
+// registeredLanguages lists the languages the suite knows.
+var registeredLanguages = []*language{
+	{
+		name:          "go",
+		driverCommand: "go-driver",
+		build:         buildGoDriver,
+	},
+	pythonLanguage,
+}
 
 // buildGoDriver builds the Go driver without peers_testenv for the target
 // platform and checks that it carries no test hook.
-func buildGoDriver(b buildRequest) (string, error) {
+func buildGoDriver(_ testing.TB, b buildRequest) (string, error) {
 	root, err := moduleRoot()
 	if err != nil {
 		return "", err
@@ -256,14 +263,16 @@ func newScenario(t *testing.T, lang *language) *scenario {
 	if run.mode == modeHost && os.Geteuid() == 0 {
 		t.Skipf("the host mode skips every scenario as root: peers-broker run as root is the system Broker (REQ-broker-config-118)")
 	}
-	if _, err := lang.programDir(run.mode); err != nil {
-		t.Fatalf("building the %s driver: %v", lang.name, err)
-	}
 	s := &scenario{t: t, lang: lang, mode: run.mode, copied: map[string]bool{}, uids: map[string]int{}}
 	if run.mode == modeContainer {
 		s.setupContainer()
 	} else {
 		s.setupHost()
+	}
+	// The image is built before the language's build step, so a Python build
+	// container can start from it and an image failure fails the scenario here.
+	if _, err := lang.programDir(t, run.mode); err != nil {
+		t.Fatalf("building the %s driver: %v", lang.name, err)
 	}
 	t.Cleanup(s.close)
 	return s
@@ -284,7 +293,7 @@ func (s *scenario) RequireContainer() {
 // EnsureLanguage returns the language's program directory in this scenario,
 // building and copying it on first use.
 func (s *scenario) EnsureLanguage(lang *language) (string, error) {
-	dir, err := lang.programDir(s.mode)
+	dir, err := lang.programDir(s.t, s.mode)
 	if err != nil {
 		return "", err
 	}
@@ -543,6 +552,7 @@ func forEachPair(t *testing.T, scenario string, fn func(*testing.T, *language, *
 func TestConformanceRunner(t *testing.T) {
 	t.Run("mode", testSelectMode)
 	t.Run("languages", testSelectLanguages)
+	t.Run("prebuilt wheel", testPrebuiltWheel)
 	t.Run("release binary", testCheckReleaseBinary)
 	t.Run("non-JSON line", testNonJSONDriver)
 	t.Run("protocol rules", testDriverProtocolRules)
@@ -585,10 +595,47 @@ func testSelectLanguages(t *testing.T) {
 	if err != nil || len(got) != 1 || got[0].name != "go" {
 		t.Errorf("selectLanguages(\"go\") = %v, %v; want go alone", got, err)
 	}
-	for _, value := range []string{"python", "go,python", "go,", "go,go", "bogus"} {
+	got, err = selectLanguages("python", registeredLanguages)
+	if err != nil || len(got) != 1 || got[0].name != "python" {
+		t.Errorf("selectLanguages(\"python\") = %v, %v; want python alone", got, err)
+	}
+	got, err = selectLanguages("go,python", registeredLanguages)
+	if err != nil || len(got) != 2 || got[0].name != "go" || got[1].name != "python" {
+		t.Errorf("selectLanguages(\"go,python\") = %v, %v; want go then python", got, err)
+	}
+	for _, value := range []string{"typescript", "go,", "go,go", "bogus"} {
 		if _, err := selectLanguages(value, registeredLanguages); err == nil {
 			t.Errorf("selectLanguages(%q) accepted the value, want an error", value)
 		}
+	}
+}
+
+// testPrebuiltWheel checks that a CONFORMANCE_PYTHON_WHEEL value is refused
+// before any scenario unless it names an absolute peers_sdk wheel.
+func testPrebuiltWheel(t *testing.T) {
+	if err := checkPrebuiltWheel(""); err != nil {
+		t.Errorf("checkPrebuiltWheel(\"\") = %v, want no error", err)
+	}
+	if err := checkPrebuiltWheel("peers_sdk-0.0.0.dev0-py3-none-any.whl"); err == nil {
+		t.Error("checkPrebuiltWheel accepted a relative path")
+	}
+	if err := checkPrebuiltWheel(filepath.Join(t.TempDir(), "peers_sdk-0.0.0.dev0-py3-none-any.whl")); err == nil {
+		t.Error("checkPrebuiltWheel accepted a missing file")
+	}
+	dir := t.TempDir()
+	notWheel := filepath.Join(dir, "peers_sdk-0.0.0.dev0-py3-none-any.whl.txt")
+	if err := os.WriteFile(notWheel, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkPrebuiltWheel(notWheel); err == nil {
+		t.Error("checkPrebuiltWheel accepted a file that is not a wheel")
+	}
+	wheel := filepath.Join(dir, "peers_sdk-0.0.0.dev0-py3-none-any.whl")
+	if err := os.WriteFile(wheel, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkPrebuiltWheel(wheel); err != nil {
+		t.Errorf("checkPrebuiltWheel(%q) = %v, want no error", wheel, err)
 	}
 }
 

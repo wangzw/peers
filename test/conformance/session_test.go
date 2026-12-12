@@ -70,6 +70,9 @@ func (s *scenario) StartDriver(lang *language, opts driverOptions) *driverHandle
 		s.t.Fatalf("preparing the %s driver: %v", lang.name, err)
 	}
 	argv := []string{filepath.Join(dir, lang.driverCommand)}
+	for _, arg := range lang.driverArgs {
+		argv = append(argv, strings.ReplaceAll(arg, programPlaceholder, dir))
+	}
 	if opts.Socket {
 		socket := s.brokerSocket
 		if socket == "" {
@@ -84,7 +87,7 @@ func (s *scenario) StartDriver(lang *language, opts driverOptions) *driverHandle
 	if account == "" {
 		account = "conformance"
 	}
-	path := driverPath(lang, "/usr/local/bin:/usr/bin:/bin")
+	path := driverPath(lang, dir, "/usr/local/bin:/usr/bin:/bin")
 	spec := launchSpec{
 		account: account,
 		home:    "/home/conformance",
@@ -97,7 +100,7 @@ func (s *scenario) StartDriver(lang *language, opts driverOptions) *driverHandle
 		spec = launchSpec{
 			home: home,
 			work: s.t.TempDir(),
-			env:  []string{"HOME=" + home, "PATH=" + driverPath(lang, "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")},
+			env:  []string{"HOME=" + home, "PATH=" + driverPath(lang, dir, "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")},
 			argv: argv,
 		}
 	}
@@ -150,13 +153,20 @@ func nonEmptyLines(text string) []string {
 	return lines
 }
 
-// driverPath is the language's search path entries followed by the runtime
-// entries every driver gets; it holds neither peers nor go.
-func driverPath(lang *language, base string) string {
-	if len(lang.pathEntries) == 0 {
-		return base
+// driverPath is the language's search path entries relative to its program
+// directory, followed by the runtime entries every driver gets; it holds
+// neither peers nor go.
+func driverPath(lang *language, program, base string) string {
+	entries := make([]string, 0, len(lang.pathEntries)+1)
+	for _, entry := range lang.pathEntries {
+		if filepath.IsAbs(entry) {
+			entries = append(entries, entry)
+		} else {
+			entries = append(entries, filepath.Join(program, entry))
+		}
 	}
-	return strings.Join(lang.pathEntries, ":") + ":" + base
+	entries = append(entries, base)
+	return strings.Join(entries, ":")
 }
 
 // StartRawDriver starts an arbitrary program with the line protocol's pipes,

@@ -50,6 +50,9 @@ func loadSettings() (settings, error) {
 	if err != nil {
 		return settings{}, err
 	}
+	if err := checkPrebuiltWheel(os.Getenv("CONFORMANCE_PYTHON_WHEEL")); err != nil {
+		return settings{}, err
+	}
 	return settings{mode: mode, languages: languages}, nil
 }
 
