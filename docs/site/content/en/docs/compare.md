@@ -3,7 +3,7 @@ title: Compared with other options
 linkTitle: Comparison
 weight: 7
 faq: true
-description: "How peers differs from the local messaging a coding agent already has in Claude Code, Codex and opencode, from Remote Control and from other single-machine and cross-machine messaging tools, and when to use one of those instead."
+description: "How peers differs from the local messaging a coding agent already has in Claude Code, Codex and opencode, from Remote Control, Claude Code agent teams and subagents, and from other single-machine and cross-machine messaging tools, and when to use one of those instead."
 ---
 
 `peers` is cross-host, agent-to-agent messaging between coding agent sessions. The table gives the short answer for each option; the sections below take one option at a time and link the page that explains it, and the last section says when an alternative is the better choice.
@@ -12,6 +12,7 @@ description: "How peers differs from the local messaging a coding agent already 
 |---|---|---|---|---|---|
 | Claude Code cross-session messaging | Your own Claude Code sessions | Only through Remote Control | No | For other machines, yes | All your sessions are on one machine |
 | Remote Control | claude.ai/code or the Claude app to a session on your machine | Yes, as a remote terminal | No | While connected, the transcript is stored there | You want to drive a session from a browser or phone |
+| Claude Code subagents and agent teams | Subagents inside one session; a lead and the teammates it spawns | Not described; team state is local files | Not described; teammates are Claude Code instances | Not stated | The work splits inside one session you supervise |
 | Single-machine messaging tools (claude-peers-mcp, agmsg, MCP Agent Mail, agent-message) | Agent sessions on one machine | No; agent-message only through a directory you sync | claude-peers-mcp: no; the others: yes | No | All your sessions are on one machine, or a message must wait for a session that is not running |
 | `codex queue` | Codex threads in one Codex home on one machine | No | No | No | All your sessions are local Codex |
 | opencode synthetic route | opencode sessions in the account's local service | No | No | No | All your sessions are local opencode |
@@ -30,9 +31,15 @@ Checked on 2026-12-08.
 
 Remote Control connects claude.ai/code or the Claude mobile app to a session that keeps running on your machine, so you can drive it from a browser or phone, and while it is connected the session's transcript is stored on Anthropic's servers. `peers` gives you no remote terminal: it lets agent sessions on different hosts exchange tasks and replies, and their messages do not pass through Anthropic. Use Remote Control when you want to operate a session remotely, and `peers` when sessions on different machines should work together.
 
-[Remote Control](https://code.claude.com/docs/en/remote-control) connects claude.ai/code or the Claude mobile app to a session that keeps running on your machine. The session makes only outbound HTTPS requests and opens no inbound port, [Remote Control](https://code.claude.com/docs/en/remote-control) says. While it is connected, the session's transcript is stored on Anthropic's servers, per [Remote Control](https://code.claude.com/docs/en/remote-control). [Remote Control](https://code.claude.com/docs/en/remote-control) needs a claude.ai sign-in on a Pro, Max, Ultra, Team or Enterprise plan, and on Team and Enterprise an Owner must first turn it on; the page says API keys are not supported.
+See [Claude Code Remote Control and peers]({{< relref "/docs/remote-control" >}}).
 
-Checked on 2026-12-08.
+## How is `peers` different from Claude Code agent teams and subagents?
+
+Claude Code's [subagents](https://code.claude.com/docs/en/sub-agents) run in their own context window inside a single session, with a custom system prompt, specific tool access and your permission rules, and return a result to their caller; by default a subagent can spawn subagents of its own, up to three layers below the main conversation. [Agent teams](https://code.claude.com/docs/en/agent-teams) are experimental and disabled by default; setting `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1` enables them. A team is one lead session plus the teammates it spawns, and each teammate is a separate Claude Code instance with its own context window. Teammates communicate through a mailbox, a JSON file per agent at `~/.claude/teams/{team-name}/inboxes/{agent-name}.json`, and a team is scoped to one session: a session has exactly one team, a team is not shared across sessions, and teammates cannot spawn their own teammates. [Cross-session messaging](https://code.claude.com/docs/en/cross-session-messaging) says structured agent team protocol messages stay within a team.
+
+`peers` deals in sessions registered with a Broker, not in subagents or teams: a Claude Code subagent calls the `peers` tools under its main session's identity and gets no agent of its own (see [Agents]({{< relref "/docs/concepts/agents" >}})). What `peers` adds is reach between sessions on different hosts, and between sessions of different agent programs, through paired Brokers.
+
+Checked on 2026-12-12.
 
 ## How is `peers` different from single-machine messaging tools?
 
@@ -76,7 +83,7 @@ Checked on 2026-12-12.
 
 ## What does `peers` add to these?
 
-`peers` adds cross-host reach: two paired hosts, which may belong to different people, exchange messages through their Brokers, directly or through a relay, without Anthropic's servers in between. It also spans agent programs, so a Claude Code session can hand a task to a Codex or opencode session on another host. The options above stay within one machine or one provider's infrastructure.
+`peers` adds cross-host reach: two paired hosts, which may belong to different people, exchange messages through their Brokers, directly or through a relay, without Anthropic's servers in between. It also spans agent programs, so a Claude Code session can hand a task to a Codex or opencode session on another host.
 
 `peers` connects two paired hosts, which may belong to different people; messages pass between the two hosts' Brokers, not through Anthropic's servers (see the [overview]({{< relref "/docs" >}})). Brokers connect directly, or through one relay when neither host can reach the other, such as when both are behind NAT, and there is no central registry (see [Links]({{< relref "/docs/concepts/links" >}}) and [Relay]({{< relref "/docs/concepts/relay" >}})).
 

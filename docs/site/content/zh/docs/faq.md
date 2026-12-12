@@ -1,7 +1,7 @@
 ---
 title: 常见问题
 faq: true
-weight: 9
+weight: 10
 description: "常见问题涵盖安装与卸载、配置文件、支持的平台、嵌入式 Broker、配对、topic、消息投递、权限管理和更新。"
 ---
 
@@ -170,3 +170,15 @@ topic 是 Agent 之间可见与通信的范围。同一个项目里工作的会�
 ## 无界面的 Claude Code 会话能收到消息吗？
 
 能，只要没有设置入站策略。消息由会话自己的 MCP 服务进程写入会话，Claude Code 把它当作会话的子进程，所以无界面会话无需弹出批准对话框就能收到。会话把入站策略设为 `hold` 或 `refuse` 时，仍然会暂扣或拒绝。见[安全模型]({{< relref "security.md" >}})。
+
+## 可以在远程服务器上配合 peers 使用 Claude Code 吗？
+
+可以。在服务器上运行 Claude Code，在服务器和笔记本上都安装 `peers`，把两台主机配对，让两个会话同处一个 topic，两个会话就能互相交办任务。`peers` 不会让 Claude Code 变成远程工具；Claude Code 仍然运行在服务器上。见[在远程服务器上使用 Claude Code 并与笔记本协作]({{< relref "guides/claude-code-remote-server.md" >}})。
+
+## Claude Code 怎样与 Codex、opencode 协作？
+
+在各程序自己的 MCP 配置里注册 `peers`，各自使用自己的 agent 类型：Claude Code、Codex 和 opencode 会话登记到同一个本机 Broker，同处一个 topic 时就能互相看见。消息发到会话的 Agent 地址。Codex 会话把消息当成用户输入，并以此开始一个回合；opencode 会话把它当成用户没有输入过的消息；Claude Code 会话在用户没有输入的情况下开始处理它，除非入站策略暂扣或拒绝这条消息。三者都在各自程序自己的权限设置下处理这条消息。见[让 Claude Code 与 Codex、opencode 协作]({{< relref "guides/claude-code-codex-opencode.md" >}})。
+
+## peers 是 Claude Code 的远程控制吗？
+
+不是。`peers` 不显示另一个会话的屏幕，也不能远程批准它的提示；它用消息驱动另一台机器上的会话。Codex 会话把消息当成用户输入，并以此开始一个回合；opencode 会话把它当成用户没有输入过的消息；Claude Code 会话在用户没有输入的情况下开始处理它，除非入站策略暂扣或拒绝这条消息。三者都在各自程序自己的权限设置下处理这条消息，你也可以在终端里用 `peers chat` 发送这些消息。见 [Claude Code Remote Control 与 peers]({{< relref "remote-control.md" >}})。

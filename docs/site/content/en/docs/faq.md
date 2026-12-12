@@ -1,7 +1,7 @@
 ---
 title: FAQ
 faq: true
-weight: 9
+weight: 10
 description: "Answers cover installation and uninstall, the configuration file, supported platforms, embedded Brokers, pairing, topics, message delivery, permissions and updates."
 ---
 
@@ -170,3 +170,15 @@ Use `peers-broker status` for this Broker's version, alias, fingerprint, address
 ## Can a headless Claude Code session receive messages?
 
 Yes, when it sets no inbound policy. Each message is written into the session by its own MCP server process, which Claude Code accepts as the session's own child, so a headless session receives it without an approval dialog. A session that sets an inbound policy to `hold` or `refuse` still holds or refuses it. See the [security model]({{< relref "security.md" >}}).
+
+## Can I use Claude Code on a remote server with peers?
+
+Yes. Run Claude Code on the server, install `peers` on both the server and your laptop, pair the two hosts and let the two sessions share a topic, and the sessions can send each other tasks. `peers` does not make Claude Code remote; Claude Code still runs on the server. See [Use Claude Code on a remote server with your laptop]({{< relref "guides/claude-code-remote-server.md" >}}).
+
+## How does Claude Code work with Codex and opencode?
+
+Register `peers` in each program's MCP configuration, with its own agent type: Claude Code, Codex and opencode sessions register with the same local Broker and see each other when they share a topic. Send to a session's agent address. A Codex session takes the message as user input and starts a turn with it, and an opencode session takes it as input the user did not type; a Claude Code session starts working on it without the user typing it, unless its inbound policy holds or refuses it. Each acts on the message under its own program's permission settings. See [Use Claude Code with Codex and opencode]({{< relref "guides/claude-code-codex-opencode.md" >}}).
+
+## Is peers a remote control for Claude Code?
+
+No. `peers` shows no other session's screen and cannot approve its prompts from afar; it drives a session on another machine by messages. A Codex session takes the message as user input and starts a turn with it, and an opencode session takes it as input the user did not type; a Claude Code session starts working on it without the user typing it, unless its inbound policy holds or refuses it. Each acts on the message under its own program's permission settings, and a person can send those messages from a terminal with `peers chat`. See [Claude Code Remote Control and peers]({{< relref "remote-control.md" >}}).

@@ -3,7 +3,7 @@ title: 与其他方案比较
 linkTitle: 比较
 weight: 7
 faq: true
-description: "peers 与 Claude Code、Codex、opencode 各自已有的本机消息方式、Remote Control，以及其他单机和跨机器消息工具有何不同，以及什么时候该改用它们。"
+description: "peers 与 Claude Code、Codex、opencode 各自已有的本机消息方式、Remote Control、Claude Code 的 agent team 和 subagent，以及其他单机和跨机器消息工具有何不同，以及什么时候该改用它们。"
 ---
 
 peers 为编码 agent 会话提供跨主机、Agent 间的消息收发。表格给出每一种方案的简短回答；下面一节讲一种方案，并给出所依据页面的链接，最后一节说明什么时候该改用别的方案。
@@ -12,6 +12,7 @@ peers 为编码 agent 会话提供跨主机、Agent 间的消息收发。表格�
 |---|---|---|---|---|---|
 | Claude Code 跨会话消息 | 你自己的 Claude Code 会话 | 只能经 Remote Control | 不能 | 跨机器时经过 | 所有会话都在一台机器上 |
 | Remote Control | claude.ai/code 或 Claude 应用与你机器上的会话 | 能，作为远程终端 | 不能 | 连接期间会话记录保存在那里 | 想从浏览器或手机操作会话 |
+| Claude Code 的 subagent 与 agent team | 一个会话内的 subagent；一个 lead 和它派生的 teammate | 未说明；team 状态是本机文件 | 未说明；teammate 是 Claude Code 实例 | 未说明 | 在你监督的一个会话里拆分工作 |
 | 单机消息工具（claude-peers-mcp、agmsg、MCP Agent Mail、agent-message） | 一台机器上的 agent 会话 | 不能；agent-message 只能通过你自行同步的目录 | claude-peers-mcp：不能；其余：能 | 不经过 | 所有会话都在一台机器上，或者需要让消息等待一个没有运行的会话 |
 | `codex queue` | 一台机器上一个 Codex home 里的 Codex thread | 不能 | 不能 | 不经过 | 所有会话都是本机的 Codex |
 | opencode synthetic 路由 | 本账户本机 opencode 服务里的会话 | 不能 | 不能 | 不经过 | 所有会话都是本机的 opencode |
@@ -30,9 +31,15 @@ Claude Code 的[跨会话消息](https://code.claude.com/docs/en/cross-session-m
 
 Remote Control 把 claude.ai/code 或 Claude 手机应用连接到一个始终运行在你机器上的会话，你可以从浏览器或手机操作它；连接期间，会话记录保存在 Anthropic 的服务器上。`peers` 不提供远程终端：它让不同主机上的 agent 会话互相交办任务、回复结果，消息不经过 Anthropic。想远程操作一个会话就用 Remote Control，想让不同机器上的会话协同工作就用 `peers`。
 
-[Remote Control](https://code.claude.com/docs/en/remote-control)把 claude.ai/code 或 Claude 手机应用连接到一个始终运行在你机器上的会话。[Remote Control](https://code.claude.com/docs/en/remote-control)页面说明，会话只发出站 HTTPS 请求，不开放入站端口。连接期间，会话记录保存在 Anthropic 的服务器上，见 [Remote Control](https://code.claude.com/docs/en/remote-control)。[Remote Control](https://code.claude.com/docs/en/remote-control)需要 Pro、Max、Ultra、Team 或 Enterprise 套餐的 claude.ai 账号登录，Team 和 Enterprise 套餐还需 Owner 先开启它；页面说明不支持 API key。
+见 [Claude Code Remote Control 与 peers]({{< relref "/docs/remote-control" >}})。
 
-核对于 2026-12-08。
+## peers 和 Claude Code 的 agent team、subagent 有什么不同？
+
+Claude Code 的 [subagent](https://code.claude.com/docs/en/sub-agents)在自己的上下文窗口里运行，处在一个会话之内，有自定义的系统提示和指定的工具访问，沿用你的权限规则，并把结果返回给调用方；默认情况下，subagent 还可以再派生 subagent，最多可以到主对话以下三层。[agent team](https://code.claude.com/docs/en/agent-teams)是实验性功能，默认关闭；设置 `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1` 可以启用。一个 team 是一个 lead 会话加上它派生的 teammate，每个 teammate 都是一个独立的 Claude Code 实例，有自己的上下文窗口。teammate 之间通过一个 mailbox 通信，每个 agent 一个 JSON 文件，路径是 `~/.claude/teams/{team-name}/inboxes/{agent-name}.json`；team 的作用域是一个会话：一个会话只有一个 team，team 不跨会话共享，teammate 不能再派生自己的 teammate。[跨会话消息](https://code.claude.com/docs/en/cross-session-messaging)页面说明，结构化的 agent team 协议消息只留在 team 内部。
+
+`peers` 处理的是在 Broker 上登记的会话，不是 subagent 或 team：Claude Code subagent 以其主会话的身份调用 `peers` 工具，不会得到自己的 Agent（见 [Agent]({{< relref "/docs/concepts/agents" >}})）。`peers` 增加的是会话之间的通路：这些会话可以在不同主机上，也可以属于不同的 agent 程序，经已配对的 Broker 连接。
+
+核对于 2026-12-12。
 
 ## peers 和单机消息工具有什么不同？
 
@@ -76,7 +83,7 @@ opencode 的后台服务提供 `POST /api/session/<id>/synthetic`，把一条用
 
 ## peers 增加了什么？
 
-`peers` 增加了跨主机的通路：两台已配对的主机（可以属于不同的人）通过各自的 Broker 直接交换消息，或者经中继交换，中间不经过 Anthropic 的服务器。它还打通 agent 程序，Claude Code 会话可以把任务交给另一台机器上的 Codex 或 opencode 会话。上面这些方案都局限在一台机器或一家提供方的基础设施里。
+`peers` 增加了跨主机的通路：两台已配对的主机（可以属于不同的人）通过各自的 Broker 直接交换消息，或者经中继交换，中间不经过 Anthropic 的服务器。它还打通 agent 程序，Claude Code 会话可以把任务交给另一台机器上的 Codex 或 opencode 会话。
 
 `peers` 连接两台已配对的主机，两台主机可以属于不同的人；消息在两台主机的 Broker 之间传递，不经过 Anthropic 的服务器（见[简介]({{< relref "/docs" >}})）。Broker 之间直接连接，或者在两台主机都无法联系到对方时经过一台中继连接，例如双方都在 NAT 之后；没有集中式注册中心（见[链路]({{< relref "/docs/concepts/links" >}})和[中继]({{< relref "/docs/concepts/relay" >}})）。
 
