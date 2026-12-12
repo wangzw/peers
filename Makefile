@@ -225,6 +225,7 @@ gen:
 _gen:
 	buf generate
 	bash scripts/gen-man.sh
+	go run ./scripts/gen-sdk-unicode -python sdk/python/src/peers/_unicode_tables.py
 
 # Regenerate the artifacts and fail when the working tree does not already
 # contain exactly that output. scripts/gen-check.sh owns the comparison: it
