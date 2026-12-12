@@ -74,6 +74,9 @@ extend-exclude = [
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "ASYNC", "RUF"]
+# The contract's texts are long single-line strings; ruff format owns the code.
+# A `timeout` parameter is the seam the time-bound tests read.
+ignore = ["E501", "ASYNC109"]
 
 [tool.mypy]
 python_version = "3.11"
@@ -105,4 +108,5 @@ omit = [
 
 [tool.coverage.report]
 fail_under = 90
+precision = 2
 show_missing = true
