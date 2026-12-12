@@ -194,6 +194,8 @@ func accountingComment(p string) string {
 		return "e2e-shards-check: " + p
 	case strings.HasPrefix(p, "test/conformance/"):
 		return "make test-conformance: " + p
+	case strings.HasPrefix(p, "sdk/python/"):
+		return "make sdk-check; make test-conformance CONFORMANCE_LANGUAGES=python: " + p
 	}
 	return "no rule maps " + p
 }
