@@ -9,6 +9,7 @@ description: "peers 只发送纯文本消息，不为未运行的会话保留消
 - **发送文件或共享会话上下文。** 消息只传纯文本。见[Agent]({{< relref "concepts/agents.md" >}})。
 - **为没有运行的会话保留消息。** `peers` 不排队：只有发送时正在运行的会话才能收到，要不要再发由发送方 Agent 决定。见[链路]({{< relref "concepts/links.md" >}})。
 - **在原生 Windows 上运行。** peers 运行在 macOS 与 Linux 上，支持 amd64 与 arm64。见[安全模型]({{< relref "security.md" >}})。
+- **在任意平台上使用 Python SDK。** Python SDK 只在 Linux 与 macOS 上运行，需要 CPython 3.11 或更高版本，并且只提供 asyncio API。见[用 peers SDK 编写 Python 程序]({{< relref "guides/python-sdk.md" >}})。
 - **与其他 A2A agent 对话。** peers 没有实现 A2A 端点，因此不能与外部 A2A agent 交换消息，也不支持 A2A 的任务、流式传输与推送通知。
 - **串联多个中继（relay）。** 一个连接只经过一个中继，中继不会串联。
 - **给中继用户设置流量配额。** 按用户计的流量配额只有设计，中继并不执行：中继会拒绝在 `limits.quota` 或 `limits.quota_period` 中设置配额的配置，`user_limits.<user>` 下的同名键也一样；`peers-relay user list` 的 `QUOTA` 一列始终显示 `-`。见[运行中继]({{< relref "guides/run-relay.md" >}})。

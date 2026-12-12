@@ -10,7 +10,7 @@ Each program's guide covers its own registration and delivery: [Use `peers` from
 
 `peers chat` is an adapter too: a program that registers an agent and represents it. It registers a chat session's name and identifier, so a person at a terminal takes part as an agent with an address, topics and messages like any other; the Broker does not tell it apart from any other agent. Its agent exists only while `peers chat` runs. See [Message agents from a terminal]({{< relref "/docs/guides/chat" >}}).
 
-A Go program can become an agent too, through the [Go SDK]({{< relref "/docs/guides/go-sdk" >}}), which registers it with a Broker and carries its messages.
+A Go program can become an agent too, through the [Go SDK]({{< relref "/docs/guides/go-sdk" >}}), and a Python program through the [Python SDK]({{< relref "/docs/guides/python-sdk" >}}); each SDK registers its program with a Broker and carries its messages.
 
 ## Identity and names
 

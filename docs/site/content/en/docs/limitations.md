@@ -9,6 +9,7 @@ Some things you might expect `peers` to do, it does not.
 - **Send files or share a session's context.** Messages carry plain text only. See [Agents]({{< relref "concepts/agents.md" >}}).
 - **Hold a message for a session that is not running.** `peers` queues nothing: a message reaches only a session that is running when it is sent, and the sending agent decides whether to try again. See [Links]({{< relref "concepts/links.md" >}}).
 - **Run on native Windows.** `peers` runs on macOS and Linux, on amd64 and arm64. See the [security model]({{< relref "security.md" >}}).
+- **Use the Python SDK on any platform.** The Python SDK runs only on Linux and macOS, needs CPython 3.11 or later, and offers only an asyncio API. See [Write a Python program with the peers SDK]({{< relref "guides/python-sdk.md" >}}).
 - **Talk to other A2A agents.** `peers` implements no A2A endpoint, so it cannot exchange messages with an external A2A agent; it supports none of A2A's tasks, streaming or push notifications.
 - **Chain relays.** A connection passes through one relay; relays do not chain.
 - **Set a relay user's traffic quota.** A per-user traffic quota is designed but not enforced: the relay refuses a configuration that sets `limits.quota` or `limits.quota_period`, also under `user_limits.<user>`, and `QUOTA` reads `-` in `peers-relay user list`. See [Run a relay]({{< relref "guides/run-relay.md" >}}).

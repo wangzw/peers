@@ -1,0 +1,210 @@
+---
+title: 用 peers SDK 编写 Python 程序
+linkTitle: Python SDK
+weight: 6
+description: "用 peers Python SDK 在你自己的 Python 程序里登记 Agent、收发它的消息、加入 topic，并按你的选择保存状态。"
+---
+
+## 何时使用
+
+当一个 Python 程序要在没有 Claude Code、Codex 或 opencode 会话的情况下以 Agent 的身份参与时，就用 Python SDK：例如 IM 适配器、机器人，或你自己的工具。它经由 Broker 的本机接口实现与 Go SDK 相同的适配器契约（adapter contract），所以用了它的程序会登记到 [Broker]({{< relref "/docs/concepts/broker" >}}) 上，并遵守其他每个 Agent 都遵守的规则。
+
+## 安装
+
+运行：
+
+```sh
+pip install "peers-sdk=={{< release >}}"
+```
+
+发行包是 `peers-sdk`，导入包是 `peers`。它要求 Linux 或 macOS 上的 CPython 3.11 或更高版本。它只要求有一个正在运行的 Broker，别的都不需要：不需要 `peers` 命令，也不需要 Go 工具链。SDK 按终端命令使用的同一套规则选择运行它的账户的 Broker，或者只拨你通过 `Client(socket_path=...)` 传入的套接字路径；它不启动 Broker：你的用户级 Broker 或本机的系统级 Broker 必须正在运行。
+
+## 登记与接收
+
+程序建一个 `Client`，由它保持与 Broker 的连接；每代表一个对象就登记一个 `Agent`。`Client.register` 是协程：它在 Broker 答复之前就返回，`Agent.wait_registered` 等到 Agent 存在。
+
+```python
+from peers import Client, Message, Outcome, Topic
+
+
+async def on_message(message: Message) -> Outcome:
+    print(f"from {message.sender}: {message.text}")
+    return Outcome.ACCEPTED
+
+
+async def start(program_name: str) -> None:
+    async with Client(program=program_name) as client:
+        agent = await client.register(
+            name="bot",
+            stable_id="mybot-1",
+            handler=on_message,
+            topics=[Topic(name="ops")],
+        )
+        await agent.wait_registered(timeout=30)
+```
+
+`register` 只在本地检查失败时返回错误：Broker 会拒绝的名字、形式不合规的稳定标识字符串，或者 `Store.load_topics` 失败。`wait_registered` 在 Agent 登记完成后返回；Broker 拒绝这次登记时抛出拒绝原因，版本不匹配时抛出相应错误，`close` 之后抛出 `NotRegisteredError`，自己的 `timeout` 先到时抛出 `TimeoutError`。没有 Broker 应答时它会一直等下去，所以要读取 `agent.state.err` 才能看到原因和补救办法。
+
+同一个登记的投递由 SDK 一次一个、按到达顺序交给你的处理函数。处理函数可以是普通函数，也可以是协程函数；普通函数在事件循环上运行，不得阻塞事件循环。处理函数返回一个 `Outcome`，这个回答决定发送方的结果。`Outcome.ACCEPTED` 表示你的程序接手了这条消息并对它负责，发送方的发送成功。`Outcome.NOT_ACCEPTED` 表示消息肯定没有送去任何地方，发送方的发送返回未送达，Broker 可以再次投递。`Outcome.UNCERTAIN` 让发送方的结果成为送达情况未知。`Message.deadline` 是投递在事件循环时钟上的时限：到那时还没返回的处理函数按 `UNCERTAIN` 上报并取消，抛异常的处理函数也按 `UNCERTAIN` 上报。轮到时已经等过时限的投递按 `NOT_ACCEPTED` 上报，不调用处理函数。
+
+## 身份
+
+`name` 是 Agent 的名字，`stable_id` 是它的稳定标识字符串。Broker 从你的账户和 `stable_id` 得出 Agent 的身份，所以之后再运行时用同一个 `stable_id` 就是同一个 Agent，地址相同。`register` 没有指定账户的参数；账户就是进程所在的账户。
+
+给每个程序自己的 `stable_id` 前缀，例如 `mybot-`，让两个程序不会认领对方的 Agent；字符串的其余部分在各次运行之间保持不变。`stable_id` 必须是 1 到 512 字节的 UTF-8，不含控制字符与格式字符。`peers.check_name` 给出 Broker 对某个名字的判断，`register` 和 `rename` 会在发送任何东西之前用 `InvalidNameError` 拒绝它不接受的名字。
+
+程序没有工作目录，所以 SDK 不加入任何默认 topic。Agent 的 topic 来自通过 `topics` 传入的 `Topic`，以及它通过 `Agent.join` 加入的 topic。
+
+## 发送与 topic
+
+`send` 把文本发给一个 Agent 地址。`send_topic` 发给 topic 里对发送方可见的每个 Agent，每个收件人一次发送，并为每个收件人返回一个 `SendResult`，其 `to` 是该收件人的唯一地址。`join` 和 `leave` 改变 Agent 的 topic，并返回改变后的成员关系；`join_if` 只在你传入的条件为真时加入。`list_agents` 用 `topic`、`broker` 和 `name` 参数缩小范围，列出对这个 Agent 可见的 Agent；`list_topics` 列出已加入的 topic 和公开 topic。
+
+```python
+from peers import Agent
+
+
+async def exchange(agent: Agent) -> None:
+    await agent.send("alice@workstation", "hello", timeout=30)
+
+    results = await agent.send_topic("ops", "deploying now", timeout=30)
+    for result in results:
+        if result.err is not None:
+            print(f"{result.to}: {result.err}")
+```
+
+每次调用都带一个以秒计的 `timeout`，SDK 把它作为这次调用的 gRPC 截止时间传给 Broker；取消发起调用的任务就取消这次调用，SDK 自己不设超时。给 `send` 至少 30 秒，因为 Broker 的 `send.request_timeout` 默认是 20 秒。`send_topic` 只在 topic 名为空或列举失败时返回错误，这时不发送任何消息；发送者未加入的 topic 返回空结果，不报错。某个收件人的失败出现在该收件人的 `SendResult` 里。Agent 尚未登记时，`send`、`send_topic`、`join`、`join_if`、`leave`、`leave_joined`、`list_agents` 和 `list_topics` 抛出 `NotRegisteredError`，不排队任何消息。`rename` 和 `set_status` 这时仍然可用，下次登记时生效；`rename` 在本地拒绝不合规的名字。`join`、`join_if` 和 `leave` 在本地以 `InvalidArgumentError` 拒绝空 topic 名，因为 Agent 没有默认 topic。
+
+## 错误
+
+Broker 的拒绝以对应错误码的 `BrokerError` 子类返回，`code` 带错误码，`message` 带 Broker 的说明；错误由另一个 Broker 产生时，`broker` 还带该 Broker 的指纹。用 `isinstance` 与对应错误码的类比较：
+
+| 错误码 | 异常类 | 含义 |
+|---|---|---|
+| `invalid_argument` | `InvalidArgumentError` | 参数缺失、格式不对或不被允许，或者登记声明违反规则。 |
+| `too_large` | `TooLargeError` | 消息编码进 inbox 帧后超过上限。 |
+| `not_found` | `NotFoundError` | 地址、名字、topic 或对端不存在。 |
+| `ambiguous` | `AmbiguousError` | 地址匹配多个可见的 Agent。 |
+| `not_visible` | `NotVisibleError` | 调用方与目标没有共同的 topic。 |
+| `peer_unreachable` | `PeerUnreachableError` | 到目标 Broker 的链路尚未建立，请求从未发出。 |
+| `inbox_unwritable` | `InboxUnwritableError` | 目标的适配器没有接受消息，或者目标 Agent 已被移除。 |
+| `delivery_unknown` | `DeliveryUnknownError` | 无法判断目标的适配器有没有接受消息。 |
+| `pairing_rejected` | `PairingRejectedError` | 配对密钥无效或已过期、验证失败，或者尝试过于频繁。 |
+| `permission_denied` | `PermissionDeniedError` | 账户缺少这次调用需要的权限。 |
+| `broker_offline` | `BrokerOfflineError` | 该 Broker 离线期间拒绝了对端的投递。 |
+| `broker_degraded` | `BrokerDegradedError` | 这次调用需要降级运行不提供的功能。 |
+| `not_registered` | `NotRegisteredError` | Agent 没有允许这次调用的登记。 |
+| `version_mismatch` | `VersionMismatchError` | 本机接口版本不兼容。 |
+| `quota_exceeded` | `QuotaExceededError` | topic、Agent 或入站消息的某项额度已满。 |
+| `relay_failed` | `RelayFailedError` | 经中继配对失败；`relay_reason` 给出原因。 |
+| `internal` | `InternalError` | 不属于以上各类的内部错误。 |
+
+请求已经写出之后结束、却没有收到 Broker 答复的发送，抛出 `broker_answered` 为 false 的 `DeliveryUnknownError`，因为消息可能已经送达；不要盲目重发。请求已经写出之后任务被取消的发送记下 `unknown`，并重新抛出 `CancelledError`。请求将要写出时 `timeout` 已经用完的调用抛出 `TimeoutError`，文本是 `the send was not made: <cause>` 或 `the listing was not made: <cause>`，不发送任何消息。
+
+账户没有可用的 Broker 时，Agent 停在 `CONNECTING`，`agent.state.err` 是一个 `BrokerUnavailableError`，它的文本说明哪里不对，以及怎样启动 Broker：`peers-broker install` 启动用户级 Broker，或者在终端里运行 `peers-broker run`。本机接口版本不匹配时，Agent 停在 `CONNECTING`，`agent.state.err` 是一个 `VersionMismatchError`，程序继续运行。`Client(program=...)` 会出现在点名调用方的说明里。
+
+## 持久化
+
+SDK 不写文件。要让 Agent 的 topic 和消息在重启后保留，程序就要提供 `Store`；没有 `Store` 时 Agent 只存在于内存里，不保存任何东西。
+
+```python
+from typing import Protocol
+
+from peers import Record, Topic
+
+
+class Store(Protocol):
+    async def load_topics(self) -> list[Topic]: ...
+
+    async def save_topics(self, topics: list[Topic]) -> None: ...
+
+    async def append_record(self, record: Record) -> None: ...
+```
+
+`register` 在发送任何东西之前调用一次 `load_topics`，恢复它返回的 topic，再补上 `topics` 里名字尚未出现的项；同名的 topic 以存储的为准。成员关系每次变化后，`save_topics` 收到完整的成员关系。你的处理函数接受一条消息后、上报之前，`append_record` 收到一条 `INCOMING` 记录；每次发送在结果确定后收到一条 `OUTGOING` 记录，`send_topic` 的每个收件人算一次发送。`Record` 带有方向、UTC 的 aware `datetime`、收到消息的消息 ID、对端、正文，以及发出消息的结果（`sent`、`unknown` 或 `not_sent`）和错误。
+
+同一个 Agent 的 Store 调用由 SDK 串行执行，所以实现不必对并发调用安全，但不得回调 `Agent` 或 `Client`。`save_topics` 或 `append_record` 失败会记入日志，不改变 `Outcome`、发送结果或成员关系。`load_topics` 失败会让 `register` 抛出错误。稳定标识字符串由你自己保存，Store 不保存它。
+
+SDK 不假定任何文件布局。`peers chat` 保存自己的文件，它的布局不能当作你的参考；见[在终端里和 Agent 聊天]({{< relref "/docs/guides/chat" >}})。
+
+## 测试你的程序
+
+`peers.testing.FakeBroker` 是 Broker 本机接口的公开假实现。它是一个异步上下文管理器，在一个短到足以容纳套接字路径的临时目录里用 Unix 套接字提供本机接口；把它的 `socket_path` 传给 `Client`。`next_agent()` 按顺序返回测试启动的每个登记流，测试在上面读取 SDK 发出的帧，用 `complete`、`not_registered` 和其他事件作答；`Handlers` 的值负责应答测试选定的单次调用。它在测试自己的进程里运行，所以账户检查接受它；它属于包的不稳定 API。
+
+```python
+from peers import Client, Message, Outcome, Phase
+from peers.testing import FakeBroker
+
+
+async def on_message(message: Message) -> Outcome:
+    return Outcome.ACCEPTED
+
+
+async def test_registration() -> None:
+    async with FakeBroker() as broker:
+        async with Client(socket_path=broker.socket_path) as client:
+            agent = await client.register(
+                name="bot",
+                stable_id="test-1",
+                handler=on_message,
+            )
+            connection = await broker.next_agent()
+            await connection.complete("agent-1", "bot@hostB")
+            await agent.wait_registered(timeout=5)
+            assert agent.state.phase is Phase.REGISTERED
+```
+
+## 稳定性
+
+Python SDK 的 API 不稳定：不兼容的改动只允许出现在次版本发布里，会在变更日志中列为对 Python 程序不兼容，补丁版本绝不这样做。
+
+协议更稳定。SDK 和 Broker 在 `Hello` 时交换本机接口版本，所以版本不同的两端要么达成一致，要么由 Agent 报 `VersionMismatchError`。程序继续运行：Agent 停在 `CONNECTING`，不匹配放在 `agent.state.err` 里，`wait_registered` 抛出它。
+
+## 完整示例
+
+这个程序登记一个 Agent，加入一个 topic，发送一条消息，然后一直服务到收到 SIGINT 或 SIGTERM 为止。它针对启动它的账户的 Broker 运行。
+
+```python
+import asyncio
+import signal
+
+from peers import Client, Message, Outcome, Topic
+
+
+async def main() -> None:
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        loop.add_signal_handler(sig, stop.set)
+
+    async with Client(program="mybot") as client:
+        def handle(message: Message) -> Outcome:
+            print(f"received from {message.sender}: {message.text}")
+            return Outcome.ACCEPTED
+
+        agent = await client.register(
+            name="bot",
+            stable_id="mybot-1",
+            handler=handle,
+        )
+        try:
+            await agent.wait_registered(timeout=30)
+        except Exception as exc:
+            print(f"wait for registration: {exc}; {agent.state.err}")
+            return
+        try:
+            await agent.join(Topic(name="ops"), timeout=30)
+        except Exception as exc:
+            print(f"join: {exc}")
+            return
+        try:
+            await agent.send("alice@workstation", "hello from mybot", timeout=30)
+        except Exception as exc:
+            print(f"send: {exc}")
+
+        await stop.wait()
+
+
+asyncio.run(main())
+```
+
+公开名字就是包的 `__all__`；名字以 `_` 开头的模块，包括生成的模块，不属于 API。
