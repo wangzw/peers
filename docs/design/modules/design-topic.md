@@ -18,7 +18,7 @@ What each side sends is the digest set of the topics it currently has members in
 
 ### Non-Responsibilities
 
-- Does not decide the default topic or restore membership after an agent registers again; [adapter](design-adapter.md) determines the default topic, the [SDK](design-sdk.md) remembers what an agent joined and joins through `broker` calls. An agent that has no default topic is refused by `broker` before this package is called.
+- Does not decide the default topic or restore membership after an agent registers again; [adapter](design-adapter.md) determines the default topic, the [SDK](sdk/design-sdk.md) remembers what an agent joined and joins through `broker` calls. An agent that has no default topic is refused by `broker` before this package is called.
 - Does not publish or propagate public topic declarations; [directory](design-directory.md) owns those. A public declaration at join time is handed by [broker](design-broker.md) to `directory` first, and only after success does it call this package to join. All topics in this package are treated as not public (`REQ-topics-008`).
 - Does not send a roster beyond the link that produced it; the system has no such forwarding ([ADR-direct-links-only](../../adr/adr-direct-links-only.md)).
 - Does not read the configuration and does not assemble agent addresses. Aliases and addresses are handled by `broker`.

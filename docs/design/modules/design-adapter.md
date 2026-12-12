@@ -1,8 +1,8 @@
 # adapter
 
-An [adapter](../../glossary.md) is a process on a [Broker](../../glossary.md)'s host that holds [agents](../../glossary.md) on the Broker's [local interface](../../glossary.md) and represents them: it states each agent's name and [stable identifier string](../../glossary.md), reports its status, accepts the messages the Broker hands it for each agent and reports whether it accepted each one. This document owns that contract, the registration stream as every adapter sees it, and the default-topic rules of `internal/adapter`. The runtime every adapter in this repository is built on, the registration lifecycle, delivery dispatch, topic memory and state machine, is the [SDK](design-sdk.md): the [MCP adapter](design-mcpserver.md), the [command-line client](design-chat.md) and the test adapter of the end-to-end tests use it. The Broker's side of the same stream, the agent table and how a delivery result reaches the sender are in [broker](design-broker.md). The mental model is a tenancy: an agent exists exactly as long as an adapter keeps a registration stream open for it, and everything addressed to the agent arrives on that stream and is answered on it.
+An [adapter](../../glossary.md) is a process on a [Broker](../../glossary.md)'s host that holds [agents](../../glossary.md) on the Broker's [local interface](../../glossary.md) and represents them: it states each agent's name and [stable identifier string](../../glossary.md), reports its status, accepts the messages the Broker hands it for each agent and reports whether it accepted each one. This document owns that contract, the registration stream as every adapter sees it, and the default-topic rules of `internal/adapter`. The runtime every adapter in this repository is built on, the registration lifecycle, delivery dispatch, topic memory and state machine, is the [SDK](sdk/design-sdk.md): the [MCP adapter](design-mcpserver.md), the [command-line client](design-chat.md) and the test adapter of the end-to-end tests use it. The Broker's side of the same stream, the agent table and how a delivery result reaches the sender are in [broker](design-broker.md). The mental model is a tenancy: an agent exists exactly as long as an adapter keeps a registration stream open for it, and everything addressed to the agent arrives on that stream and is answered on it.
 
-Reading guide: Core Concepts, the registration stream under External Interface Contract, and Determining the Default Topic give the model; the contract tables, the project configuration file and the address normalization are reference for implementers. The runtime that carries the stream is [sdk](design-sdk.md).
+Reading guide: Core Concepts, the registration stream under External Interface Contract, and Determining the Default Topic give the model; the contract tables, the project configuration file and the address normalization are reference for implementers. The runtime that carries the stream is [sdk](sdk/design-sdk.md).
 
 ## Core Concepts
 
@@ -22,7 +22,7 @@ An agent's identity is derived by the Broker from the caller's account and the s
 ### Non-Responsibilities
 
 - Does not select or reach the Broker, and does not check the account answering on the socket; [localclient](design-localclient.md) owns both.
-- Does not register agents, dispatch deliveries, keep topic memory, register again after a loss or back off; the [SDK](design-sdk.md) owns the runtime.
+- Does not register agents, dispatch deliveries, keep topic memory, register again after a loss or back off; the [SDK](sdk/design-sdk.md) owns the runtime.
 - Does not decide whether to join a default topic, or when; each adapter decides with the Broker's `auto_join` and the project file's `auto_join` (the MCP adapter on its first registration, the command-line client when a session is created).
 - Does not write a message anywhere or persist anything; the adapter's handler hands a delivery on, the SDK carries the outcome back, and the program's store keeps what it chooses.
 - Does not decide name compliance; [envelope](design-envelope.md) owns the rule and the Broker enforces it.
@@ -104,7 +104,7 @@ The rules every adapter follows on the stream:
 | Accepted | The adapter has handed the message on in the way its kind defines and is answerable for it; the sender's send succeeds (`REQ-agent-messaging-066`). |
 | Not accepted | Reported only when the message has certainly not been handed on; the Broker may hand the same message again, to this or another registration of the agent, within the send's time budget (`REQ-agent-messaging-089`). |
 | Uncertain | Anything else; the sender's result is Delivery unknown, and the Broker does not hand the message again (`REQ-agent-messaging-065`). |
-| Message body | Kept in memory only; an adapter writes no body to disk, except a program that supplies a store to the [SDK](design-sdk.md) and records its own agents' messages there (`REQ-human-channel-021`). |
+| Message body | Kept in memory only; an adapter writes no body to disk, except a program that supplies a store to the [SDK](sdk/design-sdk.md) and records its own agents' messages there (`REQ-human-channel-021`). |
 | Agent type | Nothing on the stream states what kind of program the agent is, so nothing another agent sees can show it (`REQ-agent-messaging-060`). |
 
 The Broker hands a delivery to the registration of the agent that attached earliest and is still open, at most 64 unreported deliveries per registration, and sets `time_limit_ms` to the attempt's duration minus 250 milliseconds; an attempt lasts at most `send.inbox_timeout` (5 seconds by default) and never beyond the send's own deadline. `sender` is the signature the Broker composes for the receiving side: it passes [envelope](design-envelope.md)'s `SignatureIntact`, and the body travels in a separate field, so no body text can change it (`REQ-agent-messaging-078`, `REQ-agent-messaging-079`).
@@ -154,7 +154,7 @@ The rule behind `DefaultTopics` and the meaning of an unsettled result are in "D
 
 ## Dependencies
 
-`adapter` reads the repository through the system's `git` command and references no package of this project, as the dependency graph shows. The registration-stream and default-topic rules it states are enforced by [broker](design-broker.md) and [envelope](design-envelope.md), which run in other packages, and the runtime that carries the stream is [sdk](design-sdk.md). The MCP adapter and the command-line client depend on this package for the default-topic rules and on the SDK for the runtime.
+`adapter` reads the repository through the system's `git` command and references no package of this project, as the dependency graph shows. The registration-stream and default-topic rules it states are enforced by [broker](design-broker.md) and [envelope](design-envelope.md), which run in other packages, and the runtime that carries the stream is [sdk](sdk/design-sdk.md). The MCP adapter and the command-line client depend on this package for the default-topic rules and on the SDK for the runtime.
 
 ## Core Data Structures
 
@@ -201,7 +201,7 @@ The default-topic lookup never ends an adapter's process; it returns a result wh
 
 ### IM Adapters
 
-An [IM adapter](../../glossary.md) is the model for any long-running adapter that represents several parties at once; peers provides none. It is a process its user starts on a host that runs a Broker, built on the [SDK](design-sdk.md) and this contract:
+An [IM adapter](../../glossary.md) is the model for any long-running adapter that represents several parties at once; peers provides none. It is a process its user starts on a host that runs a Broker, built on the [SDK](sdk/design-sdk.md) and this contract:
 
 - It registers one agent per IM conversation, in the plain form: the conversation's identifier as the stable identifier string, no inbox socket path, and a compliant name it derives itself from the conversation. A non-compliant name is refused, never rewritten, so the adapter normalizes before stating.
 - It has no working directory, so it has no default topic: a topic call without a name returns `this agent has no default topic; pass a topic name`. It joins topics by name, for example from its own configuration.

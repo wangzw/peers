@@ -1,6 +1,6 @@
 # chat
 
-`chat` is the [command-line client](../../glossary.md) of the [human channel](../../glossary.md): the `peers chat` command tree, through which a person takes part in peers as an [agent](../../glossary.md). It is an [adapter](../../glossary.md) built on the [SDK](design-sdk.md): an engine over one `peers.Agent` holds the session's registration, performs the person's operations and keeps the record of what it sends and receives, and the terminal interface and the line mode drive that engine. It reaches the [Broker](../../glossary.md) only through the [local interface](../../glossary.md) of the Broker that serves the person's account. It owns the [chat sessions](../../glossary.md) stored under `~/.peers/chat/` in the account's home directory, the running program that turns one chat session into one agent, its file-based store, and the two ways that program is operated: an interactive interface on a terminal and a line mode that reads and writes one JSON object per line. It does not own registration, delivery or topic membership on the Broker, which the SDK, [broker](design-broker.md) and [topic](design-topic.md) own. Mental model: a chat session is a directory that remembers who the agent is, which topics it was in and what it said and heard; `peers chat new` or `peers chat resume` brings that agent to life for as long as the program runs, and nothing on the Broker remembers it afterwards.
+`chat` is the [command-line client](../../glossary.md) of the [human channel](../../glossary.md): the `peers chat` command tree, through which a person takes part in peers as an [agent](../../glossary.md). It is an [adapter](../../glossary.md) built on the [SDK](sdk/design-sdk.md): an engine over one `peers.Agent` holds the session's registration, performs the person's operations and keeps the record of what it sends and receives, and the terminal interface and the line mode drive that engine. It reaches the [Broker](../../glossary.md) only through the [local interface](../../glossary.md) of the Broker that serves the person's account. It owns the [chat sessions](../../glossary.md) stored under `~/.peers/chat/` in the account's home directory, the running program that turns one chat session into one agent, its file-based store, and the two ways that program is operated: an interactive interface on a terminal and a line mode that reads and writes one JSON object per line. It does not own registration, delivery or topic membership on the Broker, which the SDK, [broker](design-broker.md) and [topic](design-topic.md) own. Mental model: a chat session is a directory that remembers who the agent is, which topics it was in and what it said and heard; `peers chat new` or `peers chat resume` brings that agent to life for as long as the program runs, and nothing on the Broker remembers it afterwards.
 
 A first reader takes Core Concepts, External Interface Contract and the Worked Example in that order; Core Data Structures and the remaining flows are the reference an implementer checks against, and Concurrency and Transaction Boundaries is the final self-check for the races between programs of one account.
 
@@ -32,7 +32,7 @@ The run lock makes the two halves line up: one session has at most one running p
 
 ### Non-Responsibilities
 
-- Does not register, name or remove agents, compute disambiguators or deliver messages; [broker](design-broker.md) does, and the [SDK](design-sdk.md) carries the registration stream, re-registration, delivery dispatch and the topic memory for this module.
+- Does not register, name or remove agents, compute disambiguators or deliver messages; [broker](design-broker.md) does, and the [SDK](sdk/design-sdk.md) carries the registration stream, re-registration, delivery dispatch and the topic memory for this module.
 - Does not decide how a default topic is derived from a directory; [adapter](design-adapter.md) applies the project configuration file and `origin` rules of [ADR-default-topic-from-repository](../../adr/adr-default-topic-from-repository.md). `chat` decides only when it is derived (once, at creation) and stores the result.
 - Does not decide visibility or the result of a send; those are the Broker's, and `chat` shows them.
 - Does not receive on behalf of a session that is not running, and keeps no queue of messages sent to it meanwhile (`REQ-human-channel-007`).
@@ -156,7 +156,7 @@ Output records, each an object with `type`:
 
 ## Dependencies
 
-`chat` depends on the [SDK](design-sdk.md) for the registration lifecycle, delivery dispatch with one report per delivery, the restored topic memory, the membership and dropped-topic hooks and the typed send, join, leave and list operations; on [adapter](design-adapter.md) for the default topics of a directory; on [envelope](design-envelope.md) for the name compliance check and the topic-name rule; and on [localclient](design-localclient.md) for the client's types where it needs them. It references neither `broker` nor `mcpserver` nor `inbox`, which keeps the module dependency graph's direction: `cmd/peers` wires the command tree, resolves the chat directory and handles signals, and nothing in the system depends on `chat`. Outside the project it uses Go's `golang.org/x/term` package, already a dependency of `cmd/peers`, for raw mode, restoring the terminal and recognising a terminal, `golang.org/x/text/width` for a rune's width on the terminal, and the operating system's `flock` for the locks.
+`chat` depends on the [SDK](sdk/design-sdk.md) for the registration lifecycle, delivery dispatch with one report per delivery, the restored topic memory, the membership and dropped-topic hooks and the typed send, join, leave and list operations; on [adapter](design-adapter.md) for the default topics of a directory; on [envelope](design-envelope.md) for the name compliance check and the topic-name rule; and on [localclient](design-localclient.md) for the client's types where it needs them. It references neither `broker` nor `mcpserver` nor `inbox`, which keeps the module dependency graph's direction: `cmd/peers` wires the command tree, resolves the chat directory and handles signals, and nothing in the system depends on `chat`. Outside the project it uses Go's `golang.org/x/term` package, already a dependency of `cmd/peers`, for raw mode, restoring the terminal and recognising a terminal, `golang.org/x/text/width` for a rune's width on the terminal, and the operating system's `flock` for the locks.
 
 ## UML Diagrams
 
@@ -293,7 +293,7 @@ A reader skips a line that does not parse as a record (the torn end of a line wr
 
 ### The Store
 
-The session files are `chat`'s implementation of the [SDK](design-sdk.md)'s `Store` for the topic memory. `LoadTopics` returns `topics` from `session.json` as the starting membership, and `SaveTopics` rewrites `topics` in `session.json` with the whole membership. `AppendRecord` stores nothing: the engine writes `messages.jsonl` itself under its output lock, so the order of the file is the order of the screen. An incoming record carries `at`, `dir` `in`, the sender field as `peer`, the text and no result; an outgoing record carries `at`, `dir` `out`, the target address as `peer`, the text, the result `sent`, `not_sent` or `unknown` and, when the result is not `sent`, the error text. A failed save is shown as the warning line the record's caller states, inside the store, and then logged; a failed record append is shown by the engine. Neither changes a membership, a send result or a delivery report. The naming, the locks and the resumption stay `chat`'s.
+The session files are `chat`'s implementation of the [SDK](sdk/design-sdk.md)'s `Store` for the topic memory. `LoadTopics` returns `topics` from `session.json` as the starting membership, and `SaveTopics` rewrites `topics` in `session.json` with the whole membership. `AppendRecord` stores nothing: the engine writes `messages.jsonl` itself under its output lock, so the order of the file is the order of the screen. An incoming record carries `at`, `dir` `in`, the sender field as `peer`, the text and no result; an outgoing record carries `at`, `dir` `out`, the target address as `peer`, the text, the result `sent`, `not_sent` or `unknown` and, when the result is not `sent`, the error text. A failed save is shown as the warning line the record's caller states, inside the store, and then logged; a failed record append is shown by the engine. Neither changes a membership, a send result or a delivery report. The naming, the locks and the resumption stay `chat`'s.
 
 ### State at a Glance
 
@@ -351,7 +351,7 @@ Under `index.lock`: when the argument equals the identifier of a session directo
 
 When the first run ends before any registration completed, the default topic is never auto-joined; the session keeps `default_topics`, and a join without a name still reaches it.
 
-A registration the Broker refuses with `quota_exceeded`, for example when the account already holds `broker.max_agents_per_account` agents, or with `internal` is shown with the Broker's text and retried by the SDK with its own backoff ([sdk](design-sdk.md)); one refused with `invalid_argument` or `permission_denied` is shown with the Broker's text, and the program opens the registration again after 5 seconds. An unchanged state text is not shown twice. The program never ends because of the Broker's state.
+A registration the Broker refuses with `quota_exceeded`, for example when the account already holds `broker.max_agents_per_account` agents, or with `internal` is shown with the Broker's text and retried by the SDK with its own backoff ([sdk](sdk/design-sdk.md)); one refused with `invalid_argument` or `permission_denied` is shown with the Broker's text, and the program opens the registration again after 5 seconds. An unchanged state text is not shown twice. The program never ends because of the Broker's state.
 
 ### Join and Leave Without a Name
 
@@ -363,7 +363,7 @@ The program follows the topic memory as the membership hook last reported it, st
 
 ### Receiving a Message
 
-The [SDK](design-sdk.md) calls the handler's `Deliver` with the sender address, the text and a time limit. The handler, serialized with every other output:
+The [SDK](sdk/design-sdk.md) calls the handler's `Deliver` with the sender address, the text and a time limit. The handler, serialized with every other output:
 
 1. Writes the message to standard output (an interactive line, or a `message` record).
 2. Appends an `in` record line with the time the message was shown.

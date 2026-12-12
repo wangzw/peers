@@ -1,6 +1,6 @@
 # envelope
 
-`envelope` holds the pure rules that every [agent](../../glossary.md) and every message share, whatever [adapter](../../glossary.md) holds the agent: how a name is normalized, when a name is compliant, how a receiver cleans a signature, how many bytes a message encodes to, and what makes a topic name legal. These rules are derived from how Claude Code matches session names and reads cross-session frames, and they apply to every agent because a message from any agent may reach a Claude Code session and an agent of any adapter may receive a reply addressed by its signature. The package performs no I/O and references nothing but the Go standard library, so the [broker](design-broker.md), [topic](design-topic.md), [inbox](design-inbox.md), [chat](design-chat.md), the [SDK](design-sdk.md) and every adapter use the same functions. It can be thought of as the shared dictionary of what an agent name, a message frame and a topic name may look like. The package is `pkg/peers/envelope`.
+`envelope` holds the pure rules that every [agent](../../glossary.md) and every message share, whatever [adapter](../../glossary.md) holds the agent: how a name is normalized, when a name is compliant, how a receiver cleans a signature, how many bytes a message encodes to, and what makes a topic name legal. These rules are derived from how Claude Code matches session names and reads cross-session frames, and they apply to every agent because a message from any agent may reach a Claude Code session and an agent of any adapter may receive a reply addressed by its signature. The package performs no I/O and references nothing but the Go standard library, so the [broker](design-broker.md), [topic](design-topic.md), [inbox](design-inbox.md), [chat](design-chat.md), the [SDK](sdk/design-sdk.md) and every adapter use the same functions. It can be thought of as the shared dictionary of what an agent name, a message frame and a topic name may look like. The package is `pkg/peers/envelope`.
 
 ## Responsibilities
 
@@ -78,7 +78,7 @@ func ValidTopicName(name string) bool
 
 ## Dependencies
 
-`envelope` references only the Go standard library. [broker](design-broker.md), [topic](design-topic.md), [inbox](design-inbox.md), [mcpserver](design-mcpserver.md), [chat](design-chat.md), the [SDK](design-sdk.md) and every adapter reference it; it references none of them, so it sits at the bottom of the module dependency graph.
+`envelope` references only the Go standard library. [broker](design-broker.md), [topic](design-topic.md), [inbox](design-inbox.md), [mcpserver](design-mcpserver.md), [chat](design-chat.md), the [SDK](sdk/design-sdk.md) and every adapter reference it; it references none of them, so it sits at the bottom of the module dependency graph.
 
 ## Core Algorithms and Flows
 

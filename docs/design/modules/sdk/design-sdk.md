@@ -1,18 +1,20 @@
 # sdk
 
-The [SDK](../../glossary.md) is the package `peers` at `pkg/peers` ([ADR-agent-sdk-under-pkg](../../adr/adr-agent-sdk-under-pkg.md)): the public form of the adapter runtime, through which a program outside this module becomes an [adapter](../../glossary.md) without importing any package under `internal/`. It sits on [localclient](design-localclient.md) for selecting and reaching the [Broker](../../glossary.md), on `pkg/peers/localpb` for the messages of the [local interface](../../glossary.md), and on [envelope](design-envelope.md) for the name rule. The [MCP adapter](design-mcpserver.md) and the [command-line client](design-chat.md) are built on it, and a third-party program with its own interface and storage is the case it exists for. It owns the registration lifecycle, delivery dispatch and the topic memory the [adapter](design-adapter.md) runtime used to hold; it owns neither the default-topic rules, which stay in [adapter](design-adapter.md), nor any storage, which the program supplies. The mental model is a tenant for one account: a `Client` finds that account's Broker and an `Agent` is one registration the program holds, carrying messages to the program's handler and keeping the agent's topics while the program keeps whatever it chooses to persist.
+The [SDK](../../../glossary.md) is the public form of the adapter runtime, through which a program outside this repository becomes an [adapter](../../../glossary.md). It is offered in Go, as the package `peers` at `pkg/peers` ([ADR-agent-sdk-under-pkg](../../../adr/adr-agent-sdk-under-pkg.md)), and in Python and TypeScript as native packages over the [local interface](../../../glossary.md) ([ADR-native-sdks-over-local-interface](../../../adr/adr-native-sdks-over-local-interface.md)), documented in [sdk-python](design-sdk-python.md) and [sdk-typescript](design-sdk-typescript.md). This document states the contract every language's SDK follows, in the Go SDK's names, together with the Go SDK itself. The Go SDK sits on [localclient](../design-localclient.md) for selecting and reaching the [Broker](../../../glossary.md), on `pkg/peers/localpb` for the messages of the local interface, and on [envelope](../design-envelope.md) for the name rule. The [MCP adapter](../design-mcpserver.md) and the [command-line client](../design-chat.md) are built on it, and a third-party program with its own interface and storage is the case it exists for. It owns the registration lifecycle, delivery dispatch and the topic memory; [adapter](../design-adapter.md) keeps the default-topic rules, and the program supplies any storage. The mental model is a tenant for one account: a `Client` finds that account's Broker and an `Agent` is one registration the program holds, carrying messages to the program's handler and keeping the agent's topics while the program keeps whatever it chooses to persist.
 
 Reading guide: Core Concepts, External Interface Contract and the Worked Example give the model. The remaining flows and Error and Failure Semantics are reference for implementers, and Concurrency and Transaction Boundaries is the final self-check for the races between a program's handler, its store and the SDK.
 
 ## Core Concepts
 
-An agent on the Broker is a registration: one bidirectional stream on the local interface, opened by an adapter process, whose first frame states the agent's name and stable identifier string ([ADR-agents-as-adapter-registrations](../../adr/adr-agents-as-adapter-registrations.md)). The SDK's `Client` selects this account's Broker through [localclient](design-localclient.md) and keeps a connection to it, and each `Agent` is one such registration held by the program.
+An agent on the Broker is a registration: one bidirectional stream on the local interface, opened by an adapter process, whose first frame states the agent's name and stable identifier string ([ADR-agents-as-adapter-registrations](../../../adr/adr-agents-as-adapter-registrations.md)). The SDK's `Client` selects this account's Broker through [localclient](../design-localclient.md) and keeps a connection to it, and each `Agent` is one such registration held by the program.
 
-The program states the agent's name and stable identifier string. The Broker derives the agent's identity from the caller's account and that string ([ADR-agent-identity-from-stable-identifier](../../adr/adr-agent-identity-from-stable-identifier.md)); the same string on a later run is the same agent, so the SDK takes no parameter that names an account and adds no prefix to the string. The SDK holds no default topic, because a program has no working directory; an agent's topics are the ones the program states and the ones it joins through the `Agent`.
+The program states the agent's name and stable identifier string. The Broker derives the agent's identity from the caller's account and that string ([ADR-agent-identity-from-stable-identifier](../../../adr/adr-agent-identity-from-stable-identifier.md)); the same string on a later run is the same agent, so the SDK takes no parameter that names an account and adds no prefix to the string. The SDK holds no default topic, because a program has no working directory; an agent's topics are the ones the program states and the ones it joins through the `Agent`.
 
-The same stream carries messages to the agent. The Broker hands each message to the SDK as a delivery and waits for its report, and the program's `Handler` decides that report: `Accepted` means the program took responsibility and the sender's send succeeds, `NotAccepted` means the message certainly went nowhere and the Broker may hand it again, and `Uncertain` makes the sender's result Delivery unknown. This is the adapter contract the Broker already serves ([ADR-inbox-write-is-success](../../adr/adr-inbox-write-is-success.md)); the SDK is the program's side of it and writes no message itself.
+The same stream carries messages to the agent. The Broker hands each message to the SDK as a delivery and waits for its report, and the program's `Handler` decides that report: `Accepted` means the program took responsibility and the sender's send succeeds, `NotAccepted` means the message certainly went nowhere and the Broker may hand it again, and `Uncertain` makes the sender's result Delivery unknown. This is the adapter contract the Broker already serves ([ADR-inbox-write-is-success](../../../adr/adr-inbox-write-is-success.md)); the SDK is the program's side of it and writes no message itself.
 
-The SDK assumes no storage ([ADR-sdk-persistence-by-program](../../adr/adr-sdk-persistence-by-program.md)). A `Store` the program supplies holds the agent's topics and its message records; a program that supplies none gets a purely in-memory agent that writes no file.
+The SDK assumes no storage ([ADR-sdk-persistence-by-program](../../../adr/adr-sdk-persistence-by-program.md)). A `Store` the program supplies holds the agent's topics and its message records; a program that supplies none gets a purely in-memory agent that writes no file.
+
+The same contract is implemented once per language. Every rule in Responsibilities, the store rules, the texts and the time bounds of External Interface Contract, and the rules of Core Algorithms and Flows, Error and Failure Semantics and Concurrency and Transaction Boundaries bind the SDK of every language, together with the selection, account check, version check and classification texts of [localclient](../design-localclient.md), and so do the capabilities of the fake Local server of Testing Support. What binds Go alone is the Go signatures, `ClientOptions.Dial` and `ClientOptions.Connector`, `AgentOptions.InboxSocketPath`, which serves only an adapter that owns an inbox socket, `Agent.Local`'s type and the Go API of `peerstest`. Each language document maps the Go names to its own, maps a Go context to its language's deadline and cancellation, and states how it reaches the Broker on its platform. The [conformance suite](design-sdk-conformance.md) runs the same scenarios against a running Broker with every language's SDK, so a difference between languages is a failing scenario ([ADR-sdk-conformance-suite](../../../adr/adr-sdk-conformance-suite.md)).
 
 ## Responsibilities
 
@@ -29,10 +31,11 @@ The SDK assumes no storage ([ADR-sdk-persistence-by-program](../../adr/adr-sdk-p
 ### Non-Responsibilities
 
 - Does not write a message into any agent; the program's `Handler` hands each delivery on, and the SDK carries the outcome back.
-- Does not implement storage or choose a file layout; the `Store` is the program's ([ADR-sdk-persistence-by-program](../../adr/adr-sdk-persistence-by-program.md)).
-- Does not determine a default topic or read a project configuration file; [adapter](design-adapter.md) keeps those rules for the adapters that have a working directory.
-- Does not start, install or reach an embedded Broker; a program runs against a system or user Broker it may connect to.
-- Does not decide name compliance or the frame size; [envelope](design-envelope.md) owns both rules, [broker](design-broker.md) enforces them and the SDK refuses a non-compliant name first only to save a round trip.
+- Does not implement storage or choose a file layout; the `Store` is the program's ([ADR-sdk-persistence-by-program](../../../adr/adr-sdk-persistence-by-program.md)).
+- Does not determine a default topic or read a project configuration file; [adapter](../design-adapter.md) keeps those rules for the adapters that have a working directory.
+- Does not start, install or select an embedded Broker; a program runs against a system or user Broker it may connect to. The Go SDK's `ClientOptions.Dial` lets the MCP adapter reach the embedded Broker it runs itself; the Python and TypeScript SDKs offer no such dialer.
+- Does not read an environment variable to select or reach a Broker; a program that must name the socket passes it explicitly, through `ConnectorOptions.Target` in Go and the socket path option in Python and TypeScript. A socket path given through that option is a user Broker target: the SDK dials only it, accepts this account or root on every connection, and probes it, classifies its failures and words its texts and remedies as a Go `Connector` built with `Target{Path: p, Kind: KindUser}` and, as `Caller`, the program's name, or `this program` when the program gives none. A test build with the `peers_testenv` build tag is an exception: `PEERS_TEST_RUNTIME_ROOT` and `PEERS_TEST_HOME` may change the runtime directory and the account home directory, and a release build does not contain this code.
+- Does not decide name compliance or the frame size; [envelope](../design-envelope.md) owns both rules, [broker](../design-broker.md) enforces them and the SDK refuses a non-compliant name first only to save a round trip.
 - Does not decide visibility, the result of a send or the caller's account; those are the Broker's.
 
 ## External Interface Contract
@@ -115,9 +118,48 @@ type Record struct {
 }
 ```
 
-`SendTopic` calls `ListAgents` with the topic as its filter and then `Send` to each recipient's unique address, one after another; it returns an error only when the topic name is empty, which it refuses locally with `invalid_argument` before any call, or when the listing fails, and in either case it sends nothing. A non-empty topic name is not checked locally: a topic the sender has not joined gives an empty result and no error.
+`SendTopic` calls `ListAgents` with the topic as its filter and then `Send` to each recipient's unique address, one after another. It returns an error, and sends nothing, in this order: `ErrNotRegistered` while the agent is not registered; a `*Error` of code `invalid_argument` with the text `the topic name must not be empty` for an empty topic name, refused before any call; the context's error when the context has already ended; the listing's error when the listing fails. A non-empty topic name is not checked locally: a topic the sender has not joined gives an empty result and no error.
 
 Every call takes a context and the SDK adds no timeout of its own; the package documentation recommends at least 30 seconds for `Send`, because the Broker's `send.request_timeout` is 20 seconds by default. A call whose context has already ended before its request is written returns the context's error, and `Send` sends nothing then; delivery unknown covers only a send that ended after the request was written. `Client.Register` returns an error only for a local check: a name `envelope.CheckName` refuses, a `StableID` outside 1 to 512 bytes of UTF-8 without control or format characters, or a `LoadTopics` failure. `Rename` with a name the envelope rule refuses returns the `*envelope.NameError` without sending anything. `ClientOptions.Connector`, when set, is used as is and `Program` and `Dial` are ignored; when it is nil, the SDK builds a connector from `Program` and `Dial`.
+
+### Texts the SDK Produces
+
+The texts below are produced by the SDK, not by the Broker, and are the same in every language. Where a text ends in `<cause>`, the cause is the language's own rendering of the underlying error and is not part of the contract. Texts the Broker produces reach the program unchanged in the error's message; the SDK never rewrites them.
+
+| Situation | Code or form | Text |
+|---|---|---|
+| A name the envelope rule refuses, at `Register` or `Rename` | name error, no code | `the name <rule>`, `<rule>` being the first failed rule of [envelope](../design-envelope.md); the name itself is never quoted |
+| A stable identifier string outside the rule | `invalid_argument` | `the stable identifier string must be 1 to 512 bytes of UTF-8 without control or format characters` |
+| `Register` after `Close` | plain error | `the client is closed` |
+| `LoadTopics` failed at `Register` | plain error | `loading the agent's topics: <cause>` |
+| A typed operation while the agent is not registered | `not_registered` | `the agent is not registered with the Broker` |
+| An empty name to `Join`, `JoinIf` or `Leave` | `invalid_argument` | `this agent has no default topic; pass a topic name` |
+| An empty topic name to `SendTopic` | `invalid_argument` | `the topic name must not be empty` |
+| A `Send` whose context ended before its request was written | the context's error | `the send was not made: <cause>` |
+| A listing whose context ended before its request was written | the context's error | `the listing was not made: <cause>` |
+| A send that ended without the Broker's answer | delivery unknown | `the send ended without the Broker's answer, so the message may already have been delivered: <cause>` |
+| `RegisterAgent` answered as unimplemented | `version_mismatch` | `the running Broker is an older peers than this adapter; restart it with the installed peers` |
+| Delivery report detail: the time limit passed while queued | `NOT_ACCEPTED` | `waited past its time limit` |
+| Delivery report detail: the handler did not finish in time | `UNCERTAIN` | `time limit reached` |
+| Delivery report detail: the handler panicked or raised | `UNCERTAIN` | `handler panicked` |
+| Delivery report detail: the agent is closing | `NOT_ACCEPTED` | `closing` |
+
+A delivery unknown the SDK produces itself is an error that matches `ErrDeliveryUnknown` but is not an `*Error`: its whole text is the row above, cause included, with no code name before it. A delivery unknown the Broker answers is an `*Error` of code `delivery_unknown`, whose text is `delivery_unknown: ` followed by the Broker's message. The delivery report details reach only the Broker, which logs them at debug level.
+
+### Time Bounds
+
+The SDK bounds the waits below and no other; every call a program makes is bounded only by the deadline and cancellation the program gives it. Each bound is the same in every language.
+
+| Wait | Bound |
+|---|---|
+| A selection probe: connecting to a candidate socket and reading the answering account | 1 second per probe |
+| The system socket refusing connections during selection | probes after waits of 250 milliseconds, 500 milliseconds, 1 second, 2 seconds and 4 seconds, then once more when 10 seconds have passed in all; a probe that finds an account that may not serve the system Broker ends the retries at once |
+| On macOS, `/usr/bin/getconf DARWIN_USER_TEMP_DIR` for the fallback runtime base | 5 seconds; a successful answer is kept for the process, a failure is not |
+| A connection becoming ready and its `Hello` answered | 3 seconds |
+| The wait before registering again after a lost stream | 250 milliseconds, doubled after each failure up to 5 seconds, reset only by `registration_complete` |
+| Each `JoinTopic` of a restoring round | 10 seconds |
+| The wait between restoring rounds of deferred topics | 250 milliseconds, doubled after each round up to 30 seconds; each wait is multiplied by a factor drawn uniformly from [0.5, 1.5) and then clamped to [250 milliseconds, 30 seconds] |
+| A delivery's handler | the delivery's deadline, its arrival time plus `time_limit_ms` |
 
 The store rules:
 
@@ -133,7 +175,9 @@ The SDK's Go API is unstable: an incompatible change is allowed only in a minor 
 
 ## Dependencies
 
-`sdk` references [localclient](design-localclient.md) for selecting, dialing and reconnecting to the Broker and for the `Connector` a program may inject; `pkg/peers/localpb` for the local interface's client and messages; and [envelope](design-envelope.md) for the name rule and the topic-name rule. Its tests, and the tests of the packages that import it, use [peerstest](#testing-support). It references no package under `internal/`, so its exported API names nothing a program outside this module cannot import. [adapter](design-adapter.md) keeps the default-topic rules; the SDK does not reference it.
+`sdk` references [localclient](../design-localclient.md) for selecting, dialing and reconnecting to the Broker and for the `Connector` a program may inject; `pkg/peers/localpb` for the local interface's client and messages; and [envelope](../design-envelope.md) for the name rule and the topic-name rule. Its tests, and the tests of the packages that import it, use [peerstest](#testing-support). It references no package under `internal/`, so its exported API names nothing a program outside this module cannot import. [adapter](../design-adapter.md) keeps the default-topic rules; the SDK does not reference it.
+
+The Python and TypeScript SDKs reference no Go package: they share only `pkg/peers/localpb/local.proto`, from which they generate their messages and clients, and this document's contract.
 
 ## UML Diagrams
 
@@ -233,9 +277,9 @@ After a stream ends without a refusal of the statement, the SDK connects again t
 
 ### Restoring Topic Membership
 
-After each `registration_complete`, the first included when the agent's topic memory is not empty, the SDK rejoins every remembered topic with its original public declaration and description, one call at a time. A topic whose public declaration the Broker refuses because the topic is no longer public is joined without the declaration. A join refused with `quota_exceeded` does not mean the topic is wrong: it is either the topic change rate limit or a count cap, and the two share one error code. Such a topic stays in memory and goes into a deferred set; the round continues with the remaining topics, and after the round the deferred set is retried as a whole, for as long as the registration lasts. The wait between rounds starts at 250 milliseconds and doubles up to 30 seconds, with random jitter truncated to the same bounds so that several registrations of one account do not retry in step. A refusal with any other code (an invalid name, for example) is definite: the SDK calls `OnDropped` with the topic's name and the Broker's refusal as an `*Error`, removes the topic from memory, calls `SaveTopics` and `OnMembership`, and logs a warning; an error without an `ErrorDetail` stops the round and keeps the topic. So does a refusal with `not_registered`: the registration is ending, and the next completion restores the topic. After several failures in a row for one topic, one warning is logged. The restoring loop belongs to one completion: a new `registration_complete` or `not_registered` on the stream stops the running round and starts the next at once. The round works from the topic memory as it stood when the completion arrived, so a topic joined through `OnRegistered` during that same completion is not part of it.
+After each `registration_complete`, the first included when the agent's topic memory is not empty, the SDK rejoins every remembered topic with its original public declaration and description, one call at a time. Each of these calls is bounded at 10 seconds (Time Bounds); a call that runs past the bound ends without an `ErrorDetail` and, like any such error, stops the round and keeps the topic, so the topic lock is never held longer than that. When the join of a public topic is refused with a code other than `quota_exceeded` and `not_registered`, the SDK joins it once more without the public declaration, keeping its description; when that join succeeds the topic stays in memory as not public, followed by `SaveTopics` and `OnMembership`, and when it is refused definitely the topic is dropped as described below. A join refused with `quota_exceeded` does not mean the topic is wrong: it is either the topic change rate limit or a count cap, and the two share one error code. Such a topic stays in memory and goes into a deferred set; the round continues with the remaining topics, and after the round the deferred set is retried as a whole, for as long as the registration lasts. The wait between rounds starts at 250 milliseconds and doubles up to 30 seconds, with random jitter truncated to the same bounds so that several registrations of one account do not retry in step. A refusal with any other code (an invalid name, for example) is definite: the SDK calls `OnDropped` with the topic's name and the Broker's refusal as an `*Error`, removes the topic from memory, calls `SaveTopics` and `OnMembership`, and logs a warning; an error without an `ErrorDetail` stops the round and keeps the topic. So does a refusal with `not_registered`: the registration is ending, and the next completion restores the topic. After several failures in a row for one topic, one warning is logged. The restoring loop belongs to one completion: a new `registration_complete` or `not_registered` on the stream stops the running round and starts the next at once. The round works from the topic memory as it stood when the completion arrived, so a topic joined through `OnRegistered` during that same completion is not part of it.
 
-`OnRegistered` runs after the restoring round has taken its topics and been started, with `first` true for the first completion of the agent; the MCP adapter joins its default topics there, and the command-line client joins the stored default topic of a new session.
+`OnRegistered` runs after the restoring round has taken its topics and been started, with `first` true for the first completion of the agent; the MCP adapter joins its default topics there, and the command-line client joins the stored default topic of a new session. Its context belongs to that completion and ends with it, at the next `registration_complete`, a `not_registered` or the end of the stream. A call starts only after the previous call has returned, and a call whose completion ends while it waits for the previous one is not made.
 
 ### Dispatching Deliveries
 
@@ -279,6 +323,8 @@ A local interface version mismatch leaves the agent `Connecting` with `State.Err
 
 `WaitRegistered` returns nil once the agent is `Registered`, the reason carried in `Refused`, the version-mismatch error just described, `ErrNotRegistered` after `Close`, and the context's error when the context ends first. `Close` does not call `OnState`, so `Closed` appears only in `State`.
 
+While the agent is `Connecting` for any other reason, such as no Broker being available, `WaitRegistered` keeps waiting until its context ends; the program reads the reason and its remedy from `State().Err`.
+
 A store error never changes an outcome: `SaveTopics` and `AppendRecord` failures are logged at Warn, and the membership, the send result and the delivery report stand as they were.
 
 ## Concurrency and Transaction Boundaries
@@ -290,6 +336,8 @@ A store error never changes an outcome: `SaveTopics` and `AppendRecord` failures
 ### Testing Support
 
 `pkg/peers/peerstest` is the public fake Local server a program uses to test its adapter without a Broker: it answers `Hello`, `RegisterAgent` and the other calls the SDK makes, lets a test script the registration outcome and the deliveries, and includes a short socket-directory helper so a test binds the local socket under a path short enough for a Unix socket. A test starts it with `Start`, and an example, which has no `testing.TB`, with `Listen`. `peerstest` is a test-only package: any package's test files may import it, and no non-test file may, as for the internal testkit; the internal testkit is itself imported only by test files, so its own files may import `peerstest`. The test adapter built on it numbers deliveries itself, because `Message` carries no per-stream delivery number, and sends invalid-name declarations on a raw `RegisterAgent` stream so that the Broker's own refusal stays tested (`REQ-agent-messaging-069`).
+
+The capabilities above bind every language: the Python and TypeScript SDKs each offer a fake Local server with them, in their own API ([sdk-python](design-sdk-python.md), [sdk-typescript](design-sdk-typescript.md)).
 
 ### Handlers and Stores
 
