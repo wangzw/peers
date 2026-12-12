@@ -26,6 +26,7 @@ func (s *scenario) setupHost() {
 		s.t.Fatalf("creating the runtime root: %v", err)
 	}
 	s.runtimeRoot = root
+	s.t.Cleanup(func() { _ = os.RemoveAll(root) })
 	s.home = s.t.TempDir()
 	s.work = s.t.TempDir()
 	peers, err := peersPath(s.mode, true)
@@ -59,7 +60,7 @@ func (s *scenario) startHostBroker(h *brokerHandle) error {
 		env = append(env, "PEERS_TEST_LOCAL_PROTOCOL_VERSION="+strconv.Itoa(int(h.opts.ProtocolVersion)))
 	}
 	cmd := exec.Command(s.peers)
-	cmd.Args = []string{"peers-broker", "run"}
+	cmd.Args = append([]string{"peers-broker", "run"}, h.opts.Args...)
 	cmd.Dir = s.work
 	cmd.Env = env
 	logPath := filepath.Join(s.work, "broker.log")

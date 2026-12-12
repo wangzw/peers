@@ -69,7 +69,8 @@ func (s *scenario) setupContainer() {
 
 // startContainer starts this scenario's container: no network, no added
 // capability, the image's ordinary account, and a main process that ends when
-// the test binary's deadline passes.
+// the test binary's deadline passes. The container is removed by its id from
+// the moment it exists, so a later setup failure leaves nothing behind.
 func (s *scenario) startContainer() string {
 	s.t.Helper()
 	seconds := int64(3600)
@@ -93,18 +94,24 @@ func (s *scenario) startContainer() string {
 	if err != nil {
 		s.t.Fatalf("starting the conformance container: %v\n%s", err, out)
 	}
-	return strings.TrimSpace(string(out))
+	s.containerID = strings.TrimSpace(string(out))
+	s.t.Cleanup(s.removeContainer)
+	return s.containerID
 }
 
-// removeContainer removes this scenario's container by its recorded id.
+// removeContainer removes this scenario's container by its recorded id. It is
+// idempotent, so both the early cleanup and the scenario's own cleanup may call
+// it.
 func (s *scenario) removeContainer() {
 	if s.containerID == "" {
 		return
 	}
+	id := s.containerID
+	s.containerID = ""
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	if out, err := exec.CommandContext(ctx, "docker", "rm", "-f", s.containerID).CombinedOutput(); err != nil {
-		s.t.Logf("removing container %s: %v\n%s", s.containerID, err, out)
+	if out, err := exec.CommandContext(ctx, "docker", "rm", "-f", id).CombinedOutput(); err != nil {
+		s.t.Logf("removing container %s: %v\n%s", id, err, out)
 	}
 }
 
@@ -213,7 +220,11 @@ func (s *scenario) startContainerBroker(h *brokerHandle) error {
 
 	h.pidFile = "/tmp/peers-broker-" + strconv.FormatInt(time.Now().UnixNano(), 10) + ".pid"
 	h.logFile = "/tmp/peers-broker-" + strconv.FormatInt(time.Now().UnixNano(), 10) + ".log"
-	script := "echo $$ > " + shellQuote(h.pidFile) + "; exec " + shellQuote(binary) + " run > " + shellQuote(h.logFile) + " 2>&1"
+	command := shellQuote(binary) + " run"
+	for _, arg := range h.opts.Args {
+		command += " " + shellQuote(arg)
+	}
+	script := "echo $$ > " + shellQuote(h.pidFile) + "; exec " + command + " > " + shellQuote(h.logFile) + " 2>&1"
 	if h.level == levelSystem {
 		// The only root use in the suite: the system Broker runs as root.
 		//rootreq:allow REQ-broker-config-118 the system Broker runs as root
@@ -232,7 +243,7 @@ func (s *scenario) startContainerBroker(h *brokerHandle) error {
 		}
 	}
 	if err := s.waitForContainerSocket(h.socket, 30*time.Second); err != nil {
-		if log, readErr := s.containerReadFile(h.account, h.logFile); readErr == nil {
+		if log, readErr := s.containerReadFile("conformance", h.logFile); readErr == nil {
 			return fmt.Errorf("%w; the Broker wrote:\n%s", err, log)
 		}
 		return err
@@ -241,9 +252,13 @@ func (s *scenario) startContainerBroker(h *brokerHandle) error {
 	return nil
 }
 
-// stopContainerBroker ends the Broker by the pid recorded at its start and
-// waits for its socket to go away.
+// stopContainerBroker ends a user Broker by the pid recorded at its start and
+// waits for that process to be gone. The system Broker is left to the
+// container's removal, so no later docker command reaches it as root.
 func (s *scenario) stopContainerBroker(h *brokerHandle) error {
+	if h.level == levelSystem {
+		return nil
+	}
 	pidData, err := s.containerReadFile(h.account, h.pidFile)
 	if err != nil {
 		return err
@@ -252,12 +267,37 @@ func (s *scenario) stopContainerBroker(h *brokerHandle) error {
 	if pid == "" {
 		return fmt.Errorf("the Broker's pid file %s is empty", h.pidFile)
 	}
-	_, _ = s.containerExec(h.account, "kill", "-TERM", pid)
-	if s.waitForContainerSocketGone(h.socket, 10*time.Second) {
+	_, _ = s.signalContainerProcess(h.account, "TERM", pid)
+	if s.waitForContainerProcessGone(h.account, pid, 10*time.Second) {
 		return nil
 	}
-	_, _ = s.containerExec(h.account, "kill", "-KILL", pid)
-	return nil
+	_, _ = s.signalContainerProcess(h.account, "KILL", pid)
+	if s.waitForContainerProcessGone(h.account, pid, 5*time.Second) {
+		return nil
+	}
+	logData, _ := s.containerReadFile(h.account, h.logFile)
+	return fmt.Errorf("the Broker process %s is still running; it wrote:\n%s", pid, logData)
+}
+
+// signalContainerProcess sends one signal to pid through the container's shell,
+// whose kill builtin is the only one the image carries.
+func (s *scenario) signalContainerProcess(account, signal, pid string) (string, error) {
+	return s.containerExec(account, "sh", "-c", "kill -"+signal+` "$1"`, "sh", pid)
+}
+
+// waitForContainerProcessGone reports whether pid stopped being a live process
+// of account within timeout.
+func (s *scenario) waitForContainerProcessGone(account, pid string, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for {
+		if _, err := s.signalContainerProcess(account, "0", pid); err != nil {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
 func (s *scenario) waitForContainerSocket(path string, timeout time.Duration) error {
@@ -268,19 +308,6 @@ func (s *scenario) waitForContainerSocket(path string, timeout time.Duration) er
 		}
 		if time.Now().After(deadline) {
 			return fmt.Errorf("the Broker's socket %s did not appear within %s", path, timeout)
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-}
-
-func (s *scenario) waitForContainerSocketGone(path string, timeout time.Duration) bool {
-	deadline := time.Now().Add(timeout)
-	for {
-		if _, err := s.containerExec("conformance", "test", "-S", path); err != nil {
-			return true
-		}
-		if time.Now().After(deadline) {
-			return false
 		}
 		time.Sleep(100 * time.Millisecond)
 	}

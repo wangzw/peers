@@ -338,6 +338,11 @@ type brokerOptions struct {
 	// Config holds configuration keys to write before the start, such as
 	// "broker.max_agents_per_account".
 	Config map[string]string
+	// Args are extra arguments to peers-broker run, such as --allow-degraded.
+	Args []string
+	// Socket, when set, is the socket the Broker is expected to bind, for a
+	// scenario that makes the account's preferred runtime directory unusable.
+	Socket string
 	// ProtocolVersion, when nonzero, runs the peers_testenv build with
 	// PEERS_TEST_LOCAL_PROTOCOL_VERSION set.
 	ProtocolVersion uint32
@@ -378,6 +383,9 @@ func (s *scenario) StartBroker(opts brokerOptions) *brokerHandle {
 	} else {
 		h.account = "conformance"
 		h.socket = s.userSocketPath()
+	}
+	if opts.Socket != "" {
+		h.socket = opts.Socket
 	}
 	if err := s.startBroker(h); err != nil {
 		s.t.Fatalf("starting the %s Broker: %v", level, err)
