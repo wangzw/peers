@@ -192,6 +192,8 @@ func accountingComment(p string) string {
 		return "gen-check: " + p
 	case strings.HasPrefix(p, "scripts/e2e-shards/") && strings.HasSuffix(p, ".txt"):
 		return "e2e-shards-check: " + p
+	case strings.HasPrefix(p, "test/conformance/"):
+		return "make test-conformance: " + p
 	}
 	return "no rule maps " + p
 }

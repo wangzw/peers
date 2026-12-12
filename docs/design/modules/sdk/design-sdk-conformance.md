@@ -107,7 +107,7 @@ Events, written as they happen:
 
 ## Dependencies
 
-The suite depends on the Go SDK's public packages, through the Go driver; on `test/realagent/driver` to build images and run containers; on `cmd/peers`, built as released for the container mode and with `peers_testenv` for the host mode and the version-mismatch scenario; on the sources under `sdk/python` and `sdk/typescript`, which it builds into the packages a program installs; and on Docker in the container mode. It is a test package under `test/`: no product package references it, and it references no package under `internal/`.
+The suite depends on the Go SDK's public packages, through the Go driver; on `test/realagent/driver` to build images and run containers; on `cmd/peers`, built as released for the container mode and with `peers_testenv` for the host mode and the version-mismatch scenario; on the sources under `sdk/python` and `sdk/typescript`, which it builds into the packages a program installs; and on Docker in the container mode. The suite and `test/e2e/sdk_test.go` share the Go form of the protocol in `test/conformance/lineproto`, which the Go driver does not use. It is a test package under `test/`: no product package references it, and it references no package under `internal/`.
 
 ## Core Data Structures
 
@@ -133,22 +133,22 @@ The vectors are `test/conformance/testdata/names.json`, a list of `{name, error}
 
 | Step | Action | What the suite observes |
 |---|---|---|
-| 1 | Build the container image once for the run; build `peers` for Linux on the host; copy the Python SDK's sources into the container and build the wheel there as the account `conformance`; install it into an empty program directory from the image's wheelhouse | the wheel and its dependencies install with no network |
+| 1 | Build the container image once for the run and start a fresh container for the scenario; build `peers` for Linux on the host and copy it and the language's driver into the container; build the Python SDK's sources into the wheel there as the account `conformance`; install it into an empty program directory from the image's wheelhouse | the wheel and its dependencies install with no network |
 | 2 | Start `peers-broker run` as `conformance` with an empty home | `/tmp/peers-<uid>/broker.sock` appears, `<uid>` being that account's |
 | 3 | Start three Python drivers and register `acc` with handler `accept`, `ref` with `refuse`, `late` with `late`; start a Go driver as the sender | each writes `state` with phase `registered` |
 | 4 | The sender sends `hi` to each of the three | the `message` events arrive at the three drivers |
 | 5 | The sender's results | `acc`: ok; `ref`: sentinel `inbox_unwritable`; `late`: sentinel `delivery_unknown` |
-| 6 | `exit` every driver; stop the Broker; remove the container | every driver exits 0 |
+| 6 | `exit` every driver; stop the Broker; remove the scenario's container | every driver exits 0 |
 
 The same steps run with the TypeScript drivers on each Node.js line of the image and with the Go drivers as `handler-outcomes/typescript/node22`, `handler-outcomes/typescript/node24` and `handler-outcomes/go`.
 
 ### Running a Scenario in the Container Mode
 
-The suite builds one image per run from `test/conformance/conformance.Dockerfile` and a build context holding the SDKs' lock files: a base image pinned by digest, Python at the Python SDK's minimum version, Node.js 22 (the TypeScript SDK's minimum release line) with its headers and Node.js 24 (the newest release line the TypeScript SDK supports), a C compiler for the addon, every development dependency installed from the lock files, a wheelhouse of every Python package the lock file names and an npm cache filled from the npm lock file, the ordinary account `conformance` and a second ordinary account `other`, and `/run/user` writable by every account with the sticky bit so that a scenario can create the fallback runtime base as `conformance`. A container runs with no network, without `NET_RAW` and with no host directory mounted. The suite copies the SDK sources, the drivers, the Go driver and `peers`, both built on the host for Linux, into it with `docker cp`; inside it, as `conformance`, it builds the wheel, the addon once (with `node-gyp --nodedir` naming the Node.js 22 headers; at Node-API version 8 the same binary loads on both lines) and the npm tarball, and installs each into its own program directory with `pip install --no-index --find-links` and `npm ci --offline`. Each driver runs through `docker exec -i` as `conformance`, with an empty home directory, an empty working directory, and a search path that holds the language runtime, for a TypeScript driver the `node` of one Node.js line, and neither `peers` nor `go`; the suite reads the files a scenario checks, store files included, through `docker exec`. Another account's actions run through `docker exec -u other`; the system Broker runs through `docker exec -u root`, the only root use, marked with `REQ-broker-config-118`. The version-mismatch scenario alone runs a Broker built with `peers_testenv` and `PEERS_TEST_LOCAL_PROTOCOL_VERSION` set to another version.
+The suite builds one image per run from `test/conformance/conformance.Dockerfile` and a build context holding the SDKs' lock files: a base image pinned by digest, Python at the Python SDK's minimum version, Node.js 22 (the TypeScript SDK's minimum release line) with its headers and Node.js 24 (the newest release line the TypeScript SDK supports), a C compiler for the addon, every development dependency installed from the lock files, a wheelhouse of every Python package the lock file names and an npm cache filled from the npm lock file, the ordinary account `conformance` and a second ordinary account `other`, and `/run/user` writable by every account with the sticky bit so that a scenario can create the fallback runtime base as `conformance`. Each scenario and language gets its own fresh container from that image, started with no network, without `NET_RAW`, with no host directory mounted, labelled with the run, as the account `conformance`, its main process a `sleep` for the seconds left until the test binary's deadline plus a minute, so a container whose run was killed ends and removes itself; the suite removes each container it started by its recorded id when the scenario ends. Before a language's first scenario its build step produces a program directory on the host; the suite copies `peers`, built on the host for Linux, and that directory into each scenario's container with `docker cp`; inside it, as `conformance`, it builds the wheel, the addon once (with `node-gyp --nodedir` naming the Node.js 22 headers; at Node-API version 8 the same binary loads on both lines) and the npm tarball, and installs each into its own program directory with `pip install --no-index --find-links` and `npm ci --offline`. Each driver runs through `docker exec -i` as `conformance`, with a search path that holds the language runtime, for a TypeScript driver the `node` of one Node.js line, and neither `peers` nor `go`; the no-store scenario gives its driver a dedicated empty home and working directory, while the other drivers use the account's home and a shared working directory. The suite reads the files a scenario checks, store files included, through `docker exec`. Another account's actions run through `docker exec -u other`; the system Broker runs through `docker exec -u root`, the only root use, marked with `REQ-broker-config-118`. The version-mismatch scenario alone runs a Broker built with `peers_testenv` and `PEERS_TEST_LOCAL_PROTOCOL_VERSION` set to another version.
 
 ### Running a Scenario in the Host Mode
 
-The suite builds `peers` with `peers_testenv`, starts `peers-broker run` with `PEERS_TEST_RUNTIME_ROOT` and `PEERS_TEST_HOME` under the test's directories, the runtime root in the short directory a Unix socket path needs, and starts each driver with `--socket` naming that Broker's socket. The drivers are installed into program directories under the test's temporary directory from the same wheel and tarball, and run with the same empty home and working directories and the same search path as in the container mode; the TypeScript drivers run on the host's Node.js, its only line in the run. Run as root, the host mode skips every scenario and says why: `peers-broker run` as root is the system Broker (`REQ-broker-config-118`), whose paths and rules the host-mode scenarios do not assume.
+The suite builds `peers` with `peers_testenv`, starts `peers-broker run` with `PEERS_TEST_RUNTIME_ROOT` and `PEERS_TEST_HOME` under the test's directories, the runtime root in the short directory a Unix socket path needs, and starts each driver with `--socket` naming that Broker's socket. The drivers are installed into program directories under the test's temporary directory from the same wheel and tarball, and run each with its own empty home and working directory and the same search path as in the container mode; the TypeScript drivers run on the host's Node.js, its only line in the run. Run as root, the host mode skips every scenario and says why: `peers-broker run` as root is the system Broker (`REQ-broker-config-118`), whose paths and rules the host-mode scenarios do not assume.
 
 ## Error and Failure Semantics
 
@@ -156,7 +156,7 @@ A driver that writes no `result` for a command within the command's timeout plus
 
 ## Concurrency and Transaction Boundaries
 
-The scenarios of one language, on every runtime line it runs on, run one after another in one container with one Broker, which each scenario starts and stops itself; the languages run in parallel, each in its own container, under `go test -parallel`. A scenario that needs several drivers starts them before its first command and ends them all before it returns, so no driver outlives its scenario.
+Each scenario runs in its own fresh container and starts and stops the Brokers it needs itself. The scenarios of one top-level test run as parallel subtests under `go test -parallel`, which defaults to GOMAXPROCS, and the languages run in parallel the same way. A scenario that needs several drivers starts them before its first command and ends them all before it returns, so no driver outlives its scenario.
 
 ## Extension Points
 
@@ -164,11 +164,11 @@ A further language joins with a driver under `test/conformance/drivers/<language
 
 ## Implementation Status
 
-| Capability | Status |
-|---|---|
-| Line protocol and the Go driver | Not implemented |
-| Python driver | Not implemented |
-| TypeScript driver | Not implemented |
-| Container mode and image | Not implemented |
-| Host mode | Not implemented |
-| Scenarios and vectors | Not implemented |
+| Capability | Status | Code |
+|---|---|---|
+| Line protocol and the Go driver | Implemented | `test/conformance/lineproto` `Command`, `test/conformance/drivers/go` `main` |
+| Python driver | Not implemented | — |
+| TypeScript driver | Not implemented | — |
+| Container mode and image | Implemented | `test/conformance/container_test.go` `startContainer` and `test/conformance/conformance.Dockerfile` |
+| Host mode | Implemented | `test/conformance/host_test.go` `startHostBroker` |
+| Scenarios and vectors | Implemented | `test/conformance/suite_test.go` `forEachLanguage` and `test/conformance/vectors_test.go` `TestConformanceVectors` |

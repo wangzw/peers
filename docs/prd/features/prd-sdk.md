@@ -34,7 +34,7 @@ A Go program outside this module MUST be able to register agents, send and recei
 
 - **Acceptance**: A program whose only imports of this module are the SDK's packages exchanges messages with a Claude Code session's agent and with another such program.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/sdk_test.go` `TestSDKTwoPrograms` and `TestSDKAndClaudeAgent`
+- **E2E test**: `test/e2e/sdk_test.go` `TestSDKTwoPrograms` and `TestSDKAndClaudeAgent`; `test/conformance/interop_test.go` `TestConformanceInterop`
 
 ### REQ-sdk-002
 
@@ -42,7 +42,7 @@ The SDK MUST select this account's Broker by the rules the terminal commands use
 
 - **Acceptance**: With no Broker running, the error says no Broker is available for this account and names `peers-broker install`.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/sdk_test.go` `TestSDKSameHost`
+- **E2E test**: `test/e2e/sdk_test.go` `TestSDKSameHost`; `test/conformance/selection_test.go` `TestConformanceSelection`
 
 ### REQ-sdk-003
 
@@ -50,7 +50,7 @@ An agent MUST be registered under the program's name and stable identifier strin
 
 - **Acceptance**: Two runs with the same stable identifier string get the same unique address and a different string a different one; a non-compliant name fails with no registration on the Broker.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/sdk_test.go` `TestSDKTwoPrograms`
+- **E2E test**: `test/e2e/sdk_test.go` `TestSDKTwoPrograms`; `test/conformance/local_checks_test.go` `TestConformanceLocalChecks`
 
 ### REQ-sdk-004
 
@@ -58,7 +58,7 @@ The program MUST be able to report and change its agent's status and name.
 
 - **Acceptance**: Another agent's listing shows the reported status, and after a rename the new name with the former one.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/sdk_test.go` `TestSDKTwoPrograms`
+- **E2E test**: `test/e2e/sdk_test.go` `TestSDKTwoPrograms`; `test/conformance/messaging_test.go` `TestConformanceMessaging`
 
 ### REQ-sdk-005
 
@@ -66,7 +66,7 @@ A send to an agent address MUST give the results any agent gets (`REQ-agent-mess
 
 - **Acceptance**: Success, not found, not visible and delivery unknown are each told apart by the program.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/sdk_test.go` `TestSDKTwoPrograms`
+- **E2E test**: `test/e2e/sdk_test.go` `TestSDKTwoPrograms`; `test/conformance/messaging_test.go` `TestConformanceMessaging`
 
 ### REQ-sdk-006
 
@@ -74,7 +74,7 @@ A send to a topic MUST make one point-to-point send to each agent visible to the
 
 - **Acceptance**: With two members besides the sender, each receives one copy and the results name both.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/sdk_test.go` `TestSDKTwoPrograms`
+- **E2E test**: `test/e2e/sdk_test.go` `TestSDKTwoPrograms`; `test/conformance/messaging_test.go` `TestConformanceMessaging`
 
 ### REQ-sdk-007
 
@@ -82,7 +82,7 @@ Each arriving message MUST reach the program with its sender field, and the prog
 
 - **Acceptance**: Three programs giving the three answers give the sender the three results.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/sdk_test.go` `TestSDKTwoPrograms`
+- **E2E test**: `test/e2e/sdk_test.go` `TestSDKTwoPrograms`; `test/conformance/messaging_test.go` `TestConformanceMessaging`
 
 ### REQ-sdk-008
 
@@ -90,7 +90,7 @@ Join, JoinIf and Leave MUST require a topic name: a call with an empty name MUST
 
 - **Acceptance**: An empty name to `Join`, `JoinIf` or `Leave` fails with that code and text, and nothing reaches the Broker.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/sdk_test.go` `TestSDKSameHost` and `pkg/peers/agent_test.go` `TestTopicCallsRefuseEmptyName`
+- **E2E test**: `test/e2e/sdk_test.go` `TestSDKSameHost` and `pkg/peers/agent_test.go` `TestTopicCallsRefuseEmptyName`; `test/conformance/local_checks_test.go` `TestConformanceLocalChecks`
 
 ### REQ-sdk-009
 
@@ -98,7 +98,7 @@ An agent's joined topics MUST be joined again after it registers again within th
 
 - **Acceptance**: After a Broker restart the agent is in its topics again with no program action.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/sdk_test.go` `TestSDKSameHost`
+- **E2E test**: `test/e2e/sdk_test.go` `TestSDKSameHost`; `test/conformance/reconnect_test.go` `TestConformanceReconnect`
 
 ### REQ-sdk-010
 
@@ -106,7 +106,7 @@ Agent and topic listings MUST have the content any agent gets.
 
 - **Acceptance**: As `REQ-human-channel-004`.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/sdk_test.go` `TestSDKTwoPrograms`
+- **E2E test**: `test/e2e/sdk_test.go` `TestSDKTwoPrograms`; `test/conformance/messaging_test.go` `TestConformanceMessaging`
 
 ### REQ-sdk-011
 
@@ -114,7 +114,7 @@ Closing the agent, or the program's exit, MUST remove the agent.
 
 - **Acceptance**: It disappears from other agents' listings.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/sdk_test.go` `TestSDKTwoPrograms`
+- **E2E test**: `test/e2e/sdk_test.go` `TestSDKTwoPrograms`; `test/conformance/messaging_test.go` `TestConformanceMessaging`
 
 ### REQ-sdk-012
 
@@ -122,7 +122,7 @@ A local interface version mismatch MUST be reported as the agent's error, and th
 
 - **Acceptance**: Against a Broker speaking another version the agent reports the mismatch; a unit test covers it.
 - **Status**: Implemented
-- **E2E test**: `pkg/peers/agent_test.go` `TestStateVersionMismatchFromHello`
+- **E2E test**: `pkg/peers/agent_test.go` `TestStateVersionMismatchFromHello`; `test/conformance/version_mismatch_test.go` `TestConformanceVersionMismatch`
 
 ### REQ-sdk-013
 
@@ -130,7 +130,7 @@ Given no storage, the SDK MUST write no file.
 
 - **Acceptance**: A program given no storage, with its home directory and its working directory in empty directories, leaves both empty after joining, sending and receiving.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/sdk_test.go` `TestSDKSameHost`
+- **E2E test**: `test/e2e/sdk_test.go` `TestSDKSameHost`; `test/conformance/store_test.go` `TestConformanceStore`
 
 ### REQ-sdk-014
 
@@ -138,7 +138,7 @@ Given storage by the program, the SDK MUST restore the agent's topics from it wh
 
 - **Acceptance**: Given storage, after a restart the agent is in its topics with no join, and the storage holds one record per send and per accepted message and none for a message not accepted.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/sdk_test.go` `TestSDKSameHost`
+- **E2E test**: `test/e2e/sdk_test.go` `TestSDKSameHost`; `test/conformance/store_test.go` `TestConformanceStore`
 
 ### REQ-sdk-015
 

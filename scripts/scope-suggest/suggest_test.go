@@ -198,6 +198,21 @@ func TestAssemblySuffixPathsAccounted(t *testing.T) {
 	}
 }
 
+// TestConformancePathSuggestions checks that a changed path under
+// test/conformance/ asks for the conformance suite.
+func TestConformancePathSuggestions(t *testing.T) {
+	dir, base := fixtureRepo(t)
+	writeFile(t, dir, "test/conformance/testdata/names.json", "[{\"name\":\"worker\",\"error\":\"\"}]\n")
+	head := commit(t, dir, "conformance vectors")
+	text, err := suggest(dir, base, head)
+	if err != nil {
+		t.Fatalf("suggest: %v", err)
+	}
+	if !strings.Contains(text, "make test-conformance: test/conformance/testdata/names.json") {
+		t.Fatalf("a changed conformance path does not ask for the suite:\n%s", text)
+	}
+}
+
 // TestAssemblyDeterministic checks that two runs over the same diff give
 // identical output.
 func TestAssemblyDeterministic(t *testing.T) {
