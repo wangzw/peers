@@ -60,6 +60,7 @@ part linux 1 github.com/wangzw/peers/internal/directory  # 5.4s
 part linux 1 github.com/wangzw/peers/internal/pairing  # 5.3s
 part linux 1 github.com/wangzw/peers/scripts/release-check  # 3.9s
 part linux 1 github.com/wangzw/peers/scripts/sdk-version  # 0.0s
+part linux 1 github.com/wangzw/peers/scripts/check-sdk-artifacts  # 0.0s
 part linux 1 github.com/wangzw/peers/pkg/peers/localclient  # 3.8s
 part linux 1 github.com/wangzw/peers/scripts/remoteinstall  # 3.2s
 part linux 1 github.com/wangzw/peers/scripts/site-versions/resolve  # 2.7s
@@ -194,6 +195,7 @@ part macos 2 github.com/wangzw/peers/cmd/peers  # 25.2s
 part macos 2 github.com/wangzw/peers/scripts/site-versions/resolve  # 20.0s
 part macos 2 github.com/wangzw/peers/scripts/release-check  # 13.8s
 part macos 2 github.com/wangzw/peers/scripts/sdk-version  # 0.0s
+part macos 2 github.com/wangzw/peers/scripts/check-sdk-artifacts  # 0.0s
 part macos 2 github.com/wangzw/peers/internal/broker/helper  # 13.0s
 part macos 2 github.com/wangzw/peers/internal/directory  # 9.9s
 part macos 2 github.com/wangzw/peers/test/e2e/cmd/e2e-node  # 8.3s
