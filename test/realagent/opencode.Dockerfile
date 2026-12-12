@@ -1,10 +1,11 @@
 # opencode for the real-agent tests. The version and both release archives'
 # SHA-256 sums are pinned so an opencode update changes this file and the suite
 # deliberately, not silently. opencode 2.x ships only as GitHub release
-# binaries, never as an npm package (ruling A3). The container runs as the
-# invoking account with no network and no added capability; the stub model it
-# talks to listens on loopback inside the container.
-FROM ubuntu:24.04
+# binaries, never as an npm package (ruling A3). The base image is pinned by
+# digest, with the tag kept for reading. The container runs as the invoking
+# account with no network and no added capability; the stub model it talks to
+# listens on loopback inside the container.
+FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
 
 # The release tag and the SHA-256 of each linux archive at that tag. The
 # amd64 archive is the x64 one; the baseline and musl variants are not used.

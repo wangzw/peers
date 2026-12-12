@@ -278,6 +278,7 @@ _lint:
 	shellcheck scripts/install.sh scripts/remote-install.sh
 	$(GOLANGCI_LINT) run ./...
 	$(GOLANGCI_LINT) run --build-tags peers_testenv ./...
+	$(GOLANGCI_LINT) run --build-tags realagent ./...
 	$(GOLANGCI_LINT) run --build-tags e2e ./...
 	GOOS=darwin $(GOLANGCI_LINT) run ./...
 	GOOS=darwin $(GOLANGCI_LINT) run --build-tags e2e,e2e_darwin ./...
@@ -499,8 +500,9 @@ _test-as-root:
 # needs a Docker daemon and a network for the first build; its tests run no real
 # model and need no credential. It is not part of make check, make test or
 # make e2e: those never start an agent program, and CI runs this target on
-# pushes to main and on manual dispatch. The scenario tests carry the realagent
-# build tag; the stub model's own unit tests run in make test.
+# pushes to main that change more than documentation, and on manual dispatch.
+# The scenario tests carry the realagent build tag; the stub model's own unit
+# tests run in make test.
 test-realagent:
 	+$(MAKE) --no-print-directory tmpdir-check
 	+$(MAKE) --no-print-directory gate-test-realagent

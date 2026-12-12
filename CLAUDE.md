@@ -46,7 +46,7 @@ The `E2E test` line of every requirement under `docs/prd/features` is checked ag
 
 `make site-check` builds and checks every version of the website under `docs/site/`. It is not part of `make check`; run it when a change touches the website or a script it runs. `docs/site/CLAUDE.md` describes what it checks and what it needs.
 
-The tests under `test/realagent/`, which run real agent programs against a stub model, have their own target: `make test-realagent` runs those tests; it is not part of `make check` and collects no coverage; `.github/workflows/realagent.yml` runs it on every push to main and by hand.
+The tests under `test/realagent/`, which run real agent programs against a stub model, have their own target: `make test-realagent` runs those tests; it is not part of `make check` and collects no coverage; `.github/workflows/realagent.yml` runs it on every push to main that changes more than documentation, and by hand.
 
 `make third-party-check` compares every vendored library under `third_party/` with the upstream module version `third_party/UPSTREAM` records, and `make vulncheck` scans the module graph for known vulnerabilities on both supported platforms. Both reach the network, so neither is part of `make check`; run them when a change touches the vendored source or the module graph.
 
@@ -58,7 +58,7 @@ An urgent change, such as the fix of a broken main, goes through a pull request 
 
 Locally, a unit runs the gates that cover what it changes before it is sent for review, as `## Checks` says; `make check` stays the full local gate.
 
-The CI workflow runs on pull requests and when started by hand; it does not run on pushes to main, and a full run on main is started by hand (`workflow_dispatch`) when one is needed. The real-agent suite, the macOS Go cache warm-up and the website deployment still run on every push to main.
+The CI workflow runs on pull requests and when started by hand; it does not run on pushes to main, and a full run on main is started by hand (`workflow_dispatch`) when one is needed. The real-agent suite and the macOS Go cache warm-up still run on every push to main that changes more than documentation, and by hand; the website deployment still runs on every push to main.
 
 A pull request whose changed paths are all under `docs/`, none of them a document a test reads (a reference page, a requirement file, `docs/design/architecture.md`), runs only the documentation checks; any other change runs the whole CI workflow.
 

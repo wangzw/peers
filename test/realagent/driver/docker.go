@@ -50,10 +50,12 @@ func DockerAvailable() error {
 
 // BuildImage builds the image defined by dockerfile once per Docker daemon and
 // returns its tag, which names the file's content so a changed file is rebuilt.
+// It fails the test when Docker is unavailable, so the suite cannot pass
+// without having run.
 func BuildImage(tb testing.TB, dockerfile string) string {
 	tb.Helper()
 	if err := DockerAvailable(); err != nil {
-		tb.Skip(err)
+		tb.Fatal(err)
 	}
 	source, err := os.ReadFile(dockerfile)
 	if err != nil {

@@ -3,15 +3,19 @@ name: macOS Go cache
 # A pull request's CI run restores the caches of its base branch, so the macOS
 # jobs of ci.yml are warm only when a job on main saved the keys they use. This
 # workflow compiles the packages and the tests of the three unit-test parts and
-# the service end-to-end job's binaries and tests on every push to main, in one
-# job, and saves those caches. The job holds one macOS runner, so a warm-up
-# overlapping the next segment's pull request run still stays within the hosted
-# limit. It runs no test, it is not part of the merge train's gate, and it is
-# not a required check.
+# the service end-to-end job's binaries and tests on a push to main that changes
+# more than documentation, in one job, and saves those caches. It also runs by
+# hand. The job holds one macOS runner, so a warm-up overlapping the next
+# segment's pull request run still stays within the hosted limit. It runs no
+# test, it is not part of the merge train's gate, and it is not a required
+# check.
 
 on:
   push:
     branches: ["main"]
+    paths-ignore:
+      - "docs/**"
+      - "*.md"
   workflow_dispatch:
 
 permissions:
