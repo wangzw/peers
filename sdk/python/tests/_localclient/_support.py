@@ -108,12 +108,12 @@ class _TrackingServer(Server):
         return protocol
 
     def close(self) -> None:
+        super().close()
         for protocol in list(self._protocols):
             try:
                 protocol.connection.close()
             except AttributeError:
                 pass
-        super().close()
 
 
 class HelloServer:
