@@ -11,8 +11,11 @@
 //
 // The checker reads only the tree. It scans Makefiles (recipe lines and
 // variable values), shell scripts, workflow and composite-action run blocks,
-// compose commands and Dockerfile instructions, and Go code that runs rm as an
-// argument list.
+// compose commands, Dockerfile instructions, the scripts of a package.json and
+// the hatch script tables of a pyproject.toml, and Go code that runs rm as an
+// argument list. Directory names that hold dependencies or caches, such as
+// node_modules, .venv and __pycache__, and the SDKs' build and coverage
+// directories, are left alone.
 package main
 
 import (
@@ -49,8 +52,19 @@ const finalLine = "a recursive deletion (rm -r, find -delete) may name only fixe
 // skipDirs are root-relative directories the rule leaves alone.
 var skipDirs = []string{
 	".git", ".claude", ".workflow", ".tmp", ".site-build", ".cover", "dist",
-	"docs", "third_party", "vendor", "node_modules",
+	"docs", "third_party", "vendor",
+	"sdk/python/dist", "sdk/python/htmlcov",
+	"sdk/typescript/dist", "sdk/typescript/build", "sdk/typescript/prebuilds",
+	"sdk/typescript/coverage",
 	"scripts/check-recursive-delete",
+}
+
+// skipNames are directory names the rule leaves alone at any depth. The SDKs'
+// dependency and cache directories take these names.
+var skipNames = map[string]bool{
+	"node_modules": true,
+	".venv":        true,
+	"__pycache__":  true,
 }
 
 func main() {
@@ -120,6 +134,11 @@ func skipRel(rel string) bool {
 			return true
 		}
 	}
+	for _, part := range strings.Split(rel, "/") {
+		if skipNames[part] {
+			return true
+		}
+	}
 	return false
 }
 
@@ -138,6 +157,18 @@ func scanOne(rel, full string) ([]finding, error) {
 			return nil, fmt.Errorf("read %s: %w", rel, err)
 		}
 		return scanGoFile(rel, data)
+	case path.Base(rel) == "package.json":
+		data, err := os.ReadFile(full)
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", rel, err)
+		}
+		return scanPackageJSON(rel, data)
+	case path.Base(rel) == "pyproject.toml":
+		data, err := os.ReadFile(full)
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", rel, err)
+		}
+		return scanPyproject(rel, data)
 	case isShellFile(rel):
 		data, err := os.ReadFile(full)
 		if err != nil {
@@ -1565,6 +1596,894 @@ func stripRecipePrefix(line string) string {
 	line = strings.TrimLeft(line, " \t")
 	line = strings.TrimLeft(line, "@+-")
 	return strings.TrimLeft(line, " \t")
+}
+
+// jsonMember is one member of a JSON object with the line its value starts on.
+type jsonMember struct {
+	key  string
+	raw  json.RawMessage
+	line int
+}
+
+// scanPackageJSON scans the values of the top-level scripts object of a
+// package.json, each of which is one shell command.
+func scanPackageJSON(rel string, data []byte) ([]finding, error) {
+	members, err := jsonObjectMembers(string(data), "scripts")
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", rel, err)
+	}
+	var out []finding
+	for _, m := range members {
+		var command string
+		if err := json.Unmarshal(m.raw, &command); err != nil {
+			return nil, fmt.Errorf("%s:%d: scripts.%s is not a string", rel, m.line, m.key)
+		}
+		out = append(out, analyzeText(rel, command, m.line)...)
+	}
+	return out, nil
+}
+
+// jsonObjectMembers returns the members of the value of key in the top-level
+// object of a JSON document. A document without that key has no members.
+func jsonObjectMembers(text, key string) ([]jsonMember, error) {
+	if !json.Valid([]byte(text)) {
+		return nil, fmt.Errorf("not valid JSON")
+	}
+	i := skipJSONSpace(text, 0)
+	if i >= len(text) || text[i] != '{' {
+		return nil, fmt.Errorf("not a JSON object")
+	}
+	i++
+	for {
+		i = skipJSONSpace(text, i)
+		if i >= len(text) {
+			return nil, fmt.Errorf("unterminated object")
+		}
+		if text[i] == '}' {
+			return nil, nil
+		}
+		name, next, ok := readJSONString(text, i)
+		if !ok {
+			return nil, fmt.Errorf("invalid key at byte %d", i)
+		}
+		i = skipJSONSpace(text, next)
+		if i >= len(text) || text[i] != ':' {
+			return nil, fmt.Errorf("missing ':' after key %q", name)
+		}
+		i = skipJSONSpace(text, i+1)
+		end, ok := skipJSONValue(text, i)
+		if !ok {
+			return nil, fmt.Errorf("invalid value for key %q", name)
+		}
+		if name == key {
+			if i >= len(text) || text[i] != '{' {
+				return nil, fmt.Errorf("%s is not an object", key)
+			}
+			return jsonObjectMembersAt(text, i, key)
+		}
+		i = skipJSONSpace(text, end)
+		if i < len(text) && text[i] == ',' {
+			i++
+			continue
+		}
+		if i < len(text) && text[i] == '}' {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("invalid object at byte %d", i)
+	}
+}
+
+// jsonObjectMembersAt reads the members of the object at text[start].
+func jsonObjectMembersAt(text string, start int, where string) ([]jsonMember, error) {
+	var members []jsonMember
+	i := start + 1
+	for {
+		i = skipJSONSpace(text, i)
+		if i >= len(text) {
+			return nil, fmt.Errorf("unterminated %s object", where)
+		}
+		if text[i] == '}' {
+			return members, nil
+		}
+		name, next, ok := readJSONString(text, i)
+		if !ok {
+			return nil, fmt.Errorf("invalid key at byte %d", i)
+		}
+		i = skipJSONSpace(text, next)
+		if i >= len(text) || text[i] != ':' {
+			return nil, fmt.Errorf("missing ':' after key %q", name)
+		}
+		i = skipJSONSpace(text, i+1)
+		end, ok := skipJSONValue(text, i)
+		if !ok {
+			return nil, fmt.Errorf("invalid value for %s.%s", where, name)
+		}
+		members = append(members, jsonMember{key: name, raw: json.RawMessage(text[i:end]), line: lineAt(text, i)})
+		i = skipJSONSpace(text, end)
+		if i < len(text) && text[i] == ',' {
+			i++
+			continue
+		}
+		if i < len(text) && text[i] == '}' {
+			return members, nil
+		}
+		return nil, fmt.Errorf("invalid %s object at byte %d", where, i)
+	}
+}
+
+// countLines returns the 1-based line of offset.
+func lineAt(text string, offset int) int {
+	if offset > len(text) {
+		offset = len(text)
+	}
+	return 1 + strings.Count(text[:offset], "\n")
+}
+
+// skipJSONSpace skips whitespace.
+func skipJSONSpace(text string, i int) int {
+	for i < len(text) {
+		switch text[i] {
+		case ' ', '\t', '\n', '\r':
+			i++
+		default:
+			return i
+		}
+	}
+	return i
+}
+
+// readJSONString reads the JSON string at text[i].
+func readJSONString(text string, i int) (string, int, bool) {
+	if i >= len(text) || text[i] != '"' {
+		return "", i, false
+	}
+	for j := i + 1; j < len(text); j++ {
+		switch text[j] {
+		case '\\':
+			j++
+		case '"':
+			var s string
+			if err := json.Unmarshal([]byte(text[i:j+1]), &s); err != nil {
+				return "", i, false
+			}
+			return s, j + 1, true
+		}
+	}
+	return "", i, false
+}
+
+// skipJSONValue returns the index just past the JSON value at text[i].
+func skipJSONValue(text string, i int) (int, bool) {
+	if i >= len(text) {
+		return i, false
+	}
+	switch text[i] {
+	case '"':
+		_, next, ok := readJSONString(text, i)
+		return next, ok
+	case '{', '[':
+		open := text[i]
+		closing := byte('}')
+		if open == '[' {
+			closing = ']'
+		}
+		i++
+		for {
+			i = skipJSONSpace(text, i)
+			if i >= len(text) {
+				return i, false
+			}
+			if text[i] == closing {
+				return i + 1, true
+			}
+			if open == '{' {
+				if _, next, ok := readJSONString(text, i); !ok {
+					return i, false
+				} else {
+					i = skipJSONSpace(text, next)
+					if i >= len(text) || text[i] != ':' {
+						return i, false
+					}
+					i = skipJSONSpace(text, i+1)
+				}
+			}
+			next, ok := skipJSONValue(text, i)
+			if !ok {
+				return i, false
+			}
+			i = skipJSONSpace(text, next)
+			if i < len(text) && text[i] == ',' {
+				i++
+				continue
+			}
+			if i < len(text) && text[i] == closing {
+				return i + 1, true
+			}
+			return i, false
+		}
+	default:
+		start := i
+		for i < len(text) {
+			switch text[i] {
+			case ',', '}', ']', ' ', '\t', '\n', '\r':
+				return i, i > start
+			}
+			i++
+		}
+		return i, i > start
+	}
+}
+
+// tomlString is one TOML string value with the line it starts on.
+type tomlString struct {
+	text string
+	line int
+}
+
+// scanPyproject scans the values of the hatch script tables of a pyproject.toml,
+// each of which is one shell command.
+func scanPyproject(rel string, data []byte) ([]finding, error) {
+	commands, err := hatchScripts(strings.ReplaceAll(string(data), "\r\n", "\n"))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", rel, err)
+	}
+	var out []finding
+	for _, c := range commands {
+		out = append(out, analyzeText(rel, c.text, c.line)...)
+	}
+	return out, nil
+}
+
+// hatchScripts returns the string values of every [tool.hatch.envs.<env>.scripts]
+// table. A scripts form this reader does not handle is an error, never skipped.
+func hatchScripts(text string) ([]tomlString, error) {
+	var out []tomlString
+	var table []string
+	i := 0
+	for {
+		i = skipTOMLSpace(text, i)
+		if i >= len(text) {
+			return out, nil
+		}
+		if text[i] == '[' {
+			segments, next, isArray, err := readTOMLHeader(text, i)
+			if err != nil {
+				return nil, err
+			}
+			table = segments
+			if !isArray && len(segments) > 5 && isHatchScriptPrefix(segments) {
+				return nil, fmt.Errorf("line %d: unsupported hatch scripts table %q", lineAt(text, i), strings.Join(segments, "."))
+			}
+			i, err = skipTOMLRest(text, next)
+			if err != nil {
+				return nil, err
+			}
+			continue
+		}
+		keys, next, err := readTOMLKeySegments(text, i)
+		if err != nil {
+			return nil, err
+		}
+		i = skipTOMLInlineSpace(text, next)
+		if i >= len(text) || text[i] != '=' {
+			return nil, fmt.Errorf("line %d: expected '=' after key %q", lineAt(text, i), strings.Join(keys, "."))
+		}
+		i = skipTOMLInlineSpace(text, i+1)
+		full := make([]string, 0, len(table)+len(keys))
+		full = append(full, table...)
+		full = append(full, keys...)
+		if len(full) > 6 && isHatchScriptPrefix(full) {
+			return nil, fmt.Errorf("line %d: unsupported hatch script key %q", lineAt(text, i), strings.Join(full, "."))
+		}
+		values, next, err := readTOMLAssignedValue(text, i, full)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, values...)
+		i, err = skipTOMLRest(text, next)
+		if err != nil {
+			return nil, err
+		}
+	}
+}
+
+// readTOMLAssignedValue reads the value at full[:] and returns the script
+// values it defines. An inline table anywhere on the path to a scripts table is
+// searched too.
+func readTOMLAssignedValue(text string, i int, full []string) ([]tomlString, int, error) {
+	switch {
+	case isHatchScriptValue(full):
+		return readTOMLValue(text, i, true)
+	case isHatchScriptTable(full):
+		return readTOMLInlineScriptTable(text, i)
+	}
+	if isHatchEnvPrefix(full) {
+		if j := skipTOMLInlineSpace(text, i); j < len(text) && text[j] == '{' {
+			return readTOMLInlineTableRecursive(text, j, full)
+		}
+	}
+	_, next, err := readTOMLValue(text, i, false)
+	return nil, next, err
+}
+
+// readTOMLInlineTableRecursive reads an inline table at path, returning the
+// script values nested in it.
+func readTOMLInlineTableRecursive(text string, i int, path []string) ([]tomlString, int, error) {
+	i = skipTOMLInlineSpace(text, i)
+	if i >= len(text) || text[i] != '{' {
+		return nil, i, fmt.Errorf("line %d: expected an inline table", lineAt(text, i))
+	}
+	i++
+	var out []tomlString
+	for {
+		i = skipTOMLSpace(text, i)
+		if i >= len(text) {
+			return nil, i, fmt.Errorf("line %d: unterminated inline table", lineAt(text, i))
+		}
+		if text[i] == '}' {
+			return out, i + 1, nil
+		}
+		keys, next, err := readTOMLKeySegments(text, i)
+		if err != nil {
+			return nil, i, err
+		}
+		i = skipTOMLInlineSpace(text, next)
+		if i >= len(text) || text[i] != '=' {
+			return nil, i, fmt.Errorf("line %d: expected '=' in inline table", lineAt(text, i))
+		}
+		i = skipTOMLInlineSpace(text, i+1)
+		full := make([]string, 0, len(path)+len(keys))
+		full = append(full, path...)
+		full = append(full, keys...)
+		if len(full) > 6 && isHatchScriptPrefix(full) {
+			return nil, i, fmt.Errorf("line %d: unsupported hatch script key %q", lineAt(text, i), strings.Join(full, "."))
+		}
+		values, next, err := readTOMLAssignedValue(text, i, full)
+		if err != nil {
+			return nil, i, err
+		}
+		out = append(out, values...)
+		i = skipTOMLSpace(text, next)
+		if i < len(text) && text[i] == ',' {
+			i++
+			continue
+		}
+		if i < len(text) && text[i] == '}' {
+			return out, i + 1, nil
+		}
+		return nil, i, fmt.Errorf("line %d: expected ',' or '}' in inline table", lineAt(text, i))
+	}
+}
+
+// isHatchEnvPrefix reports whether segments can start a hatch env path.
+func isHatchEnvPrefix(segments []string) bool {
+	fixed := []string{"tool", "hatch", "envs"}
+	if len(segments) <= len(fixed) {
+		for i := range segments {
+			if segments[i] != fixed[i] {
+				return false
+			}
+		}
+		return true
+	}
+	if len(segments) == 4 {
+		for i := 0; i < len(fixed); i++ {
+			if segments[i] != fixed[i] {
+				return false
+			}
+		}
+		return segments[3] != ""
+	}
+	return false
+}
+
+// isHatchScriptPrefix reports whether segments start a hatch scripts path.
+func isHatchScriptPrefix(segments []string) bool {
+	return len(segments) >= 5 && segments[0] == "tool" && segments[1] == "hatch" &&
+		segments[2] == "envs" && segments[3] != "" && segments[4] == "scripts"
+}
+
+// isHatchScriptValue reports whether segments name one hatch script value.
+func isHatchScriptValue(segments []string) bool {
+	return len(segments) == 6 && isHatchScriptPrefix(segments)
+}
+
+// isHatchScriptTable reports whether segments name the scripts table itself.
+func isHatchScriptTable(segments []string) bool {
+	return len(segments) == 5 && isHatchScriptPrefix(segments)
+}
+
+// readTOMLInlineScriptTable reads the script values of an inline table.
+func readTOMLInlineScriptTable(text string, i int) ([]tomlString, int, error) {
+	i = skipTOMLInlineSpace(text, i)
+	if i >= len(text) || text[i] != '{' {
+		return nil, i, fmt.Errorf("line %d: scripts of a hatch env must be a table", lineAt(text, i))
+	}
+	i++
+	var out []tomlString
+	for {
+		i = skipTOMLSpace(text, i)
+		if i >= len(text) {
+			return nil, i, fmt.Errorf("line %d: unterminated inline table", lineAt(text, i))
+		}
+		if text[i] == '}' {
+			return out, i + 1, nil
+		}
+		if _, next, err := readTOMLKeySegments(text, i); err != nil {
+			return nil, i, err
+		} else {
+			i = skipTOMLInlineSpace(text, next)
+		}
+		if i >= len(text) || text[i] != '=' {
+			return nil, i, fmt.Errorf("line %d: expected '=' in inline table", lineAt(text, i))
+		}
+		i = skipTOMLInlineSpace(text, i+1)
+		values, next, err := readTOMLValue(text, i, true)
+		if err != nil {
+			return nil, i, err
+		}
+		out = append(out, values...)
+		i = skipTOMLSpace(text, next)
+		if i < len(text) && text[i] == ',' {
+			i++
+			continue
+		}
+		if i < len(text) && text[i] == '}' {
+			return out, i + 1, nil
+		}
+		return nil, i, fmt.Errorf("line %d: expected ',' or '}' in inline table", lineAt(text, i))
+	}
+}
+
+// skipTOMLSpace skips whitespace and comments.
+func skipTOMLSpace(text string, i int) int {
+	for i < len(text) {
+		switch text[i] {
+		case ' ', '\t', '\r', '\n':
+			i++
+		case '#':
+			for i < len(text) && text[i] != '\n' {
+				i++
+			}
+		default:
+			return i
+		}
+	}
+	return i
+}
+
+// skipTOMLInlineSpace skips spaces and tabs but not line breaks.
+func skipTOMLInlineSpace(text string, i int) int {
+	for i < len(text) && (text[i] == ' ' || text[i] == '\t' || text[i] == '\r') {
+		i++
+	}
+	return i
+}
+
+// skipTOMLRest skips the rest of a line after a value: spaces, a comment and
+// the newline.
+func skipTOMLRest(text string, i int) (int, error) {
+	i = skipTOMLInlineSpace(text, i)
+	if i < len(text) && text[i] == '#' {
+		for i < len(text) && text[i] != '\n' {
+			i++
+		}
+	}
+	if i >= len(text) {
+		return i, nil
+	}
+	if text[i] != '\n' {
+		return i, fmt.Errorf("line %d: unexpected text after a value", lineAt(text, i))
+	}
+	return i + 1, nil
+}
+
+// readTOMLHeader reads the table header at text[i], and returns its segments.
+func readTOMLHeader(text string, i int) ([]string, int, bool, error) {
+	isArray := strings.HasPrefix(text[i:], "[[")
+	if isArray {
+		i += 2
+	} else {
+		i++
+	}
+	start := i
+	quote := byte(0)
+	for ; i < len(text) && text[i] != '\n'; i++ {
+		c := text[i]
+		if quote != 0 {
+			if c == '\\' && quote == '"' {
+				i++
+				continue
+			}
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch c {
+		case '"', '\'':
+			quote = c
+		case ']':
+			body := strings.TrimSpace(text[start:i])
+			if isArray {
+				if i+1 >= len(text) || text[i+1] != ']' {
+					return nil, i, isArray, fmt.Errorf("line %d: unterminated array-of-tables header", lineAt(text, i))
+				}
+				i++
+			}
+			segments, err := parseTOMLKeyPath(body)
+			return segments, i + 1, isArray, err
+		}
+	}
+	return nil, i, isArray, fmt.Errorf("line %d: unterminated table header", lineAt(text, start))
+}
+
+// readTOMLKeySegments reads a dotted key and returns its segments.
+func readTOMLKeySegments(text string, i int) ([]string, int, error) {
+	var segments []string
+	for {
+		i = skipTOMLInlineSpace(text, i)
+		if i >= len(text) {
+			return nil, i, fmt.Errorf("line %d: missing key", lineAt(text, i))
+		}
+		switch text[i] {
+		case '"':
+			s, next, err := readTOMLBasicSingle(text, i)
+			if err != nil {
+				return nil, i, err
+			}
+			segments = append(segments, s)
+			i = next
+		case '\'':
+			s, next, err := readTOMLLiteralSingle(text, i)
+			if err != nil {
+				return nil, i, err
+			}
+			segments = append(segments, s)
+			i = next
+		default:
+			start := i
+			for i < len(text) && isTOMLBareKeyChar(text[i]) {
+				i++
+			}
+			if i == start {
+				return nil, i, fmt.Errorf("line %d: invalid key", lineAt(text, i))
+			}
+			segments = append(segments, text[start:i])
+		}
+		i = skipTOMLInlineSpace(text, i)
+		if i < len(text) && text[i] == '.' {
+			i++
+			continue
+		}
+		return segments, i, nil
+	}
+}
+
+// parseTOMLKeyPath parses a dotted key path, as a table header carries it.
+func parseTOMLKeyPath(body string) ([]string, error) {
+	segments, next, err := readTOMLKeySegments(body, 0)
+	if err != nil {
+		return nil, err
+	}
+	if rest := skipTOMLInlineSpace(body, next); rest != len(body) {
+		return nil, fmt.Errorf("invalid key path %q", body)
+	}
+	return segments, nil
+}
+
+// isTOMLBareKeyChar reports whether c may appear in a bare TOML key.
+func isTOMLBareKeyChar(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ||
+		c == '_' || c == '-'
+}
+
+// readTOMLValue reads the value at text[i]. With wantStrings it accepts only a
+// string or an array of strings and returns them; any other form is an error.
+func readTOMLValue(text string, i int, wantStrings bool) ([]tomlString, int, error) {
+	i = skipTOMLInlineSpace(text, i)
+	if i >= len(text) {
+		return nil, i, fmt.Errorf("line %d: missing value", lineAt(text, i))
+	}
+	line := lineAt(text, i)
+	switch {
+	case strings.HasPrefix(text[i:], `"""`):
+		s, next, err := readTOMLMultilineBasic(text, i)
+		if err != nil {
+			return nil, i, err
+		}
+		return []tomlString{{text: s, line: line}}, next, nil
+	case strings.HasPrefix(text[i:], "'''"):
+		s, next, err := readTOMLMultilineLiteral(text, i)
+		if err != nil {
+			return nil, i, err
+		}
+		return []tomlString{{text: s, line: line}}, next, nil
+	case text[i] == '"':
+		s, next, err := readTOMLBasicSingle(text, i)
+		if err != nil {
+			return nil, i, err
+		}
+		return []tomlString{{text: s, line: line}}, next, nil
+	case text[i] == '\'':
+		s, next, err := readTOMLLiteralSingle(text, i)
+		if err != nil {
+			return nil, i, err
+		}
+		return []tomlString{{text: s, line: line}}, next, nil
+	case text[i] == '[':
+		var out []tomlString
+		i++
+		for {
+			i = skipTOMLSpace(text, i)
+			if i >= len(text) {
+				return nil, i, fmt.Errorf("line %d: unterminated array", lineAt(text, i))
+			}
+			if text[i] == ']' {
+				return out, i + 1, nil
+			}
+			if wantStrings {
+				value, next, err := readTOMLStringValue(text, i)
+				if err != nil {
+					return nil, i, err
+				}
+				out = append(out, value)
+				i = next
+			} else {
+				next, err := readTOMLAnyValue(text, i)
+				if err != nil {
+					return nil, i, err
+				}
+				i = next
+			}
+			i = skipTOMLSpace(text, i)
+			if i < len(text) && text[i] == ',' {
+				i++
+				continue
+			}
+			if i < len(text) && text[i] == ']' {
+				return out, i + 1, nil
+			}
+			return nil, i, fmt.Errorf("line %d: expected ',' or ']' in array", lineAt(text, i))
+		}
+	default:
+		if wantStrings {
+			return nil, i, fmt.Errorf("line %d: a script must be a string or an array of strings", lineAt(text, i))
+		}
+		next, err := readTOMLAnyValue(text, i)
+		return nil, next, err
+	}
+}
+
+// readTOMLStringValue reads one string value, as an array element.
+func readTOMLStringValue(text string, i int) (tomlString, int, error) {
+	i = skipTOMLInlineSpace(text, i)
+	line := lineAt(text, i)
+	switch {
+	case strings.HasPrefix(text[i:], `"""`):
+		s, next, err := readTOMLMultilineBasic(text, i)
+		return tomlString{text: s, line: line}, next, err
+	case strings.HasPrefix(text[i:], "'''"):
+		s, next, err := readTOMLMultilineLiteral(text, i)
+		return tomlString{text: s, line: line}, next, err
+	case i < len(text) && text[i] == '"':
+		s, next, err := readTOMLBasicSingle(text, i)
+		return tomlString{text: s, line: line}, next, err
+	case i < len(text) && text[i] == '\'':
+		s, next, err := readTOMLLiteralSingle(text, i)
+		return tomlString{text: s, line: line}, next, err
+	}
+	return tomlString{}, i, fmt.Errorf("line %d: a script must be a string or an array of strings", lineAt(text, i))
+}
+
+// readTOMLAnyValue skips one TOML value of any form.
+func readTOMLAnyValue(text string, i int) (int, error) {
+	i = skipTOMLInlineSpace(text, i)
+	switch {
+	case strings.HasPrefix(text[i:], `"""`):
+		_, next, err := readTOMLMultilineBasic(text, i)
+		return next, err
+	case strings.HasPrefix(text[i:], "'''"):
+		_, next, err := readTOMLMultilineLiteral(text, i)
+		return next, err
+	case i < len(text) && text[i] == '"':
+		_, next, err := readTOMLBasicSingle(text, i)
+		return next, err
+	case i < len(text) && text[i] == '\'':
+		_, next, err := readTOMLLiteralSingle(text, i)
+		return next, err
+	case i < len(text) && text[i] == '[':
+		_, next, err := readTOMLValue(text, i, false)
+		return next, err
+	case i < len(text) && text[i] == '{':
+		return readTOMLInlineTable(text, i)
+	default:
+		start := i
+		for i < len(text) {
+			switch text[i] {
+			case ',', ']', '}', '#', '\n':
+				if i == start {
+					return i, fmt.Errorf("line %d: missing value", lineAt(text, i))
+				}
+				return i, nil
+			}
+			i++
+		}
+		if i == start {
+			return i, fmt.Errorf("line %d: missing value", lineAt(text, i))
+		}
+		return i, nil
+	}
+}
+
+// readTOMLInlineTable skips an inline table.
+func readTOMLInlineTable(text string, i int) (int, error) {
+	depth := 0
+	for i < len(text) {
+		switch {
+		case strings.HasPrefix(text[i:], `"""`):
+			_, next, err := readTOMLMultilineBasic(text, i)
+			if err != nil {
+				return i, err
+			}
+			i = next
+			continue
+		case strings.HasPrefix(text[i:], "'''"):
+			_, next, err := readTOMLMultilineLiteral(text, i)
+			if err != nil {
+				return i, err
+			}
+			i = next
+			continue
+		}
+		switch text[i] {
+		case '"':
+			_, next, err := readTOMLBasicSingle(text, i)
+			if err != nil {
+				return i, err
+			}
+			i = next
+			continue
+		case '\'':
+			_, next, err := readTOMLLiteralSingle(text, i)
+			if err != nil {
+				return i, err
+			}
+			i = next
+			continue
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return i + 1, nil
+			}
+		case '#':
+			for i < len(text) && text[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		i++
+	}
+	return i, fmt.Errorf("unterminated inline table")
+}
+
+// readTOMLBasicSingle reads a single-line basic string.
+func readTOMLBasicSingle(text string, i int) (string, int, error) {
+	start := i + 1
+	for j := start; j < len(text); j++ {
+		switch text[j] {
+		case '\\':
+			j++
+		case '"':
+			s, err := decodeTOMLBasic(text[start:j])
+			if err != nil {
+				return "", i, fmt.Errorf("line %d: %v", lineAt(text, i), err)
+			}
+			return s, j + 1, nil
+		case '\n':
+			return "", i, fmt.Errorf("line %d: unterminated string", lineAt(text, i))
+		}
+	}
+	return "", i, fmt.Errorf("line %d: unterminated string", lineAt(text, i))
+}
+
+// readTOMLLiteralSingle reads a single-line literal string.
+func readTOMLLiteralSingle(text string, i int) (string, int, error) {
+	start := i + 1
+	for j := start; j < len(text); j++ {
+		switch text[j] {
+		case '\'':
+			return text[start:j], j + 1, nil
+		case '\n':
+			return "", i, fmt.Errorf("line %d: unterminated string", lineAt(text, i))
+		}
+	}
+	return "", i, fmt.Errorf("line %d: unterminated string", lineAt(text, i))
+}
+
+// readTOMLMultilineBasic reads a multi-line basic string.
+func readTOMLMultilineBasic(text string, i int) (string, int, error) {
+	start := i + 3
+	for j := start; j < len(text); j++ {
+		switch text[j] {
+		case '\\':
+			j++
+		case '"':
+			if strings.HasPrefix(text[j:], `"""`) {
+				s, err := decodeTOMLBasic(text[start:j])
+				if err != nil {
+					return "", i, fmt.Errorf("line %d: %v", lineAt(text, i), err)
+				}
+				return s, j + 3, nil
+			}
+		}
+	}
+	return "", i, fmt.Errorf("line %d: unterminated multi-line string", lineAt(text, i))
+}
+
+// readTOMLMultilineLiteral reads a multi-line literal string.
+func readTOMLMultilineLiteral(text string, i int) (string, int, error) {
+	start := i + 3
+	for j := start; j < len(text); j++ {
+		if text[j] == '\'' && strings.HasPrefix(text[j:], "'''") {
+			return text[start:j], j + 3, nil
+		}
+	}
+	return "", i, fmt.Errorf("line %d: unterminated multi-line string", lineAt(text, i))
+}
+
+// decodeTOMLBasic decodes the escapes of a basic string's body.
+func decodeTOMLBasic(body string) (string, error) {
+	var b strings.Builder
+	for i := 0; i < len(body); i++ {
+		if body[i] != '\\' {
+			b.WriteByte(body[i])
+			continue
+		}
+		i++
+		if i >= len(body) {
+			return "", fmt.Errorf("trailing backslash in a string")
+		}
+		switch body[i] {
+		case 'b':
+			b.WriteByte('\b')
+		case 't':
+			b.WriteByte('\t')
+		case 'n':
+			b.WriteByte('\n')
+		case 'f':
+			b.WriteByte('\f')
+		case 'r':
+			b.WriteByte('\r')
+		case '"':
+			b.WriteByte('"')
+		case '\\':
+			b.WriteByte('\\')
+		case '\n':
+			for i+1 < len(body) && (body[i+1] == ' ' || body[i+1] == '\t' || body[i+1] == '\n' || body[i+1] == '\r') {
+				i++
+			}
+		case 'u', 'U':
+			width := 4
+			if body[i] == 'U' {
+				width = 8
+			}
+			if i+width >= len(body) {
+				return "", fmt.Errorf("short \\%c escape", body[i])
+			}
+			value, err := strconv.ParseUint(body[i+1:i+1+width], 16, 32)
+			if err != nil {
+				return "", fmt.Errorf("\\%c escape: %w", body[i], err)
+			}
+			b.WriteRune(rune(value))
+			i += width
+		default:
+			return "", fmt.Errorf("unsupported escape \\%c", body[i])
+		}
+	}
+	return b.String(), nil
 }
 
 // scanWorkflow scans every step's run block whose shell is sh or bash.

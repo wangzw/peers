@@ -826,6 +826,189 @@ func f(path string, xs []string) {
 	}
 }
 
+func TestPackageJSONScripts(t *testing.T) {
+	const doc = `{
+  "name": "x",
+  "scripts": {
+    "clean": "rm -rf dist",
+    "variable": "rm -rf \"$DIR\"",
+    "fixed": "rm -rf /fixed",
+    "nested": "echo start && rm -r \"$OUT\""
+  },
+  "dependencies": {
+    "x": "1"
+  }
+}
+`
+	got, err := scanPackageJSON("package.json", []byte(doc))
+	if err != nil {
+		t.Fatalf("scanPackageJSON: %v", err)
+	}
+	want := map[int]string{4: "relative path", 5: "variable", 7: "variable"}
+	byLine := map[int]string{}
+	for _, f := range got {
+		byLine[f.line] = f.reason
+	}
+	for line, reason := range want {
+		if byLine[line] != reason {
+			t.Errorf("line %d: reason = %q, want %q (findings: %v)", line, byLine[line], reason, got)
+		}
+	}
+	if len(got) != len(want) {
+		t.Errorf("findings = %v, want %d", got, len(want))
+	}
+}
+
+func TestPackageJSONWithoutScriptsOrScriptValueIsNotAString(t *testing.T) {
+	got, err := scanPackageJSON("package.json", []byte(`{"name": "x"}`))
+	if err != nil || len(got) != 0 {
+		t.Fatalf("scanPackageJSON with no scripts = %v, %v; want no finding", got, err)
+	}
+	_, err = scanPackageJSON("package.json", []byte(`{"scripts": {"clean": ["rm", "-rf", "dist"]}}`))
+	if err == nil || !strings.Contains(err.Error(), "package.json") {
+		t.Errorf("a non-string script = %v, want an error naming package.json", err)
+	}
+	_, err = scanPackageJSON("package.json", []byte(`{"scripts": `))
+	if err == nil || !strings.Contains(err.Error(), "package.json") {
+		t.Errorf("invalid JSON = %v, want an error naming package.json", err)
+	}
+}
+
+func TestPyprojectHatchScripts(t *testing.T) {
+	const doc = `[tool.hatch.envs.default.scripts]
+clean = "rm -rf dist"
+variable = ["rm -rf \"$DIR\"", "rm -f x"]
+fixed = "rm -rf /fixed"
+literal = 'rm -rf "$OUT"'
+multi = """rm -r "$MULTI" """
+
+[tool.hatch.envs.default.env-vars]
+x = "y"
+
+[project.scripts]
+peers = "peers.cli:main"
+`
+	got, err := scanPyproject("pyproject.toml", []byte(doc))
+	if err != nil {
+		t.Fatalf("scanPyproject: %v", err)
+	}
+	want := map[int]string{2: "relative path", 3: "variable", 5: "variable", 6: "variable"}
+	byLine := map[int]string{}
+	for _, f := range got {
+		byLine[f.line] = f.reason
+	}
+	for line, reason := range want {
+		if byLine[line] != reason {
+			t.Errorf("line %d: reason = %q, want %q (findings: %v)", line, byLine[line], reason, got)
+		}
+	}
+	if len(got) != len(want) {
+		t.Errorf("findings = %v, want %d", got, len(want))
+	}
+}
+
+func TestPyprojectHatchDottedKeys(t *testing.T) {
+	cases := []struct {
+		name string
+		doc  string
+		line int
+	}{
+		{"env-table", "[tool.hatch.envs.default]\nscripts.clean = \"rm -rf dist\"\n", 2},
+		{"envs-table", "[tool.hatch.envs]\ndefault.scripts.var = \"rm -rf \\\"$DIR\\\"\"\n", 2},
+		{"top-level", "tool.hatch.envs.default.scripts.top = \"rm -rf dist\"\n", 1},
+		{"tool-table", "[tool]\nhatch.envs.default.scripts.deep = \"rm -rf dist\"\n", 2},
+		{"inline-table", "[tool.hatch.envs.default]\nscripts = {clean = \"rm -rf dist\", fixed = \"rm -f x\"}\n", 2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := scanPyproject("pyproject.toml", []byte(tc.doc))
+			if err != nil {
+				t.Fatalf("scanPyproject: %v", err)
+			}
+			if len(got) != 1 || got[0].line != tc.line {
+				t.Fatalf("findings = %v, want one at line %d", got, tc.line)
+			}
+		})
+	}
+}
+
+func TestPyprojectHatchInlineTables(t *testing.T) {
+	cases := []struct {
+		name string
+		doc  string
+		line int
+	}{
+		{"envs-inline", "[tool.hatch.envs]\ndefault = {scripts = {clean = \"rm -rf dist\"}}\n", 2},
+		{"hatch-inline", "[tool.hatch]\nenvs = {default = {scripts = {clean = \"rm -rf dist\"}}}\n", 2},
+		{"top-inline", "tool = {hatch = {envs = {default = {scripts = {clean = \"rm -rf dist\"}}}}}\n", 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := scanPyproject("pyproject.toml", []byte(tc.doc))
+			if err != nil {
+				t.Fatalf("scanPyproject: %v", err)
+			}
+			if len(got) != 1 || got[0].line != tc.line {
+				t.Fatalf("findings = %v, want one at line %d", got, tc.line)
+			}
+		})
+	}
+	const nested = "[tool.hatch.envs.default.scripts]\nclean.x = \"rm -rf dist\"\n"
+	if _, err := scanPyproject("pyproject.toml", []byte(nested)); err == nil || !strings.Contains(err.Error(), "pyproject.toml") {
+		t.Fatalf("a nested script key = %v, want an error naming pyproject.toml", err)
+	}
+}
+
+func TestPyprojectUnsupportedScriptsForm(t *testing.T) {
+	const envArray = `[tool.hatch.envs.default]
+scripts = ["rm -rf dist"]
+`
+	if _, err := scanPyproject("pyproject.toml", []byte(envArray)); err == nil || !strings.Contains(err.Error(), "pyproject.toml") {
+		t.Errorf("an inline scripts value = %v, want an error naming pyproject.toml", err)
+	}
+	const notACommand = `[tool.hatch.envs.default.scripts]
+clean = 5
+`
+	if _, err := scanPyproject("pyproject.toml", []byte(notACommand)); err == nil || !strings.Contains(err.Error(), "pyproject.toml") {
+		t.Errorf("a non-string script = %v, want an error naming pyproject.toml", err)
+	}
+}
+
+func TestSDKSkipDirectoriesAreNotScanned(t *testing.T) {
+	root := t.TempDir()
+	const body = "all:\n\t@rm -rf $(X)\n"
+	files := map[string]string{
+		"a/node_modules/b/Makefile":              body,
+		"a/.venv/b/Makefile":                     body,
+		"a/__pycache__/b/Makefile":               body,
+		"sdk/python/.venv/lib/Makefile":          body,
+		"sdk/typescript/node_modules/x/Makefile": body,
+		"sdk/python/dist/Makefile":               body,
+		"sdk/python/htmlcov/Makefile":            body,
+		"sdk/typescript/dist/Makefile":           body,
+		"sdk/typescript/build/Makefile":          body,
+		"sdk/typescript/prebuilds/Makefile":      body,
+		"sdk/typescript/coverage/Makefile":       body,
+		"sdk/typescript/src/Makefile":            body,
+	}
+	for rel, text := range files {
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatalf("creating the parent of %s: %v", rel, err)
+		}
+		if err := os.WriteFile(full, []byte(text), 0o600); err != nil {
+			t.Fatalf("writing %s: %v", rel, err)
+		}
+	}
+	n, err := run(root, io.Discard)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if n != 1 {
+		t.Errorf("findings = %d, want 1 (only sdk/typescript/src/Makefile)", n)
+	}
+}
+
 func TestScanOneDispatchesByFileName(t *testing.T) {
 	root := t.TempDir()
 	cases := []struct{ rel, body string }{
@@ -839,6 +1022,8 @@ func TestScanOneDispatchesByFileName(t *testing.T) {
 		{"deploy/compose.yaml", "x-base:\n  command: rm -rf \"$X\"\n"},
 		{"deploy/compose/app.yaml", "x-base:\n  command: rm -rf \"$X\"\n"},
 		{"deploy/services.yml", "services:\n  a:\n    command: rm -rf \"$X\"\n"},
+		{"sdk/typescript/package.json", "{\"scripts\": {\"clean\": \"rm -rf dist\"}}\n"},
+		{"sdk/python/pyproject.toml", "[tool.hatch.envs.default.scripts]\nclean = \"rm -rf dist\"\n"},
 	}
 	for _, tc := range cases {
 		full := filepath.Join(root, filepath.FromSlash(tc.rel))
