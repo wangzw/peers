@@ -335,10 +335,21 @@ func TestWaitAdoptedUsersErrorCleared(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	go func() {
-		time.Sleep(30 * time.Millisecond)
-		_ = writeStatusFile(statusPath, Status{PID: 100, Level: "user", UsersDigest: relayusers.Digest([]byte("other"))})
-	}()
+	// Write the record without users_error only after the first read has taken
+	// the one that carries it, so the order the check relies on does not race
+	// the bound.
+	read := adoptionPoll
+	polls := 0
+	adoptionPoll = func(r AdoptionRequest) (AdoptionResult, string, bool, error) {
+		res, recorded, readRecord, err := read(r)
+		polls++
+		if polls == 1 {
+			if werr := writeStatusFile(statusPath, Status{PID: 100, Level: "user", UsersDigest: relayusers.Digest([]byte("other"))}); werr != nil {
+				t.Fatalf("write the cleared record: %v", werr)
+			}
+		}
+		return res, recorded, readRecord, err
+	}
 	_, err := WaitAdopted(context.Background(), AdoptionRequest{
 		StatusFile: statusPath,
 		Digest:     relayusers.Digest([]byte("never adopted")),
@@ -442,7 +453,20 @@ func TestWaitAdoptedRecordRemoved(t *testing.T) {
 		Bound:      2 * time.Second,
 	}
 	writeAdoptionStatus(t, statusPath, 100, relayusers.Digest([]byte("other content")))
-	time.AfterFunc(30*time.Millisecond, func() { _ = os.Remove(statusPath) })
+	// Remove the record after the first read has taken it, so the removal the
+	// check relies on does not race the bound.
+	read := adoptionPoll
+	polls := 0
+	adoptionPoll = func(r AdoptionRequest) (AdoptionResult, string, bool, error) {
+		res, recorded, readRecord, err := read(r)
+		polls++
+		if polls == 1 {
+			if rerr := os.Remove(statusPath); rerr != nil {
+				t.Fatalf("remove the record: %v", rerr)
+			}
+		}
+		return res, recorded, readRecord, err
+	}
 
 	res, err := WaitAdopted(context.Background(), req)
 	if err != nil {
@@ -520,16 +544,22 @@ func TestWaitAdoptedMalformedThenValid(t *testing.T) {
 	if err := os.WriteFile(statusPath, []byte("not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	done := make(chan error, 1)
-	go func() {
-		time.Sleep(30 * time.Millisecond)
-		done <- writeStatusFile(statusPath, Status{PID: 100, Level: "user", UsersDigest: req.Digest})
-	}()
+	// Write the valid record after the first read has taken the malformed one,
+	// so the retry the check relies on does not race the bound.
+	read := adoptionPoll
+	polls := 0
+	adoptionPoll = func(r AdoptionRequest) (AdoptionResult, string, bool, error) {
+		res, recorded, readRecord, err := read(r)
+		polls++
+		if polls == 1 {
+			if werr := writeStatusFile(statusPath, Status{PID: 100, Level: "user", UsersDigest: r.Digest}); werr != nil {
+				t.Fatalf("write the valid record: %v", werr)
+			}
+		}
+		return res, recorded, readRecord, err
+	}
 
 	res, err := WaitAdopted(context.Background(), req)
-	if werr := <-done; werr != nil {
-		t.Fatalf("write the valid record: %v", werr)
-	}
 	if err != nil {
 		t.Fatalf("WaitAdopted = %v, want nil", err)
 	}
