@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -1505,21 +1506,35 @@ func (h *claudeHarness) trySessionAdapterPIDs() ([]string, bool) {
 // session's agent name is formed, whether a start after the previous one ends
 // gets a different automatic name in the same directory, and whether the
 // harness can set it, which the Broker lists under the set name.
+//
+// The automatic name in this directory is the workspace base name "work" plus
+// two lowercase hexadecimal digits, so two starts collide by chance about once
+// in 256 runs. The probe starts three sessions in turn and fails only when all
+// three record the same name, a chance collision of about 1 in 65536, and
+// checks each name against that form.
 func TestClaudeAgentName(t *testing.T) {
 	h := newClaudeHarness(t, claudeOptions{})
-	h.StartClaude("one")
-	first := h.waitSessionRecord("one")
-	h.QuitClaude("one")
-	h.StartClaude("two")
-	second := h.waitSessionRecord("two")
-	t.Logf("PROBE agent_name_auto_first = %q", first.Name)
-	t.Logf("PROBE agent_name_auto_second = %q", second.Name)
-	t.Logf("PROBE agent_name_auto_same = %t", first.Name == second.Name)
-	if first.Name == "" || second.Name == "" {
-		t.Fatal("a session recorded an empty automatic name")
+	form := regexp.MustCompile(`^work-[0-9a-f]{2}$`)
+	var names []string
+	for _, session := range []string{"one", "two", "three"} {
+		h.StartClaude(session)
+		names = append(names, h.waitSessionRecord(session).Name)
+		h.QuitClaude(session)
 	}
-	if first.Name == second.Name {
-		t.Fatalf("two sequential starts in one directory recorded the same automatic name %q", first.Name)
+	t.Logf("PROBE agent_name_auto_first = %q", names[0])
+	t.Logf("PROBE agent_name_auto_second = %q", names[1])
+	t.Logf("PROBE agent_name_auto_third = %q", names[2])
+	t.Logf("PROBE agent_name_auto_all_same = %t", names[0] == names[1] && names[1] == names[2])
+	for i, name := range names {
+		if name == "" {
+			t.Fatalf("start %d recorded an empty automatic name", i+1)
+		}
+		if !form.MatchString(name) {
+			t.Fatalf("start %d recorded %q, not the observed form work- plus two lowercase hexadecimal digits", i+1, name)
+		}
+	}
+	if names[0] == names[1] && names[1] == names[2] {
+		t.Fatalf("three sequential starts in one directory recorded the same automatic name %q", names[0])
 	}
 
 	named := newClaudeHarness(t, claudeOptions{
