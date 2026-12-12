@@ -29,17 +29,13 @@
   {{- $websiteID := printf "%s#website" $root -}}
   {{- $softwareID := printf "%s#software" $root -}}
   {{- $personID := "https://zhanwei.wang/#person" -}}
-  {{- $downloadURL := printf "https://github.com/wangzw/peers/releases/tag/v%s" $version.release -}}
-  {{- if eq $version.class "dev" -}}
-    {{- $downloadURL = printf "https://github.com/wangzw/peers/releases/tag/%s" $version.latestName -}}
-  {{- end -}}
-  {{- /* Alternates from every language, so both pages carry the same list. */ -}}
+  {{- $downloadURL := "https://github.com/wangzw/peers/releases/latest" -}}
+  {{- /* The page's own alternates, without a value that repeats its name; each
+       language therefore names the other one's name once. */ -}}
   {{- $alternateNames := slice -}}
-  {{- range hugo.Sites -}}
-    {{- range .Params.projectAuthor.alternateName -}}
-      {{- if not (in $alternateNames .) -}}
-        {{- $alternateNames = $alternateNames | append . -}}
-      {{- end -}}
+  {{- range .Site.Params.projectAuthor.alternateName -}}
+    {{- if and (ne . $.Site.Params.projectAuthor.name) (not (in $alternateNames .)) -}}
+      {{- $alternateNames = $alternateNames | append . -}}
     {{- end -}}
   {{- end -}}
   {{- $website := dict
