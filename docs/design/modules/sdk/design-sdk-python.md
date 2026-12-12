@@ -151,10 +151,10 @@ sdk/python/
 │   ├── __init__.py               # the public API above
 │   ├── _version.py
 │   ├── _client.py  _agent.py  _delivery.py  _topics.py  _store.py
-│   ├── _errors.py  _status.py  _names.py
+│   ├── _errors.py  _status.py  _types.py  _operations.py  _names.py
 │   ├── _unicode_tables.py        # generated from Go's unicode and strconv, committed
 │   ├── testing.py                # FakeBroker for programs' tests
-│   ├── _localclient/             # selection, account check, connection, Hello, texts
+│   ├── _localclient/             # selection, account check, Hello and texts; _connection.py is the connection factory
 │   ├── _localpb/                 # generated from local.proto, committed
 │   └── py.typed
 └── tests/                        # unit tests, with a fake Local server in grpclib
@@ -255,14 +255,14 @@ A client and its agents run on one event loop and are not thread-safe; a thread 
 
 ## Implementation Status
 
-| Capability | Status |
-|---|---|
-| Selection, account check, connection and `Hello` | Not implemented |
-| Registration, re-registration and backoff | Not implemented |
-| Delivery dispatch and reports | Not implemented |
-| Topic memory and restoration | Not implemented |
-| Typed operations, errors and the store | Not implemented |
-| Name rule and its generated tables | Not implemented |
-| Generated code and `make gen-check` | Not implemented |
-| `peers.testing` | Not implemented |
-| Distribution and publishing | Not implemented |
+| Capability | Status | Code |
+|---|---|---|
+| Selection, account check, connection and `Hello` | Implemented | `sdk/python/src/peers/_localclient/_connector.py` `Connector.connect`; `sdk/python/src/peers/_localclient/_connection.py` `CheckedChannel`; `sdk/python/src/peers/_localclient/_selection.py` `select_target` |
+| Registration, re-registration and backoff | Implemented | `sdk/python/src/peers/_agent.py` `Agent._run` |
+| Delivery dispatch and reports | Implemented | `sdk/python/src/peers/_delivery.py` `Dispatcher` |
+| Topic memory and restoration | Implemented | `sdk/python/src/peers/_topics.py` `TopicMemory` |
+| Typed operations, errors and the store | Implemented | `sdk/python/src/peers/_operations.py` `send`; `sdk/python/src/peers/_errors.py` `map_broker_error`; `sdk/python/src/peers/_store.py` `StoreQueue` |
+| Name rule and its generated tables | Implemented | `sdk/python/src/peers/_names.py` `check_name`; `sdk/python/src/peers/_unicode_tables.py` |
+| Generated code and `make gen-check` | Implemented | `sdk/python/src/peers/_localpb/`; `Makefile` `_gen-python` |
+| `peers.testing` | Implemented | `sdk/python/src/peers/testing.py` `FakeBroker` |
+| Distribution and publishing | Not implemented | |

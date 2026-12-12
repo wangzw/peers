@@ -139,7 +139,7 @@ class Call:
     """One recorded request, in arrival order."""
 
     method: str
-    request: object
+    request: Any
 
 
 @dataclass
@@ -372,12 +372,12 @@ class _TrackingServer(Server):
         return protocol
 
     def close(self) -> None:
+        super().close()
         for protocol in list(self._protocols):
             try:
                 protocol.connection.close()
             except AttributeError:
                 pass
-        super().close()
 
 
 class _Service:
@@ -603,6 +603,8 @@ class FakeBroker:
                 return local_pb2.HelloResponse(protocol_version=PROTOCOL_VERSION)
             raise unimplemented(method)
         answer: object = await handler(request)
+        if answer is None:
+            return _METHOD_TYPES[method][1]()
         return answer
 
     def _conn_id(self, stream: Stream[Any, Any]) -> int:
