@@ -1,0 +1,4 @@
+# The orders service reads this file once, at startup. Its built-in default is
+# 64; this deployment limits the service to 2 concurrent requests, which is the
+# misconfiguration the demo investigates.
+max_connections: 2

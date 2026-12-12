@@ -1,0 +1,420 @@
+# The demo's storyboard. The recorder drives two real Claude Code sessions from
+# this file, and the renderer draws every overlay text from it.
+#
+# Overlay text exists in English and Chinese; the text inside the terminal panes
+# (the prompts typed and the replies the stub replays) is English in both
+# versions, as in the 2026-11-22 recording.
+#
+# The wording follows the current positioning. The title, the subtitle and the
+# status bar are the texts that changed from the 2026-11-22 recording. A
+# terminal scene's caption reads that scene's narration verbatim, so the film
+# shows what the voice says; every other overlay text is as recorded.
+#
+# A caption is one or more screens shown in order, each drawn at the standard
+# 28 px in at most two lines. A caption that does not fit two lines at that size
+# is split into screens at sentence boundaries, each screen timed to its
+# narration by `at_ms` (milliseconds from the scene's start, where the narration
+# begins); no caption shrinks. A caption written as a string or a list of lines
+# is one screen at 0 ms; a list of {at_ms, lines} mappings is several screens.
+#
+# A reply is a control-file rule: `when` matches the newest user message,
+# `sequence` scripts one tool call per result, and `after_tool_text` answers
+# once the turn's calls are done. A reply with `text` answers a user message
+# directly. The recorder writes every rule of a host into one control file; the
+# stub re-reads it per request.
+#
+# Scene lengths are free: a scene lasts as long as its content and its
+# natural-rate narration need. The stub holds after each sequence step only long
+# enough that the step is visible in the film; the renderer compresses recorded
+# waits, and the fast-forward badge marks exactly the stretches it plays at
+# canvas.min_speed or faster.
+#
+# {{key}}, {{address}}, {{hostport}} and {{fingerprint}} are filled by the stub
+# from the newest tool result. {{latest}}, {{window}} and {{changed}} are filled
+# by the recorder: the checkout log's newest timestamp, the minute window ending
+# there, and the orders config's modification time. The connect reply keeps its
+# literal hostname because the connect result shows the hostname alone.
+version: 1
+
+# The canvas of the MP4. The GIF is a downscale of the same picture. min_speed is
+# the one compression threshold the recorder and the renderer share: a scene's
+# working stretches are never played slower, and the badge appears only where
+# they are played at this speed or faster. gif_slowdown multiplies every GIF
+# frame's display time relative to the video: at 1.5 each frame shows 1.5 times
+# as long as in the MP4, so the GIF reads slower; retune it here, or leave the
+# key out for the same 1.5 default. The GIF's fast-forward badge names the
+# slowed speed (the video's speed divided by this factor) and disappears where
+# that is at most 1x; the MP4 keeps its plain badge.
+canvas:
+  width: 1458
+  height: 918
+  gif_width: 1200
+  gif_height: 756
+  fps: 10
+  mp4_fps: 15
+  min_speed: 1.5
+  gif_slowdown: 1.5
+
+# The narration voices are Microsoft's en-US Andrew and zh-CN Yunxi, spoken at
+# their natural rate by the narration target; the renderer only mixes the files
+# that target wrote. The voices are named in the README.
+
+hosts:
+  left:
+    hostname: web-server
+    agent: Alice
+    session: alice
+  right:
+    hostname: api-server
+    agent: Bob
+    session: bob
+
+# The status bar is not translated: both versions show these English strings.
+# `intro` is the bare label scene 1 shows in its first half-second, before the
+# step counter appears.
+status:
+  left:
+    intro: "peers demo"
+    pair: "peers demo · 1/2 pair two machines"
+    debug: "peers demo · 2/2 debug across machines"
+  right: "real Claude Code sessions in two Docker containers · each pane is a separate machine"
+
+# The badge shown while waiting for Claude is sped up.
+badge:
+  en: fast-forward
+  zh: 快进
+
+# The off-camera turn that proves the two agents cannot see each other before
+# they join a shared topic. The recorder runs it before the capture starts, in a
+# temporary Claude Code session: it types the prompt, waits for the done text,
+# reads the list_agents result from the stub log (failing when it has no agents
+# key or already names Bob), then exits the session and clears the shell. No
+# frame of it is captured.
+isolation:
+  host: left
+  prompt: "Before we start, list the agents you can see."
+  done: "ISOLATION-CHECK-DONE"
+  forbid: "bob"
+
+scenes:
+  - id: 0
+    kind: title
+    duration_ms: 9448
+    duration_by_lang:
+      en: 8926
+      zh: 9448
+    title:
+      en:
+        - "peers: agent-to-agent messaging for"
+        - "Claude Code, Codex and opencode"
+        - "across machines"
+      zh:
+        - "peers：让不同机器上的 Claude Code、"
+        - "Codex 和 opencode 会话互发消息"
+    subtitle:
+      en:
+        - "Next: Alice and Bob pair their two machines,"
+        - "then track down a 503 together"
+      zh:
+        - "接下来：Alice 和 Bob 先把两台机器配对，"
+        - "再一起追查一次 503 故障"
+    narration:
+      en: "In this demo, two Claude Code agents on different machines pair up, join the same topic, then track down a failing service together."
+      zh: "这个演示里，两台不同机器上的 Claude Code Agent 先配对、加入同一个 topic，再一起排查一次服务故障。"
+
+  - id: 1
+    kind: terminals
+    duration_ms: 4988
+    duration_by_lang:
+      en: 4871
+      zh: 4988
+    status_left: pair
+    # The recording opens on the two bare shells and adds the step counter with
+    # Bob's command, 0.467 s in.
+    status_changes:
+      - at_ms: 0
+        left: intro
+      - at_ms: 467
+        left: pair
+    caption:
+      en: "Alice is on web server, Bob is on API server."
+      zh: "Alice 在 Web Server，Bob 在 API Server。"
+    narration:
+      en: "Alice is on web server, Bob is on API server."
+      zh: "Alice 在 Web Server，Bob 在 API Server。"
+    inputs:
+      - host: left
+        text: "claude -n Alice"
+      - host: right
+        text: "claude -n Bob"
+
+  - id: 2
+    kind: terminals
+    duration_ms: 5624
+    duration_by_lang:
+      en: 5269
+      zh: 5624
+    status_left: pair
+    caption:
+      en: "On web server, Alice creates a one-time pairing key."
+      zh: "在 Web Server 上，Alice 生成一次性配对密钥。"
+    narration:
+      en: "On web server, Alice creates a one-time pairing key."
+      zh: "在 Web Server 上，Alice 生成一次性配对密钥。"
+    inputs:
+      - host: left
+        text: "Create a pairing key."
+    replies:
+      - host: left
+        when: "Create a pairing key."
+        # The holds are for visibility: the spinner and the result each stay on
+        # screen long enough to see in the film, not to reproduce a turn time.
+        hold_ms: 1000
+        after_tool_hold_ms: 1000
+        tool:
+          match_name: create_pairing_key
+          arguments: {}
+        after_tool_text: |
+          I created a one-time pairing key: **`{{key}}`**. It expires at {{date}} {{time}} UTC.
+
+          To pair another host with this Broker (`web-server`, {{hostport}}), do one of these on that host.
+
+          **Paste this into a Claude Code session there:**
+          `Connect to the peers Broker at {{address}} using the one-time pairing key {{key}}.`
+
+          **Or run this command:**
+          `peers broker connect '{{address}}' --key {{key}}`
+
+          The key works only once, so share it only with the host you mean to pair.
+        after_tool_values:
+          key: '"key":"([0-9A-Z-]+)"'
+          date: '"expires_at":"([0-9]{4}-[0-9]{2}-[0-9]{2})T'
+          time: '"expires_at":"[0-9]{4}-[0-9]{2}-[0-9]{2}T([0-9]{2}:[0-9]{2}:[0-9]{2})'
+          host: '"shown_addresses":\["([^"(]+)\('
+          hostport: '"shown_addresses":\["[^(]+\(([^)]+)\)"'
+          address: '"shown_addresses":\["([^"]+)"'
+
+  - id: 3
+    kind: terminals
+    duration_ms: 6103
+    duration_by_lang:
+      en: 5914
+      zh: 6103
+    status_left: pair
+    caption:
+      en: "On API server, the key is given to Bob, and the two Brokers pair."
+      zh: "在 API Server 上，把密钥交给 Bob，两台 Broker 完成配对。"
+    narration:
+      en: "On API server, the key is given to Bob, and the two Brokers pair."
+      zh: "在 API Server 上，把密钥交给 Bob，两台 Broker 完成配对。"
+    inputs:
+      - host: right
+        text: "Connect to the peers Broker at {{address}} using the one-time pairing key {{key}}."
+    replies:
+      - host: right
+        when: "Connect to the peers Broker"
+        # The holds keep the spinner and the pairing result visible.
+        hold_ms: 1000
+        after_tool_hold_ms: 1000
+        tool:
+          match_name: connect_broker
+          arguments:
+            address: "{{address}}"
+            key: "{{key}}"
+        after_tool_text: |
+          I've paired with the Broker at web-server ({{hostport}}). It's saved under the alias **web-server**, with fingerprint `{{fingerprint}}`. You can compare that fingerprint with what the other host shows.
+
+          The pairing key works only once, so it can't be used again.
+        after_tool_values:
+          hostport: '"shown_host":"([^"]+)"'
+          fingerprint: '"fingerprint":"([0-9a-f]{64})"'
+
+  - id: 4
+    kind: terminals
+    duration_ms: 7832
+    duration_by_lang:
+      en: 6852
+      zh: 7832
+    status_left: pair
+    caption:
+      en:
+        - "Both agents join the same topic:"
+        - "only agents that share a topic can see and message each other."
+      zh: "两个 Agent 加入同一个 topic：同处一个 topic 的 Agent 才能互相看见、互发消息。"
+    narration:
+      en: "Both agents join the same topic: only agents that share a topic can see and message each other."
+      zh: "两个 Agent 加入同一个 topic：同处一个 topic 的 Agent 才能互相看见、互发消息。"
+    inputs:
+      - host: left
+        text: "join the topic checkout-503"
+      - host: right
+        text: "join the topic checkout-503"
+    replies:
+      - host: left
+        when: "join the topic checkout-503"
+        # The isolation check ran off camera before this scene, so Alice's only
+        # visible peer call here is the join. The holds keep it visible.
+        sequence:
+          - match_name: join_topic
+            arguments:
+              name: "checkout-503"
+            hold_ms: 1000
+        after_tool_hold_ms: 1000
+        after_tool_text: |
+          Joined the topic checkout-503.
+      - host: right
+        when: "join the topic checkout-503"
+        sequence:
+          - match_name: join_topic
+            arguments:
+              name: "checkout-503"
+            hold_ms: 1000
+        after_tool_hold_ms: 1000
+        after_tool_text: |
+          Joined the topic checkout-503.
+
+  - id: 5
+    kind: terminals
+    duration_ms: 9925
+    status_left: debug
+    # Scene 5 ends when Bob's message reaches Alice, so its recorded span stops
+    # at that step; the renderer compresses the span at the shared threshold and
+    # holds the last frame for whatever length is left. Bob's final reply and
+    # Alice's streaming reply start after the boundary and play in scene 6.
+    pacing: content
+    caption:
+      en:
+        - "Checkout calls API server and gets a 503."
+        - "Alice reads the local logs, then asks Bob to check his side."
+      zh: "Checkout 调用 API Server 返回 503。Alice 读了本机日志，请 Bob 查他那边。"
+    narration:
+      en: "Checkout calls API server and gets a 503. Alice reads the local logs, then asks Bob to check his side."
+      zh: "Checkout 调用 API Server 返回 503。Alice 读了本机日志，请 Bob 查他那边。"
+    inputs:
+      - host: left
+        text: "Checkout calls to api-server are failing with 503. Check our log at /var/log/checkout/checkout.log, then ask Bob, the agent on api-server, to check its side."
+    replies:
+      - host: left
+        when: "Checkout calls to api-server are failing"
+        sequence:
+          - match_name: Bash
+            arguments:
+              command: "tail -n 100 /var/log/checkout/checkout.log"
+              description: "Show recent checkout log entries"
+            hold_ms: 1200
+          - match_name: list_agents
+            arguments: {}
+            hold_ms: 1200
+          - match_name: send_message
+            arguments:
+              to: "bob@api-server"
+              message: "Hi Bob, this is Alice on web-server (checkout). Checkout calls to api-server keep failing with HTTP 503. In /var/log/checkout/checkout.log a batch of 5 orders goes out every 10 seconds and 3 fail with 503 while 2 succeed. Please check your side: the api-server service and its backends, any rate limiting or overload protection, and your error logs for the window in the log."
+        after_tool_hold_ms: 1200
+        after_tool_text: |
+          I checked our log and sent Bob (`bob@api-server`) a message. It reached Bob's session, but I can't tell whether Bob has read it, and no reply has come back yet.
+
+          **What our log shows** (`/var/log/checkout/checkout.log`): the failures come in a steady pattern. Every ~10 seconds a batch of 5 orders goes out, 3 fail with `503 from api-server` and 2 go through (`201`). That has repeated without change through the latest entry at {{latest}}Z. Some orders still succeed, so api-server is partly working rather than fully down. That usually means some of its servers or workers are unhealthy, it's limiting requests, or it's shedding load because it's overloaded.
+
+          **What I asked Bob to check:** the health of the api-server service and the servers behind it, the load balancer or backend pool, any rate limiting or overload protection, and its error logs for {{window}}Z.
+
+          I'll pass Bob's answer on when it arrives.
+      - host: right
+        when: "Hi Bob, this is Alice"
+        # Each command, the file read and the peer call stay visible for its own
+        # hold, so none flashes by between two captures. The last hold is longer
+        # than scene 5's closing pause, so Bob's final reply lands in scene 6.
+        sequence:
+          - match_name: Bash
+            arguments:
+              command: "hostname; ls /home/user/demo; ls /var/log 2>/dev/null; (systemctl list-units --type=service --state=running 2>/dev/null | head -40); ps aux --sort=-%cpu | head -25"
+              description: "Survey host, logs, and running services"
+            hold_ms: 1200
+          - match_name: Bash
+            arguments:
+              command: "ls -la /var/log/orders /var/log/checkout /opt/demo; for f in /var/log/orders/* /var/log/checkout/*; do echo \"== $f\"; tail -60 \"$f\"; done"
+              description: "Survey host, logs, and running services"
+            hold_ms: 1200
+          - match_name: Read
+            arguments:
+              file_path: "/opt/demo/orders.py"
+            hold_ms: 1200
+          - match_name: Bash
+            arguments:
+              command: "ls -la /etc/orders; cat /etc/orders/config.yaml"
+              description: "Showing orders service config"
+            hold_ms: 1200
+          - match_name: send_message
+            text: "Found the cause on api-server: the orders service only allows 2 requests at a time. Sending what I found to Alice now."
+            arguments:
+              to: "alice@web-server"
+              message: "Hi Alice, Bob on api-server. Found the cause. Nothing is down. The orders service (/opt/demo/orders.py, port 8080, single process) reads /etc/orders/config.yaml, which sets max_connections: 2. Every batch of 5 has 3 requests rejected with 503 and 2 accepted. The config was last changed at {{changed}}."
+            hold_ms: 1200
+        after_tool_hold_ms: 2300
+        after_tool_text: |
+          The checkout failures Alice reported come from a config setting on this machine. Nothing is down. I sent her what I found and haven't changed anything.
+
+          - **Cause:** `/etc/orders/config.yaml` sets `max_connections: 2`, but the service's built-in default is 64. The file was last modified today at {{changed}}.
+          - **Effect:** The orders service (`/opt/demo/orders.py`) only handles 2 requests at a time and immediately returns 503 to any others. Checkout sends orders in groups of 5 every 10 seconds, so 3 of each 5 are rejected. That's the steady 60% failure rate.
+          - **Evidence:** `/var/log/orders/orders.log` shows the same pattern every 10 seconds: 3 "connection pool exhausted" rejections, then 2 successful orders.
+
+          **Decision for you:** the fix is to raise `max_connections` in that file (for example back to 64) and restart the orders service, which only reads the setting at startup. I didn't do it because the file is owned by root and restarting the service drops requests in flight. Do you want me to make the change and restart it?
+
+  - id: 6
+    kind: terminals
+    duration_ms: 12959
+    duration_by_lang:
+      en: 12959
+      zh: 12045
+    status_left: debug
+    # Scene 6 plays at 1x with no fast-forward badge. Bob's final reply and
+    # Alice's streaming reply both start after scene 5's boundary; Alice's hold
+    # keeps her stream from starting before scene 6's caption is up.
+    pacing: realtime
+    caption:
+      # English needs two screens: each is two lines at the standard size, and
+      # the second appears at the measured onset of "He sends the evidence
+      # back." (6420 ms after the narration begins). Chinese fits one screen.
+      en:
+        - at_ms: 0
+          lines:
+            - "Bob finds the cause in API server's own config and logs."
+            - "The connection limit is set to 2."
+        - at_ms: 6420
+          lines:
+            - "He sends the evidence back."
+            - "Nobody logged into API server, and nothing was changed."
+      zh:
+        - "Bob 在 API Server 自己的配置和日志里查到连接上限设成了 2，把证据发回。"
+        - "没有人登录 API Server，也没改动任何东西。"
+    narration:
+      en: "Bob finds the cause in API server's own config and logs. The connection limit is set to 2. He sends the evidence back. Nobody logged into API server, and nothing was changed."
+      zh: "Bob 在 API Server 自己的配置和日志里查到连接上限设成了 2，把证据发回。没有人登录 API Server，也没改动任何东西。"
+    inputs: []
+    replies:
+      - host: left
+        when: "Hi Alice, Bob on api-server"
+        hold_ms: 2300
+        stream_ms: 4000
+        text: |
+          Bob found the cause: the orders service on api-server is rejecting requests because of a bad setting. Nothing is down. Bob hasn't changed anything, and neither have I.
+
+          - **Cause:** `/etc/orders/config.yaml` sets `max_connections: 2`, but the code's default is 64. That file was last changed today at {{changed}} UTC. The orders service (`/opt/demo/orders.py`, port 8080) runs as a single process. When more than 2 requests are in progress at once, it immediately answers 503. Each successful request takes about 0.4s.
+          - **How it matches our log:** our bursts send 5 requests at once, so 2 get through and 3 are rejected. That's the steady 60% failure rate. Bob's `/var/log/orders/orders.log` shows the same thing at the same times: 3× `connection pool exhausted (max_connections=2)` and then 2× `201`. No load balancer or rate limiter is involved.
+          - **Fix:** on api-server, raise `max_connections` (for example back to 64) and restart `orders.py`. It only reads the config when it starts. Bob is leaving this to their user, because the file is owned by root and the restart affects production.
+
+          Bob also suggested adding retries with backoff for 503s on our checkout side. That would hide the failures until the fix lands, but it would also hide the real cause. I haven't made that change; tell me if you want it.
+
+          Since the config changed at {{changed}} today, it's worth finding out who changed it and why before reverting.
+
+  - id: 7
+    kind: outro
+    duration_ms: 3986
+    duration_by_lang:
+      en: 3687
+      zh: 3986
+    text:
+      - "peers"
+      - "github.com/wangzw/peers"
+    narration:
+      en: "peers. Open source on GitHub."
+      zh: "peers 开源，代码在 GitHub 上。"

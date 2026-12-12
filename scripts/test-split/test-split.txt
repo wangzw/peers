@@ -154,6 +154,7 @@ part linux 2 github.com/wangzw/peers/test/conformance/lineproto  # 0.0s
 part linux 2 github.com/wangzw/peers/test/conformance/drivers/go  # 17.2s
 part linux 2 github.com/wangzw/peers/test/realagent/opencodeproxy  # no test files
 part linux 2 github.com/wangzw/peers/test/realagent/recorder  # no test files
+part linux 2 github.com/wangzw/peers/scripts/demo/recorder  # 0.0s
 
 part macos 1 github.com/wangzw/peers/test/e2e/harness  # 142.9s
 part macos 1 github.com/wangzw/peers/scripts/check-tmpdir  # 57.1s
@@ -186,6 +187,7 @@ part macos 1 github.com/wangzw/peers/scripts/internal/reqcite  # 1.1s
 part macos 1 github.com/wangzw/peers/scripts/internal/sdkversion  # 0.0s
 part macos 1 github.com/wangzw/peers/pkg/peers/localpb  # 1.0s
 part macos 1 github.com/wangzw/peers/scripts/release-notes  # 1.0s
+part macos 1 github.com/wangzw/peers/scripts/demo/recorder  # 0.0s
 part macos 2 github.com/wangzw/peers/scripts/installscript  # 122.1s
 part macos 2 github.com/wangzw/peers/internal/broker  # 61.7s
 part macos 2 github.com/wangzw/peers/test/realsession/rsprobe  # 46.3s

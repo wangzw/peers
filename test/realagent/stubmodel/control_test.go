@@ -424,6 +424,115 @@ func TestDecidePlainTextUnchanged(t *testing.T) {
 	}
 }
 
+// requestEndingInToolResult builds a request whose newest item is the tool
+// result itself, which is the shape a client sends right after a tool call.
+func requestEndingInToolResult(t *testing.T, shape, result string) *Request {
+	t.Helper()
+	switch shape {
+	case "responses":
+		input, err := json.Marshal([]any{
+			map[string]any{"type": "message", "role": "user", "content": []any{
+				map[string]any{"type": "input_text", "text": "call the tool"},
+			}},
+			map[string]any{"type": "function_call_output", "call_id": "call_1", "output": result},
+		})
+		if err != nil {
+			t.Fatalf("encoding the input: %v", err)
+		}
+		return &Request{Input: input}
+	case "chat":
+		return &Request{Messages: []any{
+			map[string]any{"role": "user", "content": "call the tool"},
+			map[string]any{"role": "assistant", "content": "calling"},
+			map[string]any{"role": "tool", "content": result},
+		}}
+	case "anthropic":
+		return &Request{Messages: []any{
+			map[string]any{"role": "user", "content": []any{map[string]any{"type": "text", "text": "call the tool"}}},
+			map[string]any{"role": "assistant", "content": []any{map[string]any{
+				"type": "tool_use", "id": "toolu_1", "name": "record", "input": map[string]any{},
+			}}},
+			map[string]any{"role": "user", "content": []any{map[string]any{
+				"type": "tool_result", "tool_use_id": "toolu_1", "content": result,
+			}}},
+		}}
+	}
+	t.Fatalf("unknown request shape %q", shape)
+	return nil
+}
+
+// TestDecideSubstitutesAfterToolValue checks that after_tool_text can quote a
+// value from the newest tool result, which is how the demo's replay repeats the
+// pairing key the run itself generated.
+func TestDecideSubstitutesAfterToolValue(t *testing.T) {
+	path := writeControl(t, `{"after_tool_text": "The key is {{key}}.",
+		"after_tool_values": {"key": "key: ([A-Z0-9-]+)"}}`)
+	c, err := LoadControl(path)
+	if err != nil {
+		t.Fatalf("LoadControl: %v", err)
+	}
+	for _, shape := range substitutionShapes {
+		t.Run(shape, func(t *testing.T) {
+			d := c.Decide(requestEndingInToolResult(t, shape, "key: 4F2A-9C1B"))
+			if d.Err != nil {
+				t.Fatalf("Decide: %v", d.Err)
+			}
+			if d.Text != "The key is 4F2A-9C1B." {
+				t.Fatalf("text = %q, want the value from the tool result", d.Text)
+			}
+		})
+	}
+}
+
+func TestDecideAfterToolMissingValueIsReported(t *testing.T) {
+	path := writeControl(t, `{"after_tool_text": "The key is {{key}}.",
+		"after_tool_values": {"key": "key: ([A-Z0-9-]+)"}}`)
+	c, err := LoadControl(path)
+	if err != nil {
+		t.Fatalf("LoadControl: %v", err)
+	}
+	for _, shape := range substitutionShapes {
+		t.Run(shape, func(t *testing.T) {
+			d := c.Decide(requestEndingInToolResult(t, shape, "no key here"))
+			if d.Err == nil || !strings.Contains(d.Err.Error(), "key") {
+				t.Fatalf("decision = %+v, want an error naming the placeholder", d)
+			}
+		})
+	}
+}
+
+func TestDecideAfterToolPlainTextUnchanged(t *testing.T) {
+	path := writeControl(t, `{"after_tool_text": "plain answer"}`)
+	c, err := LoadControl(path)
+	if err != nil {
+		t.Fatalf("LoadControl: %v", err)
+	}
+	for _, shape := range substitutionShapes {
+		t.Run(shape, func(t *testing.T) {
+			d := c.Decide(requestEndingInToolResult(t, shape, "key: 4F2A"))
+			if d.Err != nil || d.Text != "plain answer" {
+				t.Fatalf("decision = %+v, want the text unchanged", d)
+			}
+		})
+	}
+}
+
+func TestLoadControlRejectsBadAfterToolValues(t *testing.T) {
+	cases := map[string]string{
+		"invalid pattern": `{"after_tool_text": "{{k}}", "after_tool_values": {"k": "("}}`,
+		"pattern without group": `{"after_tool_text": "{{k}}",
+			"after_tool_values": {"k": "[a-z]+"}}`,
+		"placeholder without pattern": `{"after_tool_text": "{{k}}", "after_tool_values": {}}`,
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			if _, err := LoadControl(writeControl(t, body)); err == nil {
+				t.Fatalf("LoadControl(%s) = nil error, want a rejection", body)
+			}
+		})
+	}
+}
+
 func TestDecideDefaultTextAndHold(t *testing.T) {
 	path := writeControl(t, `{"default_text": "FALLBACK", "hold_ms": 100}`)
 	c, err := LoadControl(path)

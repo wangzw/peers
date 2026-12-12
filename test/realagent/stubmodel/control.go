@@ -25,11 +25,20 @@ type Control struct {
 	// DefaultText answers a request no rule matches.
 	DefaultText string `json:"default_text"`
 	// AfterToolText answers a request whose newest input item is a tool result.
+	// It may contain {{name}} placeholders, each filled from that tool result by
+	// AfterToolValues.
 	AfterToolText string `json:"after_tool_text"`
+	// AfterToolValues maps a placeholder name used in AfterToolText to a regular
+	// expression whose first capture group is taken from the newest tool result.
+	// A pattern that does not match makes the request a reply error.
+	AfterToolValues map[string]string `json:"after_tool_values,omitempty"`
 	// HoldMS delays every answer by this many milliseconds.
 	HoldMS int `json:"hold_ms"`
 	// Rules are tried in order; the first one that matches answers.
 	Rules []Rule `json:"rules"`
+
+	// afterToolPatterns holds AfterToolValues compiled by LoadControl.
+	afterToolPatterns map[string]*regexp.Regexp
 }
 
 // Rule answers a request whose newest user text contains When; an empty When
@@ -111,30 +120,49 @@ func LoadControl(path string) (*Control, error) {
 		if rule.HoldMS != nil && *rule.HoldMS < 0 {
 			return nil, fmt.Errorf("control file %s: rules[%d].hold_ms is negative", path, i)
 		}
-		patterns := make(map[string]*regexp.Regexp, len(rule.Values))
-		for name, pattern := range rule.Values {
-			re, err := regexp.Compile(pattern)
-			if err != nil {
-				return nil, fmt.Errorf("control file %s: rules[%d].values[%q]: %v", path, i, name, err)
-			}
-			if re.NumSubexp() < 1 {
-				return nil, fmt.Errorf("control file %s: rules[%d].values[%q] has no capture group", path, i, name)
-			}
-			patterns[name] = re
-		}
-		if len(patterns) > 0 && rule.Text == "" {
-			return nil, fmt.Errorf("control file %s: rules[%d].values needs a non-empty text", path, i)
-		}
-		for _, name := range placeholderNames(rule.Text) {
-			if _, ok := patterns[name]; !ok {
-				return nil, fmt.Errorf("control file %s: rules[%d].text uses placeholder %q, which values does not name", path, i, name)
-			}
+		patterns, err := compileValues(path, fmt.Sprintf("rules[%d]", i), rule.Text, rule.Values)
+		if err != nil {
+			return nil, err
 		}
 		if len(patterns) > 0 {
 			c.Rules[i].valuePatterns = patterns
 		}
 	}
+	patterns, err := compileValues(path, "after_tool", c.AfterToolText, c.AfterToolValues)
+	if err != nil {
+		return nil, err
+	}
+	c.afterToolPatterns = patterns
 	return c, nil
+}
+
+// compileValues compiles a placeholder-to-pattern map and checks that it and
+// text agree: every placeholder is named, and a pattern names at least one
+// capture group. where names the field in error messages.
+func compileValues(path, where, text string, values map[string]string) (map[string]*regexp.Regexp, error) {
+	if len(values) == 0 && len(placeholderNames(text)) == 0 {
+		return nil, nil
+	}
+	patterns := make(map[string]*regexp.Regexp, len(values))
+	for name, pattern := range values {
+		re, err := regexp.Compile(pattern)
+		if err != nil {
+			return nil, fmt.Errorf("control file %s: %s.values[%q]: %v", path, where, name, err)
+		}
+		if re.NumSubexp() < 1 {
+			return nil, fmt.Errorf("control file %s: %s.values[%q] has no capture group", path, where, name)
+		}
+		patterns[name] = re
+	}
+	if text == "" {
+		return nil, fmt.Errorf("control file %s: %s.values needs a non-empty text", path, where)
+	}
+	for _, name := range placeholderNames(text) {
+		if _, ok := patterns[name]; !ok {
+			return nil, fmt.Errorf("control file %s: %s.text uses placeholder %q, which values does not name", path, where, name)
+		}
+	}
+	return patterns, nil
 }
 
 // placeholderPattern finds a {{name}} placeholder in a rule's text.
@@ -180,7 +208,16 @@ func (c *Control) Decide(req *Request) Decision {
 	items := requestItems(req)
 	hold := c.HoldMS
 	if isToolOutput(newestItem(items)) {
-		return Decision{Text: c.AfterToolText, HoldMS: hold, MatchedRule: -1}
+		d := Decision{Text: c.AfterToolText, HoldMS: hold, MatchedRule: -1}
+		if len(c.AfterToolValues) > 0 {
+			filled, err := substituteValues(d.Text, c.afterToolPatterns, items)
+			if err != nil {
+				d.Err = err
+				return d
+			}
+			d.Text = filled
+		}
+		return d
 	}
 	text := newestUserText(items)
 	for i, rule := range c.Rules {

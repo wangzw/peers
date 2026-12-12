@@ -192,6 +192,17 @@ For example, a rule can quote the pairing key a tool printed:
 }
 ```
 
+`after_tool_text` takes placeholders the same way, named by `after_tool_values`,
+so the answer to a tool result can quote a value that result carries. The demo's
+replay uses this to repeat the pairing key the run itself generated:
+
+```json
+{
+  "after_tool_text": "The pairing key is {{key}}.",
+  "after_tool_values": {"key": "\"key\":\"([A-Z0-9-]+)\""}
+}
+```
+
 ### Request log line (I12)
 
 Every incoming request writes one line about the request itself, except the
