@@ -12,7 +12,9 @@ FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6c
 ARG DEBIAN_SNAPSHOT=20261201T000000Z
 
 # The modification time of the root-owned orders configuration, which the
-# demo's replies quote. The recorder passes the moment the demo calls "today".
+# demo's replies quote. The recorder computes it as the run's time minus the
+# interval the original recording showed, so the timestamp moves with the
+# recording's real clock.
 ARG DEMO_CONFIG_MTIME="2026-12-12 02:25:00"
 
 RUN printf 'deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/%s bookworm main\n' "$DEBIAN_SNAPSHOT" >/etc/apt/sources.list \

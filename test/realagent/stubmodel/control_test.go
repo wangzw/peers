@@ -556,3 +556,205 @@ func TestDecideRuleOverridesHold(t *testing.T) {
 		t.Fatalf("decision = %+v, want the rule's hold and text", d)
 	}
 }
+
+// anthropicTurn builds an Anthropic request whose newest user text is prompt,
+// followed by the given assistant tool_use names and their results.
+func anthropicTurn(t *testing.T, prompt string, calls []string, tools []any) *Request {
+	t.Helper()
+	messages := []any{map[string]any{"role": "user", "content": []any{
+		map[string]any{"type": "text", "text": prompt},
+	}}}
+	for i, call := range calls {
+		id := "toolu_" + string(rune('a'+i))
+		messages = append(messages,
+			map[string]any{"role": "assistant", "content": []any{map[string]any{
+				"type": "tool_use", "id": id, "name": call, "input": map[string]any{},
+			}}},
+			map[string]any{"role": "user", "content": []any{map[string]any{
+				"type": "tool_result", "tool_use_id": id, "content": "ok",
+			}}},
+		)
+	}
+	return &Request{Messages: messages, Tools: tools}
+}
+
+// TestDecideSequenceOfToolCalls checks that a rule's sequence issues one call
+// per request and then answers the final text once every call has run.
+func TestDecideSequenceOfToolCalls(t *testing.T) {
+	path := writeControl(t, `{"rules": [{"when": "SURVEY", "sequence": [
+		{"match_name": "Bash", "arguments": {"command": "one"}},
+		{"match_name": "Bash", "arguments": {"command": "two"}}
+	], "after_tool_text": "SURVEY DONE"}]}`)
+	c, err := LoadControl(path)
+	if err != nil {
+		t.Fatalf("LoadControl: %v", err)
+	}
+	tools := anthropicTools("Bash")
+
+	d := c.Decide(anthropicTurn(t, "please SURVEY", nil, tools))
+	if !d.Tool || d.Arguments != `{"command": "one"}` {
+		t.Fatalf("first decision = %+v, want the first step", d)
+	}
+	d = c.Decide(anthropicTurn(t, "please SURVEY", []string{"Bash"}, tools))
+	if !d.Tool || d.Arguments != `{"command": "two"}` {
+		t.Fatalf("second decision = %+v, want the second step", d)
+	}
+	d = c.Decide(anthropicTurn(t, "please SURVEY", []string{"Bash", "Bash"}, tools))
+	if d.Tool || d.Text != "SURVEY DONE" {
+		t.Fatalf("third decision = %+v, want the rule's after-tool text", d)
+	}
+}
+
+// TestDecideSequenceStepText checks that a step's text is emitted before its
+// call in the same decision, which is how a turn explains itself before asking
+// the other agent.
+func TestDecideSequenceStepText(t *testing.T) {
+	path := writeControl(t, `{"rules": [{"when": "ASK", "sequence": [
+		{"match_name": "Bash", "arguments": {"command": "ls"}},
+		{"match_name": "send_message", "arguments": {"to": "bob@api-server"},
+		 "text": "Found the cause. Sending it now."}
+	], "after_tool_text": "SENT"}]}`)
+	c, err := LoadControl(path)
+	if err != nil {
+		t.Fatalf("LoadControl: %v", err)
+	}
+	tools := append(anthropicTools("Bash"), anthropicTools("send_message")...)
+	d := c.Decide(anthropicTurn(t, "please ASK", []string{"Bash"}, tools))
+	if !d.Tool || d.Name != "send_message" {
+		t.Fatalf("decision = %+v, want the step's call", d)
+	}
+	if d.Text != "Found the cause. Sending it now." {
+		t.Fatalf("text = %q, want the step's text", d.Text)
+	}
+}
+
+// TestDecideRuleAfterToolTextOverridesControl checks that a rule's own
+// after-tool text answers its turn, not the control's.
+func TestDecideRuleAfterToolTextOverridesControl(t *testing.T) {
+	path := writeControl(t, `{"after_tool_text": "CONTROL",
+		"rules": [{"when": "ASK", "tool": {"match_name": "Bash"},
+			"after_tool_text": "RULE"}]}`)
+	c, err := LoadControl(path)
+	if err != nil {
+		t.Fatalf("LoadControl: %v", err)
+	}
+	d := c.Decide(anthropicTurn(t, "please ASK", []string{"Bash"}, anthropicTools("Bash")))
+	if d.Text != "RULE" {
+		t.Fatalf("text = %q, want the rule's after-tool text", d.Text)
+	}
+}
+
+// TestDecideAfterToolErrorNamesFields checks that a failed placeholder names
+// the control field a reader has to fix.
+func TestDecideAfterToolErrorNamesFields(t *testing.T) {
+	path := writeControl(t, `{"after_tool_text": "{{key}}", "after_tool_values": {"key": "key: ([A-Z]+)"}}`)
+	c, err := LoadControl(path)
+	if err != nil {
+		t.Fatalf("LoadControl: %v", err)
+	}
+	d := c.Decide(anthropicTurn(t, "ASK", []string{"Bash"}, anthropicTools("Bash")))
+	if d.Err == nil {
+		t.Fatalf("decision = %+v, want an error for the missing value", d)
+	}
+	if !strings.Contains(d.Err.Error(), "after_tool_text") || !strings.Contains(d.Err.Error(), "key") {
+		t.Fatalf("error = %q, want it to name after_tool_text and the placeholder", d.Err)
+	}
+}
+
+// TestDecideSystemMessageDuringTurnKeepsSequence checks that a system message an
+// agent program appends between tool results does not restart the sequence,
+// which would replay the first call forever.
+func TestDecideSystemMessageDuringTurnKeepsSequence(t *testing.T) {
+	path := writeControl(t, `{"rules": [{"when": "SURVEY", "sequence": [
+		{"match_name": "Bash", "arguments": {"command": "one"}},
+		{"match_name": "Bash", "arguments": {"command": "two"}}
+	], "after_tool_text": "DONE"}]}`)
+	c, err := LoadControl(path)
+	if err != nil {
+		t.Fatalf("LoadControl: %v", err)
+	}
+	messages := []any{
+		map[string]any{"role": "user", "content": []any{map[string]any{"type": "text", "text": "please SURVEY"}}},
+		map[string]any{"role": "assistant", "content": []any{map[string]any{
+			"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": map[string]any{}}}},
+		map[string]any{"role": "user", "content": []any{map[string]any{
+			"type": "tool_result", "tool_use_id": "toolu_1", "content": "ok"}}},
+		map[string]any{"role": "system", "content": "The user hasn't heard from you in a while."},
+	}
+	d := c.Decide(&Request{Messages: messages, Tools: anthropicTools("Bash")})
+	if !d.Tool || d.Arguments != `{"command": "two"}` {
+		t.Fatalf("decision = %+v, want the sequence's second step", d)
+	}
+}
+
+// TestLoadControlRejectsSequenceWithoutName checks that a sequence step must
+// name the tool it calls.
+func TestLoadControlRejectsSequenceWithoutName(t *testing.T) {
+	body := `{"rules": [{"when": "X", "sequence": [{"arguments": {"command": "x"}}]}]}`
+	if _, err := LoadControl(writeControl(t, body)); err == nil {
+		t.Fatal("LoadControl accepted a sequence step without match_name")
+	}
+}
+
+// TestDecideStreamMS checks that a rule's stream_ms reaches the decision, so the
+// Messages route can stream the text over that time.
+func TestDecideStreamMS(t *testing.T) {
+	path := writeControl(t, `{"rules": [{"when": "STREAM", "text": "hello", "stream_ms": 400}]}`)
+	c, err := LoadControl(path)
+	if err != nil {
+		t.Fatalf("LoadControl: %v", err)
+	}
+	d := c.Decide(responsesRequest(t, "please STREAM now", nil))
+	if d.StreamMS != 400 || d.Text != "hello" {
+		t.Fatalf("decision = %+v, want stream_ms 400 with the rule's text", d)
+	}
+}
+
+// TestLoadControlRejectsNegativeStreamMS checks that a negative stream_ms is a
+// control-file error.
+func TestLoadControlRejectsNegativeStreamMS(t *testing.T) {
+	if _, err := LoadControl(writeControl(t, `{"rules": [{"when": "X", "text": "hi", "stream_ms": -1}]}`)); err == nil {
+		t.Fatal("LoadControl accepted a negative stream_ms")
+	}
+}
+
+// TestDecideStepAndAfterToolHolds checks that a step's own hold_ms delays that
+// step, and after_tool_hold_ms delays only the turn's final answer, which is how
+// the demo holds a turn's last text for the seconds its footer shows.
+func TestDecideStepAndAfterToolHolds(t *testing.T) {
+	path := writeControl(t, `{"rules": [{"when": "SURVEY", "hold_ms": 10, "after_tool_hold_ms": 900,
+		"sequence": [
+			{"match_name": "Bash", "arguments": {"command": "one"}, "hold_ms": 250},
+			{"match_name": "Bash", "arguments": {"command": "two"}}
+		], "after_tool_text": "DONE"}]}`)
+	c, err := LoadControl(path)
+	if err != nil {
+		t.Fatalf("LoadControl: %v", err)
+	}
+	tools := anthropicTools("Bash")
+	if d := c.Decide(anthropicTurn(t, "please SURVEY", nil, tools)); d.HoldMS != 250 {
+		t.Fatalf("first step hold = %d, want its own 250", d.HoldMS)
+	}
+	if d := c.Decide(anthropicTurn(t, "please SURVEY", []string{"Bash"}, tools)); d.HoldMS != 10 {
+		t.Fatalf("second step hold = %d, want the rule's 10", d.HoldMS)
+	}
+	if d := c.Decide(anthropicTurn(t, "please SURVEY", []string{"Bash", "Bash"}, tools)); d.HoldMS != 900 {
+		t.Fatalf("after-tool hold = %d, want 900", d.HoldMS)
+	}
+}
+
+// TestLoadControlRejectsNegativeStepAndAfterToolHolds checks that both new hold
+// fields reject a negative value.
+func TestLoadControlRejectsNegativeStepAndAfterToolHolds(t *testing.T) {
+	cases := map[string]string{
+		"step hold":       `{"rules": [{"when": "X", "sequence": [{"match_name": "Bash", "hold_ms": -1}]}]}`,
+		"after tool hold": `{"rules": [{"when": "X", "text": "hi", "after_tool_hold_ms": -1}]}`,
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			if _, err := LoadControl(writeControl(t, body)); err == nil {
+				t.Fatal("LoadControl accepted a negative hold")
+			}
+		})
+	}
+}

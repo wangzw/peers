@@ -42,7 +42,8 @@ type Control struct {
 }
 
 // Rule answers a request whose newest user text contains When; an empty When
-// matches every user text. A rule sets at most one of Text, Tool and Exec.
+// matches every user text. A rule sets at most one of Text, Tool, Sequence and
+// Exec.
 type Rule struct {
 	When string `json:"when"`
 	// Text answers the request. It may contain {{name}} placeholders, each
@@ -54,8 +55,31 @@ type Rule struct {
 	Values map[string]string `json:"values,omitempty"`
 	// HoldMS overrides Control.HoldMS when set.
 	HoldMS *int `json:"hold_ms,omitempty"`
+	// AfterToolHoldMS overrides HoldMS for the answer given once a Sequence or
+	// a single Tool has run. The demo uses it to hold only a turn's final text
+	// for the seconds its footer shows, so intermediate calls stay instant.
+	AfterToolHoldMS *int `json:"after_tool_hold_ms,omitempty"`
+	// StreamMS, when positive, streams a text answer in chunks over that many
+	// milliseconds instead of emitting it as one delta, so a recording shows the
+	// text arriving gradually as a real model's does. It applies to the
+	// Anthropic Messages stream, which is the route Claude Code speaks.
+	StreamMS *int `json:"stream_ms,omitempty"`
 	// Tool turns the answer into a tool call to an offered tool.
 	Tool *ToolRule `json:"tool,omitempty"`
+	// Sequence turns the answer into a series of tool calls: the first answers
+	// the user text, and each later one answers the previous call's result.
+	// AfterToolText answers once the last call's result arrives. A step may
+	// carry Text, which the same assistant message emits before the call.
+	Sequence []SequenceStep `json:"sequence,omitempty"`
+	// AfterToolText answers a request that ends in a tool result once a
+	// Sequence or a single Tool has run. It may contain {{name}} placeholders
+	// filled from the newest tool result by AfterToolValues. When empty, the
+	// control's AfterToolText answers instead.
+	AfterToolText string `json:"after_tool_text,omitempty"`
+	// AfterToolValues maps a placeholder name used in AfterToolText to a
+	// regular expression whose first capture group is taken from the newest
+	// tool result.
+	AfterToolValues map[string]string `json:"after_tool_values,omitempty"`
 	// Exec turns the answer into a call to opencode's Code Mode tool, named
 	// "execute", whose single argument is this JavaScript program under "code".
 	// It scripts `tools.<server>.<tool>` calls, as the probe's CALL_EXEC did.
@@ -63,6 +87,19 @@ type Rule struct {
 
 	// valuePatterns holds Values compiled by LoadControl.
 	valuePatterns map[string]*regexp.Regexp
+	// afterToolPatterns holds AfterToolValues compiled by LoadControl.
+	afterToolPatterns map[string]*regexp.Regexp
+}
+
+// SequenceStep is one tool call of a rule's sequence. Text, when set, is
+// emitted before the call in the same assistant message. HoldMS, when set,
+// delays this step's answer instead of the rule's HoldMS.
+type SequenceStep struct {
+	MatchName string          `json:"match_name"`
+	Arguments json.RawMessage `json:"arguments,omitempty"`
+	CallID    string          `json:"call_id,omitempty"`
+	Text      string          `json:"text,omitempty"`
+	HoldMS    *int            `json:"hold_ms,omitempty"`
 }
 
 // ToolRule names the tool to call. MatchName is a substring of a tool name the
@@ -108,27 +145,51 @@ func LoadControl(path string) (*Control, error) {
 		if rule.Tool != nil {
 			answers++
 		}
+		if len(rule.Sequence) > 0 {
+			answers++
+		}
 		if rule.Exec != "" {
 			answers++
 		}
 		if answers > 1 {
-			return nil, fmt.Errorf("control file %s: rules[%d] sets more than one of text, tool and exec; set at most one", path, i)
+			return nil, fmt.Errorf("control file %s: rules[%d] sets more than one of text, tool, sequence and exec; set at most one", path, i)
 		}
 		if rule.Tool != nil && rule.Tool.MatchName == "" {
 			return nil, fmt.Errorf("control file %s: rules[%d].tool.match_name is empty", path, i)
 		}
+		for j, step := range rule.Sequence {
+			if step.MatchName == "" {
+				return nil, fmt.Errorf("control file %s: rules[%d].sequence[%d].match_name is empty", path, i, j)
+			}
+			if step.HoldMS != nil && *step.HoldMS < 0 {
+				return nil, fmt.Errorf("control file %s: rules[%d].sequence[%d].hold_ms is negative", path, i, j)
+			}
+		}
 		if rule.HoldMS != nil && *rule.HoldMS < 0 {
 			return nil, fmt.Errorf("control file %s: rules[%d].hold_ms is negative", path, i)
 		}
-		patterns, err := compileValues(path, fmt.Sprintf("rules[%d]", i), rule.Text, rule.Values)
+		if rule.AfterToolHoldMS != nil && *rule.AfterToolHoldMS < 0 {
+			return nil, fmt.Errorf("control file %s: rules[%d].after_tool_hold_ms is negative", path, i)
+		}
+		if rule.StreamMS != nil && *rule.StreamMS < 0 {
+			return nil, fmt.Errorf("control file %s: rules[%d].stream_ms is negative", path, i)
+		}
+		patterns, err := compileValues(path, fmt.Sprintf("rules[%d].", i), "text", "values", rule.Text, rule.Values)
 		if err != nil {
 			return nil, err
 		}
 		if len(patterns) > 0 {
 			c.Rules[i].valuePatterns = patterns
 		}
+		afterPatterns, err := compileValues(path, fmt.Sprintf("rules[%d].", i), "after_tool_text", "after_tool_values", rule.AfterToolText, rule.AfterToolValues)
+		if err != nil {
+			return nil, err
+		}
+		if len(afterPatterns) > 0 {
+			c.Rules[i].afterToolPatterns = afterPatterns
+		}
 	}
-	patterns, err := compileValues(path, "after_tool", c.AfterToolText, c.AfterToolValues)
+	patterns, err := compileValues(path, "", "after_tool_text", "after_tool_values", c.AfterToolText, c.AfterToolValues)
 	if err != nil {
 		return nil, err
 	}
@@ -138,8 +199,9 @@ func LoadControl(path string) (*Control, error) {
 
 // compileValues compiles a placeholder-to-pattern map and checks that it and
 // text agree: every placeholder is named, and a pattern names at least one
-// capture group. where names the field in error messages.
-func compileValues(path, where, text string, values map[string]string) (map[string]*regexp.Regexp, error) {
+// capture group. prefix names the enclosing field in error messages, and
+// textField and valuesField are the two JSON keys the check relates.
+func compileValues(path, prefix, textField, valuesField, text string, values map[string]string) (map[string]*regexp.Regexp, error) {
 	if len(values) == 0 && len(placeholderNames(text)) == 0 {
 		return nil, nil
 	}
@@ -147,19 +209,19 @@ func compileValues(path, where, text string, values map[string]string) (map[stri
 	for name, pattern := range values {
 		re, err := regexp.Compile(pattern)
 		if err != nil {
-			return nil, fmt.Errorf("control file %s: %s.values[%q]: %v", path, where, name, err)
+			return nil, fmt.Errorf("control file %s: %s%s[%q]: %v", path, prefix, valuesField, name, err)
 		}
 		if re.NumSubexp() < 1 {
-			return nil, fmt.Errorf("control file %s: %s.values[%q] has no capture group", path, where, name)
+			return nil, fmt.Errorf("control file %s: %s%s[%q] has no capture group", path, prefix, valuesField, name)
 		}
 		patterns[name] = re
 	}
 	if text == "" {
-		return nil, fmt.Errorf("control file %s: %s.values needs a non-empty text", path, where)
+		return nil, fmt.Errorf("control file %s: %s%s needs a non-empty %s", path, prefix, valuesField, textField)
 	}
 	for _, name := range placeholderNames(text) {
 		if _, ok := patterns[name]; !ok {
-			return nil, fmt.Errorf("control file %s: %s.text uses placeholder %q, which values does not name", path, where, name)
+			return nil, fmt.Errorf("control file %s: %s%s uses placeholder %q, which %s does not name", path, prefix, textField, name, valuesField)
 		}
 	}
 	return patterns, nil
@@ -189,13 +251,16 @@ type Request struct {
 
 // Decision is one answer: text, or a tool call the request offers.
 type Decision struct {
-	Text          string
-	Tool          bool
-	Namespace     string
-	Name          string
-	Arguments     string
-	CallID        string
-	HoldMS        int
+	Text      string
+	Tool      bool
+	Namespace string
+	Name      string
+	Arguments string
+	CallID    string
+	HoldMS    int
+	// StreamMS, when positive, streams the text over that many milliseconds on
+	// the Anthropic Messages route.
+	StreamMS      int
 	MatchedRule   int
 	UnmatchedTool string
 	// Err reports that a placeholder in the matched rule's text could not be
@@ -207,32 +272,57 @@ type Decision struct {
 func (c *Control) Decide(req *Request) Decision {
 	items := requestItems(req)
 	hold := c.HoldMS
-	if isToolOutput(newestItem(items)) {
-		d := Decision{Text: c.AfterToolText, HoldMS: hold, MatchedRule: -1}
-		if len(c.AfterToolValues) > 0 {
-			filled, err := substituteValues(d.Text, c.afterToolPatterns, items)
-			if err != nil {
-				d.Err = err
-				return d
+	if isToolOutput(newestTurnItem(items)) {
+		rule, ruleIndex := c.governingRule(items)
+		afterHold := hold
+		if rule != nil {
+			if rule.HoldMS != nil {
+				hold = *rule.HoldMS
 			}
-			d.Text = filled
+			afterHold = hold
+			if rule.AfterToolHoldMS != nil {
+				afterHold = *rule.AfterToolHoldMS
+			}
 		}
-		return d
+		issued := toolCallCountAfterUserText(items)
+		if rule != nil && len(rule.Sequence) > 0 {
+			if issued < len(rule.Sequence) {
+				step := rule.Sequence[issued]
+				stepHold := hold
+				if step.HoldMS != nil {
+					stepHold = *step.HoldMS
+				}
+				return c.stepDecision(step, stepHold, ruleIndex, req)
+			}
+			return c.afterToolDecision(rule, items, afterHold, ruleIndex)
+		}
+		if rule != nil {
+			return c.afterToolDecision(rule, items, afterHold, ruleIndex)
+		}
+		return c.afterToolDecision(nil, items, afterHold, -1)
 	}
 	text := newestUserText(items)
-	for i, rule := range c.Rules {
+	for i := range c.Rules {
+		rule := &c.Rules[i]
 		if rule.When != "" && !strings.Contains(text, rule.When) {
 			continue
 		}
-		d := Decision{Text: rule.Text, HoldMS: hold, MatchedRule: i}
 		if rule.HoldMS != nil {
-			d.HoldMS = *rule.HoldMS
+			hold = *rule.HoldMS
 		}
+		if len(rule.Sequence) > 0 {
+			step := rule.Sequence[0]
+			if step.HoldMS != nil {
+				hold = *step.HoldMS
+			}
+			return c.stepDecision(step, hold, i, req)
+		}
+		d := Decision{Text: rule.Text, HoldMS: hold, MatchedRule: i, StreamMS: streamMS(rule)}
 		if d.Text == "" {
 			d.Text = c.DefaultText
 		}
 		if len(rule.Values) > 0 {
-			filled, err := substituteValues(d.Text, rule.valuePatterns, items)
+			filled, err := substituteValues(d.Text, rule.valuePatterns, items, fmt.Sprintf("rules[%d].text", i))
 			if err != nil {
 				d.Err = err
 				return d
@@ -254,26 +344,156 @@ func (c *Control) Decide(req *Request) Decision {
 		if rule.Tool == nil {
 			return d
 		}
-		namespace, name, ok := findTool(rule.Tool.MatchName, req.Tools)
-		if !ok {
-			d.UnmatchedTool = rule.Tool.MatchName
-			d.Text = "STUB: no offered tool matches " + rule.Tool.MatchName
-			return d
-		}
-		d.Tool = true
-		d.Namespace = namespace
-		d.Name = name
-		d.CallID = rule.Tool.CallID
-		if d.CallID == "" {
-			d.CallID = "call_stub_1"
-		}
-		d.Arguments = "{}"
-		if len(rule.Tool.Arguments) > 0 {
-			d.Arguments = string(rule.Tool.Arguments)
-		}
-		return d
+		return c.toolDecision(rule.Tool.MatchName, rule.Tool.Arguments, rule.Tool.CallID, "", req, d)
 	}
 	return Decision{Text: c.DefaultText, HoldMS: hold, MatchedRule: -1}
+}
+
+// governingRule returns the rule that answered the newest user text before the
+// request's tool results, which governs the rest of that turn.
+func (c *Control) governingRule(items []any) (*Rule, int) {
+	for idx := len(items) - 1; idx >= 0; idx-- {
+		text, ok := userTextItem(items[idx])
+		if !ok {
+			continue
+		}
+		for i := range c.Rules {
+			if c.Rules[i].When == "" || strings.Contains(text, c.Rules[i].When) {
+				return &c.Rules[i], i
+			}
+		}
+		return nil, -1
+	}
+	return nil, -1
+}
+
+// toolCallCountAfterUserText counts the tool calls the assistant has issued
+// since the newest user text, which is the index of the next sequence step.
+func toolCallCountAfterUserText(items []any) int {
+	start := 0
+	for idx := len(items) - 1; idx >= 0; idx-- {
+		if _, ok := userTextItem(items[idx]); ok {
+			start = idx + 1
+			break
+		}
+	}
+	count := 0
+	for _, item := range items[start:] {
+		count += toolCallCount(item)
+	}
+	return count
+}
+
+// userTextItem returns the text of an item that is a user message carrying
+// text, which is not a tool result.
+func userTextItem(item any) (string, bool) {
+	if isToolOutput(item) {
+		return "", false
+	}
+	m, ok := item.(map[string]any)
+	if !ok {
+		return "", false
+	}
+	role, _ := m["role"].(string)
+	if role != "user" {
+		return "", false
+	}
+	text := contentText(m["content"])
+	return text, text != ""
+}
+
+// toolCallCount returns the number of tool calls one input item records.
+func toolCallCount(item any) int {
+	m, ok := item.(map[string]any)
+	if !ok {
+		return 0
+	}
+	if kind, _ := m["type"].(string); kind == "function_call" || kind == "custom_tool_call" || kind == "mcp_tool_call" {
+		return 1
+	}
+	count := 0
+	switch content := m["content"].(type) {
+	case []any:
+		for _, part := range content {
+			if p, ok := part.(map[string]any); ok {
+				if kind, _ := p["type"].(string); kind == "tool_use" {
+					count++
+				}
+			}
+		}
+	}
+	if calls, ok := m["tool_calls"].([]any); ok {
+		count += len(calls)
+	}
+	return count
+}
+
+// stepDecision answers with one sequence step, optionally with text before it.
+func (c *Control) stepDecision(step SequenceStep, hold, ruleIndex int, req *Request) Decision {
+	d := Decision{Text: step.Text, HoldMS: hold, MatchedRule: ruleIndex}
+	return c.toolDecision(step.MatchName, step.Arguments, step.CallID, step.Text, req, d)
+}
+
+// toolDecision turns d into a tool call to an offered tool.
+func (c *Control) toolDecision(matchName string, arguments json.RawMessage, callID, text string, req *Request, d Decision) Decision {
+	var tools []any
+	if req != nil {
+		tools = req.Tools
+	}
+	namespace, name, ok := findTool(matchName, tools)
+	if !ok {
+		d.Tool = false
+		d.UnmatchedTool = matchName
+		d.Text = "STUB: no offered tool matches " + matchName
+		return d
+	}
+	d.Tool = true
+	d.Text = text
+	d.Namespace = namespace
+	d.Name = name
+	d.CallID = callID
+	if d.CallID == "" {
+		d.CallID = "call_stub_1"
+	}
+	d.Arguments = "{}"
+	if len(arguments) > 0 {
+		d.Arguments = string(arguments)
+	}
+	return d
+}
+
+// streamMS returns a rule's stream duration, or zero when it sets none.
+func streamMS(rule *Rule) int {
+	if rule != nil && rule.StreamMS != nil {
+		return *rule.StreamMS
+	}
+	return 0
+}
+
+// afterToolDecision answers once a turn's tool calls are done, from the rule's
+// after_tool_text when it has one and the control's otherwise.
+func (c *Control) afterToolDecision(rule *Rule, items []any, hold, ruleIndex int) Decision {
+	text := c.AfterToolText
+	patterns := c.afterToolPatterns
+	where := "after_tool_text"
+	if rule != nil && rule.AfterToolText != "" {
+		text = rule.AfterToolText
+		patterns = rule.afterToolPatterns
+		where = fmt.Sprintf("rules[%d].after_tool_text", ruleIndex)
+	}
+	d := Decision{Text: text, HoldMS: hold, MatchedRule: ruleIndex}
+	if rule != nil {
+		d.StreamMS = streamMS(rule)
+	}
+	if len(patterns) > 0 {
+		filled, err := substituteValues(d.Text, patterns, items, where)
+		if err != nil {
+			d.Err = err
+			return d
+		}
+		d.Text = filled
+	}
+	return d
 }
 
 // requestItems returns the request's input items in order, from the Responses
@@ -292,13 +512,20 @@ func requestItems(req *Request) []any {
 	return req.Messages
 }
 
-// newestItem returns the last input item, which tells a fresh user message
-// from a tool result.
-func newestItem(items []any) any {
-	if len(items) == 0 {
-		return nil
+// newestTurnItem returns the newest item that is a tool result or a user
+// message carrying text. An agent program may append a system message mid-turn
+// (a reminder to keep the user updated), and that message must not turn the
+// rest of the turn back into a fresh user message.
+func newestTurnItem(items []any) any {
+	for i := len(items) - 1; i >= 0; i-- {
+		if isToolOutput(items[i]) {
+			return items[i]
+		}
+		if _, ok := userTextItem(items[i]); ok {
+			return items[i]
+		}
 	}
-	return items[len(items)-1]
+	return nil
 }
 
 // isToolOutput reports whether an input item carries a tool's result.
@@ -360,7 +587,9 @@ func newestToolResultText(items []any) (string, bool) {
 
 // substituteValues fills each {{name}} placeholder in text with the first
 // capture group of its pattern, run over the newest tool result in the request.
-func substituteValues(text string, patterns map[string]*regexp.Regexp, items []any) (string, error) {
+// where names the field whose values and text these are, so an error says
+// which control-file field to fix.
+func substituteValues(text string, patterns map[string]*regexp.Regexp, items []any, where string) (string, error) {
 	toolText, hasTool := newestToolResultText(items)
 	var firstErr error
 	out := placeholderPattern.ReplaceAllStringFunc(text, func(match string) string {
@@ -370,20 +599,20 @@ func substituteValues(text string, patterns map[string]*regexp.Regexp, items []a
 		name := placeholderPattern.FindStringSubmatch(match)[1]
 		re := patterns[name]
 		if re == nil {
-			firstErr = fmt.Errorf("placeholder %q has no pattern", name)
+			firstErr = fmt.Errorf("%s: placeholder %q has no pattern", where, name)
 			return match
 		}
 		if !hasTool {
-			firstErr = fmt.Errorf("placeholder %q: the request carries no tool result", name)
+			firstErr = fmt.Errorf("%s: placeholder %q: the request carries no tool result", where, name)
 			return match
 		}
 		group := re.FindStringSubmatch(toolText)
 		if len(group) < 2 {
-			firstErr = fmt.Errorf("placeholder %q: pattern %q has no match in the newest tool result", name, re.String())
+			firstErr = fmt.Errorf("%s: placeholder %q: pattern %q has no match in the newest tool result", where, name, re.String())
 			return match
 		}
 		if group[1] == "" {
-			firstErr = fmt.Errorf("placeholder %q: pattern %q captured an empty value from the newest tool result", name, re.String())
+			firstErr = fmt.Errorf("%s: placeholder %q: pattern %q captured an empty value from the newest tool result", where, name, re.String())
 			return match
 		}
 		return group[1]

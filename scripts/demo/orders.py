@@ -8,32 +8,16 @@ investigates. The setting is read once, at startup, from
 """
 
 import http.server
-import os
 import re
 import threading
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 CONFIG = Path("/etc/orders/config.yaml")
 LOG = Path("/var/log/orders/orders.log")
 DEFAULT_MAX_CONNECTIONS = 64
 WORK_SECONDS = 0.4
-
-# The demo fixes the incident's clock so every run quotes the same 04:07-04:08
-# window. Unset, the service logs the real time, as it does outside the demo.
-_CLOCK_BASE = os.environ.get("DEMO_CLOCK_BASE")
-_CLOCK_START = time.monotonic()
-if _CLOCK_BASE:
-    _BASE = datetime.fromisoformat(_CLOCK_BASE.replace("Z", "+00:00"))
-else:
-    _BASE = None
-
-
-def now() -> datetime:
-    if _BASE is None:
-        return datetime.now(timezone.utc)
-    return _BASE + timedelta(seconds=time.monotonic() - _CLOCK_START)
 
 
 def read_max_connections() -> int:
@@ -45,7 +29,7 @@ def read_max_connections() -> int:
 
 
 def log(status: int, detail: str) -> None:
-    stamp = now().strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
     with LOG.open("a", encoding="utf-8") as handle:
         handle.write(f"{stamp} POST /orders {status} {detail}\n")
 

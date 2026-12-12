@@ -1,7 +1,9 @@
 # The two hosts of the demo, on one private network with no route off it. The
-# recorder sets every variable and reads each host's assigned address, which
-# the pane headers show. Every service drops NET_RAW, and the network is
-# internal, so the demo reaches nothing outside the two containers.
+# recorder sets every variable, reads each host's assigned address, then writes
+# the Broker's advertise address and touches each host's .start file, so Docker
+# assigns the addresses and nothing depends on a fixed subnet. Every service
+# drops NET_RAW, and the network is internal, so the demo reaches nothing
+# outside the two containers.
 services:
   web-server:
     image: "${DEMO_IMAGE:?}"
@@ -11,7 +13,6 @@ services:
       HOME: /home/user
       DEMO_HOST: web-server
       DEMO_ROLE: checkout
-      DEMO_CLOCK_BASE: "${DEMO_CLOCK_BASE:?}"
       TERM: xterm-256color
       LANG: C.UTF-8
     working_dir: /home/user/demo
@@ -19,7 +20,6 @@ services:
       - "${DEMO_RUN_DIR:?}/web-server:/home/user"
     networks:
       demo:
-        ipv4_address: 172.27.0.3
     cap_drop:
       - NET_RAW
     command: ["/usr/local/bin/demo-entrypoint"]
@@ -32,7 +32,6 @@ services:
       HOME: /home/user
       DEMO_HOST: api-server
       DEMO_ROLE: orders
-      DEMO_CLOCK_BASE: "${DEMO_CLOCK_BASE:?}"
       TERM: xterm-256color
       LANG: C.UTF-8
     working_dir: /home/user/demo
@@ -40,7 +39,6 @@ services:
       - "${DEMO_RUN_DIR:?}/api-server:/home/user"
     networks:
       demo:
-        ipv4_address: 172.27.0.2
     cap_drop:
       - NET_RAW
     command: ["/usr/local/bin/demo-entrypoint"]
@@ -49,6 +47,3 @@ networks:
   demo:
     driver: bridge
     internal: true
-    ipam:
-      config:
-        - subnet: 172.27.0.0/24

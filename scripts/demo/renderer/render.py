@@ -63,6 +63,8 @@ HEADER_TEXT_X = 28.8
 CAPTION_TOP = 806
 CAPTION_BOTTOM = 884
 CAPTION_MAX_WIDTH = 1205
+CAPTION_SIZE = 28
+CAPTION_MAX_LINES = 2
 DEFAULT_GIF_SLOWDOWN = 1.5
 # GIF frame delays are stored in centiseconds, so the concat demuxer lays the
 # frames out on a 10 ms grid; a 10 fps grid would round a slowed 150 ms frame to
@@ -254,26 +256,37 @@ class Fonts:
     def subtitle_font(self, lang):
         return self.cjk_subtitle if lang == "zh" else self.subtitle
 
-    def caption_metrics(self, lines, lang):
-        """The caption font and size: 28 px for both languages, shrunk until
-        every line fits the measured caption width. 28 px sits inside the
-        recording's fitted range of 28.0-28.5 px for scenes 1 to 4; scene 5's
-        longer English line shrinks to 25 px, inside its 25.0-25.5 px range."""
-        key = (lang, tuple(lines))
-        cached = self._caption.get(key)
-        if cached is not None:
-            return cached
-        for size in range(28, 15, -1):
-            font = ImageFont.truetype(NOTO_BOLD, size, index=NOTO_INDEX) if lang == "zh" \
-                else ImageFont.truetype(DEJAVU_BOLD, size)
-            width = max(font.getlength(line) for line in lines)
-            if width <= CAPTION_MAX_WIDTH:
-                self._caption[key] = (font, size)
-                return font, size
-        font = ImageFont.truetype(NOTO_BOLD, 16, index=NOTO_INDEX) if lang == "zh" \
-            else ImageFont.truetype(DEJAVU_BOLD, 16)
-        self._caption[key] = (font, 16)
-        return font, 16
+    def caption_metrics(self, lines, lang, scene_id=None):
+        """The caption font at the standard 28 px, and that size.
+
+        Captions do not shrink. A caption that does not fit two lines at this
+        size is split into timed screens in the storyboard instead, so a screen
+        that uses more than two lines or runs past the band stops the render
+        naming the scene and language, rather than quietly drawing smaller
+        text."""
+        where = f"scene {scene_id} {lang} caption" if scene_id is not None else f"{lang} caption"
+        if not lines:
+            raise SystemExit(f"{where} has an empty screen; the storyboard needs a screen with lines")
+        if len(lines) > CAPTION_MAX_LINES:
+            raise SystemExit(
+                f"{where} screen has {len(lines)} lines and at most "
+                f"{CAPTION_MAX_LINES} fit at {CAPTION_SIZE} px; split it into timed "
+                f"screens instead of shrinking: {lines!r}"
+            )
+        key = lang
+        font = self._caption.get(key)
+        if font is None:
+            font = ImageFont.truetype(NOTO_BOLD, CAPTION_SIZE, index=NOTO_INDEX) if lang == "zh" \
+                else ImageFont.truetype(DEJAVU_BOLD, CAPTION_SIZE)
+            self._caption[key] = font
+        width = max((font.getlength(line) for line in lines), default=0.0)
+        if width > CAPTION_MAX_WIDTH:
+            raise SystemExit(
+                f"{where} line is {width:.1f} px wide, past the band's "
+                f"{CAPTION_MAX_WIDTH} px at {CAPTION_SIZE} px; split it into timed "
+                f"screens instead of shrinking: {lines!r}"
+            )
+        return font, CAPTION_SIZE
 
     def term_font(self, ch, bold):
         """The font that has ch: the terminal font, else a symbol fallback, else
@@ -463,14 +476,56 @@ def render_terminals(storyboard, left, right, cursors, fonts, size):
     return img
 
 
-def draw_caption(img, caption, lang, fonts):
+def caption_at(screens, rel_ms):
+    """The lines of the screen shown at rel_ms: the last screen at or before it.
+    The storyboard keeps the first screen at 0 ms and the times increasing."""
+    lines = screens[0]["lines"]
+    for screen in screens:
+        if rel_ms >= screen["at_ms"]:
+            lines = screen["lines"]
+    return lines
+
+
+def check_caption_screens(screens, lang, scene_id, duration_ms, fonts):
+    """The renderer's self-check of one scene's caption in one language.
+
+    Captions never shrink. Every screen must fit two lines at the standard size,
+    the first must start at 0 ms (where the narration begins), the later ones in
+    order and inside the scene. A storyboard that breaks one of these stops the
+    render naming the scene and language, because the caption needs splitting
+    into screens, not shrinking."""
+    if not screens:
+        raise SystemExit(f"scene {scene_id} {lang} has no caption screens")
+    last = -1
+    for screen in screens:
+        at_ms = screen["at_ms"]
+        if last < 0 and at_ms != 0:
+            raise SystemExit(
+                f"scene {scene_id} {lang} caption starts at {at_ms}ms, want 0; "
+                "the first screen shows from the scene's start"
+            )
+        if at_ms <= last:
+            raise SystemExit(
+                f"scene {scene_id} {lang} caption screens are out of order at {at_ms}ms; "
+                "each screen must start after the one before it"
+            )
+        if at_ms >= duration_ms:
+            raise SystemExit(
+                f"scene {scene_id} {lang} caption screen starts at {at_ms}ms, past "
+                f"the scene's {duration_ms}ms"
+            )
+        fonts.caption_metrics(screen["lines"], lang, scene_id)
+        last = at_ms
+
+
+def draw_caption(img, caption, lang, fonts, scene_id):
     draw = ImageDraw.Draw(img, "RGBA")
     width, _ = img.size
     # The band is the recording's overlay: about (14, 17, 19) at 59 percent,
     # which darkens the terminal background to (24, 26, 25) and white text to
     # (109, 111, 110).
     draw.rectangle([0, CAPTION_TOP, width, CAPTION_BOTTOM], fill=(14, 17, 19, 150))
-    font, size = fonts.caption_metrics(caption, lang)
+    font, _ = fonts.caption_metrics(caption, lang, scene_id)
     # Chinese uses a 33 px line height so a two-line caption's lines do not
     # touch; English uses 30 px. The recording set the text two pixels higher
     # in English and four higher in Chinese, so the band's centre moves with it.
@@ -926,7 +981,8 @@ def main():
                 cache.clear()
             cache[key] = base
         img = base.copy()
-        draw_caption(img, scene["caption"][draw_frame.lang], draw_frame.lang, fonts)
+        draw_caption(img, caption_at(scene["caption"][draw_frame.lang]["screens"], rel),
+                     draw_frame.lang, fonts, scene["id"])
         draw_status(img, storyboard, scene, rel, fonts)
         if compressed:
             label = storyboard["badge"][draw_frame.lang]
@@ -950,6 +1006,18 @@ def main():
         duration_ms = sum(scene["duration_ms"] for scene in lang_scenes)
         draw_frame.scenes = lang_scenes
         draw_frame.clocks = {}
+        for scene in lang_scenes:
+            if scene["kind"] != "terminals":
+                continue
+            # The renderer's self-check runs before any frame is drawn, so a
+            # caption that would have to shrink stops the render here, naming
+            # the scene and language, instead of failing silently later.
+            caption = (scene.get("caption") or {}).get(lang)
+            if not caption:
+                raise SystemExit(f"scene {scene['id']} has no {lang} caption")
+            check_caption_screens(
+                caption["screens"], lang, scene["id"], scene["duration_ms"], fonts
+            )
         for scene in lang_scenes:
             if scene["kind"] != "terminals" or scene.get("pacing") == "realtime":
                 continue

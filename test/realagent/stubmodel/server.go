@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -201,16 +202,62 @@ func (s *Server) handleModel(w http.ResponseWriter, r *http.Request) {
 	case "/v1/responses":
 		s.answerResponses(w, &req, decision)
 	case "/v1/messages":
-		s.answerMessages(w, &req, decision)
+		s.answerMessages(w, r.Context(), &req, decision)
 	default:
 		s.answerChat(w, &req, decision)
 	}
 }
 
+// estimateTokens approximates a model's token count for text, so a streamed
+// reply reports a usage close to what a real provider would. Four characters
+// per token is the usual English approximation.
+func estimateTokens(text string) int {
+	if text == "" {
+		return 0
+	}
+	return (len(text) + 3) / 4
+}
+
+// outputTokens estimates the tokens a decision emits, text and arguments
+// together.
+func outputTokens(d Decision) int {
+	total := estimateTokens(d.Text) + estimateTokens(d.Arguments)
+	if total == 0 {
+		total = 1
+	}
+	return total
+}
+
+// textChunks splits text into chunks that together cover streamMS at one chunk
+// per 200 ms, each chunk cut on a rune boundary so a multibyte character is
+// never split. At least two chunks, so a short reply still arrives in pieces.
+func textChunks(text string, streamMS int) []string {
+	runes := []rune(text)
+	if len(runes) == 0 {
+		return nil
+	}
+	count := streamMS / 200
+	if count < 2 {
+		count = 2
+	}
+	if count > len(runes) {
+		count = len(runes)
+	}
+	chunks := make([]string, 0, count)
+	for i := 0; i < count; i++ {
+		start := len(runes) * i / count
+		end := len(runes) * (i + 1) / count
+		chunks = append(chunks, string(runes[start:end]))
+	}
+	return chunks
+}
+
 // answerMessages answers the Anthropic Messages API, which Claude Code speaks.
 // It streams the Anthropic event sequence when the request asks for streaming
-// and otherwise returns the same message as one JSON object.
-func (s *Server) answerMessages(w http.ResponseWriter, req *Request, d Decision) {
+// and otherwise returns the same message as one JSON object. A decision may
+// carry text and a tool call together, which is how a sequence step shows an
+// intermediate sentence before its call.
+func (s *Server) answerMessages(w http.ResponseWriter, ctx context.Context, req *Request, d Decision) {
 	stream := req.Stream != nil && *req.Stream
 	model := req.Model
 	if model == "" {
@@ -226,18 +273,19 @@ func (s *Server) answerMessages(w http.ResponseWriter, req *Request, d Decision)
 	if !stream {
 		w.Header().Set("content-type", "application/json")
 		var content []any
+		if d.Text != "" || !d.Tool {
+			content = append(content, map[string]any{"type": "text", "text": d.Text})
+		}
 		if d.Tool {
-			content = []any{map[string]any{
+			content = append(content, map[string]any{
 				"type": "tool_use", "id": toolID, "name": d.Name,
 				"input": json.RawMessage(d.Arguments),
-			}}
-		} else {
-			content = []any{map[string]any{"type": "text", "text": d.Text}}
+			})
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"id": id, "type": "message", "role": "assistant", "model": model,
 			"content": content, "stop_reason": stopReason, "stop_sequence": nil,
-			"usage": map[string]int{"input_tokens": 1, "output_tokens": 1},
+			"usage": map[string]int{"input_tokens": 1, "output_tokens": outputTokens(d)},
 		})
 		return
 	}
@@ -258,8 +306,41 @@ func (s *Server) answerMessages(w http.ResponseWriter, req *Request, d Decision)
 		"content": []any{}, "stop_reason": nil, "stop_sequence": nil,
 		"usage": map[string]int{"input_tokens": 1, "output_tokens": 0},
 	}})
+	index := 0
+	if d.Text != "" || !d.Tool {
+		emit("content_block_start", map[string]any{"index": index, "content_block": map[string]any{
+			"type": "text", "text": "",
+		}})
+		if d.StreamMS > 0 && d.Text != "" {
+			// Spread the text over StreamMS, as a real model's tokens arrive
+			// gradually, so a recording shows the reply being written.
+			chunks := textChunks(d.Text, d.StreamMS)
+			var delay time.Duration
+			if len(chunks) > 1 {
+				delay = time.Duration(d.StreamMS) * time.Millisecond / time.Duration(len(chunks)-1)
+			}
+			for i, chunk := range chunks {
+				emit("content_block_delta", map[string]any{"index": index, "delta": map[string]any{
+					"type": "text_delta", "text": chunk,
+				}})
+				if i < len(chunks)-1 {
+					select {
+					case <-time.After(delay):
+					case <-ctx.Done():
+						return
+					}
+				}
+			}
+		} else {
+			emit("content_block_delta", map[string]any{"index": index, "delta": map[string]any{
+				"type": "text_delta", "text": d.Text,
+			}})
+		}
+		emit("content_block_stop", map[string]any{"index": index})
+		index++
+	}
 	if d.Tool {
-		emit("content_block_start", map[string]any{"index": 0, "content_block": map[string]any{
+		emit("content_block_start", map[string]any{"index": index, "content_block": map[string]any{
 			"type": "tool_use", "id": toolID, "name": d.Name, "input": map[string]any{},
 		}})
 		// Send the input in two chunks, as a real provider streams it, so a
@@ -274,22 +355,15 @@ func (s *Server) answerMessages(w http.ResponseWriter, req *Request, d Decision)
 			if chunk == "" {
 				continue
 			}
-			emit("content_block_delta", map[string]any{"index": 0, "delta": map[string]any{
+			emit("content_block_delta", map[string]any{"index": index, "delta": map[string]any{
 				"type": "input_json_delta", "partial_json": chunk,
 			}})
 		}
-	} else {
-		emit("content_block_start", map[string]any{"index": 0, "content_block": map[string]any{
-			"type": "text", "text": "",
-		}})
-		emit("content_block_delta", map[string]any{"index": 0, "delta": map[string]any{
-			"type": "text_delta", "text": d.Text,
-		}})
+		emit("content_block_stop", map[string]any{"index": index})
 	}
-	emit("content_block_stop", map[string]any{"index": 0})
 	emit("message_delta", map[string]any{
 		"delta": map[string]any{"stop_reason": stopReason, "stop_sequence": nil},
-		"usage": map[string]int{"output_tokens": 1},
+		"usage": map[string]int{"output_tokens": outputTokens(d)},
 	})
 	emit("message_stop", map[string]any{})
 }
@@ -348,7 +422,7 @@ func (s *Server) answerResponses(w http.ResponseWriter, req *Request, d Decision
 			"status":     "completed",
 			"model":      model,
 			"output":     []any{outputItem(true)},
-			"usage":      map[string]int{"input_tokens": 1, "output_tokens": 1, "total_tokens": 2},
+			"usage":      map[string]int{"input_tokens": 1, "output_tokens": outputTokens(d), "total_tokens": 1 + outputTokens(d)},
 		})
 		return
 	}
@@ -382,7 +456,7 @@ func (s *Server) answerResponses(w http.ResponseWriter, req *Request, d Decision
 	emit("response.completed", map[string]any{"response": map[string]any{
 		"id": id, "object": "response", "created_at": time.Now().Unix(),
 		"status": "completed", "model": model, "output": []any{},
-		"usage": map[string]int{"input_tokens": 1, "output_tokens": 1, "total_tokens": 2},
+		"usage": map[string]int{"input_tokens": 1, "output_tokens": outputTokens(d), "total_tokens": 1 + outputTokens(d)},
 	}})
 }
 
@@ -411,7 +485,7 @@ func (s *Server) answerChat(w http.ResponseWriter, req *Request, d Decision) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"id": id, "object": "chat.completion", "created": created, "model": model,
 			"choices": []any{map[string]any{"index": 0, "message": message, "finish_reason": finish}},
-			"usage":   map[string]int{"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+			"usage":   map[string]int{"prompt_tokens": 1, "completion_tokens": outputTokens(d), "total_tokens": 1 + outputTokens(d)},
 		})
 		return
 	}

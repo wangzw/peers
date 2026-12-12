@@ -148,10 +148,25 @@ answers 404, so the client estimates the token count.
   can hold a running turn and release a later one.
 - `rules` are tried in order. A rule matches when its `when` is a substring of
   the newest user message, or when `when` is empty. A rule sets at most one of
-  `text`, `tool` and `exec`; the loader rejects a rule that sets more than one. A
-  rule with `tool` answers with a tool call, one with `exec` with a Code Mode
-  call (I22, below).
-- `hold_ms` on a rule overrides the top-level value.
+  `text`, `tool`, `sequence` and `exec`; the loader rejects a rule that sets
+  more than one. A rule with `tool` answers with a tool call, one with `exec`
+  with a Code Mode call (I22, below).
+- A rule's `sequence` is a list of tool calls for one turn: the first answers
+  the user message, and each later one answers the previous call's result. The
+  stub counts the tool calls after the newest user message, so it needs no
+  state and the control file can change between requests. A step may carry
+  `text`, which the same assistant message emits before its `tool_use` block.
+  When the last call's result arrives, `after_tool_text` answers. A rule's own
+  `after_tool_text`, named by `after_tool_values`, overrides the control-level
+  one for its turn, so several turns with different endings share one file.
+- `hold_ms` on a rule overrides the top-level value. A sequence step may carry
+  its own `hold_ms`, which delays that step instead. `after_tool_hold_ms` on a
+  rule delays only the answer given once the turn's calls are done, so a demo
+  can hold a turn's final text for the seconds its footer shows while the
+  intermediate calls stay instant. A rule's `stream_ms` streams its text answer
+  over that many milliseconds on the Anthropic Messages route, one
+  `content_block_delta` per 200 ms and split on rune boundaries, so a recording
+  shows the reply arriving gradually as a real model's does.
 - A tool rule's `match_name` is a substring of a tool name the request offers,
   not a full name, so the control file does not depend on how the agent program
   namespaces an MCP server's tools. The stub answers with the offered name and
@@ -202,6 +217,31 @@ replay uses this to repeat the pairing key the run itself generated:
   "after_tool_values": {"key": "\"key\":\"([A-Z0-9-]+)\""}
 }
 ```
+
+A sequence with an intermediate sentence and a final answer:
+
+```json
+{
+  "rules": [
+    {
+      "when": "INVESTIGATE",
+      "sequence": [
+        {"match_name": "Bash", "arguments": {"command": "hostname"}},
+        {"match_name": "send_message", "arguments": {"to": "alice@web-server"},
+         "text": "Found the cause. Sending it now."}
+      ],
+      "after_tool_text": "I sent Alice what I found.",
+      "after_tool_values": {"to": "\"to\":\"([^\"]+)\""}
+    }
+  ]
+}
+```
+
+A reply's `usage.output_tokens` is estimated from the text and arguments, so a
+client's token counter moves close to a real provider's; the estimate is not a
+tokenizer. An error while filling a placeholder names the field to fix, such as
+`after_tool_text` or `rules[0].values`, in the error status and the
+`reply-error` log line.
 
 ### Request log line (I12)
 

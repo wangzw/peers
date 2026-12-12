@@ -780,8 +780,8 @@ func TestMessagesTextStreams(t *testing.T) {
 	assertStreamShape(t, events)
 	assertMessageStart(t, events[0])
 	usage := obj(t, events[4].Data["usage"], "message_delta usage")
-	if usage["output_tokens"] != float64(1) {
-		t.Fatalf("message_delta usage.output_tokens = %v, want 1", usage["output_tokens"])
+	if want := float64(estimateTokens(DefaultText)); usage["output_tokens"] != want {
+		t.Fatalf("message_delta usage.output_tokens = %v, want %v", usage["output_tokens"], want)
 	}
 	start := obj(t, events[1].Data["content_block"], "content block")
 	if start["type"] != "text" {
@@ -869,8 +869,8 @@ func TestMessagesToolUseStreams(t *testing.T) {
 		t.Fatalf("stop_reason = %v, want tool_use", mdelta["stop_reason"])
 	}
 	usage := obj(t, events[len(events)-2].Data["usage"], "message_delta usage")
-	if usage["output_tokens"] != float64(1) {
-		t.Fatalf("message_delta usage.output_tokens = %v, want 1", usage["output_tokens"])
+	if want := float64(estimateTokens(`{"note": "x"}`)); usage["output_tokens"] != want {
+		t.Fatalf("message_delta usage.output_tokens = %v, want %v", usage["output_tokens"], want)
 	}
 	if got := events[len(events)-1].Event; got != "message_stop" {
 		t.Fatalf("last event = %q, want message_stop", got)
@@ -994,6 +994,79 @@ func TestMessagesCountTokensNotFound(t *testing.T) {
 	status, _, out := stub.postMessages(t, "/v1/messages/count_tokens", anthropicMessagesBody("count", nil, false))
 	if status != http.StatusNotFound {
 		t.Fatalf("status = %d, body = %s, want 404", status, out)
+	}
+}
+
+// TestMessagesSequenceStepStreamsTextAndTool checks that a sequence step with
+// text emits a text block and a tool_use block in the same assistant message,
+// which is how a turn explains itself before calling the other agent.
+func TestMessagesSequenceStepStreamsTextAndTool(t *testing.T) {
+	stub := startStub(t, `{"rules": [{"when": "ASK", "sequence": [
+		{"match_name": "record", "arguments": {"x": 1}, "text": "before the call"},
+		{"match_name": "record", "arguments": {"x": 2}}
+	], "after_tool_text": "done"}]}`)
+	status, _, out := stub.postMessages(t, "/v1/messages",
+		anthropicMessagesBody("please ASK", anthropicTools("record"), true))
+	if status != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", status, out)
+	}
+	seenText, seenTool := false, false
+	for _, ev := range parseSSE(t, out) {
+		switch ev.Event {
+		case "content_block_start":
+			block, _ := ev.Data["content_block"].(map[string]any)
+			if block["type"] == "tool_use" && block["name"] == "record" {
+				seenTool = true
+			}
+		case "content_block_delta":
+			delta, _ := ev.Data["delta"].(map[string]any)
+			if delta["type"] == "text_delta" && delta["text"] == "before the call" {
+				seenText = true
+			}
+		}
+	}
+	if !seenText || !seenTool {
+		t.Fatalf("stream carried text=%t tool=%t, want both in one assistant message", seenText, seenTool)
+	}
+}
+
+// TestMessagesTextStreamsInChunksOverTime checks that a rule with stream_ms
+// sends its text as several text_delta events spread over the given time, so a
+// recording shows the reply being written rather than appearing at once.
+func TestMessagesTextStreamsInChunksOverTime(t *testing.T) {
+	const answer = "Bob found the cause: the orders service is rejecting requests because of a bad setting."
+	stub := startStub(t, `{"rules": [{"when": "STREAM", "text": "`+answer+`", "stream_ms": 500}]}`)
+	start := time.Now()
+	status, _, out := stub.postMessages(t, "/v1/messages", anthropicMessagesBody("please STREAM", nil, true))
+	elapsed := time.Since(start)
+	if status != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", status, out)
+	}
+	var text strings.Builder
+	chunks := 0
+	for _, ev := range parseSSE(t, out) {
+		if ev.Event != "content_block_delta" {
+			continue
+		}
+		delta := obj(t, ev.Data["delta"], "delta")
+		if delta["type"] != "text_delta" {
+			continue
+		}
+		chunk, _ := delta["text"].(string)
+		text.WriteString(chunk)
+		chunks++
+	}
+	if text.String() != answer {
+		t.Fatalf("streamed text = %q, want %q", text.String(), answer)
+	}
+	if chunks < 2 {
+		t.Fatalf("chunks = %d, want the text split across several deltas", chunks)
+	}
+	if elapsed < 450*time.Millisecond {
+		t.Fatalf("stream finished after %s, before the 500 ms it should take", elapsed)
+	}
+	if elapsed > 5*time.Second {
+		t.Fatalf("stream finished after %s, far past the 500 ms it should take", elapsed)
 	}
 }
 

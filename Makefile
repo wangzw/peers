@@ -211,7 +211,7 @@ REFERENCE_PAGE_PKGS = $(shell go list -f '{{.ImportPath}} {{.Dir}}' ./... | whil
 # target was added.
 GOVULNCHECK_VERSION := v1.10.0
 
-.PHONY: gen gen-check lint e2e-shards-check release-notes-check archive-check third-party-check vulncheck proto-lint tmpdir-check test test-as-root test-realagent sdk-deps sdk-check sdk-vulncheck sdk-version test-conformance e2e e2e-sharded e2e-darwin e2e-darwin-system cover-report cover-check docs-check check test-scope e2e-scope check-scope site site-check release-check _gen _gen-check _lint _e2e-shards-check _release-notes-check _archive-check _third-party-check _vulncheck _proto-lint _test _test-as-root _test-realagent _sdk-deps _sdk-check _sdk-vulncheck _sdk-version _sdk-deps-python _sdk-check-python _sdk-vulncheck-python _gen-python _test-conformance _e2e _e2e-sharded _cover-report _cover-check _e2e-darwin _e2e-darwin-system _docs-check _site-check _release-check _test-scope _e2e-scope _check-scope _check
+.PHONY: gen gen-check lint e2e-shards-check release-notes-check archive-check third-party-check vulncheck proto-lint tmpdir-check test test-as-root test-realagent demo sdk-deps sdk-check sdk-vulncheck sdk-version test-conformance e2e e2e-sharded e2e-darwin e2e-darwin-system cover-report cover-check docs-check check test-scope e2e-scope check-scope site site-check release-check _gen _gen-check _lint _e2e-shards-check _release-notes-check _archive-check _third-party-check _vulncheck _proto-lint _test _test-as-root _test-realagent _demo _sdk-deps _sdk-check _sdk-vulncheck _sdk-version _sdk-deps-python _sdk-check-python _sdk-vulncheck-python _gen-python _test-conformance _e2e _e2e-sharded _cover-report _cover-check _e2e-darwin _e2e-darwin-system _docs-check _site-check _release-check _test-scope _e2e-scope _check-scope _check
 
 # Regenerate the committed generated artifacts: the protobuf code with buf and
 # the man pages from the cobra command tree. Generated Go code is committed next
@@ -651,6 +651,21 @@ test-conformance:
 
 _test-conformance:
 	CONFORMANCE_PYTHON_WHEEL='$(CONFORMANCE_PYTHON_WHEEL)' go test -tags conformance -timeout 10m -count=1 -v ./test/conformance/
+
+# The demo records two real Claude Code sessions from scripts/demo/storyboard.yaml
+# and renders each language. It needs Docker and is not part of make check. The
+# files land in DEMO_OUT; the containers, images and run directory are removed
+# unless DEMO_KEEP=1.
+DEMO_OUT ?= $(CURDIR)/.tmp/demo
+DEMO_LANGS ?= en,zh
+DEMO_KEEP ?=
+
+demo:
+	+$(MAKE) --no-print-directory tmpdir-check
+	+$(MAKE) --no-print-directory gate-demo
+
+_demo:
+	go run ./scripts/demo/recorder -repo '$(CURDIR)' -out '$(DEMO_OUT)' -langs '$(DEMO_LANGS)' $(if $(DEMO_KEEP),-keep,)
 
 # The e2e run cleans up after itself even when go test is killed or times out.
 # The cleanup is TestMain's: a no-test run removes the projects, networks,

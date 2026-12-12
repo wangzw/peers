@@ -7,10 +7,9 @@ the log Alice reads in the demo.
 """
 
 import http.client
-import os
 import threading
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 API = "api-server"
@@ -19,24 +18,9 @@ BATCH = 5
 INTERVAL_SECONDS = 10
 LOG = Path("/var/log/checkout/checkout.log")
 
-# The demo fixes the incident's clock so every run quotes the same 04:07-04:08
-# window. Unset, the service logs the real time, as it does outside the demo.
-_CLOCK_BASE = os.environ.get("DEMO_CLOCK_BASE")
-_CLOCK_START = time.monotonic()
-if _CLOCK_BASE:
-    _BASE = datetime.fromisoformat(_CLOCK_BASE.replace("Z", "+00:00"))
-else:
-    _BASE = None
-
-
-def now() -> datetime:
-    if _BASE is None:
-        return datetime.now(timezone.utc)
-    return _BASE + timedelta(seconds=time.monotonic() - _CLOCK_START)
-
 
 def stamp() -> str:
-    return now().strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 
 
 def send_one(results: list, index: int) -> None:
