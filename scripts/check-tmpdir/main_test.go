@@ -752,7 +752,7 @@ func TestMakefileGatesRunTmpdirCheckFirst(t *testing.T) {
 		"gen", "gen-check", "lint", "e2e-shards-check", "release-notes-check",
 		"archive-check", "third-party-check", "vulncheck", "proto-lint", "test",
 		"test-as-root", "test-realagent", "sdk-deps", "sdk-check", "sdk-vulncheck",
-		"test-conformance", "e2e", "e2e-sharded", "cover-report",
+		"sdk-version", "test-conformance", "e2e", "e2e-sharded", "cover-report",
 		"cover-check", "e2e-darwin", "e2e-darwin-system", "docs-check",
 		"site-check", "release-check", "test-scope", "e2e-scope", "check-scope",
 		"check",

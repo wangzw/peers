@@ -211,7 +211,7 @@ REFERENCE_PAGE_PKGS = $(shell go list -f '{{.ImportPath}} {{.Dir}}' ./... | whil
 # target was added.
 GOVULNCHECK_VERSION := v1.10.0
 
-.PHONY: gen gen-check lint e2e-shards-check release-notes-check archive-check third-party-check vulncheck proto-lint tmpdir-check test test-as-root test-realagent sdk-deps sdk-check sdk-vulncheck test-conformance e2e e2e-sharded e2e-darwin e2e-darwin-system cover-report cover-check docs-check check test-scope e2e-scope check-scope site site-check release-check _gen _gen-check _lint _e2e-shards-check _release-notes-check _archive-check _third-party-check _vulncheck _proto-lint _test _test-as-root _test-realagent _sdk-deps _sdk-check _sdk-vulncheck _sdk-deps-python _sdk-check-python _sdk-vulncheck-python _gen-python _test-conformance _e2e _e2e-sharded _cover-report _cover-check _e2e-darwin _e2e-darwin-system _docs-check _site-check _release-check _test-scope _e2e-scope _check-scope _check
+.PHONY: gen gen-check lint e2e-shards-check release-notes-check archive-check third-party-check vulncheck proto-lint tmpdir-check test test-as-root test-realagent sdk-deps sdk-check sdk-vulncheck sdk-version test-conformance e2e e2e-sharded e2e-darwin e2e-darwin-system cover-report cover-check docs-check check test-scope e2e-scope check-scope site site-check release-check _gen _gen-check _lint _e2e-shards-check _release-notes-check _archive-check _third-party-check _vulncheck _proto-lint _test _test-as-root _test-realagent _sdk-deps _sdk-check _sdk-vulncheck _sdk-version _sdk-deps-python _sdk-check-python _sdk-vulncheck-python _gen-python _test-conformance _e2e _e2e-sharded _cover-report _cover-check _e2e-darwin _e2e-darwin-system _docs-check _site-check _release-check _test-scope _e2e-scope _check-scope _check
 
 # Regenerate the committed generated artifacts: the protobuf code with buf and
 # the man pages from the cobra command tree. Generated Go code is committed next
@@ -559,6 +559,16 @@ sdk-vulncheck:
 
 _sdk-vulncheck:
 	@if [ -z '$(strip $(SDK_LANGUAGES))' ]; then echo "sdk-vulncheck: no SDK language is listed in SDK_LANGUAGES"; else for lang in $(SDK_LANGUAGES); do $(MAKE) --no-print-directory _sdk-vulncheck-$$lang || exit $$?; done; fi
+
+# Write the release version into each SDK's version file. Only the Release
+# workflow runs it, on a release tag, before it builds the packages.
+sdk-version:
+	+$(MAKE) --no-print-directory tmpdir-check
+	+$(MAKE) --no-print-directory gate-sdk-version
+
+_sdk-version:
+	@if [ -z '$(VERSION)' ]; then echo "usage: make sdk-version VERSION=vX.Y.Z" >&2; exit 2; fi
+	go run ./scripts/sdk-version -version '$(VERSION)'
 
 # Build sdk/python/.venv with $(PYTHON), install every version
 # requirements-dev.txt pins by hash, and install the SDK editable. It does
