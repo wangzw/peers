@@ -536,6 +536,32 @@ func resultText(res *mcp.CallToolResult) string {
 	return strings.Join(texts, "\n")
 }
 
+// senderAgents returns the sender's list_agents result in topic.
+func senderAgents(t *testing.T, s *sender, topic string) mcpserver.ListAgentsOut {
+	t.Helper()
+	args := map[string]any(nil)
+	if topic != "" {
+		args = map[string]any{"topic": topic}
+	}
+	res, err := s.call("list_agents", args)
+	if err != nil {
+		t.Fatalf("list_agents: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("list_agents returned an error: %s", resultText(res))
+	}
+	var out mcpserver.ListAgentsOut
+	s.structured(res, &out)
+	return out
+}
+
+// selfAddresses returns the sender's own display and unique addresses.
+func (s *sender) selfAddresses() (display, unique string) {
+	s.t.Helper()
+	out := senderAgents(s.t, s, "")
+	return out.Self, out.SelfUniqueAddress
+}
+
 // relayListen is the address the scenario's own relay listens on inside the
 // container, whose network namespace is its own.
 const relayListen = "127.0.0.1:17444"
@@ -641,6 +667,93 @@ func findAgent(out mcpserver.ListAgentsOut, name string) (mcpserver.AgentOut, bo
 		}
 	}
 	return mcpserver.AgentOut{}, false
+}
+
+// pairingKeyOutcome is what one create_pairing_key attempt means to the wait.
+type pairingKeyOutcome int
+
+const (
+	// pairingKeyReady means the key carries a relay address.
+	pairingKeyReady pairingKeyOutcome = iota
+	// pairingKeyWait means the attempt came too early and the wait retries it.
+	pairingKeyWait
+	// pairingKeyFatal means the attempt failed for a reason the wait cannot fix.
+	pairingKeyFatal
+)
+
+// decidePairingKey classifies one create_pairing_key attempt. A key whose
+// addresses carry a relay address is ready. The embedded Broker's refusal to
+// issue a key before it has registered at the relay means the attempt came too
+// early, so the caller retries. Any other error is fatal. detail describes the
+// attempt, ending up in the deadline failure.
+func decidePairingKey(err error, res *mcp.CallToolResult) (out mcpserver.CreatePairingKeyOut, outcome pairingKeyOutcome, detail string) {
+	if err != nil {
+		return out, pairingKeyFatal, err.Error()
+	}
+	if res == nil {
+		return out, pairingKeyFatal, "the tool returned no result"
+	}
+	if res.IsError {
+		text := resultText(res)
+		if isNoRelayRegistration(text) {
+			return out, pairingKeyWait, text
+		}
+		return out, pairingKeyFatal, text
+	}
+	data, err := json.Marshal(res.StructuredContent)
+	if err != nil {
+		return out, pairingKeyFatal, "encoding the result: " + err.Error()
+	}
+	if err := json.Unmarshal(data, &out); err != nil {
+		return out, pairingKeyFatal, "decoding the result: " + err.Error()
+	}
+	if relayAddress(out.Addresses) == "" {
+		return out, pairingKeyWait, "the key's addresses were " + strings.Join(out.Addresses, ", ")
+	}
+	return out, pairingKeyReady, ""
+}
+
+// isNoRelayRegistration reports whether text is the embedded Broker's refusal
+// to issue a pairing key before it has registered at the relay. The wait
+// retries that state, which clears once registration finishes.
+func isNoRelayRegistration(text string) bool {
+	return strings.Contains(text, "holds no relay registration") &&
+		strings.Contains(text, "(code: invalid_argument")
+}
+
+// waitPairingKey creates a pairing key on s until the key's addresses carry a
+// relay address, which appears once s's Broker has registered at the relay. The
+// Codex and Claude Code scenarios share this wait so they read one decision.
+func (s *sender) waitPairingKey() mcpserver.CreatePairingKeyOut {
+	s.t.Helper()
+	deadline := time.Now().Add(60 * time.Second)
+	var last string
+	for {
+		res, err := s.call("create_pairing_key", nil)
+		pair, outcome, detail := decidePairingKey(err, res)
+		switch outcome {
+		case pairingKeyReady:
+			return pair
+		case pairingKeyFatal:
+			s.t.Fatalf("the pairing key request failed: %s", detail)
+		}
+		last = detail
+		if time.Now().After(deadline) {
+			s.t.Fatalf("no pairing key with a relay address within 60s: %s", last)
+		}
+		time.Sleep(time.Second)
+	}
+}
+
+// relayAddress returns the first address carrying a relay:// address, or "". A
+// Broker may show it inside the hostname(...) wrapper.
+func relayAddress(addresses []string) string {
+	for _, address := range addresses {
+		if strings.Contains(address, "relay://") {
+			return address
+		}
+	}
+	return ""
 }
 
 // artifactDirEnv names the directory a failing scenario copies its diagnostics

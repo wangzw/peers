@@ -65,24 +65,6 @@ func newestUserText(entry requestEntry) string {
 	return ""
 }
 
-// contentText joins a message content value into text.
-func contentText(v any) string {
-	switch c := v.(type) {
-	case string:
-		return c
-	case []any:
-		var b strings.Builder
-		for _, part := range c {
-			b.WriteString(contentText(part))
-		}
-		return b.String()
-	case map[string]any:
-		text, _ := c["text"].(string)
-		return text
-	}
-	return ""
-}
-
 // waitThreadRequestContains waits until a request of threadID carries text, and
 // returns it.
 func (h *harness) waitThreadRequestContains(threadID, text string, timeout time.Duration) requestEntry {
@@ -321,13 +303,11 @@ func TestCodexEnvelopeAndReply(t *testing.T) {
 // envelopeFromName returns the from-name of an envelope the model received.
 func envelopeFromName(t *testing.T, text string) string {
 	t.Helper()
-	const prefix = `<cross-session-message from-name="`
-	rest := strings.TrimPrefix(text, prefix)
-	end := strings.IndexByte(rest, '"')
-	if end < 0 {
-		t.Fatalf("the envelope has no closing quote in from-name: %.200q", text)
+	name, ok := envelopeName(text)
+	if !ok {
+		t.Fatalf("the envelope has no quoted from-name: %.200q", text)
 	}
-	return rest[:end]
+	return name
 }
 
 // TestCodexDefaultHome covers the unset clause of REQ-agent-messaging-120: a
@@ -585,16 +565,7 @@ func TestCodexLifecycleAfterQuit(t *testing.T) {
 // senderList returns the sender's list_agents result in the shared topic.
 func senderList(t *testing.T, s *sender) mcpserver.ListAgentsOut {
 	t.Helper()
-	res, err := s.call("list_agents", map[string]any{"topic": testTopic})
-	if err != nil {
-		t.Fatalf("list_agents: %v", err)
-	}
-	if res.IsError {
-		t.Fatalf("list_agents returned an error: %s", resultText(res))
-	}
-	var out mcpserver.ListAgentsOut
-	s.structured(res, &out)
-	return out
+	return senderAgents(t, s, testTopic)
 }
 
 // TestCodexEmbeddedBroker covers REQ-embedded-broker-024: a Codex session whose
@@ -649,50 +620,6 @@ func TestCodexEmbeddedBroker(t *testing.T) {
 		t.Fatalf("the peer's send failed: %s", text)
 	}
 	h.waitThreadRequestContains(threadID, "EMBEDDED-BROKER", deliveryTimeout)
-}
-
-// pairingKeyOutcome is what one create_pairing_key attempt means to the wait.
-type pairingKeyOutcome int
-
-const (
-	// pairingKeyReady means the key carries a relay address.
-	pairingKeyReady pairingKeyOutcome = iota
-	// pairingKeyWait means the attempt came too early and the wait retries it.
-	pairingKeyWait
-	// pairingKeyFatal means the attempt failed for a reason the wait cannot fix.
-	pairingKeyFatal
-)
-
-// decidePairingKey classifies one create_pairing_key attempt. A key whose
-// addresses carry a relay address is ready. The embedded Broker's refusal to
-// issue a key before it has registered at the relay means the attempt came too
-// early, so the caller retries. Any other error is fatal. detail describes the
-// attempt, ending up in the deadline failure.
-func decidePairingKey(err error, res *mcp.CallToolResult) (out mcpserver.CreatePairingKeyOut, outcome pairingKeyOutcome, detail string) {
-	if err != nil {
-		return out, pairingKeyFatal, err.Error()
-	}
-	if res == nil {
-		return out, pairingKeyFatal, "the tool returned no result"
-	}
-	if res.IsError {
-		text := resultText(res)
-		if isNoRelayRegistration(text) {
-			return out, pairingKeyWait, text
-		}
-		return out, pairingKeyFatal, text
-	}
-	data, err := json.Marshal(res.StructuredContent)
-	if err != nil {
-		return out, pairingKeyFatal, "encoding the result: " + err.Error()
-	}
-	if err := json.Unmarshal(data, &out); err != nil {
-		return out, pairingKeyFatal, "decoding the result: " + err.Error()
-	}
-	if relayAddress(out.Addresses) == "" {
-		return out, pairingKeyWait, "the key's addresses were " + strings.Join(out.Addresses, ", ")
-	}
-	return out, pairingKeyReady, ""
 }
 
 // TestDecidePairingKey exercises the wait's decision without running a real
@@ -762,52 +689,9 @@ func toolErrorResult(text string) *mcp.CallToolResult {
 	}
 }
 
-// isNoRelayRegistration reports whether text is the embedded Broker's refusal
-// to issue a pairing key before it has registered at the relay. The wait
-// retries that state, which clears once registration finishes.
-func isNoRelayRegistration(text string) bool {
-	return strings.Contains(text, "holds no relay registration") &&
-		strings.Contains(text, "(code: invalid_argument")
-}
-
 // pairingKeyToolResult builds a successful create_pairing_key result.
 func pairingKeyToolResult(out mcpserver.CreatePairingKeyOut) *mcp.CallToolResult {
 	return &mcp.CallToolResult{StructuredContent: out}
-}
-
-// waitPairingKey creates a pairing key on s until the key's addresses carry a
-// relay address, which appears once s's Broker has registered at the relay. The
-// Codex and opencode scenarios share this wait so both read one decision.
-func (s *sender) waitPairingKey() mcpserver.CreatePairingKeyOut {
-	s.t.Helper()
-	deadline := time.Now().Add(60 * time.Second)
-	var last string
-	for {
-		res, err := s.call("create_pairing_key", nil)
-		pair, outcome, detail := decidePairingKey(err, res)
-		switch outcome {
-		case pairingKeyReady:
-			return pair
-		case pairingKeyFatal:
-			s.t.Fatalf("the pairing key request failed: %s", detail)
-		}
-		last = detail
-		if time.Now().After(deadline) {
-			s.t.Fatalf("no pairing key with a relay address within 60s: %s", last)
-		}
-		time.Sleep(time.Second)
-	}
-}
-
-// relayAddress returns the first address carrying a relay:// address, or "". A
-// Broker may show it inside the hostname(...) wrapper.
-func relayAddress(addresses []string) string {
-	for _, address := range addresses {
-		if strings.Contains(address, "relay://") {
-			return address
-		}
-	}
-	return ""
 }
 
 // TestCodexAcceptedValueAndReply covers REQ-agent-messaging-123: the session
