@@ -1,0 +1,292 @@
+//go:build conformance
+
+package conformance
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/wangzw/peers/test/realagent/driver"
+)
+
+// programRoot is the fixed path a language's program directory and the Broker
+// take inside a scenario container.
+const programRoot = "/opt/conformance"
+
+// runID names this run's containers for the test log.
+var (
+	runIDOnce sync.Once
+	runIDText string
+)
+
+func runID() string {
+	runIDOnce.Do(func() {
+		runIDText = fmt.Sprintf("%d-%d", os.Getpid(), time.Now().UnixNano())
+	})
+	return runIDText
+}
+
+// dockerfilePath returns the path of conformance.Dockerfile next to this file.
+func dockerfilePath() string {
+	_, file, _, _ := runtime.Caller(0)
+	return filepath.Join(filepath.Dir(file), "conformance.Dockerfile")
+}
+
+// conformanceImage builds the scenario image through the content-tagged entry,
+// once per Docker daemon. The context the suite assembles holds nothing a Go
+// driver does not need; a later language adds its lock files there.
+func conformanceImage(t *testing.T) string {
+	t.Helper()
+	return driver.BuildImageContext(t, dockerfilePath(), t.TempDir(), "peers-conformance")
+}
+
+// setupContainer builds the image, starts this scenario's container and copies
+// the Broker and the language's driver in.
+func (s *scenario) setupContainer() {
+	s.image = conformanceImage(s.t)
+	s.containerID = s.startContainer()
+	s.work = programRoot + "/work"
+	peers, err := peersPath(s.mode, false)
+	if err != nil {
+		s.t.Fatalf("building peers: %v", err)
+	}
+	for _, name := range []string{"peers", "peers-broker"} {
+		if err := s.copyFileIntoContainer(peers, programRoot+"/bin/"+name); err != nil {
+			s.t.Fatalf("copying %s into the container: %v", name, err)
+		}
+	}
+}
+
+// startContainer starts this scenario's container: no network, no added
+// capability, the image's ordinary account, and a main process that ends when
+// the test binary's deadline passes.
+func (s *scenario) startContainer() string {
+	s.t.Helper()
+	seconds := int64(3600)
+	if deadline, ok := s.t.Deadline(); ok {
+		seconds = int64(time.Until(deadline).Seconds()) + 60
+		if seconds < 60 {
+			seconds = 60
+		}
+	}
+	name := "peers-conformance-" + runID() + "-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	args := []string{
+		"run", "-d", "--rm", "--init",
+		"--network", "none", "--cap-drop", "NET_RAW",
+		"--name", name,
+		"--label", "peers-conformance-run=" + runID(),
+		s.image, "sleep", strconv.FormatInt(seconds, 10),
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "docker", args...).Output()
+	if err != nil {
+		s.t.Fatalf("starting the conformance container: %v\n%s", err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// removeContainer removes this scenario's container by its recorded id.
+func (s *scenario) removeContainer() {
+	if s.containerID == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if out, err := exec.CommandContext(ctx, "docker", "rm", "-f", s.containerID).CombinedOutput(); err != nil {
+		s.t.Logf("removing container %s: %v\n%s", s.containerID, err, out)
+	}
+}
+
+// docker runs one docker command and returns its combined output.
+func (s *scenario) docker(args ...string) (string, error) {
+	cmd := exec.Command("docker", args...)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// containerExec runs argv as account in this scenario's container and returns
+// its combined output.
+func (s *scenario) containerExec(account string, argv ...string) (string, error) {
+	args := append([]string{"exec", "-u", account, s.containerID}, argv...)
+	out, err := s.docker(args...)
+	if err != nil {
+		return out, fmt.Errorf("docker exec -u %s %v: %w: %s", account, argv, err, strings.TrimSpace(out))
+	}
+	return out, nil
+}
+
+// containerReadFile reads path as account.
+func (s *scenario) containerReadFile(account, path string) ([]byte, error) {
+	out, err := s.containerExec(account, "cat", path)
+	if err != nil {
+		return nil, err
+	}
+	return []byte(out), nil
+}
+
+// containerWriteFile writes data to path as account, creating the parent
+// directory.
+func (s *scenario) containerWriteFile(account, path string, data []byte) error {
+	cmd := exec.Command("docker", "exec", "-i", "-u", account, s.containerID,
+		"sh", "-c", `mkdir -p "$(dirname "$1")" && cat > "$1"`, "sh", path)
+	cmd.Stdin = bytes.NewReader(data)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("writing %s as %s: %w: %s", path, account, err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// copyIntoContainer copies a host directory's contents to dest in this
+// scenario's container.
+func (s *scenario) copyIntoContainer(dir, dest string) error {
+	if out, err := s.containerExec("conformance", "mkdir", "-p", dest); err != nil {
+		return fmt.Errorf("creating %s: %w: %s", dest, err, out)
+	}
+	if out, err := s.docker("cp", dir+"/.", s.containerID+":"+dest); err != nil {
+		return fmt.Errorf("copying %s into %s: %w: %s", dir, dest, err, out)
+	}
+	return nil
+}
+
+// copyFileIntoContainer copies one host file to dest in this scenario's
+// container.
+func (s *scenario) copyFileIntoContainer(file, dest string) error {
+	if out, err := s.docker("cp", file, s.containerID+":"+dest); err != nil {
+		return fmt.Errorf("copying %s into %s: %w: %s", file, dest, err, out)
+	}
+	return nil
+}
+
+// uidOf returns an account's uid in this scenario's container.
+func (s *scenario) uidOf(account string) (int, error) {
+	if uid, ok := s.uids[account]; ok {
+		return uid, nil
+	}
+	out, err := s.containerExec(account, "id", "-u")
+	if err != nil {
+		return 0, err
+	}
+	uid, err := strconv.Atoi(strings.TrimSpace(out))
+	if err != nil {
+		return 0, fmt.Errorf("reading the uid of %s from %q: %w", account, out, err)
+	}
+	s.uids[account] = uid
+	return uid, nil
+}
+
+// startContainerBroker writes the configuration and starts the Broker as its
+// account, then waits for the socket.
+func (s *scenario) startContainerBroker(h *brokerHandle) error {
+	if h.level == levelUser {
+		if _, err := s.containerExec("conformance", "mkdir", "-m", "0700", "-p", "/home/conformance/.peers"); err != nil {
+			return err
+		}
+		if err := s.containerWriteFile("conformance", "/home/conformance/.peers/config.yaml", []byte(h.config)); err != nil {
+			return err
+		}
+	}
+
+	binary := programRoot + "/bin/peers-broker"
+	env := []string{"HOME=/home/conformance"}
+	if h.opts.ProtocolVersion != 0 {
+		testenv, err := peersPath(s.mode, true)
+		if err != nil {
+			return err
+		}
+		binary = programRoot + "/testenv/peers-broker"
+		if err := s.copyFileIntoContainer(testenv, binary); err != nil {
+			return err
+		}
+		env = append(env, "PEERS_TEST_LOCAL_PROTOCOL_VERSION="+strconv.Itoa(int(h.opts.ProtocolVersion)))
+	}
+
+	h.pidFile = "/tmp/peers-broker-" + strconv.FormatInt(time.Now().UnixNano(), 10) + ".pid"
+	h.logFile = "/tmp/peers-broker-" + strconv.FormatInt(time.Now().UnixNano(), 10) + ".log"
+	script := "echo $$ > " + shellQuote(h.pidFile) + "; exec " + shellQuote(binary) + " run > " + shellQuote(h.logFile) + " 2>&1"
+	if h.level == levelSystem {
+		// The only root use in the suite: the system Broker runs as root.
+		//rootreq:allow REQ-broker-config-118 the system Broker runs as root
+		cmd := exec.Command("docker", "exec", "-d", "-u", "root", "-e", "HOME=/root", s.containerID, "sh", "-c", script)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("starting the system Broker: %w: %s", err, strings.TrimSpace(string(out)))
+		}
+	} else {
+		args := []string{"exec", "-d", "-u", h.account}
+		for _, e := range env {
+			args = append(args, "-e", e)
+		}
+		args = append(args, s.containerID, "sh", "-c", script)
+		if out, err := s.docker(args...); err != nil {
+			return fmt.Errorf("starting the user Broker: %w: %s", err, strings.TrimSpace(out))
+		}
+	}
+	if err := s.waitForContainerSocket(h.socket, 30*time.Second); err != nil {
+		if log, readErr := s.containerReadFile(h.account, h.logFile); readErr == nil {
+			return fmt.Errorf("%w; the Broker wrote:\n%s", err, log)
+		}
+		return err
+	}
+	h.running = true
+	return nil
+}
+
+// stopContainerBroker ends the Broker by the pid recorded at its start and
+// waits for its socket to go away.
+func (s *scenario) stopContainerBroker(h *brokerHandle) error {
+	pidData, err := s.containerReadFile(h.account, h.pidFile)
+	if err != nil {
+		return err
+	}
+	pid := strings.TrimSpace(string(pidData))
+	if pid == "" {
+		return fmt.Errorf("the Broker's pid file %s is empty", h.pidFile)
+	}
+	_, _ = s.containerExec(h.account, "kill", "-TERM", pid)
+	if s.waitForContainerSocketGone(h.socket, 10*time.Second) {
+		return nil
+	}
+	_, _ = s.containerExec(h.account, "kill", "-KILL", pid)
+	return nil
+}
+
+func (s *scenario) waitForContainerSocket(path string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		if _, err := s.containerExec("conformance", "test", "-S", path); err == nil {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("the Broker's socket %s did not appear within %s", path, timeout)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+func (s *scenario) waitForContainerSocketGone(path string, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for {
+		if _, err := s.containerExec("conformance", "test", "-S", path); err != nil {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// shellQuote quotes s for a POSIX shell.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
