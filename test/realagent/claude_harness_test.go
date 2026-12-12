@@ -315,9 +315,10 @@ func (h *claudeHarness) waitReady(session string) {
 				h.firstStartDialog = true
 				h.firstStartScreen = screen
 			}
-			h.SendKey(session, "Down")
-			h.SendKey(session, "Enter")
-			time.Sleep(time.Second)
+			// The dialog draws its text before it handles keys, so Down and Enter
+			// are each confirmed by their screen change before the next is sent.
+			h.sendKeyConfirmed(session, "Down", "the dialog cursor on "+claudeBypassPrompt, dialogCursorOn(claudeBypassPrompt))
+			h.sendKeyConfirmed(session, "Enter", "the bypass-permissions warning gone", dialogGone(claudeBypassPrompt))
 			continue
 		}
 		if strings.Contains(screen, marker) {
@@ -384,6 +385,55 @@ func (h *claudeHarness) SendKey(session, key string) {
 	if err := h.c.SendKey(session, key); err != nil {
 		h.t.Fatalf("pressing %s in %s: %v", key, session, err)
 	}
+}
+
+// keyConfirmSettle is how long one key press gets to show the screen change it
+// must cause before it is pressed again, and keyConfirmAttempts bounds the
+// presses before the test fails with the screen.
+const (
+	keyConfirmSettle   = 3 * time.Second
+	keyConfirmAttempts = 5
+)
+
+// sendKeyConfirmed presses key in a session and returns once the screen shows
+// the change the key must cause, which confirmed reports. A dialog draws its
+// text before it handles keys, so a key pressed in between is dropped; when the
+// change has not appeared within keyConfirmSettle, the key is pressed again. The
+// screen is captured before every press, so a change the previous press caused
+// late is seen rather than answered twice. After keyConfirmAttempts presses it
+// fails with the last screen.
+func (h *claudeHarness) sendKeyConfirmed(session, key, what string, confirmed func(screen string) bool) {
+	h.t.Helper()
+	for attempt := 1; attempt <= keyConfirmAttempts; attempt++ {
+		if confirmed(h.Screen(session)) {
+			return
+		}
+		h.SendKey(session, key)
+		deadline := time.Now().Add(keyConfirmSettle)
+		for {
+			screen := h.Screen(session)
+			if confirmed(screen) {
+				return
+			}
+			if time.Now().After(deadline) {
+				break
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+	h.t.Fatalf("pressing %s in %s %d times did not show %s; last screen:\n%s", key, session, keyConfirmAttempts, what, h.Screen(session))
+}
+
+// dialogCursorOn reports whether a screen shows a dialog's cursor on option.
+func dialogCursorOn(option string) func(screen string) bool {
+	marker := "❯ " + option
+	return func(screen string) bool { return strings.Contains(screen, marker) }
+}
+
+// dialogGone reports whether a screen no longer shows a dialog that carries
+// prompt.
+func dialogGone(prompt string) func(screen string) bool {
+	return func(screen string) bool { return !strings.Contains(screen, prompt) }
 }
 
 // setSettings merges values into the session's settings.json while the session

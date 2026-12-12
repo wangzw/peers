@@ -844,7 +844,9 @@ func TestClaudePeerToolAutoMode(t *testing.T) {
 		}
 
 		// Enter opens auto mode's per-action approval dialog.
-		h.SendKey("one", "Enter")
+		h.sendKeyConfirmed("one", "Enter", "auto mode's approval dialog", func(screen string) bool {
+			return strings.Contains(screen, "Do you want to proceed?")
+		})
 		var approvalScreen string
 		driver.WaitFor(t, 30*time.Second, "auto mode's approval dialog", func() (bool, error) {
 			screen := h.Screen("one")
@@ -862,8 +864,10 @@ func TestClaudePeerToolAutoMode(t *testing.T) {
 		}
 
 		// The dialog opens on "No"; Down then Enter approves, and the call runs.
-		h.SendKey("one", "Down")
-		h.SendKey("one", "Enter")
+		// The dialog draws its text before it handles keys, so each key is
+		// confirmed by its screen change before the next is sent.
+		h.sendKeyConfirmed("one", "Down", `the dialog cursor on "Yes"`, dialogCursorOn("Yes"))
+		h.sendKeyConfirmed("one", "Enter", "the approval dialog gone", dialogGone("Do you want to proceed?"))
 		h.WaitScreen("one", "STUB-PEER-TOOL-AFTER", 90*time.Second)
 		completedAfterApproval := strings.Contains(h.Screen("one"), "STUB-PEER-TOOL-AFTER")
 		time.Sleep(time.Second)
