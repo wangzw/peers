@@ -87,5 +87,5 @@ layout: hextra-home
       <p class="home-use-case-prompt">“Ask <code>infra@ops-box</code> which port the staging database listens on.”</p>
     </a>
   </div>
-  <p class="home-use-cases-note">All your sessions on one machine? Claude Code's built-in cross-session messaging needs no install. <a href="docs/compare/">See how peers compares</a>.</p>
+  <p class="home-use-cases-note"><a href="docs/compare/">See how peers compares with other ways to let agents message each other</a>.</p>
 </div>

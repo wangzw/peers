@@ -87,5 +87,5 @@ layout: hextra-home
       <p class="home-use-case-prompt">“问 <code>infra@ops-box</code>：预发环境的数据库监听哪个端口？”</p>
     </a>
   </div>
-  <p class="home-use-cases-note">所有会话都在一台机器上？Claude Code 内置的跨会话消息不需要安装任何东西。<a href="docs/compare/">看看 peers 与其他方案的比较</a>。</p>
+  <p class="home-use-cases-note"><a href="docs/compare/">看看 peers 和其他让 agent 互发消息的方案有什么不同</a>。</p>
 </div>
