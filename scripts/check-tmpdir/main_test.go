@@ -556,7 +556,8 @@ func TestMakeExportsGotmpdirAsTmpdir(t *testing.T) {
 var checkPlanTargets = []string{
 	"tmpdir-check", "lint", "tmpdir-check", "e2e-shards-check", "tmpdir-check",
 	"proto-lint", "tmpdir-check", "gen-check", "tmpdir-check", "test", "tmpdir-check",
-	"e2e", "tmpdir-check", "cover-check", "tmpdir-check", "docs-check", "tmpdir-check",
+	"sdk-check", "tmpdir-check", "e2e", "tmpdir-check", "test-conformance",
+	"tmpdir-check", "cover-check", "tmpdir-check", "docs-check", "tmpdir-check",
 }
 
 // planTargets returns the targets a make -n check plan starts, in order. The
@@ -750,7 +751,8 @@ func TestMakefileGatesRunTmpdirCheckFirst(t *testing.T) {
 	wrapped := []string{
 		"gen", "gen-check", "lint", "e2e-shards-check", "release-notes-check",
 		"archive-check", "third-party-check", "vulncheck", "proto-lint", "test",
-		"test-as-root", "test-realagent", "e2e", "e2e-sharded", "cover-report",
+		"test-as-root", "test-realagent", "sdk-deps", "sdk-check", "sdk-vulncheck",
+		"test-conformance", "e2e", "e2e-sharded", "cover-report",
 		"cover-check", "e2e-darwin", "e2e-darwin-system", "docs-check",
 		"site-check", "release-check", "test-scope", "e2e-scope", "check-scope",
 		"check",

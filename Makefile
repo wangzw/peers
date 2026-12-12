@@ -211,7 +211,7 @@ REFERENCE_PAGE_PKGS = $(shell go list -f '{{.ImportPath}} {{.Dir}}' ./... | whil
 # target was added.
 GOVULNCHECK_VERSION := v1.10.0
 
-.PHONY: gen gen-check lint e2e-shards-check release-notes-check archive-check third-party-check vulncheck proto-lint tmpdir-check test test-as-root test-realagent e2e e2e-sharded e2e-darwin e2e-darwin-system cover-report cover-check docs-check check test-scope e2e-scope check-scope site site-check release-check _gen _gen-check _lint _e2e-shards-check _release-notes-check _archive-check _third-party-check _vulncheck _proto-lint _test _test-as-root _test-realagent _e2e _e2e-sharded _cover-report _cover-check _e2e-darwin _e2e-darwin-system _docs-check _site-check _release-check _test-scope _e2e-scope _check-scope _check
+.PHONY: gen gen-check lint e2e-shards-check release-notes-check archive-check third-party-check vulncheck proto-lint tmpdir-check test test-as-root test-realagent sdk-deps sdk-check sdk-vulncheck test-conformance e2e e2e-sharded e2e-darwin e2e-darwin-system cover-report cover-check docs-check check test-scope e2e-scope check-scope site site-check release-check _gen _gen-check _lint _e2e-shards-check _release-notes-check _archive-check _third-party-check _vulncheck _proto-lint _test _test-as-root _test-realagent _sdk-deps _sdk-check _sdk-vulncheck _test-conformance _e2e _e2e-sharded _cover-report _cover-check _e2e-darwin _e2e-darwin-system _docs-check _site-check _release-check _test-scope _e2e-scope _check-scope _check
 
 # Regenerate the committed generated artifacts: the protobuf code with buf and
 # the man pages from the cobra command tree. Generated Go code is committed next
@@ -512,6 +512,51 @@ test-realagent:
 
 _test-realagent:
 	go test -tags realagent -timeout 40m -count=1 -v ./test/realagent/
+
+# The SDK languages whose recipes exist, in run order. The value is empty here;
+# the "Python SDK" unit adds python and "TypeScript SDK with its native addon"
+# adds typescript. override keeps a command-line value from shortening the list.
+override SDK_LANGUAGES =
+
+# Install the development dependencies of each SDK language listed in
+# SDK_LANGUAGES from its lock file. With no language listed it prints one line
+# and succeeds.
+sdk-deps:
+	+$(MAKE) --no-print-directory tmpdir-check
+	+$(MAKE) --no-print-directory gate-sdk-deps
+
+_sdk-deps:
+	@if [ -z '$(strip $(SDK_LANGUAGES))' ]; then echo "sdk-deps: no SDK language is listed in SDK_LANGUAGES"; else for lang in $(SDK_LANGUAGES); do $(MAKE) --no-print-directory _sdk-deps-$$lang || exit $$?; done; fi
+
+# Run the static checks and unit tests of each SDK language listed in
+# SDK_LANGUAGES, installing its dependencies first in the same run directory.
+# With no language listed it prints one line and succeeds.
+sdk-check:
+	+$(MAKE) --no-print-directory tmpdir-check
+	+$(MAKE) --no-print-directory gate-sdk-check
+
+_sdk-check:
+	@if [ -z '$(strip $(SDK_LANGUAGES))' ]; then echo "sdk-check: no SDK language is listed in SDK_LANGUAGES"; else $(MAKE) --no-print-directory _sdk-deps || exit $$?; for lang in $(SDK_LANGUAGES); do $(MAKE) --no-print-directory _sdk-check-$$lang || exit $$?; done; fi
+
+# Scan the dependencies the SDKs' lock files pin for known vulnerabilities. It
+# reaches the network, so, like vulncheck, it is not part of make check. With no
+# language listed it prints one line and succeeds.
+sdk-vulncheck:
+	+$(MAKE) --no-print-directory tmpdir-check
+	+$(MAKE) --no-print-directory gate-sdk-vulncheck
+
+_sdk-vulncheck:
+	@if [ -z '$(strip $(SDK_LANGUAGES))' ]; then echo "sdk-vulncheck: no SDK language is listed in SDK_LANGUAGES"; else for lang in $(SDK_LANGUAGES); do $(MAKE) --no-print-directory _sdk-vulncheck-$$lang || exit $$?; done; fi
+
+# Run the cross-language conformance suite. CONFORMANCE_MODE and
+# CONFORMANCE_LANGUAGES pass through unchanged from the caller's environment or
+# command line; the suite's own flags belong to its later units.
+test-conformance:
+	+$(MAKE) --no-print-directory tmpdir-check
+	+$(MAKE) --no-print-directory gate-test-conformance
+
+_test-conformance:
+	go test -tags conformance ./test/conformance/
 
 # The e2e run cleans up after itself even when go test is killed or times out.
 # The cleanup is TestMain's: a no-test run removes the projects, networks,
@@ -903,7 +948,8 @@ _check-scope:
 # CHECK_COVER_DIR, which cover-check then enforces with the locked defaults;
 # that collection makes them need setfacl from the acl package. The e2e step is
 # e2e-sharded only when E2E_SHARD_JOBS is set, so the printed command with it
-# unset is today's. The guard lines carry '+' so make -n executes them too.
+# unset is today's. sdk-check runs after test and test-conformance after the
+# e2e run. The guard lines carry '+' so make -n executes them too.
 check:
 	+$(MAKE) --no-print-directory tmpdir-check
 	+$(MAKE) --no-print-directory gate-check
@@ -921,6 +967,8 @@ _check:
 	$(MAKE) --no-print-directory proto-lint
 	$(MAKE) --no-print-directory gen-check
 	$(MAKE) --no-print-directory test COVER_DIR='$(CHECK_COVER_DIR)'
+	$(MAKE) --no-print-directory sdk-check
 	$(MAKE) --no-print-directory $(if $(E2E_SHARD_JOBS),e2e-sharded,e2e) COVER_DIR='$(CHECK_COVER_DIR)' E2E_TIER='$(CHECK_E2E_TIER)'
+	$(MAKE) --no-print-directory test-conformance
 	$(MAKE) --no-print-directory cover-check COVER_DIR='$(CHECK_COVER_DIR)' COVER_TOTAL='$(CHECK_COVER_TOTAL)' COVER_PACKAGE='$(CHECK_COVER_PACKAGE)' COVER_INPUTS='$(CHECK_COVER_INPUTS)'
 	$(MAKE) --no-print-directory docs-check
