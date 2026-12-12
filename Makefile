@@ -659,13 +659,42 @@ _test-conformance:
 DEMO_OUT ?= $(CURDIR)/.tmp/demo
 DEMO_LANGS ?= en,zh
 DEMO_KEEP ?=
+# The narration files the renderer mixes. The committed audio lives in
+# scripts/demo/narration; a preview run points this at a directory below .tmp so
+# nothing is committed before its approval.
+DEMO_NARRATION_DIR ?= $(CURDIR)/scripts/demo/narration
+DEMO_NARRATION_OUT ?= $(DEMO_NARRATION_DIR)
+DEMO_NARRATION_PROVIDER ?= edge
+DEMO_NARRATION_SCENES ?=
 
 demo:
 	+$(MAKE) --no-print-directory tmpdir-check
 	+$(MAKE) --no-print-directory gate-demo
 
 _demo:
-	go run ./scripts/demo/recorder -repo '$(CURDIR)' -out '$(DEMO_OUT)' -langs '$(DEMO_LANGS)' $(if $(DEMO_KEEP),-keep,)
+	go run ./scripts/demo/recorder -repo '$(CURDIR)' -out '$(DEMO_OUT)' -langs '$(DEMO_LANGS)' -narration '$(DEMO_NARRATION_DIR)' $(if $(DEMO_KEEP),-keep,)
+
+# demo-narration is the only demo target that uses the network: it synthesises
+# each scene's line once with the chosen provider and writes the files the
+# renderer mixes. The edge provider needs no key; the azure provider reads
+# AZURE_SPEECH_KEY and AZURE_SPEECH_REGION from the environment and never
+# writes them anywhere.
+DEMO_NARRATOR_IMAGE ?= peers-demo-narrator:7.4.2
+
+demo-narrator-image:
+	docker build -t '$(DEMO_NARRATOR_IMAGE)' '$(CURDIR)/scripts/demo/narrator'
+
+demo-narration: demo-narrator-image
+	mkdir -p '$(DEMO_NARRATION_OUT)'
+	docker run --rm --network bridge \
+		-e AZURE_SPEECH_KEY -e AZURE_SPEECH_REGION \
+		-v '$(CURDIR)':/repo:ro \
+		-v '$(DEMO_NARRATION_OUT)':/out \
+		'$(DEMO_NARRATOR_IMAGE)' \
+		--storyboard /repo/scripts/demo/storyboard.yaml \
+		--out /out \
+		--provider '$(DEMO_NARRATION_PROVIDER)' \
+		$(if $(DEMO_NARRATION_SCENES),--scenes '$(DEMO_NARRATION_SCENES)',)
 
 # The e2e run cleans up after itself even when go test is killed or times out.
 # The cleanup is TestMain's: a no-test run removes the projects, networks,
