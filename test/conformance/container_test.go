@@ -101,13 +101,7 @@ func (s *scenario) startContainer() string {
 		}
 	}
 	name := "peers-conformance-" + runID() + "-" + strconv.FormatInt(time.Now().UnixNano(), 10)
-	args := []string{
-		"run", "-d", "--rm", "--init",
-		"--network", "none", "--cap-drop", "NET_RAW",
-		"--name", name,
-		"--label", "peers-conformance-run=" + runID(),
-		s.image, "sleep", strconv.FormatInt(seconds, 10),
-	}
+	args := containerRunArgs(s.image, name, s.lang.runLine, seconds)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "docker", args...).Output()
@@ -117,6 +111,23 @@ func (s *scenario) startContainer() string {
 	s.containerID = strings.TrimSpace(string(out))
 	s.t.Cleanup(s.removeContainer)
 	return s.containerID
+}
+
+// containerRunArgs returns the docker run arguments of one scenario container:
+// no network, no added capability, a main process that ends when the test
+// binary's deadline passes, and labels naming the run and, when the selection
+// runs on one, the runtime line.
+func containerRunArgs(image, name, line string, seconds int64) []string {
+	args := []string{
+		"run", "-d", "--rm", "--init",
+		"--network", "none", "--cap-drop", "NET_RAW",
+		"--name", name,
+		"--label", "peers-conformance-run=" + runID(),
+	}
+	if line != "" {
+		args = append(args, "--label", "peers-conformance-line="+line)
+	}
+	return append(args, image, "sleep", strconv.FormatInt(seconds, 10))
 }
 
 // removeContainer removes this scenario's container by its recorded id. It is

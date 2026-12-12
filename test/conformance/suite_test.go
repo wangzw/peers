@@ -15,11 +15,20 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/wangzw/peers/test/conformance/lineproto"
 )
+
+// runtimeLine is one release line of a language's runtime, such as a Node.js
+// version: the name it gives a subtest and the search path entries it puts
+// before the driver.
+type runtimeLine struct {
+	name        string
+	pathEntries []string
+}
 
 // language is the suite's extension point: its name as CONFORMANCE_LANGUAGES
 // spells it, a build step run once per run that yields a program directory on
@@ -30,11 +39,85 @@ type language struct {
 	driverCommand string
 	driverArgs    []string
 	pathEntries   []string
+	lines         func(mode string) ([]runtimeLine, error)
 	build         func(testing.TB, buildRequest) (string, error)
 
-	once sync.Once
-	dir  string
-	err  error
+	// state is shared by every copy of the entry, so the build and the line
+	// resolution each run once per run.
+	state *languageState
+	// runLine is the runtime line this selection runs on, empty for a language
+	// without lines.
+	runLine string
+}
+
+// languageState is what every copy of a language entry shares.
+type languageState struct {
+	buildOnce sync.Once
+	dir       string
+	err       error
+
+	linesOnce sync.Once
+	lines     []runtimeLine
+	linesErr  error
+}
+
+var languageStateMu sync.Mutex
+
+// sharedState returns the state every copy of this language shares, creating
+// it on first use.
+func (l *language) sharedState() *languageState {
+	languageStateMu.Lock()
+	defer languageStateMu.Unlock()
+	if l.state == nil {
+		l.state = &languageState{}
+	}
+	return l.state
+}
+
+// resolvedLines returns the language's runtime lines in the run's mode, or one
+// unnamed line carrying its search path entries for a language without lines.
+// It resolves and checks them once per run.
+func (l *language) resolvedLines(mode string) ([]runtimeLine, error) {
+	if l.lines == nil {
+		return []runtimeLine{{pathEntries: l.pathEntries}}, nil
+	}
+	state := l.sharedState()
+	state.linesOnce.Do(func() {
+		state.lines, state.linesErr = l.lines(mode)
+		if state.linesErr != nil {
+			return
+		}
+		if len(state.lines) == 0 {
+			state.linesErr = fmt.Errorf("the %s entry names no runtime lines", l.name)
+			return
+		}
+		seen := map[string]bool{}
+		for _, line := range state.lines {
+			if line.name == "" {
+				state.linesErr = fmt.Errorf("the %s entry has a runtime line with no name", l.name)
+				return
+			}
+			if seen[line.name] {
+				state.linesErr = fmt.Errorf("the %s entry names the runtime line %q twice", l.name, line.name)
+				return
+			}
+			seen[line.name] = true
+		}
+	})
+	return state.lines, state.linesErr
+}
+
+// onLine returns this language as a selection on line. A language with lines
+// takes that line's search path entries; a language without lines keeps its own
+// entries and records only the line's name for the container label.
+func (l *language) onLine(line runtimeLine) *language {
+	copy := *l
+	copy.state = l.sharedState()
+	copy.runLine = line.name
+	if l.lines != nil {
+		copy.pathEntries = line.pathEntries
+	}
+	return &copy
 }
 
 // buildRequest is what a language's build step needs: the run's mode and the
@@ -53,10 +136,11 @@ const programPlaceholder = "{program}"
 // run. A failure is returned with the build's output and fails every scenario
 // of that language while the others run.
 func (l *language) programDir(tb testing.TB, mode string) (string, error) {
-	l.once.Do(func() {
-		l.dir, l.err = l.build(tb, buildRequest{mode: mode, goos: targetGOOS(mode), goarch: runtime.GOARCH})
+	state := l.sharedState()
+	state.buildOnce.Do(func() {
+		state.dir, state.err = l.build(tb, buildRequest{mode: mode, goos: targetGOOS(mode), goarch: runtime.GOARCH})
 	})
-	return l.dir, l.err
+	return state.dir, state.err
 }
 
 func targetGOOS(mode string) string {
@@ -521,39 +605,141 @@ func (s *scenario) accountName() string {
 }
 
 // forEachLanguage runs scenario as <scenario>/<language> subtests for the
-// selected languages, in parallel.
+// selected languages, in parallel; a language with runtime lines adds the line
+// as a further component.
 func forEachLanguage(t *testing.T, scenario string, fn func(*testing.T, *language)) {
-	for _, lang := range run.languages {
-		lang := lang
-		t.Run(scenario+"/"+lang.name, func(t *testing.T) {
-			t.Parallel()
-			fn(t, lang)
-		})
-	}
+	forEachLanguageIn(t, run.languages, scenario, fn)
 }
 
-// forEachPair runs scenario as <scenario>/<sender>-<receiver> subtests for
-// every ordered pair of the selected languages, in parallel.
-func forEachPair(t *testing.T, scenario string, fn func(*testing.T, *language, *language)) {
-	for _, sender := range run.languages {
-		for _, receiver := range run.languages {
-			sender, receiver := sender, receiver
-			t.Run(scenario+"/"+sender.name+"-"+receiver.name, func(t *testing.T) {
+// forEachLanguageIn is forEachLanguage over languages.
+func forEachLanguageIn(t *testing.T, languages []*language, scenario string, fn func(*testing.T, *language)) {
+	for _, lang := range languages {
+		lang := lang
+		lines, err := lang.resolvedLines(run.mode)
+		if err != nil {
+			t.Run(scenario+"/"+lang.name, func(t *testing.T) {
+				t.Fatalf("preparing the %s runtime lines: %v", lang.name, err)
+			})
+			continue
+		}
+		for _, line := range lines {
+			selection := lang.onLine(line)
+			t.Run(languageSubtestName(scenario, lang, line), func(t *testing.T) {
 				t.Parallel()
-				fn(t, sender, receiver)
+				fn(t, selection)
 			})
 		}
 	}
 }
 
+func languageSubtestName(scenario string, lang *language, line runtimeLine) string {
+	name := scenario + "/" + lang.name
+	if line.name != "" {
+		name += "/" + line.name
+	}
+	return name
+}
+
+// forEachPair runs scenario as <scenario>/<sender>-<receiver> subtests for
+// every ordered pair of the selected languages, in parallel; a pair that
+// involves a language with runtime lines runs once per line, with every side of
+// a language on the same line.
+func forEachPair(t *testing.T, scenario string, fn func(*testing.T, *language, *language)) {
+	forEachPairIn(t, run.languages, scenario, fn)
+}
+
+// forEachPairIn is forEachPair over languages.
+func forEachPairIn(t *testing.T, languages []*language, scenario string, fn func(*testing.T, *language, *language)) {
+	for _, sender := range languages {
+		for _, receiver := range languages {
+			sender, receiver := sender, receiver
+			base := scenario + "/" + sender.name + "-" + receiver.name
+			runs, err := pairRuns(sender, receiver, run.mode)
+			if err != nil {
+				t.Run(base, func(t *testing.T) {
+					t.Fatalf("preparing the %s pair's runtime lines: %v", base, err)
+				})
+				continue
+			}
+			for _, pair := range runs {
+				senderSelection := sender.onLine(pair.senderLine)
+				receiverSelection := receiver.onLine(pair.receiverLine)
+				name := base
+				if pair.lineName != "" {
+					name += "/" + pair.lineName
+				}
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					fn(t, senderSelection, receiverSelection)
+				})
+			}
+		}
+	}
+}
+
+type pairRun struct {
+	lineName     string
+	senderLine   runtimeLine
+	receiverLine runtimeLine
+}
+
+// pairRuns returns the runtime lines one ordered pair runs on: each line of the
+// language that has lines, with a language without lines on its only line. The
+// two languages of a pair that both have lines must name the same lines, so no
+// pair mixes two lines of one language.
+func pairRuns(sender, receiver *language, mode string) ([]pairRun, error) {
+	senderLines, err := sender.resolvedLines(mode)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", sender.name, err)
+	}
+	receiverLines, err := receiver.resolvedLines(mode)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", receiver.name, err)
+	}
+	senderHasLines := sender.lines != nil
+	receiverHasLines := receiver.lines != nil
+	switch {
+	case !senderHasLines && !receiverHasLines:
+		return []pairRun{{senderLine: senderLines[0], receiverLine: receiverLines[0]}}, nil
+	case !senderHasLines:
+		runs := make([]pairRun, 0, len(receiverLines))
+		for _, line := range receiverLines {
+			// The sender keeps its own search path entries but runs on the
+			// receiver's line, which labels the shared scenario container.
+			runs = append(runs, pairRun{lineName: line.name, senderLine: line, receiverLine: line})
+		}
+		return runs, nil
+	case !receiverHasLines:
+		runs := make([]pairRun, 0, len(senderLines))
+		for _, line := range senderLines {
+			runs = append(runs, pairRun{lineName: line.name, senderLine: line, receiverLine: line})
+		}
+		return runs, nil
+	default:
+		if len(senderLines) != len(receiverLines) {
+			return nil, fmt.Errorf("%s has %d runtime lines and %s has %d, so the pair cannot share a line", sender.name, len(senderLines), receiver.name, len(receiverLines))
+		}
+		runs := make([]pairRun, 0, len(senderLines))
+		for i, senderLine := range senderLines {
+			if senderLine.name != receiverLines[i].name {
+				return nil, fmt.Errorf("%s's runtime line %q does not match %s's %q", sender.name, senderLine.name, receiver.name, receiverLines[i].name)
+			}
+			runs = append(runs, pairRun{lineName: senderLine.name, senderLine: senderLine, receiverLine: receiverLines[i]})
+		}
+		return runs, nil
+	}
+}
+
 // TestConformanceRunner checks the runner itself: the two variables, the
-// release-binary check, a driver that writes a non-JSON line, and a smoke
-// scenario in which two Go drivers register and one sends to the other.
+// release-binary check, the runtime lines, a driver that writes a non-JSON
+// line, and a smoke scenario in which two Go drivers register and one sends to
+// the other.
 func TestConformanceRunner(t *testing.T) {
 	t.Run("mode", testSelectMode)
 	t.Run("languages", testSelectLanguages)
 	t.Run("prebuilt wheel", testPrebuiltWheel)
 	t.Run("release binary", testCheckReleaseBinary)
+	t.Run("runtime lines", testRuntimeLines)
 	t.Run("non-JSON line", testNonJSONDriver)
 	t.Run("protocol rules", testDriverProtocolRules)
 	t.Run("cleanup violation", testCleanupViolation)
@@ -788,6 +974,355 @@ func TestConformanceCleanupViolation(t *testing.T) {
 		t.Fatalf("the answer before the fatal event was not returned: %v", err)
 	}
 	// Nothing else: the cleanup has to report the fatal event.
+}
+
+// testRuntimeLines checks how the runner expands a language's runtime lines,
+// without Docker.
+func testRuntimeLines(t *testing.T) {
+	t.Run("language names", testRuntimeLineNames)
+	t.Run("pair names", testRuntimePairNames)
+	t.Run("mixed pairs", testRuntimeMixedPairs)
+	t.Run("build once", testRuntimeLineBuildOnce)
+	t.Run("search path", testRuntimeLineSearchPath)
+	t.Run("no lines", testRuntimeNoLines)
+	t.Run("container label", testRuntimeLineContainerLabel)
+	t.Run("host node line", testRuntimeLineHostNode)
+}
+
+// lineTestLanguage returns a test-only language with two runtime lines whose
+// build step counts its calls when builds is not nil.
+func lineTestLanguage(builds *atomic.Int32) *language {
+	return &language{
+		name:          "lin",
+		driverCommand: "lin-driver",
+		lines: func(string) ([]runtimeLine, error) {
+			return []runtimeLine{
+				{name: "line1", pathEntries: []string{"line1/bin"}},
+				{name: "line2", pathEntries: []string{"line2/bin"}},
+			}, nil
+		},
+		build: func(testing.TB, buildRequest) (string, error) {
+			if builds != nil {
+				builds.Add(1)
+			}
+			return "", nil
+		},
+	}
+}
+
+// plainTestLanguage returns a test-only language without runtime lines.
+func plainTestLanguage() *language {
+	return &language{
+		name:          "plain",
+		driverCommand: "plain-driver",
+		pathEntries:   []string{"bin"},
+		build: func(testing.TB, buildRequest) (string, error) {
+			return "", nil
+		},
+	}
+}
+
+func lineSuffix(name string) string {
+	return name[strings.LastIndex(name, "/")+1:]
+}
+
+// testRuntimeLineNames checks that a two-line language runs each scenario once
+// per line, as a subtest of its own.
+func testRuntimeLineNames(t *testing.T) {
+	lang := lineTestLanguage(nil)
+	var mu sync.Mutex
+	var names []string
+	forEachLanguageIn(t, []*language{lang}, "scenario", func(t *testing.T, got *language) {
+		mu.Lock()
+		names = append(names, t.Name())
+		mu.Unlock()
+		if got.runLine != "line1" && got.runLine != "line2" {
+			t.Errorf("the subtest ran the runtime line %q, want line1 or line2", got.runLine)
+		}
+	})
+	t.Cleanup(func() {
+		mu.Lock()
+		defer mu.Unlock()
+		want := []string{"scenario/lin/line1", "scenario/lin/line2"}
+		if len(names) != len(want) {
+			t.Errorf("forEachLanguage made %d subtests (%v), want %d", len(names), names, len(want))
+			return
+		}
+		sort.Strings(names)
+		for i := range want {
+			if !strings.HasSuffix(names[i], want[i]) {
+				t.Errorf("subtest %q does not end with %q", names[i], want[i])
+			}
+		}
+	})
+}
+
+// testRuntimePairNames checks that a pair of a two-line language runs once per
+// line, with both sides on the same line.
+func testRuntimePairNames(t *testing.T) {
+	lang := lineTestLanguage(nil)
+	type seen struct {
+		name             string
+		sender, receiver string
+	}
+	var mu sync.Mutex
+	var got []seen
+	forEachPairIn(t, []*language{lang}, "scenario", func(t *testing.T, sender, receiver *language) {
+		mu.Lock()
+		got = append(got, seen{name: t.Name(), sender: sender.runLine, receiver: receiver.runLine})
+		mu.Unlock()
+	})
+	t.Cleanup(func() {
+		mu.Lock()
+		defer mu.Unlock()
+		want := []string{"scenario/lin-lin/line1", "scenario/lin-lin/line2"}
+		if len(got) != len(want) {
+			t.Errorf("forEachPair made %d subtests, want %d", len(got), len(want))
+			return
+		}
+		sort.Slice(got, func(i, j int) bool { return got[i].name < got[j].name })
+		for i := range want {
+			if !strings.HasSuffix(got[i].name, want[i]) {
+				t.Errorf("subtest %q does not end with %q", got[i].name, want[i])
+				continue
+			}
+			line := lineSuffix(want[i])
+			if got[i].sender != line || got[i].receiver != line {
+				t.Errorf("the pair on %s ran the sender on %q and the receiver on %q, want both on %s", line, got[i].sender, got[i].receiver, line)
+			}
+		}
+	})
+}
+
+// testRuntimeMixedPairs checks a two-line language paired with a language
+// without lines: the pair runs once per line, and the language without lines
+// runs on that line's label while keeping its own search path.
+func testRuntimeMixedPairs(t *testing.T) {
+	line := lineTestLanguage(nil)
+	plain := plainTestLanguage()
+	type seen struct {
+		name                     string
+		sender, receiver         string
+		senderPath, receiverPath string
+	}
+	var mu sync.Mutex
+	var got []seen
+	forEachPairIn(t, []*language{line, plain}, "scenario", func(t *testing.T, sender, receiver *language) {
+		mu.Lock()
+		got = append(got, seen{
+			name:         t.Name(),
+			sender:       sender.runLine,
+			receiver:     receiver.runLine,
+			senderPath:   driverPath(sender, "/program", "/runtime"),
+			receiverPath: driverPath(receiver, "/program", "/runtime"),
+		})
+		mu.Unlock()
+	})
+	t.Cleanup(func() {
+		mu.Lock()
+		defer mu.Unlock()
+		want := []string{
+			"scenario/lin-lin/line1", "scenario/lin-lin/line2",
+			"scenario/lin-plain/line1", "scenario/lin-plain/line2",
+			"scenario/plain-lin/line1", "scenario/plain-lin/line2",
+			"scenario/plain-plain",
+		}
+		if len(got) != len(want) {
+			t.Errorf("forEachPair made %d subtests, want %d: %v", len(got), len(want), got)
+			return
+		}
+		bySuffix := map[string]seen{}
+		for _, s := range got {
+			for _, w := range want {
+				if strings.HasSuffix(s.name, w) {
+					bySuffix[w] = s
+				}
+			}
+		}
+		const plainPath = "/program/bin:/runtime"
+		for _, w := range want {
+			s, ok := bySuffix[w]
+			if !ok {
+				t.Errorf("no subtest ending with %q was made", w)
+				continue
+			}
+			if w == "scenario/plain-plain" {
+				if s.sender != "" || s.receiver != "" {
+					t.Errorf("a pair of a language without lines ran %q and %q, want no line", s.sender, s.receiver)
+				}
+				continue
+			}
+			line := lineSuffix(w)
+			linePath := "/program/" + line + "/bin:/runtime"
+			if s.sender != line || s.receiver != line {
+				t.Errorf("the pair on %s ran the sender on %q and the receiver on %q, want both on %s", line, s.sender, s.receiver, line)
+			}
+			switch {
+			case strings.HasPrefix(w, "scenario/lin-lin/"):
+				if s.senderPath != linePath || s.receiverPath != linePath {
+					t.Errorf("the %s pair's search paths = %q and %q, want both %q", w, s.senderPath, s.receiverPath, linePath)
+				}
+			case strings.HasPrefix(w, "scenario/lin-plain/"):
+				if s.senderPath != linePath || s.receiverPath != plainPath {
+					t.Errorf("the %s pair's search paths = %q and %q, want %q and %q", w, s.senderPath, s.receiverPath, linePath, plainPath)
+				}
+			case strings.HasPrefix(w, "scenario/plain-lin/"):
+				if s.senderPath != plainPath || s.receiverPath != linePath {
+					t.Errorf("the %s pair's search paths = %q and %q, want %q and %q", w, s.senderPath, s.receiverPath, plainPath, linePath)
+				}
+			}
+		}
+	})
+}
+
+// testRuntimeLineBuildOnce checks that the build step runs once for every line.
+func testRuntimeLineBuildOnce(t *testing.T) {
+	var builds atomic.Int32
+	lang := lineTestLanguage(&builds)
+	forEachLanguageIn(t, []*language{lang}, "scenario", func(t *testing.T, got *language) {
+		if _, err := got.programDir(t, run.mode); err != nil {
+			t.Errorf("building the %s driver on %s: %v", got.name, got.runLine, err)
+		}
+	})
+	t.Cleanup(func() {
+		if got := builds.Load(); got != 1 {
+			t.Errorf("the build step ran %d times for two runtime lines, want once", got)
+		}
+	})
+}
+
+// testRuntimeLineSearchPath checks that each line puts only its own search path
+// entries before the driver.
+func testRuntimeLineSearchPath(t *testing.T) {
+	lang := lineTestLanguage(nil)
+	var mu sync.Mutex
+	paths := map[string]string{}
+	forEachLanguageIn(t, []*language{lang}, "scenario", func(t *testing.T, got *language) {
+		mu.Lock()
+		paths[got.runLine] = driverPath(got, "/program", "/runtime")
+		mu.Unlock()
+	})
+	t.Cleanup(func() {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, line := range []string{"line1", "line2"} {
+			want := "/program/" + line + "/bin:/runtime"
+			if paths[line] != want {
+				t.Errorf("the %s driver's search path = %q, want %q", line, paths[line], want)
+			}
+		}
+	})
+}
+
+// testRuntimeNoLines checks that a language without lines keeps today's subtest
+// names and search path.
+func testRuntimeNoLines(t *testing.T) {
+	plain := plainTestLanguage()
+	var mu sync.Mutex
+	var languageNames, pairNames, paths []string
+	forEachLanguageIn(t, []*language{plain}, "scenario", func(t *testing.T, got *language) {
+		mu.Lock()
+		languageNames = append(languageNames, t.Name())
+		paths = append(paths, driverPath(got, "/program", "/runtime"))
+		mu.Unlock()
+		if got.runLine != "" {
+			t.Errorf("a language without lines ran the runtime line %q, want none", got.runLine)
+		}
+	})
+	forEachPairIn(t, []*language{plain}, "scenario", func(t *testing.T, sender, receiver *language) {
+		mu.Lock()
+		pairNames = append(pairNames, t.Name())
+		mu.Unlock()
+		if sender.runLine != "" || receiver.runLine != "" {
+			t.Errorf("a pair of a language without lines ran %q and %q, want no line", sender.runLine, receiver.runLine)
+		}
+	})
+	t.Cleanup(func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if len(languageNames) != 1 || !strings.HasSuffix(languageNames[0], "scenario/plain") {
+			t.Errorf("forEachLanguage names = %v, want one ending in scenario/plain", languageNames)
+		}
+		if len(pairNames) != 1 || !strings.HasSuffix(pairNames[0], "scenario/plain-plain") {
+			t.Errorf("forEachPair names = %v, want one ending in scenario/plain-plain", pairNames)
+		}
+		for _, path := range paths {
+			if path != "/program/bin:/runtime" {
+				t.Errorf("a language without lines got the search path %q, want /program/bin:/runtime", path)
+			}
+		}
+	})
+}
+
+// testRuntimeLineContainerLabel checks that a container records its runtime
+// line, and a language without lines records none.
+func testRuntimeLineContainerLabel(t *testing.T) {
+	withLine := containerRunArgs("image", "name", "line1", 90)
+	if !hasArgPair(withLine, "--label", "peers-conformance-line=line1") {
+		t.Errorf("the container arguments do not record the runtime line: %v", withLine)
+	}
+	if !hasArgPair(withLine, "--label", "peers-conformance-run="+runID()) {
+		t.Errorf("the container arguments do not record the run: %v", withLine)
+	}
+	withoutLine := containerRunArgs("image", "name", "", 90)
+	for i := 0; i+1 < len(withoutLine); i++ {
+		if withoutLine[i] == "--label" && strings.HasPrefix(withoutLine[i+1], "peers-conformance-line=") {
+			t.Errorf("a language without lines got the label %q", withoutLine[i+1])
+		}
+	}
+}
+
+func hasArgPair(args []string, name, value string) bool {
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == name && args[i+1] == value {
+			return true
+		}
+	}
+	return false
+}
+
+// testRuntimeLineHostNode checks the host mode's one line, named from the
+// node --version of the binary it is given.
+func testRuntimeLineHostNode(t *testing.T) {
+	dir := t.TempDir()
+	node := filepath.Join(dir, "node")
+	if err := os.WriteFile(node, []byte("#!/bin/sh\nprintf 'v22.24.0\\n'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	line, err := nodeLineAt(node)
+	if err != nil {
+		t.Fatalf("nodeLineAt(%q) = %v", node, err)
+	}
+	if line.name != "node22" {
+		t.Errorf("the node line's name = %q, want node22", line.name)
+	}
+	if len(line.pathEntries) != 1 || line.pathEntries[0] != dir {
+		t.Errorf("the node line's search path = %v, want [%s]", line.pathEntries, dir)
+	}
+
+	bad := filepath.Join(dir, "bad")
+	if err := os.WriteFile(bad, []byte("#!/bin/sh\nprintf 'not a version\\n'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := nodeLineAt(bad); err == nil {
+		t.Error("nodeLineAt accepted output that is not a version")
+	}
+	failing := filepath.Join(dir, "failing")
+	if err := os.WriteFile(failing, []byte("#!/bin/sh\necho boom >&2\nexit 3\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := nodeLineAt(failing); err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Errorf("nodeLineAt of a failing node = %v, want the command's output", err)
+	}
+
+	if _, err := exec.LookPath("node"); err == nil {
+		line, err := hostNodeLine()
+		if err != nil {
+			t.Errorf("hostNodeLine with node on the search path: %v", err)
+		} else if !strings.HasPrefix(line.name, "node") || len(line.pathEntries) != 1 {
+			t.Errorf("hostNodeLine = %+v, want a node<major> line with one search path entry", line)
+		}
+	}
 }
 
 func testRunnerSmoke(t *testing.T) {

@@ -8,9 +8,51 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 )
+
+// hostNodeLine returns the host mode's one Node.js line: the node the caller's
+// search path finds, named node<major> from its --version, with the node's
+// directory as its search path entry.
+func hostNodeLine() (runtimeLine, error) {
+	path, err := exec.LookPath("node")
+	if err != nil {
+		return runtimeLine{}, fmt.Errorf("the host mode needs Node.js as node on the search path: %w", err)
+	}
+	return nodeLineAt(path)
+}
+
+// nodeLineAt returns the runtime line of the Node.js binary at path.
+func nodeLineAt(path string) (runtimeLine, error) {
+	out, err := exec.Command(path, "--version").CombinedOutput()
+	if err != nil {
+		return runtimeLine{}, fmt.Errorf("%s --version: %w\n%s", path, err, out)
+	}
+	version := strings.TrimSpace(string(out))
+	major, err := nodeMajor(version)
+	if err != nil {
+		return runtimeLine{}, fmt.Errorf("%s --version printed %q: %w", path, version, err)
+	}
+	return runtimeLine{name: "node" + major, pathEntries: []string{filepath.Dir(path)}}, nil
+}
+
+// nodeMajor returns the major version of a node --version output such as
+// v22.24.0.
+func nodeMajor(version string) (string, error) {
+	version = strings.TrimPrefix(version, "v")
+	major, _, _ := strings.Cut(version, ".")
+	if major == "" {
+		return "", fmt.Errorf("no major version")
+	}
+	for _, r := range major {
+		if r < '0' || r > '9' {
+			return "", fmt.Errorf("the major version is not a number")
+		}
+	}
+	return major, nil
+}
 
 // setupHost creates this scenario's host directories and builds the
 // peers_testenv Broker. Its runtime root is a short directory under the system

@@ -158,6 +158,9 @@ func buildPythonContainer(tb testing.TB) (string, error) {
 	if out, err := exec.Command("docker", "cp", containerID+":"+containerPythonProgram+"/.", dir).CombinedOutput(); err != nil {
 		return "", fmt.Errorf("copying the program directory out: %w\n%s", err, out)
 	}
+	if err := checkNoGoBuildInfo("the Python SDK's program directory", dir); err != nil {
+		return "", err
+	}
 	return dir, nil
 }
 
@@ -247,6 +250,9 @@ func buildPythonHost(tb testing.TB) (string, error) {
 	}
 	if err := copyFile(pythonDriverSource(root), filepath.Join(program, "driver.py")); err != nil {
 		return "", fmt.Errorf("copying the driver into the program directory: %w", err)
+	}
+	if err := checkNoGoBuildInfo("the Python SDK's program directory", program); err != nil {
+		return "", err
 	}
 	return program, nil
 }

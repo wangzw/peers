@@ -87,6 +87,8 @@ func (s *scenario) StartDriver(lang *language, opts driverOptions) *driverHandle
 	if account == "" {
 		account = "conformance"
 	}
+	// lang is the runtime line's selection, so its search path entries are that
+	// line's and come before the runtime base.
 	path := driverPath(lang, dir, driverPathBase)
 	spec := launchSpec{
 		account: account,
