@@ -33,6 +33,8 @@ On Linux with systemd, the unit is `~/.config/systemd/user/peers.service` (or un
 
 The unit or plist runs `peers-broker run --allow-degraded` as that account, through the `peers-broker` link beside the binary, so a Broker that cannot bind its listen address keeps serving this account in a local-only degraded run. It starts when the account logs in and restarts the Broker if it exits.
 
+On Linux, systemd stops it once the account's last session ends ([logind.conf](https://www.freedesktop.org/software/systemd/man/latest/logind.conf.html)), unless lingering is enabled for the account: with `loginctl enable-linger <account>` ([loginctl](https://www.freedesktop.org/software/systemd/man/latest/loginctl.html)), the user manager starts at boot and keeps the Broker running after logout. Enabling lingering may need an administrator. A host you reach only over SSH, such as a server, has no session once you log out, so its user-level Broker stops at every logout and other hosts cannot reach it until you log in again; such a host needs lingering or the system service.
+
 ## Install the system service
 
 The system installation runs as root and makes the Broker start at boot. Answering y to the install command's level question installs the binary and the service in one step, and so does running it as root; [Install `peers`]({{< relref "install.md" >}}) covers the question. The steps below do the two parts by hand. The script also asks whether to add the account that ran the install to the admin group. [The admin group]({{< relref "management-permissions.md" >}}#the-admin-group) covers the group, the answer and the options that control the question.

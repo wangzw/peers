@@ -33,6 +33,8 @@ peers-broker install
 
 单元或 plist 经二进制旁的 `peers-broker` 链接以该账户身份运行 `peers-broker run --allow-degraded`，所以 Broker 无法绑定监听地址时会进入仅本机降级，继续服务这个账户。它在账户登录时启动，Broker 退出后重新启动。
 
+在 Linux 上，账户的最后一个会话结束后，systemd 就会停掉它（见 [logind.conf](https://www.freedesktop.org/software/systemd/man/latest/logind.conf.html)），除非为该账户启用了 linger（用户驻留）：用 `loginctl enable-linger <account>` 启用后（见 [loginctl](https://www.freedesktop.org/software/systemd/man/latest/loginctl.html)），用户管理器在开机时启动，注销后仍保留，Broker 也随之继续运行。启用 linger 可能需要管理员权限。只通过 SSH 访问的主机（例如服务器）在你注销后没有会话，所以它的用户级 Broker 每次注销都会停止，其他主机要等你重新登录才能连上；这样的主机需要启用 linger，或者改用系统级服务。
+
 ## 安装系统级服务
 
 系统级安装以 root 运行，让 Broker 在开机时启动。对安装命令的级别询问回答 y，或者以 root 运行，就能一步装好二进制与服务；这个询问见[安装 peers]({{< relref "install.md" >}})。下面的步骤则手动完成这两部分。脚本还会询问是否把执行安装的账户加入管理组。[管理组]({{< relref "management-permissions.md" >}}#管理组)介绍这个组、对这个询问的回答，以及控制这个询问的选项。
