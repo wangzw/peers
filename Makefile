@@ -587,15 +587,25 @@ _sdk-deps-python:
 		printf '%s\n' "$$want" > sdk/python/.venv/.sdk-stamp; \
 	fi
 
-# Run the Python SDK's static checks and unit tests with the venv's tools.
-# pytest turns every warning into an error and fails under 90% line coverage
-# of the package, generated code excluded.
+# Run the Python SDK's static checks and unit tests with the venv's tools,
+# then the conformance driver's own checks in the same environment. pytest
+# turns every warning into an error and fails under 90% line coverage of the
+# package, generated code excluded; the driver's run is a separate pytest run
+# that does not count towards that floor. Nothing is written under
+# test/conformance: the driver run disables bytecode and the pytest cache, and
+# every tool cache and its temporary files live under sdk/python/.
 _sdk-check-python:
 	@set -e; cd sdk/python; \
 	.venv/bin/ruff check src tests; \
 	.venv/bin/ruff format --check src tests; \
 	.venv/bin/mypy --strict src tests; \
-	.venv/bin/pytest --cov=peers --cov-report=term-missing --cov-fail-under=90
+	.venv/bin/pytest --cov=peers --cov-report=term-missing --cov-fail-under=90; \
+	cd "$(CURDIR)"; \
+	RUFF_CACHE_DIR=sdk/python/.ruff_cache sdk/python/.venv/bin/ruff check --config sdk/python/pyproject.toml test/conformance/drivers/python; \
+	RUFF_CACHE_DIR=sdk/python/.ruff_cache sdk/python/.venv/bin/ruff format --check --config sdk/python/pyproject.toml test/conformance/drivers/python; \
+	sdk/python/.venv/bin/mypy --strict --config-file sdk/python/pyproject.toml --cache-dir sdk/python/.mypy_cache test/conformance/drivers/python; \
+	mkdir -p sdk/python/.pytest_cache; \
+	PYTHONDONTWRITEBYTECODE=1 sdk/python/.venv/bin/python -m pytest -c sdk/python/pyproject.toml -p no:cacheprovider --basetemp=sdk/python/.pytest_cache/driver test/conformance/drivers/python/
 
 # Scan the pinned Python dependencies for known vulnerabilities.
 _sdk-vulncheck-python: _sdk-deps-python
