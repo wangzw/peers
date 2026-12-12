@@ -20,6 +20,18 @@ type fixture struct {
 	head  string // the release preparation commit
 }
 
+// pythonVersionFile is the Python SDK's version file, and pythonPlaceholder is
+// the version the source tree must hold.
+const (
+	pythonVersionFile = "sdk/python/src/peers/_version.py"
+	pythonPlaceholder = "0.0.0.dev0"
+)
+
+// pythonVersionText returns a Python version file that holds version.
+func pythonVersionText(version string) string {
+	return "\"\"\"The Python SDK's version.\"\"\"\n\n__version__ = \"" + version + "\"\n"
+}
+
 // isolateGit keeps git away from the developer's configuration and fixes the
 // commit identity, so the fixtures behave the same on every machine.
 func isolateGit(t *testing.T) {
@@ -94,6 +106,7 @@ func prepareFiles(t *testing.T, makefile, changelog string) *fixture {
 	f.write(t, "Makefile", "RELEASE_NOTES_VERSION ?= v0.6.1\n")
 	f.write(t, "CHANGELOG.md", "## [0.6.1] - 2026-11-01\n\nPrevious release.\n")
 	f.write(t, ".gitignore", "dist/\n")
+	f.write(t, pythonVersionFile, pythonVersionText(pythonPlaceholder))
 	f.first = f.commit(t, "the previous release")
 	runGit(t, f.dir, "tag", "-a", "v0.6.0", "-m", "previous release", f.first)
 	f.write(t, "Makefile", makefile)
@@ -361,6 +374,62 @@ func TestRun(t *testing.T) {
 			wantExit:   1,
 			wantCount:  1,
 			wantPhrase: []string{"has no section for version 0.6.2"},
+		},
+		{
+			name: "refuses a changed SDK version",
+			setup: func(t *testing.T) *fixture {
+				f := prepare(t)
+				f.write(t, pythonVersionFile, pythonVersionText("1.2.3"))
+				head := f.commit(t, "change the SDK version")
+				f.setOriginMain(t, head)
+				return f
+			},
+			version:    "v0.6.2",
+			wantExit:   1,
+			wantCount:  1,
+			wantPhrase: []string{pythonVersionFile, "1.2.3", pythonPlaceholder},
+		},
+		{
+			name: "refuses a repeated SDK placeholder",
+			setup: func(t *testing.T) *fixture {
+				f := prepare(t)
+				f.write(t, pythonVersionFile, "__version__ = \"0.0.0.dev0\"\nother = \"0.0.0.dev0\"\n")
+				head := f.commit(t, "repeat the SDK placeholder")
+				f.setOriginMain(t, head)
+				return f
+			},
+			version:    "v0.6.2",
+			wantExit:   1,
+			wantCount:  1,
+			wantPhrase: []string{pythonVersionFile, "2 times"},
+		},
+		{
+			name: "refuses an SDK version file without a version",
+			setup: func(t *testing.T) *fixture {
+				f := prepare(t)
+				f.write(t, pythonVersionFile, "# no version here\n")
+				head := f.commit(t, "drop the SDK version line")
+				f.setOriginMain(t, head)
+				return f
+			},
+			version:    "v0.6.2",
+			wantExit:   1,
+			wantCount:  1,
+			wantPhrase: []string{"declares no version", pythonPlaceholder},
+		},
+		{
+			name: "refuses a missing SDK version file",
+			setup: func(t *testing.T) *fixture {
+				f := prepare(t)
+				runGit(t, f.dir, "rm", "--quiet", pythonVersionFile)
+				head := f.commit(t, "drop the SDK version file")
+				f.setOriginMain(t, head)
+				return f
+			},
+			version:    "v0.6.2",
+			wantExit:   1,
+			wantCount:  1,
+			wantPhrase: []string{"cannot read", pythonVersionFile},
 		},
 		{
 			name: "refuses a modified tracked file",

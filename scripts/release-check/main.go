@@ -1,8 +1,8 @@
 // Command release-check checks the repository state a release of the given
 // version requires: the version form, the existing tags, origin/main, the
-// CHANGELOG.md date, the Makefile release-notes version and a clean working
-// tree. It reads git, the Makefile and CHANGELOG.md only; it never fetches and
-// never writes.
+// CHANGELOG.md date, the Makefile release-notes version, the SDKs' placeholder
+// versions and a clean working tree. It reads git, the Makefile, CHANGELOG.md
+// and the SDK version files only; it never fetches and never writes.
 package main
 
 import (
@@ -17,6 +17,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/wangzw/peers/scripts/internal/sdkversion"
 )
 
 // versionRE is the accepted release version form. Each component is a decimal
@@ -100,6 +102,7 @@ func check(repo, version string) []string {
 		problems = append(problems, makefileProblems(repo, version)...)
 		problems = append(problems, changelogProblems(repo, version)...)
 	}
+	problems = append(problems, placeholderProblems(repo)...)
 	problems = append(problems, workingTreeProblems(g)...)
 	return problems
 }
@@ -227,6 +230,31 @@ func changelogProblems(repo, version string) []string {
 		return nil
 	}
 	return []string{fmt.Sprintf("%s has no section for version %s", path, want)}
+}
+
+// placeholderProblems checks that every SDK version file declares its
+// placeholder and holds it exactly once.
+func placeholderProblems(repo string) []string {
+	var problems []string
+	for _, entry := range sdkversion.Table {
+		path := entry.Path(repo)
+		data, err := os.ReadFile(path)
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("cannot read %s, which must hold the placeholder %q: %s", path, entry.Placeholder, err))
+			continue
+		}
+		version, ok := entry.Version(data)
+		if !ok {
+			problems = append(problems, fmt.Sprintf("%s declares no version matching %s; it must hold the placeholder %q", path, entry.Pattern, entry.Placeholder))
+			continue
+		}
+		count := strings.Count(string(data), entry.Placeholder)
+		if version != entry.Placeholder || count != 1 {
+			problems = append(problems, fmt.Sprintf("%s holds version %q and the placeholder %q %d times; the source tree must hold the placeholder exactly once",
+				path, version, entry.Placeholder, count))
+		}
+	}
+	return problems
 }
 
 // workingTreeProblems reports modified, staged and untracked files. Untracked
