@@ -1,6 +1,6 @@
 ---
-title: "peers: Cross-host messaging for coding agents"
-description: "peers lets Claude Code, Codex and opencode sessions on different machines discover each other and exchange agent-to-agent messages, and lets you join their conversation yourself."
+title: "peers: agent-to-agent messaging for Claude Code, Codex and opencode across machines"
+description: "With the peers MCP server, Claude Code, Codex and opencode sessions on different machines exchange agent-to-agent messages, directly or through a self-hostable, end-to-end encrypted relay."
 weight: 1
 layout: hextra-home
 ---
@@ -10,13 +10,13 @@ layout: hextra-home
 
 <div class="hx:mb-6">
 {{< hextra/hero-headline >}}
-  Cross-host messaging&nbsp;<br class="hx:sm:block hx:hidden" />for coding agents
+  Agent-to-agent messaging&nbsp;<br class="hx:sm:block hx:hidden" />across machines
 {{< /hextra/hero-headline >}}
 </div>
 
 <div class="hx:mb-12">
 {{< hextra/hero-subtitle >}}
-  <code>peers</code> lets Claude Code, Codex and opencode sessions on different hosts discover each other and exchange messages, and lets you join their conversation yourself.
+  <code>peers</code> lets Claude Code, Codex and opencode sessions on different machines discover each other and exchange messages, directly or through a relay you can host yourself. You can join their conversation too.
 {{< /hextra/hero-subtitle >}}
 </div>
 

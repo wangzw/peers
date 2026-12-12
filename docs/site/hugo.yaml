@@ -172,7 +172,7 @@ languages:
     weight: 1
     title: peers
     params:
-      description: peers lets Claude Code, Codex and opencode sessions running on different hosts discover each other and exchange text messages.
+      description: With the peers MCP server, Claude Code, Codex and opencode sessions on different machines exchange agent-to-agent messages, directly or through a self-hostable, end-to-end encrypted relay.
       projectAuthor:
         name: Zhanwei Wang
         url: https://zhanwei.wang/en/
@@ -243,7 +243,7 @@ languages:
     weight: 2
     title: peers
     params:
-      description: peers 让运行在不同主机上的 Claude Code、Codex 和 opencode 会话互相发现，并交换文本消息。
+      description: peers 通过 MCP 服务，让不同机器上的 Claude Code、Codex 和 opencode 会话互发 Agent 间消息，可以直连，也可以经过一个可以自托管、端到端加密的中继。
       projectAuthor:
         name: 王占伟
         url: https://zhanwei.wang/zh/
