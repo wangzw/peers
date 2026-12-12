@@ -653,7 +653,11 @@ _sdk-deps-typescript:
 	fi
 
 # Run the TypeScript SDK's static checks and unit tests, building the native
-# addon into build/ from the package root first.
+# addon into build/ from the package root first. It then builds the package and
+# runs the conformance TypeScript driver's Docker-free tests against it, as the
+# Python checks run the Python driver's tests; that run writes no coverage, its
+# Vitest cache lives under sdk/typescript, and its temporary program directories
+# go under the run's temporary directory.
 _sdk-check-typescript:
 	@set -e; cd sdk/typescript; \
 	node --version; \
@@ -665,7 +669,9 @@ _sdk-check-typescript:
 	node_modules/.bin/eslint .; \
 	nodedir="$${npm_config_nodedir:-$$(node -p "require('node:path').resolve(process.execPath,'../../')")}"; \
 	npm_config_nodedir="$$nodedir" node_modules/.bin/node-gyp rebuild --nodedir="$$nodedir"; \
-	node_modules/.bin/vitest run --coverage --reporter=verbose
+	node_modules/.bin/vitest run --coverage --reporter=verbose; \
+	node_modules/.bin/tsc; \
+	node_modules/.bin/vitest run --config ../../test/conformance/drivers/typescript/vitest.config.mts --reporter=verbose
 
 # Scan the pinned TypeScript runtime dependencies for known vulnerabilities.
 _sdk-vulncheck-typescript: _sdk-deps-typescript
