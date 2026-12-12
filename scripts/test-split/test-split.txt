@@ -75,6 +75,7 @@ part linux 1 github.com/wangzw/peers/internal/testkit/socktest  # 1.1s
 part linux 1 github.com/wangzw/peers/scripts/checkdials  # 1.1s
 part linux 1 github.com/wangzw/peers/pkg/relay/relayproto  # 1.1s
 part linux 1 github.com/wangzw/peers/scripts/check-test-layout  # 1.1s
+part linux 1 github.com/wangzw/peers/scripts/gen-sdk-unicode  # 1.0s
 part linux 1 github.com/wangzw/peers/scripts/check-archives  # 1.0s
 part linux 1 github.com/wangzw/peers/pkg/relay/relayaddr  # 1.0s
 part linux 1 github.com/wangzw/peers/internal/testkit/relaylinktest  # 1.0s
@@ -191,6 +192,7 @@ part macos 2 github.com/wangzw/peers/internal/broker/helper  # 13.0s
 part macos 2 github.com/wangzw/peers/internal/directory  # 9.9s
 part macos 2 github.com/wangzw/peers/test/e2e/cmd/e2e-node  # 8.3s
 part macos 2 github.com/wangzw/peers/scripts/check-test-privilege  # 5.5s
+part macos 2 github.com/wangzw/peers/scripts/gen-sdk-unicode  # 1.0s
 part macos 2 github.com/wangzw/peers/scripts/tempdir-run  # 4.5s
 part macos 2 github.com/wangzw/peers/pkg/peers/localclient  # 4.1s
 part macos 2 github.com/wangzw/peers/internal/netdial  # 2.3s

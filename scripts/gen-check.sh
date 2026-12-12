@@ -163,4 +163,20 @@ if ! bash "$script_dir/gen-man.sh" --check; then
 	exit 1
 fi
 
-printf '%s\n' "gen-check: generated code matches the protos under internal/ and pkg/"
+# The Python SDK's name-rule table is generated from the Go toolchain's own
+# unicode and strconv tables, so a toolchain with a different Unicode version
+# makes the committed file stale.
+unicode_table="$tmp/_unicode_tables.py"
+committed_table="$repo_root/sdk/python/src/peers/_unicode_tables.py"
+if ! ( cd "$repo_root" && go run ./scripts/gen-sdk-unicode -python "$unicode_table" ); then
+	fail "'go run ./scripts/gen-sdk-unicode' failed"
+elif [ ! -f "$committed_table" ]; then
+	fail "missing generated file: sdk/python/src/peers/_unicode_tables.py"
+elif ! cmp -s "$unicode_table" "$committed_table"; then
+	fail "out-of-date generated file: sdk/python/src/peers/_unicode_tables.py (differs from what 'gen-sdk-unicode' produces)"
+fi
+if [ "$status" -ne 0 ]; then
+	exit "$status"
+fi
+
+printf '%s\n' "gen-check: generated code matches the protos under internal/ and pkg/, and the Python SDK's name-rule table"
