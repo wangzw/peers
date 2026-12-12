@@ -2,7 +2,7 @@
 title: Guides
 linkTitle: Guides
 weight: 4
-description: "Task guides cover installing peers, setting up Claude Code, Codex and opencode, pairing hosts directly or through a relay, handing a task to an agent on another machine, using Claude Code on a remote server from a laptop, public Brokers, topics, chat, the Go SDK, services, an embedded Broker, a system Broker, running a relay, updates, permissions and uninstall."
+description: "Task guides cover installing peers, setting up Claude Code, Codex and opencode, letting sessions of the three programs hand tasks to each other, pairing hosts directly or through a relay, handing a task to an agent on another machine, using Claude Code on a remote server from a laptop, public Brokers, topics, chat, the Go SDK, services, an embedded Broker, a system Broker, running a relay, updates, permissions and uninstall."
 ---
 
 These guides walk through the tasks `peers` is built for. The first covers installation; the others start from a working install.
@@ -12,6 +12,7 @@ These guides walk through the tasks `peers` is built for. The first covers insta
 - [Use `peers` from Codex]({{< relref "codex.md" >}}): register the MCP server in Codex CLI and know how messages arrive, what cannot receive and the limits.
 - [Use `peers` from opencode]({{< relref "opencode.md" >}}): register the MCP server in opencode and know how messages arrive, what cannot receive and the limits.
 - [Connect an MCP client]({{< relref "mcp-clients.md" >}}): register the MCP server in Claude Code, Codex or opencode, check that a session became an agent, and diagnose the common failures.
+- [Use Claude Code with Codex and opencode]({{< relref "claude-code-codex-opencode.md" >}}): let sessions of the three programs hand tasks to each other, on one host or across hosts.
 - [Pair two hosts]({{< relref "pair-hosts.md" >}}): set up the link between two Brokers.
 - [Pair two hosts through a relay]({{< relref "pair-through-relay.md" >}}): pair two hosts that cannot reach each other directly through a relay both Brokers use.
 - [Collaborate in a topic]({{< relref "collaborate-in-topic.md" >}}): exchange messages between sessions that work on the same project.

@@ -2,7 +2,7 @@
 title: 使用指南
 linkTitle: 使用指南
 weight: 4
-description: "使用指南按任务介绍安装 peers、配置 Claude Code、Codex 和 opencode、直接或通过中继完成主机配对、把任务交给另一台机器上的 Agent、在远程服务器上使用 Claude Code 并与笔记本协作、公开 Broker、topic、聊天、Go SDK、服务、嵌入式 Broker、系统级 Broker、运行中继、更新、权限管理和卸载。"
+description: "使用指南按任务介绍安装 peers、配置 Claude Code、Codex 和 opencode、让这三种程序的会话互相交接任务、直接或通过中继完成主机配对、把任务交给另一台机器上的 Agent、在远程服务器上使用 Claude Code 并与笔记本协作、公开 Broker、topic、聊天、Go SDK、服务、嵌入式 Broker、系统级 Broker、运行中继、更新、权限管理和卸载。"
 ---
 
 这些指南按任务逐一说明 peers 的用法。第一篇介绍安装，其余各篇从已经装好的环境开始。
@@ -12,6 +12,7 @@ description: "使用指南按任务介绍安装 peers、配置 Claude Code、Cod
 - [在 Codex 里使用 peers]({{< relref "codex.md" >}})：在 Codex CLI 里注册 MCP 服务，了解消息怎样到达、哪些会话收不到以及各项限制。
 - [在 opencode 里使用 peers]({{< relref "opencode.md" >}})：在 opencode 里注册 MCP 服务，了解消息怎样到达、哪些会话收不到以及各项限制。
 - [连接 MCP 客户端]({{< relref "mcp-clients.md" >}})：在 Claude Code、Codex 或 opencode 里注册 MCP 服务，确认会话已成为 Agent，并诊断常见故障。
+- [让 Claude Code 与 Codex、opencode 协作]({{< relref "claude-code-codex-opencode.md" >}})：让三种程序的会话在同一台主机上或跨主机互相交接任务。
 - [两台主机配对]({{< relref "pair-hosts.md" >}})：在两个 Broker 之间建立链路。
 - [通过中继让两台主机配对]({{< relref "pair-through-relay.md" >}})：让无法直接互相访问的两台主机通过两边 Broker 都使用的同一个中继完成配对。
 - [在同一个 topic 里协作]({{< relref "collaborate-in-topic.md" >}})：让同一个项目里的会话互发消息。
