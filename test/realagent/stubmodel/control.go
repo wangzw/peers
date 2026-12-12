@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 )
 
@@ -35,7 +36,13 @@ type Control struct {
 // matches every user text. A rule sets at most one of Text, Tool and Exec.
 type Rule struct {
 	When string `json:"when"`
+	// Text answers the request. It may contain {{name}} placeholders, each
+	// filled from the newest tool result in the request by Values.
 	Text string `json:"text"`
+	// Values maps a placeholder name used in Text to a regular expression whose
+	// first capture group is taken from the newest tool result. A pattern that
+	// does not match makes the request a reply error.
+	Values map[string]string `json:"values,omitempty"`
 	// HoldMS overrides Control.HoldMS when set.
 	HoldMS *int `json:"hold_ms,omitempty"`
 	// Tool turns the answer into a tool call to an offered tool.
@@ -44,6 +51,9 @@ type Rule struct {
 	// "execute", whose single argument is this JavaScript program under "code".
 	// It scripts `tools.<server>.<tool>` calls, as the probe's CALL_EXEC did.
 	Exec string `json:"exec,omitempty"`
+
+	// valuePatterns holds Values compiled by LoadControl.
+	valuePatterns map[string]*regexp.Regexp
 }
 
 // ToolRule names the tool to call. MatchName is a substring of a tool name the
@@ -101,8 +111,43 @@ func LoadControl(path string) (*Control, error) {
 		if rule.HoldMS != nil && *rule.HoldMS < 0 {
 			return nil, fmt.Errorf("control file %s: rules[%d].hold_ms is negative", path, i)
 		}
+		patterns := make(map[string]*regexp.Regexp, len(rule.Values))
+		for name, pattern := range rule.Values {
+			re, err := regexp.Compile(pattern)
+			if err != nil {
+				return nil, fmt.Errorf("control file %s: rules[%d].values[%q]: %v", path, i, name, err)
+			}
+			if re.NumSubexp() < 1 {
+				return nil, fmt.Errorf("control file %s: rules[%d].values[%q] has no capture group", path, i, name)
+			}
+			patterns[name] = re
+		}
+		if len(patterns) > 0 && rule.Text == "" {
+			return nil, fmt.Errorf("control file %s: rules[%d].values needs a non-empty text", path, i)
+		}
+		for _, name := range placeholderNames(rule.Text) {
+			if _, ok := patterns[name]; !ok {
+				return nil, fmt.Errorf("control file %s: rules[%d].text uses placeholder %q, which values does not name", path, i, name)
+			}
+		}
+		if len(patterns) > 0 {
+			c.Rules[i].valuePatterns = patterns
+		}
 	}
 	return c, nil
+}
+
+// placeholderPattern finds a {{name}} placeholder in a rule's text.
+var placeholderPattern = regexp.MustCompile(`\{\{([A-Za-z0-9_]+)\}\}`)
+
+// placeholderNames returns the placeholder names text uses, in order.
+func placeholderNames(text string) []string {
+	matches := placeholderPattern.FindAllStringSubmatch(text, -1)
+	names := make([]string, 0, len(matches))
+	for _, match := range matches {
+		names = append(names, match[1])
+	}
+	return names
 }
 
 // Request is the part of a model request the stub reads.
@@ -125,6 +170,9 @@ type Decision struct {
 	HoldMS        int
 	MatchedRule   int
 	UnmatchedTool string
+	// Err reports that a placeholder in the matched rule's text could not be
+	// filled; the server logs it and answers with an error status.
+	Err error
 }
 
 // Decide picks the answer for a request.
@@ -145,6 +193,14 @@ func (c *Control) Decide(req *Request) Decision {
 		}
 		if d.Text == "" {
 			d.Text = c.DefaultText
+		}
+		if len(rule.Values) > 0 {
+			filled, err := substituteValues(d.Text, rule.valuePatterns, items)
+			if err != nil {
+				d.Err = err
+				return d
+			}
+			d.Text = filled
 		}
 		if rule.Exec != "" {
 			args, err := json.Marshal(map[string]string{"code": rule.Exec})
@@ -210,41 +266,92 @@ func newestItem(items []any) any {
 
 // isToolOutput reports whether an input item carries a tool's result.
 func isToolOutput(item any) bool {
+	_, ok := toolResultText(item)
+	return ok
+}
+
+// toolResultText returns the text of an input item that carries a tool's
+// result, from any of the request shapes the stub serves.
+func toolResultText(item any) (string, bool) {
 	m, ok := item.(map[string]any)
 	if !ok {
-		return false
+		return "", false
 	}
 	switch m["type"] {
 	case "function_call_output", "custom_tool_call_output", "tool_search_output", "mcp_tool_call_output":
-		return true
+		return contentText(m["output"]), true
 	}
 	if m["role"] == "tool" {
-		return true
+		return contentText(m["content"]), true
 	}
 	// Anthropic carries a tool's result as a tool_result block in a user
 	// message.
 	if role, _ := m["role"].(string); role == "user" {
-		return hasToolResult(m["content"])
+		return lastToolResultText(m["content"])
 	}
-	return false
+	return "", false
 }
 
-// hasToolResult reports whether a message content value holds a tool_result
-// block.
-func hasToolResult(v any) bool {
+// lastToolResultText returns the text of the last tool_result block in a
+// message content value.
+func lastToolResultText(v any) (string, bool) {
 	switch c := v.(type) {
 	case []any:
-		for _, part := range c {
-			if hasToolResult(part) {
-				return true
+		for i := len(c) - 1; i >= 0; i-- {
+			if text, ok := lastToolResultText(c[i]); ok {
+				return text, true
 			}
 		}
 	case map[string]any:
 		if kind, _ := c["type"].(string); kind == "tool_result" {
-			return true
+			return contentText(c["content"]), true
 		}
 	}
-	return false
+	return "", false
+}
+
+// newestToolResultText returns the text of the newest tool result in the
+// request.
+func newestToolResultText(items []any) (string, bool) {
+	for i := len(items) - 1; i >= 0; i-- {
+		if text, ok := toolResultText(items[i]); ok {
+			return text, true
+		}
+	}
+	return "", false
+}
+
+// substituteValues fills each {{name}} placeholder in text with the first
+// capture group of its pattern, run over the newest tool result in the request.
+func substituteValues(text string, patterns map[string]*regexp.Regexp, items []any) (string, error) {
+	toolText, hasTool := newestToolResultText(items)
+	var firstErr error
+	out := placeholderPattern.ReplaceAllStringFunc(text, func(match string) string {
+		if firstErr != nil {
+			return match
+		}
+		name := placeholderPattern.FindStringSubmatch(match)[1]
+		re := patterns[name]
+		if re == nil {
+			firstErr = fmt.Errorf("placeholder %q has no pattern", name)
+			return match
+		}
+		if !hasTool {
+			firstErr = fmt.Errorf("placeholder %q: the request carries no tool result", name)
+			return match
+		}
+		group := re.FindStringSubmatch(toolText)
+		if len(group) < 2 {
+			firstErr = fmt.Errorf("placeholder %q: pattern %q has no match in the newest tool result", name, re.String())
+			return match
+		}
+		if group[1] == "" {
+			firstErr = fmt.Errorf("placeholder %q: pattern %q captured an empty value from the newest tool result", name, re.String())
+			return match
+		}
+		return group[1]
+	})
+	return out, firstErr
 }
 
 // newestUserText returns the text of the last user message.

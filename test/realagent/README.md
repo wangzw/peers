@@ -150,6 +150,29 @@ answers 404, so the client estimates the token count.
   `execute`, as `tools.<server>.<tool>`, so a scenario scripts a
   `tools.peer.<tool>` call this way. The stub sends the tool name `execute` from
   the rule, not from the request's tool list, as the probe's `CALL_EXEC` did.
+- A rule's `text` may contain `{{name}}` placeholders, and its `values` maps each
+  name to a regular expression. The stub fills the placeholder with that
+  pattern's first capture group taken from the newest tool result in the request:
+  an OpenAI `function_call_output` or `role: "tool"` message, or an Anthropic
+  `tool_result` block. Every placeholder in `text` must have a pattern, and every
+  pattern must have a capture group. A pattern that does not match, or a request
+  that carries no tool result, is answered with an error status and a
+  `reply-error` log line, never with an empty substitution. `text` with no
+  placeholders answers exactly as written.
+
+For example, a rule can quote the pairing key a tool printed:
+
+```json
+{
+  "rules": [
+    {
+      "when": "SAY_KEY",
+      "text": "The pairing key is {{key}}.",
+      "values": {"key": "pairing key: ([A-Za-z0-9-]+)"}
+    }
+  ]
+}
+```
 
 ### Request log line (I12)
 
@@ -180,13 +203,12 @@ A test proves "the model received the text" by finding the text in the `body`
 of a `request` line with status 200. A request the stub answered with an error
 does not count.
 
-Two other kinds are not requests. `listening` is written once at startup with
+Other kinds are not requests. `listening` is written once at startup with
 `address` and `port` (the chosen port when `-listen` ends in `:0`).
 `control-error` is written when a control file is malformed; it carries no
-`body` and sits beside the request's own line.
-
-A test proves "the model received the text" by finding the text in the `body`
-of a `request` line.
+`body` and sits beside the request's own line. `reply-error` is written when the
+matched rule's text has a placeholder that could not be filled; its `detail`
+names the placeholder and why.
 
 ## Adding a program image and its scenarios
 

@@ -185,6 +185,11 @@ func (s *Server) handleModel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	decision := control.Decide(&req)
+	if decision.Err != nil {
+		s.Log(logLine{Kind: "reply-error", Detail: decision.Err.Error()})
+		http.Error(w, "answering the request: "+decision.Err.Error(), http.StatusInternalServerError)
+		return
+	}
 	if decision.HoldMS > 0 {
 		select {
 		case <-time.After(time.Duration(decision.HoldMS) * time.Millisecond):

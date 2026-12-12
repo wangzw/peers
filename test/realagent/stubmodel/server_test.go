@@ -663,6 +663,99 @@ func TestRequestBodyBytesLogged(t *testing.T) {
 	}
 }
 
+// responsesBodyWithToolResult builds a Responses API request whose newest user
+// text is userText and whose earlier tool result carries result.
+func responsesBodyWithToolResult(result, userText string) map[string]any {
+	return map[string]any{
+		"model":  "stub-model",
+		"stream": true,
+		"input": []any{
+			map[string]any{"type": "message", "role": "user", "content": []any{
+				map[string]any{"type": "input_text", "text": "call the tool"},
+			}},
+			map[string]any{"type": "function_call_output", "call_id": "call_1", "output": result},
+			map[string]any{"type": "message", "role": "user", "content": []any{
+				map[string]any{"type": "input_text", "text": userText},
+			}},
+		},
+	}
+}
+
+// anthropicMessagesBodyWithToolResult builds an Anthropic Messages API request
+// whose newest user text is userText and whose earlier tool result carries
+// result.
+func anthropicMessagesBodyWithToolResult(result, userText string) map[string]any {
+	return map[string]any{
+		"model":      "claude-stub",
+		"max_tokens": 1024,
+		"stream":     true,
+		"messages": []any{
+			map[string]any{"role": "user", "content": []any{map[string]any{"type": "text", "text": "call the tool"}}},
+			map[string]any{"role": "assistant", "content": []any{map[string]any{
+				"type": "tool_use", "id": "toolu_1", "name": "record", "input": map[string]any{},
+			}}},
+			map[string]any{"role": "user", "content": []any{map[string]any{
+				"type": "tool_result", "tool_use_id": "toolu_1", "content": result,
+			}}},
+			map[string]any{"role": "user", "content": []any{map[string]any{"type": "text", "text": userText}}},
+		},
+	}
+}
+
+// TestSubstitutesValueAnswersBothShapes checks that a rule fills its
+// placeholder from the newest tool result on the Responses and the Anthropic
+// Messages routes.
+func TestSubstitutesValueAnswersBothShapes(t *testing.T) {
+	stub := startStub(t, `{"rules": [{"when": "SAY_KEY", "text": "The pairing key is {{key}}.",
+		"values": {"key": "pairing key: ([A-Za-z0-9-]+)"}}]}`)
+	status, body := stub.post(t, "/v1/responses", responsesBodyWithToolResult("pairing key: 4F2A-9C1B", "now SAY_KEY"))
+	if status != http.StatusOK {
+		t.Fatalf("responses status = %d, body = %s", status, body)
+	}
+	if !strings.Contains(body, "The pairing key is 4F2A-9C1B.") {
+		t.Fatalf("responses body does not carry the substituted value:\n%s", body)
+	}
+
+	status, _, body = stub.postMessages(t, "/v1/messages",
+		anthropicMessagesBodyWithToolResult("pairing key: 4F2A-9C1B", "now SAY_KEY"))
+	if status != http.StatusOK {
+		t.Fatalf("messages status = %d, body = %s", status, body)
+	}
+	if !strings.Contains(body, "The pairing key is 4F2A-9C1B.") {
+		t.Fatalf("messages body does not carry the substituted value:\n%s", body)
+	}
+}
+
+// TestMissingValueAnswersErrorStatus checks that a placeholder whose pattern
+// does not match is answered with an error status and logged, on both routes.
+func TestMissingValueAnswersErrorStatus(t *testing.T) {
+	stub := startStub(t, `{"rules": [{"when": "SAY_KEY", "text": "The pairing key is {{key}}.",
+		"values": {"key": "pairing key: ([A-Za-z0-9-]+)"}}]}`)
+	status, body := stub.post(t, "/v1/responses", responsesBodyWithToolResult("no key here", "now SAY_KEY"))
+	if status != http.StatusInternalServerError {
+		t.Fatalf("responses status = %d, body = %s, want 500 for a missing value", status, body)
+	}
+	status, _, body = stub.postMessages(t, "/v1/messages",
+		anthropicMessagesBodyWithToolResult("no key here", "now SAY_KEY"))
+	if status != http.StatusInternalServerError {
+		t.Fatalf("messages status = %d, body = %s, want 500 for a missing value", status, body)
+	}
+
+	found := false
+	for _, entry := range readLogLines(t, stub.logPath) {
+		if entry["kind"] != "reply-error" {
+			continue
+		}
+		detail, _ := entry["detail"].(string)
+		if strings.Contains(detail, "key") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("no reply-error line naming the placeholder in the request log")
+	}
+}
+
 // TestMessagesTextStreams checks the Anthropic event order and content for a
 // streamed text answer, and that the request reaches the request log.
 func TestMessagesTextStreams(t *testing.T) {

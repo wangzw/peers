@@ -68,6 +68,12 @@ func TestLoadControlRejectsBadFiles(t *testing.T) {
 		"rule text and tool": `{"rules": [{"when": "X", "text": "hi", "tool": {"match_name": "record"}}]}`,
 		"rule text and exec": `{"rules": [{"when": "X", "text": "hi", "exec": "return 1"}]}`,
 		"rule tool and exec": `{"rules": [{"when": "X", "exec": "return 1", "tool": {"match_name": "record"}}]}`,
+		"value pattern invalid": `{"rules": [{"when": "X", "text": "{{k}}",
+			"values": {"k": "("}}]}`,
+		"value pattern without group": `{"rules": [{"when": "X", "text": "{{k}}",
+			"values": {"k": "[a-z]+"}}]}`,
+		"placeholder without pattern": `{"rules": [{"when": "X", "text": "{{k}}", "values": {}}]}`,
+		"values without text":         `{"rules": [{"when": "X", "values": {"k": "(.)"}}]}`,
 	}
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -242,6 +248,179 @@ func TestDecideAnthropicUserText(t *testing.T) {
 	d := c.Decide(&Request{Messages: messages})
 	if d.Tool || d.Text != "hello" {
 		t.Fatalf("decision = %+v, want the rule's text", d)
+	}
+}
+
+// requestWithToolResult builds a request whose newest user text is userText
+// and whose newest tool result carries result, in one of the request shapes the
+// stub serves: OpenAI Responses, chat completions and Anthropic Messages.
+func requestWithToolResult(t *testing.T, shape, result, userText string) *Request {
+	t.Helper()
+	switch shape {
+	case "responses":
+		input, err := json.Marshal([]any{
+			map[string]any{"type": "message", "role": "user", "content": []any{
+				map[string]any{"type": "input_text", "text": "call the tool"},
+			}},
+			map[string]any{"type": "function_call_output", "call_id": "call_1", "output": result},
+			map[string]any{"type": "message", "role": "user", "content": []any{
+				map[string]any{"type": "input_text", "text": userText},
+			}},
+		})
+		if err != nil {
+			t.Fatalf("encoding the input: %v", err)
+		}
+		return &Request{Input: input}
+	case "chat":
+		return &Request{Messages: []any{
+			map[string]any{"role": "user", "content": "call the tool"},
+			map[string]any{"role": "assistant", "content": "calling"},
+			map[string]any{"role": "tool", "content": result},
+			map[string]any{"role": "user", "content": userText},
+		}}
+	case "anthropic":
+		return &Request{Messages: []any{
+			map[string]any{"role": "user", "content": []any{map[string]any{"type": "text", "text": "call the tool"}}},
+			map[string]any{"role": "assistant", "content": []any{map[string]any{
+				"type": "tool_use", "id": "toolu_1", "name": "record", "input": map[string]any{},
+			}}},
+			map[string]any{"role": "user", "content": []any{map[string]any{
+				"type": "tool_result", "tool_use_id": "toolu_1", "content": result,
+			}}},
+			map[string]any{"role": "user", "content": []any{map[string]any{"type": "text", "text": userText}}},
+		}}
+	}
+	t.Fatalf("unknown request shape %q", shape)
+	return nil
+}
+
+// requestWithoutToolResult builds a request that carries no tool result.
+func requestWithoutToolResult(t *testing.T, shape, userText string) *Request {
+	t.Helper()
+	switch shape {
+	case "responses":
+		input, err := json.Marshal([]any{map[string]any{
+			"type": "message", "role": "user",
+			"content": []any{map[string]any{"type": "input_text", "text": userText}},
+		}})
+		if err != nil {
+			t.Fatalf("encoding the input: %v", err)
+		}
+		return &Request{Input: input}
+	case "chat":
+		return &Request{Messages: []any{map[string]any{"role": "user", "content": userText}}}
+	case "anthropic":
+		return &Request{Messages: []any{map[string]any{
+			"role": "user", "content": []any{map[string]any{"type": "text", "text": userText}},
+		}}}
+	}
+	t.Fatalf("unknown request shape %q", shape)
+	return nil
+}
+
+// substitutionShapes lists the request shapes the substitution cases run over.
+var substitutionShapes = []string{"responses", "chat", "anthropic"}
+
+func TestDecideSubstitutesOneValue(t *testing.T) {
+	path := writeControl(t, `{"rules": [{"when": "SAY_KEY", "text": "The pairing key is {{key}}.",
+		"values": {"key": "pairing key: ([A-Za-z0-9-]+)"}}]}`)
+	c, err := LoadControl(path)
+	if err != nil {
+		t.Fatalf("LoadControl: %v", err)
+	}
+	for _, shape := range substitutionShapes {
+		t.Run(shape, func(t *testing.T) {
+			d := c.Decide(requestWithToolResult(t, shape, "pairing key: 4F2A-9C1B", "now SAY_KEY"))
+			if d.Err != nil {
+				t.Fatalf("Decide: %v", d.Err)
+			}
+			if d.Text != "The pairing key is 4F2A-9C1B." {
+				t.Fatalf("text = %q, want the value from the tool result", d.Text)
+			}
+		})
+	}
+}
+
+func TestDecideSubstitutesSeveralValues(t *testing.T) {
+	path := writeControl(t, `{"rules": [{"when": "SAY_CONFIG", "text": "broker {{addr}} at {{time}}",
+		"values": {"addr": "address ([0-9.:]+)", "time": "at ([0-9:]+)"}}]}`)
+	c, err := LoadControl(path)
+	if err != nil {
+		t.Fatalf("LoadControl: %v", err)
+	}
+	for _, shape := range substitutionShapes {
+		t.Run(shape, func(t *testing.T) {
+			d := c.Decide(requestWithToolResult(t, shape, "address 10.0.0.5:7000 at 14:30", "now SAY_CONFIG"))
+			if d.Err != nil {
+				t.Fatalf("Decide: %v", d.Err)
+			}
+			if d.Text != "broker 10.0.0.5:7000 at 14:30" {
+				t.Fatalf("text = %q, want both values from the tool result", d.Text)
+			}
+		})
+	}
+}
+
+func TestDecideMissingValueIsReported(t *testing.T) {
+	path := writeControl(t, `{"rules": [{"when": "SAY_KEY", "text": "The pairing key is {{key}}.",
+		"values": {"key": "pairing key: ([A-Za-z0-9-]+)"}}]}`)
+	c, err := LoadControl(path)
+	if err != nil {
+		t.Fatalf("LoadControl: %v", err)
+	}
+	for _, shape := range substitutionShapes {
+		t.Run(shape+"/no match", func(t *testing.T) {
+			d := c.Decide(requestWithToolResult(t, shape, "no key here", "now SAY_KEY"))
+			if d.Err == nil {
+				t.Fatalf("decision = %+v, want an error for a missing value", d)
+			}
+			if !strings.Contains(d.Err.Error(), "key") {
+				t.Fatalf("error = %q, want it to name the placeholder", d.Err)
+			}
+		})
+		t.Run(shape+"/no tool result", func(t *testing.T) {
+			d := c.Decide(requestWithoutToolResult(t, shape, "now SAY_KEY"))
+			if d.Err == nil {
+				t.Fatalf("decision = %+v, want an error when the request has no tool result", d)
+			}
+		})
+	}
+}
+
+// TestDecideEmptyCapturedValueIsReported checks that a pattern which matches
+// but captures no value is reported, not substituted with an empty string.
+func TestDecideEmptyCapturedValueIsReported(t *testing.T) {
+	path := writeControl(t, `{"rules": [{"when": "SAY_KEY", "text": "The pairing key is {{key}}.",
+		"values": {"key": "pairing key: *([A-Za-z0-9-]*)"}}]}`)
+	c, err := LoadControl(path)
+	if err != nil {
+		t.Fatalf("LoadControl: %v", err)
+	}
+	for _, shape := range substitutionShapes {
+		t.Run(shape, func(t *testing.T) {
+			d := c.Decide(requestWithToolResult(t, shape, "pairing key: ", "now SAY_KEY"))
+			if d.Err == nil {
+				t.Fatalf("decision = %+v, want an error for an empty captured value", d)
+			}
+		})
+	}
+}
+
+// TestDecidePlainTextUnchanged checks that a rule without placeholders answers
+// exactly its text, even though the request carries a tool result.
+func TestDecidePlainTextUnchanged(t *testing.T) {
+	path := writeControl(t, `{"rules": [{"when": "SAY_HELLO", "text": "hello there"}]}`)
+	c, err := LoadControl(path)
+	if err != nil {
+		t.Fatalf("LoadControl: %v", err)
+	}
+	for _, shape := range substitutionShapes {
+		t.Run(shape, func(t *testing.T) {
+			d := c.Decide(requestWithToolResult(t, shape, "pairing key: 4F2A", "please SAY_HELLO"))
+			if d.Err != nil || d.Text != "hello there" {
+				t.Fatalf("decision = %+v, want the rule's text unchanged", d)
+			}
+		})
 	}
 }
 
