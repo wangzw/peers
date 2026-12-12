@@ -145,7 +145,9 @@ part linux 2 github.com/wangzw/peers/test/e2e/darwinservice/sysfixture/build  # 
 part linux 2 github.com/wangzw/peers/test/e2e/darwinservice/sysrole  # no test files
 part linux 2 github.com/wangzw/peers/test/e2e/fakecodex  # no test files
 part linux 2 github.com/wangzw/peers/test/realagent  # no test files
-part linux 2 github.com/wangzw/peers/test/realagent/driver  # no test files
+part linux 2 github.com/wangzw/peers/test/realagent/driver  # 0.0s
+part linux 2 github.com/wangzw/peers/test/conformance/lineproto  # 0.0s
+part linux 2 github.com/wangzw/peers/test/conformance/drivers/go  # 17.2s
 part linux 2 github.com/wangzw/peers/test/realagent/opencodeproxy  # no test files
 part linux 2 github.com/wangzw/peers/test/realagent/recorder  # no test files
 
@@ -252,6 +254,8 @@ part macos 2 github.com/wangzw/peers/test/e2e/darwinservice/sysfixture/build  # 
 part macos 3 github.com/wangzw/peers/test/e2e/darwinservice/sysrole  # no test files
 part macos 3 github.com/wangzw/peers/test/e2e/fakecodex  # no test files
 part macos 3 github.com/wangzw/peers/test/realagent  # no test files
-part macos 3 github.com/wangzw/peers/test/realagent/driver  # no test files
+part macos 3 github.com/wangzw/peers/test/realagent/driver  # 0.0s
+part macos 3 github.com/wangzw/peers/test/conformance/lineproto  # 0.0s
+part macos 3 github.com/wangzw/peers/test/conformance/drivers/go  # 17.2s
 part macos 3 github.com/wangzw/peers/test/realagent/opencodeproxy  # no test files
 part macos 3 github.com/wangzw/peers/test/realagent/recorder  # no test files

@@ -1,0 +1,121 @@
+//go:build conformance
+
+package conformance
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"syscall"
+	"time"
+)
+
+// setupHost creates this scenario's host directories and builds the
+// peers_testenv Broker. Its runtime root is a short directory under the system
+// temporary directory, because the Broker's socket must fit a Unix socket path.
+func (s *scenario) setupHost() {
+	s.t.Helper()
+	base := os.Getenv("PEERS_TEST_SYSTEM_TMPDIR")
+	if base == "" {
+		base = os.TempDir()
+	}
+	root, err := os.MkdirTemp(base, "conformance-rt-")
+	if err != nil {
+		s.t.Fatalf("creating the runtime root: %v", err)
+	}
+	s.runtimeRoot = root
+	s.t.Cleanup(func() { _ = os.RemoveAll(root) })
+	s.home = s.t.TempDir()
+	s.work = s.t.TempDir()
+	peers, err := peersPath(s.mode, true)
+	if err != nil {
+		s.t.Fatalf("building the peers_testenv Broker: %v", err)
+	}
+	s.peers = peers
+}
+
+// startHostBroker writes the configuration and starts peers-broker run with
+// the test's runtime root and home, then waits for the socket.
+func (s *scenario) startHostBroker(h *brokerHandle) error {
+	if h.level != levelUser {
+		return fmt.Errorf("the host mode starts no system Broker")
+	}
+	configPath := filepath.Join(s.home, ".peers", "config.yaml")
+	if err := os.MkdirAll(filepath.Dir(configPath), 0o700); err != nil {
+		return err
+	}
+	if err := os.WriteFile(configPath, []byte(h.config), 0o600); err != nil {
+		return err
+	}
+
+	env := []string{
+		"HOME=" + s.home,
+		"PATH=/usr/local/bin:/usr/bin:/bin",
+		"PEERS_TEST_RUNTIME_ROOT=" + s.runtimeRoot,
+		"PEERS_TEST_HOME=" + s.home,
+	}
+	if h.opts.ProtocolVersion != 0 {
+		env = append(env, "PEERS_TEST_LOCAL_PROTOCOL_VERSION="+strconv.Itoa(int(h.opts.ProtocolVersion)))
+	}
+	cmd := exec.Command(s.peers)
+	cmd.Args = append([]string{"peers-broker", "run"}, h.opts.Args...)
+	cmd.Dir = s.work
+	cmd.Env = env
+	logPath := filepath.Join(s.work, "broker.log")
+	log, err := os.Create(logPath)
+	if err != nil {
+		return fmt.Errorf("creating the Broker's log: %w", err)
+	}
+	cmd.Stdout = log
+	cmd.Stderr = log
+	if err := cmd.Start(); err != nil {
+		_ = log.Close()
+		return fmt.Errorf("starting peers-broker run: %w", err)
+	}
+	_ = log.Close()
+	h.hostCmd = cmd
+	h.logFile = logPath
+
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		if _, err := os.Stat(h.socket); err == nil {
+			h.running = true
+			return nil
+		}
+		if time.Now().After(deadline) {
+			h.StopHostProcess()
+			logData, _ := os.ReadFile(logPath)
+			return fmt.Errorf("the Broker's socket %s did not appear within 30s; the Broker wrote:\n%s", h.socket, logData)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// stopHostBroker ends the Broker through the exec.Cmd it was started with.
+func (s *scenario) stopHostBroker(h *brokerHandle) error {
+	h.StopHostProcess()
+	return nil
+}
+
+// StopHostProcess ends the host Broker process through its handle.
+func (h *brokerHandle) StopHostProcess() {
+	cmd := h.hostCmd
+	if cmd == nil || cmd.Process == nil {
+		return
+	}
+	h.hostCmd = nil
+	_ = cmd.Process.Signal(syscall.SIGTERM)
+	done := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		_ = cmd.Process.Kill()
+		<-done
+	}
+}

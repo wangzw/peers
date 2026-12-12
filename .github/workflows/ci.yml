@@ -777,6 +777,26 @@ jobs:
         run: |
           mkdir -p "$E2E_ARTIFACTS"
           make e2e JOBS="$(nproc)" COVER_DIR="${{ runner.temp }}/cover" 2>&1 | tee "$E2E_ARTIFACTS/test.log"
+      # The conformance suite runs beside the end-to-end tests in the shard with
+      # the most headroom. Of the ten latest CI runs (48938576206, 48938608578,
+      # 48940697622, 48942160661, 48955437772, 48958142542, 48966614835,
+      # 48967712371, 48968795653, 48999545198), 48940697622 and 48968795653
+      # started no e2e job because they changed documentation only; of the rest,
+      # top-relay's slowest job took 187 s, less than any other shard's. The
+      # suite took 121 s on a warm image, so the 45-minute job timeout stays far
+      # from tight. The step writes its log beside the end-to-end log, where the
+      # scan and upload steps below already look.
+      - name: Run the conformance suite
+        if: matrix.shard == 'top-relay'
+        shell: bash
+        env:
+          E2E_ARTIFACTS: ${{ runner.temp }}/e2e-artifacts
+          # Pin the container mode, so a Docker probe that times out cannot turn
+          # the selection and system-Broker scenarios into skips.
+          CONFORMANCE_MODE: container
+        run: |
+          mkdir -p "$E2E_ARTIFACTS"
+          make test-conformance 2>&1 | tee "$E2E_ARTIFACTS/conformance.log"
       # A Go stack written by SIGQUIT and a Broker log carry no pairing key by
       # design, but the upload must not rely on that alone. The scan refuses
       # the upload when a one-time key or a secret-bearing environment

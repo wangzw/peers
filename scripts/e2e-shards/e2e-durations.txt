@@ -33,11 +33,9 @@
 # fixed costs are that run's, measured from the step's start to the first test
 # and from the run's end to the step's end. scripts/e2e-shards adds a serial
 # test's duration in full and divides a parallel test's by the lesser of
-# balanceParallel and the number of parallel tests its shard runs. The
-# sdkagent package and the three SDK tests landed on main after that run: the
-# sdkagent test carries the value CI run 48602359540 on the newer main
-# measured, and the SDK tests a later local measurement scaled like their
-# package.
+# balanceParallel and the number of parallel tests its shard runs.
+# The three SDK tests landed after that run and carry a later local
+# measurement scaled like their package.
 #
 # relay-reg: tests 37, skipped 0, CI fixed 6.53s
 # relay-reg-b: tests 53, skipped 0, CI fixed 8.18s
@@ -963,7 +961,6 @@ github.com/wangzw/peers/test/e2e/relayreg TestREQRelay112_SetAsideUsageFilesPrun
 github.com/wangzw/peers/test/e2e/relayreg TestREQRelay113_UserListJSON 6.74
 github.com/wangzw/peers/test/e2e/relayreg TestREQRelay114_KeyListJSON 8.71
 github.com/wangzw/peers/test/e2e/relayreg TestReplaceFileAsAccountWritesTemporaryFile 0.01
-github.com/wangzw/peers/test/e2e/sdkagent TestMainImportsOnlyTheSDK 0.00
 github.com/wangzw/peers/test/e2e/syscontainer TestAccountLockPaths 0.00
 github.com/wangzw/peers/test/e2e/syscontainer TestAllocSystemSubnetCrossProcess 0.44
 github.com/wangzw/peers/test/e2e/syscontainer TestAppendHostnameComposeFile 0.00
@@ -1903,7 +1900,6 @@ serial github.com/wangzw/peers/test/e2e/relayreg TestREQRelay085_PendingDialsCha
 serial github.com/wangzw/peers/test/e2e/relayreg TestREQRelay087_ControlConnectionsBounded
 serial github.com/wangzw/peers/test/e2e/relayreg TestREQRelay093_DefaultLimits
 serial github.com/wangzw/peers/test/e2e/relayreg TestReplaceFileAsAccountWritesTemporaryFile
-serial github.com/wangzw/peers/test/e2e/sdkagent TestMainImportsOnlyTheSDK
 serial github.com/wangzw/peers/test/e2e/syscontainer TestAccountLockPaths
 serial github.com/wangzw/peers/test/e2e/syscontainer TestAllocSystemSubnetCrossProcess
 serial github.com/wangzw/peers/test/e2e/syscontainer TestAppendHostnameComposeFile

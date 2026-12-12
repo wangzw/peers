@@ -550,13 +550,15 @@ _sdk-vulncheck:
 
 # Run the cross-language conformance suite. CONFORMANCE_MODE and
 # CONFORMANCE_LANGUAGES pass through unchanged from the caller's environment or
-# command line; the suite's own flags belong to its later units.
+# command line. The measured container-mode run took 121 s on a warm image, so
+# the timeout leaves room for a cold image build; -count=1 forces a full run,
+# and -v writes every scenario to the test log.
 test-conformance:
 	+$(MAKE) --no-print-directory tmpdir-check
 	+$(MAKE) --no-print-directory gate-test-conformance
 
 _test-conformance:
-	go test -tags conformance ./test/conformance/
+	go test -tags conformance -timeout 10m -count=1 -v ./test/conformance/
 
 # The e2e run cleans up after itself even when go test is killed or times out.
 # The cleanup is TestMain's: a no-test run removes the projects, networks,
