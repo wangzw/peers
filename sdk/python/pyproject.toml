@@ -52,6 +52,9 @@ path = "src/peers/_version.py"
 [tool.hatch.build.targets.wheel]
 packages = ["src/peers"]
 
+[tool.hatch.build.targets.sdist]
+exclude = ["tests", "requirements-dev.txt", "update-requirements-dev.sh"]
+
 [tool.hatch.build]
 exclude = [
   ".venv",

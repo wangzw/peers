@@ -49,7 +49,10 @@ snapshot:
   version_template: "{{ incpatch .Version }}-SNAPSHOT-{{ .ShortCommit }}"
 
 release:
-  draft: false
+  # The Release workflow's publish-release job turns the draft into a published
+  # release only after every registry upload job succeeded, so a Site run cannot
+  # make a version the default before its packages are on the index.
+  draft: true
   prerelease: auto
   name_template: "v{{ .Version }}"
   extra_files:

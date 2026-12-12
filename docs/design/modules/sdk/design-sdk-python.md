@@ -236,7 +236,7 @@ Each agent has one store task that runs its store calls one at a time from a que
 
 ### Building and Publishing
 
-A release builds the wheel and the source distribution from the tagged commit with the release's version written into `_version.py`, checks that no file in either contains the string `PEERS_TEST_`, installs the wheel on Linux and macOS and runs the conformance suite's scenarios against a Broker built from the same commit, and only after the GitHub release exists uploads both to the Python Package Index through trusted publishing ([REF-pypi-trusted-publishing](../../../references.md)). An upload of a version that already exists is skipped, so the publishing job can run again. A prerelease tag builds and publishes no Python SDK.
+A release builds the wheel and the source distribution from the tagged commit with the release's version written into `_version.py`. The source distribution holds the package source and metadata only. The release checks that no file in either contains the string `PEERS_TEST_`, installs the wheel on Linux and macOS and runs the conformance suite's scenarios against a Broker built from the same commit, creates the GitHub release as a draft, uploads both distributions to the Python Package Index through trusted publishing ([REF-pypi-trusted-publishing](../../../references.md)), and publishes the draft last, so the release stays a draft until the registries have the packages. An upload of a version that already exists is skipped, so the publishing job can run again. A prerelease tag builds and publishes no Python SDK, and its draft is published without a registry upload.
 
 ## Error and Failure Semantics
 
@@ -266,4 +266,4 @@ A client and its agents run on one event loop and are not thread-safe; a thread 
 | Name rule and its generated tables | Implemented | `sdk/python/src/peers/_names.py` `check_name`; `sdk/python/src/peers/_unicode_tables.py` |
 | Generated code and `make gen-check` | Implemented | `sdk/python/src/peers/_localpb/`; `Makefile` `_gen-python` |
 | `peers.testing` | Implemented | `sdk/python/src/peers/testing.py` `FakeBroker` |
-| Distribution and publishing | Not implemented | |
+| Distribution and publishing | Implemented | `sdk/python/pyproject.toml`; `.github/workflows/release.yml` `sdk-python-build`, `sdk-verify`, `publish-pypi`, `publish-release` |
