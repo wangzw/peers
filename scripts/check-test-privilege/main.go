@@ -100,7 +100,18 @@ const testAsRootTarget = "test-as-root"
 // the gate's temporary directories out of it.
 var skipPaths = []string{
 	".git", ".claude", ".workflow", ".tmp", ".site-build", "third_party", "vendor",
-	"node_modules", "docs", "scripts/check-test-privilege",
+	"docs", "scripts/check-test-privilege",
+	"sdk/python/dist", "sdk/python/htmlcov",
+	"sdk/typescript/dist", "sdk/typescript/build", "sdk/typescript/prebuilds",
+	"sdk/typescript/coverage",
+}
+
+// skipNames are directory names the policy leaves alone at any depth: the
+// SDKs' dependency and cache directories.
+var skipNames = map[string]bool{
+	"node_modules": true,
+	".venv":        true,
+	"__pycache__":  true,
 }
 
 // execServices records, for every compose service the check scans, whether it
@@ -517,11 +528,12 @@ func printf(out io.Writer, format string, args ...any) {
 
 // inScope reports whether rel is a file the policy covers: a Go test file
 // anywhere, a Go file compiled only under peers_testenv, any Go file under
-// test/, internal/testkit/ or pkg/peers/peerstest/, and the test-side shell,
-// compose, Dockerfile, Makefile and CI files. A .mk file is scanned like a
-// Makefile, a .bash file and a Containerfile under test/ like a shell and a
-// Dockerfile, and a testdata/ directory, a .py file and a .txtar file are left
-// alone.
+// test/, internal/testkit/ or pkg/peers/peerstest/, the test-side shell,
+// compose, Dockerfile, Makefile and CI files, and the Python and TypeScript
+// test files of the SDKs and the conformance drivers, with the SDKs' test
+// fakes. A .mk file is scanned like a Makefile, a .bash file and a Containerfile
+// under test/ like a shell and a Dockerfile, and a testdata/ directory and a
+// .txtar file are left alone.
 func inScope(rel string) bool {
 	if hasPathSegment(rel, "testdata") {
 		return false
@@ -534,6 +546,14 @@ func inScope(rel string) bool {
 		return strings.HasSuffix(base, ".yml") || strings.HasSuffix(base, ".yaml")
 	case strings.HasPrefix(rel, ".github/actions/"):
 		return base == "action.yml" || base == "action.yaml"
+	case strings.HasPrefix(rel, "sdk/python/tests/") && strings.HasSuffix(base, ".py"):
+		return true
+	case strings.HasPrefix(rel, "sdk/typescript/test/") && strings.HasSuffix(base, ".ts"):
+		return true
+	case strings.HasPrefix(rel, "test/conformance/drivers/") && (strings.HasSuffix(base, ".py") || strings.HasSuffix(base, ".ts")):
+		return true
+	case rel == "sdk/python/src/peers/testing.py" || rel == "sdk/typescript/src/testing.ts":
+		return true
 	case strings.HasPrefix(rel, "test/"):
 		return strings.HasSuffix(base, ".go") ||
 			strings.HasSuffix(base, ".sh") ||
@@ -660,10 +680,15 @@ func isShebang(data []byte) bool {
 }
 
 // skipPath reports whether rel is under a root-relative directory the policy
-// leaves alone.
+// leaves alone, or under a dependency or cache directory of any depth.
 func skipPath(rel string) bool {
 	for _, skip := range skipPaths {
 		if rel == skip || strings.HasPrefix(rel, skip+"/") {
+			return true
+		}
+	}
+	for _, part := range strings.Split(rel, "/") {
+		if skipNames[part] {
 			return true
 		}
 	}
@@ -675,6 +700,10 @@ func scanFile(rel string, data []byte, reqs map[string]bool, consts map[string]s
 	switch {
 	case strings.HasSuffix(rel, ".go"):
 		return scanGo(rel, data, reqs, consts, privVars)
+	case strings.HasSuffix(rel, ".py"):
+		return scanPython(rel, data)
+	case strings.HasSuffix(rel, ".ts"):
+		return scanTypeScript(rel, data)
 	case isWorkflow(rel):
 		return scanWorkflow(rel, data)
 	case isDockerfile(path.Base(rel)):

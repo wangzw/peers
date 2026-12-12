@@ -4457,3 +4457,504 @@ func TestNonTestBodyIsNotScanned(t *testing.T) {
 		t.Fatalf("a non-test body was scanned:\n%s", out)
 	}
 }
+
+// reportPython writes one Python file and returns the report.
+func reportPython(t *testing.T, body string) string {
+	t.Helper()
+	f := newFixture(t)
+	f.write("sdk/python/tests/test_case.py", body)
+	out, _ := f.report()
+	return out
+}
+
+// reportTypeScript writes one TypeScript file and returns the report.
+func reportTypeScript(t *testing.T, body string) string {
+	t.Helper()
+	f := newFixture(t)
+	f.write("sdk/typescript/test/case.test.ts", body)
+	out, _ := f.report()
+	return out
+}
+
+func TestLanguageInScope(t *testing.T) {
+	covered := []string{
+		"sdk/python/tests/test_x.py",
+		"sdk/python/tests/sub/test_x.py",
+		"sdk/typescript/test/x.test.ts",
+		"test/conformance/drivers/python/driver.py",
+		"test/conformance/drivers/typescript/driver.ts",
+		"sdk/python/src/peers/testing.py",
+		"sdk/typescript/src/testing.ts",
+	}
+	for _, rel := range covered {
+		if !inScope(rel) {
+			t.Errorf("inScope(%q) = false, want true", rel)
+		}
+	}
+	uncovered := []string{
+		"sdk/python/src/peers/x.py",
+		"sdk/typescript/src/x.ts",
+		"test/conformance/scenario.py",
+		"test/e2e/x.py",
+	}
+	for _, rel := range uncovered {
+		if inScope(rel) {
+			t.Errorf("inScope(%q) = true, want false", rel)
+		}
+	}
+}
+
+func TestLanguageSkipSet(t *testing.T) {
+	skipped := []string{
+		"sdk/typescript/node_modules/x",
+		"sdk/python/.venv/lib/x",
+		"sdk/python/tests/__pycache__/x",
+		"sdk/python/dist/x",
+		"sdk/python/htmlcov/x",
+		"sdk/typescript/dist/x",
+		"sdk/typescript/build/x",
+		"sdk/typescript/prebuilds/x",
+		"sdk/typescript/coverage/x",
+	}
+	for _, rel := range skipped {
+		if !skipPath(rel) {
+			t.Errorf("skipPath(%q) = false, want true", rel)
+		}
+	}
+	for _, rel := range []string{"sdk/python/tests/test_x.py", "sdk/typescript/src/x.ts"} {
+		if skipPath(rel) {
+			t.Errorf("skipPath(%q) = true, want false", rel)
+		}
+	}
+}
+
+func TestPythonPrivilegeRules(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+		rule string
+	}{
+		{"network", "import subprocess\nsubprocess.run([\"iptables\", \"-L\"])\n", "network-command"},
+		{"ip", "import subprocess\nsubprocess.run([\"ip\", \"route\", \"add\", \"default\"])\n", "ip-network-change"},
+		{"ss", "import subprocess\nsubprocess.run([\"ss\", \"-K\", \"dst\", \"1.2.3.4\"])\n", "ss-kill"},
+		{"sudo-argv", "import subprocess\nsubprocess.run([\"sudo\", \"true\"])\n", "sudo"},
+		{"sudo-shell", "import os\nos.system(\"sudo true\")\n", "sudo"},
+		{"shell-true", "import subprocess\nsubprocess.run(\"iptables -L\", shell=True)\n", "network-command"},
+		{"privileged", "import subprocess\nsubprocess.run([\"docker\", \"run\", \"--privileged\", \"x\"])\n", "privileged-flag"},
+		{"network-host", "import subprocess\nsubprocess.run([\"docker\", \"run\", \"--network\", \"host\", \"x\"])\n", "network-mode-host"},
+		{"cap-add", "import subprocess\nsubprocess.run([\"docker\", \"run\", \"--cap-add\", \"NET_ADMIN\", \"x\"])\n", "cap-add-network"},
+		{"sysctl", "import subprocess\nsubprocess.run([\"docker\", \"run\", \"--sysctl\", \"net.ipv4.ip_forward=1\", \"x\"])\n", "sysctl-flag"},
+		{"root-user", "import subprocess\nsubprocess.run([\"docker\", \"run\", \"-u\", \"0\", \"x\"])\n", "root-user-flag"},
+		{"capture-import", "import scapy\n", "packet-capture"},
+		{"capture-socket", "import socket\nsocket.socket(socket.AF_PACKET, socket.SOCK_RAW)\n", "packet-capture"},
+		{"root-syscall", "import os\nos.setuid(0)\n", "root-syscall"},
+		{"root-guard", "import os\n\ndef test_x():\n    if os.geteuid() != 0:\n        pytest.skip(\"needs root\")\n", "root-guard"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			out := reportPython(t, tc.body)
+			if !hasRule(out, tc.rule) {
+				t.Fatalf("%s missing:\n%s", tc.rule, out)
+			}
+		})
+	}
+}
+
+func TestPythonGuardSkippingRootIsNotAFinding(t *testing.T) {
+	out := reportPython(t, "import os\n\ndef test_x():\n    if os.geteuid() == 0:\n        pytest.skip(\"root\")\n")
+	if hasRule(out, "root-guard") {
+		t.Fatalf("a guard that skips when root was reported:\n%s", out)
+	}
+}
+
+func TestTypeScriptPrivilegeRules(t *testing.T) {
+	const imports = "import { spawn, exec, execSync } from \"node:child_process\";\n\n"
+	tests := []struct {
+		name string
+		body string
+		rule string
+	}{
+		{"network", "spawn(\"iptables\", [\"-L\"]);\n", "network-command"},
+		{"ip", "spawn(\"ip\", [\"route\", \"add\", \"default\"]);\n", "ip-network-change"},
+		{"ss", "spawn(\"ss\", [\"-K\", \"dst\", \"1.2.3.4\"]);\n", "ss-kill"},
+		{"sudo-argv", "spawn(\"sudo\", [\"true\"]);\n", "sudo"},
+		{"sudo-shell", "exec(\"sudo true\");\n", "sudo"},
+		{"shell", "execSync(\"iptables -L\");\n", "network-command"},
+		{"privileged", "spawn(\"docker\", [\"run\", \"--privileged\", \"x\"]);\n", "privileged-flag"},
+		{"network-host", "spawn(\"docker\", [\"run\", \"--network\", \"host\", \"x\"]);\n", "network-mode-host"},
+		{"capture-import", "", "packet-capture"},
+		{"root-syscall", "process.setuid(0);\n", "root-syscall"},
+		{"root-guard", "if (process.geteuid() !== 0) {\n  process.exit(1);\n}\n", "root-guard"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			body := imports + tc.body
+			if tc.name == "capture-import" {
+				body = "import * as pcap from \"pcap\";\n"
+			}
+			out := reportTypeScript(t, body)
+			if !hasRule(out, tc.rule) {
+				t.Fatalf("%s missing:\n%s", tc.rule, out)
+			}
+		})
+	}
+}
+
+func TestTypeScriptGuardSkippingRootIsNotAFinding(t *testing.T) {
+	out := reportTypeScript(t, "if (process.geteuid() === 0) {\n  return;\n}\n")
+	if hasRule(out, "root-guard") {
+		t.Fatalf("a guard that skips when root was reported:\n%s", out)
+	}
+}
+
+func TestPythonLanguageFalsePositives(t *testing.T) {
+	const body = `import subprocess
+subprocess.run(["iptables-lite", "-L"])
+subprocess.run(["ip", "addr", "show"])
+subprocess.run(["ss", "-t"])
+subprocess.run(["docker", "run", "x"])
+`
+	out := reportPython(t, body)
+	for _, rule := range []string{"network-command", "ip-network-change", "ss-kill", "sudo"} {
+		if hasRule(out, rule) {
+			t.Errorf("%s reported for a clean call:\n%s", rule, out)
+		}
+	}
+}
+
+func TestLanguageMarkersExemptRootUses(t *testing.T) {
+	t.Run("python-line", func(t *testing.T) {
+		out := reportPython(t, "import os\n\n# rootreq:allow "+testReq+" "+testReason+"\nos.setuid(0)\n")
+		if hasRule(out, "root-syscall") {
+			t.Fatalf("the line marker left the root syscall:\n%s", out)
+		}
+	})
+	t.Run("python-file", func(t *testing.T) {
+		out := reportPython(t, "# rootreq:file "+testReq+" "+testReason+"\nimport os\nos.setuid(0)\n")
+		if hasRule(out, "root-syscall") {
+			t.Fatalf("the file marker left the root syscall:\n%s", out)
+		}
+	})
+	t.Run("typescript-line", func(t *testing.T) {
+		out := reportTypeScript(t, "//rootreq:allow "+testReq+" "+testReason+"\nprocess.setuid(0);\n")
+		if hasRule(out, "root-syscall") {
+			t.Fatalf("the line marker left the root syscall:\n%s", out)
+		}
+	})
+	t.Run("typescript-file", func(t *testing.T) {
+		out := reportTypeScript(t, "//rootreq:file "+testReq+" "+testReason+"\nprocess.setuid(0);\n")
+		if hasRule(out, "root-syscall") {
+			t.Fatalf("the file marker left the root syscall:\n%s", out)
+		}
+	})
+}
+
+func TestLanguageMarkersDoNotExemptNetworkOrSudo(t *testing.T) {
+	t.Run("python", func(t *testing.T) {
+		out := reportPython(t, "import subprocess\n\n# rootreq:allow "+testReq+" "+testReason+"\nsubprocess.run([\"iptables\", \"-L\"])\n")
+		if !hasRule(out, "network-command") {
+			t.Fatalf("the marker exempted a network command:\n%s", out)
+		}
+		out = reportPython(t, "import subprocess\n\n# rootreq:allow "+testReq+" "+testReason+"\nsubprocess.run([\"sudo\", \"true\"])\n")
+		if !hasRule(out, "sudo") {
+			t.Fatalf("the marker exempted a sudo call:\n%s", out)
+		}
+	})
+	t.Run("typescript", func(t *testing.T) {
+		out := reportTypeScript(t, "import { spawn } from \"node:child_process\";\n\n//rootreq:allow "+testReq+" "+testReason+"\nspawn(\"sudo\", [\"true\"]);\n")
+		if !hasRule(out, "sudo") {
+			t.Fatalf("the marker exempted a sudo call:\n%s", out)
+		}
+	})
+}
+
+func TestLanguageMarkerProblems(t *testing.T) {
+	t.Run("bare", func(t *testing.T) {
+		out := reportPython(t, "# rootreq:allow\nimport os\nos.setuid(0)\n")
+		if !hasRule(out, "marker-no-reason") {
+			t.Fatalf("a bare marker was not reported:\n%s", out)
+		}
+	})
+	t.Run("unused", func(t *testing.T) {
+		out := reportPython(t, "# rootreq:allow "+testReq+" "+testReason+"\nprint(\"ok\")\n")
+		if !hasRule(out, "marker-unused") {
+			t.Fatalf("an unused marker was not reported:\n%s", out)
+		}
+	})
+	t.Run("unknown-requirement", func(t *testing.T) {
+		out := reportTypeScript(t, "//rootreq:allow REQ-test-999 "+testReason+"\nprocess.setuid(0);\n")
+		if !hasRule(out, "marker-unknown-req") {
+			t.Fatalf("an unknown requirement was not reported:\n%s", out)
+		}
+	})
+	t.Run("non-root-requirement", func(t *testing.T) {
+		out := reportTypeScript(t, "//rootreq:allow REQ-test-002 "+testReason+"\nprocess.setuid(0);\n")
+		if !hasRule(out, "marker-req-not-root") {
+			t.Fatalf("a requirement that does not say root was not reported:\n%s", out)
+		}
+	})
+	t.Run("empty-reason", func(t *testing.T) {
+		out := reportPython(t, "# rootreq:allow "+testReq+"\nprocess_setuid()\n")
+		if !hasRule(out, "marker-no-reason") {
+			t.Fatalf("a marker with no reason was not reported:\n%s", out)
+		}
+	})
+}
+
+func TestLanguageListLiterals(t *testing.T) {
+	if out := reportPython(t, "commands = [\"sudo\", \"true\"]\n"); !hasRule(out, "sudo") {
+		t.Fatalf("a Python command list was not classified:\n%s", out)
+	}
+	if out := reportTypeScript(t, "const commands = [\"sudo\", \"true\"];\n"); !hasRule(out, "sudo") {
+		t.Fatalf("a TypeScript command array was not classified:\n%s", out)
+	}
+}
+
+func TestDirMarkerCoversAPythonDriver(t *testing.T) {
+	f := newFixture(t)
+	rel := "test/conformance/drivers/python/driver.py"
+	f.write(rel, "# exercises "+testReq+"\nimport os\nos.setuid(0)\n")
+	f.write("test/conformance/drivers/python/.rootreq", testReq+" "+testReason+"\n")
+	out, _ := f.report()
+	if hasRule(out, "root-syscall") {
+		t.Fatalf("the directory marker did not cover the Python file:\n%s", out)
+	}
+}
+
+func TestTypeScriptStrictRootForms(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		rule string
+	}{
+		{"optional-guard", "if (process.geteuid?.() !== 0) {\n  return;\n}\n", "root-guard"},
+		{"nonnull-guard", "if (process.geteuid!() !== 0) {\n  return;\n}\n", "root-guard"},
+		{"getuid-guard", "if (process.getuid?.() !== 0) {\n  return;\n}\n", "root-guard"},
+		{"optional-syscall", "process.setuid?.(0);\n", "root-syscall"},
+		{"nonnull-syscall", "process.setuid!(0);\n", "root-syscall"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out := reportTypeScript(t, tc.body)
+			if !hasRule(out, tc.rule) {
+				t.Fatalf("%s missing:\n%s", tc.rule, out)
+			}
+		})
+	}
+	if out := reportTypeScript(t, "if (process.geteuid?.() === 0) {\n  return;\n}\n"); hasRule(out, "root-guard") {
+		t.Fatalf("a guard that skips when root was reported:\n%s", out)
+	}
+}
+
+func TestPythonGuardsBeyondIf(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		rule string
+	}{
+		{"skipif-euid", "import os\nimport pytest\n\n@pytest.mark.skipif(os.geteuid() != 0, reason=\"needs root\")\ndef test_x():\n    pass\n", "root-guard"},
+		{"skipif-uid", "import os\nimport pytest\n\n@pytest.mark.skipif(os.getuid() != 0, reason=\"needs root\")\ndef test_x():\n    pass\n", "root-guard"},
+		{"pytestmark", "import os\nimport pytest\n\npytestmark = pytest.mark.skipif(os.geteuid() != 0, reason=\"needs root\")\n", "root-guard"},
+		{"if-uid", "import os\n\ndef test_x():\n    if os.getuid() != 0:\n        pytest.skip(\"needs root\")\n", "root-guard"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out := reportPython(t, tc.body)
+			if !hasRule(out, tc.rule) {
+				t.Fatalf("%s missing:\n%s", tc.rule, out)
+			}
+		})
+	}
+	out := reportPython(t, "import os\nimport pytest\n\n@pytest.mark.skipif(os.geteuid() == 0, reason=\"root\")\ndef test_x():\n    pass\n")
+	if hasRule(out, "root-guard") {
+		t.Fatalf("a skipif that skips when root was reported:\n%s", out)
+	}
+}
+
+func TestFileMarkerNeedsFirstCommentBlock(t *testing.T) {
+	if out := reportPython(t, "import os\n# rootreq:file "+testReq+" "+testReason+"\nos.setuid(0)\n"); !hasRule(out, "root-syscall") {
+		t.Fatalf("a Python file marker after an import exempted:\n%s", out)
+	}
+	if out := reportTypeScript(t, "import \"node:fs\";\n//rootreq:file "+testReq+" "+testReason+"\nprocess.setuid(0);\n"); !hasRule(out, "root-syscall") {
+		t.Fatalf("a TypeScript file marker after an import exempted:\n%s", out)
+	}
+	if out := reportTypeScript(t, "// a header\n\n//rootreq:file "+testReq+" "+testReason+"\nprocess.setuid(0);\n"); !hasRule(out, "root-syscall") {
+		t.Fatalf("a second-block file marker exempted:\n%s", out)
+	}
+}
+
+func TestSubprocessImportForms(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		rule string
+	}{
+		{"from-import", "from subprocess import run\nrun(\"sudo true\", shell=True)\n", "sudo"},
+		{"module-alias", "import subprocess as sp\nsp.run(\"iptables -L\", shell=True)\n", "network-command"},
+		{"function-alias", "from subprocess import run as r\nr([\"sudo\", name])\n", "sudo"},
+		{"parenthesized", "from subprocess import (\n    run,\n)\nrun(\"sudo true\", shell=True)\n", "sudo"},
+		{"os-system", "from os import system\nsystem(\"iptables -L\")\n", "network-command"},
+		{"asyncio-shell", "from asyncio import create_subprocess_shell\ncreate_subprocess_shell(\"iptables -L\")\n", "network-command"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out := reportPython(t, tc.body)
+			if !hasRule(out, tc.rule) {
+				t.Fatalf("%s missing:\n%s", tc.rule, out)
+			}
+		})
+	}
+}
+
+// TestTypeScriptImportSpansStatements checks that an earlier side-effect
+// import, comment word or const does not swallow the real import.
+func TestTypeScriptImportSpansStatements(t *testing.T) {
+	cases := map[string]string{
+		"side-effect": "import \"./setup\";\nimport { execSync } from \"node:child_process\";\n\nexecSync(\"sudo true\");\n",
+		"comment":     "// Tests import the SDK here.\nimport { execSync } from \"node:child_process\";\n\nexecSync(\"sudo true\");\n",
+		"require":     "const TIMEOUT = 5000;\nconst { execSync } = require(\"node:child_process\");\n\nexecSync(\"sudo true\");\n",
+	}
+	for name, src := range cases {
+		t.Run(name, func(t *testing.T) {
+			out := reportTypeScript(t, src)
+			if !hasRule(out, "sudo") {
+				t.Fatalf("sudo missing:\n%s", out)
+			}
+		})
+	}
+}
+
+// TestPythonGuardComparisons checks the comparison adjacent to the geteuid
+// call, the skip forms and multi-line decorators.
+func TestPythonGuardComparisons(t *testing.T) {
+	notReported := map[string]string{
+		"platform-inequality": "import os\nimport pytest\n\n@pytest.mark.skipif(sys.platform != \"linux\" or os.geteuid() == 0, reason=\"r\")\ndef test_x():\n    pass\n",
+		"reason-inequality":   "import os\nimport pytest\n\n@pytest.mark.skipif(os.geteuid() == 0, reason=\"uid > 0\")\ndef test_x():\n    pass\n",
+	}
+	for name, src := range notReported {
+		t.Run("not-"+name, func(t *testing.T) {
+			if out := reportPython(t, src); hasRule(out, "root-guard") {
+				t.Fatalf("root-guard reported for a skip when root:\n%s", out)
+			}
+		})
+	}
+	reported := map[string]string{
+		"multiline-skipif":     "import os\nimport pytest\n\n@pytest.mark.skipif(\n    os.geteuid() != 0,\n    reason=\"needs root\",\n)\ndef test_x():\n    pass\n",
+		"multiline-pytestmark": "import os\nimport pytest\n\npytestmark = pytest.mark.skipif(\n    os.geteuid() != 0,\n    reason=\"needs root\",\n)\n",
+		"skipunless":           "import os\nimport unittest\n\n@unittest.skipUnless(os.geteuid() == 0, \"needs root\")\ndef test_x():\n    pass\n",
+	}
+	for name, src := range reported {
+		t.Run(name, func(t *testing.T) {
+			out := reportPython(t, src)
+			if !hasRule(out, "root-guard") {
+				t.Fatalf("root-guard missing:\n%s", out)
+			}
+		})
+	}
+}
+
+func TestPythonGuardReversedComparisons(t *testing.T) {
+	reported := map[string]string{
+		"if":        "import os\nimport pytest\n\ndef test_x():\n    if 0 != os.geteuid():\n        pytest.skip(\"needs root\")\n",
+		"skipif":    "import os\nimport pytest\n\n@pytest.mark.skipif(0 != os.geteuid(), reason=\"r\")\ndef test_x():\n    pass\n",
+		"less-than": "import os\nimport pytest\n\n@pytest.mark.skipif(0 < os.geteuid(), reason=\"r\")\ndef test_x():\n    pass\n",
+	}
+	for name, src := range reported {
+		t.Run(name, func(t *testing.T) {
+			if out := reportPython(t, src); !hasRule(out, "root-guard") {
+				t.Fatalf("root-guard missing:\n%s", out)
+			}
+		})
+	}
+	const equal = "import os\nimport pytest\n\n@pytest.mark.skipif(0 == os.geteuid(), reason=\"r\")\ndef test_x():\n    pass\n"
+	if out := reportPython(t, equal); hasRule(out, "root-guard") {
+		t.Fatalf("a reversed equality was reported:\n%s", out)
+	}
+}
+
+func TestPythonPytestmarkList(t *testing.T) {
+	const src = `import os
+import pytest
+
+pytestmark = [
+    pytest.mark.skipif(os.geteuid() != 0, reason="needs root"),
+]
+`
+	if out := reportPython(t, src); !hasRule(out, "root-guard") {
+		t.Fatalf("root-guard missing:\n%s", out)
+	}
+}
+
+func TestTypeScriptGuardComparisons(t *testing.T) {
+	const platform = `if (process.platform !== "linux" || process.getuid() === 0) {
+  return;
+}
+`
+	if out := reportTypeScript(t, platform); hasRule(out, "root-guard") {
+		t.Fatalf("a guard that skips when root was reported:\n%s", out)
+	}
+	const uid = `if (process.getuid() !== 0) {
+  return;
+}
+`
+	if out := reportTypeScript(t, uid); !hasRule(out, "root-guard") {
+		t.Fatalf("root-guard missing:\n%s", out)
+	}
+}
+
+func TestTypeScriptDefaultNamedImport(t *testing.T) {
+	const src = `import cp, { execSync } from "node:child_process";
+
+execSync("sudo true");
+`
+	if out := reportTypeScript(t, src); !hasRule(out, "sudo") {
+		t.Fatalf("a default plus named import did not bind execSync:\n%s", out)
+	}
+}
+
+func TestSubprocessImportComments(t *testing.T) {
+	const src = `from subprocess import (  # noqa
+    run,  # x
+    Popen,
+)
+run("sudo true", shell=True)
+Popen("iptables -L", shell=True)
+`
+	out := reportPython(t, src)
+	if !hasRule(out, "sudo") || !hasRule(out, "network-command") {
+		t.Fatalf("commented parenthesized import lost a name:\n%s", out)
+	}
+}
+
+func TestTypeScriptMultiLineChildImport(t *testing.T) {
+	const src = `import {
+  spawn,
+  execSync,
+} from "node:child_process";
+
+spawn("sudo", ["true"]);
+`
+	out := reportTypeScript(t, src)
+	if !hasRule(out, "sudo") {
+		t.Fatalf("a multi-line import did not bind spawn:\n%s", out)
+	}
+}
+
+func TestLanguageScanSkipSet(t *testing.T) {
+	f := newFixture(t)
+	for _, rel := range []string{
+		"sdk/python/tests/.venv/test_x.py",
+		"sdk/typescript/test/node_modules/x.ts",
+		"test/conformance/drivers/__pycache__/x.py",
+	} {
+		body := "import { spawn } from \"node:child_process\";\n\nspawn(\"sudo\", [\"true\"]);\n"
+		if strings.HasSuffix(rel, ".py") {
+			body = "import subprocess\nsubprocess.run([\"sudo\", \"true\"])\n"
+		}
+		f.write(rel, body)
+	}
+	out, _ := f.report()
+	if hasRule(out, "sudo") {
+		t.Fatalf("a skipped SDK directory was scanned:\n%s", out)
+	}
+}
