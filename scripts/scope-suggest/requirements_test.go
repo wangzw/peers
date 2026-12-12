@@ -366,19 +366,13 @@ func TestAddE2ECitedRespectsRound(t *testing.T) {
 }
 
 // TestSDKModuleCitesRequirements checks that the sdk module resolves the
-// requirements its design documents cite, including REQ-sdk-001 once they sit
-// in modules/sdk/, where the conformance document first cites it.
+// requirements its design documents cite, including REQ-sdk-001 from the
+// conformance document in modules/sdk/.
 func TestSDKModuleCitesRequirements(t *testing.T) {
 	root := repoRoot(t)
 	rows, err := readModuleTable(root)
 	if err != nil {
 		t.Fatalf("readModuleTable: %v", err)
-	}
-	subdirectory := false
-	for _, row := range rows {
-		if row.name == "sdk" {
-			subdirectory = strings.HasSuffix(row.doc, "/README.md")
-		}
 	}
 	ids, err := moduleRequirementIDs(root, rows)
 	if err != nil {
@@ -386,9 +380,6 @@ func TestSDKModuleCitesRequirements(t *testing.T) {
 	}
 	if len(ids["sdk"]) == 0 {
 		t.Fatalf("module sdk cites no requirement")
-	}
-	if !subdirectory {
-		t.Skip("the sdk row still points at a flat document; REQ-sdk-001 joins its ids once the design documents move into modules/sdk/")
 	}
 	if !containsString(ids["sdk"], "REQ-sdk-001") {
 		t.Errorf("sdk ids = %v, want REQ-sdk-001 among them", ids["sdk"])
