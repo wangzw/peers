@@ -209,6 +209,40 @@ func TestDecideAfterToolOutputCannotLoop(t *testing.T) {
 	if d.Text != "DONE" {
 		t.Fatalf("text = %q, want the after-tool text", d.Text)
 	}
+
+	// Anthropic carries a tool's result as a tool_result block in a user
+	// message, so the guard must read that shape too.
+	messages := []any{
+		map[string]any{"role": "user", "content": []any{map[string]any{"type": "text", "text": "please CALL_RECORD"}}},
+		map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "tool_use", "id": "toolu_1", "name": "record", "input": map[string]any{}}}},
+		map[string]any{"role": "user", "content": []any{map[string]any{"type": "tool_result", "tool_use_id": "toolu_1", "content": "ok"}}},
+	}
+	d = c.Decide(&Request{Messages: messages, Tools: anthropicTools("record")})
+	if d.Tool {
+		t.Fatalf("decision = %+v, want text after an Anthropic tool result", d)
+	}
+	if d.Text != "DONE" {
+		t.Fatalf("text = %q, want the after-tool text for Anthropic", d.Text)
+	}
+}
+
+// TestDecideAnthropicUserText checks that the newest user text is read from an
+// Anthropic content array of text blocks.
+func TestDecideAnthropicUserText(t *testing.T) {
+	path := writeControl(t, `{"rules": [{"when": "SAY_HELLO", "text": "hello"}]}`)
+	c, err := LoadControl(path)
+	if err != nil {
+		t.Fatalf("LoadControl: %v", err)
+	}
+	messages := []any{
+		map[string]any{"role": "user", "content": []any{
+			map[string]any{"type": "text", "text": "please SAY_HELLO"},
+		}},
+	}
+	d := c.Decide(&Request{Messages: messages})
+	if d.Tool || d.Text != "hello" {
+		t.Fatalf("decision = %+v, want the rule's text", d)
+	}
 }
 
 func TestDecideDefaultTextAndHold(t *testing.T) {

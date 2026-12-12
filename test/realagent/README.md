@@ -38,8 +38,8 @@ go test ./test/realagent/stubmodel/
 
 ## Layout
 
-- `stubmodel/`: the stub model server, an OpenAI-compatible Responses API and
-  chat-completions API on `127.0.0.1`.
+- `stubmodel/`: the stub model server, an OpenAI-compatible Responses API, a
+  chat-completions API and the Anthropic Messages API on `127.0.0.1`.
 - `recorder/`: a recording stdio MCP server the probe registers in a Codex home
   to see the process tree, the environment, every JSON-RPC message and each tool
   call's session metadata. It reaches no model.
@@ -75,9 +75,11 @@ Flags:
 - `-log`: the request log, default `stub-requests.jsonl`.
 - `-port-file`: a file to write the chosen port to.
 
-Endpoints: `POST /v1/responses`, `POST /v1/chat/completions`, `GET /v1/models`,
-`GET /__health`, and `POST /__control` with `{"shutdown": true}`, which makes
-the stub exit.
+Endpoints: `POST /v1/responses`, `POST /v1/chat/completions`,
+`POST /v1/messages` (the Anthropic Messages API, any query string),
+`GET /v1/models`, `GET /__health`, and `POST /__control` with
+`{"shutdown": true}`, which makes the stub exit. `POST /v1/messages/count_tokens`
+answers 404, so the client estimates the token count.
 
 ### Control file (I12)
 
@@ -117,7 +119,9 @@ the stub exit.
 - A tool rule's `match_name` is a substring of a tool name the request offers,
   not a full name, so the control file does not depend on how the agent program
   namespaces an MCP server's tools. The stub answers with the offered name and
-  namespace, `arguments` verbatim, and `call_id` (default `call_stub_1`). An
+  namespace, `arguments` verbatim, and `call_id` (default `call_stub_1`); the
+  Anthropic Messages route ignores `call_id` and gives each `tool_use` its own
+  id. An
   offered name equal to `match_name` wins over a longer name containing it, so a
   rule naming `send_message` picks it rather than the agent program's own
   `send_message_to_thread`. When no offered tool matches, the stub answers with

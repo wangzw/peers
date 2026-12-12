@@ -1,10 +1,10 @@
 // Command stubmodel is an OpenAI-compatible model server for tests of real
 // agent programs.
 //
-// It listens on 127.0.0.1, answers the Responses API and the chat-completions
-// API, and logs every model request as one JSON line. What it answers is
-// scripted in a control file that it re-reads before every request. Tests never
-// reach a real model or need an account.
+// It listens on 127.0.0.1, answers the Responses API, the chat-completions API
+// and the Anthropic Messages API, and logs every model request as one JSON
+// line. What it answers is scripted in a control file that it re-reads before
+// every request. Tests never reach a real model or need an account.
 package main
 
 import (

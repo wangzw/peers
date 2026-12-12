@@ -74,6 +74,151 @@ func responsesBody(userText string, tools []any) map[string]any {
 	}
 }
 
+// anthropicMessagesBody builds an Anthropic Messages API request whose user
+// message carries one text block.
+func anthropicMessagesBody(userText string, tools []any, stream bool) map[string]any {
+	return map[string]any{
+		"model":      "claude-stub",
+		"max_tokens": 1024,
+		"stream":     stream,
+		"messages": []any{map[string]any{
+			"role":    "user",
+			"content": []any{map[string]any{"type": "text", "text": userText}},
+		}},
+		"tools": tools,
+	}
+}
+
+// anthropicTools offers a tool in the Anthropic shape, whose name sits on the
+// tool object itself.
+func anthropicTools(names ...string) []any {
+	out := make([]any, 0, len(names))
+	for _, name := range names {
+		out = append(out, map[string]any{
+			"name": name, "description": "imported test tool",
+			"input_schema": map[string]any{"type": "object"},
+		})
+	}
+	return out
+}
+
+// postMessages posts to the Anthropic route with the headers a client sends
+// (anthropic-version and anthropic-beta, which the stub ignores) and returns
+// the status, content type and body.
+func (s *testStub) postMessages(t *testing.T, path string, body map[string]any) (status int, contentType, out string) {
+	t.Helper()
+	data, err := json.Marshal(body)
+	if err != nil {
+		t.Fatalf("encoding the request: %v", err)
+	}
+	req, err := http.NewRequest(http.MethodPost, s.url+path, bytes.NewReader(data))
+	if err != nil {
+		t.Fatalf("building the request: %v", err)
+	}
+	req.Header.Set("content-type", "application/json")
+	req.Header.Set("anthropic-version", "2023-06-01")
+	req.Header.Set("anthropic-beta", "prompt-caching-2024-07-31")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("POST %s: %v", path, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("reading the response: %v", err)
+	}
+	return resp.StatusCode, resp.Header.Get("content-type"), string(raw)
+}
+
+// sseEvent is one parsed server-sent event.
+type sseEvent struct {
+	Event string
+	Data  map[string]any
+}
+
+// parseSSE parses the stub's "event: X\ndata: {...}\n\n" stream.
+func parseSSE(t *testing.T, body string) []sseEvent {
+	t.Helper()
+	var events []sseEvent
+	for _, block := range strings.Split(body, "\n\n") {
+		block = strings.TrimSpace(block)
+		if block == "" {
+			continue
+		}
+		var ev sseEvent
+		for _, line := range strings.Split(block, "\n") {
+			switch {
+			case strings.HasPrefix(line, "event: "):
+				ev.Event = strings.TrimPrefix(line, "event: ")
+			case strings.HasPrefix(line, "data: "):
+				if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &ev.Data); err != nil {
+					t.Fatalf("event %q data is not JSON: %v", ev.Event, err)
+				}
+			}
+		}
+		events = append(events, ev)
+	}
+	return events
+}
+
+func eventNames(events []sseEvent) []string {
+	names := make([]string, len(events))
+	for i, ev := range events {
+		names[i] = ev.Event
+	}
+	return names
+}
+
+// obj reads a JSON object from a decoded value.
+func obj(t *testing.T, v any, what string) map[string]any {
+	t.Helper()
+	m, ok := v.(map[string]any)
+	if !ok {
+		t.Fatalf("%s = %#v, want an object", what, v)
+	}
+	return m
+}
+
+// assertStreamShape checks what an Anthropic client relies on in every event:
+// data.type names the event, and every content_block_* event carries index 0.
+func assertStreamShape(t *testing.T, events []sseEvent) {
+	t.Helper()
+	for _, ev := range events {
+		if ev.Data["type"] != ev.Event {
+			t.Fatalf("event %q has data.type = %v, want the event name", ev.Event, ev.Data["type"])
+		}
+		if strings.HasPrefix(ev.Event, "content_block_") && ev.Data["index"] != float64(0) {
+			t.Fatalf("event %q index = %v, want 0", ev.Event, ev.Data["index"])
+		}
+	}
+}
+
+// assertMessageStart checks the message object a client reads from
+// message_start.
+func assertMessageStart(t *testing.T, ev sseEvent) {
+	t.Helper()
+	if ev.Event != "message_start" {
+		t.Fatalf("first event = %q, want message_start", ev.Event)
+	}
+	message := obj(t, ev.Data["message"], "message_start message")
+	if id, _ := message["id"].(string); id == "" {
+		t.Fatalf("message_start id = %v, want a non-empty id", message["id"])
+	}
+	if message["type"] != "message" || message["role"] != "assistant" {
+		t.Fatalf("message_start message = %+v", message)
+	}
+	content, ok := message["content"].([]any)
+	if !ok || len(content) != 0 {
+		t.Fatalf("message_start content = %#v, want an empty array, not null", message["content"])
+	}
+	if stop, present := message["stop_reason"]; !present || stop != nil {
+		t.Fatalf("message_start stop_reason = %#v, want null", stop)
+	}
+	if _, ok := message["usage"].(map[string]any); !ok {
+		t.Fatalf("message_start usage = %#v, want an object", message["usage"])
+	}
+}
+
 func readLogLines(t *testing.T, path string) []map[string]any {
 	t.Helper()
 	data, err := os.ReadFile(path)
@@ -380,6 +525,247 @@ func TestRequestBodyBytesLogged(t *testing.T) {
 	}
 	if got != len(data) {
 		t.Fatalf("body_bytes = %d, want %d", got, len(data))
+	}
+}
+
+// TestMessagesTextStreams checks the Anthropic event order and content for a
+// streamed text answer, and that the request reaches the request log.
+func TestMessagesTextStreams(t *testing.T) {
+	stub := startStub(t, "")
+	status, contentType, out := stub.postMessages(t, "/v1/messages?beta=true", anthropicMessagesBody("hello", nil, true))
+	if status != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", status, out)
+	}
+	if !strings.HasPrefix(contentType, "text/event-stream") {
+		t.Fatalf("content-type = %q, want text/event-stream", contentType)
+	}
+	events := parseSSE(t, out)
+	want := []string{"message_start", "content_block_start", "content_block_delta", "content_block_stop", "message_delta", "message_stop"}
+	if len(events) != len(want) {
+		t.Fatalf("events = %v, want %v", eventNames(events), want)
+	}
+	for i, name := range want {
+		if events[i].Event != name {
+			t.Fatalf("event %d = %q, want %q (order %v)", i, events[i].Event, name, eventNames(events))
+		}
+	}
+	assertStreamShape(t, events)
+	assertMessageStart(t, events[0])
+	usage := obj(t, events[4].Data["usage"], "message_delta usage")
+	if usage["output_tokens"] != float64(1) {
+		t.Fatalf("message_delta usage.output_tokens = %v, want 1", usage["output_tokens"])
+	}
+	start := obj(t, events[1].Data["content_block"], "content block")
+	if start["type"] != "text" {
+		t.Fatalf("content block = %+v, want a text block", start)
+	}
+	delta := obj(t, events[2].Data["delta"], "delta")
+	if delta["type"] != "text_delta" || delta["text"] != DefaultText {
+		t.Fatalf("delta = %+v, want the default text", delta)
+	}
+	mdelta := obj(t, events[4].Data["delta"], "message delta")
+	if mdelta["stop_reason"] != "end_turn" {
+		t.Fatalf("stop_reason = %v, want end_turn", mdelta["stop_reason"])
+	}
+	found := false
+	for _, entry := range readLogLines(t, stub.logPath) {
+		if entry["kind"] == "request" && entry["path"] == "/v1/messages" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("the /v1/messages request was not logged")
+	}
+}
+
+// TestMessagesToolUseStreams checks that a streamed tool use concatenates its
+// input_json_delta chunks into the rule's arguments and ends with stop_reason
+// tool_use.
+func TestMessagesToolUseStreams(t *testing.T) {
+	stub := startStub(t, `{"rules": [{"when": "CALL_RECORD", "tool": {
+		"match_name": "record", "arguments": {"note": "x"}}}]}`)
+	status, contentType, out := stub.postMessages(t, "/v1/messages",
+		anthropicMessagesBody("please CALL_RECORD", anthropicTools("record"), true))
+	if status != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", status, out)
+	}
+	if !strings.HasPrefix(contentType, "text/event-stream") {
+		t.Fatalf("content-type = %q, want text/event-stream", contentType)
+	}
+	events := parseSSE(t, out)
+	if len(events) < 6 {
+		t.Fatalf("events = %v, too short for a tool use", eventNames(events))
+	}
+	if events[1].Event != "content_block_start" {
+		t.Fatalf("events start %v", eventNames(events))
+	}
+	assertStreamShape(t, events)
+	assertMessageStart(t, events[0])
+	start := obj(t, events[1].Data["content_block"], "content block")
+	if start["type"] != "tool_use" || start["name"] != "record" {
+		t.Fatalf("content block = %+v, want a tool_use named record", start)
+	}
+	firstID, _ := start["id"].(string)
+	if firstID == "" {
+		t.Fatalf("the tool use has no id: %+v", start)
+	}
+	var partial strings.Builder
+	deltas := 0
+	for _, ev := range events[2 : len(events)-3] {
+		if ev.Event != "content_block_delta" {
+			t.Fatalf("event %q in a tool use's deltas, want content_block_delta", ev.Event)
+		}
+		delta := obj(t, ev.Data["delta"], "delta")
+		if delta["type"] != "input_json_delta" {
+			t.Fatalf("delta = %+v, want input_json_delta", delta)
+		}
+		chunk, _ := delta["partial_json"].(string)
+		partial.WriteString(chunk)
+		deltas++
+	}
+	if deltas < 2 {
+		t.Fatalf("deltas = %d, want the input split across several", deltas)
+	}
+	var input map[string]any
+	if err := json.Unmarshal([]byte(partial.String()), &input); err != nil {
+		t.Fatalf("concatenated partial_json %q does not parse: %v", partial.String(), err)
+	}
+	if input["note"] != "x" {
+		t.Fatalf("input = %+v, want the rule's input", input)
+	}
+	if got := events[len(events)-3].Event; got != "content_block_stop" {
+		t.Fatalf("event before the stop reason = %q, want content_block_stop", got)
+	}
+	mdelta := obj(t, events[len(events)-2].Data["delta"], "message delta")
+	if mdelta["stop_reason"] != "tool_use" {
+		t.Fatalf("stop_reason = %v, want tool_use", mdelta["stop_reason"])
+	}
+	usage := obj(t, events[len(events)-2].Data["usage"], "message_delta usage")
+	if usage["output_tokens"] != float64(1) {
+		t.Fatalf("message_delta usage.output_tokens = %v, want 1", usage["output_tokens"])
+	}
+	if got := events[len(events)-1].Event; got != "message_stop" {
+		t.Fatalf("last event = %q, want message_stop", got)
+	}
+
+	// A second tool use gets a different id.
+	_, _, out2 := stub.postMessages(t, "/v1/messages",
+		anthropicMessagesBody("please CALL_RECORD", anthropicTools("record"), true))
+	start2 := obj(t, parseSSE(t, out2)[1].Data["content_block"], "second content block")
+	secondID, _ := start2["id"].(string)
+	if secondID == "" {
+		t.Fatalf("the second tool use has no id: %+v", start2)
+	}
+	if secondID == firstID {
+		t.Fatalf("two tool uses share the id %q, want different ids", firstID)
+	}
+}
+
+// TestMessagesToolUseSplitsOnRuneBoundary checks that a streamed tool use whose
+// arguments are split between chunks keeps a multibyte character intact, so the
+// concatenated partial_json equals the rule's arguments byte for byte.
+func TestMessagesToolUseSplitsOnRuneBoundary(t *testing.T) {
+	const arguments = `{"m":"你好"}`
+	stub := startStub(t, `{"rules": [{"when": "CALL_RECORD", "tool": {
+		"match_name": "record", "arguments": {"m":"你好"}}}]}`)
+	_, _, out := stub.postMessages(t, "/v1/messages",
+		anthropicMessagesBody("please CALL_RECORD", anthropicTools("record"), true))
+	var partial strings.Builder
+	for _, ev := range parseSSE(t, out) {
+		if ev.Event != "content_block_delta" {
+			continue
+		}
+		delta := obj(t, ev.Data["delta"], "delta")
+		chunk, _ := delta["partial_json"].(string)
+		partial.WriteString(chunk)
+	}
+	if partial.String() != arguments {
+		t.Fatalf("concatenated partial_json = %q, want %q", partial.String(), arguments)
+	}
+	var input map[string]string
+	if err := json.Unmarshal([]byte(partial.String()), &input); err != nil {
+		t.Fatalf("concatenated partial_json does not parse: %v", err)
+	}
+	if input["m"] != "你好" {
+		t.Fatalf("input m = %q, want 你好", input["m"])
+	}
+}
+
+// TestMessagesNonStreaming checks the plain JSON message the stub returns when
+// the request does not ask for streaming.
+func TestMessagesNonStreaming(t *testing.T) {
+	stub := startStub(t, "")
+	status, contentType, out := stub.postMessages(t, "/v1/messages", anthropicMessagesBody("plain", nil, false))
+	if status != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", status, out)
+	}
+	if !strings.HasPrefix(contentType, "application/json") {
+		t.Fatalf("content-type = %q, want application/json", contentType)
+	}
+	if strings.Contains(out, "event:") {
+		t.Fatalf("non-streaming body is an event stream:\n%s", out)
+	}
+	var msg map[string]any
+	if err := json.Unmarshal([]byte(out), &msg); err != nil {
+		t.Fatalf("decoding the message: %v", err)
+	}
+	if msg["type"] != "message" || msg["role"] != "assistant" || msg["model"] != "claude-stub" {
+		t.Fatalf("message = %+v", msg)
+	}
+	if msg["stop_reason"] != "end_turn" {
+		t.Fatalf("stop_reason = %v, want end_turn", msg["stop_reason"])
+	}
+	content, ok := msg["content"].([]any)
+	if !ok || len(content) != 1 {
+		t.Fatalf("content = %#v, want one block", msg["content"])
+	}
+	block := obj(t, content[0], "content block")
+	if block["type"] != "text" || block["text"] != DefaultText {
+		t.Fatalf("content block = %+v, want the default text", block)
+	}
+}
+
+// TestMessagesNonStreamingToolUse checks that a non-streaming tool use carries
+// the tool's parsed input as an object.
+func TestMessagesNonStreamingToolUse(t *testing.T) {
+	stub := startStub(t, `{"rules": [{"when": "CALL_RECORD", "tool": {
+		"match_name": "record", "arguments": {"note": "x"}}}]}`)
+	status, _, out := stub.postMessages(t, "/v1/messages",
+		anthropicMessagesBody("please CALL_RECORD", anthropicTools("record"), false))
+	if status != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", status, out)
+	}
+	var msg map[string]any
+	if err := json.Unmarshal([]byte(out), &msg); err != nil {
+		t.Fatalf("decoding the message: %v", err)
+	}
+	if msg["stop_reason"] != "tool_use" {
+		t.Fatalf("stop_reason = %v, want tool_use", msg["stop_reason"])
+	}
+	content, ok := msg["content"].([]any)
+	if !ok || len(content) != 1 {
+		t.Fatalf("content = %#v, want one block", msg["content"])
+	}
+	block := obj(t, content[0], "content block")
+	if block["type"] != "tool_use" || block["name"] != "record" {
+		t.Fatalf("content block = %+v, want a tool_use named record", block)
+	}
+	if id, _ := block["id"].(string); id == "" {
+		t.Fatalf("the tool use has no id: %+v", block)
+	}
+	input := obj(t, block["input"], "tool input")
+	if input["note"] != "x" {
+		t.Fatalf("input = %+v, want the rule's input", input)
+	}
+}
+
+// TestMessagesCountTokensNotFound checks that the token count endpoint is left
+// to answer 404, so the client estimates.
+func TestMessagesCountTokensNotFound(t *testing.T) {
+	stub := startStub(t, "")
+	status, _, out := stub.postMessages(t, "/v1/messages/count_tokens", anthropicMessagesBody("count", nil, false))
+	if status != http.StatusNotFound {
+		t.Fatalf("status = %d, body = %s, want 404", status, out)
 	}
 }
 

@@ -218,7 +218,33 @@ func isToolOutput(item any) bool {
 	case "function_call_output", "custom_tool_call_output", "tool_search_output", "mcp_tool_call_output":
 		return true
 	}
-	return m["role"] == "tool"
+	if m["role"] == "tool" {
+		return true
+	}
+	// Anthropic carries a tool's result as a tool_result block in a user
+	// message.
+	if role, _ := m["role"].(string); role == "user" {
+		return hasToolResult(m["content"])
+	}
+	return false
+}
+
+// hasToolResult reports whether a message content value holds a tool_result
+// block.
+func hasToolResult(v any) bool {
+	switch c := v.(type) {
+	case []any:
+		for _, part := range c {
+			if hasToolResult(part) {
+				return true
+			}
+		}
+	case map[string]any:
+		if kind, _ := c["type"].(string); kind == "tool_result" {
+			return true
+		}
+	}
+	return false
 }
 
 // newestUserText returns the text of the last user message.

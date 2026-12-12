@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 // Server is the stub's HTTP handler. It logs every model request as one JSON
@@ -24,6 +26,14 @@ type Server struct {
 
 	mu      sync.Mutex
 	logFile *os.File
+
+	// seq numbers response ids, so two tool uses never share an id.
+	seq atomic.Uint64
+}
+
+// nextID returns a unique id with the given prefix.
+func (s *Server) nextID(prefix string) string {
+	return fmt.Sprintf("%s_%d", prefix, s.seq.Add(1))
 }
 
 // NewServer opens the request log for appending.
@@ -100,7 +110,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}()
 		}
 		return
-	case r.Method == http.MethodPost && (r.URL.Path == "/v1/responses" || r.URL.Path == "/v1/chat/completions"):
+	case r.Method == http.MethodPost && (r.URL.Path == "/v1/responses" || r.URL.Path == "/v1/chat/completions" || r.URL.Path == "/v1/messages"):
 		s.handleModel(w, r)
 		return
 	}
@@ -135,11 +145,101 @@ func (s *Server) handleModel(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if r.URL.Path == "/v1/responses" {
+	switch r.URL.Path {
+	case "/v1/responses":
 		s.answerResponses(w, &req, decision)
+	case "/v1/messages":
+		s.answerMessages(w, &req, decision)
+	default:
+		s.answerChat(w, &req, decision)
+	}
+}
+
+// answerMessages answers the Anthropic Messages API, which Claude Code speaks.
+// It streams the Anthropic event sequence when the request asks for streaming
+// and otherwise returns the same message as one JSON object.
+func (s *Server) answerMessages(w http.ResponseWriter, req *Request, d Decision) {
+	stream := req.Stream != nil && *req.Stream
+	model := req.Model
+	if model == "" {
+		model = "stub-model"
+	}
+	id := s.nextID("msg_stub")
+	stopReason := "end_turn"
+	toolID := ""
+	if d.Tool {
+		stopReason = "tool_use"
+		toolID = s.nextID("toolu_stub")
+	}
+	if !stream {
+		w.Header().Set("content-type", "application/json")
+		var content []any
+		if d.Tool {
+			content = []any{map[string]any{
+				"type": "tool_use", "id": toolID, "name": d.Name,
+				"input": json.RawMessage(d.Arguments),
+			}}
+		} else {
+			content = []any{map[string]any{"type": "text", "text": d.Text}}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id": id, "type": "message", "role": "assistant", "model": model,
+			"content": content, "stop_reason": stopReason, "stop_sequence": nil,
+			"usage": map[string]int{"input_tokens": 1, "output_tokens": 1},
+		})
 		return
 	}
-	s.answerChat(w, &req, decision)
+	w.Header().Set("content-type", "text/event-stream")
+	w.Header().Set("cache-control", "no-cache")
+	w.Header().Set("connection", "keep-alive")
+	flusher, _ := w.(http.Flusher)
+	emit := func(event string, payload map[string]any) {
+		payload["type"] = event
+		data, _ := json.Marshal(payload)
+		_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, data)
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}
+	emit("message_start", map[string]any{"message": map[string]any{
+		"id": id, "type": "message", "role": "assistant", "model": model,
+		"content": []any{}, "stop_reason": nil, "stop_sequence": nil,
+		"usage": map[string]int{"input_tokens": 1, "output_tokens": 0},
+	}})
+	if d.Tool {
+		emit("content_block_start", map[string]any{"index": 0, "content_block": map[string]any{
+			"type": "tool_use", "id": toolID, "name": d.Name, "input": map[string]any{},
+		}})
+		// Send the input in two chunks, as a real provider streams it, so a
+		// client must concatenate the partial_json values to get the object.
+		// Split on a rune boundary, or a multibyte character would be broken
+		// and json.Marshal would replace its bytes with U+FFFD.
+		mid := len(d.Arguments) / 2
+		for mid < len(d.Arguments) && !utf8.RuneStart(d.Arguments[mid]) {
+			mid++
+		}
+		for _, chunk := range []string{d.Arguments[:mid], d.Arguments[mid:]} {
+			if chunk == "" {
+				continue
+			}
+			emit("content_block_delta", map[string]any{"index": 0, "delta": map[string]any{
+				"type": "input_json_delta", "partial_json": chunk,
+			}})
+		}
+	} else {
+		emit("content_block_start", map[string]any{"index": 0, "content_block": map[string]any{
+			"type": "text", "text": "",
+		}})
+		emit("content_block_delta", map[string]any{"index": 0, "delta": map[string]any{
+			"type": "text_delta", "text": d.Text,
+		}})
+	}
+	emit("content_block_stop", map[string]any{"index": 0})
+	emit("message_delta", map[string]any{
+		"delta": map[string]any{"stop_reason": stopReason, "stop_sequence": nil},
+		"usage": map[string]int{"output_tokens": 1},
+	})
+	emit("message_stop", map[string]any{})
 }
 
 func (s *Server) answerResponses(w http.ResponseWriter, req *Request, d Decision) {
