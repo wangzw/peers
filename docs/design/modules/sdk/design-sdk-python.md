@@ -147,14 +147,15 @@ The distribution is a pure-Python wheel (`py3-none-any`) and a source distributi
 sdk/python/
 ├── pyproject.toml
 ├── requirements-dev.txt          # hash-pinned development tools
+├── update-requirements-dev.sh    # regenerates requirements-dev.txt
 ├── src/peers/
 │   ├── __init__.py               # the public API above
 │   ├── _version.py
 │   ├── _client.py  _agent.py  _delivery.py  _topics.py  _store.py
-│   ├── _errors.py  _status.py  _names.py
+│   ├── _errors.py  _status.py  _types.py  _operations.py  _names.py
 │   ├── _unicode_tables.py        # generated from Go's unicode and strconv, committed
 │   ├── testing.py                # FakeBroker for programs' tests
-│   ├── _localclient/             # selection, account check, connection, Hello, texts
+│   ├── _localclient/             # selection, account check, Hello and texts; _connection.py is the connection factory
 │   ├── _localpb/                 # generated from local.proto, committed
 │   └── py.typed
 └── tests/                        # unit tests, with a fake Local server in grpclib
@@ -215,7 +216,7 @@ The SDK's unit tests check the credential read on macOS, where the conformance s
 
 ### Timeouts, Cancellation and the Deadline Sent to the Broker
 
-A `timeout` becomes grpclib's per-call `timeout`, which grpclib sends as the `grpc-timeout` header, so the Broker computes its send budget from it as it does from a Go context's deadline ([broker](../design-broker.md) "Sending"). A call given no timeout sends no deadline. The SDK starts no timer of its own for a call; the bounds of [sdk](design-sdk.md) "Time Bounds" are kept with `asyncio.timeout`, and the waits between attempts with `asyncio.sleep`.
+A `timeout` becomes one absolute deadline, computed when the call enters and covering the whole call: the wait for the per-agent topic lock and every RPC of it, each RPC sending the remaining time as its `grpc-timeout` header, so the Broker computes its send budget from it as it does from a Go context's deadline ([broker](../design-broker.md) "Sending"). A call given no timeout sends no deadline and starts no timer. Once the Broker has accepted a join or a leave, the SDK's remembering, saving and notification ([sdk](design-sdk.md) store rules) are not bounded by that deadline, so a save that outlasts it does not turn an accepted change into a failure. The bounds of [sdk](design-sdk.md) "Time Bounds" are kept with `asyncio.timeout`, and the waits between attempts with `asyncio.sleep`.
 
 ### Dispatching Deliveries on the Event Loop
 
@@ -223,7 +224,7 @@ The dispatcher of a registration is one task that takes the queued deliveries in
 
 ### Store Calls
 
-Each agent has one store task that runs its store calls one at a time from a queue. A store call enqueued by an operation runs to its end even when the calling task is cancelled, which is how the contract's context without its cancellation is kept: a send cancelled after its request was written still has its record appended. `load_topics` runs inside `register` before the agent starts.
+Each agent has one store task that runs its store calls one at a time from a queue. A store call enqueued by an operation runs to its end even when the calling task is cancelled, which is how the contract's context without its cancellation is kept: a send cancelled after its request was written still has its record appended. The calls stay one at a time after `close`: a call made once the queue is closed waits on the same lock the store task runs under, so it never runs beside one. `load_topics` runs inside `register` before the agent starts.
 
 ### Applying the Name Rule
 
@@ -251,18 +252,18 @@ A client and its agents run on one event loop and are not thread-safe; a thread 
 
 ### Testing Support
 
-`peers.testing` offers `FakeBroker`, an async context manager that serves the local interface with grpclib's server on a Unix socket in a temporary directory short enough for a socket path, which it creates on entry and removes on exit; a test passes its `socket_path` to `Client`. It answers `Hello` with the SDK's protocol version; `next_agent()` returns each `RegisterAgent` stream in arrival order as a `FakeAgentConn`, on which the test reads upstream frames with `recv()` and answers with `complete`, `not_registered`, `changed`, `deliver`, `refuse` and `end`; each unary call is answered by a handler the test sets, recorded in order in `calls`; `stop()` and `restart()` end every stream and serve again on the same path. It runs in the test's own process, so the account check accepts it. It is part of the package's unstable API and imports grpclib's server only when it is imported.
+`peers.testing` offers `FakeBroker`, an async context manager that serves the local interface with grpclib's server on a Unix socket in a temporary directory short enough for a socket path, which it creates on entry and removes on exit; a test passes its `socket_path` to `Client`. It answers `Hello` with the SDK's protocol version; `next_agent()` returns each `RegisterAgent` stream in arrival order as a `FakeAgentConn`, on which the test reads upstream frames with `recv()` and answers with `complete`, `not_registered`, `changed`, `deliver`, `refuse`, `refuse_and_reset` and `end`, and sends the response headers before any event with `open_downstream`; `refuse_and_reset` reproduces the shape a Go gRPC server produces when it refuses before reading the request body, a trailers-only status followed by a stream reset; each unary call is answered by a handler the test sets, recorded in order in `calls`, where each `Call` records the method, the request and its `timeout` field, the remaining deadline in seconds when the request arrived or None when the caller gave none; `stop()` and `restart()` end every stream and serve again on the same path. It runs in the test's own process, so the account check accepts it. It is part of the package's unstable API and imports grpclib's server only when it is imported.
 
 ## Implementation Status
 
-| Capability | Status |
-|---|---|
-| Selection, account check, connection and `Hello` | Not implemented |
-| Registration, re-registration and backoff | Not implemented |
-| Delivery dispatch and reports | Not implemented |
-| Topic memory and restoration | Not implemented |
-| Typed operations, errors and the store | Not implemented |
-| Name rule and its generated tables | Not implemented |
-| Generated code and `make gen-check` | Not implemented |
-| `peers.testing` | Not implemented |
-| Distribution and publishing | Not implemented |
+| Capability | Status | Code |
+|---|---|---|
+| Selection, account check, connection and `Hello` | Implemented | `sdk/python/src/peers/_localclient/_connector.py` `Connector.connect`; `sdk/python/src/peers/_localclient/_connection.py` `CheckedChannel`; `sdk/python/src/peers/_localclient/_selection.py` `select_target` |
+| Registration, re-registration and backoff | Implemented | `sdk/python/src/peers/_agent.py` `Agent._run` |
+| Delivery dispatch and reports | Implemented | `sdk/python/src/peers/_delivery.py` `Dispatcher` |
+| Topic memory and restoration | Implemented | `sdk/python/src/peers/_topics.py` `TopicMemory` |
+| Typed operations, errors and the store | Implemented | `sdk/python/src/peers/_operations.py` `send`; `sdk/python/src/peers/_errors.py` `map_broker_error`; `sdk/python/src/peers/_store.py` `StoreQueue` |
+| Name rule and its generated tables | Implemented | `sdk/python/src/peers/_names.py` `check_name`; `sdk/python/src/peers/_unicode_tables.py` |
+| Generated code and `make gen-check` | Implemented | `sdk/python/src/peers/_localpb/`; `Makefile` `_gen-python` |
+| `peers.testing` | Implemented | `sdk/python/src/peers/testing.py` `FakeBroker` |
+| Distribution and publishing | Not implemented | |
