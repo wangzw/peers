@@ -659,7 +659,8 @@ jobs:
     # The slowest of the last 30 main runs took 148 s; empty module and build
     # caches leave it far below 40 minutes. The Python SDK checks took 31 s and
     # the credential test check under 1 s in the passing run 49019454412, and
-    # the step is bounded by the same job limit.
+    # the conformance suite in the host mode took 64 s in the passing run
+    # 49031486398; the steps are bounded by the same job limit.
     timeout-minutes: ${{ fromJSON(needs.runners.outputs.macos_service_timeout) }}
     steps:
       # The version 1 relay update test builds release 0.8.0 from its tag, so
@@ -760,6 +761,12 @@ jobs:
             echo "the two macOS credential tests must both pass; got $passed PASSED and $skipped SKIPPED" >&2
             exit 1
           fi
+      # The conformance suite's host mode runs every scenario its Python leg
+      # reaches on macOS, with the Python the setup step provides; the
+      # container-only scenarios skip with their stated reason.
+      - name: Run the conformance suite in the host mode
+        if: ${{ !cancelled() }}
+        run: make test-conformance CONFORMANCE_MODE=host
       - name: Clean up the user-level services
         if: always()
         run: |
@@ -836,9 +843,10 @@ jobs:
       # 48967712371, 48968795653, 48999545198), 48940697622 and 48968795653
       # started no e2e job because they changed documentation only; of the rest,
       # top-relay's slowest job took 187 s, less than any other shard's. The
-      # suite took 121 s on a warm image, so the 45-minute job timeout stays far
-      # from tight. The step writes its log beside the end-to-end log, where the
-      # scan and upload steps below already look.
+      # suite took 242 s with a cold image and 197 s on a warm one, so the
+      # 45-minute job timeout stays far from tight. The step writes its log
+      # beside the end-to-end log, where the scan and upload steps below already
+      # look.
       - name: Run the conformance suite
         if: matrix.shard == 'top-relay'
         shell: bash

@@ -632,9 +632,9 @@ _gen-python:
 # Run the cross-language conformance suite. CONFORMANCE_MODE,
 # CONFORMANCE_LANGUAGES and CONFORMANCE_PYTHON_WHEEL pass through unchanged
 # from the caller's environment or command line. The measured container-mode
-# run took 121 s on a warm image, so the timeout leaves room for a cold image
-# build; -count=1 forces a full run, and -v writes every scenario to the test
-# log.
+# run took 242 s with a cold image and 197 s on a warm one, with the Go and
+# Python drivers, so the timeout leaves room for a cold image build; -count=1
+# forces a full run, and -v writes every scenario to the test log.
 test-conformance:
 	+$(MAKE) --no-print-directory tmpdir-check
 	+$(MAKE) --no-print-directory gate-test-conformance

@@ -460,6 +460,9 @@ func TestConformancePythonBuildFailure(t *testing.T) {
 	if findLanguage(run.languages, "python") == nil {
 		t.Skip("CONFORMANCE_LANGUAGES does not include python, so this check is skipped")
 	}
+	if wheel := os.Getenv("CONFORMANCE_PYTHON_WHEEL"); wheel != "" {
+		t.Skipf("CONFORMANCE_PYTHON_WHEEL=%q installs a prebuilt wheel, so the broken sources are never built; unset it to exercise the build's failure path", wheel)
+	}
 	root, err := moduleRoot()
 	if err != nil {
 		t.Fatalf("locating the module root: %v", err)

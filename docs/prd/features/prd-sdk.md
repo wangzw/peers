@@ -145,8 +145,8 @@ Given storage by the program, the SDK MUST restore the agent's topics from it wh
 A Python program on Linux or macOS MUST be able to do through the Python SDK what `REQ-sdk-001` to `REQ-sdk-014` require of the Go SDK.
 
 - **Acceptance**: On Linux and on macOS, a Python program that depends only on the Python SDK exchanges messages with a Go SDK program. For each acceptance of `REQ-sdk-002` to `REQ-sdk-014`, a Python program that takes the same steps observes the same outcome as the Go program; on macOS this holds for every one of them except the choice between a user Broker and the system Broker in `REQ-sdk-002`.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/conformance/local_checks_test.go` `TestConformanceLocalChecks`; `test/conformance/selection_test.go` `TestConformanceSelection`; `test/conformance/reconnect_test.go` `TestConformanceReconnect`; `test/conformance/messaging_test.go` `TestConformanceMessaging`; `test/conformance/version_mismatch_test.go` `TestConformanceVersionMismatch`; `test/conformance/store_test.go` `TestConformanceStore`; `test/conformance/interop_test.go` `TestConformanceInterop`
 
 ### REQ-sdk-016
 
@@ -178,7 +178,7 @@ The Python and TypeScript SDKs MUST reach the Broker over its local interface th
 
 - **Acceptance**: With no `peers` command on the program's search path and no Go toolchain on the host, a program built on each of the Python and TypeScript SDKs registers an agent with a running Broker and exchanges messages, and neither installed package contains an executable or library built from Go.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/conformance/interop_test.go` `TestConformanceInterop`
 
 ### REQ-sdk-020
 
