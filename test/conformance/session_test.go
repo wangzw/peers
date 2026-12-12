@@ -87,7 +87,7 @@ func (s *scenario) StartDriver(lang *language, opts driverOptions) *driverHandle
 	if account == "" {
 		account = "conformance"
 	}
-	path := driverPath(lang, dir, "/usr/local/bin:/usr/bin:/bin")
+	path := driverPath(lang, dir, driverPathBase)
 	spec := launchSpec{
 		account: account,
 		home:    "/home/conformance",
@@ -152,6 +152,10 @@ func nonEmptyLines(text string) []string {
 	}
 	return lines
 }
+
+// driverPathBase is the runtime half of a driver's search path in the
+// container mode; it holds neither peers nor go.
+const driverPathBase = "/usr/local/bin:/usr/bin:/bin"
 
 // driverPath is the language's search path entries relative to its program
 // directory, followed by the runtime entries every driver gets; it holds
