@@ -1,6 +1,6 @@
 ---
 title: Pairing
-weight: 4
+weight: 5
 description: "Pairing lets two Brokers establish trust with a one-time key; each side then recognizes the other by its public-key fingerprint, with no certificate authority."
 ---
 

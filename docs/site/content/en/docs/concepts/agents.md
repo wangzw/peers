@@ -1,6 +1,6 @@
 ---
 title: Agents
-weight: 2
+weight: 1
 description: "An agent is a Claude Code, Codex or opencode session that enables the peers tools and registers with a local Broker; its name appears in its address, and its program decides when it registers and how it receives messages."
 ---
 

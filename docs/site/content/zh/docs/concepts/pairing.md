@@ -1,6 +1,6 @@
 ---
 title: 配对
-weight: 4
+weight: 5
 description: "配对让两个 Broker 用一次性密钥建立信任，此后各自凭对方的公钥指纹确认身份，全程没有证书颁发机构。"
 ---
 

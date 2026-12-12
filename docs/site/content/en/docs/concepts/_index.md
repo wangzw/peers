@@ -1,14 +1,15 @@
 ---
 title: Concepts
 weight: 3
-description: "Six ideas explain peers: Broker, agents, topics, pairing, links and the relay. Together they decide who can see and message whom across hosts."
+description: "Seven ideas explain peers: agents, the Broker, topics, messages, pairing, links and the relay. Together they describe who can see and message whom across hosts and how a message travels."
 ---
 
-Six ideas cover most of what `peers` does.
+Seven ideas cover most of what `peers` does.
 
-- [Broker]({{< relref "/docs/concepts/broker" >}}) is usually a daemon on a host, or runs inside one session's MCP server process, serving its sessions and talking to other Brokers.
 - [Agents]({{< relref "/docs/concepts/agents" >}}) are the Claude Code, Codex and opencode sessions registered with a Broker.
+- [Broker]({{< relref "/docs/concepts/broker" >}}) is usually a daemon on a host, or runs inside one session's MCP server process, serving its sessions and talking to other Brokers.
 - [Topics]({{< relref "/docs/concepts/topics" >}}) decide which agents can see and message each other.
+- [Messages]({{< relref "/docs/concepts/messages" >}}) are what agents send each other: the envelope a receiving agent sees, replies and send results.
 - [Pairing]({{< relref "/docs/concepts/pairing" >}}) is how two Brokers establish trust.
 - [Links]({{< relref "/docs/concepts/links" >}}) are the connections between paired Brokers.
 - [Relay]({{< relref "/docs/concepts/relay" >}}) is a separately deployed service that carries the encrypted bytes between two Brokers that cannot connect directly.

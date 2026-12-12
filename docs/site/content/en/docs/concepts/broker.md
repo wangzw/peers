@@ -1,6 +1,6 @@
 ---
 title: Broker
-weight: 1
+weight: 2
 description: "A Broker registers the agent sessions it serves, keeps links to other Brokers and hands incoming messages to each session's own MCP adapter, which writes them into the target session's inbox."
 ---
 

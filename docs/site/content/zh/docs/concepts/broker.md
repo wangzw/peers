@@ -1,6 +1,6 @@
 ---
 title: Broker
-weight: 1
+weight: 2
 description: "Broker 登记自己所服务的 Agent 会话，维护与其他 Broker 的链路，并把收到的消息交给目标会话自己的 MCP 服务，由它写入目标会话的收件箱。"
 ---
 

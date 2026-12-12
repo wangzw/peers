@@ -1,6 +1,6 @@
 ---
 title: Links
-weight: 5
+weight: 6
 description: "A link is the single long-lived connection between two paired Brokers; the dialer opens and reopens it, and it carries messages in both directions."
 ---
 

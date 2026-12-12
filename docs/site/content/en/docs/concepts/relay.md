@@ -1,6 +1,6 @@
 ---
 title: Relay
-weight: 6
+weight: 7
 description: "A relay is a separately deployed service that carries the encrypted bytes between two Brokers that cannot connect directly, such as when both hosts are behind NAT, without being able to read or alter them."
 ---
 

@@ -1,6 +1,6 @@
 ---
 title: Agent
-weight: 2
+weight: 1
 description: "Agent 是启用 peers 工具并向本机 Broker 注册的 Claude Code、Codex 或 opencode 会话；名字用在它的地址里，由哪种程序决定它何时登记、怎样收到消息。"
 ---
 

@@ -1,6 +1,6 @@
 ---
 title: 链路
-weight: 5
+weight: 6
 description: "链路是两个已配对 Broker 之间唯一的长期连接，由拨号方建立并在断开后重连，双向传递消息。"
 ---
 
