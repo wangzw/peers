@@ -1,0 +1,108 @@
+[build-system]
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "peers-sdk"
+dynamic = ["version"]
+description = "The peers SDK for Python programs: registration, messages, topics and the store over the local interface"
+readme = { text = "The peers SDK for Python programs. See https://wangzw.github.io/peers/ for the guide.", content-type = "text/plain" }
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: Apache Software License",
+  "Operating System :: MacOS",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Programming Language :: Python :: 3.15",
+  "Programming Language :: Python :: 3 :: Only",
+  "Typing :: Typed",
+]
+dependencies = [
+  "googleapis-common-protos>=1.76.0,<2",
+  "grpclib==0.4.9",
+  "protobuf>=7.37.0,<8",
+]
+
+[project.optional-dependencies]
+dev = [
+  "coverage==7.18.0",
+  "editables==0.6",
+  "grpcio-tools==1.86.0",
+  "hatchling==1.33.0",
+  "mypy==2.4.1",
+  "pip-audit==2.10.1",
+  "pip-tools==7.7.0",
+  "pytest==9.2.0",
+  "pytest-asyncio==1.5.0",
+  "pytest-cov==7.1.0",
+  "ruff==0.17.7",
+]
+
+[tool.hatch.version]
+path = "src/peers/_version.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/peers"]
+
+[tool.hatch.build]
+exclude = [
+  ".venv",
+  "**/__pycache__",
+  "dist",
+  ".coverage",
+  ".pytest_cache",
+  ".mypy_cache",
+  ".ruff_cache",
+  "htmlcov",
+]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 88
+extend-exclude = [
+  "src/peers/_localpb",
+  "src/peers/_unicode_tables.py",
+]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "ASYNC", "RUF"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+files = ["src", "tests"]
+
+[[tool.mypy.overrides]]
+module = ["google.protobuf.*", "google.rpc.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["peers._localpb.*"]
+ignore_errors = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+asyncio_default_test_loop_scope = "function"
+filterwarnings = ["error"]
+addopts = "-ra --strict-markers"
+
+[tool.coverage.run]
+source = ["peers"]
+omit = [
+  "*/peers/_localpb/*",
+  "*/peers/_unicode_tables.py",
+]
+
+[tool.coverage.report]
+fail_under = 90
+show_missing = true

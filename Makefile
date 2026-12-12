@@ -211,7 +211,7 @@ REFERENCE_PAGE_PKGS = $(shell go list -f '{{.ImportPath}} {{.Dir}}' ./... | whil
 # target was added.
 GOVULNCHECK_VERSION := v1.10.0
 
-.PHONY: gen gen-check lint e2e-shards-check release-notes-check archive-check third-party-check vulncheck proto-lint tmpdir-check test test-as-root test-realagent sdk-deps sdk-check sdk-vulncheck test-conformance e2e e2e-sharded e2e-darwin e2e-darwin-system cover-report cover-check docs-check check test-scope e2e-scope check-scope site site-check release-check _gen _gen-check _lint _e2e-shards-check _release-notes-check _archive-check _third-party-check _vulncheck _proto-lint _test _test-as-root _test-realagent _sdk-deps _sdk-check _sdk-vulncheck _test-conformance _e2e _e2e-sharded _cover-report _cover-check _e2e-darwin _e2e-darwin-system _docs-check _site-check _release-check _test-scope _e2e-scope _check-scope _check
+.PHONY: gen gen-check lint e2e-shards-check release-notes-check archive-check third-party-check vulncheck proto-lint tmpdir-check test test-as-root test-realagent sdk-deps sdk-check sdk-vulncheck test-conformance e2e e2e-sharded e2e-darwin e2e-darwin-system cover-report cover-check docs-check check test-scope e2e-scope check-scope site site-check release-check _gen _gen-check _lint _e2e-shards-check _release-notes-check _archive-check _third-party-check _vulncheck _proto-lint _test _test-as-root _test-realagent _sdk-deps _sdk-check _sdk-vulncheck _sdk-deps-python _sdk-check-python _sdk-vulncheck-python _gen-python _test-conformance _e2e _e2e-sharded _cover-report _cover-check _e2e-darwin _e2e-darwin-system _docs-check _site-check _release-check _test-scope _e2e-scope _check-scope _check
 
 # Regenerate the committed generated artifacts: the protobuf code with buf and
 # the man pages from the cobra command tree. Generated Go code is committed next
@@ -223,9 +223,11 @@ gen:
 	+$(MAKE) --no-print-directory gate-gen
 
 _gen:
+	+$(MAKE) --no-print-directory _sdk-deps
 	buf generate
 	bash scripts/gen-man.sh
 	go run ./scripts/gen-sdk-unicode -python sdk/python/src/peers/_unicode_tables.py
+	+$(MAKE) --no-print-directory _gen-python
 
 # Regenerate the artifacts and fail when the working tree does not already
 # contain exactly that output. scripts/gen-check.sh owns the comparison: it
@@ -237,6 +239,7 @@ gen-check:
 	+$(MAKE) --no-print-directory gate-gen-check
 
 _gen-check:
+	+$(MAKE) --no-print-directory _sdk-deps
 	go run ./scripts/tempdir-run -env GEN_CHECK_DIR -- bash scripts/gen-check.sh
 
 # Format, static analysis, shell script lint, module tidiness and the module
@@ -514,10 +517,18 @@ test-realagent:
 _test-realagent:
 	go test -tags realagent -timeout 40m -count=1 -v ./test/realagent/
 
-# The SDK languages whose recipes exist, in run order. The value is empty here;
-# the "Python SDK" unit adds python and "TypeScript SDK with its native addon"
-# adds typescript. override keeps a command-line value from shortening the list.
-override SDK_LANGUAGES =
+# The SDK languages whose recipes exist, in run order. The "Python SDK" unit
+# adds python and "TypeScript SDK with its native addon" adds typescript.
+# override keeps a command-line value from shortening the list.
+override SDK_LANGUAGES = python
+
+# The Python interpreter sdk-deps builds sdk/python/.venv with. It must be
+# Python 3.11 or later, the SDK's minimum.
+PYTHON ?= python3
+
+# Where the Python SDK's generated local interface code lands. gen-check points
+# it at a scratch directory to compare.
+PYTHON_GEN_DIR ?= sdk/python/src/peers/_localpb
 
 # Install the development dependencies of each SDK language listed in
 # SDK_LANGUAGES from its lock file. With no language listed it prints one line
@@ -548,6 +559,65 @@ sdk-vulncheck:
 
 _sdk-vulncheck:
 	@if [ -z '$(strip $(SDK_LANGUAGES))' ]; then echo "sdk-vulncheck: no SDK language is listed in SDK_LANGUAGES"; else for lang in $(SDK_LANGUAGES); do $(MAKE) --no-print-directory _sdk-vulncheck-$$lang || exit $$?; done; fi
+
+# Build sdk/python/.venv with $(PYTHON), install every version
+# requirements-dev.txt pins by hash, and install the SDK editable. It does
+# nothing when the venv matches both files and the interpreter's version, and
+# recreates the venv with --clear when either changes (never by removing it).
+# A stamp in the venv holds the two file hashes and the interpreter's version.
+_sdk-deps-python:
+	@set -e; \
+	py='$(PYTHON)'; \
+	if ! version=$$("$$py" -c 'import platform; print(platform.python_version())' 2>/dev/null); then \
+		echo "sdk-deps-python: $(PYTHON) is not a usable Python interpreter" >&2; exit 1; \
+	fi; \
+	if ! "$$py" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)'; then \
+		echo "sdk-deps-python: $(PYTHON) is Python $$version, but Python 3.11 or later is required" >&2; exit 1; \
+	fi; \
+	req_hash=$$("$$py" -c 'import hashlib; print(hashlib.sha256(open("sdk/python/requirements-dev.txt", "rb").read()).hexdigest())'); \
+	proj_hash=$$("$$py" -c 'import hashlib; print(hashlib.sha256(open("sdk/python/pyproject.toml", "rb").read()).hexdigest())'); \
+	py_version=$$("$$py" -c 'import sys; print(sys.version)'); \
+	want="$$req_hash $$proj_hash $$py_version"; \
+	if [ -f sdk/python/.venv/.sdk-stamp ] && [ -x sdk/python/.venv/bin/python ] && [ "$$(cat sdk/python/.venv/.sdk-stamp)" = "$$want" ]; then \
+		echo "sdk-deps-python: sdk/python/.venv matches the lock file and interpreter"; \
+	else \
+		"$$py" -m venv --clear sdk/python/.venv; \
+		PIP_DISABLE_PIP_VERSION_CHECK=1 sdk/python/.venv/bin/python -m pip install --quiet --require-hashes -r sdk/python/requirements-dev.txt; \
+		PIP_DISABLE_PIP_VERSION_CHECK=1 sdk/python/.venv/bin/python -m pip install --quiet --no-build-isolation --no-deps --editable sdk/python; \
+		printf '%s\n' "$$want" > sdk/python/.venv/.sdk-stamp; \
+	fi
+
+# Run the Python SDK's static checks and unit tests with the venv's tools.
+# pytest turns every warning into an error and fails under 90% line coverage
+# of the package, generated code excluded.
+_sdk-check-python:
+	@set -e; cd sdk/python; \
+	.venv/bin/ruff check src tests; \
+	.venv/bin/ruff format --check src tests; \
+	.venv/bin/mypy --strict src tests; \
+	.venv/bin/pytest --cov=peers --cov-report=term-missing --cov-fail-under=90
+
+# Scan the pinned Python dependencies for known vulnerabilities.
+_sdk-vulncheck-python: _sdk-deps-python
+	@set -e; cd sdk/python; \
+	.venv/bin/pip-audit --require-hashes --disable-pip -r requirements-dev.txt
+
+# Generate the Python SDK's local interface code from
+# pkg/peers/localpb/local.proto into PYTHON_GEN_DIR with the venv's protoc, and
+# rewrite the generated client's import of its messages to a package-relative
+# one. The whole directory is generated, __init__.py included.
+_gen-python:
+	mkdir -p $(PYTHON_GEN_DIR)
+	sdk/python/.venv/bin/python -m grpc_tools.protoc \
+		-I pkg/peers/localpb \
+		-I "$$(sdk/python/.venv/bin/python -c 'import grpc_tools, os; print(os.path.join(os.path.dirname(grpc_tools.__file__), "_proto"))')" \
+		--python_out=$(PYTHON_GEN_DIR) \
+		--pyi_out=$(PYTHON_GEN_DIR) \
+		--grpclib_python_out=$(PYTHON_GEN_DIR) \
+		--plugin=protoc-gen-grpclib_python=sdk/python/.venv/bin/protoc-gen-grpclib_python \
+		pkg/peers/localpb/local.proto
+	sdk/python/.venv/bin/python -c 'import pathlib, sys; p = pathlib.Path(sys.argv[1]); p.write_text(p.read_text().replace("import local_pb2\n", "from . import local_pb2\n", 1))' $(PYTHON_GEN_DIR)/local_grpc.py
+	printf '%s\n' '# Generated by make gen from pkg/peers/localpb/local.proto. Do not edit.' '"""Generated messages and the grpclib client of the local interface."""' > $(PYTHON_GEN_DIR)/__init__.py
 
 # Run the cross-language conformance suite. CONFORMANCE_MODE and
 # CONFORMANCE_LANGUAGES pass through unchanged from the caller's environment or
