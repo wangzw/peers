@@ -211,7 +211,7 @@ REFERENCE_PAGE_PKGS = $(shell go list -f '{{.ImportPath}} {{.Dir}}' ./... | whil
 # target was added.
 GOVULNCHECK_VERSION := v1.10.0
 
-.PHONY: gen gen-check lint e2e-shards-check release-notes-check archive-check third-party-check vulncheck proto-lint tmpdir-check test test-as-root test-realagent demo sdk-deps sdk-check sdk-vulncheck sdk-version test-conformance e2e e2e-sharded e2e-darwin e2e-darwin-system cover-report cover-check docs-check check test-scope e2e-scope check-scope site site-check release-check _gen _gen-check _lint _e2e-shards-check _release-notes-check _archive-check _third-party-check _vulncheck _proto-lint _test _test-as-root _test-realagent _demo _sdk-deps _sdk-check _sdk-vulncheck _sdk-version _sdk-deps-python _sdk-check-python _sdk-vulncheck-python _sdk-deps-typescript _sdk-check-typescript _sdk-vulncheck-typescript _gen-python _test-conformance _e2e _e2e-sharded _cover-report _cover-check _e2e-darwin _e2e-darwin-system _docs-check _site-check _release-check _test-scope _e2e-scope _check-scope _check
+.PHONY: gen gen-check lint e2e-shards-check release-notes-check archive-check third-party-check vulncheck proto-lint tmpdir-check test test-as-root test-realagent demo sdk-deps sdk-check sdk-vulncheck sdk-version sdk-prebuild test-conformance e2e e2e-sharded e2e-darwin e2e-darwin-system cover-report cover-check docs-check check test-scope e2e-scope check-scope site site-check release-check _gen _gen-check _lint _e2e-shards-check _release-notes-check _archive-check _third-party-check _vulncheck _proto-lint _test _test-as-root _test-realagent _demo _sdk-deps _sdk-check _sdk-vulncheck _sdk-version _sdk-prebuild _sdk-deps-python _sdk-check-python _sdk-vulncheck-python _sdk-deps-typescript _sdk-check-typescript _sdk-vulncheck-typescript _gen-python _test-conformance _e2e _e2e-sharded _cover-report _cover-check _e2e-darwin _e2e-darwin-system _docs-check _site-check _release-check _test-scope _e2e-scope _check-scope _check
 
 # Regenerate the committed generated artifacts: the protobuf code with buf and
 # the man pages from the cobra command tree. Generated Go code is committed next
@@ -570,6 +570,19 @@ _sdk-version:
 	@if [ -z '$(VERSION)' ]; then echo "usage: make sdk-version VERSION=vX.Y.Z" >&2; exit 2; fi
 	go run ./scripts/sdk-version -version '$(VERSION)'
 
+# Build the TypeScript SDK's native addon with prebuildify for the host's
+# platform and architecture into sdk/typescript/prebuilds/. It is not part of
+# make check.
+sdk-prebuild:
+	+$(MAKE) --no-print-directory tmpdir-check
+	+$(MAKE) --no-print-directory gate-sdk-prebuild
+
+_sdk-prebuild:
+	+$(MAKE) --no-print-directory _sdk-deps
+	@set -e; cd sdk/typescript; \
+	nodedir="$${npm_config_nodedir:-$$(node -p "require('node:path').resolve(process.execPath,'../../')")}"; \
+	npm_config_nodedir="$$nodedir" npm run build:addon
+
 # Build sdk/python/.venv with $(PYTHON), install every version
 # requirements-dev.txt pins by hash, and install the SDK editable. It does
 # nothing when the venv matches both files and the interpreter's version, and
@@ -639,7 +652,8 @@ _sdk-deps-typescript:
 		printf '%s\n' "$$want" > node_modules/.sdk-stamp; \
 	fi
 
-# Run the TypeScript SDK's static checks and unit tests.
+# Run the TypeScript SDK's static checks and unit tests, building the native
+# addon into build/ from the package root first.
 _sdk-check-typescript:
 	@set -e; cd sdk/typescript; \
 	node --version; \
@@ -649,6 +663,8 @@ _sdk-check-typescript:
 	node_modules/.bin/tsc --noEmit; \
 	node_modules/.bin/tsc --noEmit -p tsconfig.test.json; \
 	node_modules/.bin/eslint .; \
+	nodedir="$${npm_config_nodedir:-$$(node -p "require('node:path').resolve(process.execPath,'../../')")}"; \
+	npm_config_nodedir="$$nodedir" node_modules/.bin/node-gyp rebuild --nodedir="$$nodedir"; \
 	node_modules/.bin/vitest run --coverage --reporter=verbose
 
 # Scan the pinned TypeScript runtime dependencies for known vulnerabilities.

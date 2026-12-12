@@ -24,6 +24,8 @@
     "x64",
     "arm64"
   ],
+  "gypfile": false,
+  "//": "The overrides entry pins tar 8.0.2, the first release that fixes the tar advisories npm audit reports through node-gyp, among them GHSA-7c32-79xj-j3jp; node-gyp's declared range ^7.5.7 does not admit it. tar 8's extract takes an options object, not the stream node-gyp passes, so node-gyp cannot download Node.js headers through it: every node-gyp and prebuildify run must set nodedir to the headers of the Node.js installation it builds against.",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
@@ -42,12 +44,17 @@
   ],
   "scripts": {
     "build": "tsc",
+    "build:addon": "npm_config_nodedir=${npm_config_nodedir:-$(node -p \"require('node:path').resolve(process.execPath,'../../')\")} prebuildify --napi --strip --name peers",
     "prepack": "npm run build"
+  },
+  "overrides": {
+    "tar": "8.0.2"
   },
   "dependencies": {
     "@bufbuild/protobuf": "2.17.0",
     "@connectrpc/connect": "2.4.1",
-    "@connectrpc/connect-node": "2.4.1"
+    "@connectrpc/connect-node": "2.4.1",
+    "node-gyp-build": "4.8.4"
   },
   "devDependencies": {
     "@bufbuild/protoc-gen-es": "2.17.0",
@@ -55,6 +62,8 @@
     "@types/node": "22.20.8",
     "@vitest/coverage-v8": "5.1.2",
     "eslint": "10.16.0",
+    "node-gyp": "13.1.0",
+    "prebuildify": "6.0.1",
     "typescript": "6.0.3",
     "typescript-eslint": "8.74.0",
     "vitest": "5.1.2"
