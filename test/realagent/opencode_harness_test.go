@@ -332,22 +332,31 @@ func (h *opencodeHarness) SetControl(body string) {
 	}
 }
 
-// WaitStubContains waits for the stub's request log to contain text.
+// WaitStubContains waits for an answered model request's body in the stub's
+// log to contain text.
 func (h *opencodeHarness) WaitStubContains(text string, timeout time.Duration) {
 	h.t.Helper()
 	driver.WaitFor(h.t, timeout, "the stub's request log to contain "+text, func() (bool, error) {
-		data, err := os.ReadFile(h.stubLogPath)
-		return err == nil && strings.Contains(string(data), text), nil
+		for _, entry := range readJSONLines(h.t, h.stubLogPath) {
+			if entry["kind"] != "request" || !logStatusOK(entry) {
+				continue
+			}
+			body, err := json.Marshal(entry["body"])
+			if err == nil && strings.Contains(string(body), text) {
+				return true, nil
+			}
+		}
+		return false, nil
 	})
 }
 
 // toolMessages returns the content of every chat tool-result message in the
-// stub's log, across all logged requests.
+// stub's log, across the requests the stub answered.
 func (h *opencodeHarness) toolMessages() []string {
 	h.t.Helper()
 	var out []string
 	for _, entry := range readJSONLines(h.t, h.stubLogPath) {
-		if entry["kind"] != "request" {
+		if entry["kind"] != "request" || !logStatusOK(entry) {
 			continue
 		}
 		body, ok := entry["body"].(map[string]any)

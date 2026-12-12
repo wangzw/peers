@@ -318,6 +318,141 @@ func TestOneLogLinePerRequest(t *testing.T) {
 	}
 }
 
+// TestRequestLogCoversEveryRequest checks that the request log records an
+// answered model request with its query, an answered /v1/models probe, an
+// unserved path inside and outside /v1 with its query, and a non-JSON body as a
+// request-error line, and that the harness endpoints stay out of the log.
+func TestRequestLogCoversEveryRequest(t *testing.T) {
+	stub := startStub(t, "")
+
+	if status, _, out := stub.postMessages(t, "/v1/messages?beta=true", anthropicMessagesBody("logged", nil, false)); status != http.StatusOK {
+		t.Fatalf("POST /v1/messages?beta=true: status = %d, body = %s", status, out)
+	}
+	resp, err := http.Get(stub.url + "/v1/models")
+	if err != nil {
+		t.Fatalf("GET /v1/models: %v", err)
+	}
+	_ = resp.Body.Close()
+	if status, _, out := stub.postMessages(t, "/v1/messages/count_tokens?x=1", anthropicMessagesBody("count", nil, false)); status != http.StatusNotFound {
+		t.Fatalf("POST /v1/messages/count_tokens: status = %d, body = %s, want 404", status, out)
+	}
+	resp, err = http.Get(stub.url + "/api/x?y=1")
+	if err != nil {
+		t.Fatalf("GET /api/x: %v", err)
+	}
+	_ = resp.Body.Close()
+	rawReq, err := http.NewRequest(http.MethodPost, stub.url+"/v1/messages?bad=1", strings.NewReader("not json"))
+	if err != nil {
+		t.Fatalf("building the non-JSON request: %v", err)
+	}
+	resp, err = http.DefaultClient.Do(rawReq)
+	if err != nil {
+		t.Fatalf("POST /v1/messages?bad=1: %v", err)
+	}
+	_ = resp.Body.Close()
+	resp, err = http.Post(stub.url+"/api/x?z=1", "application/json", strings.NewReader("not json"))
+	if err != nil {
+		t.Fatalf("POST /api/x?z=1: %v", err)
+	}
+	_ = resp.Body.Close()
+	// The harness's own endpoints are excluded by README.
+	resp, err = http.Get(stub.url + "/__health")
+	if err != nil {
+		t.Fatalf("GET /__health: %v", err)
+	}
+	_ = resp.Body.Close()
+	resp, err = http.Post(stub.url+"/__control", "application/json", strings.NewReader(`{"shutdown":false}`))
+	if err != nil {
+		t.Fatalf("POST /__control: %v", err)
+	}
+	_ = resp.Body.Close()
+
+	lines := readLogLines(t, stub.logPath)
+	want := []struct {
+		kind, method, path, query string
+		status                    float64
+		body                      bool
+	}{
+		{kind: "request", method: http.MethodPost, path: "/v1/messages", query: "beta=true", status: http.StatusOK, body: true},
+		{kind: "request", method: http.MethodGet, path: "/v1/models", status: http.StatusOK},
+		{kind: "request", method: http.MethodPost, path: "/v1/messages/count_tokens", query: "x=1", status: http.StatusNotFound, body: true},
+		{kind: "request", method: http.MethodGet, path: "/api/x", query: "y=1", status: http.StatusNotFound},
+		{kind: "request-error", method: http.MethodPost, path: "/api/x", query: "z=1", status: http.StatusNotFound},
+		{kind: "request-error", method: http.MethodPost, path: "/v1/messages", query: "bad=1", status: http.StatusBadRequest},
+	}
+	for _, w := range want {
+		var matches []map[string]any
+		for _, entry := range lines {
+			query, _ := entry["query"].(string)
+			if entry["kind"] == w.kind && entry["method"] == w.method && entry["path"] == w.path && query == w.query {
+				matches = append(matches, entry)
+			}
+		}
+		if len(matches) != 1 {
+			t.Fatalf("%s %s %s?%s: %d log lines, want exactly one; log:\n%s", w.kind, w.method, w.path, w.query, len(matches), logText(lines))
+		}
+		if got := matches[0]["status"]; got != w.status {
+			t.Fatalf("%s %s?%s status = %v, want %v", w.kind, w.path, w.query, got, w.status)
+		}
+		if w.body {
+			if _, ok := matches[0]["body"].(map[string]any); !ok {
+				t.Fatalf("%s %s?%s carries no JSON body: %v", w.kind, w.path, w.query, matches[0])
+			}
+		}
+	}
+	for _, entry := range lines {
+		if entry["path"] == "/__health" || entry["path"] == "/__control" {
+			t.Fatalf("the harness endpoint %v is in the request log", entry["path"])
+		}
+	}
+	requests := 0
+	for _, entry := range lines {
+		if entry["kind"] == "request" || entry["kind"] == "request-error" {
+			requests++
+		}
+	}
+	if requests != len(want) {
+		t.Fatalf("request lines = %d, want %d (one per request); log:\n%s", requests, len(want), logText(lines))
+	}
+}
+
+// TestControlErrorLogsAnsweredStatus checks that a request answered 500 because
+// the control file is malformed logs status 500, the status actually answered,
+// beside its control-error line.
+func TestControlErrorLogsAnsweredStatus(t *testing.T) {
+	stub := startStub(t, "{not json")
+	status, _, out := stub.postMessages(t, "/v1/messages?ctl=1", anthropicMessagesBody("x", nil, false))
+	if status != http.StatusInternalServerError {
+		t.Fatalf("status = %d, body = %s, want 500", status, out)
+	}
+	var requests, controlErrors int
+	for _, entry := range readLogLines(t, stub.logPath) {
+		switch {
+		case entry["kind"] == "request" && entry["path"] == "/v1/messages" && entry["query"] == "ctl=1":
+			requests++
+			if entry["status"] != float64(http.StatusInternalServerError) {
+				t.Fatalf("the request line status = %v, want 500", entry["status"])
+			}
+		case entry["kind"] == "control-error":
+			controlErrors++
+		}
+	}
+	if requests != 1 || controlErrors != 1 {
+		t.Fatalf("request lines = %d and control-error lines = %d, want one of each", requests, controlErrors)
+	}
+}
+
+// logText renders a request log for a failure message.
+func logText(lines []map[string]any) string {
+	var b strings.Builder
+	for _, entry := range lines {
+		data, _ := json.Marshal(entry)
+		b.Write(data)
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
 func TestChatCompletionsToolCall(t *testing.T) {
 	stub := startStub(t, `{"rules": [{"when": "CALL_RECORD", "tool": {"match_name": "record", "arguments": {}}}]}`)
 	body := map[string]any{

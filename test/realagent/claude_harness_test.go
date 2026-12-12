@@ -3,8 +3,10 @@
 package realagent
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -259,6 +261,15 @@ func (h *claudeHarness) stubRequests() []map[string]any {
 	return out
 }
 
+// stubLog returns the raw request log for a failure message.
+func (h *claudeHarness) stubLog() string {
+	data, err := os.ReadFile(h.stubLogPath)
+	if err != nil {
+		return err.Error()
+	}
+	return strings.TrimSpace(string(data))
+}
+
 // claudeSessionRecord is the part of one session registry record the probe
 // reports. Claude Code writes the record under the session configuration
 // directory's sessions/ directory; the inbox socket path is its
@@ -360,8 +371,41 @@ func (h *claudeHarness) processEnvNames(pid string) []string {
 
 // startAgentLister starts a fake Claude Code sender on the same Broker, has it
 // join topic, and returns a function that lists the Broker's agents, which
-// include the real session's registration.
-func (h *claudeHarness) startAgentLister(topic string) func() mcpserver.ListAgentsOut {
+// include the real session's registration, together with the sender, whose
+// session lists the peer tools the MCP server offers.
+func (h *claudeHarness) startAgentLister(topic string) (func() mcpserver.ListAgentsOut, *sender) {
+	h.t.Helper()
+	s := h.startPeerSender(topic)
+	list := func() mcpserver.ListAgentsOut {
+		res := s.callOK("list_agents", nil)
+		var out mcpserver.ListAgentsOut
+		s.structured(res, &out)
+		return out
+	}
+	return list, s
+}
+
+// peerToolNames lists the tools the peers MCP server offers through the
+// sender's session, named as Claude Code names an MCP server's tools.
+func (h *claudeHarness) peerToolNames(s *sender) []string {
+	h.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	res, err := s.session.ListTools(ctx, nil)
+	if err != nil {
+		h.t.Fatalf("listing the peers MCP server's tools: %v", err)
+	}
+	names := make([]string, 0, len(res.Tools))
+	for _, tool := range res.Tools {
+		names = append(names, "mcp__peer__"+tool.Name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// startPeerSender starts a fake Claude Code sender on the Broker, waits until it
+// is registered, has it join topic, and returns it.
+func (h *claudeHarness) startPeerSender(topic string) *sender {
 	h.t.Helper()
 	h.buildPeers()
 	s := startSenderIn(h.t, h.c, "senderhome", "sender", "probe-sender", nil, nil)
@@ -369,11 +413,143 @@ func (h *claudeHarness) startAgentLister(topic string) func() mcpserver.ListAgen
 	if topic != "" {
 		s.callOK("join_topic", map[string]any{"name": topic})
 	}
-	return func() mcpserver.ListAgentsOut {
-		res := s.callOK("list_agents", nil)
-		var out mcpserver.ListAgentsOut
-		s.structured(res, &out)
-		return out
+	return s
+}
+
+// SetControl replaces the stub's script. The file is replaced in one rename,
+// because the stub re-reads it while requests are in flight.
+func (h *claudeHarness) SetControl(body string) {
+	h.t.Helper()
+	tmp := h.controlPath + ".tmp"
+	if err := os.WriteFile(tmp, []byte(body), 0o644); err != nil {
+		h.t.Fatalf("writing the control file: %v", err)
+	}
+	if err := os.Rename(tmp, h.controlPath); err != nil {
+		h.t.Fatalf("replacing the control file: %v", err)
+	}
+}
+
+// isModelRequest reports whether a log entry is an answered POST /v1/messages.
+func isModelRequest(entry map[string]any) bool {
+	status, ok := entry["status"].(float64)
+	return entry["kind"] == "request" && entry["method"] == "POST" && entry["path"] == "/v1/messages" && ok && status == http.StatusOK
+}
+
+// waitModelRequestAfter waits until the log holds a POST /v1/messages entry at
+// index before or later, and returns the earliest such entry.
+func (h *claudeHarness) waitModelRequestAfter(before int, timeout time.Duration) map[string]any {
+	h.t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		entries := h.stubRequests()
+		for i := before; i < len(entries); i++ {
+			if isModelRequest(entries[i]) {
+				return entries[i]
+			}
+		}
+		if time.Now().After(deadline) {
+			h.t.Fatalf("no /v1/messages request after log index %d within %s", before, timeout)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// waitModelRequestAfterContaining waits until a POST /v1/messages entry at index
+// before or later carries want, and returns the earliest such entry.
+func (h *claudeHarness) waitModelRequestAfterContaining(before int, want string, timeout time.Duration) map[string]any {
+	h.t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		entries := h.stubRequests()
+		for i := before; i < len(entries); i++ {
+			body, ok := entries[i]["body"].(map[string]any)
+			if !ok || !isModelRequest(entries[i]) {
+				continue
+			}
+			if strings.Contains(mustJSON(body), want) {
+				return entries[i]
+			}
+		}
+		if time.Now().After(deadline) {
+			h.t.Fatalf("no /v1/messages request after log index %d carried %q within %s", before, want, timeout)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// waitModelRequestWithToolResultAfter waits until a POST /v1/messages entry at
+// index before or later carries an Anthropic tool_result block, and returns the
+// earliest such entry.
+func (h *claudeHarness) waitModelRequestWithToolResultAfter(before int, timeout time.Duration) map[string]any {
+	h.t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		entries := h.stubRequests()
+		for i := before; i < len(entries); i++ {
+			body, ok := entries[i]["body"].(map[string]any)
+			if !ok || !isModelRequest(entries[i]) {
+				continue
+			}
+			if requestHasToolResult(body) {
+				return entries[i]
+			}
+		}
+		if time.Now().After(deadline) {
+			h.t.Fatalf("no /v1/messages request carried a tool result after log index %d within %s", before, timeout)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// requestCount returns how many answered model requests target path.
+func (h *claudeHarness) requestCount(path string) int {
+	h.t.Helper()
+	n := 0
+	for _, entry := range h.stubRequests() {
+		if entry["path"] == path && logStatusOK(entry) {
+			n++
+		}
+	}
+	return n
+}
+
+// requestHasToolResult reports whether an Anthropic Messages request body
+// carries a tool_result content block in any message.
+func requestHasToolResult(body map[string]any) bool {
+	messages, _ := body["messages"].([]any)
+	for _, raw := range messages {
+		message, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		content, _ := message["content"].([]any)
+		for _, part := range content {
+			if block, ok := part.(map[string]any); ok && block["type"] == "tool_result" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// waitAgentVisible waits until the sender sees the named agent in the Broker's
+// list, which requires a shared topic, and returns it.
+func waitAgentVisible(t *testing.T, s *sender, name string) mcpserver.AgentOut {
+	t.Helper()
+	deadline := time.Now().Add(60 * time.Second)
+	for {
+		res, err := s.call("list_agents", nil)
+		if err == nil && !res.IsError {
+			var out mcpserver.ListAgentsOut
+			s.structured(res, &out)
+			if agent, ok := findAgent(out, name); ok {
+				return agent
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the sender did not see %q within 60s", name)
+		}
+		time.Sleep(500 * time.Millisecond)
 	}
 }
 
@@ -386,6 +562,12 @@ func namesWithPrefix(names []string, prefix string) []string {
 		}
 	}
 	return out
+}
+
+// requestBody returns a logged request entry's body object.
+func requestBody(entry map[string]any) map[string]any {
+	body, _ := entry["body"].(map[string]any)
+	return body
 }
 
 // mustJSON encodes value for a probe log line, or returns "null".

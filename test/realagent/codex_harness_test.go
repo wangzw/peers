@@ -341,10 +341,21 @@ func (h *harness) sessionExists(session string) bool {
 	return ok
 }
 
-// StubLogContains reports whether the stub's request log contains text.
+// StubLogContains reports whether an answered model request's body in the
+// stub's log contains text. A request the stub answered with an error does not
+// count, so a 404 body cannot stand for the model's input.
 func (h *harness) StubLogContains(text string) bool {
-	data, err := os.ReadFile(h.stubLogPath)
-	return err == nil && strings.Contains(string(data), text)
+	h.t.Helper()
+	for _, entry := range h.readJSONLines(h.stubLogPath) {
+		if entry["kind"] != "request" || !logStatusOK(entry) {
+			continue
+		}
+		body, err := json.Marshal(entry["body"])
+		if err == nil && strings.Contains(string(body), text) {
+			return true
+		}
+	}
+	return false
 }
 
 // WaitStubContains waits for the stub's request log to contain text.
@@ -355,12 +366,12 @@ func (h *harness) WaitStubContains(text string, timeout time.Duration) {
 	})
 }
 
-// StubRequestBodyContains returns the request-body text of the first logged
+// StubRequestBodyContains returns the request-body text of the first answered
 // model request that contains want.
 func (h *harness) StubRequestBodyContains(want string) string {
 	h.t.Helper()
 	for _, entry := range h.readJSONLines(h.stubLogPath) {
-		if entry["kind"] != "request" {
+		if entry["kind"] != "request" || !logStatusOK(entry) {
 			continue
 		}
 		body, err := json.Marshal(entry["body"])

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -111,12 +112,21 @@ type requestEntry struct {
 	turnID   string
 }
 
-// requests returns every logged model request.
+// logStatusOK reports whether a request log entry is an answered request: the
+// stub writes status 200 for an answered model call, and a scenario's "the
+// model received the text" claim holds only for it. An entry with no status is
+// treated as answered.
+func logStatusOK(entry map[string]any) bool {
+	status, ok := entry["status"].(float64)
+	return !ok || status == http.StatusOK
+}
+
+// requests returns every logged model request that the stub answered.
 func (h *harness) requests() []requestEntry {
 	h.t.Helper()
 	var out []requestEntry
 	for _, entry := range h.readJSONLines(h.stubLogPath) {
-		if entry["kind"] != "request" {
+		if entry["kind"] != "request" || !logStatusOK(entry) {
 			continue
 		}
 		body, ok := entry["body"].(map[string]any)

@@ -63,6 +63,8 @@ type logLine struct {
 	Kind      string          `json:"kind"`
 	Method    string          `json:"method,omitempty"`
 	Path      string          `json:"path,omitempty"`
+	Query     string          `json:"query,omitempty"`
+	Status    int             `json:"status,omitempty"`
 	Address   string          `json:"address,omitempty"`
 	Port      int             `json:"port,omitempty"`
 	BodyBytes int             `json:"body_bytes,omitempty"`
@@ -85,18 +87,23 @@ func (s *Server) Log(entry logLine) {
 	}
 }
 
-// ServeHTTP routes the model's endpoints.
+// ServeHTTP routes the model's endpoints. It logs every incoming request
+// except the harness's own /__health and /__control traffic, so a scenario's
+// log shows every path the client tried, answered or not.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodGet && r.URL.Path == "/v1/models":
+		s.Log(logLine{Kind: "request", Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery, Status: http.StatusOK})
 		w.Header().Set("content-type", "application/json")
 		_, _ = io.WriteString(w, `{"object":"list","data":[{"id":"stub-model","object":"model","created":0,"owned_by":"stub"}]}`)
 		return
 	case r.Method == http.MethodGet && r.URL.Path == "/__health":
+		// The harness's own readiness probe; README excludes it from the log.
 		w.Header().Set("content-type", "application/json")
 		_, _ = io.WriteString(w, `{"ok":true}`)
 		return
 	case r.Method == http.MethodPost && r.URL.Path == "/__control":
+		// The harness's own control endpoint; README excludes it from the log.
 		var body struct {
 			Shutdown bool `json:"shutdown"`
 		}
@@ -114,26 +121,66 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleModel(w, r)
 		return
 	}
+	s.logUnhandled(r)
 	http.NotFound(w, r)
+}
+
+// logUnhandled records a request the stub does not serve, such as a token count
+// or a path outside /v1, so a scenario's request log shows every path the
+// client tried. It reads the body before the 404 answer consumes it; a body
+// that is not JSON is logged as request-error, as on an answered model path.
+func (s *Server) logUnhandled(r *http.Request) {
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 8<<20))
+	if err != nil {
+		raw = nil
+	}
+	entry := logLine{
+		Kind: "request", Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery,
+		Status: http.StatusNotFound, BodyBytes: len(raw),
+	}
+	if len(raw) > 0 {
+		if json.Valid(raw) {
+			entry.Body = raw
+		} else {
+			entry.Kind = "request-error"
+			var probe any
+			err := json.Unmarshal(raw, &probe)
+			entry.Detail = err.Error()
+		}
+	}
+	s.Log(entry)
 }
 
 func (s *Server) handleModel(w http.ResponseWriter, r *http.Request) {
 	raw, err := io.ReadAll(r.Body)
 	if err != nil {
+		s.Log(logLine{
+			Kind: "request-error", Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery,
+			Status: http.StatusBadRequest, BodyBytes: len(raw), Detail: "reading the request body: " + err.Error(),
+		})
 		http.Error(w, "reading the request body", http.StatusBadRequest)
 		return
 	}
 	var req Request
 	if err := json.Unmarshal(raw, &req); err != nil {
 		// A body that is not JSON still logs exactly one line (I12).
-		s.Log(logLine{Kind: "request-error", Method: r.Method, Path: r.URL.Path, BodyBytes: len(raw), Detail: err.Error()})
+		s.Log(logLine{
+			Kind: "request-error", Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery,
+			Status: http.StatusBadRequest, BodyBytes: len(raw), Detail: err.Error(),
+		})
 		http.Error(w, "parsing the request body", http.StatusBadRequest)
 		return
 	}
-	s.Log(logLine{Kind: "request", Method: r.Method, Path: r.URL.Path, BodyBytes: len(raw), Body: raw})
-	control, err := LoadControl(s.controlPath)
-	if err != nil {
-		s.Log(logLine{Kind: "control-error", Detail: err.Error()})
+	// Load the control first, so the logged status is the one answered: a
+	// malformed control file answers 500.
+	control, controlErr := LoadControl(s.controlPath)
+	status := http.StatusOK
+	if controlErr != nil {
+		status = http.StatusInternalServerError
+	}
+	s.Log(logLine{Kind: "request", Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery, Status: status, BodyBytes: len(raw), Body: raw})
+	if controlErr != nil {
+		s.Log(logLine{Kind: "control-error", Detail: controlErr.Error()})
 		http.Error(w, "reading the control file", http.StatusInternalServerError)
 		return
 	}

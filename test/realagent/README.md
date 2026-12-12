@@ -30,10 +30,11 @@ REALAGENT_PROBE_REPORT=/path/to/report.json go test -tags realagent -timeout 40m
 It also prints every finding as a `PROBE <key> = <json>` log line, so
 `REALAGENT_PROBE_REPORT` is optional.
 
-The Claude Code probe `TestClaudeReachesPromptOffline` and `TestClaudePeerMCP`
-answer which configuration lets a real Claude Code reach its prompt with no
-network and what the peer MCP server does there. It prints its answers as
-`PROBE` lines:
+The Claude Code probes answer what a real Claude Code does offline: start,
+`TestClaudeReachesPromptOffline`; the peer MCP server, `TestClaudePeerMCP`; one
+successful turn's requests, `TestClaudeTurnRequests`; and peer message delivery
+while idle and during a held tool call, `TestClaudeDelivery`. They print their
+answers as `PROBE` lines:
 
 ```
 go test -tags realagent -timeout 15m -v -run TestClaude ./test/realagent/
@@ -73,8 +74,8 @@ go test ./test/realagent/stubmodel/
   scenarios use to drive a second agent against a codex or opencode session.
 - `codex_test.go`, `codex_probe_test.go`, `codex_smoke_test.go`: the Codex
   scenarios, behind the `realagent` build tag.
-- `claude_probe_test.go`: the Claude Code start-up and peer MCP probe, behind the
-  same tag.
+- `claude_probe_test.go`: the Claude Code start-up, turn, delivery and peer MCP
+  probes, behind the same tag.
 - `opencode_smoke_test.go`: the opencode smoke scenario, behind the same tag.
 - `opencode_test.go`: the opencode requirement scenarios, behind the same tag.
 
@@ -152,20 +153,32 @@ answers 404, so the client estimates the token count.
 
 ### Request log line (I12)
 
-Every model request writes one line about the request itself: `request` when its
-body parses as JSON, or `request-error` when it does not.
+Every incoming request writes one line about the request itself, except the
+harness's own `/__health` and `/__control` traffic: `request` when its body
+parses as JSON or is empty, or `request-error` when it does not.
 
 ```json
-{"ts":"2026-12-09T15:04:05.123456789Z","kind":"request","method":"POST","path":"/v1/responses","body_bytes":512,"body":{...}}
+{"ts":"2026-12-09T15:04:05.123456789Z","kind":"request","method":"POST","path":"/v1/responses","query":"beta=true","status":200,"body_bytes":512,"body":{...}}
 ```
 
 - `ts`: UTC time with nanoseconds.
 - `kind`: `request`, or `request-error` for a body that is not JSON.
-- `method`, `path`: the HTTP request line.
+- `method`, `path`, `query`: the HTTP request line; `query` is the raw query
+  string and is omitted when empty.
+- `status`: the HTTP status the stub answers with.
 - `body_bytes`: the request body size, written on both kinds and omitted when
   zero.
 - `body`: the request body, parsed as JSON; only on `request`.
 - `detail`: why the body was not JSON; only on `request-error`.
+
+A request the stub does not serve is logged with status 404, whether or not its
+path starts with `/v1`, and its kind follows the same body rule (`request` for
+JSON or no body, `request-error` otherwise), so a scenario sees every path the
+client tried; an answered `GET /v1/models` is logged too.
+
+A test proves "the model received the text" by finding the text in the `body`
+of a `request` line with status 200. A request the stub answered with an error
+does not count.
 
 Two other kinds are not requests. `listening` is written once at startup with
 `address` and `port` (the chosen port when `-listen` ends in `:0`).
@@ -295,14 +308,24 @@ The `peer` MCP server is registered in user scope as
 `$CLAUDE_CONFIG_DIR/.claude.json`'s `mcpServers.peer` with
 `{"type":"stdio","command":"<peers>","args":["mcp","--agent-type","claude-code"]}`.
 It starts under the session with no approval prompt. Claude Code's tool search
-defers MCP tool definitions by default, so the first model request lists only its
-built-in tools; `ENABLE_TOOL_SEARCH=false` puts every `mcp__peer__*` tool in that
-request instead.
+defers MCP tool definitions by default. `TestClaudeToolSearchDefault` waits for
+the peers MCP server process and the session's registration, then records the
+first request with tool search on: it names no `mcp__peer__*` tool (PROBE
+`default_tool_search_mentions_peer_tool = false`) and marks
+`DeferredToolPlaceholder` with `defer_loading: true`; `ENABLE_TOOL_SEARCH=false`
+puts every `mcp__peer__*` tool in the first request instead.
 
 `list_agents` shows an agent only through a topic both sessions joined. The probe
 writes `.peers.yaml` in the workspace declaring a topic, so the session's adapter
 joins it at registration, and the fake sender joins the same topic before it
 lists.
+
+`TestClaudeDelivery` records the two shapes the delivery scenarios will rely on.
+A message delivered to an idle session is a `user` message carrying the
+`<cross-session-message from-name="…">` envelope. A message sent while a tool call
+is held arrives in the same request as the tool result, as a `system` message
+beginning "Another Claude session sent a message while you were working", not in
+a later turn.
 
 ## Container rules
 
