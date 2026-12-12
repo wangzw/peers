@@ -30,6 +30,15 @@ REALAGENT_PROBE_REPORT=/path/to/report.json go test -tags realagent -timeout 40m
 It also prints every finding as a `PROBE <key> = <json>` log line, so
 `REALAGENT_PROBE_REPORT` is optional.
 
+The Claude Code probe `TestClaudeReachesPromptOffline` and `TestClaudePeerMCP`
+answer which configuration lets a real Claude Code reach its prompt with no
+network and what the peer MCP server does there. It prints its answers as
+`PROBE` lines:
+
+```
+go test -tags realagent -timeout 15m -v -run TestClaude ./test/realagent/
+```
+
 The stub model's own unit tests start no program and run in `make test`:
 
 ```
@@ -47,17 +56,25 @@ go test ./test/realagent/stubmodel/
   service record at. It forwards a request to the real service or answers a
   refusal itself, and logs what it saw.
 - `codex.Dockerfile`: the Codex CLI image, `@openai/codex@0.175.0` pinned.
+- `claude.Dockerfile`: the Claude Code image, `@anthropic-ai/claude-code@2.1.332`
+  pinned, above the v2.1.224 floor of the agent messaging requirements, on
+  `node:22-bookworm-slim` pinned by digest.
 - `opencode.Dockerfile`: the opencode image, v2.5.0 from its GitHub release, the
   arm64 and x64 archives pinned by SHA-256.
 - `driver/`: the container and tmux driver shared by every program image.
 - `codex_harness_test.go`: the harness that starts a container, the stub and a
   Codex home, and reads the two JSON-lines logs.
+- `claude_harness_test.go`: the harness that starts a container, the stub and a
+  Claude Code configuration directory under the container home, with an optional
+  Broker and the peer MCP server.
 - `opencode_harness_test.go`: the harness that starts a container, the stub and
   isolated opencode `XDG_*` directories, and drives the TUI and its subcommands.
 - `peers_harness_test.go`: the Broker, relay and Claude Code sender helpers the
   scenarios use to drive a second agent against a codex or opencode session.
 - `codex_test.go`, `codex_probe_test.go`, `codex_smoke_test.go`: the Codex
   scenarios, behind the `realagent` build tag.
+- `claude_probe_test.go`: the Claude Code start-up and peer MCP probe, behind the
+  same tag.
 - `opencode_smoke_test.go`: the opencode smoke scenario, behind the same tag.
 - `opencode_test.go`: the opencode requirement scenarios, behind the same tag.
 
@@ -250,6 +267,42 @@ make a server private. The `REQ-agent-messaging-142` scenario scripts
 opencode's own `subagent` tool; the child session's `list_agents` call acts as
 the main session's agent, and a message to that agent reaches the main session's
 model.
+
+## The Claude Code image and configuration
+
+`claude.Dockerfile` installs `@anthropic-ai/claude-code@2.1.332` from npm, the
+`stable` tag when probe #757 ran on 2026-12-12 and above the v2.1.224 floor the
+agent messaging requirements state, on `node:22-bookworm-slim` pinned by digest.
+It adds `tmux` and `procps`, runs as the invoking account, and reaches no network
+at runtime.
+
+`claude_harness_test.go` gives each scenario its own container, `HOME` and
+`CLAUDE_CONFIG_DIR` under the container home, so nothing reads or writes the
+running account's `~/.claude` or `~/.claude.json`. The harness writes
+`$CLAUDE_CONFIG_DIR/.claude.json` with `hasCompletedOnboarding` set and the
+workspace's project entry marked `hasTrustDialogAccepted`, and `settings.json`
+with the theme; those answer the theme, security-notes and workspace-trust
+first-run dialogs. Authentication is `ANTHROPIC_AUTH_TOKEN` with a placeholder
+value plus `ANTHROPIC_BASE_URL` at the stub over plain `http://`; the token
+variable opens no dialog, while `ANTHROPIC_API_KEY` opens the "Do you want to use
+this API key?" prompt. `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`,
+`DISABLE_AUTOUPDATER=1` and `DISABLE_UPDATES=1` keep the offline container off
+updates and telemetry.
+
+The session is at its prompt when the footer shows `auto mode on`; the first-run
+screens replace it until they are answered, so the harness waits for that marker.
+The `peer` MCP server is registered in user scope as
+`$CLAUDE_CONFIG_DIR/.claude.json`'s `mcpServers.peer` with
+`{"type":"stdio","command":"<peers>","args":["mcp","--agent-type","claude-code"]}`.
+It starts under the session with no approval prompt. Claude Code's tool search
+defers MCP tool definitions by default, so the first model request lists only its
+built-in tools; `ENABLE_TOOL_SEARCH=false` puts every `mcp__peer__*` tool in that
+request instead.
+
+`list_agents` shows an agent only through a topic both sessions joined. The probe
+writes `.peers.yaml` in the workspace declaring a topic, so the session's adapter
+joins it at registration, and the fake sender joins the same topic before it
+lists.
 
 ## Container rules
 
