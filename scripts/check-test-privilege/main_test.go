@@ -4902,6 +4902,40 @@ func TestTypeScriptGuardComparisons(t *testing.T) {
 	}
 }
 
+// TestTypeScriptWrappedRootGuards checks a uid call wrapped in parentheses or
+// given a nullish fallback before its comparison with 0.
+func TestTypeScriptWrappedRootGuards(t *testing.T) {
+	cases := map[string]string{
+		"fallback":      "if ((process.getuid?.() ?? -1) !== 0) return;\n",
+		"parenthesized": "if ((process.getuid()) !== 0) { return; }\n",
+	}
+	for name, src := range cases {
+		t.Run(name, func(t *testing.T) {
+			if out := reportTypeScript(t, src); !hasRule(out, "root-guard") {
+				t.Fatalf("root-guard missing:\n%s", out)
+			}
+		})
+	}
+}
+
+// TestPythonVariableBeforeGeteuid checks that an identifier ending in 0 before
+// the comparison is not read as a literal 0 operand.
+func TestPythonVariableBeforeGeteuid(t *testing.T) {
+	const src = "import os\nimport pytest\n\ndef test_x():\n    if uid0 != os.geteuid():\n        pytest.skip(\"r\")\n"
+	if out := reportPython(t, src); hasRule(out, "root-guard") {
+		t.Fatalf("root-guard reported for a variable operand:\n%s", out)
+	}
+}
+
+// TestTypeScriptImportEqualsRequire checks the TypeScript
+// `import name = require(...)` child_process binding.
+func TestTypeScriptImportEqualsRequire(t *testing.T) {
+	const src = "import cp = require(\"node:child_process\");\ncp.execSync(\"sudo true\");\n"
+	if out := reportTypeScript(t, src); !hasRule(out, "sudo") {
+		t.Fatalf("sudo missing:\n%s", out)
+	}
+}
+
 func TestTypeScriptDefaultNamedImport(t *testing.T) {
 	const src = `import cp, { execSync } from "node:child_process";
 

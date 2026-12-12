@@ -1230,7 +1230,7 @@ func comparisonNearCall(text string, ops []string) (bool, bool) {
 		if close < 0 {
 			continue
 		}
-		if notRoot, ok := comparisonAfter(text, close+1, ops); ok {
+		if notRoot, ok := comparisonAfter(text, advancePastGroups(text, close+1), ops); ok {
 			return notRoot, true
 		}
 		chainStart := i
@@ -1248,6 +1248,47 @@ func comparisonNearCall(text string, ops []string) (bool, bool) {
 		i = close
 	}
 	return false, false
+}
+
+// advancePastGroups returns the position of the comparison operator after a uid
+// call, stepping over a `?? <literal>` fallback and the closing parentheses that
+// wrap the call.
+func advancePastGroups(text string, pos int) int {
+	for {
+		pos = langSkipInline(text, pos)
+		if pos+1 < len(text) && text[pos] == '?' && text[pos+1] == '?' {
+			pos = skipLangLiteral(text, langSkipInline(text, pos+2))
+			continue
+		}
+		if pos < len(text) && text[pos] == ')' {
+			pos++
+			continue
+		}
+		return pos
+	}
+}
+
+// skipLangLiteral returns the end of one literal token at pos: a signed number,
+// a keyword or identifier, or the masked span of a string literal.
+func skipLangLiteral(text string, pos int) int {
+	if pos < len(text) && (text[pos] == '-' || text[pos] == '+') {
+		pos++
+	}
+	switch {
+	case pos < len(text) && text[pos] >= '0' && text[pos] <= '9':
+		for pos < len(text) && (text[pos] >= '0' && text[pos] <= '9' || text[pos] == '.') {
+			pos++
+		}
+	case pos < len(text) && langIdentStart(text[pos]):
+		for pos < len(text) && langIdentPart(text[pos]) {
+			pos++
+		}
+	case pos < len(text) && text[pos] == langString:
+		for pos < len(text) && text[pos] == langString {
+			pos++
+		}
+	}
+	return pos
 }
 
 // comparisonAfter reads `op 0` after a geteuid call.
@@ -1284,7 +1325,7 @@ func comparisonBefore(text string, callStart int, ops []string) (bool, bool) {
 		if k < 0 || text[k] != '0' {
 			return false, false
 		}
-		if k > 0 && text[k-1] >= '0' && text[k-1] <= '9' {
+		if k > 0 && langIdentPart(text[k-1]) {
 			return false, false
 		}
 		return notRootReversedOp(op), true
