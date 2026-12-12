@@ -11,7 +11,7 @@ This document covers joining and leaving a [topic](../../glossary.md), the visib
 ### Out of Scope
 
 - topic administrators, invitations and approvals. Knowing the name is enough to join.
-- Broadcasting a message to an entire topic by a Broker; the Go SDK's topic send is one point-to-point send per member ([Go SDK](prd-sdk.md)).
+- Broadcasting a message to an entire topic by a Broker; the SDK's topic send is one point-to-point send per member ([SDK](prd-sdk.md)).
 - Visibility distinguished by peer. An agent in a topic is visible to every connected peer that has a member in that topic.
 
 ## Actors

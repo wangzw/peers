@@ -1,19 +1,20 @@
-# Go SDK
+# SDK
 
 ## Problem Statement
 
-A program other than a supported agent program, such as Claude Code, Codex or opencode, and the [command-line client](../../glossary.md) has no supported way to become an [adapter](../../glossary.md). A tool that wants its own agents to take part in peers, an [IM adapter](../../glossary.md) for example, can reach the [Broker](../../glossary.md) only by reimplementing the [local interface](../../glossary.md) and the adapter's runtime: registration, re-registration, delivery reports and topic restoration. The [SDK](../../glossary.md) is the supported way for such a program to take part.
+A program other than a supported agent program, such as Claude Code, Codex or opencode, and the [command-line client](../../glossary.md) has no supported way to become an [adapter](../../glossary.md). A tool that wants its own agents to take part in peers, an [IM adapter](../../glossary.md) for example, can reach the [Broker](../../glossary.md) only by reimplementing the [local interface](../../glossary.md) and the adapter's runtime: registration, re-registration, delivery reports and topic restoration. Such tools are written in Go, in Python and in TypeScript. The [SDK](../../glossary.md) is the supported way for such a program to take part, in each of these languages.
 
 ## Scope
 
-This document covers what a Go program outside this module can do through the SDK: select the Broker of its account, register agents, send and receive their messages, join and leave topics, list agents and topics, report status and name, and keep the state it chooses to persist. The general model of agents, adapters and delivery is in [Agent messaging](prd-agent-messaging.md); topics are in [Topic](prd-topics.md).
+This document covers what a program outside this repository, written in Go, in Python or in TypeScript on Node.js, can do through the SDK of its language: select the Broker of its account, register agents, send and receive their messages, join and leave topics, list agents and topics, report status and name, and keep the state it chooses to persist. `REQ-sdk-001` to `REQ-sdk-014` state what the Go SDK must do; `REQ-sdk-015` and `REQ-sdk-016` require the same of the Python and the TypeScript SDK. The general model of agents, adapters and delivery is in [Agent messaging](prd-agent-messaging.md); topics are in [Topic](prd-topics.md).
 
 ### Out of Scope
 
 - An embedded Broker run by the program.
 - Configuration, pairing, relay and other Broker administration.
 - A storage format or a default storage. Persistence is the program's.
-- Languages other than Go.
+- Languages other than Go, Python and TypeScript, and JavaScript runtimes other than Node.js.
+- Hosts other than Linux and macOS for the Python and TypeScript SDKs.
 - Broadcast by a Broker.
 - A stable API promise.
 
@@ -21,7 +22,7 @@ This document covers what a Go program outside this module can do through the SD
 
 | Actor | Authority |
 |---|---|
-| program | Runs under an operating-system account on a host that runs a Broker; registers agents and sends and receives on their behalf, with every agent's authority. |
+| program | Runs under an operating-system account on a host that runs a Broker, written in Go, Python or TypeScript; registers agents and sends and receives on their behalf, with every agent's authority. |
 | agent | A registration the program holds: joins and leaves topics, sends, receives, lists agents and topics, reports its status and name. |
 | Broker | Serves the local interface; derives each agent's identity from the caller's account, decides visibility and each send's result, and enforces the agent limits and permissions every agent has. |
 
@@ -139,12 +140,66 @@ Given storage by the program, the SDK MUST restore the agent's topics from it wh
 - **Status**: Implemented
 - **E2E test**: `test/e2e/sdk_test.go` `TestSDKSameHost`
 
+### REQ-sdk-015
+
+A Python program on Linux or macOS MUST be able to do through the Python SDK what `REQ-sdk-001` to `REQ-sdk-014` require of the Go SDK.
+
+- **Acceptance**: On Linux and on macOS, a Python program that depends only on the Python SDK exchanges messages with a Go SDK program. For each acceptance of `REQ-sdk-002` to `REQ-sdk-014`, a Python program that takes the same steps observes the same outcome as the Go program; on macOS this holds for every one of them except the choice between a user Broker and the system Broker in `REQ-sdk-002`.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-sdk-016
+
+A TypeScript or JavaScript program on Node.js on Linux or macOS MUST be able to do through the TypeScript SDK what `REQ-sdk-001` to `REQ-sdk-014` require of the Go SDK.
+
+- **Acceptance**: On Linux and on macOS, a Node.js program that depends only on the TypeScript SDK exchanges messages with a Go SDK program and with a Python SDK program. For each acceptance of `REQ-sdk-002` to `REQ-sdk-014`, a Node.js program that takes the same steps observes the same outcome as the Go program; on macOS this holds for every one of them except the choice between a user Broker and the system Broker in `REQ-sdk-002`.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-sdk-017
+
+Each release of peers MUST publish the Python SDK to the Python Package Index under the release's version.
+
+- **Acceptance**: After release `vX.Y.Z`, installing the Python SDK at version `X.Y.Z` from the Python Package Index succeeds on Linux and on macOS, and the installed package reports version `X.Y.Z`.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-sdk-018
+
+Each release of peers MUST publish the TypeScript SDK to the npm registry under the release's version.
+
+- **Acceptance**: After release `vX.Y.Z`, installing the TypeScript SDK at version `X.Y.Z` from the npm registry succeeds on Linux and on macOS, on x86-64 and on arm64, and the installed package reports version `X.Y.Z`.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-sdk-019
+
+The Python and TypeScript SDKs MUST reach the Broker over its local interface themselves, needing neither the `peers` command nor the Go SDK on the program's host.
+
+- **Acceptance**: With no `peers` command on the program's search path and no Go toolchain on the host, a program built on each of the Python and TypeScript SDKs registers an agent with a running Broker and exchanges messages, and neither installed package contains an executable or library built from Go.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-sdk-020
+
+For the same calls against the same Broker, the SDKs of all languages MUST give the program the same results: the same agent states, the same error codes, the same texts the SDK itself produces, the same results of a send for each outcome the receiving handler reaches, and the same store calls.
+
+- **Acceptance**: The same sequence of calls against the same running Broker, made through the Go, the Python and the TypeScript SDK, gives the program at each step the same agent state, the same error code, the same text the SDK itself produces, the same result of a send for each outcome the receiving handler reaches, and the same store calls in the same order. On Linux this holds for every step; on macOS for every step except the choice between a user Broker and the system Broker.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
 ## External Interface Requirements
 
-The SDK is the Go module `github.com/wangzw/peers`, the package `pkg/peers` and its subpackages. It speaks the local interface version negotiated at `Hello`. It is unstable: an incompatible change is allowed only in a minor release, is listed in the changelog and is never made in a patch release.
+The SDK is offered as:
+
+- Go: the module `github.com/wangzw/peers`, the package `pkg/peers` and its subpackages.
+- Python: the distribution `peers-sdk` on the Python Package Index, whose import package is `peers`.
+- TypeScript: the package `@wangzw/peers` on the npm registry, for Node.js, with type declarations.
+
+Each speaks the local interface version negotiated at `Hello`. Each is unstable: an incompatible change is allowed only in a minor release, is listed in the changelog and is never made in a patch release.
 
 ## Assumptions and Dependencies
 
 - The program runs on a host that runs a system or user Broker it may connect to; the SDK starts no Broker.
 - The SDK and the Broker speak the same local interface version (`REQ-broker-config-016`).
-- The program is built with a Go toolchain that satisfies the module's Go directive.
+- A Go program is built with a Go toolchain that satisfies the module's Go directive; a Python program runs on a Python interpreter, and a Node.js program on a Node.js runtime, that satisfies the version its SDK package declares.

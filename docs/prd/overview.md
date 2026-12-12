@@ -16,13 +16,13 @@ A person can list agents and send and receive messages through the [command-line
 
 Brokers that cannot reach each other pair and link through a relay, which carries the link's encrypted bytes and cannot read or alter them. A relay is installed and controlled as a [peers service](../glossary.md) through `peers-relay`, which also administers it on its host; its configuration is changed by editing its configuration file or with `peers-relay config set` (`REQ-relay-116`).
 
-A Go program outside this module becomes an adapter through the [SDK](../glossary.md), which registers its agents, carries their messages and topics, and leaves storage to the program.
+A program outside this repository, written in Go, Python or TypeScript, becomes an adapter through the [SDK](../glossary.md) of its language, which registers its agents, carries their messages and topics, and leaves storage to the program.
 
 At the configured interval, each running Broker, whether it runs as the Broker service, was started by hand or is an embedded Broker, and each running relay service check whether this project has a new official release on GitHub. When one is available, the terminal status output and the first tool result in a session show a hint naming `peers update`. The user runs `peers update` in a terminal, as the account that owns a user-level installation or as root for a system-level one; after confirmation, the command downloads, verifies and replaces the binary itself and restarts the running peers services of that level with the new version. Stopped services stay stopped, and the services of the other level are left as they are.
 
 ## Scope Boundary
 
-The system is responsible for registering local agents through adapters and naming them, the human channel's command-line client with its chat sessions, the local interface's support for an [IM adapter](../glossary.md), a Go [SDK](../glossary.md) through which a program becomes an adapter, topic membership, pairing between Brokers and encrypted links, directly or through a relay, the relay service itself, discovery of public Brokers and public topics, synchronous point-to-point text message delivery, the deployment forms of a Broker and the service scope of each, reading, writing and auditing of Broker configuration, and notification of new official releases of peers in the terminal and in a session, and their installation through `peers update` in the terminal, for the Broker service and the relay service.
+The system is responsible for registering local agents through adapters and naming them, the human channel's command-line client with its chat sessions, the local interface's support for an [IM adapter](../glossary.md), an [SDK](../glossary.md) in Go, Python and TypeScript through which a program becomes an adapter, topic membership, pairing between Brokers and encrypted links, directly or through a relay, the relay service itself, discovery of public Brokers and public topics, synchronous point-to-point text message delivery, the deployment forms of a Broker and the service scope of each, reading, writing and auditing of Broker configuration, and notification of new official releases of peers in the terminal and in a session, and their installation through `peers update` in the terminal, for the Broker service and the relay service.
 
 Brokers and adapters run on the users' hosts and are trusted; a relay is not, and the system's confidentiality and authentication do not depend on it.
 
@@ -37,7 +37,7 @@ Brokers and adapters run on the users' hosts and are trusted; a relay is not, an
 - Self-registration at a relay and administration of a relay over the network.
 - Obtaining a certificate for the relay from a certificate authority; a deployment that wants one puts a gateway in front of the relay.
 - Status reporting after delivery. Whether the receiver reads, processes or replies to a message is up to the receiving agent, and a reply is another message.
-- Broadcast by a Broker. Sending to several agents is done by the caller making one call per agent; the Go SDK's topic send makes those calls for its program.
+- Broadcast by a Broker. Sending to several agents is done by the caller making one call per agent; the SDK's topic send makes those calls for its program.
 - Transfer of files, session history and context. A message carries plain text only.
 - Send rate limiting and message loop detection; for a Claude Code session, the receiving side's inbound controls in Claude Code apply.
 - Interoperability with external A2A agents ([REF-a2a](../references.md)).
