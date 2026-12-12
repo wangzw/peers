@@ -137,6 +137,11 @@ jobs:
         with:
           go-version: "1.27.5"
           cache: true
+      # Pinned by commit. setup-python takes no cache input; without one the
+      # action caches nothing.
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.11.18"
       # Install the prebuilt releases instead of compiling from source with
       # go install. The versions are the ones this job installed before.
       - uses: bufbuild/buf-action@37ac33d8960807670a6e9719080e885197b09cc6 # v1.7.0
@@ -153,7 +158,7 @@ jobs:
       - name: Confirm shellcheck
         run: shellcheck --version
       - name: Run the lint and generation gates
-        run: make lint proto-lint gen-check
+        run: make lint proto-lint gen-check sdk-check
       # The shard table must cover every end-to-end package and top-level test
       # exactly once, so a new test cannot silently drop out of the gate. This
       # job is not on the end-to-end critical path, so the check runs here
@@ -388,6 +393,12 @@ jobs:
         with:
           go-version: "1.27.5"
           cache: true
+      # The newest Python line the SDK supports; setup-python has no cache
+      # input, and without one the action caches nothing.
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        if: ${{ needs.runners.outputs.docs_only != 'true' && (success() || failure()) }}
+        with:
+          python-version: "3.15.3"
       # scripts/docs-check.sh runs the document standards checker from this
       # skill path. The skill lives outside the repository, so fetch the pinned
       # commit into the per-account location the script reads. A failed clone or
@@ -495,6 +506,14 @@ jobs:
       - name: Scan the module graph for known vulnerabilities
         if: ${{ needs.runners.outputs.docs_only != 'true' && (success() || failure()) }}
         run: make vulncheck
+
+      # The SDK checks on the newest Python line.
+      - name: Run the SDK checks on the newest Python
+        if: ${{ needs.runners.outputs.docs_only != 'true' && (success() || failure()) }}
+        run: make sdk-check
+      - name: Scan the SDK lock files for known vulnerabilities
+        if: ${{ needs.runners.outputs.docs_only != 'true' && (success() || failure()) }}
+        run: make sdk-vulncheck
 
   # The macOS unit tests run as three jobs, one per part of the macos partition
   # in scripts/test-split/test-split.txt, so neither the serial
@@ -646,6 +665,11 @@ jobs:
         with:
           go-version: "1.27.5"
           cache: false
+      # The Python SDK's macOS checks read LOCAL_PEERCRED on a socket this job
+      # answers itself. setup-python has no cache input.
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.11.18"
       # This job keeps its own Go cache key, like the two test parts: a single
       # setup-go key let the jobs race to save it and fail with "Unable to
       # reserve cache".
@@ -707,6 +731,9 @@ jobs:
         if: ${{ !cancelled() && steps.build-system.outcome == 'success' }}
         run: |
           sudo -n env CI="$CI" PEERS_TEST_ACCOUNT="$(id -un)" PEERS_E2E_DARWIN_BIN_DIR="$PEERS_E2E_DARWIN_BIN_DIR" PATH=/usr/bin:/bin:/usr/sbin:/sbin "$PEERS_E2E_DARWIN_BIN_DIR/system.test" -test.v -test.count=1 -test.timeout=30m -test.parallel=1
+      - name: Run the Python SDK checks
+        if: ${{ !cancelled() }}
+        run: make sdk-check
       - name: Clean up the user-level services
         if: always()
         run: |
