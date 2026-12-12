@@ -140,17 +140,66 @@ func moduleDirsByPackage(rows []moduleRow, byDir map[string]*pkgInfo) map[string
 }
 
 // moduleRequirementIDs returns the requirement ids each module's design
-// document cites, with "through" and "to" ranges expanded.
+// document cites, with "through" and "to" ranges expanded. A row whose document
+// is the README of a module subdirectory takes the union of the ids cited by the
+// design-*.md files directly beside it.
 func moduleRequirementIDs(tree string, rows []moduleRow) (map[string][]string, error) {
 	out := map[string][]string{}
 	for _, row := range rows {
+		ids, err := moduleRowRequirementIDs(tree, row)
+		if err != nil {
+			return nil, err
+		}
+		out[row.name] = ids
+	}
+	return out, nil
+}
+
+// moduleRowRequirementIDs returns the ids one module row cites.
+func moduleRowRequirementIDs(tree string, row moduleRow) ([]string, error) {
+	if !moduleSubdirectory(row.doc) {
 		src, err := os.ReadFile(filepath.Join(tree, filepath.FromSlash(row.doc)))
 		if err != nil {
 			return nil, fmt.Errorf("read %s: %w", row.doc, err)
 		}
-		out[row.name] = citedIDs(string(src))
+		return citedIDs(string(src)), nil
 	}
-	return out, nil
+	// The row's own document must be readable.
+	if _, err := os.ReadFile(filepath.Join(tree, filepath.FromSlash(row.doc))); err != nil {
+		return nil, fmt.Errorf("read %s: %w", row.doc, err)
+	}
+	dir := path.Dir(row.doc)
+	entries, err := os.ReadDir(filepath.Join(tree, filepath.FromSlash(dir)))
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", dir, err)
+	}
+	set := map[string]bool{}
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasPrefix(name, "design-") || !strings.HasSuffix(name, ".md") {
+			continue
+		}
+		doc := path.Join(dir, name)
+		src, err := os.ReadFile(filepath.Join(tree, filepath.FromSlash(doc)))
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", doc, err)
+		}
+		for _, id := range citedIDs(string(src)) {
+			set[id] = true
+		}
+	}
+	ids := make([]string, 0, len(set))
+	for id := range set {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids, nil
+}
+
+// moduleSubdirectory reports whether doc is the README of a module
+// subdirectory, docs/design/modules/<slug>/README.md.
+func moduleSubdirectory(doc string) bool {
+	return path.Base(doc) == "README.md" && path.Dir(path.Dir(doc)) == "docs/design/modules"
 }
 
 // reqToken matches a requirement id.

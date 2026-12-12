@@ -14,18 +14,21 @@ func requirementsTree() map[string]string {
 		"docs/design/README.md": `| Module | Document |
 |---|---|
 | ` + "`broker`" + ` | [broker](modules/design-broker.md) |
-| ` + "`sdk`" + ` | [sdk](modules/design-sdk.md) |
+| ` + "`sdk`" + ` | [sdk](modules/sdk/README.md) |
 | ` + "`relayserver`" + ` | [relayserver](modules/design-relayserver.md) |
 | ` + "`chat`" + ` | [chat](modules/design-chat.md) |
 | ` + "`update`" + ` | [update](modules/design-update.md) |
 | ` + "`inbox`" + ` | [inbox](modules/design-inbox.md) |
 `,
-		"docs/design/modules/design-broker.md":      "Ids `REQ-broker-config-039` and `REQ-broker-095`.\n",
-		"docs/design/modules/design-sdk.md":         "`REQ-sdk-001`\n",
-		"docs/design/modules/design-relayserver.md": "`REQ-relay-001`\n",
-		"docs/design/modules/design-chat.md":        "No requirement is cited here.\n",
-		"docs/design/modules/design-update.md":      "`REQ-update-009`\n",
-		"docs/design/modules/design-inbox.md":       "`REQ-inbox-001`\n",
+		"docs/design/modules/design-broker.md":                "Ids `REQ-broker-config-039` and `REQ-broker-095`.\n",
+		"docs/design/modules/sdk/README.md":                   "# sdk\n",
+		"docs/design/modules/sdk/design-sdk.md":               "`REQ-sdk-001`\n",
+		"docs/design/modules/sdk/design-sdk-python.md":        "`REQ-sdk-015`\n",
+		"docs/design/modules/sdk/nested/design-sdk-nested.md": "`REQ-sdk-099`\n",
+		"docs/design/modules/design-relayserver.md":           "`REQ-relay-001`\n",
+		"docs/design/modules/design-chat.md":                  "No requirement is cited here.\n",
+		"docs/design/modules/design-update.md":                "`REQ-update-009`\n",
+		"docs/design/modules/design-inbox.md":                 "`REQ-inbox-001`\n",
 		"docs/prd/features/prd-broker.md": `### REQ-broker-config-039
 
 - **E2E test**: ` + "`test/e2e/broker_test.go` `TestREQBrokerConfig039_X`" + `
@@ -144,7 +147,7 @@ func TestModuleSpecialRowsResolve(t *testing.T) {
 // not exist is skipped without error, as sdk is before pkg/peers exists.
 func TestModuleRowWithoutPackageSkipped(t *testing.T) {
 	rows := []moduleRow{
-		{name: "sdk", doc: "docs/design/modules/design-sdk.md"},
+		{name: "sdk", doc: "docs/design/modules/sdk/README.md"},
 		{name: "broker", doc: "docs/design/modules/design-broker.md"},
 	}
 	byDir := map[string]*pkgInfo{
@@ -156,6 +159,47 @@ func TestModuleRowWithoutPackageSkipped(t *testing.T) {
 	}
 	if dirs["broker"] != "internal/broker" {
 		t.Errorf("broker -> %q", dirs["broker"])
+	}
+}
+
+// TestModuleRequirementIDsUnionsSubdirectoryDocuments checks that a module row
+// pointing at a subdirectory README takes the union of the ids cited by the
+// design documents directly beside it, and no id from a nested directory.
+func TestModuleRequirementIDsUnionsSubdirectoryDocuments(t *testing.T) {
+	tree := writeTree(t, requirementsTree())
+	rows, err := readModuleTable(tree)
+	if err != nil {
+		t.Fatalf("readModuleTable: %v", err)
+	}
+	ids, err := moduleRequirementIDs(tree, rows)
+	if err != nil {
+		t.Fatalf("moduleRequirementIDs: %v", err)
+	}
+	if got, want := ids["sdk"], []string{"REQ-sdk-001", "REQ-sdk-015"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("sdk ids = %v, want %v", got, want)
+	}
+	if got, want := ids["broker"], []string{"REQ-broker-095", "REQ-broker-config-039"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("flat row ids = %v, want %v", got, want)
+	}
+}
+
+// TestModuleRequirementIDsSubdirectoryReadError checks that a subdirectory row
+// whose directory cannot be read is an error.
+func TestModuleRequirementIDsSubdirectoryReadError(t *testing.T) {
+	tree := writeTree(t, map[string]string{
+		"docs/design/README.md":                 "| Module | Document |\n|---|---|\n| `sdk` | [sdk](modules/sdk/README.md) |\n",
+		"docs/design/modules/sdk/design-sdk.md": "# Design: sdk\n",
+	})
+	rows, err := readModuleTable(tree)
+	if err != nil {
+		t.Fatalf("readModuleTable: %v", err)
+	}
+	_, err = moduleRequirementIDs(tree, rows)
+	if err == nil {
+		t.Fatal("moduleRequirementIDs returned nil error for a missing subdirectory README")
+	}
+	if !strings.Contains(err.Error(), "modules/sdk/README.md") {
+		t.Fatalf("moduleRequirementIDs error = %v, want it to name modules/sdk/README.md", err)
 	}
 }
 
@@ -318,6 +362,36 @@ func TestAddE2ECitedRespectsRound(t *testing.T) {
 	}
 	if !strings.Contains(darwinOut, "macOS draft-PR CI") {
 		t.Errorf("darwin comment missing:\n%s", darwinOut)
+	}
+}
+
+// TestSDKModuleCitesRequirements checks that the sdk module resolves the
+// requirements its design documents cite, including REQ-sdk-001 once they sit
+// in modules/sdk/, where the conformance document first cites it.
+func TestSDKModuleCitesRequirements(t *testing.T) {
+	root := repoRoot(t)
+	rows, err := readModuleTable(root)
+	if err != nil {
+		t.Fatalf("readModuleTable: %v", err)
+	}
+	subdirectory := false
+	for _, row := range rows {
+		if row.name == "sdk" {
+			subdirectory = strings.HasSuffix(row.doc, "/README.md")
+		}
+	}
+	ids, err := moduleRequirementIDs(root, rows)
+	if err != nil {
+		t.Fatalf("moduleRequirementIDs: %v", err)
+	}
+	if len(ids["sdk"]) == 0 {
+		t.Fatalf("module sdk cites no requirement")
+	}
+	if !subdirectory {
+		t.Skip("the sdk row still points at a flat document; REQ-sdk-001 joins its ids once the design documents move into modules/sdk/")
+	}
+	if !containsString(ids["sdk"], "REQ-sdk-001") {
+		t.Errorf("sdk ids = %v, want REQ-sdk-001 among them", ids["sdk"])
 	}
 }
 
