@@ -27,6 +27,7 @@ export {
   VersionMismatchError,
 } from "./errors.js";
 export type { UnavailablePhase } from "./errors.js";
+export { checkName } from "./names.js";
 
 const requireJson = createRequire(import.meta.url);
 const manifest = requireJson("../package.json") as { version: string };
