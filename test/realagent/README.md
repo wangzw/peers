@@ -9,8 +9,9 @@ token or an API key, changes network configuration or captures packets.
 The tests that start an agent program compile only with the `realagent` build
 tag, so `make test`, `make e2e` and `make check` never start one. Their own
 target is `make test-realagent`, which `.github/workflows/realagent.yml` runs on
-every push to main that changes more than documentation, and by hand. They run
-for several minutes, so give them their own timeout and verbose output:
+every push to main that changes more than documentation, the SDKs under `sdk/`
+and the conformance suite under `test/conformance/`, and by hand. They run for
+several minutes, so give them their own timeout and verbose output:
 
 ```
 go test -tags realagent -timeout 40m -v ./test/realagent/

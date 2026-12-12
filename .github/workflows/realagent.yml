@@ -4,7 +4,8 @@ name: Real-agent suite
 # containers against the suite's stub model. It is not part of make check: it
 # needs Docker, builds an image per program, and takes several minutes. CI runner
 # capacity is limited, so it runs on a push to main that changes more than
-# documentation, and by hand; never on every branch push or pull request.
+# documentation, the SDKs under sdk/ and the conformance suite, and by hand;
+# never on every branch push or pull request.
 
 on:
   push:
@@ -12,6 +13,8 @@ on:
     paths-ignore:
       - "docs/**"
       - "*.md"
+      - "sdk/**"
+      - "test/conformance/**"
   workflow_dispatch:
 
 permissions:
