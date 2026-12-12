@@ -32,6 +32,9 @@ This directory records the architecture decisions in force in peers whose reason
 | [Derive an agent's identity from the account and a stable identifier string, in one hash with Claude Code's](adr-agent-identity-from-stable-identifier.md) |
 | [Offer a Go SDK by moving the local interface's contract, client and adapter runtime under pkg/](adr-agent-sdk-under-pkg.md) |
 | [Leave an SDK agent's persistence to the program through a store interface](adr-sdk-persistence-by-program.md) |
+| [Offer the SDK in Python and TypeScript as native packages over the local interface, released with peers](adr-native-sdks-over-local-interface.md) |
+| [Hold every SDK to one conformance suite run against a running Broker](adr-sdk-conformance-suite.md) |
+| [Check the answering account on a socket the SDK opens itself before the gRPC client uses it](adr-sdk-account-check-on-own-socket.md) |
 
 ## Message delivery
 
