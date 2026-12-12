@@ -54,6 +54,7 @@ var skipDirs = map[string]bool{
 	"third_party":  true,
 	"vendor":       true,
 	"node_modules": true,
+	".venv":        true,
 }
 
 // forbidden maps an import path to the directive a violation should name.

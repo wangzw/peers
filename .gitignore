@@ -53,6 +53,21 @@ Thumbs.db
 # Documentation renderer installed by scripts/docs-tools
 /scripts/docs-tools/node_modules/
 
+# Python and TypeScript SDK build output and tool caches
+/sdk/python/.venv/
+/sdk/python/dist/
+/sdk/python/.coverage
+/sdk/python/htmlcov/
+/sdk/python/.pytest_cache/
+/sdk/python/.mypy_cache/
+/sdk/python/.ruff_cache/
+__pycache__/
+/sdk/typescript/node_modules/
+/sdk/typescript/dist/
+/sdk/typescript/build/
+/sdk/typescript/prebuilds/
+/sdk/typescript/coverage/
+
 # Session working files
 /.workflow/
 

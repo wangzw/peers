@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -44,6 +45,23 @@ func TestTmpDirectoryIsSkipped(t *testing.T) {
 
 	if err := run(root); err != nil {
 		t.Fatalf("run saw a signal call under .tmp: %v", err)
+	}
+}
+
+// .venv holds the Python SDK's virtual environment, whose packages may carry
+// Go files, so a signal call under one is not reported while the same file
+// elsewhere is.
+func TestVirtualenvDirectoryIsSkipped(t *testing.T) {
+	root := t.TempDir()
+	writeGo(t, root, "sdk/python/.venv/lib/probe/probe.go", killSrc)
+	writeGo(t, root, "sdk/typescript/src/probe.go", killSrc)
+
+	err := run(root)
+	if err == nil {
+		t.Fatal("run reported no finding for the signal call outside .venv")
+	}
+	if !strings.Contains(err.Error(), "1 direct signal call(s)") {
+		t.Errorf("run reported %q, want only the call outside .venv", err)
 	}
 }
 

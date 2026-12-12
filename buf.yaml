@@ -5,11 +5,14 @@ modules:
     # copies of the repository under the gitignored .workflow. Each one holds a
     # full copy of the repository, including its .proto files, and a buf run
     # from the main repository root must not scan them. .tmp holds the gate's
-    # temporary directories, which can also carry a copy of the tree.
+    # temporary directories, which can also carry a copy of the tree. The
+    # dependency directories under sdk/ carry google/protobuf/*.proto copies
+    # that would redefine the module's imports, and sdk/ holds no proto.
     excludes:
       - .claude/worktrees
       - .workflow
       - .tmp
+      - sdk
 lint:
   use:
     - STANDARD
