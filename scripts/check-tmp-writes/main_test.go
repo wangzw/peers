@@ -612,3 +612,322 @@ func TestScanReportsAParseError(t *testing.T) {
 		t.Fatalf("scan error = %v, want it to name broken_test.go", err)
 	}
 }
+
+func pythonFindings(src string) []finding {
+	return analyzePython("case_test.py", []byte(src))
+}
+
+func typeScriptFindings(src string) []finding {
+	return analyzeTypeScript("case.test.ts", []byte(src))
+}
+
+const pythonImports = "import os\nimport tempfile\nfrom pathlib import Path\nimport subprocess\n\n"
+
+// TestPythonTemporaryWritesAreFlagged checks every watched call with a literal
+// path.
+func TestPythonTemporaryWritesAreFlagged(t *testing.T) {
+	calls := []string{
+		`tempfile.mkdtemp(dir="/tmp/x")`,
+		`tempfile.mkstemp(dir="/tmp/x")`,
+		`tempfile.TemporaryDirectory(dir="/tmp/x")`,
+		`tempfile.NamedTemporaryFile(dir="/tmp/x")`,
+		`tempfile.TemporaryFile(dir="/tmp/x")`,
+		`open("/tmp/x", "w")`,
+		`open("/tmp/x", mode="a")`,
+		`os.open("/tmp/x", os.O_WRONLY)`,
+		`os.mkdir("/tmp/x")`,
+		`os.makedirs("/tmp/x")`,
+		`Path("/tmp/x").mkdir()`,
+		`Path("/tmp/x").touch()`,
+		`Path("/tmp/x").write_text("x")`,
+		`Path("/tmp/x").write_bytes(b"x")`,
+		`Path("/tmp/x").open("w")`,
+		`subprocess.run(["mktemp", "/tmp/x"])`,
+		`os.system("mktemp -d /tmp/x")`,
+	}
+	for _, call := range calls {
+		if got := pythonFindings(pythonImports + call + "\n"); len(got) != 1 {
+			t.Errorf("%s produced %v, want one finding", call, got)
+		}
+	}
+}
+
+// TestPythonPathFormsAreResolved checks the literal, constant, join, / operator
+// and concatenation forms.
+func TestPythonPathFormsAreResolved(t *testing.T) {
+	const src = `import os
+import tempfile
+from pathlib import Path
+
+DIR = "/tmp/state"
+
+def f():
+    local = os.path.join("/tmp", "x")
+    tempfile.mkdtemp(dir=DIR)
+    tempfile.mkdtemp(dir=local)
+    tempfile.mkdtemp(dir="/tmp/x")
+    tempfile.mkdtemp(dir=os.path.join("/tmp", "y"))
+    tempfile.mkdtemp(dir=Path("/tmp") / "z")
+    tempfile.mkdtemp(dir="/tmp/" + "w")
+`
+	got := pythonFindings(src)
+	if len(got) != 6 {
+		t.Fatalf("findings = %v, want six", got)
+	}
+}
+
+// TestPythonIndirectAndNonTemporaryWritesAreNotFlagged covers the calls that
+// write no temporary path.
+func TestPythonIndirectAndNonTemporaryWritesAreNotFlagged(t *testing.T) {
+	const src = `import os
+import tempfile
+from pathlib import Path
+
+def f(dir):
+    tempfile.mkdtemp()
+    tempfile.mkdtemp(dir=dir)
+    tempfile.mkdtemp(dir=os.tmpdir())
+    open("/tmp/x")
+    open("/tmp/x", "r")
+    os.mkdir("/etc/x")
+    Path("/tmp/x")
+    value = "/tmp/x"
+    print(value)
+`
+	if got := pythonFindings(src); len(got) != 0 {
+		t.Fatalf("findings = %v, want none", got)
+	}
+}
+
+// TestPythonMarkersExemptAndReport checks both placements and the bare and
+// unused markers.
+func TestPythonMarkersExemptAndReport(t *testing.T) {
+	exempted := pythonImports + "# tmp:allow the fixed fallback\ntempfile.mkdtemp(dir=\"/tmp/x\")\n"
+	if got := pythonFindings(exempted); len(got) != 0 {
+		t.Errorf("a marker on the line above left %v", got)
+	}
+	sameLine := pythonImports + "tempfile.mkdtemp(dir=\"/tmp/x\")  # tmp:allow a reason\n"
+	if got := pythonFindings(sameLine); len(got) != 0 {
+		t.Errorf("a marker on the same line left %v", got)
+	}
+	bare := pythonFindings(pythonImports + "# tmp:allow\ntempfile.mkdtemp(dir=\"/tmp/x\")\n")
+	if len(bare) != 2 {
+		t.Errorf("a bare marker produced %v, want the write and the marker", bare)
+	}
+	unused := pythonFindings(pythonImports + "# tmp:allow nothing here\ntempfile.mkdtemp()\n")
+	if len(unused) != 1 || unused[0].call != "marker exempts nothing" {
+		t.Errorf("an unused marker produced %v", unused)
+	}
+}
+
+const typeScriptImports = "import * as fs from \"node:fs\";\nimport * as fsp from \"node:fs/promises\";\nimport { execSync, spawn } from \"node:child_process\";\n\n"
+
+// TestTypeScriptTemporaryWritesAreFlagged checks every watched call with a
+// literal path.
+func TestTypeScriptTemporaryWritesAreFlagged(t *testing.T) {
+	calls := []string{
+		`fs.mkdtemp("/tmp/x")`,
+		`fs.mkdtempSync("/tmp/x")`,
+		`fs.mkdir("/tmp/x", () => {})`,
+		`fs.mkdirSync("/tmp/x")`,
+		`fs.writeFile("/tmp/x", "y", () => {})`,
+		`fs.writeFileSync("/tmp/x", "y")`,
+		`fs.appendFile("/tmp/x", "y", () => {})`,
+		`fs.appendFileSync("/tmp/x", "y")`,
+		`fs.open("/tmp/x", "w", () => {})`,
+		`fs.openSync("/tmp/x", "a")`,
+		`fs.createWriteStream("/tmp/x")`,
+		`fsp.writeFile("/tmp/x", "y")`,
+		`execSync("mktemp -d /tmp/x")`,
+		`spawn("mktemp", ["/tmp/x"])`,
+	}
+	for _, call := range calls {
+		if got := typeScriptFindings(typeScriptImports + call + ";\n"); len(got) != 1 {
+			t.Errorf("%s produced %v, want one finding", call, got)
+		}
+	}
+}
+
+// TestTypeScriptPathFormsAreResolved checks the literal, constant, join and
+// concatenation forms.
+func TestTypeScriptPathFormsAreResolved(t *testing.T) {
+	const src = `import * as fs from "node:fs";
+import * as path from "node:path";
+
+const DIR = "/tmp/state";
+
+function f() {
+  const local = path.join("/tmp", "x");
+  fs.mkdtemp(DIR);
+  fs.mkdtemp(local);
+  fs.mkdtemp("/tmp/x");
+  fs.mkdtemp(path.join("/tmp", "y"));
+  fs.mkdtemp("/tmp/" + "z");
+}
+`
+	if got := typeScriptFindings(src); len(got) != 5 {
+		t.Fatalf("findings = %v, want five", got)
+	}
+}
+
+// TestTypeScriptIndirectAndNonTemporaryWritesAreNotFlagged covers the calls
+// that write no temporary path.
+func TestTypeScriptIndirectAndNonTemporaryWritesAreNotFlagged(t *testing.T) {
+	const src = `import * as fs from "node:fs";
+
+function f(dir) {
+  fs.mkdtemp();
+  fs.mkdtemp(dir);
+  fs.mkdtemp(require("node:os").tmpdir());
+  fs.open("/tmp/x", "r");
+  fs.writeFile("/etc/x", "y");
+  const value = "/tmp/x";
+  console.log(value);
+}
+`
+	if got := typeScriptFindings(src); len(got) != 0 {
+		t.Fatalf("findings = %v, want none", got)
+	}
+}
+
+// TestTypeScriptMarkersExemptAndReport checks both markers, both placements and
+// the bare and unused markers.
+func TestTypeScriptMarkersExemptAndReport(t *testing.T) {
+	for _, marker := range []string{"//tmp:allow", "// tmp:allow"} {
+		exempted := typeScriptImports + marker + " the fixed fallback\nfs.mkdtemp(\"/tmp/x\");\n"
+		if got := typeScriptFindings(exempted); len(got) != 0 {
+			t.Errorf("%q on the line above left %v", marker, got)
+		}
+		sameLine := typeScriptImports + "fs.mkdtemp(\"/tmp/x\"); " + marker + " a reason\n"
+		if got := typeScriptFindings(sameLine); len(got) != 0 {
+			t.Errorf("%q on the same line left %v", marker, got)
+		}
+		bare := typeScriptFindings(typeScriptImports + marker + "\nfs.mkdtemp(\"/tmp/x\");\n")
+		if len(bare) != 2 {
+			t.Errorf("%q bare produced %v, want the write and the marker", marker, bare)
+		}
+		bareMarker := false
+		for _, f := range bare {
+			if f.call == "marker has no reason" {
+				bareMarker = true
+			}
+		}
+		if !bareMarker {
+			t.Errorf("%q bare did not report the marker: %v", marker, bare)
+		}
+		unused := typeScriptFindings(typeScriptImports + marker + " nothing here\nfs.mkdtemp();\n")
+		if len(unused) != 1 || unused[0].call != "marker exempts nothing" {
+			t.Errorf("%q unused produced %v", marker, unused)
+		}
+	}
+}
+
+// TestTypeScriptMultiLineImport checks that a multi-line import clause binds
+// the functions it names.
+func TestTypeScriptMultiLineImport(t *testing.T) {
+	const src = `import {
+  mkdtemp,
+  mkdir,
+} from "node:fs";
+
+mkdtemp("/tmp/x");
+`
+	got := typeScriptFindings(src)
+	if len(got) != 1 || got[0].path != "/tmp/x" {
+		t.Fatalf("findings = %v, want one for mkdtemp(/tmp/x)", got)
+	}
+}
+
+// TestTypeScriptImportSpansStatements checks that a side-effect import, a
+// comment word or an earlier const does not swallow the real import.
+func TestTypeScriptImportSpansStatements(t *testing.T) {
+	cases := map[string]string{
+		"side-effect": "import \"./setup\";\nimport * as fs from \"node:fs\";\n\nfs.mkdtemp(\"/tmp/x\");\n",
+		"comment":     "// Tests import the SDK here.\nimport * as fs from \"node:fs\";\n\nfs.mkdtemp(\"/tmp/x\");\n",
+		"require":     "const TIMEOUT = 5000;\nconst fs = require(\"node:fs\");\n\nfs.mkdtemp(\"/tmp/x\");\n",
+		"destructure": "const TIMEOUT = 5000;\nconst { mkdtemp } = require(\"node:fs\");\n\nmkdtemp(\"/tmp/x\");\n",
+	}
+	for name, src := range cases {
+		t.Run(name, func(t *testing.T) {
+			got := typeScriptFindings(src)
+			if len(got) != 1 || got[0].path != "/tmp/x" {
+				t.Fatalf("findings = %v, want one for /tmp/x", got)
+			}
+		})
+	}
+}
+
+// TestTypeScriptImportClauses checks a default plus named import and the
+// TypeScript import-equals form.
+func TestTypeScriptImportClauses(t *testing.T) {
+	cases := map[string]struct {
+		src  string
+		want int
+	}{
+		"default-named": {
+			src:  "import fs, { mkdtemp } from \"node:fs\";\n\nmkdtemp(\"/tmp/x\");\nfs.mkdirSync(\"/tmp/y\");\n",
+			want: 2,
+		},
+		"import-equals": {
+			src:  "import fs = require(\"node:fs\");\n\nfs.mkdtempSync(\"/tmp/x\");\n",
+			want: 1,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			if got := typeScriptFindings(tc.src); len(got) != tc.want {
+				t.Fatalf("findings = %v, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestScanCoversTheSDKAndConformanceTests checks the new scope and the skip set.
+func TestScanCoversTheSDKAndConformanceTests(t *testing.T) {
+	root := t.TempDir()
+	write := func(rel, body string) {
+		t.Helper()
+		path := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatalf("creating %s: %v", rel, err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatalf("writing %s: %v", rel, err)
+		}
+	}
+	write("sdk/python/tests/test_x.py", "import tempfile\n\ntempfile.mkdtemp(dir=\"/tmp/x\")\n")
+	write("sdk/python/src/peers/x.py", "import tempfile\n\ntempfile.mkdtemp(dir=\"/tmp/x\")\n")
+	write("sdk/typescript/test/x.test.ts", "import * as fs from \"node:fs\";\n\nfs.mkdtemp(\"/tmp/x\");\n")
+	write("sdk/typescript/src/x.ts", "import * as fs from \"node:fs\";\n\nfs.mkdtemp(\"/tmp/x\");\n")
+	write("test/conformance/drivers/python/driver.py", "import tempfile\n\ntempfile.mkdtemp(dir=\"/tmp/x\")\n")
+	write("test/conformance/drivers/typescript/driver.ts", "import * as fs from \"node:fs\";\n\nfs.mkdtemp(\"/tmp/x\");\n")
+	// The skipped files sit under an in-scope directory, so the skip set is what
+	// keeps them out of the scan.
+	write("sdk/python/tests/.venv/test_x.py", "import tempfile\n\ntempfile.mkdtemp(dir=\"/tmp/x\")\n")
+	write("sdk/typescript/test/node_modules/x.ts", "import * as fs from \"node:fs\";\n\nfs.mkdtemp(\"/tmp/x\");\n")
+	write("test/conformance/drivers/__pycache__/x.py", "import tempfile\n\ntempfile.mkdtemp(dir=\"/tmp/x\")\n")
+
+	got, err := scan(root)
+	if err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	counts := map[string]int{}
+	for _, f := range got {
+		counts[f.file]++
+	}
+	want := map[string]int{
+		"sdk/python/tests/test_x.py":                    1,
+		"sdk/typescript/test/x.test.ts":                 1,
+		"test/conformance/drivers/python/driver.py":     1,
+		"test/conformance/drivers/typescript/driver.ts": 1,
+	}
+	for file, n := range want {
+		if counts[file] != n {
+			t.Errorf("%s produced %d findings, want %d", file, counts[file], n)
+		}
+		delete(counts, file)
+	}
+	for file, n := range counts {
+		t.Errorf("%s produced %d findings, want it left alone", file, n)
+	}
+}

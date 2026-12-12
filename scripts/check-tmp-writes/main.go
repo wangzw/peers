@@ -1,21 +1,33 @@
 // Command check-tmp-writes rejects a new hard-coded /tmp or /var/tmp write in
-// test code, the end-to-end harness and scripts.
+// test code, the end-to-end harness, scripts and the Python and TypeScript test
+// files.
 //
 // The scan covers every Go file that is a test file, every Go file under test/,
 // internal/testkit/ and scripts/, the shell scripts under scripts/ and test/
-// except scripts/install.sh, which installs on users' machines, and the
-// Makefile. It flags a host filesystem call whose path argument is a hard-coded
-// /tmp or /var/tmp path: os.MkdirTemp, os.CreateTemp, os.Create, os.WriteFile,
-// os.Mkdir, os.MkdirAll and os.OpenFile, and their ioutil forms, and a mktemp
-// execution whose argument is such a path. The path is resolved through the
-// forms a test writes it in: a string literal, a package-level string constant,
-// a literal-led filepath.Join or path.Join, a literal-led concatenation, a
-// field of a package-level variable, a function parameter a caller passes such
-// a path to, and a loop or local variable that holds one. A path a function
-// returns and a path in a package-level variable itself are not followed. A
-// string literal on its own is not a finding; a path a compose file names is
-// not scanned, and an argument of exec.Command("docker", "exec", ...) is a
-// container path, not a host write.
+// except scripts/install.sh, which installs on users' machines, the Makefile,
+// and the Python files under sdk/python/tests/ and test/conformance/drivers/
+// and the TypeScript files under sdk/typescript/test/ and
+// test/conformance/drivers/. It flags a host filesystem call whose path
+// argument is a hard-coded /tmp or /var/tmp path: in Go os.MkdirTemp,
+// os.CreateTemp, os.Create, os.WriteFile, os.Mkdir, os.MkdirAll and os.OpenFile
+// and their ioutil forms; in Python the tempfile calls with a dir argument,
+// open and os.open for writing, os.mkdir, os.makedirs, Path.mkdir, touch,
+// write_text, write_bytes and Path.open; in TypeScript the fs mkdtemp, mkdir,
+// writeFile, appendFile and createWriteStream calls and open with a write flag;
+// in both a mktemp execution in a subprocess or child_process call. A mktemp
+// execution in a shell script is flagged as before. The path is resolved
+// through the forms a test writes it in. In Go a string literal, a
+// package-level string constant, a literal-led filepath.Join or path.Join, a
+// literal-led concatenation, a field of a package-level variable, a function
+// parameter a caller passes such a path to, and a loop or local variable that
+// holds one are followed; a path a function returns and a path in a
+// package-level variable itself are not. In Python and TypeScript a string
+// literal, a module-level constant, a literal-led join, resolve or
+// concatenation and a local variable in the same function are followed; a path
+// a function returns and a parameter a caller passes are not. A string literal
+// on its own is not a finding; a path a compose file names is not scanned, and
+// an argument of exec.Command("docker", "exec", ...) is a container path, not a
+// host write.
 //
 // An intended exception carries its reason on the same line or on the line
 // above:
@@ -23,10 +35,10 @@
 //	//tmp:allow the short fallback when TMPDIR's socket path is too long
 //	os.MkdirTemp("/tmp", "socktest-")
 //
-// The marker is //tmp:allow in Go and # tmp:allow in shell scripts and the
-// Makefile. A marker on its own line exempts the next line; a marker at the end
-// of a line exempts only that line. A bare marker is a finding, and so is a
-// marker that exempts nothing.
+// The marker is //tmp:allow in Go and TypeScript, # tmp:allow in shell scripts,
+// Python and the Makefile. A marker on its own line exempts the next line; a
+// marker at the end of a line exempts only that line. A bare marker is a
+// finding, and so is a marker that exempts nothing.
 package main
 
 import (
@@ -38,6 +50,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -50,13 +63,38 @@ const (
 )
 
 // finalLine is the summary printed after the findings.
-const finalLine = "a hard-coded /tmp or /var/tmp write may not appear in tests, the harness or scripts. Write run scratch under TMPDIR with t.TempDir, os.MkdirTemp(\"\", ...), socktest or systemtmp; an intended exception carries //tmp:allow <reason> (or # tmp:allow <reason>) on the same line or the line above."
+const finalLine = "a hard-coded /tmp or /var/tmp write may not appear in tests, the harness or scripts. Write run scratch under TMPDIR with t.TempDir, os.MkdirTemp(\"\", ...), socktest or systemtmp; an intended exception carries //tmp:allow <reason> (or # tmp:allow <reason> in shell scripts, Python and the Makefile) on the same line or the line above."
 
 // skipDirs are root-relative directories the rule leaves alone.
 var skipDirs = []string{
 	".git", ".claude", ".workflow", ".tmp", ".site-build", ".cover", "dist",
-	"docs", "third_party", "vendor", "node_modules",
+	"docs", "third_party", "vendor",
+	"sdk/python/dist", "sdk/python/htmlcov",
+	"sdk/typescript/dist", "sdk/typescript/build", "sdk/typescript/prebuilds",
+	"sdk/typescript/coverage",
 	"scripts/check-tmp-writes",
+}
+
+// skipNames are directory names the rule leaves alone at any depth.
+var skipNames = map[string]bool{
+	"node_modules": true,
+	".venv":        true,
+	"__pycache__":  true,
+}
+
+// skipRel reports whether rel is under a skipped directory.
+func skipRel(rel string) bool {
+	for _, skip := range skipDirs {
+		if rel == skip || strings.HasPrefix(rel, skip+"/") {
+			return true
+		}
+	}
+	for _, part := range strings.Split(rel, "/") {
+		if skipNames[part] {
+			return true
+		}
+	}
+	return false
 }
 
 // finding is one hard-coded temporary path written by a host filesystem call,
@@ -93,7 +131,7 @@ type source struct {
 
 // scan walks root and returns every unexempted hard-coded temporary write.
 func scan(root string) ([]finding, error) {
-	var goFiles, shellFiles []source
+	var goFiles, shellFiles, scriptFiles []source
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -107,10 +145,8 @@ func scan(root string) ([]finding, error) {
 			if p == root {
 				return nil
 			}
-			for _, skip := range skipDirs {
-				if rel == skip || strings.HasPrefix(rel, skip+"/") {
-					return filepath.SkipDir
-				}
+			if skipRel(rel) {
+				return filepath.SkipDir
 			}
 			return nil
 		}
@@ -121,6 +157,10 @@ func scan(root string) ([]finding, error) {
 			shellFiles = append(shellFiles, source{rel: rel, path: p})
 		case rel == "Makefile":
 			shellFiles = append(shellFiles, source{rel: rel, path: p})
+		case strings.HasSuffix(rel, ".py") && pyInScope(rel):
+			scriptFiles = append(scriptFiles, source{rel: rel, path: p})
+		case strings.HasSuffix(rel, ".ts") && tsInScope(rel):
+			scriptFiles = append(scriptFiles, source{rel: rel, path: p})
 		}
 		return nil
 	})
@@ -158,7 +198,29 @@ func scan(root string) ([]finding, error) {
 		}
 		findings = append(findings, analyzeShell(f.rel, src)...)
 	}
+	for _, f := range scriptFiles {
+		src, err := os.ReadFile(f.path)
+		if err != nil {
+			return nil, err
+		}
+		if strings.HasSuffix(f.rel, ".py") {
+			findings = append(findings, analyzePython(f.rel, src)...)
+		} else {
+			findings = append(findings, analyzeTypeScript(f.rel, src)...)
+		}
+	}
 	return findings, nil
+}
+
+// pyInScope reports whether a Python file is an SDK or conformance test file.
+func pyInScope(rel string) bool {
+	return underAny(rel, "sdk/python/tests", "test/conformance/drivers")
+}
+
+// tsInScope reports whether a TypeScript file is an SDK or conformance test
+// file.
+func tsInScope(rel string) bool {
+	return underAny(rel, "sdk/typescript/test", "test/conformance/drivers")
 }
 
 // packageConstants returns the string constants each file of a directory can
@@ -1018,4 +1080,1750 @@ func stripShellWord(field string) string {
 		word = strings.TrimLeft(word, "(`")
 	}
 	return word
+}
+
+// The Python and TypeScript scanners are lexical: strings are replaced by
+// stringMarker and comments by spaces, so call detection sees only code while
+// offsets still name the original bytes.
+
+// stringMarker stands in for a byte of a string literal in a masked source. It
+// is not whitespace, so an argument that is one string keeps its extent.
+const stringMarker = byte(1)
+
+// codeComment is one comment span.
+type codeComment struct {
+	start, end int
+	text       string
+}
+
+// lexedSource is a source with strings and comments masked out.
+type lexedSource struct {
+	source   string
+	masked   string
+	comments []codeComment
+}
+
+// codeLineAt returns the 1-based line of offset.
+func codeLineAt(text string, offset int) int {
+	if offset > len(text) {
+		offset = len(text)
+	}
+	return 1 + strings.Count(text[:offset], "\n")
+}
+
+// maskPython masks the strings and comments of a Python source.
+func maskPython(src string) lexedSource {
+	masked := []byte(src)
+	blank := func(start, end int, with byte) {
+		for k := start; k < end && k < len(masked); k++ {
+			if masked[k] != '\n' {
+				masked[k] = with
+			}
+		}
+	}
+	var comments []codeComment
+	for i := 0; i < len(src); {
+		switch src[i] {
+		case '#':
+			j := i
+			for j < len(src) && src[j] != '\n' {
+				j++
+			}
+			comments = append(comments, codeComment{start: i, end: j, text: src[i:j]})
+			blank(i, j, ' ')
+			i = j
+		case '"', '\'':
+			j := scanPythonString(src, i)
+			blank(i, j, stringMarker)
+			i = j
+		default:
+			i++
+		}
+	}
+	return lexedSource{source: src, masked: string(masked), comments: comments}
+}
+
+// scanPythonString returns the index just past the Python string at src[i].
+func scanPythonString(src string, i int) int {
+	q := src[i]
+	if i+2 < len(src) && src[i+1] == q && src[i+2] == q {
+		for j := i + 3; j < len(src); j++ {
+			if src[j] == '\\' {
+				j++
+				continue
+			}
+			if src[j] == q && j+2 < len(src) && src[j+1] == q && src[j+2] == q {
+				return j + 3
+			}
+		}
+		return len(src)
+	}
+	for j := i + 1; j < len(src); j++ {
+		switch src[j] {
+		case '\\':
+			j++
+		case q:
+			return j + 1
+		case '\n':
+			return j
+		}
+	}
+	return len(src)
+}
+
+// maskTypeScript masks the strings and comments of a TypeScript source.
+func maskTypeScript(src string) lexedSource {
+	masked := []byte(src)
+	blank := func(start, end int, with byte) {
+		for k := start; k < end && k < len(masked); k++ {
+			if masked[k] != '\n' {
+				masked[k] = with
+			}
+		}
+	}
+	var comments []codeComment
+	for i := 0; i < len(src); {
+		switch {
+		case src[i] == '/' && i+1 < len(src) && src[i+1] == '/':
+			j := i
+			for j < len(src) && src[j] != '\n' {
+				j++
+			}
+			comments = append(comments, codeComment{start: i, end: j, text: src[i:j]})
+			blank(i, j, ' ')
+			i = j
+		case src[i] == '/' && i+1 < len(src) && src[i+1] == '*':
+			j := i + 2
+			for j+1 < len(src) && (src[j] != '*' || src[j+1] != '/') {
+				j++
+			}
+			if j+1 < len(src) {
+				j += 2
+			} else {
+				j = len(src)
+			}
+			comments = append(comments, codeComment{start: i, end: j, text: src[i:j]})
+			blank(i, j, ' ')
+			i = j
+		case src[i] == '"' || src[i] == '\'' || src[i] == '`':
+			j := scanTSString(src, i)
+			blank(i, j, stringMarker)
+			i = j
+		default:
+			i++
+		}
+	}
+	return lexedSource{source: src, masked: string(masked), comments: comments}
+}
+
+// scanTSString returns the index just past the TypeScript string at src[i].
+func scanTSString(src string, i int) int {
+	q := src[i]
+	for j := i + 1; j < len(src); j++ {
+		switch src[j] {
+		case '\\':
+			j++
+		case q:
+			return j + 1
+		case '\n':
+			if q != '`' {
+				return j
+			}
+		}
+	}
+	return len(src)
+}
+
+// parsedArg is one call argument span and its Python keyword name.
+type parsedArg struct {
+	keyword    string
+	start, end int
+}
+
+// parsedCall is one call expression: its callee, receiver and arguments.
+type parsedCall struct {
+	callee                     string
+	fn, receiver               string
+	start                      int
+	receiverStart, receiverEnd int
+	openParen, closeParen      int
+	args                       []parsedArg
+	line                       int
+}
+
+// parseCalls returns every call expression in the masked source.
+func parseCalls(lex *lexedSource, python bool) []parsedCall {
+	src, masked := lex.source, lex.masked
+	var calls []parsedCall
+	for i := 0; i < len(masked); {
+		if !identStart(masked[i]) {
+			i++
+			continue
+		}
+		segments, starts, ends, next := readDotted(masked, i)
+		open := skipInline(masked, next)
+		if open >= len(masked) || masked[open] != '(' {
+			i = ends[0]
+			continue
+		}
+		close := matchBracket(masked, open, '(', ')')
+		if close < 0 {
+			i = ends[0]
+			continue
+		}
+		call := parsedCall{
+			callee:     strings.Join(segments, "."),
+			fn:         segments[len(segments)-1],
+			start:      i,
+			openParen:  open,
+			closeParen: close,
+			line:       codeLineAt(src, i),
+			args:       splitArgs(lex, open, close, python),
+		}
+		if back, ok := receiverExprStart(masked, i); ok {
+			call.receiverStart = back
+			call.receiverEnd = ends[len(ends)-1]
+			if len(segments) > 1 {
+				call.receiverEnd = ends[len(ends)-2]
+			} else {
+				call.receiverEnd = receiverEndBeforeDot(masked, i)
+			}
+			call.receiver = cleanReceiver(src[call.receiverStart:call.receiverEnd])
+		} else if len(segments) > 1 {
+			call.receiver = strings.Join(segments[:len(segments)-1], ".")
+			call.receiverStart = starts[0]
+			call.receiverEnd = ends[len(ends)-2]
+		}
+		calls = append(calls, call)
+		i = open + 1
+	}
+	return calls
+}
+
+// readDotted reads an identifier chain at masked[i].
+func readDotted(masked string, i int) ([]string, []int, []int, int) {
+	var segments []string
+	var starts, ends []int
+	for {
+		j := i
+		for j < len(masked) && isIdentPart(masked[j]) {
+			j++
+		}
+		segments = append(segments, masked[i:j])
+		starts = append(starts, i)
+		ends = append(ends, j)
+		dot := skipInline(masked, j)
+		if dot < len(masked) && masked[dot] == '.' {
+			next := skipInline(masked, dot+1)
+			if next < len(masked) && identStart(masked[next]) {
+				i = next
+				continue
+			}
+		}
+		return segments, starts, ends, j
+	}
+}
+
+// receiverExprStart returns where the expression before a member access starts.
+func receiverExprStart(masked string, identStart int) (int, bool) {
+	j := identStart - 1
+	for j >= 0 && (masked[j] == ' ' || masked[j] == '\t') {
+		j--
+	}
+	if j < 0 || masked[j] != '.' {
+		return 0, false
+	}
+	j--
+	for j >= 0 && (masked[j] == ' ' || masked[j] == '\t') {
+		j--
+	}
+	if j < 0 {
+		return 0, false
+	}
+	if masked[j] == ')' || masked[j] == ']' || masked[j] == '}' {
+		open := matchBracketBackward(masked, j)
+		if open < 0 {
+			return 0, false
+		}
+		j = open - 1
+	}
+	for j >= 0 {
+		c := masked[j]
+		if isIdentPart(c) || c == '.' || c == ' ' || c == '\t' {
+			j--
+			continue
+		}
+		break
+	}
+	return j + 1, true
+}
+
+// cleanReceiver trims a receiver expression of surrounding spaces and a
+// trailing member dot.
+func cleanReceiver(s string) string {
+	return strings.TrimRight(strings.TrimSpace(s), ".")
+}
+
+// receiverEndBeforeDot returns the end of the receiver expression before the
+// member dot that precedes identStart.
+func receiverEndBeforeDot(masked string, identStart int) int {
+	j := identStart - 1
+	for j >= 0 && (masked[j] == ' ' || masked[j] == '\t') {
+		j--
+	}
+	if j >= 0 && masked[j] == '.' {
+		j--
+	}
+	for j >= 0 && (masked[j] == ' ' || masked[j] == '\t') {
+		j--
+	}
+	return j + 1
+}
+
+// matchBracket returns the index of the bracket matching the one at masked[i].
+func matchBracket(masked string, i int, open, close byte) int {
+	depth := 0
+	for ; i < len(masked); i++ {
+		switch masked[i] {
+		case open:
+			depth++
+		case close:
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+// matchBracketBackward returns the index of the opening bracket matching the
+// closing one at masked[i].
+func matchBracketBackward(masked string, i int) int {
+	var open byte
+	switch masked[i] {
+	case ')':
+		open = '('
+	case ']':
+		open = '['
+	case '}':
+		open = '{'
+	default:
+		return -1
+	}
+	closing := masked[i]
+	depth := 0
+	for ; i >= 0; i-- {
+		switch masked[i] {
+		case closing:
+			depth++
+		case open:
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+// splitArgs splits the call's arguments at top-level commas.
+func splitArgs(lex *lexedSource, open, close int, python bool) []parsedArg {
+	masked := lex.masked
+	var args []parsedArg
+	depth := 0
+	start := open + 1
+	flush := func(end int) {
+		s, e := trimCodeSpan(lex.source, start, end)
+		if s >= e {
+			return
+		}
+		arg := parsedArg{start: s, end: e}
+		if python {
+			arg.keyword = keywordName(masked[s:e])
+		}
+		args = append(args, arg)
+	}
+	for i := open + 1; i < close; i++ {
+		switch masked[i] {
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			depth--
+		case ',':
+			if depth == 0 {
+				flush(i)
+				start = i + 1
+			}
+		}
+	}
+	flush(close)
+	return args
+}
+
+// keywordName returns the keyword of a Python `name=value` argument.
+func keywordName(masked string) string {
+	for i := 0; i < len(masked); i++ {
+		if masked[i] != '=' {
+			continue
+		}
+		var prev, next byte
+		if i > 0 {
+			prev = masked[i-1]
+		}
+		if i+1 < len(masked) {
+			next = masked[i+1]
+		}
+		if next == '=' || prev == '=' || prev == '!' || prev == '<' || prev == '>' || prev == ':' {
+			continue
+		}
+		name := strings.TrimSpace(masked[:i])
+		if isIdentifier(name) {
+			return name
+		}
+		return ""
+	}
+	return ""
+}
+
+// positionalArg returns the index-th argument that is not a keyword argument.
+func positionalArg(c parsedCall, index int) (parsedArg, bool) {
+	n := 0
+	for _, a := range c.args {
+		if a.keyword != "" {
+			continue
+		}
+		if n == index {
+			return a, true
+		}
+		n++
+	}
+	return parsedArg{}, false
+}
+
+// keywordArg returns the argument with the given Python keyword name.
+func keywordArg(c parsedCall, name string) (parsedArg, bool) {
+	for _, a := range c.args {
+		if a.keyword == name {
+			return a, true
+		}
+	}
+	return parsedArg{}, false
+}
+
+// keywordValueSpan returns the value span of a Python keyword argument.
+func keywordValueSpan(lex *lexedSource, a parsedArg) (int, int) {
+	masked := lex.masked[a.start:a.end]
+	for i := 0; i < len(masked); i++ {
+		if masked[i] != '=' {
+			continue
+		}
+		var prev, next byte
+		if i > 0 {
+			prev = masked[i-1]
+		}
+		if i+1 < len(masked) {
+			next = masked[i+1]
+		}
+		if next == '=' || prev == '=' || prev == '!' || prev == '<' || prev == '>' || prev == ':' {
+			continue
+		}
+		return trimCodeSpan(lex.source, a.start+i+1, a.end)
+	}
+	return a.start, a.end
+}
+
+// trimCodeSpan trims whitespace from a span of src.
+func trimCodeSpan(src string, start, end int) (int, int) {
+	if end > len(src) {
+		end = len(src)
+	}
+	for start < end && (src[start] == ' ' || src[start] == '\t' || src[start] == '\n' || src[start] == '\r') {
+		start++
+	}
+	for end > start && (src[end-1] == ' ' || src[end-1] == '\t' || src[end-1] == '\n' || src[end-1] == '\r') {
+		end--
+	}
+	return start, end
+}
+
+// identStart reports whether c can start an identifier.
+func identStart(c byte) bool {
+	return c == '_' || c == '$' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+}
+
+// isIdentPart reports whether c can appear in an identifier.
+func isIdentPart(c byte) bool {
+	return identStart(c) || c >= '0' && c <= '9'
+}
+
+// isIdentifier reports whether s is a single identifier.
+func isIdentifier(s string) bool {
+	if s == "" || !identStart(s[0]) {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		if !isIdentPart(s[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// skipInline skips spaces and tabs.
+func skipInline(s string, i int) int {
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+		i++
+	}
+	return i
+}
+
+// lineSpan is one logical line.
+type lineSpan struct {
+	start, end int
+}
+
+// pythonLogicalLines groups Python physical lines joined by brackets or a
+// trailing backslash.
+func pythonLogicalLines(src string) []lineSpan {
+	var out []lineSpan
+	start, depth := 0, 0
+	for i := 0; i < len(src); i++ {
+		c := src[i]
+		switch c {
+		case '"', '\'':
+			if i+2 < len(src) && src[i+1] == c && src[i+2] == c {
+				i = scanPythonString(src, i) - 1
+				continue
+			}
+			for j := i + 1; j < len(src); j++ {
+				if src[j] == '\\' {
+					j++
+					continue
+				}
+				if src[j] == c {
+					i = j
+					break
+				}
+				if src[j] == '\n' {
+					i = j - 1
+					break
+				}
+			}
+		case '#':
+			for i < len(src) && src[i] != '\n' {
+				i++
+			}
+			i--
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			if depth > 0 {
+				depth--
+			}
+		case '\\':
+			if i+1 < len(src) && src[i+1] == '\n' {
+				i++
+			}
+		case '\n':
+			if depth == 0 {
+				out = append(out, lineSpan{start: start, end: i})
+				start = i + 1
+			}
+		}
+	}
+	if start < len(src) {
+		out = append(out, lineSpan{start: start, end: len(src)})
+	}
+	return out
+}
+
+// tsLogicalLines groups TypeScript physical lines joined by brackets.
+func tsLogicalLines(src string) []lineSpan {
+	var out []lineSpan
+	start, depth := 0, 0
+	for i := 0; i < len(src); i++ {
+		switch {
+		case src[i] == '"' || src[i] == '\'' || src[i] == '`':
+			i = scanTSString(src, i) - 1
+		case src[i] == '/' && i+1 < len(src) && src[i+1] == '/':
+			for i < len(src) && src[i] != '\n' {
+				i++
+			}
+			i--
+		case src[i] == '/' && i+1 < len(src) && src[i+1] == '*':
+			i += 2
+			for i+1 < len(src) && (src[i] != '*' || src[i+1] != '/') {
+				i++
+			}
+			i++
+		case src[i] == '(' || src[i] == '[':
+			depth++
+		case src[i] == ')' || src[i] == ']':
+			if depth > 0 {
+				depth--
+			}
+		case src[i] == '\n':
+			if depth == 0 {
+				out = append(out, lineSpan{start: start, end: i})
+				start = i + 1
+			}
+		}
+	}
+	if start < len(src) {
+		out = append(out, lineSpan{start: start, end: len(src)})
+	}
+	return out
+}
+
+// findAssignment parses `name = value` in raw, returning the value span.
+func findAssignment(raw string, python bool) (string, int, int, bool) {
+	quote := byte(0)
+	depth := 0
+	eq := -1
+	limit := len(raw)
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if quote != 0 {
+			if c == '\\' {
+				i++
+				continue
+			}
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if python && c == '#' {
+			limit = i
+			break
+		}
+		if !python && c == '/' && i+1 < len(raw) && (raw[i+1] == '/' || raw[i+1] == '*') {
+			limit = i
+			break
+		}
+		switch c {
+		case '\'', '"', '`':
+			quote = c
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			if depth > 0 {
+				depth--
+			}
+		case '=':
+			if depth != 0 {
+				continue
+			}
+			var prev, next byte
+			if i > 0 {
+				prev = raw[i-1]
+			}
+			if i+1 < len(raw) {
+				next = raw[i+1]
+			}
+			if strings.IndexByte("=!<>+-*/%&|^:", prev) >= 0 || next == '=' || (!python && next == '>') {
+				continue
+			}
+			if eq < 0 {
+				eq = i
+			}
+		}
+	}
+	if eq < 0 || eq >= limit {
+		return "", 0, 0, false
+	}
+	left := strings.TrimSpace(raw[:eq])
+	if k := strings.IndexByte(left, ':'); k >= 0 {
+		left = strings.TrimSpace(left[:k])
+	}
+	if !python {
+		for _, kw := range []string{"const ", "let ", "var "} {
+			if strings.HasPrefix(left, kw) {
+				left = strings.TrimSpace(left[len(kw):])
+				break
+			}
+		}
+	}
+	if !isIdentifier(left) {
+		return "", 0, 0, false
+	}
+	valueStart := eq + 1
+	for valueStart < limit && (raw[valueStart] == ' ' || raw[valueStart] == '\t') {
+		valueStart++
+	}
+	valueEnd := limit
+	for valueEnd > valueStart {
+		last := raw[valueEnd-1]
+		if last != ' ' && last != '\t' && last != '\n' && last != '\r' && (python || last != ';') {
+			break
+		}
+		valueEnd--
+	}
+	if valueStart >= valueEnd {
+		return "", 0, 0, false
+	}
+	return left, valueStart, valueEnd, true
+}
+
+// functionRange is one function body.
+type functionRange struct {
+	start, end int
+}
+
+// enclosingFuncIndex returns the innermost function holding pos, or -1.
+func enclosingFuncIndex(funcs []functionRange, pos int) int {
+	best := -1
+	for i, f := range funcs {
+		if pos < f.start || pos >= f.end {
+			continue
+		}
+		if best < 0 || f.end-f.start < funcs[best].end-funcs[best].start {
+			best = i
+		}
+	}
+	return best
+}
+
+// indentWidth returns the indentation width of a line.
+func indentWidth(line string) int {
+	width := 0
+	for i := 0; i < len(line); i++ {
+		switch line[i] {
+		case ' ':
+			width++
+		case '\t':
+			width += 8
+		default:
+			return width
+		}
+	}
+	return width
+}
+
+// pythonFunctions returns the Python function body ranges.
+func pythonFunctions(src string) []functionRange {
+	lines := pythonLogicalLines(src)
+	var funcs []functionRange
+	for _, line := range lines {
+		text := strings.TrimSpace(src[line.start:line.end])
+		if !strings.HasPrefix(text, "def ") && !strings.HasPrefix(text, "async def ") {
+			continue
+		}
+		indent := indentWidth(src[line.start:line.end])
+		end := len(src)
+		for _, other := range lines {
+			if other.start <= line.start {
+				continue
+			}
+			otext := src[other.start:other.end]
+			if strings.TrimSpace(otext) == "" {
+				continue
+			}
+			if indentWidth(otext) <= indent {
+				end = other.start
+				break
+			}
+		}
+		funcs = append(funcs, functionRange{start: line.start, end: end})
+	}
+	return funcs
+}
+
+// tsFunctions returns the TypeScript function and arrow body ranges.
+func tsFunctions(lex *lexedSource) []functionRange {
+	masked := lex.masked
+	var funcs []functionRange
+	for i := 0; i < len(masked); i++ {
+		if strings.HasPrefix(masked[i:], "function") && !isIdentPart(byteAt(masked, i-1)) && !isIdentPart(byteAt(masked, i+len("function"))) {
+			j := skipInline(masked, i+len("function"))
+			if j < len(masked) && identStart(masked[j]) {
+				for j < len(masked) && isIdentPart(masked[j]) {
+					j++
+				}
+				j = skipInline(masked, j)
+			}
+			if j < len(masked) && masked[j] == '(' {
+				if close := matchBracket(masked, j, '(', ')'); close >= 0 {
+					if body := skipInline(masked, close+1); body < len(masked) && masked[body] == '{' {
+						if end := matchBracket(masked, body, '{', '}'); end >= 0 {
+							funcs = append(funcs, functionRange{start: i, end: end + 1})
+						}
+					}
+				}
+			}
+		}
+		if strings.HasPrefix(masked[i:], "=>") {
+			j := skipInline(masked, i+2)
+			if j < len(masked) && masked[j] == '{' {
+				if end := matchBracket(masked, j, '{', '}'); end >= 0 {
+					funcs = append(funcs, functionRange{start: i, end: end + 1})
+				}
+			} else {
+				end := j
+				for end < len(masked) && masked[end] != '\n' {
+					end++
+				}
+				funcs = append(funcs, functionRange{start: i, end: end})
+			}
+		}
+	}
+	return funcs
+}
+
+// byteAt returns s[i], or 0 when i is out of range.
+func byteAt(s string, i int) byte {
+	if i < 0 || i >= len(s) {
+		return 0
+	}
+	return s[i]
+}
+
+// codeAssign is one assignment whose value may name a temporary path.
+type codeAssign struct {
+	name     string
+	at       int
+	scope    int
+	value    string
+	temp     bool
+	resolved bool
+}
+
+// pythonAssignments collects the module-level and function-local assignments.
+func pythonAssignments(lex *lexedSource, funcs []functionRange) []codeAssign {
+	var out []codeAssign
+	for _, line := range pythonLogicalLines(lex.source) {
+		name, valueStart, valueEnd, ok := findAssignment(lex.source[line.start:line.end], true)
+		if !ok {
+			continue
+		}
+		scope := -1
+		if indentWidth(lex.source[line.start:line.end]) > 0 {
+			scope = enclosingFuncIndex(funcs, line.start)
+			if scope < 0 {
+				continue
+			}
+		}
+		value, temp, resolved := resolveCode(lex, line.start+valueStart, line.start+valueEnd, line.start, funcs, out, true)
+		out = append(out, codeAssign{name: name, at: line.start, scope: scope, value: value, temp: temp, resolved: resolved})
+	}
+	return out
+}
+
+// tsAssignments collects the module-level and function-local assignments.
+func tsAssignments(lex *lexedSource, funcs []functionRange) []codeAssign {
+	var out []codeAssign
+	for _, line := range tsLogicalLines(lex.source) {
+		name, valueStart, valueEnd, ok := findAssignment(lex.source[line.start:line.end], false)
+		if !ok {
+			continue
+		}
+		scope := -1
+		if indentWidth(lex.source[line.start:line.end]) > 0 {
+			scope = enclosingFuncIndex(funcs, line.start)
+			if scope < 0 {
+				continue
+			}
+		}
+		value, temp, resolved := resolveCode(lex, line.start+valueStart, line.start+valueEnd, line.start, funcs, out, false)
+		out = append(out, codeAssign{name: name, at: line.start, scope: scope, value: value, temp: temp, resolved: resolved})
+	}
+	return out
+}
+
+// lookupAssign returns the latest assignment of name visible at pos.
+func lookupAssign(name string, pos int, funcs []functionRange, assigns []codeAssign) (codeAssign, bool) {
+	scope := enclosingFuncIndex(funcs, pos)
+	best := -1
+	for i, a := range assigns {
+		if a.name != name || a.at >= pos {
+			continue
+		}
+		if a.scope != -1 && a.scope != scope {
+			continue
+		}
+		if best < 0 || a.at > assigns[best].at {
+			best = i
+		}
+	}
+	if best < 0 {
+		return codeAssign{}, false
+	}
+	return assigns[best], true
+}
+
+// resolveCode resolves the path an expression names.
+func resolveCode(lex *lexedSource, start, end, pos int, funcs []functionRange, assigns []codeAssign, python bool) (string, bool, bool) {
+	start, end = trimCodeSpan(lex.source, start, end)
+	if start >= end {
+		return "", false, false
+	}
+	raw := lex.source[start:end]
+	masked := lex.masked[start:end]
+	if masked[0] == '(' {
+		if close := matchBracket(masked, 0, '(', ')'); close == len(masked)-1 {
+			return resolveCode(lex, start+1, start+close, pos, funcs, assigns, python)
+		}
+	}
+	if value, temp, ok := stringSpanValue(raw, python); ok {
+		return value, temp, true
+	}
+	if isIdentifier(raw) {
+		if a, ok := lookupAssign(raw, pos, funcs, assigns); ok {
+			return a.value, a.temp, a.resolved
+		}
+		return "", false, false
+	}
+	if callee, args, ok := parseWholeCall(masked); ok {
+		switch callee {
+		case "os.path.join", "path.join", "path.resolve", "pathlib.Path", "Path":
+			if len(args) > 0 {
+				return resolveCode(lex, start+args[0][0], start+args[0][1], pos, funcs, assigns, python)
+			}
+		}
+	}
+	for _, suffix := range []string{".resolve()", ".absolute()"} {
+		if strings.HasSuffix(strings.TrimSpace(masked), suffix) {
+			base := len(strings.TrimSpace(masked)) - len(suffix)
+			return resolveCode(lex, start, start+base, pos, funcs, assigns, python)
+		}
+	}
+	if i := topLevelOp(masked, '/'); i >= 0 {
+		return resolveCode(lex, start, start+i, pos, funcs, assigns, python)
+	}
+	if i := topLevelOp(masked, '+'); i >= 0 {
+		return resolveCode(lex, start, start+i, pos, funcs, assigns, python)
+	}
+	return "", false, false
+}
+
+// parseWholeCall parses an expression that is exactly one call.
+func parseWholeCall(masked string) (string, [][2]int, bool) {
+	open := strings.IndexByte(masked, '(')
+	if open < 0 {
+		return "", nil, false
+	}
+	callee := strings.TrimSpace(masked[:open])
+	if !isDotted(callee) {
+		return "", nil, false
+	}
+	close := matchBracket(masked, open, '(', ')')
+	if close < 0 || strings.TrimSpace(masked[close+1:]) != "" {
+		return "", nil, false
+	}
+	return callee, splitArgSpans(masked, open, close), true
+}
+
+// splitArgSpans splits the arguments of a call at top-level commas.
+func splitArgSpans(masked string, open, close int) [][2]int {
+	var args [][2]int
+	depth := 0
+	start := open + 1
+	for i := open + 1; i < close; i++ {
+		switch masked[i] {
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			depth--
+		case ',':
+			if depth == 0 {
+				args = append(args, [2]int{start, i})
+				start = i + 1
+			}
+		}
+	}
+	args = append(args, [2]int{start, close})
+	return args
+}
+
+// isDotted reports whether s is an identifier chain.
+func isDotted(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, part := range strings.Split(s, ".") {
+		if !isIdentifier(strings.TrimSpace(part)) {
+			return false
+		}
+	}
+	return true
+}
+
+// topLevelOp returns the index of the first binary operator at bracket depth 0.
+func topLevelOp(masked string, op byte) int {
+	depth := 0
+	for i := 0; i < len(masked); i++ {
+		c := masked[i]
+		switch c {
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			if depth > 0 {
+				depth--
+			}
+		}
+		if depth != 0 || c != op {
+			continue
+		}
+		var prev, next byte
+		if i > 0 {
+			prev = masked[i-1]
+		}
+		if i+1 < len(masked) {
+			next = masked[i+1]
+		}
+		if op == '/' && (prev == '/' || next == '/' || next == '=') {
+			continue
+		}
+		if op == '+' && (prev == '+' || next == '+' || next == '=') {
+			continue
+		}
+		return i
+	}
+	return -1
+}
+
+// stringSpanValue returns the value of a string literal expression.
+func stringSpanValue(raw string, python bool) (string, bool, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", false, false
+	}
+	i := 0
+	fstring := false
+	if python {
+		for i < len(raw) && strings.IndexByte("rRbBuUfF", raw[i]) >= 0 {
+			if raw[i] == 'f' || raw[i] == 'F' {
+				fstring = true
+			}
+			i++
+		}
+	}
+	if i >= len(raw) {
+		return "", false, false
+	}
+	q := raw[i]
+	if q != '\'' && q != '"' && (python || q != '`') {
+		return "", false, false
+	}
+	triple := i+2 < len(raw) && raw[i+1] == q && raw[i+2] == q
+	start := i + 1
+	if triple {
+		start = i + 3
+	}
+	end := -1
+	for j := start; j < len(raw); j++ {
+		if raw[j] == '\\' {
+			j++
+			continue
+		}
+		if raw[j] != q {
+			continue
+		}
+		if triple {
+			if j+2 < len(raw) && raw[j+1] == q && raw[j+2] == q {
+				end = j
+				break
+			}
+			continue
+		}
+		end = j
+		break
+	}
+	if end < 0 {
+		return "", false, false
+	}
+	rest := raw[end+1:]
+	if triple {
+		rest = raw[end+3:]
+	}
+	if strings.TrimSpace(rest) != "" {
+		return "", false, false
+	}
+	content := raw[start:end]
+	switch {
+	case python && fstring:
+		prefix := fstringPrefix(content)
+		return prefix, isTemporaryRoot(prefix), true
+	case !python && q == '`':
+		prefix := templatePrefix(content)
+		return prefix, isTemporaryRoot(prefix), true
+	default:
+		value := unescapeCode(content)
+		return value, isTemporaryRoot(value), true
+	}
+}
+
+// fstringPrefix returns the literal text of an f-string before its first
+// substitution.
+func fstringPrefix(content string) string {
+	var b strings.Builder
+	for i := 0; i < len(content); i++ {
+		c := content[i]
+		if c == '\\' && i+1 < len(content) {
+			b.WriteByte(content[i+1])
+			i++
+			continue
+		}
+		if c == '{' {
+			if i+1 < len(content) && content[i+1] == '{' {
+				b.WriteByte('{')
+				i++
+				continue
+			}
+			break
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
+}
+
+// templatePrefix returns the literal text of a template literal before its
+// first substitution.
+func templatePrefix(content string) string {
+	var b strings.Builder
+	for i := 0; i < len(content); i++ {
+		c := content[i]
+		if c == '\\' && i+1 < len(content) {
+			b.WriteByte(content[i+1])
+			i++
+			continue
+		}
+		if c == '$' && i+1 < len(content) && content[i+1] == '{' {
+			break
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
+}
+
+// unescapeCode decodes the common escapes of a string literal.
+func unescapeCode(content string) string {
+	var b strings.Builder
+	for i := 0; i < len(content); i++ {
+		if content[i] != '\\' || i+1 >= len(content) {
+			b.WriteByte(content[i])
+			continue
+		}
+		i++
+		switch content[i] {
+		case 'n':
+			b.WriteByte('\n')
+		case 't':
+			b.WriteByte('\t')
+		case 'r':
+			b.WriteByte('\r')
+		default:
+			b.WriteByte(content[i])
+		}
+	}
+	return b.String()
+}
+
+// codeMarker is a temporary-path exemption comment.
+type codeMarker struct {
+	line, cover  int
+	text, reason string
+	used         bool
+}
+
+// collectCodeMarkers records every marker comment with the line it covers.
+func collectCodeMarkers(lex *lexedSource, python bool) []*codeMarker {
+	var markers []*codeMarker
+	for _, c := range lex.comments {
+		reason, ok := codeMarkerReason(c.text, python)
+		if !ok {
+			continue
+		}
+		line := codeLineAt(lex.source, c.start)
+		cover := line
+		if onlySpaceBefore(lex.source, c.start) {
+			cover = line + 1
+		}
+		markers = append(markers, &codeMarker{line: line, cover: cover, text: c.text, reason: reason})
+	}
+	return markers
+}
+
+// codeMarkerReason returns the reason after a marker and whether text is one.
+// A Python marker is # tmp:allow and a TypeScript marker is //tmp:allow; the
+// space after the comment marker may be present or absent.
+func codeMarkerReason(text string, python bool) (string, bool) {
+	var body string
+	switch {
+	case python && strings.HasPrefix(text, "#"):
+		body = strings.TrimSpace(text[1:])
+	case !python && strings.HasPrefix(text, "//"):
+		body = strings.TrimSpace(text[2:])
+	default:
+		return "", false
+	}
+	rest, ok := strings.CutPrefix(body, "tmp:allow")
+	if !ok {
+		return "", false
+	}
+	if rest != "" && rest[0] != ' ' && rest[0] != '\t' {
+		return "", false
+	}
+	return strings.TrimSpace(rest), true
+}
+
+// onlySpaceBefore reports whether only whitespace precedes off on its line.
+func onlySpaceBefore(src string, off int) bool {
+	start := off
+	for start > 0 && src[start-1] != '\n' {
+		start--
+	}
+	return strings.TrimSpace(src[start:off]) == ""
+}
+
+// exemptCode reports whether a marker with a reason covers line.
+func exemptCode(markers []*codeMarker, line int) bool {
+	used := false
+	for _, m := range markers {
+		if m.cover == line && m.reason != "" {
+			m.used = true
+			used = true
+		}
+	}
+	return used
+}
+
+// codeMarkerFindings returns the bare and unused markers of a file.
+func codeMarkerFindings(name string, markers []*codeMarker) []finding {
+	var out []finding
+	for _, m := range markers {
+		switch {
+		case m.reason == "":
+			out = append(out, finding{file: name, line: m.line, call: "marker has no reason", path: strings.TrimSpace(m.text)})
+		case !m.used:
+			out = append(out, finding{file: name, line: m.line, call: "marker exempts nothing", path: strings.TrimSpace(m.text)})
+		}
+	}
+	return out
+}
+
+// analyzePython returns the findings of one Python file.
+func analyzePython(name string, src []byte) []finding {
+	lex := maskPython(string(src))
+	calls := parseCalls(&lex, true)
+	funcs := pythonFunctions(lex.source)
+	assigns := pythonAssignments(&lex, funcs)
+	markers := collectCodeMarkers(&lex, true)
+	var out []finding
+	for _, c := range calls {
+		callName, path, ok := pythonWrite(&lex, c, funcs, assigns)
+		if !ok {
+			continue
+		}
+		if exemptCode(markers, c.line) {
+			continue
+		}
+		out = append(out, finding{file: name, line: c.line, call: callName, path: path})
+	}
+	return append(out, codeMarkerFindings(name, markers)...)
+}
+
+// pythonWrite reports the callee and path when the call writes a temporary
+// path.
+func pythonWrite(lex *lexedSource, c parsedCall, funcs []functionRange, assigns []codeAssign) (string, string, bool) {
+	resolve := func(start, end int) (string, bool, bool) {
+		return resolveCode(lex, start, end, c.start, funcs, assigns, true)
+	}
+	switch {
+	case isTempfileCall(c):
+		if a, ok := keywordArg(c, "dir"); ok {
+			start, end := keywordValueSpan(lex, a)
+			if value, temp, ok := resolve(start, end); ok && temp {
+				return c.callee, value, true
+			}
+		}
+	case c.callee == "os.open":
+		path, ok := positionalArg(c, 0)
+		if !ok {
+			return "", "", false
+		}
+		flags := pythonArgText(lex, c, 1, "flags")
+		if strings.Contains(flags, "O_CREAT") || strings.Contains(flags, "O_WRONLY") || strings.Contains(flags, "O_RDWR") {
+			if value, temp, ok := resolve(path.start, path.end); ok && temp {
+				return c.callee, value, true
+			}
+		}
+	case c.fn == "open" && c.receiver == "":
+		path, ok := positionalArg(c, 0)
+		if !ok {
+			return "", "", false
+		}
+		if mode, ok := pythonLiteral(lex, c, 1, "mode"); ok && hasWriteMode(mode) {
+			if value, temp, ok := resolve(path.start, path.end); ok && temp {
+				return c.callee, value, true
+			}
+		}
+	case c.fn == "open" && c.receiver != "" && c.receiver != "os":
+		if mode, ok := pythonLiteral(lex, c, 0, "mode"); ok && hasWriteMode(mode) {
+			if value, temp, ok := resolve(c.receiverStart, c.receiverEnd); ok && temp {
+				return c.callee, value, true
+			}
+		}
+	case c.callee == "os.mkdir" || c.callee == "os.makedirs":
+		if path, ok := positionalArg(c, 0); ok {
+			if value, temp, ok := resolve(path.start, path.end); ok && temp {
+				return c.callee, value, true
+			}
+		}
+	case c.fn == "mkdir" || c.fn == "touch" || c.fn == "write_text" || c.fn == "write_bytes":
+		if c.receiver != "" && c.receiver != "os" {
+			if value, temp, ok := resolve(c.receiverStart, c.receiverEnd); ok && temp {
+				return c.callee, value, true
+			}
+		}
+	case isPythonSubprocess(c):
+		if path, ok := pythonMktemp(lex, c, funcs, assigns); ok {
+			return c.callee + " mktemp", path, true
+		}
+	}
+	return "", "", false
+}
+
+// isTempfileCall reports whether c is one of the tempfile calls with a dir
+// argument.
+func isTempfileCall(c parsedCall) bool {
+	switch c.fn {
+	case "mkdtemp", "mkstemp", "TemporaryDirectory", "NamedTemporaryFile", "TemporaryFile":
+		return c.receiver == "" || c.receiver == "tempfile" || strings.HasSuffix(c.receiver, ".tempfile")
+	}
+	return false
+}
+
+// pythonArgText returns the raw text of a positional or keyword argument.
+func pythonArgText(lex *lexedSource, c parsedCall, index int, keyword string) string {
+	var start, end int
+	if keyword != "" {
+		if a, ok := keywordArg(c, keyword); ok {
+			start, end := keywordValueSpan(lex, a)
+			return strings.TrimSpace(lex.source[start:end])
+		}
+	}
+	if a, ok := positionalArg(c, index); ok {
+		start, end = a.start, a.end
+		return strings.TrimSpace(lex.source[start:end])
+	}
+	return ""
+}
+
+// pythonLiteral returns the value of an argument that is a string literal.
+func pythonLiteral(lex *lexedSource, c parsedCall, index int, keyword string) (string, bool) {
+	text := pythonArgText(lex, c, index, keyword)
+	if text == "" {
+		return "", false
+	}
+	value, _, ok := stringSpanValue(text, true)
+	return value, ok
+}
+
+// hasWriteMode reports whether a mode opens a file for writing.
+func hasWriteMode(mode string) bool {
+	return strings.ContainsAny(mode, "wax+")
+}
+
+// isPythonSubprocess reports whether c runs a subprocess.
+func isPythonSubprocess(c parsedCall) bool {
+	if c.receiver == "subprocess" || strings.HasPrefix(c.callee, "subprocess.") {
+		return true
+	}
+	if c.callee == "os.system" || c.callee == "os.popen" {
+		return true
+	}
+	return strings.HasPrefix(c.callee, "asyncio.create_subprocess")
+}
+
+// pythonMktemp returns a temporary path when c runs mktemp.
+func pythonMktemp(lex *lexedSource, c parsedCall, funcs []functionRange, assigns []codeAssign) (string, bool) {
+	a, ok := positionalArg(c, 0)
+	if !ok {
+		return "", false
+	}
+	called, calledOK := pythonMktempList(lex, a, funcs, assigns, c.start)
+	if calledOK {
+		return called, true
+	}
+	raw := strings.TrimSpace(lex.source[a.start:a.end])
+	value, _, ok := stringSpanValue(raw, true)
+	if ok && strings.Contains(value, "mktemp") {
+		return temporaryWordIn(value)
+	}
+	return "", false
+}
+
+// pythonMktempList returns a temporary path when a list argument runs mktemp.
+func pythonMktempList(lex *lexedSource, a parsedArg, funcs []functionRange, assigns []codeAssign, pos int) (string, bool) {
+	raw := strings.TrimSpace(lex.source[a.start:a.end])
+	if !strings.HasPrefix(raw, "[") && !strings.HasPrefix(raw, "(") {
+		return "", false
+	}
+	hasMktemp := false
+	path := ""
+	for _, span := range listElementSpans(lex.masked, a.start, a.end) {
+		start, end := trimCodeSpan(lex.source, span[0], span[1])
+		if start >= end {
+			continue
+		}
+		text := lex.source[start:end]
+		if value, _, ok := stringSpanValue(text, true); ok && value == "mktemp" {
+			hasMktemp = true
+			continue
+		}
+		if value, temp, ok := resolveCode(lex, start, end, pos, funcs, assigns, true); ok && temp {
+			path = value
+		}
+	}
+	return path, hasMktemp && path != ""
+}
+
+// listElementSpans splits a list literal's elements.
+func listElementSpans(masked string, start, end int) [][2]int {
+	open := strings.IndexByte(masked[start:end], '[')
+	close := strings.LastIndexByte(masked[start:end], ']')
+	if open < 0 || close < 0 {
+		open = strings.IndexByte(masked[start:end], '(')
+		close = strings.LastIndexByte(masked[start:end], ')')
+	}
+	if open < 0 || close < 0 || open >= close {
+		return nil
+	}
+	var spans [][2]int
+	depth := 0
+	elementStart := start + open + 1
+	for i := elementStart; i < start+close; i++ {
+		switch masked[i] {
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			depth--
+		case ',':
+			if depth == 0 {
+				spans = append(spans, [2]int{elementStart, i})
+				elementStart = i + 1
+			}
+		}
+	}
+	spans = append(spans, [2]int{elementStart, start + close})
+	return spans
+}
+
+// temporaryWordIn returns the first temporary path word in a command string.
+func temporaryWordIn(command string) (string, bool) {
+	for _, word := range strings.Fields(command) {
+		word = stripShellWord(word)
+		if isTemporaryRoot(word) {
+			return word, true
+		}
+	}
+	return "", false
+}
+
+// tsBindings records the names a TypeScript file imports from fs and
+// child_process.
+type tsBindings struct {
+	fsNamespaces    map[string]bool
+	fsFunctions     map[string]string
+	childNamespaces map[string]bool
+	childFunctions  map[string]string
+}
+
+// tsImportPattern matches an ES import statement on the masked source: no
+// semicolon may appear in the clause, and the module is a masked string.
+var tsImportPattern = regexp.MustCompile(`(?s)\bimport\s+([^;]*?)\s+from\s+(\x01+)`)
+
+// tsRequirePattern matches a require call on the masked source.
+var tsRequirePattern = regexp.MustCompile(`(?s)\b(?:const|let|var)\s+([^;]*?)=\s*require\(\s*(\x01+)\s*\)`)
+
+// tsImportEqualsPattern matches the TypeScript `import name = require(...)`
+// form.
+var tsImportEqualsPattern = regexp.MustCompile(`(?s)\bimport\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*require\(\s*(\x01+)\s*\)`)
+
+// tsImportMatch is one import or require statement.
+type tsImportMatch struct {
+	clause string
+	module string
+}
+
+// tsImports returns the imports and requires of a masked TypeScript source.
+func tsImports(src, masked string) []tsImportMatch {
+	var out []tsImportMatch
+	collect := func(re *regexp.Regexp) {
+		for pos := 0; pos < len(masked); {
+			loc := re.FindStringSubmatchIndex(masked[pos:])
+			if loc == nil {
+				return
+			}
+			start := pos + loc[0]
+			clause := masked[pos+loc[2] : pos+loc[3]]
+			if !singleStatementClause(clause) {
+				pos = start + 1
+				continue
+			}
+			module, _, ok := stringSpanValue(src[pos+loc[4]:pos+loc[5]], false)
+			if ok {
+				out = append(out, tsImportMatch{clause: strings.TrimSpace(clause), module: module})
+			}
+			pos += loc[1]
+		}
+	}
+	collect(tsImportPattern)
+	collect(tsRequirePattern)
+	collect(tsImportEqualsPattern)
+	return out
+}
+
+// topLevelComma returns the first comma outside brackets, or -1.
+func topLevelComma(s string) int {
+	depth := 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			if depth > 0 {
+				depth--
+			}
+		case ',':
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+// singleStatementClause reports whether a clause stays within one statement.
+func singleStatementClause(clause string) bool {
+	for _, word := range []string{"import", "const", "let", "var"} {
+		if containsWord(clause, word) {
+			return false
+		}
+	}
+	return true
+}
+
+// containsWord reports whether s holds word as a whole identifier.
+func containsWord(s, word string) bool {
+	for i := 0; i+len(word) <= len(s); i++ {
+		if !strings.HasPrefix(s[i:], word) {
+			continue
+		}
+		if i > 0 && isIdentPart(s[i-1]) {
+			continue
+		}
+		if end := i + len(word); end < len(s) && isIdentPart(s[end]) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// collectTSBindings reads the import and require statements of a masked source.
+func collectTSBindings(lex *lexedSource) tsBindings {
+	b := tsBindings{
+		fsNamespaces:    map[string]bool{},
+		fsFunctions:     map[string]string{},
+		childNamespaces: map[string]bool{},
+		childFunctions:  map[string]string{},
+	}
+	for _, m := range tsImports(lex.source, lex.masked) {
+		addTSBinding(&b, m.module, m.clause)
+	}
+	return b
+}
+
+// addTSBinding records one import clause for module.
+func addTSBinding(b *tsBindings, module, clause string) {
+	clause = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(clause), "type "))
+	fs := module == "fs" || module == "node:fs" || module == "fs/promises" || module == "node:fs/promises"
+	child := module == "child_process" || module == "node:child_process"
+	if !fs && !child {
+		return
+	}
+	namespace := func(name string) {
+		if fs {
+			b.fsNamespaces[name] = true
+		}
+		if child {
+			b.childNamespaces[name] = true
+		}
+	}
+	function := func(original, local string) {
+		if fs {
+			b.fsFunctions[local] = original
+		}
+		if child {
+			b.childFunctions[local] = original
+		}
+	}
+	clause = strings.TrimSpace(clause)
+	if i := topLevelComma(clause); i >= 0 {
+		first := strings.TrimSpace(clause[:i])
+		rest := strings.TrimSpace(clause[i+1:])
+		if isIdentifier(first) {
+			namespace(first)
+		}
+		addTSBinding(b, module, rest)
+		return
+	}
+	switch {
+	case strings.HasPrefix(clause, "* as "):
+		namespace(strings.TrimSpace(strings.TrimPrefix(clause, "* as ")))
+	case strings.HasPrefix(clause, "{"):
+		inner := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(clause, "{"), "}"))
+		for _, item := range strings.Split(inner, ",") {
+			item = strings.TrimSpace(item)
+			if item == "" {
+				continue
+			}
+			parts := strings.Fields(item)
+			switch {
+			case len(parts) == 1:
+				function(parts[0], parts[0])
+			case len(parts) == 3 && parts[1] == "as":
+				function(parts[0], parts[2])
+			}
+		}
+	default:
+		namespace(clause)
+	}
+}
+
+// analyzeTypeScript returns the findings of one TypeScript file.
+func analyzeTypeScript(name string, src []byte) []finding {
+	lex := maskTypeScript(string(src))
+	calls := parseCalls(&lex, false)
+	bindings := collectTSBindings(&lex)
+	funcs := tsFunctions(&lex)
+	assigns := tsAssignments(&lex, funcs)
+	markers := collectCodeMarkers(&lex, false)
+	var out []finding
+	for _, c := range calls {
+		callName, path, ok := tsWrite(&lex, c, bindings, funcs, assigns)
+		if !ok {
+			continue
+		}
+		if exemptCode(markers, c.line) {
+			continue
+		}
+		out = append(out, finding{file: name, line: c.line, call: callName, path: path})
+	}
+	return append(out, codeMarkerFindings(name, markers)...)
+}
+
+// tsWrite reports the callee and path when the call writes a temporary path.
+func tsWrite(lex *lexedSource, c parsedCall, b tsBindings, funcs []functionRange, assigns []codeAssign) (string, string, bool) {
+	kind, fn, ok := tsCallFunction(c, b)
+	if !ok {
+		return "", "", false
+	}
+	resolve := func(a parsedArg) (string, bool, bool) {
+		return resolveCode(lex, a.start, a.end, c.start, funcs, assigns, false)
+	}
+	if kind == "fs" {
+		switch fn {
+		case "mkdtemp", "mkdtempSync", "mkdir", "mkdirSync", "writeFile", "writeFileSync",
+			"appendFile", "appendFileSync", "createWriteStream":
+			if a, ok := positionalArg(c, 0); ok {
+				if value, temp, ok := resolve(a); ok && temp {
+					return c.callee, value, true
+				}
+			}
+		case "open", "openSync":
+			a, ok := positionalArg(c, 0)
+			if !ok {
+				return "", "", false
+			}
+			flags, ok := positionalArg(c, 1)
+			if !ok || !tsWriteFlag(lex.source[flags.start:flags.end]) {
+				return "", "", false
+			}
+			if value, temp, ok := resolve(a); ok && temp {
+				return c.callee, value, true
+			}
+		}
+	}
+	if kind == "child" {
+		if path, ok := tsMktemp(lex, c, fn, funcs, assigns); ok {
+			return c.callee + " mktemp", path, true
+		}
+	}
+	return "", "", false
+}
+
+// tsCallFunction returns the imported fs or child_process function c calls.
+func tsCallFunction(c parsedCall, b tsBindings) (string, string, bool) {
+	if c.receiver != "" {
+		parts := strings.Split(c.receiver, ".")
+		first := parts[0]
+		if b.fsNamespaces[first] && (len(parts) == 1 || strings.Join(parts[1:], ".") == "promises") {
+			return "fs", c.fn, true
+		}
+		if b.childNamespaces[first] {
+			return "child", c.fn, true
+		}
+		return "", "", false
+	}
+	if orig, ok := b.fsFunctions[c.fn]; ok {
+		return "fs", orig, true
+	}
+	if orig, ok := b.childFunctions[c.fn]; ok {
+		return "child", orig, true
+	}
+	return "", "", false
+}
+
+// tsWriteFlag reports whether a flags argument opens a file for writing.
+func tsWriteFlag(flags string) bool {
+	flags = strings.TrimSpace(flags)
+	if value, _, ok := stringSpanValue(flags, false); ok {
+		return hasWriteMode(value)
+	}
+	return strings.Contains(flags, "O_CREAT") || strings.Contains(flags, "O_WRONLY") || strings.Contains(flags, "O_RDWR")
+}
+
+// tsMktemp returns a temporary path when c runs mktemp.
+func tsMktemp(lex *lexedSource, c parsedCall, fn string, funcs []functionRange, assigns []codeAssign) (string, bool) {
+	a, ok := positionalArg(c, 0)
+	if !ok {
+		return "", false
+	}
+	switch fn {
+	case "exec", "execSync":
+		raw := strings.TrimSpace(lex.source[a.start:a.end])
+		if value, _, ok := stringSpanValue(raw, false); ok && strings.Contains(value, "mktemp") {
+			return temporaryWordIn(value)
+		}
+	case "execFile", "execFileSync", "spawn", "spawnSync":
+		raw := strings.TrimSpace(lex.source[a.start:a.end])
+		value, _, ok := stringSpanValue(raw, false)
+		if !ok || value != "mktemp" {
+			return "", false
+		}
+		second, ok := positionalArg(c, 1)
+		if !ok {
+			return "", false
+		}
+		return tsListTempPath(lex, second, funcs, assigns, c.start)
+	}
+	return "", false
+}
+
+// tsListTempPath returns the first temporary path among a list's elements.
+func tsListTempPath(lex *lexedSource, a parsedArg, funcs []functionRange, assigns []codeAssign, pos int) (string, bool) {
+	for _, span := range listElementSpans(lex.masked, a.start, a.end) {
+		start, end := trimCodeSpan(lex.source, span[0], span[1])
+		if start >= end {
+			continue
+		}
+		if value, temp, ok := resolveCode(lex, start, end, pos, funcs, assigns, false); ok && temp {
+			return value, true
+		}
+	}
+	return "", false
 }
