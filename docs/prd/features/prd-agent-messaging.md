@@ -43,7 +43,7 @@ When a Claude Code session enables this system's tools and its session name is u
 
 - **Acceptance**: Start a session with the tools enabled; when this session calls the capability to list agents, the return result contains its own agent address.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/registration_test.go` `TestLocalRegistration/REQ-agent-messaging-001 self address in list`
+- **E2E test**: `test/e2e/registration_test.go` `TestLocalRegistration/REQ-agent-messaging-001 self address in list`; `test/realagent/claude_test.go` `TestClaudeRegistration` (Claude Code 2.1.332, Linux)
 
 ### REQ-agent-messaging-002
 
@@ -115,7 +115,7 @@ When the list gives the status of an agent of the Claude Code agent type, the va
 
 - **Acceptance**: One agent's session is running a lengthy tool call and another agent's session is idle; when the list gives the statuses of these two entries, the one running the tool call is busy and the idle one is idle.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/session_lifecycle_test.go` `TestLocalSessionChanges/REQ-agent-messaging-010 status`
+- **E2E test**: `test/e2e/session_lifecycle_test.go` `TestLocalSessionChanges/REQ-agent-messaging-010 status`; `test/realagent/claude_test.go` `TestClaudeRegistration`, `TestClaudeBusyDelivery` (Claude Code 2.1.332, Linux)
 
 ### REQ-agent-messaging-011
 
@@ -131,7 +131,7 @@ After a session ends, the system MUST remove its agent from the local list and f
 
 - **Acceptance**: End an agent's session; without further action, the agent disappears from the list called locally and from the list called on a connected peer.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/visibility_remote_test.go` `TestRemoteVisibility/REQ-agent-messaging-012 removal reaches peer`; `test/e2e/session_lifecycle_test.go` `TestLocalSessionChanges/REQ-agent-messaging-012 local end`
+- **E2E test**: `test/e2e/visibility_remote_test.go` `TestRemoteVisibility/REQ-agent-messaging-012 removal reaches peer`; `test/e2e/session_lifecycle_test.go` `TestLocalSessionChanges/REQ-agent-messaging-012 local end`; `test/realagent/claude_lifecycle_test.go` `TestClaudeLifecycle` (Claude Code 2.1.332, Linux)
 
 ### REQ-agent-messaging-013
 
@@ -203,7 +203,7 @@ When a message admitted by inbound controls reaches an idle Claude Code target s
 
 - **Acceptance**: Send to an idle session whose inbound policy is to receive, and the session starts a new turn on its own and reads the message.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/send_local_test.go` `TestLocalSend/REQ-agent-messaging-021 system side`
+- **E2E test**: `test/e2e/send_local_test.go` `TestLocalSend/REQ-agent-messaging-021 system side`; `test/realagent/claude_test.go` `TestClaudeIdleDelivery` (Claude Code 2.1.332, Linux)
 
 ### REQ-agent-messaging-022
 
@@ -211,7 +211,7 @@ The sender field of a message the target session sees MUST be made up in order o
 
 - **Acceptance**: A's Broker has the alias `hostA` and a fingerprint that begins `1a2b3c4d5e6f`. A message sent by the only agent named `api-worker` on A shows the sender in the target session on B as `api-worker@hostA#1a2b3c4d5e6f`; the same message sent to an agent on A shows the same sender. C, another peer of B, also has the alias `hostA`: the sender fields of messages from A's and C's agents differ in the part after `#`.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/visibility_remote_test.go` `TestRemoteVisibility/REQ-agent-messaging-022 signature from receiver view`; `test/e2e/agent_addresses_test.go` `TestREQAgentMessaging022_SenderFieldCarriesFingerprint`
+- **E2E test**: `test/e2e/visibility_remote_test.go` `TestRemoteVisibility/REQ-agent-messaging-022 signature from receiver view`; `test/e2e/agent_addresses_test.go` `TestREQAgentMessaging022_SenderFieldCarriesFingerprint`; `test/realagent/claude_test.go` `TestClaudeEnvelopeAndReply`, `test/realagent/claude_sender_test.go` `TestClaudeSenderFields` (Claude Code 2.1.332, Linux)
 
 ### REQ-agent-messaging-023
 
@@ -219,7 +219,7 @@ A message body MUST NOT change the sender field the target session sees.
 
 - **Acceptance**: When the body contains a forged sender marker, the sender field the target session sees is still the real sender's; the envelope start and end tags in the body, case-insensitively, all appear as ordinary text.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/send_local_test.go` `TestLocalSend/REQ-agent-messaging-023 forged envelope`
+- **E2E test**: `test/e2e/send_local_test.go` `TestLocalSend/REQ-agent-messaging-023 forged envelope`; `test/realagent/claude_test.go` `TestClaudeEnvelopeAndReply` (Claude Code 2.1.332, Linux)
 
 ### REQ-agent-messaging-024
 
@@ -227,7 +227,7 @@ An inbound policy of refuse or of hold for approval set explicitly for a Claude 
 
 - **Acceptance**: When the target session's inbound policy is to refuse, the message does not enter that session; when it is to hold for approval, the message waits for user approval.
 - **Status**: Implemented
-- **E2E test**: `test/realsession/probes/mcp-adapter-delivery.sh` (run through `.github/workflows/real-session.yml` pushing `probe/mcp-adapter-delivery` and `probe-macos/mcp-adapter-delivery`)
+- **E2E test**: `test/realsession/probes/mcp-adapter-delivery.sh` (run through `.github/workflows/real-session.yml` pushing `probe/mcp-adapter-delivery` and `probe-macos/mcp-adapter-delivery`); `test/realagent/claude_policy_test.go` `TestClaudeInboundPolicy` (Claude Code 2.1.332, Linux)
 
 ### REQ-agent-messaging-025
 
@@ -235,7 +235,7 @@ A receiving agent MUST be able to reply to the sender through this system's send
 
 - **Acceptance**: The target agent sends a reply with the sender field copied verbatim as the target, and the reply appears in the original sender's session with the target agent's sender field. The same holds when the sender has a same-named agent on its Broker, and when another peer of the receiving Broker has the same alias as the sender's Broker and an agent of the sender's name.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/visibility_remote_test.go` `TestRemoteVisibility/REQ-agent-messaging-025 reply by signature`
+- **E2E test**: `test/e2e/visibility_remote_test.go` `TestRemoteVisibility/REQ-agent-messaging-025 reply by signature`; `test/realagent/claude_test.go` `TestClaudeEnvelopeAndReply` (Claude Code 2.1.332, Linux)
 
 ### REQ-agent-messaging-026
 
@@ -267,7 +267,7 @@ When an agent's name differs from the original after the receiving session clean
 
 - **Acceptance**: An agent started with the session name `a<b` sends a message to an agent on another host; the target session sees a sender field carrying the disambiguator, and the target agent replies verbatim to the sender field and the reply reaches the `a<b` session; when there is another agent named `ab` on the same host, the reply does not reach it.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/visibility_remote_test.go` `TestRemoteVisibility/REQ-agent-messaging-029 cleaned name gets ref`
+- **E2E test**: `test/e2e/visibility_remote_test.go` `TestRemoteVisibility/REQ-agent-messaging-029 cleaned name gets ref`; `test/realagent/claude_sender_test.go` `TestClaudeSenderFields` (the senders are on the receiving session's own Broker, Claude Code 2.1.332, Linux)
 
 ### REQ-agent-messaging-030
 
@@ -331,7 +331,7 @@ A sender field MUST be at most 64 code points and at most 200 bytes, and the rec
 
 - **Acceptance**: An agent started with a 70-character session name sends a message to an agent on another host; the sender field the target session shows is at most 64 code points, carries the 12-character disambiguator, its name part is the start of the session name, and it ends with `@`, the sender Broker's complete alias, `#` and the 12-digit fingerprint prefix. The target agent replies verbatim to the sender field and the reply reaches the original sender. Repeat with the sender's Broker alias changed from `ab` to a 24-character alias between the message and the reply: the reply still reaches the original sender.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/visibility_remote_test.go` `TestRemoteVisibility/REQ-agent-messaging-037 truncated signature`
+- **E2E test**: `test/e2e/visibility_remote_test.go` `TestRemoteVisibility/REQ-agent-messaging-037 truncated signature`; `test/realagent/claude_sender_test.go` `TestClaudeSenderFields` (the senders are on the receiving session's own Broker, Claude Code 2.1.332, Linux; it does not cover changing the sender Broker's alias to a 24-character one between the message and the reply)
 
 ### REQ-agent-messaging-038
 
@@ -499,7 +499,7 @@ The Broker MUST deliver a message for a local agent by handing it to the adapter
 
 - **Acceptance**: Send to a test adapter's agent; the test adapter receives the message over its registration. Send to the agent of a Claude Code session; the session's MCP adapter receives the message over its registration before the message appears in the session.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/send_local_test.go` `TestLocalSend/REQ-agent-messaging-058 and 063 token in auth line`; `test/e2e/adapter_delivery_test.go` `TestAdapterDelivery/REQ-agent-messaging-058 local delivery to an adapter`; `test/realsession/probes/mcp-adapter-delivery.sh` (run through `.github/workflows/real-session.yml` pushing `probe/mcp-adapter-delivery` and `probe-macos/mcp-adapter-delivery`)
+- **E2E test**: `test/e2e/send_local_test.go` `TestLocalSend/REQ-agent-messaging-058 and 063 token in auth line`; `test/e2e/adapter_delivery_test.go` `TestAdapterDelivery/REQ-agent-messaging-058 local delivery to an adapter`; `test/realsession/probes/mcp-adapter-delivery.sh` (run through `.github/workflows/real-session.yml` pushing `probe/mcp-adapter-delivery` and `probe-macos/mcp-adapter-delivery`); `test/realagent/claude_test.go` `TestClaudeIdleDelivery` (Claude Code 2.1.332, Linux)
 
 ### REQ-agent-messaging-059
 
@@ -523,7 +523,7 @@ The MCP adapter MUST take the agent type through the parameter `--agent-type`, w
 
 - **Acceptance**: A Claude Code session whose MCP server registration starts `peers mcp --agent-type claude-code` registers as an agent, and another agent in a shared topic lists it, sends a message that appears in the session, and receives the session's reply.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/registration_test.go` `TestLocalRegistration/REQ-agent-messaging-061 agent type`
+- **E2E test**: `test/e2e/registration_test.go` `TestLocalRegistration/REQ-agent-messaging-061 agent type`; `test/realagent/claude_test.go` `TestClaudeRegistration`, `TestClaudeEnvelopeAndReply` (Claude Code 2.1.332, Linux)
 
 ### REQ-agent-messaging-062
 
@@ -531,7 +531,7 @@ A message for an agent of the Claude Code agent type MUST be written into its se
 
 - **Acceptance**: Real-session probe: in each scenario of `REQ-agent-messaging-064`, the message is written into the session's inbox socket by the session's MCP adapter and is delivered.
 - **Status**: Implemented
-- **E2E test**: `test/realsession/probes/mcp-adapter-delivery.sh` (run through `.github/workflows/real-session.yml` pushing `probe/mcp-adapter-delivery` and `probe-macos/mcp-adapter-delivery`)
+- **E2E test**: `test/realsession/probes/mcp-adapter-delivery.sh` (run through `.github/workflows/real-session.yml` pushing `probe/mcp-adapter-delivery` and `probe-macos/mcp-adapter-delivery`); `test/realagent/claude_test.go` `TestClaudeIdleDelivery` (Claude Code 2.1.332, Linux)
 
 ### REQ-agent-messaging-063
 
@@ -547,7 +547,7 @@ When a Claude Code target session has no inbound policy set, a message the syste
 
 - **Acceptance**: Real-session probe, on Linux and on macOS: an ordinary session, a session that skips permission confirmation and a headless session, each with no inbound policy set, receive a message and start processing it without any user approval.
 - **Status**: Implemented
-- **E2E test**: `test/realsession/probes/mcp-adapter-delivery.sh` (run through `.github/workflows/real-session.yml` pushing `probe/mcp-adapter-delivery` and `probe-macos/mcp-adapter-delivery`)
+- **E2E test**: `test/realsession/probes/mcp-adapter-delivery.sh` (run through `.github/workflows/real-session.yml` pushing `probe/mcp-adapter-delivery` and `probe-macos/mcp-adapter-delivery`); `test/realagent/claude_policy_test.go` `TestClaudeInboundPolicy` (the no-policy bypass case, Claude Code 2.1.332, Linux); `test/realagent/claude_test.go` `TestClaudeIdleDelivery` (the ordinary session with no inbound policy set, Claude Code 2.1.332, Linux)
 
 ### REQ-agent-messaging-065
 
@@ -747,7 +747,7 @@ When the target agent's adapter reports that it did not accept the message, or t
 
 - **Acceptance**: Configure the sender Broker's send time limit to 10 seconds. A test adapter holds the target agent and reports each message as not accepted; a send to that agent returns an error starting with `Not sent` within 10 seconds. Kill the MCP adapter of a Claude Code session while the session keeps running, then send to that session's agent; the call returns an error starting with `Not sent` within 10 seconds, and the message does not appear in the session.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/send_local_test.go` `TestLocalSend/REQ-agent-messaging-089 adapter gone`; `test/e2e/adapter_delivery_test.go` `TestAdapterDelivery/REQ-agent-messaging-089 not accepted`; `test/realsession/probes/mcp-adapter-lifecycle.sh` (run through `.github/workflows/real-session.yml` pushing `probe/mcp-adapter-lifecycle`)
+- **E2E test**: `test/e2e/send_local_test.go` `TestLocalSend/REQ-agent-messaging-089 adapter gone`; `test/e2e/adapter_delivery_test.go` `TestAdapterDelivery/REQ-agent-messaging-089 not accepted`; `test/realsession/probes/mcp-adapter-lifecycle.sh` (run through `.github/workflows/real-session.yml` pushing `probe/mcp-adapter-lifecycle`); `test/realagent/claude_lifecycle_test.go` `TestClaudeLifecycle` (the session keeps running and the message does not appear in it, Claude Code 2.1.332, Linux)
 
 ### REQ-agent-messaging-090
 
@@ -755,7 +755,7 @@ An inbound policy of accept set explicitly for a Claude Code target session MUST
 
 - **Acceptance**: When the target session's inbound policy is to accept, a message sent to it is delivered into the session without waiting for user approval.
 - **Status**: Implemented
-- **E2E test**: `test/realsession/probes/mcp-adapter-delivery.sh` (run through `.github/workflows/real-session.yml` pushing `probe/mcp-adapter-delivery` and `probe-macos/mcp-adapter-delivery`)
+- **E2E test**: `test/realsession/probes/mcp-adapter-delivery.sh` (run through `.github/workflows/real-session.yml` pushing `probe/mcp-adapter-delivery` and `probe-macos/mcp-adapter-delivery`); `test/realagent/claude_policy_test.go` `TestClaudeInboundPolicy` (Claude Code 2.1.332, Linux)
 
 ### REQ-agent-messaging-091
 
@@ -819,7 +819,7 @@ A message the system delivers to an agent of the Claude Code agent type MUST car
 
 - **Acceptance**: Real-session probe: a message from an agent on a peer and one from an agent on the same Broker each reach the session with `from-name` equal to the sender field of `REQ-agent-messaging-022` and with `from` empty; Claude Code's built-in cross-session messages to the same session are unaffected.
 - **Status**: Implemented
-- **E2E test**: `test/realsession/probes/signature.sh` (run through `.github/workflows/real-session.yml` pushing `probe/signature`)
+- **E2E test**: `test/realsession/probes/signature.sh` (run through `.github/workflows/real-session.yml` pushing `probe/signature`); `test/realagent/claude_test.go` `TestClaudeEnvelopeAndReply` (a sender on the session's own Broker, Claude Code 2.1.332, Linux)
 
 ### REQ-agent-messaging-099
 

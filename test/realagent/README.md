@@ -30,11 +30,19 @@ REALAGENT_PROBE_REPORT=/path/to/report.json go test -tags realagent -timeout 40m
 It also prints every finding as a `PROBE <key> = <json>` log line, so
 `REALAGENT_PROBE_REPORT` is optional.
 
-The Claude Code probes answer what a real Claude Code does offline: start,
-`TestClaudeReachesPromptOffline`; the peer MCP server, `TestClaudePeerMCP`; one
-successful turn's requests, `TestClaudeTurnRequests`; and peer message delivery
-while idle and during a held tool call, `TestClaudeDelivery`. They print their
-answers as `PROBE` lines:
+The Claude Code probes in `claude_probe_test.go` answer what a real Claude Code
+does offline. Probe #757's five are the start, `TestClaudeReachesPromptOffline`;
+tool search at its default, `TestClaudeToolSearchDefault`; the peer MCP server,
+`TestClaudePeerMCP`; one successful turn's requests, `TestClaudeTurnRequests`;
+and peer message delivery while idle and during a held tool call,
+`TestClaudeDelivery`. #762's nine answer Q1-Q8 of the probe findings: auto
+mode's peer-tool check and allow rule, `TestClaudePeerToolAutoMode`; the inbound
+policies, `TestClaudeInboundPolicies`; bypass permissions,
+`TestClaudeBypassPermissions`; busy status, `TestClaudeBusyStatus`; adapter
+restart and `/exit`, `TestClaudeAdapterRestart`; agent naming,
+`TestClaudeAgentName`; sender fields, `TestClaudeSenderFieldsProbe`; the
+transcript's delivery record, `TestClaudeTranscriptDelivery`; and the relay
+Broker path, `TestClaudeRelayBroker`. They print their answers as `PROBE` lines:
 
 ```
 go test -tags realagent -timeout 15m -v -run TestClaude ./test/realagent/
@@ -74,8 +82,17 @@ go test ./test/realagent/stubmodel/
   scenarios use to drive a second agent against a codex or opencode session.
 - `codex_test.go`, `codex_probe_test.go`, `codex_smoke_test.go`: the Codex
   scenarios, behind the `realagent` build tag.
-- `claude_probe_test.go`: the Claude Code start-up, turn, delivery and peer MCP
-  probes, behind the same tag.
+- `claude_probe_test.go`: probe #757's five Claude Code probes and #762's nine,
+  behind the same tag: offline start, tool search at its default, the peer MCP
+  server and auto mode, one turn's requests, idle and busy delivery, inbound
+  policies, bypass permissions, busy status, the relay Broker, adapter restart,
+  agent naming, sender fields and the transcript's delivery record.
+- `claude_test.go`: the registration, idle and busy delivery, and envelope and
+  reply scenarios, behind the same tag.
+- `claude_sender_test.go`: the sender-field scenario, behind the same tag.
+- `claude_policy_test.go`: the inbound-policy scenario, behind the same tag.
+- `claude_lifecycle_test.go`: the adapter and session lifecycle scenario, behind
+  the same tag.
 - `opencode_smoke_test.go`: the opencode smoke scenario, behind the same tag.
 - `opencode_test.go`: the opencode requirement scenarios, behind the same tag.
 
@@ -348,6 +365,52 @@ A message delivered to an idle session is a `user` message carrying the
 is held arrives in the same request as the tool result, as a `system` message
 beginning "Another Claude session sent a message while you were working", not in
 a later turn.
+
+### The Claude Code requirement scenarios
+
+Four scenario files run the requirements against a real Claude Code 2.1.332
+session on Linux; no scenario runs on macOS. Every session whose model calls a
+peer tool writes `permissions.allow` with `mcp__peer` in `settings.json`, because
+otherwise each call waits for approval offline, and starts with `-n <name>` so
+the agent's name is exact.
+
+`claude_test.go` covers the list's status and session registration, idle
+delivery, delivery during a held tool call, and the envelope and reply, where a
+forged envelope in the body arrives as escaped text and leaves the from-name
+the sender's exact field. An idle delivery arrives in the next request's newest
+user message, and the transcript's delivery record names `turnOrigin` `peer`
+with `origin.verifiedPeerPid` equal to the adapter's pid read from the process
+table. During a scripted `sleep 6` Bash call the list shows busy within 5 s of
+the tool-call request, stays busy while the tool runs, and is idle within 5 s of
+the tool result, and a message sent while the tool runs arrives in the same
+request as the tool result, as a `system` message after it.
+
+`claude_sender_test.go` sends from `a<b`, `ab` and a 70-character name, all on
+the session's own Broker. Each from-name is exactly the sender's display
+address, `#` and the fingerprint prefix its unique address ends with. The
+cleaned name's display address and from-name carry the same six-character
+disambiguator and the from-name differs from `ab`'s; the long name's from-name
+keeps the name's prefix, the complete 12-character disambiguator and the
+`@alias#fingerprint` suffix within 64 code points and 200 bytes; and a scripted
+reply to each from-name reaches that sender's inbox and no other's.
+
+`claude_policy_test.go` starts a fresh session per subtest. Under `refuse`, a
+send succeeds but no request carries the marker within 20 s or after one typed
+turn, and the screen shows no body. Under `hold`, the screen shows the held
+notice; changing `crossSessionInbound` to `accept` while the session runs shows
+`Released 1 held cross-session message` and delivers the marker as a user message
+within 20 s of the write. Under `accept`, the next request carries the marker.
+With no policy in bypass permissions (`--dangerously-skip-permissions` and
+`skipDangerousModePermissionPrompt`) the case behaves as `accept`; it skips when
+the test runs as root, because no requirement says the bypass mode runs as root.
+
+`claude_lifecycle_test.go` pairs the session's Broker through a relay with a peer
+fake sender. Killing the adapter by its recorded pid removes the agent from the
+local list within 5 s and from the peer's within 30 s; a send then returns
+`Not sent` within the send timeout. The session keeps running with its claude
+process alive, the message appears in no request and on no screen, and no
+adapter restarts for the next 15 s. `/exit` on a fresh session ends its adapter
+and removes it from both lists within 10 s.
 
 ## Container rules
 

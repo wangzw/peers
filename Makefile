@@ -494,9 +494,9 @@ _test-as-root:
 		$(TEST_AS_ROOT_IMAGE) \
 		make -C $(CURDIR) test JOBS=$(JOBS) COVER_DIR= TEST_PKGS='$(TEST_PKGS)'
 
-# The real-agent suite runs real agent programs, Codex and opencode, in
-# containers the tests start, against the suite's stub model, so it proves only
-# what the programs themselves show. It builds one image per program, so it
+# The real-agent suite runs real agent programs, Claude Code, Codex and opencode,
+# in containers the tests start, against the suite's stub model, so it proves
+# only what the programs themselves show. It builds one image per program, so it
 # needs a Docker daemon and a network for the first build; its tests run no real
 # model and need no credential. It is not part of make check, make test or
 # make e2e: those never start an agent program, and CI runs this target on
