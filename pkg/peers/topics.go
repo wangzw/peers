@@ -324,9 +324,10 @@ func (m *topicMemory) attempt(ctx context.Context, c localpb.LocalClient, agentI
 		return topicRestoreStop, err
 	}
 	if !t.Public {
-		m.dropped(t.Name, err)
+		refusal := mapBrokerError(err)
+		m.dropped(t.Name, refusal)
 		m.forget(ctx, t.Name)
-		m.warnDropped(t.Name, err)
+		m.warnDropped(t.Name, refusal)
 		return topicRestoreFinished, err
 	}
 	t.Public = false
@@ -346,9 +347,10 @@ func (m *topicMemory) attempt(ctx context.Context, c localpb.LocalClient, agentI
 	if topicRegistrationGone(d) {
 		return topicRestoreStop, err
 	}
-	m.dropped(t.Name, err)
+	refusal := mapBrokerError(err)
+	m.dropped(t.Name, refusal)
 	m.forget(ctx, t.Name)
-	m.warnDropped(t.Name, err)
+	m.warnDropped(t.Name, refusal)
 	return topicRestoreFinished, err
 }
 

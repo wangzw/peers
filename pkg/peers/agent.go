@@ -48,9 +48,10 @@ type AgentOptions struct {
 	// OnMembership receives a copy of the topic memory after each change.
 	OnMembership func(topics []Topic)
 	// OnDropped receives the name of a topic restoration removed on a definite
-	// refusal, with the Broker's error, before OnMembership reports the removal.
-	// Like OnMembership it runs under the topic-operation lock, so it must not
-	// call Join, JoinIf, Leave or LeaveJoined on the same agent.
+	// refusal, with the Broker's refusal as an *Error, before OnMembership
+	// reports the removal. Like OnMembership it runs under the topic-operation
+	// lock, so it must not call Join, JoinIf, Leave or LeaveJoined on the same
+	// agent.
 	OnDropped func(topic string, err error)
 }
 

@@ -2,6 +2,7 @@ package peers
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"reflect"
 	"strings"
@@ -787,6 +788,59 @@ func TestTopicRestoreOnDroppedReport(t *testing.T) {
 	}
 	if want := []string{"dropped:t1", "membership:t2"}; !reflect.DeepEqual(events, want) {
 		t.Fatalf("events = %v, want %v", events, want)
+	}
+}
+
+// TestTopicRestoreOnDroppedErrorIsSDKError checks that OnDropped receives the
+// Broker's refusal as an *Error carrying its code and text and matching the
+// code's sentinel, for a refused non-public topic and for a public topic
+// refused with and then without its declaration.
+func TestTopicRestoreOnDroppedErrorIsSDKError(t *testing.T) {
+	tests := []struct {
+		name  string
+		topic Topic
+		join  func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error)
+	}{
+		{
+			name:  "non-public topic",
+			topic: Topic{Name: "t1"},
+			join: func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+				return nil, topicsDetailError(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "unknown topic")
+			},
+		},
+		{
+			name:  "public topic refused with and without its declaration",
+			topic: Topic{Name: "t1", Public: true, Description: "d"},
+			join: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+				message := "unknown topic"
+				if req.GetIsPublic() {
+					message = "the topic is no longer public"
+				}
+				return nil, topicsDetailError(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, message)
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sock := peerstest.SocketPath(t)
+			peerstest.Start(t, sock, peerstest.Handlers{JoinTopic: tt.join})
+			client := topicsTestClient(t, sock)
+
+			var droppedErr error
+			m := newTopicMemory([]Topic{tt.topic}, nil, func(_ string, err error) { droppedErr = err }, nil)
+			m.restore(context.Background(), client, "agent-1", topicNames(m.list()))
+
+			var sdkErr *Error
+			if !errors.As(droppedErr, &sdkErr) {
+				t.Fatalf("OnDropped error = %T %v, want *peers.Error", droppedErr, droppedErr)
+			}
+			if sdkErr.Code != CodeInvalidArgument || sdkErr.Message != "unknown topic" {
+				t.Errorf("OnDropped error = %v %q, want invalid_argument unknown topic", sdkErr.Code, sdkErr.Message)
+			}
+			if !errors.Is(droppedErr, ErrInvalidArgument) {
+				t.Errorf("OnDropped error %v does not match ErrInvalidArgument", droppedErr)
+			}
+		})
 	}
 }
 
