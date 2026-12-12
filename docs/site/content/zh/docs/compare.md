@@ -3,7 +3,7 @@ title: 与其他方案比较
 linkTitle: 比较
 weight: 7
 faq: true
-description: "peers 与 Claude Code、Codex、opencode 各自已有的本机消息方式、Remote Control 和单机 MCP 服务器有何不同，以及什么时候该用它们。"
+description: "peers 与 Claude Code、Codex、opencode 各自已有的本机消息方式、Remote Control，以及其他单机和跨机器消息工具有何不同，以及什么时候该改用它们。"
 ---
 
 peers 为编码 agent 会话提供跨主机、Agent 间的消息收发。表格给出每一种方案的简短回答；下面一节讲一种方案，并给出所依据页面的链接，最后一节说明什么时候该改用别的方案。
@@ -12,9 +12,10 @@ peers 为编码 agent 会话提供跨主机、Agent 间的消息收发。表格�
 |---|---|---|---|---|---|
 | Claude Code 跨会话消息 | 你自己的 Claude Code 会话 | 只能经 Remote Control | 不能 | 跨机器时经过 | 所有会话都在一台机器上 |
 | Remote Control | claude.ai/code 或 Claude 应用与你机器上的会话 | 能，作为远程终端 | 不能 | 连接期间会话记录保存在那里 | 想从浏览器或手机操作会话 |
-| 单机 MCP 服务器 | 一台机器上的 Claude Code 会话 | 不能 | 不能 | 不经过 | 所有会话都在一台机器上，想要最简单的配置 |
+| 单机消息工具（claude-peers-mcp、agmsg、MCP Agent Mail、agent-message） | 一台机器上的 agent 会话 | 不能；agent-message 只能通过你自行同步的目录 | claude-peers-mcp：不能；其余：能 | 不经过 | 所有会话都在一台机器上，或者需要让消息等待一个没有运行的会话 |
 | `codex queue` | 一台机器上一个 Codex home 里的 Codex thread | 不能 | 不能 | 不经过 | 所有会话都是本机的 Codex |
 | opencode synthetic 路由 | 本账户本机 opencode 服务里的会话 | 不能 | 不能 | 不经过 | 所有会话都是本机的 opencode |
+| 其他跨机器工具（Nattermatic、hoptell、Rhizome、hcom、Agent Relay、Patchcord） | 多台机器上的 agent 会话 | 能：直接连接、经中继或 broker，或经一个可以托管的服务器 | 能 | 不经过；各自走自己的路径（见下文） | 需要让消息等待一个没有运行的会话、agent 之间要传文件，或者想要一个托管的团队工作区 |
 | `peers` | 两台或更多已配对主机上的会话，可以属于不同的人 | 能 | 能：Claude Code、Codex 与 opencode | 不经过，直接连接或经中继 | 不同机器上的会话需要互相交办任务 |
 
 ## peers 和 Claude Code 内置的跨会话消息有什么不同？
@@ -33,13 +34,18 @@ Remote Control 把 claude.ai/code 或 Claude 手机应用连接到一个始终�
 
 核对于 2026-12-08。
 
-## peers 和单机 MCP 服务器有什么不同？
+## peers 和单机消息工具有什么不同？
 
-单机 MCP 服务器（例如 claude-peers-mcp）通过 localhost 上的 broker 守护进程，让同一台机器上的 Claude Code 会话互相发现、交换消息。`peers` 在同一台主机内做同样的事，还能连接已配对主机上的会话，并支持 Codex 与 opencode 会话。所有会话都在一台机器上、想要最简单的配置时，选单机服务器。
+有几种开源工具能连接同一台机器上的 agent 会话，途径是本地守护进程、共享的 SQLite 文件、本地 MCP 服务器或一个文件目录。`peers` 在同一台主机内也能做到，此外还能连接已配对主机上的会话。所有会话都在一台机器上时，选其中一种工具；其中三种还会为没有运行的会话保留消息，`peers` 不这样做。
 
-[claude-peers-mcp](https://github.com/louislva/claude-peers-mcp)让同一台机器上的 Claude Code 会话互相发现并交换消息，按其 README 所说。它在 localhost 上运行一个 broker 守护进程，每个会话的 MCP 服务器向它注册并轮询它，[claude-peers-mcp](https://github.com/louislva/claude-peers-mcp)页面这样说明。它需要 claude.ai 登录，其 [README](https://github.com/louislva/claude-peers-mcp) 说明 API key 认证无法使用。
+| 工具 | 工作方式 | 支持哪些 agent 程序 | 是否为未运行的会话保留消息 |
+|---|---|---|---|
+| [claude-peers-mcp](https://github.com/louislva/claude-peers-mcp) | `localhost:7899` 上的 broker 守护进程；每个会话的 MCP 服务器向它注册。需要 claude.ai 登录，API key 认证无法使用 | Claude Code | 未说明 |
+| [agmsg](https://github.com/fujibee/agmsg) | 共享的本地 SQLite 文件；不需要守护进程，不走网络。可选的同步：两个安装之间通过自托管的参考服务器同步 | Claude Code、Codex、Gemini CLI、GitHub Copilot CLI 及其他 CLI agent | 是：会话结束后消息仍留在数据库里 |
+| [MCP Agent Mail](https://github.com/Dicklesworthstone/mcp_agent_mail_rust) | `127.0.0.1:8765` 上的 MCP 服务器，提供身份、收件箱、thread 和建议性的文件租约 | Claude Code、Codex CLI、Gemini CLI 及其他 MCP 客户端 | 是，存在 Git 和 SQLite 里 |
+| [agent-message](https://github.com/slima4/agent-message) | 一个存放 JSONL 文件的目录和 `msg` 命令；没有服务器，不走网络。只有用 Syncthing、Dropbox 或 iCloud 同步该目录，才能跨机器 | Claude Code、Codex CLI、Cursor、Copilot、Antigravity、Zed、Aider、Continue、opencode | 是，存在文件里；靠拉取读取，没有通知。其 README 说自己没有认证，也没有加密 |
 
-核对于 2026-12-08。
+核对于 2026-12-12。
 
 ## peers 和 `codex queue` 有什么不同？
 
@@ -52,6 +58,21 @@ Codex CLI 提供 `codex queue --thread <thread id> --message <text>`，把一条
 opencode 的 `POST /api/session/<id>/synthetic` 路由可以用 `opencode api` 调用，把一条消息加入本机本账户 opencode 服务里的会话。`peers` 用这个路由向本机的 opencode 会话投递，跨主机的会话则经配对的 Broker 到达。
 
 opencode 的后台服务提供 `POST /api/session/<id>/synthetic`，把一条用户没有输入过的消息加入某个会话；`opencode api` 能调用同一个路由。它到达的是本机上本账户 opencode 服务里的会话，消息作为输入进入，由会话处理。`peers` 用这个路由向本机的 opencode 会话投递，跨主机的会话则经配对的 Broker 到达。
+
+## peers 和其他跨机器消息工具有什么不同？
+
+其他开源工具也能连接不同机器上的编码 agent 会话。区别在于消息走的路径：在你的机器之间直达，经过中继或 broker，或者经过一个可以是托管服务的中心服务器。`peers` 的 Broker 直接连接，或者只经过一个读不到链路内容的中继（见[中继]({{< relref "/docs/concepts/relay" >}})）。这些工具中有几种会为未运行的会话保留消息，或者能传文件；`peers` 两样都不做（见[已知限制]({{< relref "/docs/limitations" >}})）。
+
+| 工具 | 机器之间怎么连接 | 支持哪些 agent 程序 | 是否为未运行的会话保留消息 | 安全性（按项目自己的说法） |
+|---|---|---|---|---|
+| [Nattermatic](https://github.com/tombaldwin/nattermatic) | 在你的机器之间直连：同一网络内，或者用 Tailscale；彼此之间要开放 7777 端口。Agent 用 `name@host` 寻址，跨 Claude 账户也可以 | Claude Code 和 Codex，由 hook 唤醒；其他 MCP agent 用 `inbox` 读取 | 是，最长 7 天；接收方机器离线时，副本最多在其他 3 台在线机器上等待 | 机器之间用 TLS 1.3，消息有签名；其 [SECURITY.md](https://github.com/tombaldwin/nattermatic/blob/main/SECURITY.md) 说明消息不做端到端加密 |
+| [hoptell](https://github.com/EminUZUN/hoptell) | 经过你自己在 LAN 或 VPN 上运行的一个中继；该中继只用明文 `ws://`，所以 README 建议放在 VPN 或 TLS 代理之后 | Claude Code、Codex、Antigravity 及其他 MCP agent | 是，存在中继的内存里 | 加密消息是实验性的，默认关闭，未经独立审查 |
+| [Rhizome](https://github.com/aliengiraffe/rhizome) | 经邀请配对的主机之间在 LAN 或 Tailscale 上直连 TLS；没有中心 broker | Claude Code、Codex、OpenCode、Pi | 有界队列；重启会丢失实时重放状态 | 持久的 host key 和固定（pinned）的 TLS |
+| [hcom](https://github.com/aannoo/hcom) | 经过 MQTT broker：默认用公共 broker（EMQX、HiveMQ、Mosquitto 测试服务器），也可以自建 | Claude Code、Codex、opencode、Gemini 等，在命令前加 `hcom` 启动 | 未说明 | 其 [SECURITY.md](https://github.com/aannoo/hcom/blob/main/SECURITY.md) 说明载荷用一个共享密钥端到端加密，该密钥随 join token 携带，没有有效期，也无法吊销 |
+| [Agent Relay](https://github.com/AgentWorkforce/relay) | 一台机器上的私有本地服务器；跨机器时，用共享密钥加入托管的工作区，或者自托管 | Claude Code、Codex 及其他 | 所查页面未说明 | 工作区密钥“像密码一样”私下共享 |
+| [Patchcord](https://github.com/ppravdin/patchcord) | 经过中心服务器：[patchcord.dev](https://patchcord.dev) 或自建，底层用 Supabase | 任何 MCP 客户端，包括 claude.ai 和 ChatGPT | 是：“消息会排队” | 每个 agent 用 bearer token；claude.ai 和 ChatGPT 用 OAuth |
+
+核对于 2026-12-12。
 
 ## peers 增加了什么？
 
@@ -74,4 +95,5 @@ Agent 只有在同处一个 topic 时才能互相看见（见 [topic]({{< relref
 - 你想从浏览器或手机操作一个会话：用 [Remote Control](https://code.claude.com/docs/en/remote-control)。
 - 你的会话全是同一台机器上的 Codex 会话：`codex queue` 已经能让另一个本机进程把消息送进本机会话。
 - 你的会话全是同一台机器上的 opencode 会话：opencode 的 synthetic 路由可以用 `opencode api` 调用，已经能让另一个本机进程把消息加入本机会话。
-- 你需要让一条消息等待一个没有运行的会话：`peers` 不为它保留消息。消息不排队、不存储、不重投，只有发送时正在运行的会话才能收到（见[已知限制]({{< relref "/docs/limitations" >}})）。
+- 你需要让一条消息等待一个没有运行的会话：`peers` 不为它保留消息。消息不排队、不存储、不重投，只有发送时正在运行的会话才能收到（见[已知限制]({{< relref "/docs/limitations" >}})）。Nattermatic、hoptell、Patchcord、agmsg 和 MCP Agent Mail 会保留这样的消息（见上文）。
+- Agent 之间需要互传文件：`peers` 只传纯文本；Patchcord 和 hoptell 能传文件。
