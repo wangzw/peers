@@ -194,6 +194,52 @@ else
 	done < "$python_stale_list"
 fi
 
+# Compare the TypeScript SDK's generated code under sdk/typescript/src/gen as a
+# whole set, so a missing, changed or stray file fails.
+ts_gen="$tmp/typescript-gen"
+ts_committed="$repo_root/sdk/typescript/src/gen"
+# buf's --output is the base directory; the template's plugin out
+# (sdk/typescript/src/gen) is appended below it, so the fresh output lands at
+# this path and the committed directory is compared file by file against it.
+ts_root="$ts_gen/sdk/typescript/src/gen"
+if ! ( cd "$repo_root" && buf generate --template buf.gen.sdk.yaml --output "$ts_gen" ); then
+	fail "'buf generate --template buf.gen.sdk.yaml' failed"
+else
+	ts_generated_list="$tmp/typescript-generated.paths"
+	ts_worktree_list="$tmp/typescript-worktree.paths"
+	ts_stale_list="$tmp/typescript-stale.paths"
+	: > "$ts_generated_list"
+	: > "$ts_worktree_list"
+	ts_generated_count=0
+	if [ -d "$ts_root" ]; then
+		while IFS= read -r -d '' generated; do
+			ts_generated_count=$((ts_generated_count + 1))
+			rel="${generated#"$ts_root"/}"
+			printf '%s\n' "$rel" >> "$ts_generated_list"
+			target="$ts_committed/$rel"
+			if [ ! -f "$target" ]; then
+				fail "missing generated file: sdk/typescript/src/gen/$rel (produced by 'buf generate --template buf.gen.sdk.yaml' but absent from the worktree)"
+			elif ! cmp -s "$generated" "$target"; then
+				fail "out-of-date generated file: sdk/typescript/src/gen/$rel (differs from what 'buf generate --template buf.gen.sdk.yaml' produces)"
+			fi
+		done < <(find "$ts_root" -type f -print0)
+	fi
+	if [ "$ts_generated_count" -eq 0 ]; then
+		fail "'buf generate --template buf.gen.sdk.yaml' produced no output"
+	fi
+	if [ -d "$ts_committed" ]; then
+		while IFS= read -r -d '' found; do
+			printf '%s\n' "${found#"$ts_committed"/}" >> "$ts_worktree_list"
+		done < <(find "$ts_committed" -type f -print0)
+	fi
+	LC_ALL=C sort -o "$ts_generated_list" "$ts_generated_list"
+	LC_ALL=C sort -o "$ts_worktree_list" "$ts_worktree_list"
+	LC_ALL=C comm -13 "$ts_generated_list" "$ts_worktree_list" > "$ts_stale_list"
+	while IFS= read -r stale; do
+		fail "stale generated file: sdk/typescript/src/gen/$stale (present in the worktree but not produced by 'buf generate --template buf.gen.sdk.yaml')"
+	done < "$ts_stale_list"
+fi
+
 if [ "$status" -ne 0 ]; then
 	exit "$status"
 fi
@@ -207,20 +253,28 @@ if ! bash "$script_dir/gen-man.sh" --check; then
 	exit 1
 fi
 
-# The Python SDK's name-rule table is generated from the Go toolchain's own
-# unicode and strconv tables, so a toolchain with a different Unicode version
-# makes the committed file stale.
-unicode_table="$tmp/_unicode_tables.py"
-committed_table="$repo_root/sdk/python/src/peers/_unicode_tables.py"
-if ! ( cd "$repo_root" && go run ./scripts/gen-sdk-unicode -python "$unicode_table" ); then
+# The SDKs' name-rule tables are generated from the Go toolchain's own unicode
+# and strconv tables, so a toolchain with a different Unicode version makes the
+# committed files stale. One invocation writes both, as make gen does.
+unicode_python="$tmp/_unicode_tables.py"
+unicode_typescript="$tmp/unicodeTables.ts"
+if ! ( cd "$repo_root" && go run ./scripts/gen-sdk-unicode -python "$unicode_python" -typescript "$unicode_typescript" ); then
 	fail "'go run ./scripts/gen-sdk-unicode' failed"
-elif [ ! -f "$committed_table" ]; then
-	fail "missing generated file: sdk/python/src/peers/_unicode_tables.py"
-elif ! cmp -s "$unicode_table" "$committed_table"; then
-	fail "out-of-date generated file: sdk/python/src/peers/_unicode_tables.py (differs from what 'gen-sdk-unicode' produces)"
+else
+	for pair in \
+		"sdk/python/src/peers/_unicode_tables.py:$unicode_python" \
+		"sdk/typescript/src/unicodeTables.ts:$unicode_typescript"; do
+		committed="${pair%%:*}"
+		generated="${pair#*:}"
+		if [ ! -f "$repo_root/$committed" ]; then
+			fail "missing generated file: $committed"
+		elif ! cmp -s "$generated" "$repo_root/$committed"; then
+			fail "out-of-date generated file: $committed (differs from what 'gen-sdk-unicode' produces)"
+		fi
+	done
 fi
 if [ "$status" -ne 0 ]; then
 	exit "$status"
 fi
 
-printf '%s\n' "gen-check: generated code matches the protos under internal/ and pkg/, and the Python SDK's generated code and name-rule table"
+printf '%s\n' "gen-check: generated code matches the protos under internal/ and pkg/, and the SDKs' generated code and name-rule tables"

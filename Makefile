@@ -211,7 +211,7 @@ REFERENCE_PAGE_PKGS = $(shell go list -f '{{.ImportPath}} {{.Dir}}' ./... | whil
 # target was added.
 GOVULNCHECK_VERSION := v1.10.0
 
-.PHONY: gen gen-check lint e2e-shards-check release-notes-check archive-check third-party-check vulncheck proto-lint tmpdir-check test test-as-root test-realagent demo sdk-deps sdk-check sdk-vulncheck sdk-version test-conformance e2e e2e-sharded e2e-darwin e2e-darwin-system cover-report cover-check docs-check check test-scope e2e-scope check-scope site site-check release-check _gen _gen-check _lint _e2e-shards-check _release-notes-check _archive-check _third-party-check _vulncheck _proto-lint _test _test-as-root _test-realagent _demo _sdk-deps _sdk-check _sdk-vulncheck _sdk-version _sdk-deps-python _sdk-check-python _sdk-vulncheck-python _gen-python _test-conformance _e2e _e2e-sharded _cover-report _cover-check _e2e-darwin _e2e-darwin-system _docs-check _site-check _release-check _test-scope _e2e-scope _check-scope _check
+.PHONY: gen gen-check lint e2e-shards-check release-notes-check archive-check third-party-check vulncheck proto-lint tmpdir-check test test-as-root test-realagent demo sdk-deps sdk-check sdk-vulncheck sdk-version test-conformance e2e e2e-sharded e2e-darwin e2e-darwin-system cover-report cover-check docs-check check test-scope e2e-scope check-scope site site-check release-check _gen _gen-check _lint _e2e-shards-check _release-notes-check _archive-check _third-party-check _vulncheck _proto-lint _test _test-as-root _test-realagent _demo _sdk-deps _sdk-check _sdk-vulncheck _sdk-version _sdk-deps-python _sdk-check-python _sdk-vulncheck-python _sdk-deps-typescript _sdk-check-typescript _sdk-vulncheck-typescript _gen-python _test-conformance _e2e _e2e-sharded _cover-report _cover-check _e2e-darwin _e2e-darwin-system _docs-check _site-check _release-check _test-scope _e2e-scope _check-scope _check
 
 # Regenerate the committed generated artifacts: the protobuf code with buf and
 # the man pages from the cobra command tree. Generated Go code is committed next
@@ -226,8 +226,9 @@ _gen:
 	+$(MAKE) --no-print-directory _sdk-deps
 	buf generate
 	bash scripts/gen-man.sh
-	go run ./scripts/gen-sdk-unicode -python sdk/python/src/peers/_unicode_tables.py
+	go run ./scripts/gen-sdk-unicode -python sdk/python/src/peers/_unicode_tables.py -typescript sdk/typescript/src/unicodeTables.ts
 	+$(MAKE) --no-print-directory _gen-python
+	buf generate --template buf.gen.sdk.yaml
 
 # Regenerate the artifacts and fail when the working tree does not already
 # contain exactly that output. scripts/gen-check.sh owns the comparison: it
@@ -517,10 +518,9 @@ test-realagent:
 _test-realagent:
 	go test -tags realagent -timeout 40m -count=1 -v ./test/realagent/
 
-# The SDK languages whose recipes exist, in run order. The "Python SDK" unit
-# adds python and "TypeScript SDK with its native addon" adds typescript.
-# override keeps a command-line value from shortening the list.
-override SDK_LANGUAGES = python
+# The SDK languages whose recipes exist, in run order. override keeps a
+# command-line value from shortening the list.
+override SDK_LANGUAGES = python typescript
 
 # The Python interpreter sdk-deps builds sdk/python/.venv with. It must be
 # Python 3.11 or later, the SDK's minimum.
@@ -621,6 +621,39 @@ _sdk-check-python:
 _sdk-vulncheck-python: _sdk-deps-python
 	@set -e; cd sdk/python; \
 	.venv/bin/pip-audit --require-hashes --disable-pip -r requirements-dev.txt
+
+# Install sdk/typescript's development dependencies from package-lock.json with
+# npm ci, whose ignore-scripts keeps every dependency's install script from
+# running. It does nothing when node_modules matches the lock file, the
+# manifest and the running Node.js, which a stamp inside node_modules records.
+_sdk-deps-typescript:
+	@set -e; cd sdk/typescript; \
+	if ! command -v node >/dev/null 2>&1; then \
+		echo "sdk-deps-typescript: node is required" >&2; exit 1; \
+	fi; \
+	want=$$(node -e 'const c = require("node:crypto"), f = require("node:fs"); const h = (p) => c.createHash("sha256").update(f.readFileSync(p)).digest("hex"); process.stdout.write(h("package-lock.json") + " " + h("package.json") + " v" + process.versions.node)'); \
+	if [ -f node_modules/.sdk-stamp ] && [ "$$(cat node_modules/.sdk-stamp)" = "$$want" ]; then \
+		echo "sdk-deps-typescript: sdk/typescript/node_modules matches the lock file and Node.js $$(node --version)"; \
+	else \
+		npm ci --ignore-scripts; \
+		printf '%s\n' "$$want" > node_modules/.sdk-stamp; \
+	fi
+
+# Run the TypeScript SDK's static checks and unit tests.
+_sdk-check-typescript:
+	@set -e; cd sdk/typescript; \
+	node --version; \
+	if [ "$$(node -p 'process.versions.node.split(".")[0]')" -lt 22 ]; then \
+		echo "sdk-check-typescript: Node.js 22 or later is required, found $$(node --version)" >&2; exit 1; \
+	fi; \
+	node_modules/.bin/tsc --noEmit; \
+	node_modules/.bin/tsc --noEmit -p tsconfig.test.json; \
+	node_modules/.bin/eslint .; \
+	node_modules/.bin/vitest run --coverage --reporter=verbose
+
+# Scan the pinned TypeScript runtime dependencies for known vulnerabilities.
+_sdk-vulncheck-typescript: _sdk-deps-typescript
+	@set -e; cd sdk/typescript; npm audit --omit=dev
 
 # Generate the Python SDK's local interface code from
 # pkg/peers/localpb/local.proto into PYTHON_GEN_DIR with the venv's protoc, and

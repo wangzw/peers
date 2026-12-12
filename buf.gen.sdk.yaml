@@ -1,0 +1,18 @@
+version: v2
+# The TypeScript SDK generates only the local interface, from the single
+# proto file pkg/peers/localpb/local.proto. Its messages and service
+# descriptor are committed under sdk/typescript/src/gen, and make gen-check
+# regenerates them into a scratch directory and compares the whole set.
+#
+# The plugin is the protoc-gen-es that sdk/typescript's development
+# dependencies install, so generation uses the pinned version the runtime
+# packages are pinned with. import_extension=js keeps the generated file's
+# relative imports valid in an ECMAScript module.
+inputs:
+  - proto_file: pkg/peers/localpb/local.proto
+plugins:
+  - local: ["sdk/typescript/node_modules/.bin/protoc-gen-es"]
+    out: sdk/typescript/src/gen
+    opt:
+      - target=ts
+      - import_extension=js

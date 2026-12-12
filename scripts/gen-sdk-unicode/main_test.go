@@ -1,6 +1,9 @@
 package main
 
 import (
+	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode"
@@ -81,6 +84,130 @@ func TestHeaderNamesUnicodeVersionAndCommand(t *testing.T) {
 	for _, want := range []string{
 		"Unicode version: " + unicode.Version,
 		"go run ./scripts/gen-sdk-unicode -python sdk/python/src/peers/_unicode_tables.py",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("header does not contain %q", want)
+		}
+	}
+}
+
+func typescriptTables(t *testing.T) map[string][]cpRange {
+	t.Helper()
+	ts := tables()
+	build(ts)
+	out, err := render(ts, renderTypeScript)
+	if err != nil {
+		t.Fatalf("renderTypeScript: %v", err)
+	}
+	got, err := parseTypeScriptTables(out)
+	if err != nil {
+		t.Fatalf("parseTypeScriptTables: %v", err)
+	}
+	return got
+}
+
+func parseTypeScriptTables(out string) (map[string][]cpRange, error) {
+	block := regexp.MustCompile(`(?s)export const (\w+): readonly number\[\] = \[\n(.*?)\n\];`)
+	number := regexp.MustCompile(`0x[0-9A-Fa-f]+`)
+	tables := make(map[string][]cpRange)
+	for _, m := range block.FindAllStringSubmatch(out, -1) {
+		fields := number.FindAllString(m[2], -1)
+		if len(fields)%2 != 0 {
+			return nil, fmt.Errorf("%s: odd number of code points", m[1])
+		}
+		ranges := make([]cpRange, 0, len(fields)/2)
+		for i := 0; i < len(fields); i += 2 {
+			lo, err := strconv.ParseUint(fields[i][2:], 16, 32)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", m[1], err)
+			}
+			hi, err := strconv.ParseUint(fields[i+1][2:], 16, 32)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", m[1], err)
+			}
+			ranges = append(ranges, cpRange{lo: rune(lo), hi: rune(hi)})
+		}
+		tables[m[1]] = ranges
+	}
+	return tables, nil
+}
+
+// TestTypeScriptWriterNamesSampleCodePoints checks the generated module's
+// membership for one sample of each class, so the writer cannot emit a
+// well-formed file that says the wrong thing.
+func TestTypeScriptWriterNamesSampleCodePoints(t *testing.T) {
+	got := typescriptTables(t)
+	cases := []struct {
+		table string
+		r     rune
+		want  bool
+	}{
+		{"space", 0x0085, true},
+		{"cf", 0x200B, true},
+		{"cf", 0xFEFF, true},
+		{"lowerChanges", 0x0130, true},
+		{"print", 0x00AD, false},
+	}
+	for _, c := range cases {
+		ranges, ok := got[c.table]
+		if !ok {
+			t.Fatalf("generated module has no %s array", c.table)
+		}
+		if has := contains(ranges, c.r); has != c.want {
+			t.Fatalf("%s: U+%04X membership %v, want %v", c.table, c.r, has, c.want)
+		}
+	}
+}
+
+// TestTypeScriptEveryCodePointMatchesTheGoPredicate checks the parsed arrays
+// against every code point, so the TypeScript module and the Broker never
+// disagree about a character class.
+func TestTypeScriptEveryCodePointMatchesTheGoPredicate(t *testing.T) {
+	got := typescriptTables(t)
+	for _, tab := range tables() {
+		ranges, ok := got[tab.tsName]
+		if !ok {
+			t.Fatalf("generated module has no %s array", tab.tsName)
+		}
+		for r := rune(0); r <= utf8.MaxRune; r++ {
+			if has, want := contains(ranges, r), tab.pred(r); has != want {
+				t.Fatalf("%s: code point U+%04X: module membership %v, predicate %v", tab.tsName, r, has, want)
+			}
+		}
+	}
+}
+
+// TestTypeScriptTwoRunsAreIdentical checks that the TypeScript output is
+// deterministic, so gen-check compares bytes rather than a semantic
+// equivalent.
+func TestTypeScriptTwoRunsAreIdentical(t *testing.T) {
+	ts := tables()
+	build(ts)
+	first, err := render(ts, renderTypeScript)
+	if err != nil {
+		t.Fatalf("renderTypeScript: %v", err)
+	}
+	second, err := render(ts, renderTypeScript)
+	if err != nil {
+		t.Fatalf("renderTypeScript: %v", err)
+	}
+	if first != second {
+		t.Fatalf("two runs differ")
+	}
+}
+
+// TestTypeScriptHeaderNamesUnicodeVersionAndCommand checks the TypeScript
+// header's version and command, which tie the committed file to its source.
+func TestTypeScriptHeaderNamesUnicodeVersionAndCommand(t *testing.T) {
+	ts := tables()
+	build(ts)
+	out, err := render(ts, renderTypeScript)
+	if err != nil {
+		t.Fatalf("renderTypeScript: %v", err)
+	}
+	for _, want := range []string{
+		"Unicode version: " + unicode.Version,
+		"go run ./scripts/gen-sdk-unicode -typescript sdk/typescript/src/unicodeTables.ts",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("header does not contain %q", want)
