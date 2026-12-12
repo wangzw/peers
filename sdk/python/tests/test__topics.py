@@ -1,0 +1,233 @@
+"""Tests of topic memory, membership and the restoring round."""
+
+import asyncio
+from collections.abc import Callable
+
+import pytest
+
+from peers._client import Client
+from peers._errors import InvalidArgumentError
+from peers._localpb import local_pb2
+from peers._types import Topic
+from peers.testing import FakeBroker, Handlers, broker_refusal
+from tests._agent_support import accept, start_agent
+
+
+async def echo_join(
+    request: local_pb2.JoinTopicRequest,
+) -> local_pb2.JoinTopicResponse:
+    return local_pb2.JoinTopicResponse(topics=[request.name])
+
+
+async def empty_leave(
+    request: local_pb2.LeaveTopicRequest,
+) -> local_pb2.LeaveTopicResponse:
+    return local_pb2.LeaveTopicResponse(topics=[])
+
+
+async def wait_until(condition: Callable[[], bool], timeout: float = 5.0) -> None:
+    for _ in range(int(timeout * 100)):
+        if condition():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("condition did not hold")
+
+
+def join_calls(fake: FakeBroker) -> list[local_pb2.JoinTopicRequest]:
+    return [
+        call.request
+        for call in fake.calls
+        if call.method == "JoinTopic"
+        and isinstance(call.request, local_pb2.JoinTopicRequest)
+    ]
+
+
+class RecordingStore:
+    def __init__(self) -> None:
+        self.saved: list[list[Topic]] = []
+
+    async def load_topics(self) -> list[Topic]:
+        return []
+
+    async def save_topics(self, topics: list[Topic]) -> None:
+        self.saved.append(topics)
+
+    async def append_record(self, record: object) -> None:
+        return None
+
+
+async def test_join_and_leave_change_the_membership() -> None:
+    async with FakeBroker(
+        Handlers(join_topic=echo_join, leave_topic=empty_leave)
+    ) as fake:
+        client = Client(socket_path=fake.socket_path)
+        memberships: list[list[str]] = []
+        store = RecordingStore()
+        agent, _ = await start_agent(
+            fake,
+            client,
+            store=store,
+            on_membership=lambda topics: memberships.append(
+                [topic.name for topic in topics]
+            ),
+        )
+        assert await agent.join(Topic("t1")) == ["t1"]
+        assert memberships[-1] == ["t1"]
+        assert store.saved[-1][0].name == "t1"
+        assert await agent.leave("t1") == []
+        assert memberships[-1] == []
+        await agent.close()
+        await client.close()
+
+
+async def test_an_empty_name_is_refused_locally() -> None:
+    async with FakeBroker(Handlers(join_topic=echo_join)) as fake:
+        client = Client(socket_path=fake.socket_path)
+        agent, _ = await start_agent(fake, client)
+        with pytest.raises(InvalidArgumentError) as raised:
+            await agent.join(Topic(""))
+        assert str(raised.value) == (
+            "invalid_argument: this agent has no default topic; pass a topic name"
+        )
+        with pytest.raises(InvalidArgumentError) as raised:
+            await agent.leave("")
+        assert str(raised.value) == (
+            "invalid_argument: this agent has no default topic; pass a topic name"
+        )
+        assert not join_calls(fake)
+        await agent.close()
+        await client.close()
+
+
+async def test_join_if_consults_the_condition_under_the_lock() -> None:
+    async with FakeBroker(Handlers(join_topic=echo_join)) as fake:
+        client = Client(socket_path=fake.socket_path)
+        agent, _ = await start_agent(fake, client)
+        assert await agent.join_if(Topic("t1"), lambda: False) is False
+        assert not join_calls(fake)
+        assert await agent.join_if(Topic("t1"), lambda: True) is True
+        assert [request.name for request in join_calls(fake)] == ["t1"]
+        await agent.close()
+        await client.close()
+
+
+async def test_leave_joined_skips_unknown_names() -> None:
+    async def leave(
+        request: local_pb2.LeaveTopicRequest,
+    ) -> local_pb2.LeaveTopicResponse:
+        return local_pb2.LeaveTopicResponse(topics=["remaining"])
+
+    async with FakeBroker(Handlers(join_topic=echo_join, leave_topic=leave)) as fake:
+        client = Client(socket_path=fake.socket_path)
+        agent, _ = await start_agent(fake, client)
+        await agent.join(Topic("t1"))
+        await agent.join(Topic("t2"))
+        assert await agent.leave_joined(["t1", "absent"]) == ["remaining"]
+        leaves = [
+            call.request.name
+            for call in fake.calls
+            if call.method == "LeaveTopic"
+            and isinstance(call.request, local_pb2.LeaveTopicRequest)
+        ]
+        assert leaves == ["t1"]
+        assert await agent.leave_joined(["absent"]) == ["t2"]
+        assert len(leaves) == 1
+        await agent.close()
+        await client.close()
+
+
+async def test_a_restoring_round_rejoins_the_remembered_topics() -> None:
+    async with FakeBroker(Handlers(join_topic=echo_join)) as fake:
+        client = Client(socket_path=fake.socket_path)
+        agent, _ = await start_agent(fake, client, topics=[Topic("r1")])
+        await wait_until(
+            lambda: [request.name for request in join_calls(fake)] == ["r1"]
+        )
+        await agent.close()
+        await client.close()
+
+
+async def test_a_public_topic_is_retried_without_its_declaration() -> None:
+    async def join(
+        request: local_pb2.JoinTopicRequest,
+    ) -> local_pb2.JoinTopicResponse:
+        if request.is_public:
+            raise broker_refusal(local_pb2.ERROR_CODE_NOT_FOUND, "no longer public")
+        return local_pb2.JoinTopicResponse(topics=[request.name])
+
+    async with FakeBroker(Handlers(join_topic=join)) as fake:
+        client = Client(socket_path=fake.socket_path)
+        memberships: list[Topic] = []
+        agent, _ = await start_agent(
+            fake,
+            client,
+            topics=[Topic("pub", True, "description")],
+            on_membership=lambda topics: memberships.append(topics[0]),
+        )
+        await wait_until(lambda: len(join_calls(fake)) == 2)
+        assert [
+            (request.is_public, request.description) for request in join_calls(fake)
+        ] == [
+            (True, "description"),
+            (False, "description"),
+        ]
+        assert memberships[-1] == Topic("pub", False, "description")
+        await agent.close()
+        await client.close()
+
+
+async def test_a_definite_refusal_drops_the_topic_and_reports_the_error() -> None:
+    async def join(
+        request: local_pb2.JoinTopicRequest,
+    ) -> local_pb2.JoinTopicResponse:
+        raise broker_refusal(local_pb2.ERROR_CODE_INVALID_ARGUMENT, "bad topic")
+
+    async with FakeBroker(Handlers(join_topic=join)) as fake:
+        client = Client(socket_path=fake.socket_path)
+        dropped: list[tuple[str, BaseException]] = []
+        memberships: list[list[Topic]] = []
+        agent, _ = await start_agent(
+            fake,
+            client,
+            topics=[Topic("bad")],
+            on_dropped=lambda name, error: dropped.append((name, error)),
+            on_membership=lambda topics: memberships.append(list(topics)),
+        )
+        await wait_until(lambda: len(dropped) == 1)
+        assert dropped[0][0] == "bad"
+        assert isinstance(dropped[0][1], InvalidArgumentError)
+        assert memberships[-1] == []
+        await agent.close()
+        await client.close()
+
+
+async def test_a_quota_refusal_is_deferred_with_a_jittered_wait() -> None:
+    attempts = 0
+
+    async def join(
+        request: local_pb2.JoinTopicRequest,
+    ) -> local_pb2.JoinTopicResponse:
+        nonlocal attempts
+        attempts += 1
+        if attempts < 3:
+            raise broker_refusal(local_pb2.ERROR_CODE_QUOTA_EXCEEDED, "busy")
+        return local_pb2.JoinTopicResponse(topics=[request.name])
+
+    async with FakeBroker(Handlers(join_topic=join)) as fake:
+        client = Client(socket_path=fake.socket_path)
+        delays: list[float] = []
+
+        async def fast_sleep(delay: float) -> None:
+            delays.append(delay)
+
+        agent = await client.register(
+            name="bot", stable_id="id", handler=accept, topics=[Topic("q")]
+        )
+        agent.sleep_impl = fast_sleep
+        conn = await fake.next_agent(timeout=5)
+        await conn.complete("agent-1", "bot@hostA")
+        await wait_until(lambda: attempts >= 3)
+        assert delays
+        assert 0.25 <= delays[0] <= 0.375
+        await agent.close()
+        await client.close()
