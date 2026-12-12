@@ -22,6 +22,12 @@ func TestCheckDir(t *testing.T) {
 		{"checkout-credentials", "workflow.yml", []string{"actions/checkout must set persist-credentials: false"}, []int{8}},
 		{"cache-true", "release.yml", []string{"actions/setup-go must set cache: false in this workflow"}, []int{11}},
 		{"cache-missing", "release.yml", []string{"actions/setup-go must set cache: false in this workflow"}, []int{11}},
+		{"setup-python-cache", "workflow.yml", []string{"actions/setup-python must set no cache"}, []int{8}},
+		{"setup-python-pass", "", nil, nil},
+		{"setup-node-cache", "workflow.yml", []string{"actions/setup-node must set no cache"}, []int{8}},
+		{"setup-node-missing", "workflow.yml", []string{"actions/setup-node must set package-manager-cache: false"}, []int{8}},
+		{"setup-node-both", "workflow.yml", []string{"actions/setup-node must set no cache", "actions/setup-node must set package-manager-cache: false"}, []int{8, 8}},
+		{"setup-node-pass", "", nil, nil},
 		{"docker-tag", "workflow.yml", []string{"docker:// reference docker://alpine:3.20 must name a sha256 digest"}, []int{8}},
 	}
 	for _, tt := range tests {
@@ -64,6 +70,19 @@ func TestCheckActions(t *testing.T) {
 	want := filepath.Join("testdata", "actions-fail", "build", "action.yml") + ":6: bufbuild/buf-action@v1.7.0 is not pinned to a 40-character commit SHA"
 	if len(problems) != 1 || problems[0] != want {
 		t.Fatalf("checkActions(fail) = %q, want [%q]", problems, want)
+	}
+}
+
+// TestCheckActionsSetupCache checks that the setup cache rule holds in a
+// composite action as well as in a workflow.
+func TestCheckActionsSetupCache(t *testing.T) {
+	problems, err := checkActions(filepath.Join("testdata", "actions-setup"))
+	if err != nil {
+		t.Fatalf("checkActions(setup) = %v", err)
+	}
+	want := filepath.Join("testdata", "actions-setup", "build", "action.yml") + ":6: actions/setup-python must set no cache"
+	if len(problems) != 1 || problems[0] != want {
+		t.Fatalf("checkActions(setup) = %q, want [%q]", problems, want)
 	}
 }
 

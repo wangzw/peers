@@ -23,6 +23,15 @@
 // would be compiled into the released binary or executed beside the secret.
 // Those workflows' setup-go steps must set cache: false.
 //
+// Every setup-python and setup-node step must keep the Actions cache off, in
+// every workflow and composite action, for the same reason: a cache entry is
+// written elsewhere and is not covered by the lock files. setup-python enables
+// its cache for every value its cache input accepts and rejects any other, so
+// a step sets no cache input. setup-node enables an automatic package-manager
+// cache by default, so a step sets package-manager-cache: false and no cache
+// input; the input name is the one action.yml defines at v7.2.0, the latest
+// release while no step in this repository pins the action.
+//
 // The checker reads only the files; it does not contact GitHub, so it cannot
 // tell whether a commit still matches the tag in the comment. Review and the
 // pinned revisions themselves carry that part.
@@ -247,6 +256,17 @@ func inspectMapping(node *yaml.Node, file string, restricted bool) []string {
 		if !hasWith(keys, "cache", "false") {
 			problems = append(problems, fmt.Sprintf("%s:%d: actions/setup-go must set cache: false in this workflow", file, line))
 		}
+	case strings.HasPrefix(ref, "actions/setup-python@"):
+		if hasWithKey(keys, "cache") {
+			problems = append(problems, fmt.Sprintf("%s:%d: actions/setup-python must set no cache", file, line))
+		}
+	case strings.HasPrefix(ref, "actions/setup-node@"):
+		if hasWithKey(keys, "cache") {
+			problems = append(problems, fmt.Sprintf("%s:%d: actions/setup-node must set no cache", file, line))
+		}
+		if !hasWith(keys, "package-manager-cache", "false") {
+			problems = append(problems, fmt.Sprintf("%s:%d: actions/setup-node must set package-manager-cache: false", file, line))
+		}
 	}
 	return problems
 }
@@ -259,6 +279,20 @@ func hasWith(keys map[string]*yaml.Node, key, value string) bool {
 	}
 	for i := 0; i+1 < len(with.Content); i += 2 {
 		if with.Content[i].Value == key && with.Content[i+1].Value == value {
+			return true
+		}
+	}
+	return false
+}
+
+// hasWithKey reports whether the step's with mapping sets key at all.
+func hasWithKey(keys map[string]*yaml.Node, key string) bool {
+	with, ok := keys["with"]
+	if !ok || with.Kind != yaml.MappingNode {
+		return false
+	}
+	for i := 0; i+1 < len(with.Content); i += 2 {
+		if with.Content[i].Value == key {
 			return true
 		}
 	}
