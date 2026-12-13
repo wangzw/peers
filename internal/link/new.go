@@ -66,6 +66,9 @@ func New(opts Options) (*Link, error) {
 		records:  make(map[Fingerprint]*record),
 		dropGen:  make(map[Fingerprint]uint64),
 		dropping: make(map[Fingerprint]chan struct{}),
+
+		// file-transfer connections
+		dataPeers: make(map[Fingerprint]*dataPeer),
 	}
 	l.notifier = newNotifier(l)
 

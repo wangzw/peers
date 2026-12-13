@@ -53,14 +53,16 @@ func isRelayAddress(address string) bool {
 
 // dialRelayTLS reaches the endpoint named by relay and id through the relay
 // client and runs the TLS client handshake over the joined connection, bounded
-// by one link.dial_timeout; the relay client bounds Dial itself. It returns an
-// error without dialing when Options.Relays is nil.
-func (l *Link) dialRelayTLS(ctx context.Context, relay, id string, check identityCheck) (*tls.Conn, peerIdentity, error) {
+// by one link.dial_timeout; the relay client bounds Dial itself. purpose is the
+// connection type the relay learns: PurposeLink for a link or pairing dial and
+// PurposeFile for a file-transfer connection. It returns an error without
+// dialing when Options.Relays is nil.
+func (l *Link) dialRelayTLS(ctx context.Context, relay, id string, purpose relayclient.Purpose, check identityCheck) (*tls.Conn, peerIdentity, error) {
 	if l.relays == nil {
 		return nil, peerIdentity{}, errors.New("no relay client is available")
 	}
 
-	raw, err := l.relays.Dial(ctx, relay, id, relayclient.PurposeLink)
+	raw, err := l.relays.Dial(ctx, relay, id, purpose)
 	if err != nil {
 		return nil, peerIdentity{}, err
 	}
