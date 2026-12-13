@@ -70,11 +70,13 @@ type dataConn interface {
 	Close(closeCause) error
 }
 
-// bandwidth takes the tokens a message costs from the sending relay user's
-// bucket and then from the relay-wide bucket. waited is the time it had to
-// wait; its error ends the direction that called it.
+// bandwidth takes the tokens a message costs from the direction's own bucket,
+// then from the sending relay user's bucket and then from the relay-wide
+// bucket. The direction's bucket refills at the rate user sends over one
+// connection of purpose. waited is the time it had to wait; its error ends the
+// direction that called it.
 type bandwidth interface {
-	takeBandwidth(ctx context.Context, user string, cost int) (waited time.Duration, err error)
+	takeBandwidth(ctx context.Context, user string, purpose relayproto.Purpose, conn *bucket, cost int) (waited time.Duration, err error)
 }
 
 // closeCause is the reason a data connection closes.
@@ -203,6 +205,9 @@ type direction struct {
 	timeScale timeScaler
 	ping      *pausableTimer
 	frame     *pausableTimer
+	// conn is the direction's own bandwidth bucket, charged before the user's
+	// and the relay-wide ones; it lives as long as the relayed connection.
+	conn bucket
 
 	ctrlMu           sync.Mutex
 	controlFrames    []time.Time
@@ -469,7 +474,7 @@ func (f *forwarding) forwardMessage(d *direction, n int) bool {
 	d.frame.pause()
 	f.idle.pause()
 	f.beginWait()
-	waited, err := f.bw.takeBandwidth(f.connCtx, d.fromUser, n)
+	waited, err := f.bw.takeBandwidth(f.connCtx, d.fromUser, f.sides.purpose, &d.conn, n)
 	f.endWait()
 	if waited > 0 {
 		f.m.throttled(d.fromUser, waited)

@@ -11,10 +11,27 @@ func TestDefaultLimits(t *testing.T) {
 		AttemptsPerMinute:       600,
 		DialsPerTargetPerMinute: 120,
 		Bandwidth:               1048576,
+		LinkConnectionBandwidth: 1048576,
+		FileConnectionBandwidth: 524288,
 		Quota:                   0,
 		QuotaPeriod:             QuotaPeriodMonth,
 	}
 	if got := DefaultLimits(); got != want {
 		t.Fatalf("DefaultLimits() = %+v, want %+v", got, want)
+	}
+}
+
+// TestLimitsResolvedPerConnectionBandwidth checks that a per-connection
+// bandwidth below 1 becomes its default and a positive one is kept.
+func TestLimitsResolvedPerConnectionBandwidth(t *testing.T) {
+	d := DefaultLimits()
+	got := Limits{LinkConnectionBandwidth: 0, FileConnectionBandwidth: -5}.resolved()
+	if got.LinkConnectionBandwidth != d.LinkConnectionBandwidth || got.FileConnectionBandwidth != d.FileConnectionBandwidth {
+		t.Fatalf("resolved per-connection bandwidth = %d, %d; want the defaults %d, %d",
+			got.LinkConnectionBandwidth, got.FileConnectionBandwidth, d.LinkConnectionBandwidth, d.FileConnectionBandwidth)
+	}
+	got = Limits{LinkConnectionBandwidth: 4096, FileConnectionBandwidth: 2048}.resolved()
+	if got.LinkConnectionBandwidth != 4096 || got.FileConnectionBandwidth != 2048 {
+		t.Fatalf("resolved per-connection bandwidth = %d, %d; want 4096, 2048", got.LinkConnectionBandwidth, got.FileConnectionBandwidth)
 	}
 }

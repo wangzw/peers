@@ -26,6 +26,8 @@ func TestREQRelay095_PerConnectionMemory(t *testing.T) {
 		Users:   map[string][]string{"relay1": {"alice"}},
 		RelayConfig: map[string]string{"relay1": `relay:
   bandwidth: 1073741824
+limits:
+  link_connection_bandwidth: 1073741824
 user_limits:
   alice:
     bandwidth: 1073741824

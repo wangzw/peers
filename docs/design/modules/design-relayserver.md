@@ -616,4 +616,4 @@ The forwarder's termination state and its count of directions waiting for tokens
 | Control plane | Implemented | `pkg/relay/server.go` `New` |
 | Traffic quota (REQ-relay-099) | Not implemented | — |
 | The connection type of a dial | Implemented | `pkg/relay/registry.go` `handleDials` |
-| Per-connection bandwidth by connection type | Not implemented | — |
+| Per-connection bandwidth by connection type | Implemented | `pkg/relay/ledger_bandwidth.go` `takeBandwidth`, `pkg/relay/forward.go` `forwardMessage` |

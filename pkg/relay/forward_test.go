@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/wangzw/peers/pkg/relay/relayproto"
 )
 
 type testFrameKind int
@@ -346,8 +348,10 @@ func (c *memoryDataConn) snapshot() (writes [][]byte, pings int, pongs [][]byte,
 }
 
 type bandwidthCall struct {
-	user string
-	cost int
+	user    string
+	cost    int
+	purpose relayproto.Purpose
+	conn    *bucket
 }
 
 type fakeBandwidth struct {
@@ -362,9 +366,10 @@ func newFakeBandwidth() *fakeBandwidth {
 	return &fakeBandwidth{block: make(map[string]<-chan struct{}), entered: make(chan bandwidthCall, 64)}
 }
 
-func (b *fakeBandwidth) takeBandwidth(ctx context.Context, user string, cost int) (time.Duration, error) {
+func (b *fakeBandwidth) takeBandwidth(ctx context.Context, user string, purpose relayproto.Purpose, conn *bucket, cost int) (time.Duration, error) {
+	call := bandwidthCall{user: user, cost: cost, purpose: purpose, conn: conn}
 	b.mu.Lock()
-	b.calls = append(b.calls, bandwidthCall{user: user, cost: cost})
+	b.calls = append(b.calls, call)
 	release := b.block[user]
 	b.mu.Unlock()
 	select {
@@ -378,7 +383,7 @@ func (b *fakeBandwidth) takeBandwidth(ctx context.Context, user string, cost int
 	}
 	start := now()
 	select {
-	case b.entered <- bandwidthCall{user: user, cost: cost}:
+	case b.entered <- call:
 	default:
 	}
 	if release == nil {
@@ -481,7 +486,7 @@ func TestForwardPassesMessages(t *testing.T) {
 	target := newMemoryDataConn()
 	bw := newFakeBandwidth()
 	m := testMeter()
-	sides := sideInfo{dialerUser: "alice", targetUser: "bob", idleTimeout: func() time.Duration { return time.Hour }}
+	sides := sideInfo{dialerUser: "alice", targetUser: "bob", purpose: relayproto.PurposeFile, idleTimeout: func() time.Duration { return time.Hour }}
 	ctx, cancel := context.WithCancel(context.Background())
 	buffersBefore := forwardBufferGets.Load() - forwardBufferPuts.Load()
 	getsBefore := forwardBufferGets.Load()
@@ -517,11 +522,32 @@ func TestForwardPassesMessages(t *testing.T) {
 		t.Fatalf("bandwidth calls = %d, want %d", len(calls), 2*messages)
 	}
 	seen := map[string]int{}
+	dialerBuckets := map[*bucket]bool{}
+	targetBuckets := map[*bucket]bool{}
 	for _, call := range calls {
 		seen[call.user] += call.cost
+		if call.purpose != relayproto.PurposeFile {
+			t.Fatalf("bandwidth call purpose = %q, want the connection's %q", call.purpose, relayproto.PurposeFile)
+		}
+		if call.conn == nil {
+			t.Fatal("bandwidth call carried no per-connection bucket")
+		}
+		if call.user == "alice" {
+			dialerBuckets[call.conn] = true
+		} else {
+			targetBuckets[call.conn] = true
+		}
 	}
 	if seen["alice"] != dialerBytes || seen["bob"] != targetBytes {
 		t.Fatalf("bandwidth calls = %v, want alice %d and bob %d", calls, dialerBytes, targetBytes)
+	}
+	if len(dialerBuckets) != 1 || len(targetBuckets) != 1 {
+		t.Fatalf("per-connection buckets = %d dialer, %d target; want one per direction", len(dialerBuckets), len(targetBuckets))
+	}
+	for b := range dialerBuckets {
+		if targetBuckets[b] {
+			t.Fatal("the two directions share one per-connection bucket")
+		}
 	}
 	usage := m.usage()
 	if got := usage.Users["alice"].BytesSent; got != int64(dialerBytes) {

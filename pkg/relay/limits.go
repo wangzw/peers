@@ -20,6 +20,13 @@ type Limits struct {
 	// Bandwidth is the rate, in bytes per second, at which the relay user's
 	// sending sides may forward data.
 	Bandwidth int64
+	// LinkConnectionBandwidth is the rate, in bytes per second, at which the
+	// relay user's sending side of one relayed connection whose connection type
+	// is link may forward data.
+	LinkConnectionBandwidth int64
+	// FileConnectionBandwidth is the same rate for one relayed connection of
+	// connection type file.
+	FileConnectionBandwidth int64
 	// Quota is the payload bytes the relay user may send in one quota period;
 	// zero means no quota.
 	Quota int64
@@ -49,6 +56,8 @@ func DefaultLimits() Limits {
 		AttemptsPerMinute:       600,
 		DialsPerTargetPerMinute: 120,
 		Bandwidth:               1048576,
+		LinkConnectionBandwidth: 1048576,
+		FileConnectionBandwidth: 524288,
 		Quota:                   0,
 		QuotaPeriod:             QuotaPeriodMonth,
 	}
@@ -74,6 +83,12 @@ func (l Limits) resolved() Limits {
 	}
 	if l.Bandwidth < 1 {
 		l.Bandwidth = d.Bandwidth
+	}
+	if l.LinkConnectionBandwidth < 1 {
+		l.LinkConnectionBandwidth = d.LinkConnectionBandwidth
+	}
+	if l.FileConnectionBandwidth < 1 {
+		l.FileConnectionBandwidth = d.FileConnectionBandwidth
 	}
 	if l.ControlConnections < 1 {
 		l.ControlConnections = controlConnectionFactor * l.Registrations

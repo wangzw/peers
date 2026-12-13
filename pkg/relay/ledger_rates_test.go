@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	"github.com/wangzw/peers/pkg/relay/relayproto"
 )
 
 // ledgerDo runs f with the ledger's mutex held.
@@ -371,7 +373,7 @@ func TestLedgerUserStateReclaimed(t *testing.T) {
 		c := newFakeClock(time.Unix(0, 0))
 		l := newLedger(c)
 		l.setLimits(&ledgerSource{limits: map[string]Limits{"alice": {Bandwidth: 1000}}})
-		if waited, err := l.takeBandwidth(context.Background(), "alice", 512); err != nil || waited != 0 {
+		if waited, err := l.takeBandwidth(context.Background(), "alice", relayproto.PurposeLink, &bucket{}, 512); err != nil || waited != 0 {
 			t.Fatalf("message = %v, %v; want no wait and no error", waited, err)
 		}
 		c.Advance(rateWindow + time.Second)
