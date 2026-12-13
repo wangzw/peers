@@ -1031,3 +1031,22 @@ func TestSourceLogHardLinkIncomplete(t *testing.T) {
 		t.Fatalf("log wrote %d lines, want 1: %q", lines, buf.String())
 	}
 }
+
+// TestCauseText checks the exact cause text for the errors ruling 67 names.
+func TestCauseText(t *testing.T) {
+	cases := []struct {
+		err  error
+		want string
+	}{
+		{unix.ELOOP, "too many levels of symbolic links"},
+		{unix.ENOENT, "no such file or directory"},
+		{unix.EWOULDBLOCK, "resource temporarily unavailable"},
+		{&os.PathError{Op: "open", Path: "/x", Err: unix.ENOENT}, "no such file or directory"},
+		{&os.SyscallError{Syscall: "flock", Err: unix.EWOULDBLOCK}, "resource temporarily unavailable"},
+	}
+	for _, c := range cases {
+		if got := causeOf(c.err).Error(); got != c.want {
+			t.Errorf("causeOf(%v) = %q, want %q", c.err, got, c.want)
+		}
+	}
+}
