@@ -83,9 +83,9 @@ func (d *delivery) sendWithin(ctx context.Context, caller agentView, to, text st
 }
 
 // sendFileDeduped runs one file send, answering a resend under the same message
-// id with the first outcome and not delivering it again (I-03).
+// id with the first outcome and not delivering it again.
 func (d *delivery) sendFileDeduped(ctx context.Context, caller agentView, to string, file *localpb.FileMessage, msgID string, budget sendBudget) (err error) {
-	key := localDedupeKey{agent: caller.ID, messageID: msgID}
+	key := localDedupeKey{account: caller.Account, agent: caller.ID, messageID: msgID}
 	entry, owner := d.localDedupe.acquire(key)
 	if !owner {
 		res, ok := entry.wait(ctx)
@@ -94,7 +94,14 @@ func (d *delivery) sendFileDeduped(ctx context.Context, caller agentView, to str
 		}
 		return errorFromResult(res)
 	}
-	defer func() { d.localDedupe.complete(entry, resultOfError(err)) }()
+	defer func() {
+		if isDeliveryUnknown(err) {
+			// A delivery_unknown stores nothing, so a resend goes out again.
+			d.localDedupe.discard(entry, key, resultOfError(err))
+			return
+		}
+		d.localDedupe.complete(entry, resultOfError(err))
+	}()
 
 	if checkErr := d.checkFileSend(caller, file); checkErr != nil {
 		return checkErr
@@ -385,7 +392,7 @@ func (d *delivery) sendLocal(ctx context.Context, caller agentView, addr parsedA
 }
 
 // sendFileLocal hands a file message to a local target after its checks, its
-// offer table work and the local file quota (REQ-file-transfer-114).
+// offer table work and the local file quota.
 func (d *delivery) sendFileLocal(ctx context.Context, caller, target agentView, name string, file *localpb.FileMessage, msgID string, deadline time.Time) error {
 	if ok, retryAfter := d.inbound.takeLocal(caller.ID, target.ID); !ok {
 		secs := inboundRetrySeconds(retryAfter)
@@ -397,14 +404,14 @@ func (d *delivery) sendFileLocal(ctx context.Context, caller, target agentView, 
 			"%s is receiving too many messages from your Broker; try again in %d %s", name, secs, unit)
 	}
 
-	cleanup, err := d.prepareFileSend(caller, file, msgID, target.Address, localOfferSide, &target)
-	if err != nil {
-		return err
+	abort, commit, ferr := d.prepareFileSend(caller, file, msgID, target.Address, localOfferSide, &target)
+	if ferr != nil {
+		return ferr.err
 	}
 	sig, ok := FormatSender(caller.Name, caller.Ref, d.deps.Settings.LocalAlias(), caller.RefMandatory, [32]byte(d.deps.Brokers.Self()))
 	if !ok {
-		if cleanup != nil {
-			cleanup()
+		if abort != nil {
+			abort()
 		}
 		return notSent(localpb.ErrorCode_ERROR_CODE_INTERNAL, "cannot build a signature for %q", caller.Name)
 	}
@@ -417,20 +424,20 @@ func (d *delivery) sendFileLocal(ctx context.Context, caller, target agentView, 
 	}
 	switch d.writeFileInbox(ctx, deadline, target, msg) {
 	case written:
+		if commit != nil {
+			commit()
+		}
 		return nil
 	case uncertain:
-		if cleanup != nil {
-			cleanup()
-		}
 		return unknownResult("%s did not confirm the message; it may have been delivered", name)
 	case gone:
-		if cleanup != nil {
-			cleanup()
+		if abort != nil {
+			abort()
 		}
 		return notSent(localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE, "%s is no longer registered", name)
 	default:
-		if cleanup != nil {
-			cleanup()
+		if abort != nil {
+			abort()
 		}
 		return notSent(localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE, "%s did not accept the message", name)
 	}
@@ -469,20 +476,26 @@ func (d *delivery) checkFileSend(caller agentView, file *localpb.FileMessage) *E
 }
 
 // prepareFileSend runs the offer table work before a file message leaves: an
-// offer is admitted, and any other kind is applied to the entry it addresses.
-// The returned cleanup undoes an admitted offer whose delivery failed.
-func (d *delivery) prepareFileSend(caller agentView, file *localpb.FileMessage, msgID, otherUnique string, otherSide offerSide, localTarget *agentView) (cleanup func(), err *Error) {
+// offer is admitted, and any other kind is checked against the entry it
+// addresses. abort undoes an admitted offer whose send failed definitely;
+// commit applies an answer once the send succeeded.
+func (d *delivery) prepareFileSend(caller agentView, file *localpb.FileMessage, msgID, otherUnique string, otherSide offerSide, localTarget *agentView) (abort, commit func(), ferr *fileApplyError) {
 	if d.deps.Offers == nil {
-		return nil, notSent(localpb.ErrorCode_ERROR_CODE_INTERNAL, "the offer table is not wired")
+		return nil, nil, &fileApplyError{Member: "offer", err: notSent(localpb.ErrorCode_ERROR_CODE_INTERNAL, "the offer table is not wired")}
 	}
 	now := d.now()
 	if offer := file.GetOffer(); offer != nil {
-		offersUntil := d.deps.Offers.offeredUntil(now, offer.GetExpiresInMs())
 		var targetID AgentID
 		if localTarget != nil {
 			targetID = AgentID(localTarget.ID)
 		}
 		key := offerKey{side: otherSide, sender: caller.ID, offerID: file.GetOfferId(), dir: outgoing}
+		if d.deps.Offers.resumable(key, msgID) {
+			// A resend after delivery_unknown goes out again under the entry the
+			// first attempt admitted.
+			return nil, nil, nil
+		}
+		offersUntil := d.deps.Offers.offeredUntil(now, offer.GetExpiresInMs())
 		entry := offerEntry{
 			key:          key,
 			local:        AgentID(caller.ID),
@@ -502,7 +515,7 @@ func (d *delivery) prepareFileSend(caller agentView, file *localpb.FileMessage, 
 		}
 		if aerr := d.deps.Offers.admit(entry, now); aerr != nil {
 			d.auditFileRefused(&caller, nil, localTarget, file.GetOfferId(), "offer_id")
-			return nil, notSent(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "offer id %s is already held", file.GetOfferId())
+			return nil, nil, &fileApplyError{Member: "offer_id", err: notSent(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "offer id %s is already held", file.GetOfferId())}
 		}
 		var inKey offerKey
 		if localTarget != nil {
@@ -526,36 +539,34 @@ func (d *delivery) prepareFileSend(caller agentView, file *localpb.FileMessage, 
 			if aerr := d.deps.Offers.admit(incoming, now); aerr != nil {
 				d.deps.Offers.discard(key, now)
 				d.auditFileRefused(&caller, nil, localTarget, file.GetOfferId(), "offer_id")
-				return nil, notSent(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "offer id %s is already held", file.GetOfferId())
+				return nil, nil, &fileApplyError{Member: "offer_id", err: notSent(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "offer id %s is already held", file.GetOfferId())}
 			}
 		}
-		return func() {
+		abort = func() {
 			n := d.now()
 			d.deps.Offers.discard(key, n)
 			if localTarget != nil {
 				d.deps.Offers.discard(inKey, n)
 			}
-		}, nil
+		}
+		return abort, nil, nil
 	}
 
-	entry, ok := d.deps.Offers.entryFor(AgentID(caller.ID), file.GetOfferId())
-	if !ok {
-		d.auditFileRefused(&caller, nil, localTarget, file.GetOfferId(), "offer_id")
-		return nil, notSent(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "no open offer %s", file.GetOfferId())
+	entry, member := d.deps.Offers.answerEntry(AgentID(caller.ID), file.GetOfferId(), otherUnique, file, true, now)
+	if member != "" {
+		d.auditFileRefused(&caller, nil, localTarget, file.GetOfferId(), member)
+		return nil, nil, &fileApplyError{Member: member, err: notSent(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "offer %s does not accept this message", file.GetOfferId())}
 	}
-	if entry.other != otherUnique {
-		d.auditFileRefused(&caller, nil, localTarget, file.GetOfferId(), "to_address")
-		return nil, notSent(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "offer %s is not between these agents", file.GetOfferId())
+	commit = func() {
+		_, _ = d.deps.Offers.apply(entry.key, file, entry.key.dir, d.now())
 	}
-	if !kindSideCheck(file, *entry, true) {
-		d.auditFileRefused(&caller, nil, localTarget, file.GetOfferId(), "kind")
-		return nil, notSent(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "a %s may not be sent by this side of offer %s", fileKindType(file), file.GetOfferId())
-	}
-	if _, aerr := d.deps.Offers.apply(entry.key, file, entry.key.dir, now); aerr != nil {
-		d.auditFileRefused(&caller, nil, localTarget, file.GetOfferId(), offerRuleMember(aerr))
-		return nil, notSent(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "offer %s is not in the state this message answers", file.GetOfferId())
-	}
-	return nil, nil
+	return nil, commit, nil
+}
+
+// isDeliveryUnknown reports whether err says the message's fate is unknown.
+func isDeliveryUnknown(err error) bool {
+	var e *Error
+	return errors.As(err, &e) && e.Code == localpb.ErrorCode_ERROR_CODE_DELIVERY_UNKNOWN
 }
 
 // auditFileRefused records file_transfer_refused for a message this Broker

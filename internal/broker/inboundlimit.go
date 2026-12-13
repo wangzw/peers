@@ -19,7 +19,7 @@ type inboundLimitKey struct {
 }
 
 // localLimitKey keys the bucket of a file message one local agent sends to
-// another (REQ-file-transfer-114): the same capacity and refill as a peer's.
+// another: the same capacity and refill as a peer's.
 type localLimitKey struct {
 	sender string
 	target string

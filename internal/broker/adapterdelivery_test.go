@@ -9,6 +9,7 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/peer"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/wangzw/peers/internal/link"
 	"github.com/wangzw/peers/pkg/peers/envelope"
@@ -1032,5 +1033,78 @@ func TestAdapterDeliveryDoesNotCountTowardEventBacklog(t *testing.T) {
 	case err := <-handlerErr:
 		t.Fatalf("the stream ended after 64 deliveries and one event: %v", err)
 	case <-time.After(150 * time.Millisecond):
+	}
+}
+
+// TestAdapterDeliveryFileOffer checks that a file Send through the RPC reaches
+// the target's registration with the file, the sender's unique address and
+// sender_allowed.
+func TestAdapterDeliveryFileOffer(t *testing.T) {
+	tb := newTestBroker(t)
+	d := attachTestDelivery(t, tb, adapterSettings())
+	d.deps.Offers = newOfferTable(
+		func() time.Time { return time.Now() },
+		func() time.Duration { return 5 * time.Minute },
+		func() time.Duration { return 30 * time.Minute },
+		nil,
+		func(offerSide) string { return "direct" },
+	)
+	_, callerComplete := registerAdapter(t, tb, &localpb.Registration{Name: "api-worker", StableId: "caller-1"})
+	target, targetComplete := registerAdapter(t, tb, &localpb.Registration{Name: "frontend", StableId: "target-1"})
+	joinSameTopic(t, tb, callerComplete.GetAgentId(), targetComplete.GetAgentId())
+
+	offer := fullOffer("11111111-2222-4333-8444-555555555555")
+	errs := make(chan error, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
+		defer cancel()
+		_, err := tb.client.Send(ctx, &localpb.SendRequest{
+			AgentId: callerComplete.GetAgentId(), ToAddress: "frontend@hostA",
+			File: offer, MessageId: fileSendMsgID,
+		})
+		errs <- err
+	}()
+	delivery := target.delivery(eventTimeout)
+	if !proto.Equal(delivery.GetFile(), offer) {
+		t.Fatalf("delivery file = %v, want the offer", delivery.GetFile())
+	}
+	if delivery.GetText() != "" {
+		t.Fatalf("file delivery text = %q, want empty", delivery.GetText())
+	}
+	if got := delivery.GetSenderUniqueAddress(); got != callerComplete.GetAgentUniqueAddress() {
+		t.Fatalf("sender_unique_address = %q, want %q", got, callerComplete.GetAgentUniqueAddress())
+	}
+	if !delivery.GetSenderAllowed() {
+		t.Fatal("sender_allowed is false on an offer")
+	}
+	target.sendDeliveryReport(delivery.GetDeliveryId(), localpb.DeliveryOutcome_DELIVERY_OUTCOME_ACCEPTED, "")
+	if err := <-errs; err != nil {
+		t.Fatalf("Send = %v, want success", err)
+	}
+}
+
+// TestSendRPCFileExclusive checks that a Send carries a message or a file, not
+// both and not neither.
+func TestSendRPCFileExclusive(t *testing.T) {
+	tb := newTestBroker(t)
+	d := attachTestDelivery(t, tb, adapterSettings())
+	d.deps.Offers = newOfferTable(
+		func() time.Time { return time.Now() },
+		func() time.Duration { return 5 * time.Minute },
+		func() time.Duration { return 30 * time.Minute },
+		nil,
+		func(offerSide) string { return "direct" },
+	)
+	_, callerComplete := registerAdapter(t, tb, &localpb.Registration{Name: "api-worker", StableId: "caller-1"})
+	cases := []*localpb.SendRequest{
+		{AgentId: callerComplete.GetAgentId(), ToAddress: "nobody@hostA", Message: "hello", File: fullOffer("11111111-2222-4333-8444-555555555555")},
+		{AgentId: callerComplete.GetAgentId(), ToAddress: "nobody@hostA"},
+	}
+	for i, req := range cases {
+		_, err := tb.client.Send(context.Background(), req)
+		wantErrorDetail(t, err, localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT)
+		if err == nil {
+			t.Fatalf("case %d was accepted", i)
+		}
 	}
 }

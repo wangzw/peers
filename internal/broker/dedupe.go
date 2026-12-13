@@ -239,33 +239,35 @@ func (t *dedupeTable) len() int {
 }
 
 // localDedupeKey identifies one file message a local agent sent, so a resend
-// under the same message id gets the stored outcome (I-03).
+// under the same message id gets the stored outcome.
 type localDedupeKey struct {
+	account   string
 	agent     string
 	messageID string
 }
 
 // localDedupe stores the outcome of each file message a local agent sent within
-// send.dedupe_window. Its bounds mirror the peer-path table.
+// send.dedupe_window. It is shared fairly: each account evicts its own oldest
+// entry to stay within its share, and a full share never refuses a send.
 type localDedupe struct {
-	mu       sync.Mutex
-	entries  map[localDedupeKey]*dedupeEntry
-	perAgent map[string]int
-	now      func() time.Time
-	window   func() time.Duration
+	mu         sync.Mutex
+	entries    map[localDedupeKey]*dedupeEntry
+	order      []localDedupeKey
+	perAccount map[string]int
+	now        func() time.Time
+	window     func() time.Duration
 }
 
 func newLocalDedupe(now func() time.Time, window func() time.Duration) *localDedupe {
 	return &localDedupe{
-		entries:  make(map[localDedupeKey]*dedupeEntry),
-		perAgent: make(map[string]int),
-		now:      now,
-		window:   window,
+		entries:    make(map[localDedupeKey]*dedupeEntry),
+		perAccount: make(map[string]int),
+		now:        now,
+		window:     window,
 	}
 }
 
-// acquire returns the entry for k and whether the caller owns its processing; a
-// refused acquire returns a completed entry without storing it.
+// acquire returns the entry for k and whether the caller owns its processing.
 func (t *localDedupe) acquire(k localDedupeKey) (e *dedupeEntry, owner bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -278,15 +280,21 @@ func (t *localDedupe) acquire(k localDedupeKey) (e *dedupeEntry, owner bool) {
 		t.deleteLocked(k)
 	}
 	t.sweepLocked(now)
-	if t.perAgent[k.agent] >= maxDedupeEntriesPerSource {
-		return quotaDedupeEntry(), false
+	for t.perAccount[k.account] >= maxDedupeEntriesPerSource {
+		if !t.evictOldestLocked(func(other localDedupeKey) bool { return other.account == k.account }) {
+			break
+		}
 	}
-	if len(t.entries) >= maxDedupeEntries {
-		return fullDedupeEntry(), false
+	for len(t.entries) >= maxDedupeEntries {
+		if !t.evictOldestLocked(func(localDedupeKey) bool { return true }) {
+			break
+		}
 	}
+	t.compactOrderLocked()
 	entry := &dedupeEntry{done: make(chan struct{})}
 	t.entries[k] = entry
-	t.perAgent[k.agent]++
+	t.order = append(t.order, k)
+	t.perAccount[k.account]++
 	return entry, true
 }
 
@@ -296,6 +304,16 @@ func (t *localDedupe) complete(e *dedupeEntry, r *deliverpb.DeliverResult) {
 	t.mu.Lock()
 	e.result = r
 	e.expires = t.now().Add(t.window())
+	t.mu.Unlock()
+	close(e.done)
+}
+
+// discard answers e's waiters with r and forgets it, so a resend under the same
+// message id is processed again.
+func (t *localDedupe) discard(e *dedupeEntry, k localDedupeKey, r *deliverpb.DeliverResult) {
+	t.mu.Lock()
+	e.result = r
+	t.deleteLocked(k)
 	t.mu.Unlock()
 	close(e.done)
 }
@@ -313,15 +331,41 @@ func (t *localDedupe) sweepLocked(now time.Time) {
 	}
 }
 
+// evictOldestLocked drops the oldest entry matching match.
+func (t *localDedupe) evictOldestLocked(match func(localDedupeKey) bool) bool {
+	for _, key := range t.order {
+		if _, ok := t.entries[key]; ok && match(key) {
+			t.deleteLocked(key)
+			return true
+		}
+	}
+	return false
+}
+
+// compactOrderLocked drops stale keys once the order has grown past the live
+// entries.
+func (t *localDedupe) compactOrderLocked() {
+	if len(t.order) <= 2*len(t.entries)+64 {
+		return
+	}
+	kept := t.order[:0]
+	for _, key := range t.order {
+		if _, ok := t.entries[key]; ok {
+			kept = append(kept, key)
+		}
+	}
+	t.order = kept
+}
+
 func (t *localDedupe) deleteLocked(k localDedupeKey) {
 	if _, ok := t.entries[k]; !ok {
 		return
 	}
 	delete(t.entries, k)
-	if n := t.perAgent[k.agent]; n > 1 {
-		t.perAgent[k.agent] = n - 1
+	if n := t.perAccount[k.account]; n > 1 {
+		t.perAccount[k.account] = n - 1
 	} else {
-		delete(t.perAgent, k.agent)
+		delete(t.perAccount, k.account)
 	}
 }
 

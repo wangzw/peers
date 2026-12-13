@@ -61,8 +61,8 @@ type fileHandoffMessage struct {
 	MessageID string
 	// File is the file message; the delivery's text is then empty.
 	File *localpb.FileMessage
-	// SenderUniqueAddress is the sender's unique address with this Broker's full
-	// fingerprint, set on a file message.
+	// SenderUniqueAddress is the sender's unique address with the sender's
+	// Broker's full fingerprint, set on a file message.
 	SenderUniqueAddress string
 	// SenderAllowed is set on an offer: whether files.accept_from admits the
 	// sender.

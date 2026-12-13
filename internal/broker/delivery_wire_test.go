@@ -1047,3 +1047,18 @@ func TestDeliveryRemovalStopsAfterShutdown(t *testing.T) {
 		t.Fatalf("pending timers after stop = %d, want 0", n)
 	}
 }
+
+// TestDeliveryComponentWiresOfferTable checks that the component gives the
+// delivery the Broker's offer table at start.
+func TestDeliveryComponentWiresOfferTable(t *testing.T) {
+	table := newOfferTable(time.Now, nil, nil, nil, nil)
+	b := &Broker{offers: table}
+	d := newDelivery(deliveryDeps{})
+	c := &deliveryComponent{agents: &agentTableAdapter{}, delivery: d}
+	if err := c.Start(context.Background(), b); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if d.deps.Offers != table {
+		t.Fatal("the component did not give the delivery the Broker's offer table")
+	}
+}

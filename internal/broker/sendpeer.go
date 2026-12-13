@@ -13,16 +13,25 @@ import (
 
 // sendToPeer delivers one message under the send's budget, following the peer's
 // reachability record.
-func (d *delivery) sendToPeer(ctx context.Context, r peerSend) error {
+func (d *delivery) sendToPeer(ctx context.Context, r peerSend) (err error) {
 	ctx, cancel := context.WithDeadline(ctx, r.Budget.Deadline)
 	defer cancel()
 
-	// A file offer's entry is admitted once the target is resolved; a failed
-	// delivery ends it again.
-	var cleanup func()
+	// A file offer is admitted once the target is resolved. A definite failure
+	// aborts it; delivery_unknown leaves it, so a resend goes out again. An
+	// answer is applied only after its send succeeded.
+	var abort, commit func()
 	defer func() {
-		if cleanup != nil {
-			cleanup()
+		switch {
+		case err == nil:
+			if commit != nil {
+				commit()
+			}
+		case isDeliveryUnknown(err):
+		default:
+			if abort != nil {
+				abort()
+			}
 		}
 	}()
 
@@ -103,10 +112,10 @@ func (d *delivery) sendToPeer(ctx context.Context, r peerSend) error {
 			if r.File != nil {
 				matched := cands[idx]
 				other := FormatUnique(matched.Name, matched.Ref, [32]byte(r.Peer))
-				var ferr *Error
-				cleanup, ferr = d.prepareFileSend(r.Caller, r.File, r.MessageID, other, offerSide(r.Peer.String()), nil)
+				var ferr *fileApplyError
+				abort, commit, ferr = d.prepareFileSend(r.Caller, r.File, r.MessageID, other, offerSide(r.Peer.String()), nil)
 				if ferr != nil {
-					return ferr
+					return ferr.err
 				}
 			}
 		}
@@ -144,7 +153,6 @@ func (d *delivery) sendToPeer(ctx context.Context, r peerSend) error {
 				return unknownResult("unreadable reply from %s", alias)
 			}
 			if detail == nil {
-				cleanup = nil
 				return nil
 			}
 			return d.peerError(r.Peer, alias, detail)
