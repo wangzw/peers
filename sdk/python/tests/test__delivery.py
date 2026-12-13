@@ -2,10 +2,11 @@
 
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import cast
 
 from peers._delivery import Dispatcher
+from peers._errors import REPORT_PANICKED_TEXT, REPORT_TIME_LIMIT_TEXT
 from peers._localpb import local_pb2
 from peers._status import Outcome
 from peers._types import Message
@@ -31,6 +32,10 @@ def delivery(
 
 async def noop(_: object) -> None:
     return None
+
+
+async def handle(_: Message) -> Outcome:
+    return Outcome.ACCEPTED
 
 
 async def wait_until(condition: Callable[[], bool], timeout: float = 5.0) -> None:
@@ -211,3 +216,82 @@ async def test_a_closed_dispatcher_reports_closing() -> None:
     await dispatcher.close()
     assert called == []
     assert reports == [(1, NOT_ACCEPTED, "closing")]
+
+
+def file_delivery(delivery_id: int = 1, limit_ms: int = 4000) -> local_pb2.Delivery:
+    return local_pb2.Delivery(
+        delivery_id=delivery_id,
+        message_id=f"m-{delivery_id}",
+        file=local_pb2.FileMessage(offer_id="7c1e5f2a-0000-4000-8000-000000000000"),
+        time_limit_ms=limit_ms,
+    )
+
+
+async def test_a_file_answer_is_sent_after_the_accepted_report() -> None:
+    order: list[str] = []
+
+    async def file_dispatch(
+        delivery: local_pb2.Delivery,
+    ) -> Callable[[], Awaitable[None]]:
+        async def answer() -> None:
+            order.append("answer")
+
+        return answer
+
+    def report(delivery_id: int, outcome: int, detail: str) -> None:
+        order.append("report")
+
+    dispatcher = Dispatcher(handle, noop, report, LOGGER, file_dispatch=file_dispatch)
+    dispatcher.dispatch(file_delivery())
+    await wait_until(lambda: "answer" in order)
+    await dispatcher.close()
+    assert order == ["report", "answer"]
+
+
+async def test_a_file_dispatch_past_its_deadline_is_uncertain() -> None:
+    async def file_dispatch(
+        delivery: local_pb2.Delivery,
+    ) -> Callable[[], Awaitable[None]]:
+        await asyncio.sleep(1)
+
+        async def answer() -> None:
+            return None
+
+        return answer
+
+    reports: list[tuple[int, int, str]] = []
+    dispatcher = Dispatcher(
+        handle,
+        noop,
+        lambda delivery_id, outcome, detail: reports.append(
+            (delivery_id, outcome, detail)
+        ),
+        LOGGER,
+        file_dispatch=file_dispatch,
+    )
+    dispatcher.dispatch(file_delivery(limit_ms=20))
+    await wait_until(lambda: bool(reports))
+    await dispatcher.close()
+    assert reports == [(1, UNCERTAIN, REPORT_TIME_LIMIT_TEXT)]
+
+
+async def test_a_raising_file_dispatch_is_panicked() -> None:
+    async def file_dispatch(
+        delivery: local_pb2.Delivery,
+    ) -> Callable[[], Awaitable[None]]:
+        raise RuntimeError("boom")
+
+    reports: list[tuple[int, int, str]] = []
+    dispatcher = Dispatcher(
+        handle,
+        noop,
+        lambda delivery_id, outcome, detail: reports.append(
+            (delivery_id, outcome, detail)
+        ),
+        LOGGER,
+        file_dispatch=file_dispatch,
+    )
+    dispatcher.dispatch(file_delivery())
+    await wait_until(lambda: bool(reports))
+    await dispatcher.close()
+    assert reports == [(1, UNCERTAIN, REPORT_PANICKED_TEXT)]
