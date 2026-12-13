@@ -37,6 +37,10 @@ func (r *record) onDial(ev relayproto.Dial) {
 	if r.isHalted() || r.isStopping() {
 		return
 	}
+	if ev.Purpose == PurposeFile && r.fileAtCap() {
+		r.declineAsync(ev.DialID, relayproto.DeclineBusy)
+		return
+	}
 	if r.acceptBudgetFull(ev.DialerTag) {
 		r.declineAsync(ev.DialID, relayproto.DeclineBusy)
 		return
@@ -133,7 +137,7 @@ func (r *record) acceptDial(ctx context.Context, ev relayproto.Dial) {
 		return
 	default:
 	}
-	r.client.deliverAccepted(conn)
+	r.client.deliverAccepted(r, conn, ev.Purpose)
 }
 
 // accept posts the accept request and decodes its answer.

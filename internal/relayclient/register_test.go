@@ -35,7 +35,7 @@ func TestRegistrationCarriesPort443(t *testing.T) {
 			relays: []config.RelayEntry{{Name: "r", Address: address, APIKey: validKey("a"), Register: true}},
 			dial:   2 * time.Second,
 		},
-		OnAccepted: func(net.Conn) {},
+		OnAccepted: func(net.Conn, Purpose) {},
 		Logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	if err != nil {

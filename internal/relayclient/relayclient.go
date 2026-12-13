@@ -127,6 +127,9 @@ const (
 	RelayFull
 	// QuotaExhausted means this relay user's traffic quota is used up.
 	QuotaExhausted
+	// FileConnectionsFull means this Broker's relayed file-transfer
+	// connections through the relay are at their cap.
+	FileConnectionsFull
 )
 
 // reasonText returns the sentence that names the reason alone.
@@ -222,6 +225,9 @@ type Error struct {
 	// sentence is the fixed text a validated protocol value contributes to
 	// Error; empty when Cause supplies the text instead.
 	sentence string
+	// held is the number of relayed file-transfer connections the FileConnectionsFull
+	// text names.
+	held int
 	// statedRaw is the wait the relay stated, uncapped, when it states one.
 	statedRaw time.Duration
 	// message is the relay's own error message, cut and cleaned for a Debug log.
@@ -322,6 +328,9 @@ func (e *Error) text(label string) string {
 			return "relay is full: carries as many connections as it allows"
 		}
 		return "relay is full: " + label + " carries as many connections as it allows"
+	case FileConnectionsFull:
+		return join("relay busy for file transfers", label,
+			"this Broker holds "+strconv.Itoa(e.held)+" relayed file-transfer connections, half of its relayed connections limit")
 	case CannotJoin:
 		return join("relay cannot join the connection at this time", label, e.sentence)
 	default:
@@ -383,14 +392,25 @@ const (
 	EntryFromStartupOption
 )
 
+// Purpose is a relayed connection's connection type.
+type Purpose = relayproto.Purpose
+
+const (
+	// PurposeLink is a link or a pairing handshake.
+	PurposeLink = relayproto.PurposeLink
+	// PurposeFile is a file-transfer connection.
+	PurposeFile = relayproto.PurposeFile
+)
+
 // Options configures New.
 type Options struct {
 	// Identity is the Broker's relay identity; required.
 	Identity Identity
 	// Settings supplies the configured relays and the link timings; required.
 	Settings Settings
-	// OnAccepted receives each accepted relayed connection; required.
-	OnAccepted func(conn net.Conn)
+	// OnAccepted receives each accepted relayed connection and its connection
+	// type; required.
+	OnAccepted func(conn net.Conn, purpose Purpose)
 	// RootCAs verifies relay certificates; nil means the system roots.
 	RootCAs *x509.CertPool
 	// Clock is the time source of every wait and time limit; nil means real time.

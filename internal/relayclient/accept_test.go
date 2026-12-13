@@ -69,16 +69,16 @@ func (l *lockedBuffer) String() string {
 
 // newAcceptClient builds a Client with a real OnAccepted and an optional log
 // handler.
-func newAcceptClient(t *testing.T, r *relaytest.Relay, entry config.RelayEntry, identity *relaytest.Identity, onAccepted func(net.Conn), handler slog.Handler) *Client {
+func newAcceptClient(t *testing.T, r *relaytest.Relay, entry config.RelayEntry, identity *relaytest.Identity, onAccepted func(net.Conn, Purpose), handler slog.Handler) *Client {
 	t.Helper()
 	return newAcceptClientWithClock(t, r, entry, identity, onAccepted, handler, nil)
 }
 
 // newAcceptClientWithClock builds a Client with clk as its Clock.
-func newAcceptClientWithClock(t *testing.T, r *relaytest.Relay, entry config.RelayEntry, identity *relaytest.Identity, onAccepted func(net.Conn), handler slog.Handler, clk Clock) *Client {
+func newAcceptClientWithClock(t *testing.T, r *relaytest.Relay, entry config.RelayEntry, identity *relaytest.Identity, onAccepted func(net.Conn, Purpose), handler slog.Handler, clk Clock) *Client {
 	t.Helper()
 	if onAccepted == nil {
-		onAccepted = func(net.Conn) {}
+		onAccepted = func(net.Conn, Purpose) {}
 	}
 	if handler == nil {
 		handler = slog.NewTextHandler(io.Discard, nil)
@@ -109,7 +109,7 @@ func newAcceptClientWithClock(t *testing.T, r *relaytest.Relay, entry config.Rel
 func usableDialEvent(t *testing.T, relayAddr, id, tag string) relayproto.Dial {
 	t.Helper()
 	return relayproto.Dial{
-		DialID: id, DialerTag: tag, ExpiresInMS: 5000,
+		DialID: id, DialerTag: tag, ExpiresInMS: 5000, Purpose: PurposeLink,
 		Endpoints: []relayproto.Endpoint{{Protocol: relayproto.ProtocolWebSocket, URL: "wss://" + relayAddr + relayproto.PathConnect}},
 	}
 }
@@ -138,9 +138,13 @@ func startTarget(t *testing.T, c *Client) {
 func TestAcceptHandsOffConnection(t *testing.T) {
 	r := relaytest.New(t, relaytest.Options{})
 	targetIdentity := relaytest.NewIdentity(t)
-	accepted := make(chan net.Conn, 4)
+	type handoff struct {
+		conn    net.Conn
+		purpose Purpose
+	}
+	accepted := make(chan handoff, 4)
 	target := newAcceptClient(t, r, config.RelayEntry{Name: "target", Address: r.Addr(), APIKey: validKey("b"), Register: true}, targetIdentity,
-		func(c net.Conn) { accepted <- c }, nil)
+		func(c net.Conn, purpose Purpose) { accepted <- handoff{c, purpose} }, nil)
 	startTarget(t, target)
 
 	id, err := relayaddr.ID(r.Addr(), targetIdentity.Fingerprint())
@@ -154,16 +158,20 @@ func TestAcceptHandsOffConnection(t *testing.T) {
 		return len(st) == 1 && st[0].Facts != nil
 	})
 
-	conn, derr := dialer.Dial(context.Background(), r.Addr(), id)
+	conn, derr := dialer.Dial(context.Background(), r.Addr(), id, PurposeLink)
 	if derr != nil {
 		t.Fatalf("Dial: %v", derr)
 	}
 	defer func() { _ = conn.Close() }()
-	var targetConn net.Conn
+	var h handoff
 	select {
-	case targetConn = <-accepted:
+	case h = <-accepted:
 	case <-time.After(5 * time.Second):
 		t.Fatal("OnAccepted was not called")
+	}
+	targetConn := h.conn
+	if h.purpose != PurposeLink {
+		t.Errorf("OnAccepted purpose = %q, want link", h.purpose)
 	}
 	defer func() { _ = targetConn.Close() }()
 
@@ -199,6 +207,143 @@ func TestAcceptHandsOffConnection(t *testing.T) {
 	if string(gotBack) != string(back) {
 		t.Errorf("dialer read %q, want %q", gotBack, back)
 	}
+}
+
+// TestAcceptFileAdmissionAndCap checks that a file dial hands over its type, an
+// accepted file connection takes no slot before AdmitFile, the admission after
+// the cap fails FileConnectionsFull, and a file dial is declined busy once the
+// admitted connections reach the cap shared across peers.
+func TestAcceptFileAdmissionAndCap(t *testing.T) {
+	tKey := validKey("t")
+	dialerKeys := map[string]string{"da": validKey("a"), "db": validKey("b"), "dc": validKey("c"), "dd": validKey("d")}
+	users := []relaytest.User{
+		{Name: "target", Keys: []relaytest.Key{{ID: "tttttttt", Secret: tKey}}, Limits: relaytest.Limits{RelayedConnections: 4}},
+		{Name: "da", Keys: []relaytest.Key{{ID: "aaaaaaaa", Secret: dialerKeys["da"]}}},
+		{Name: "db", Keys: []relaytest.Key{{ID: "bbbbbbbb", Secret: dialerKeys["db"]}}},
+		{Name: "dc", Keys: []relaytest.Key{{ID: "cccccccc", Secret: dialerKeys["dc"]}}},
+		{Name: "dd", Keys: []relaytest.Key{{ID: "dddddddd", Secret: dialerKeys["dd"]}}},
+	}
+	r := relaytest.New(t, relaytest.Options{Users: users})
+	targetIdentity := relaytest.NewIdentity(t)
+	type handoff struct {
+		conn    net.Conn
+		purpose Purpose
+	}
+	accepted := make(chan handoff, 8)
+	target := newAcceptClient(t, r, config.RelayEntry{Name: "target", Address: r.Addr(), APIKey: tKey, Register: true}, targetIdentity,
+		func(c net.Conn, purpose Purpose) { accepted <- handoff{c, purpose} }, nil)
+	startTarget(t, target)
+
+	id, err := relayaddr.ID(r.Addr(), targetIdentity.Fingerprint())
+	if err != nil {
+		t.Fatalf("derive the rendezvous id: %v", err)
+	}
+	newDialer := func(name string) *Client {
+		c := newTestClient(t, r, config.RelayEntry{Name: name, Address: r.Addr(), APIKey: dialerKeys[name], Register: false}, relaytest.NewIdentity(t), nil)
+		c.Start()
+		waitFor(t, 5*time.Second, name+" facts", func() bool {
+			st := c.States()
+			return len(st) == 1 && st[0].Facts != nil
+		})
+		return c
+	}
+	da, db, dc, dd := newDialer("da"), newDialer("db"), newDialer("dc"), newDialer("dd")
+
+	handoffOf := func() handoff {
+		t.Helper()
+		select {
+		case h := <-accepted:
+			return h
+		case <-time.After(8 * time.Second):
+			t.Fatal("OnAccepted was not called")
+			return handoff{}
+		}
+	}
+	dialFile := func(c *Client) handoff {
+		t.Helper()
+		conn, derr := c.Dial(context.Background(), r.Addr(), id, PurposeFile)
+		if derr != nil {
+			t.Fatalf("file dial: %v", derr)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		h := handoffOf()
+		if h.purpose != PurposeFile {
+			t.Fatalf("OnAccepted purpose = %q, want file", h.purpose)
+		}
+		return h
+	}
+
+	// All three file dials are accepted while the target admits none, so the
+	// target holds no slot when any of them is handed over.
+	first := dialFile(da)
+	second := dialFile(db)
+	third := dialFile(dc)
+	if err := target.AdmitFile(first.conn); err != nil {
+		t.Fatalf("AdmitFile(first): %v", err)
+	}
+	if err := target.AdmitFile(second.conn); err != nil {
+		t.Fatalf("AdmitFile(second): %v", err)
+	}
+	// The first two admissions filled the two slots; admitting the third meets
+	// the cap and fails without taking it.
+	var re *Error
+	if aerr := target.AdmitFile(third.conn); !errors.As(aerr, &re) || re.Reason != FileConnectionsFull {
+		t.Fatalf("AdmitFile(third) = %v, want FileConnectionsFull", aerr)
+	}
+	// The target now holds both slots: a file dial from another peer is
+	// declined busy.
+	if _, derr := dd.Dial(context.Background(), r.Addr(), id, PurposeFile); derr == nil {
+		t.Fatal("a file dial succeeded at the target's cap")
+	}
+	waitFor(t, 5*time.Second, "busy decline", func() bool {
+		for _, reason := range declineReasons(r) {
+			if reason == relayproto.DeclineBusy {
+				return true
+			}
+		}
+		return false
+	})
+	// Closing an admitted connection frees its slot, so a dial from a further
+	// peer is accepted and admitted.
+	_ = first.conn.Close()
+	fourth := dialFile(dd)
+	if err := target.AdmitFile(fourth.conn); err != nil {
+		t.Fatalf("AdmitFile(fourth): %v", err)
+	}
+	_ = second.conn.Close()
+	_ = third.conn.Close()
+	_ = fourth.conn.Close()
+}
+
+// TestDialEventWithoutPurposeIsProtocolError checks that a dial event without a
+// defined connection type ends the registration stream and hands nothing to
+// OnAccepted.
+func TestDialEventWithoutPurposeIsProtocolError(t *testing.T) {
+	r := relaytest.New(t, relaytest.Options{})
+	targetIdentity := relaytest.NewIdentity(t)
+	accepted := make(chan Purpose, 1)
+	target := newAcceptClient(t, r, config.RelayEntry{Name: "target", Address: r.Addr(), APIKey: validKey("b"), Register: true}, targetIdentity,
+		func(c net.Conn, purpose Purpose) { _ = c.Close(); accepted <- purpose }, nil)
+	startTarget(t, target)
+
+	before := countSuffix(r, "POST", "/v2/registrations")
+	ok := r.InjectEvent(relayproto.EventDial, relayproto.Dial{
+		DialID:      strings.Repeat("a", 22),
+		DialerTag:   strings.Repeat("b", 22),
+		ExpiresInMS: 5000,
+		Endpoints:   []relayproto.Endpoint{{Protocol: relayproto.ProtocolWebSocket, URL: "wss://" + r.Addr() + relayproto.PathConnect}},
+	})
+	if !ok {
+		t.Fatal("no registration stream to inject the dial event on")
+	}
+	select {
+	case <-accepted:
+		t.Fatal("a dial event without a purpose was handed to OnAccepted")
+	case <-time.After(500 * time.Millisecond):
+	}
+	waitFor(t, 8*time.Second, "re-registration after the protocol error", func() bool {
+		return countSuffix(r, "POST", "/v2/registrations") > before
+	})
 }
 
 // TestAcceptBudgetDeclinesBusy checks each budget half on its own: the next
@@ -355,7 +500,7 @@ func TestAcceptBudgetReleasedAfterHandoff(t *testing.T) {
 	targetIdentity := relaytest.NewIdentity(t)
 	held := make(chan net.Conn, 1)
 	target := newAcceptClient(t, r, config.RelayEntry{Name: "target", Address: r.Addr(), APIKey: validKey("b"), Register: true}, targetIdentity,
-		func(c net.Conn) { held <- c }, nil)
+		func(c net.Conn, purpose Purpose) { held <- c }, nil)
 	startTarget(t, target)
 	id, err := relayaddr.ID(r.Addr(), targetIdentity.Fingerprint())
 	if err != nil {
@@ -364,7 +509,7 @@ func TestAcceptBudgetReleasedAfterHandoff(t *testing.T) {
 	release := r.HoldNextAcceptAnswer()
 	t.Cleanup(release)
 	dialer := dialerClient(t, r, "dialer")
-	go func() { _, _ = dialer.Dial(context.Background(), r.Addr(), id) }()
+	go func() { _, _ = dialer.Dial(context.Background(), r.Addr(), id, PurposeLink) }()
 	waitFor(t, 6*time.Second, "an accept request in flight", func() bool { return countSuffix(r, "POST", "/accept") > 0 })
 	if accepts, tags := targetBudget(t, target, r.Addr()); accepts != 1 || len(tags) != 1 || tags[0] != 1 {
 		t.Fatalf("in flight accepts = %d, tags = %v, want 1 and [1]", accepts, tags)
@@ -431,7 +576,7 @@ func TestDialCancelledThroughStreamCancelsHeldAccept(t *testing.T) {
 	targetIdentity := relaytest.NewIdentity(t)
 	handed := make(chan struct{}, 1)
 	target := newAcceptClient(t, r, config.RelayEntry{Name: "target", Address: r.Addr(), APIKey: validKey("b"), Register: true}, targetIdentity,
-		func(c net.Conn) {
+		func(c net.Conn, purpose Purpose) {
 			_ = c.Close()
 			select {
 			case handed <- struct{}{}:
@@ -451,7 +596,7 @@ func TestDialCancelledThroughStreamCancelsHeldAccept(t *testing.T) {
 	})
 	release := r.HoldNextAcceptAnswer()
 	t.Cleanup(release)
-	go func() { _, _ = dialer.Dial(context.Background(), r.Addr(), id) }()
+	go func() { _, _ = dialer.Dial(context.Background(), r.Addr(), id, PurposeLink) }()
 	waitFor(t, 5*time.Second, "the held accept request", func() bool { return countSuffix(r, "POST", "/accept") > 0 })
 	rec := target.find(r.Addr())
 	if rec == nil {
@@ -505,7 +650,7 @@ func TestAcceptContextCancelledAfterHandoffs(t *testing.T) {
 	targetIdentity := relaytest.NewIdentity(t)
 	handed := make(chan string, 4)
 	target := newAcceptClient(t, r, config.RelayEntry{Name: "target", Address: r.Addr(), APIKey: validKey("b"), Register: true}, targetIdentity,
-		func(c net.Conn) { handed <- c.RemoteAddr().String(); _ = c.Close() }, nil)
+		func(c net.Conn, purpose Purpose) { handed <- c.RemoteAddr().String(); _ = c.Close() }, nil)
 	startTarget(t, target)
 	id, err := relayaddr.ID(r.Addr(), targetIdentity.Fingerprint())
 	if err != nil {
@@ -526,7 +671,7 @@ func TestAcceptContextCancelledAfterHandoffs(t *testing.T) {
 		t.Cleanup(rl)
 	}
 	for i := 0; i < n; i++ {
-		go func() { _, _ = dialer.Dial(context.Background(), r.Addr(), id) }()
+		go func() { _, _ = dialer.Dial(context.Background(), r.Addr(), id, PurposeLink) }()
 	}
 	waitFor(t, 6*time.Second, "the held accept requests", func() bool { return countSuffix(r, "POST", "/accept") >= n })
 	rec := target.find(r.Addr())
@@ -639,7 +784,7 @@ func TestHaltCancelsAcceptInFlight(t *testing.T) {
 	targetIdentity := relaytest.NewIdentity(t)
 	handed := make(chan net.Conn, 1)
 	target := newAcceptClient(t, r, config.RelayEntry{Name: "target", Address: r.Addr(), APIKey: validKey("b"), Register: true}, targetIdentity,
-		func(c net.Conn) { handed <- c }, nil)
+		func(c net.Conn, purpose Purpose) { handed <- c }, nil)
 	startTarget(t, target)
 	id, err := relayaddr.ID(r.Addr(), targetIdentity.Fingerprint())
 	if err != nil {
@@ -648,7 +793,7 @@ func TestHaltCancelsAcceptInFlight(t *testing.T) {
 	release := r.HoldNextAcceptAnswer()
 	t.Cleanup(release)
 	dialer := dialerClient(t, r, "dialer")
-	go func() { _, _ = dialer.Dial(context.Background(), r.Addr(), id) }()
+	go func() { _, _ = dialer.Dial(context.Background(), r.Addr(), id, PurposeLink) }()
 	waitFor(t, 6*time.Second, "the held accept request", func() bool { return countSuffix(r, "POST", "/accept") > 0 })
 	if !r.InjectEvent(relayproto.EventKeyInvalid, relayproto.KeyInvalid{Code: relayproto.CodeKeyRevoked}) {
 		t.Fatal("no open stream to inject key_invalid on")
@@ -706,7 +851,7 @@ func TestAcceptDeliveryAfterCloseClosesTheConnection(t *testing.T) {
 	targetIdentity := relaytest.NewIdentity(t)
 	accepted := make(chan net.Conn, 1)
 	target := newAcceptClient(t, r, config.RelayEntry{Name: "target", Address: r.Addr(), APIKey: validKey("b"), Register: true}, targetIdentity,
-		func(conn net.Conn) { accepted <- conn }, nil)
+		func(conn net.Conn, purpose Purpose) { accepted <- conn }, nil)
 	startTarget(t, target)
 	rec := target.find(r.Addr())
 	if rec == nil {
@@ -724,7 +869,7 @@ func TestAcceptDeliveryAfterCloseClosesTheConnection(t *testing.T) {
 	dialer := dialerClient(t, r, "dialer")
 	dialed := make(chan dialResult, 1)
 	go func() {
-		conn, derr := dialer.Dial(context.Background(), r.Addr(), id)
+		conn, derr := dialer.Dial(context.Background(), r.Addr(), id, PurposeLink)
 		dialed <- dialResult{conn: conn, err: derr}
 	}()
 	select {
@@ -849,7 +994,7 @@ func TestAcceptDataConnRefusalNamesTheStartupOption(t *testing.T) {
 	c, err := New(Options{
 		Identity:    relaytest.NewIdentity(t),
 		Settings:    &fakeSettings{relays: []config.RelayEntry{entry}, dial: 2 * time.Second},
-		OnAccepted:  func(net.Conn) {},
+		OnAccepted:  func(net.Conn, Purpose) {},
 		RootCAs:     roots,
 		Logger:      slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		EntrySource: EntryFromStartupOption,

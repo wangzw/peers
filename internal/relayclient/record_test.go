@@ -449,7 +449,7 @@ func newClientFor(t *testing.T, entry config.RelayEntry, roots *x509.CertPool, i
 	c, err := New(Options{
 		Identity:   identity,
 		Settings:   settings,
-		OnAccepted: func(net.Conn) {},
+		OnAccepted: func(net.Conn, Purpose) {},
 		RootCAs:    roots,
 		Clock:      clk,
 		Logger:     logger,
@@ -1023,7 +1023,7 @@ func newTestClientWithSource(t *testing.T, r *relaytest.Relay, entry config.Rela
 	c, err := New(Options{
 		Identity:     identity,
 		Settings:     settings,
-		OnAccepted:   func(net.Conn) {},
+		OnAccepted:   func(net.Conn, Purpose) {},
 		RootCAs:      r.RootCAs(),
 		Logger:       slog.New(slog.NewTextHandler(io.Discard, nil)),
 		OnRegistered: onRegistered,
@@ -1039,10 +1039,10 @@ func newTestClientWithSource(t *testing.T, r *relaytest.Relay, entry config.Rela
 
 // newTestClientWithClock builds a Client against the relay with the given clock
 // and OnAccepted.
-func newTestClientWithClock(t *testing.T, r *relaytest.Relay, entry config.RelayEntry, identity *relaytest.Identity, onAccepted func(net.Conn), clk Clock) *Client {
+func newTestClientWithClock(t *testing.T, r *relaytest.Relay, entry config.RelayEntry, identity *relaytest.Identity, onAccepted func(net.Conn, Purpose), clk Clock) *Client {
 	t.Helper()
 	if onAccepted == nil {
-		onAccepted = func(net.Conn) {}
+		onAccepted = func(net.Conn, Purpose) {}
 	}
 	settings := &fakeSettings{
 		relays: []config.RelayEntry{entry},
@@ -1117,6 +1117,19 @@ func validKey(seed string) string {
 		filler = seed[:1]
 	}
 	return "prk_" + strings.Repeat(filler, 52)
+}
+
+// TestFileCapLockedIsOneBeforeFacts checks the cap is one until GET /v2/me has
+// answered and half the reported limit afterwards.
+func TestFileCapLockedIsOneBeforeFacts(t *testing.T) {
+	rec := &record{}
+	if got := rec.fileCapLocked(); got != 1 {
+		t.Fatalf("cap before a GET /v2/me answer = %d, want 1", got)
+	}
+	rec.facts = &RelayFacts{Limits: relayproto.MeLimits{RelayedConnections: 18}}
+	if got := rec.fileCapLocked(); got != 9 {
+		t.Fatalf("cap with 18 relayed connections = %d, want 9", got)
+	}
 }
 
 // fakeClock is a controllable Clock for tests.

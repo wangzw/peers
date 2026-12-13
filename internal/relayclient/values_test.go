@@ -15,6 +15,21 @@ import (
 
 const testRelay = "relay.example.net:17444"
 
+// TestFileCap checks that the cap is half the relayed-connections limit,
+// rounded down, and at least one.
+func TestFileCap(t *testing.T) {
+	for _, tc := range []struct {
+		limit int64
+		want  int
+	}{
+		{0, 1}, {1, 1}, {2, 1}, {3, 1}, {4, 2}, {5, 2}, {32, 16}, {-3, 1},
+	} {
+		if got := fileCap(tc.limit); got != tc.want {
+			t.Errorf("fileCap(%d) = %d, want %d", tc.limit, got, tc.want)
+		}
+	}
+}
+
 func testEntry() config.RelayEntry {
 	return config.RelayEntry{Name: "home", Address: testRelay}
 }

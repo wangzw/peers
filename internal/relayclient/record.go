@@ -2,10 +2,12 @@ package relayclient
 
 import (
 	"context"
+	"net"
 	"sync"
 	"time"
 
 	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/pkg/relay/relayaddr"
 	"github.com/wangzw/peers/pkg/relay/relayproto"
 )
 
@@ -38,6 +40,10 @@ type record struct {
 	gen    uint64
 	route  proxyRoute
 	http   *httpClients
+	// fileKey is the canonical relay address the client counts this relay's
+	// file-transfer connections under, so the count outlives a record that
+	// Reconfigure replaces.
+	fileKey string
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -102,11 +108,16 @@ func (c *Client) newRecord(e config.RelayEntry, gen uint64) *record {
 			"message", "relay "+e.Name+": reached through proxy "+route.addr)
 	}
 	ctx, cancel := context.WithCancel(c.ctx)
+	fileKey := e.Address
+	if canonical, err := relayaddr.Canonical(e.Address); err == nil {
+		fileKey = canonical
+	}
 	return &record{
 		client:         c,
 		entry:          e,
 		gen:            gen,
 		route:          route,
+		fileKey:        fileKey,
 		http:           newHTTPClients(e, route, c.rootCAs, c.version, c.settings.DialTimeout(), c.source),
 		ctx:            ctx,
 		cancel:         cancel,
@@ -577,4 +588,111 @@ func itoa(n int) string {
 		n /= 10
 	}
 	return string(buf[i:])
+}
+
+// fileCapLocked returns the most file-transfer connections this record may
+// hold. r.mu must be held.
+func (r *record) fileCapLocked() int {
+	limit := int64(0)
+	if r.facts != nil {
+		limit = r.facts.Limits.RelayedConnections
+	}
+	return fileCap(limit)
+}
+
+// fileCap returns the most file-transfer connections this record's relay may
+// carry.
+func (r *record) fileCap() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.fileCapLocked()
+}
+
+// takeFileSlot reserves one file-transfer slot through this record's relay,
+// reporting whether it was taken and the number of connections held.
+func (r *record) takeFileSlot() (bool, int) {
+	return r.client.takeFileSlot(r.fileKey, r.fileCap())
+}
+
+// fileAtCap reports whether this Broker holds as many file-transfer
+// connections through this record's relay as its cap allows.
+func (r *record) fileAtCap() bool {
+	return r.client.fileAtCap(r.fileKey, r.fileCap())
+}
+
+// releaseFileSlot gives one file-transfer slot through this record's relay back.
+func (r *record) releaseFileSlot() {
+	r.client.releaseFileSlot(r.fileKey)
+}
+
+// fileFullError returns the FileConnectionsFull failure naming held
+// connections.
+func (r *record) fileFullError(held int) *Error {
+	return r.client.stamp(&Error{
+		Reason: FileConnectionsFull,
+		Name:   r.entry.Name,
+		Relay:  r.entry.Address,
+		held:   held,
+	})
+}
+
+// dialedFileConn is a dialed file-transfer connection that holds one slot until
+// it closes.
+type dialedFileConn struct {
+	net.Conn
+	release func()
+	once    sync.Once
+}
+
+// Close releases the connection's slot and closes the connection.
+func (c *dialedFileConn) Close() error {
+	c.once.Do(c.release)
+	return c.Conn.Close()
+}
+
+// admittedFileConn is an accepted file-transfer connection that holds a slot
+// from AdmitFile until it closes.
+type admittedFileConn struct {
+	net.Conn
+	client   *Client
+	rec      *record
+	mu       sync.Mutex
+	admitted bool
+	released bool
+	closed   bool
+}
+
+// admit counts the connection toward its relay's cap, or returns
+// FileConnectionsFull at the cap.
+func (c *admittedFileConn) admit() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return errNotAFileConnection
+	}
+	if c.admitted {
+		return nil
+	}
+	ok, held := c.rec.takeFileSlot()
+	if !ok {
+		return c.rec.fileFullError(held)
+	}
+	c.admitted = true
+	return nil
+}
+
+// Close releases the connection's slot, when it was admitted, and closes the
+// connection.
+func (c *admittedFileConn) Close() error {
+	c.mu.Lock()
+	c.closed = true
+	release := c.admitted && !c.released
+	if release {
+		c.released = true
+	}
+	c.mu.Unlock()
+	if release {
+		c.rec.releaseFileSlot()
+	}
+	return c.Conn.Close()
 }

@@ -267,7 +267,7 @@ func TestStartupOptionTextsNameNoConfigToolOrKey(t *testing.T) {
 		t.Fatal("no open stream to inject key_invalid on")
 	}
 	waitFor(t, 5*time.Second, "registration failed", func() bool { return stateOf(c) == RegistrationFailed })
-	_, derr := c.Dial(context.Background(), r.Addr(), "id")
+	_, derr := c.Dial(context.Background(), r.Addr(), "id", PurposeLink)
 	states := c.States()
 	if len(states) != 1 {
 		t.Fatalf("states = %d, want 1", len(states))
@@ -308,7 +308,7 @@ func TestEntrySourceChangesNoReasonOrStop(t *testing.T) {
 			t.Fatal("no open stream to inject key_invalid on")
 		}
 		waitFor(t, 5*time.Second, "registration failed", func() bool { return stateOf(c) == RegistrationFailed })
-		_, err := c.Dial(context.Background(), r.Addr(), "id")
+		_, err := c.Dial(context.Background(), r.Addr(), "id", PurposeLink)
 		return asRelayError(t, err)
 	}
 	want := keyRejectedStop(t, EntryFromConfigFile)

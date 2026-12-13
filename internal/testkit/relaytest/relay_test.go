@@ -1679,7 +1679,7 @@ type dialOutcome struct {
 // dialAsync sends a dial request and returns its outcome on a channel, so a
 // test can observe that a held answer does not arrive.
 func (p *protoPeer) dialAsync(rendezvous string) <-chan dialOutcome {
-	raw, _ := json.Marshal(relayproto.DialRequest{RendezvousID: rendezvous})
+	raw, _ := json.Marshal(relayproto.DialRequest{RendezvousID: rendezvous, Purpose: relayproto.PurposeLink})
 	ch := make(chan dialOutcome, 1)
 	go func() {
 		req, err := http.NewRequest(http.MethodPost, "https://"+p.addr+relayproto.PathDials, bytes.NewReader(raw))

@@ -258,6 +258,17 @@ func addressMismatchDetail(name, entryAddress, canonical string, source EntrySou
 	return text + "the entry with peers relay change " + name + " --address " + canonicalDisplay
 }
 
+// fileCap returns the most relayed file-transfer connections one relay may
+// carry for this Broker: half of its relayed-connections limit, rounded down,
+// and at least one.
+func fileCap(relayedConnections int64) int {
+	n := int(relayedConnections / 2)
+	if n < 1 {
+		return 1
+	}
+	return n
+}
+
 // dialFailureDetail returns a registration-off record's latest dial failure.
 func dialFailureDetail(e *Error) string {
 	return "the latest dial through this relay failed: " + e.Error()

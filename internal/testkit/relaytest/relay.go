@@ -140,6 +140,9 @@ type Request struct {
 	HasToken bool
 	// Body is the request body, at most 64 KiB.
 	Body []byte
+	// Purpose is the connection type a dial request's body states; empty for
+	// other requests or a dial request without a defined one.
+	Purpose relayproto.Purpose
 }
 
 // RawRequest is one request handed to a test in manual mode.

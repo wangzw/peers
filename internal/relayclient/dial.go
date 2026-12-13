@@ -20,15 +20,17 @@ const dialRequestTimeout = 15 * time.Second
 // maxDialWaits is the most per-rendezvous-id dial waits a record keeps.
 const maxDialWaits = 64
 
-// Dial opens a connection to the rendezvous id through the relay. A dialed
-// connection's remote address is relay://<relay>.
-func (c *Client) Dial(ctx context.Context, relay, id string) (net.Conn, error) {
+// Dial opens a connection to the rendezvous id through the relay with the given
+// connection type. A dialed connection's remote address is relay://<relay>. A
+// file dial fails FileConnectionsFull without connecting while this Broker's
+// relayed file-transfer connections through the relay are at their cap.
+func (c *Client) Dial(ctx context.Context, relay, id string, purpose Purpose) (net.Conn, error) {
 	canonical, err := relayaddr.Canonical(relay)
 	if err != nil {
 		return nil, c.stamp(&Error{Reason: NoKey, Relay: relay})
 	}
 	if rec := c.find(canonical); rec != nil {
-		return rec.dial(ctx, canonical, strings.ToLower(id))
+		return rec.dial(ctx, canonical, strings.ToLower(id), purpose)
 	}
 	return nil, c.noKeyError(canonical)
 }
@@ -59,7 +61,7 @@ func (r *record) learnedCanonicalIs(canonical string) bool {
 }
 
 // dial performs one dial through the relay without retrying.
-func (r *record) dial(ctx context.Context, relay, id string) (net.Conn, error) {
+func (r *record) dial(ctx context.Context, relay, id string, purpose Purpose) (net.Conn, error) {
 	if !r.beginTracked() {
 		return nil, r.client.stamp(transportError(r.entry, context.Canceled))
 	}
@@ -86,7 +88,21 @@ func (r *record) dial(ctx context.Context, relay, id string) (net.Conn, error) {
 	}
 	r.mu.Unlock()
 
-	answer, derr := r.requestDial(dctx, id)
+	slotHeld := false
+	if purpose == PurposeFile {
+		ok, held := r.takeFileSlot()
+		if !ok {
+			return nil, r.fileFullError(held)
+		}
+		slotHeld = true
+		defer func() {
+			if slotHeld {
+				r.releaseFileSlot()
+			}
+		}()
+	}
+
+	answer, derr := r.requestDial(dctx, id, purpose)
 	if derr != nil {
 		r.applyDialFailure(id, derr)
 		return nil, derr
@@ -110,6 +126,10 @@ func (r *record) dial(ctx context.Context, relay, id string) (net.Conn, error) {
 		return nil, e
 	}
 	r.dialSucceeded()
+	if purpose == PurposeFile {
+		slotHeld = false
+		return &dialedFileConn{Conn: conn, release: r.releaseFileSlot}, nil
+	}
 	return conn, nil
 }
 
@@ -126,10 +146,10 @@ func (r *record) dialContext(ctx context.Context) (context.Context, func()) {
 }
 
 // requestDial posts POST /v2/dials and decodes the answer.
-func (r *record) requestDial(ctx context.Context, id string) (relayproto.DialResponse, *Error) {
+func (r *record) requestDial(ctx context.Context, id string, purpose Purpose) (relayproto.DialResponse, *Error) {
 	reqCtx, cancel := context.WithTimeout(ctx, dialRequestTimeout)
 	defer cancel()
-	body, err := json.Marshal(relayproto.DialRequest{RendezvousID: strings.ToLower(id)})
+	body, err := json.Marshal(relayproto.DialRequest{RendezvousID: strings.ToLower(id), Purpose: purpose})
 	if err != nil {
 		return relayproto.DialResponse{}, protocolError(r.entry, "request")
 	}

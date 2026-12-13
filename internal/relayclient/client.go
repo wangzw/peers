@@ -26,7 +26,7 @@ type Client struct {
 	clock         Clock
 	rootCAs       *x509.CertPool
 	logger        *slog.Logger
-	onAccepted    func(net.Conn)
+	onAccepted    func(net.Conn, Purpose)
 	onRegistered  func(relay string)
 	onAttemptWait func(when time.Time)
 	version       string
@@ -53,6 +53,12 @@ type Client struct {
 	rndMu   sync.Mutex
 	rnd     *rand.Rand
 	records []*record
+
+	// fileMu guards fileConns. The count lives on the client, keyed by the
+	// canonical relay address, so it survives Reconfigure replacing a record
+	// while the connections it counted are still open.
+	fileMu    sync.Mutex
+	fileConns map[string]int
 	// shuttingDown holds the records a Reconfigure replaced and is still shutting
 	// down, guarded by mu. A started record is at every moment in records, in
 	// shuttingDown, or fully shut down, so Close takes both.
@@ -123,6 +129,7 @@ func New(opts Options) (*Client, error) {
 		ctx:           ctx,
 		cancel:        cancel,
 		rnd:           rnd,
+		fileConns:     map[string]int{},
 		shuttingDown:  map[*record]struct{}{},
 	}
 	for _, e := range opts.Settings.Relays() {
@@ -261,13 +268,63 @@ func (c *Client) Reconfigure(entries []config.RelayEntry) {
 	}
 }
 
-func (c *Client) deliverAccepted(conn net.Conn) {
+func (c *Client) deliverAccepted(rec *record, conn net.Conn, purpose Purpose) {
 	if c.closedFlag.Load() {
 		_ = conn.Close()
 		return
 	}
-	c.onAccepted(conn)
+	if purpose == PurposeFile {
+		conn = &admittedFileConn{Conn: conn, client: c, rec: rec}
+	}
+	c.onAccepted(conn, purpose)
 }
+
+// takeFileSlot reserves one file-transfer slot through the relay at the
+// canonical address, up to cap, reporting whether it was taken and the number
+// of connections held through that relay.
+func (c *Client) takeFileSlot(address string, cap int) (bool, int) {
+	c.fileMu.Lock()
+	defer c.fileMu.Unlock()
+	if c.fileConns[address] >= cap {
+		return false, c.fileConns[address]
+	}
+	c.fileConns[address]++
+	return true, c.fileConns[address]
+}
+
+// fileAtCap reports whether this Broker holds as many file-transfer
+// connections through the relay at the canonical address as cap allows.
+func (c *Client) fileAtCap(address string, cap int) bool {
+	c.fileMu.Lock()
+	defer c.fileMu.Unlock()
+	return c.fileConns[address] >= cap
+}
+
+// releaseFileSlot gives one file-transfer slot through the relay at the
+// canonical address back.
+func (c *Client) releaseFileSlot(address string) {
+	c.fileMu.Lock()
+	if c.fileConns[address] > 0 {
+		c.fileConns[address]--
+	}
+	c.fileMu.Unlock()
+}
+
+// AdmitFile counts conn, an accepted connection of type file, toward its
+// relay's cap on file-transfer connections until conn closes; it returns a
+// FileConnectionsFull error at the cap. A connection this client did not hand
+// to OnAccepted as type file is refused and counts nothing.
+func (c *Client) AdmitFile(conn net.Conn) error {
+	fc, ok := conn.(*admittedFileConn)
+	if !ok || fc.client != c {
+		return errNotAFileConnection
+	}
+	return fc.admit()
+}
+
+// errNotAFileConnection is returned by AdmitFile for a connection this client
+// did not hand to OnAccepted as type file.
+var errNotAFileConnection = errors.New("relayclient: AdmitFile takes an accepted file-transfer connection")
 
 // Usable reports whether relay has an entry that is not stopped. It is false
 // after Close. A registration stop leaves the record usable.

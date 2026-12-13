@@ -694,6 +694,13 @@ func (s *relayServer) record(r *http.Request) {
 		reqBody, _ = io.ReadAll(io.LimitReader(r.Body, 64<<10))
 		r.Body = io.NopCloser(bytes.NewReader(reqBody))
 	}
+	purpose := relayproto.Purpose("")
+	if r.Method == http.MethodPost && r.URL.Path == relayproto.PathDials {
+		var dial relayproto.DialRequest
+		if json.Unmarshal(reqBody, &dial) == nil {
+			purpose = dial.Purpose
+		}
+	}
 	s.mu.Lock()
 	s.requests = append(s.requests, Request{
 		Method:   r.Method,
@@ -703,6 +710,7 @@ func (s *relayServer) record(r *http.Request) {
 		HasKey:   r.Header.Get("Authorization") != "" && !hasToken,
 		HasToken: hasToken,
 		Body:     reqBody,
+		Purpose:  purpose,
 	})
 	s.mu.Unlock()
 }

@@ -57,7 +57,7 @@ func TestNewKeepsEntrySource(t *testing.T) {
 			c, err := New(Options{
 				Identity:    relaytest.NewIdentity(t),
 				Settings:    &fakeSettings{},
-				OnAccepted:  func(net.Conn) {},
+				OnAccepted:  func(net.Conn, Purpose) {},
 				EntrySource: tt.source,
 			})
 			if err != nil {
@@ -76,7 +76,7 @@ func TestCloseIsIdempotent(t *testing.T) {
 	c, err := New(Options{
 		Identity:   relaytest.NewIdentity(t),
 		Settings:   &fakeSettings{},
-		OnAccepted: func(net.Conn) {},
+		OnAccepted: func(net.Conn, Purpose) {},
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -122,7 +122,7 @@ func TestOnAttemptWaitCountsEachRegistrationAttempt(t *testing.T) {
 		c, err := New(Options{
 			Identity:      relaytest.NewIdentity(t),
 			Settings:      settings(config.RelayEntry{Name: "home", Address: r.Addr(), APIKey: validKey("a"), Register: true}),
-			OnAccepted:    func(net.Conn) {},
+			OnAccepted:    func(net.Conn, Purpose) {},
 			RootCAs:       r.RootCAs(),
 			OnAttemptWait: counter.add,
 		})
@@ -151,7 +151,7 @@ func TestOnAttemptWaitCountsEachRegistrationAttempt(t *testing.T) {
 		c, err := New(Options{
 			Identity:      relaytest.NewIdentity(t),
 			Settings:      settings(config.RelayEntry{Name: "home", Address: r.Addr(), APIKey: validKey("a"), Register: true}),
-			OnAccepted:    func(net.Conn) {},
+			OnAccepted:    func(net.Conn, Purpose) {},
 			RootCAs:       r.RootCAs(),
 			OnAttemptWait: counter.add,
 		})
@@ -172,7 +172,7 @@ func TestOnAttemptWaitCountsEachRegistrationAttempt(t *testing.T) {
 		c, err := New(Options{
 			Identity:      relaytest.NewIdentity(t),
 			Settings:      settings(config.RelayEntry{Name: "home", Address: r.Addr(), APIKey: validKey("a"), Register: false}),
-			OnAccepted:    func(net.Conn) {},
+			OnAccepted:    func(net.Conn, Purpose) {},
 			RootCAs:       r.RootCAs(),
 			OnAttemptWait: counter.add,
 		})
@@ -204,7 +204,7 @@ func TestReconfigureDoesNotHoldTheClientLockWhileItWaits(t *testing.T) {
 	var once sync.Once
 	var target *Client
 	target = newAcceptClient(t, r, config.RelayEntry{Name: "target", Address: r.Addr(), APIKey: validKey("b"), Register: true}, targetIdentity,
-		func(conn net.Conn) {
+		func(conn net.Conn, purpose Purpose) {
 			_ = conn.Close()
 			once.Do(func() { entered <- struct{}{} })
 			<-release
@@ -232,7 +232,7 @@ func TestReconfigureDoesNotHoldTheClientLockWhileItWaits(t *testing.T) {
 	releaseAnswer := r.HoldNextAcceptAnswer()
 	t.Cleanup(releaseAnswer)
 	dialer := dialerClient(t, r, "dialer")
-	go func() { _, _ = dialer.Dial(context.Background(), r.Addr(), id) }()
+	go func() { _, _ = dialer.Dial(context.Background(), r.Addr(), id, PurposeLink) }()
 	waitFor(t, 6*time.Second, "the held accept request", func() bool { return countSuffix(r, "POST", "/accept") > 0 })
 	releaseAnswer()
 	select {
@@ -387,7 +387,7 @@ func TestCloseWaitsForAccepts(t *testing.T) {
 	hold := make(chan struct{})
 	finished := make(chan struct{})
 	var once sync.Once
-	onAccepted := func(net.Conn) {
+	onAccepted := func(net.Conn, Purpose) {
 		once.Do(func() { close(entered) })
 		<-hold
 		close(finished)
@@ -408,7 +408,7 @@ func TestCloseWaitsForAccepts(t *testing.T) {
 	})
 	dialed := make(chan net.Conn, 1)
 	go func() {
-		conn, derr := dialer.Dial(context.Background(), r.Addr(), id)
+		conn, derr := dialer.Dial(context.Background(), r.Addr(), id, PurposeLink)
 		if derr == nil {
 			dialed <- conn
 		}
@@ -449,10 +449,10 @@ func TestCloseWaitsForAccepts(t *testing.T) {
 
 // clientWithRoots builds a client for entry with the given roots and dial
 // timeout, without a fake clock.
-func clientWithRoots(t *testing.T, entry config.RelayEntry, identity *relaytest.Identity, roots *x509.CertPool, dial time.Duration, onAccepted func(net.Conn)) *Client {
+func clientWithRoots(t *testing.T, entry config.RelayEntry, identity *relaytest.Identity, roots *x509.CertPool, dial time.Duration, onAccepted func(net.Conn, Purpose)) *Client {
 	t.Helper()
 	if onAccepted == nil {
-		onAccepted = func(net.Conn) {}
+		onAccepted = func(net.Conn, Purpose) {}
 	}
 	settings := &fakeSettings{
 		relays: []config.RelayEntry{entry},
@@ -950,7 +950,7 @@ func TestRelayMessageLoggedAtDebug(t *testing.T) {
 	c, err := New(Options{
 		Identity:   relaytest.NewIdentity(t),
 		Settings:   settings,
-		OnAccepted: func(net.Conn) {},
+		OnAccepted: func(net.Conn, Purpose) {},
 		RootCAs:    r.RootCAs(),
 		Logger:     slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelDebug})),
 	})
@@ -992,7 +992,7 @@ func TestKeepaliveRefusalMessageLoggedAtDebug(t *testing.T) {
 	c, err := New(Options{
 		Identity:   relaytest.NewIdentity(t),
 		Settings:   settings,
-		OnAccepted: func(net.Conn) {},
+		OnAccepted: func(net.Conn, Purpose) {},
 		RootCAs:    r.RootCAs(),
 		Logger:     slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		Clock:      clk,
@@ -1182,7 +1182,7 @@ func TestCloseWaitsForReplacedRecordDelivery(t *testing.T) {
 	hold := make(chan struct{})
 	finished := make(chan struct{})
 	var enteredOnce, finishedOnce, releaseOnce sync.Once
-	onAccepted := func(conn net.Conn) {
+	onAccepted := func(conn net.Conn, purpose Purpose) {
 		_ = conn.Close()
 		enteredOnce.Do(func() { close(entered) })
 		<-hold
@@ -1226,7 +1226,7 @@ func TestCloseWaitsForReplacedRecordDelivery(t *testing.T) {
 		}
 	})
 	go func() {
-		conn, derr := dialer.Dial(context.Background(), r.Addr(), id)
+		conn, derr := dialer.Dial(context.Background(), r.Addr(), id, PurposeLink)
 		if derr == nil {
 			trackConn(conn)
 		}
@@ -1271,4 +1271,184 @@ func TestCloseWaitsForReplacedRecordDelivery(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("Reconfigure did not return")
 	}
+}
+
+// TestFileCapSurvivesReconfigure checks that a file-transfer slot held through
+// a relay stays counted after Reconfigure replaces the record for an entry with
+// a changed field: a file dial through the fresh record fails
+// FileConnectionsFull without a request while the earlier connection is open.
+func TestFileCapSurvivesReconfigure(t *testing.T) {
+	dKey := validKey("d")
+	sKey := validKey("s")
+	r := relaytest.New(t, relaytest.Options{Users: []relaytest.User{
+		{Name: "dialer", Keys: []relaytest.Key{{ID: "dddddddd", Secret: dKey}}, Limits: relaytest.Limits{RelayedConnections: 2}},
+		{Name: "sink", Keys: []relaytest.Key{{ID: "ssssssss", Secret: sKey}}},
+	}})
+
+	sinkIdentity := relaytest.NewIdentity(t)
+	var sinkMu sync.Mutex
+	var sinkConns []net.Conn
+	sink := newAcceptClient(t, r, config.RelayEntry{Name: "sink", Address: r.Addr(), APIKey: sKey, Register: true}, sinkIdentity,
+		func(c net.Conn, _ Purpose) {
+			sinkMu.Lock()
+			sinkConns = append(sinkConns, c)
+			sinkMu.Unlock()
+		}, nil)
+	startTarget(t, sink)
+	sinkID, err := relayaddr.ID(r.Addr(), sinkIdentity.Fingerprint())
+	if err != nil {
+		t.Fatalf("derive the sink id: %v", err)
+	}
+
+	dialer := newTestClient(t, r, config.RelayEntry{Name: "dialer", Address: r.Addr(), APIKey: dKey, Register: false}, relaytest.NewIdentity(t), nil)
+	dialer.Start()
+	waitFor(t, 5*time.Second, "dialer facts", func() bool {
+		st := dialer.States()
+		return len(st) == 1 && st[0].Facts != nil
+	})
+
+	// One dialed file connection fills the cap of one.
+	conn, err := dialer.Dial(context.Background(), r.Addr(), sinkID, PurposeFile)
+	if err != nil {
+		t.Fatalf("file dial: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	// Toggling Register changes the entry, so Reconfigure replaces the record.
+	dialer.Reconfigure([]config.RelayEntry{{Name: "dialer", Address: r.Addr(), APIKey: dKey, Register: true}})
+
+	before := countRequests(r, "POST", "/v2/dials")
+	_, derr := dialer.Dial(context.Background(), r.Addr(), sinkID, PurposeFile)
+	var re *Error
+	if !errors.As(derr, &re) || re.Reason != FileConnectionsFull {
+		t.Fatalf("dial after Reconfigure = %v, want FileConnectionsFull", derr)
+	}
+	if got := countRequests(r, "POST", "/v2/dials"); got != before {
+		t.Fatalf("the relay saw %d dial requests, want %d", got, before)
+	}
+
+	sinkMu.Lock()
+	for _, c := range sinkConns {
+		_ = c.Close()
+	}
+	sinkMu.Unlock()
+}
+
+// TestFileCapSharedAcrossDialAndAdmit checks that a client counts the file
+// connections it dials and the accepted file connections it admits under one
+// cap per relay: with one of each at a cap of two, a further file dial fails
+// FileConnectionsFull without a request and a file dial notification is
+// declined busy.
+func TestFileCapSharedAcrossDialAndAdmit(t *testing.T) {
+	bothKey := validKey("b")
+	peerKey := validKey("p")
+	otherKey := validKey("e")
+	sinkKey := validKey("s")
+	r := relaytest.New(t, relaytest.Options{Users: []relaytest.User{
+		{Name: "both", Keys: []relaytest.Key{{ID: "bbbbbbbb", Secret: bothKey}}, Limits: relaytest.Limits{RelayedConnections: 4}},
+		{Name: "peer", Keys: []relaytest.Key{{ID: "pppppppp", Secret: peerKey}}},
+		{Name: "other", Keys: []relaytest.Key{{ID: "eeeeeeee", Secret: otherKey}}},
+		{Name: "sink", Keys: []relaytest.Key{{ID: "ssssssss", Secret: sinkKey}}},
+	}})
+
+	// The sink accepts and holds what the "both" client dials.
+	sinkIdentity := relaytest.NewIdentity(t)
+	var sinkMu sync.Mutex
+	var sinkConns []net.Conn
+	sink := newAcceptClient(t, r, config.RelayEntry{Name: "sink", Address: r.Addr(), APIKey: sinkKey, Register: true}, sinkIdentity,
+		func(c net.Conn, _ Purpose) {
+			sinkMu.Lock()
+			sinkConns = append(sinkConns, c)
+			sinkMu.Unlock()
+		}, nil)
+	startTarget(t, sink)
+	sinkID, err := relayaddr.ID(r.Addr(), sinkIdentity.Fingerprint())
+	if err != nil {
+		t.Fatalf("derive the sink id: %v", err)
+	}
+
+	// The "both" client is a target too; it admits the file connection the peer
+	// dials to it.
+	bothIdentity := relaytest.NewIdentity(t)
+	accepted := make(chan net.Conn, 4)
+	both := newAcceptClient(t, r, config.RelayEntry{Name: "both", Address: r.Addr(), APIKey: bothKey, Register: true}, bothIdentity,
+		func(c net.Conn, purpose Purpose) {
+			if purpose == PurposeFile {
+				accepted <- c
+			}
+		}, nil)
+	startTarget(t, both)
+	bothID, err := relayaddr.ID(r.Addr(), bothIdentity.Fingerprint())
+	if err != nil {
+		t.Fatalf("derive the both id: %v", err)
+	}
+
+	newDialer := func(name, key string) *Client {
+		c := newTestClient(t, r, config.RelayEntry{Name: name, Address: r.Addr(), APIKey: key, Register: false}, relaytest.NewIdentity(t), nil)
+		c.Start()
+		waitFor(t, 5*time.Second, name+" facts", func() bool {
+			st := c.States()
+			return len(st) == 1 && st[0].Facts != nil
+		})
+		return c
+	}
+	peer := newDialer("peer", peerKey)
+	other := newDialer("other", otherKey)
+
+	// One admitted accepted file connection.
+	peerConn, err := peer.Dial(context.Background(), r.Addr(), bothID, PurposeFile)
+	if err != nil {
+		t.Fatalf("peer file dial: %v", err)
+	}
+	defer func() { _ = peerConn.Close() }()
+	var acceptedConn net.Conn
+	select {
+	case acceptedConn = <-accepted:
+	case <-time.After(8 * time.Second):
+		t.Fatal("the both client was not handed the peer's file connection")
+	}
+	defer func() { _ = acceptedConn.Close() }()
+	if aerr := both.AdmitFile(acceptedConn); aerr != nil {
+		t.Fatalf("AdmitFile: %v", aerr)
+	}
+
+	// One dialed file connection; with the admitted one this fills the cap.
+	dialed, err := both.Dial(context.Background(), r.Addr(), sinkID, PurposeFile)
+	if err != nil {
+		t.Fatalf("both file dial: %v", err)
+	}
+	defer func() { _ = dialed.Close() }()
+
+	// A further file dial fails FileConnectionsFull without a request.
+	before := countRequests(r, "POST", "/v2/dials")
+	if _, derr := both.Dial(context.Background(), r.Addr(), sinkID, PurposeFile); derr == nil {
+		t.Fatal("a file dial succeeded at the shared cap")
+	} else {
+		var re *Error
+		if !errors.As(derr, &re) || re.Reason != FileConnectionsFull {
+			t.Fatalf("reason = %v, want FileConnectionsFull", derr)
+		}
+	}
+	if got := countRequests(r, "POST", "/v2/dials"); got != before {
+		t.Fatalf("the relay saw %d dial requests at the cap, want %d", got, before)
+	}
+
+	// A file dial notification to the same client is declined busy.
+	if _, derr := other.Dial(context.Background(), r.Addr(), bothID, PurposeFile); derr == nil {
+		t.Fatal("a file dial to a client at its shared cap succeeded")
+	}
+	waitFor(t, 5*time.Second, "busy decline", func() bool {
+		for _, reason := range declineReasons(r) {
+			if reason == relayproto.DeclineBusy {
+				return true
+			}
+		}
+		return false
+	})
+
+	sinkMu.Lock()
+	for _, c := range sinkConns {
+		_ = c.Close()
+	}
+	sinkMu.Unlock()
 }

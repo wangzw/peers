@@ -173,7 +173,7 @@ func TestProxyEnvironmentReadOnce(t *testing.T) {
 	c, err := New(Options{
 		Identity:   relaytest.NewIdentity(t),
 		Settings:   settings,
-		OnAccepted: func(net.Conn) {},
+		OnAccepted: func(net.Conn, Purpose) {},
 		Logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
 		LookupEnv: func(key string) (string, bool) {
 			value, ok := env[key]
@@ -809,7 +809,7 @@ func newRoutedClient(t *testing.T, entry config.RelayEntry, route proxyRoute, ro
 	c, err := New(Options{
 		Identity:   relaytest.NewIdentity(t),
 		Settings:   settings,
-		OnAccepted: func(net.Conn) {},
+		OnAccepted: func(net.Conn, Purpose) {},
 		RootCAs:    roots,
 		Logger:     slog.New(slog.NewTextHandler(logOutput, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		LookupEnv:  emptyEnv,
@@ -911,7 +911,7 @@ func TestProxyInfoLineNamesProxy(t *testing.T) {
 	c, err := New(Options{
 		Identity:   relaytest.NewIdentity(t),
 		Settings:   settings,
-		OnAccepted: func(net.Conn) {},
+		OnAccepted: func(net.Conn, Purpose) {},
 		RootCAs:    relay.RootCAs(),
 		Logger:     slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo})),
 		LookupEnv:  emptyEnv,
@@ -979,7 +979,7 @@ func TestUnusableProxyVariableFailsEveryDial(t *testing.T) {
 			c, err := New(Options{
 				Identity:   relaytest.NewIdentity(t),
 				Settings:   settings,
-				OnAccepted: func(net.Conn) {},
+				OnAccepted: func(net.Conn, Purpose) {},
 				RootCAs:    relay.RootCAs(),
 				Logger:     slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 				LookupEnv:  lookupEnvMap(map[string]string{"HTTPS_PROXY": tc.value}),
@@ -1050,7 +1050,7 @@ func TestStatusProxyEmptyWhenDirect(t *testing.T) {
 	c, err := New(Options{
 		Identity:   relaytest.NewIdentity(t),
 		Settings:   settings,
-		OnAccepted: func(net.Conn) {},
+		OnAccepted: func(net.Conn, Purpose) {},
 		RootCAs:    relay.RootCAs(),
 		Logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
 		LookupEnv:  lookupEnvMap(map[string]string{"HTTPS_PROXY": "http://proxy.example:3128"}),
