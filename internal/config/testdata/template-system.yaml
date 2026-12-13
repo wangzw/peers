@@ -99,3 +99,25 @@ log:
   audit_max_mib: 10
   # Runtime log level.
   level: info
+
+files:
+  # Senders whose offers reach the receiving agent; each entry is name [<id>]@<fingerprint>, *@<fingerprint> or *, and a list is written like ['*'] or ['*@<fingerprint>'].
+  accept_from: ['*']
+  # Bytes per second per file-transfer connection and direction this Broker forwards; at least 1.
+  bandwidth: 16777216
+  # Free space in MiB that must remain on the receiving directory's file system after a received file; 0 or more.
+  min_free_mib: 1024
+  # Paths never sent, with everything below them; each entry is an absolute path or a ~/ path.
+  never_send: [/proc, /sys, /dev, ~/.ssh, ~/.gnupg, ~/.aws, ~/.azure, ~/.kube, ~/.docker/config.json, ~/.config/gcloud, ~/.config/gh, ~/.config/op, ~/.netrc, ~/.git-credentials, ~/.npmrc, ~/.pypirc, ~/.cargo/credentials.toml, ~/.password-store, ~/.local/share/keyrings, ~/.peers, ~/.claude/.credentials.json, ~/.codex/auth.json, /etc/peers, /var/lib/peers, /etc/shadow, /etc/ssh]
+  # Directories in or below which no receiving directory may lie; an entry is an absolute path, a ~/ path, or one directory component without /.
+  no_write_dirs: [/etc, /usr, /bin, /sbin, /lib, /lib32, /lib64, /boot, /System, /Library, /private/etc, ~/.ssh, ~/.gnupg, ~/.aws, ~/.config, ~/.local, ~/.bashrc.d, ~/.zshrc.d, ~/.ipython, ~/.mozilla, ~/.vscode, ~/.cursor, ~/.peers, ~/.claude, ~/.codex, ~/Library/LaunchAgents, .git, .claude, .github, site-packages]
+  # Lifetime of an offer made or held; positive.
+  offer_lifetime: 30m
+  # Receiving directory of file transfers; empty means .peers-received under the receiving adapter's working directory, and a relative value resolves against it.
+  receive_dir: ""
+  # Limit in MiB on the regular files directly in the receiving directory; 1 to 1048576.
+  receive_quota_mib: 10240
+  # How long an accepted transfer survives without verified progress; positive.
+  resume_window: 5m
+  # How long an accepted transfer's verified offset may stay unchanged before the transfer fails; positive.
+  stall_timeout: 2m
