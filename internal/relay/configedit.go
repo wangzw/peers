@@ -474,6 +474,10 @@ func configValue(cfg Config, spec *configKey, defaultDataDir string) any {
 		return int64(cfg.limits.dialsPerTarget)
 	case "limits.bandwidth":
 		return cfg.limits.bandwidth
+	case "limits.link_connection_bandwidth":
+		return cfg.limits.linkConnectionBandwidth
+	case "limits.file_connection_bandwidth":
+		return cfg.limits.fileConnectionBandwidth
 	case "log.level":
 		return cfg.logLevel
 	case "update.check":
@@ -542,6 +546,10 @@ func limitField(l limitSet, leaf string) int64 {
 		return int64(l.dialsPerTarget)
 	case "bandwidth":
 		return l.bandwidth
+	case "link_connection_bandwidth":
+		return l.linkConnectionBandwidth
+	case "file_connection_bandwidth":
+		return l.fileConnectionBandwidth
 	}
 	panic("relay: unhandled limit " + leaf)
 }

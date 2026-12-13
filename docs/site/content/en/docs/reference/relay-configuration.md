@@ -36,12 +36,16 @@ The relay reads one YAML file: `~/.peers/relay.yaml` at the user level and `/etc
 | `limits.attempts_per_minute` | integer, at least 1, per relay user | `600` | at once | Registration and dial attempts each relay user may make per minute. |
 | `limits.dials_per_target_per_minute` | integer, at least 1, per relay user and rendezvous id | `120` | at once | Dials each relay user may make to one rendezvous id per minute. |
 | `limits.bandwidth` | integer, at least 1, bytes per second per relay user | `1048576` | at once | Bytes per second each relay user may send. |
+| `limits.link_connection_bandwidth` | integer, at least 1, bytes per second per relayed connection of connection type `link` | `1048576` | at once | Bytes per second each relay user may send over one relayed connection whose connection type is link. |
+| `limits.file_connection_bandwidth` | integer, at least 1, bytes per second per relayed connection of connection type `file` | `524288` | at once | Bytes per second each relay user may send over one relayed connection whose connection type is file. |
 | `user_limits.<user>.registrations` | as `limits.registrations`, for relay user `<user>` | derived | at once | Overrides `limits.registrations` for one relay user. |
 | `user_limits.<user>.relayed_connections` | as `limits.relayed_connections`, for relay user `<user>` | derived | at once | Overrides `limits.relayed_connections` for one relay user. |
 | `user_limits.<user>.control_connections` | as `limits.control_connections`, for relay user `<user>` | derived | at once | Overrides `limits.control_connections` for one relay user. |
 | `user_limits.<user>.attempts_per_minute` | as `limits.attempts_per_minute`, for relay user `<user>` | derived | at once | Overrides `limits.attempts_per_minute` for one relay user. |
 | `user_limits.<user>.dials_per_target_per_minute` | as `limits.dials_per_target_per_minute`, for relay user `<user>` | derived | at once | Overrides `limits.dials_per_target_per_minute` for one relay user. |
 | `user_limits.<user>.bandwidth` | as `limits.bandwidth`, for relay user `<user>` | derived | at once | Overrides `limits.bandwidth` for one relay user. |
+| `user_limits.<user>.link_connection_bandwidth` | as `limits.link_connection_bandwidth`, for relay user `<user>` | derived | at once | Overrides `limits.link_connection_bandwidth` for one relay user. |
+| `user_limits.<user>.file_connection_bandwidth` | as `limits.file_connection_bandwidth`, for relay user `<user>` | derived | at once | Overrides `limits.file_connection_bandwidth` for one relay user. |
 | `log.level` | string: `debug`, `info`, `warn` or `error` | `info` | at once | Run log level. |
 | `update.check` | boolean | `true` | at once | Whether the relay periodically checks GitHub for a newer formal release. |
 | `update.check_interval` | duration, at least `1h` | `24h` | at once | How often the relay checks for a newer release. |

@@ -1062,6 +1062,25 @@ func TestConfigChanges(t *testing.T) {
 			t.Errorf("changes = %v, want %v", got, want)
 		}
 	})
+	t.Run("per-connection bandwidth keys", func(t *testing.T) {
+		old := defaultConfig()
+		old.userLimits["alice"] = limitSet{registrations: 10}
+		now := old
+		now.limits.fileConnectionBandwidth = 262144
+		now.userLimits = map[string]limitSet{"alice": {registrations: 10, linkConnectionBandwidth: 4096}}
+
+		var got []string
+		for _, change := range configChanges(old, now) {
+			got = append(got, configChangeText(change))
+		}
+		want := []string{
+			"limits.file_connection_bandwidth: 524288 -> 262144",
+			"user_limits.alice.link_connection_bandwidth: 1048576 -> 4096",
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("changes = %v, want %v", got, want)
+		}
+	})
 	t.Run("limits block change only", func(t *testing.T) {
 		old := defaultConfig()
 		old.userLimits["alice"] = limitSet{registrations: 10}

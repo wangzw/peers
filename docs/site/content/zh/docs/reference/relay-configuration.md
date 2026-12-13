@@ -36,12 +36,16 @@ description: "中继读取一个 YAML 配置文件，每个键的类型、默认
 | `limits.attempts_per_minute` | 整数，至少 1，按中继用户 | `600` | 立即 | 每个中继用户每分钟可发起的注册与拨号尝试数。 |
 | `limits.dials_per_target_per_minute` | 整数，至少 1，按中继用户与 rendezvous id | `120` | 立即 | 每个中继用户每分钟可对一个 rendezvous id 发起的拨号数。 |
 | `limits.bandwidth` | 整数，至少 1，按中继用户，单位为字节每秒 | `1048576` | 立即 | 每个中继用户可发送的字节速率。 |
+| `limits.link_connection_bandwidth` | 整数，至少 1，单位为字节每秒，针对一条连接类型为 `link` 的中继连接 | `1048576` | 立即 | 每个中继用户经一条连接类型为 link 的中继连接可发送的字节速率。 |
+| `limits.file_connection_bandwidth` | 整数，至少 1，单位为字节每秒，针对一条连接类型为 `file` 的中继连接 | `524288` | 立即 | 每个中继用户经一条连接类型为 file 的中继连接可发送的字节速率。 |
 | `user_limits.<user>.registrations` | 同 `limits.registrations`，针对中继用户 `<user>` | 推导得出 | 立即 | 覆盖一个中继用户的 `limits.registrations`。 |
 | `user_limits.<user>.relayed_connections` | 同 `limits.relayed_connections`，针对中继用户 `<user>` | 推导得出 | 立即 | 覆盖一个中继用户的 `limits.relayed_connections`。 |
 | `user_limits.<user>.control_connections` | 同 `limits.control_connections`，针对中继用户 `<user>` | 推导得出 | 立即 | 覆盖一个中继用户的 `limits.control_connections`。 |
 | `user_limits.<user>.attempts_per_minute` | 同 `limits.attempts_per_minute`，针对中继用户 `<user>` | 推导得出 | 立即 | 覆盖一个中继用户的 `limits.attempts_per_minute`。 |
 | `user_limits.<user>.dials_per_target_per_minute` | 同 `limits.dials_per_target_per_minute`，针对中继用户 `<user>` | 推导得出 | 立即 | 覆盖一个中继用户的 `limits.dials_per_target_per_minute`。 |
 | `user_limits.<user>.bandwidth` | 同 `limits.bandwidth`，针对中继用户 `<user>` | 推导得出 | 立即 | 覆盖一个中继用户的 `limits.bandwidth`。 |
+| `user_limits.<user>.link_connection_bandwidth` | 同 `limits.link_connection_bandwidth`，针对中继用户 `<user>` | 推导得出 | 立即 | 覆盖一个中继用户的 `limits.link_connection_bandwidth`。 |
+| `user_limits.<user>.file_connection_bandwidth` | 同 `limits.file_connection_bandwidth`，针对中继用户 `<user>` | 推导得出 | 立即 | 覆盖一个中继用户的 `limits.file_connection_bandwidth`。 |
 | `log.level` | 字符串：`debug`、`info`、`warn` 或 `error` | `info` | 立即 | 运行日志级别。 |
 | `update.check` | 布尔 | `true` | 立即 | 中继是否定期检查 GitHub 上是否有更新的正式发布版本。 |
 | `update.check_interval` | 时长，至少 `1h` | `24h` | 立即 | 中继检查新版本的间隔。 |
