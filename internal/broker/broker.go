@@ -56,6 +56,9 @@ type Broker struct {
 
 	// updateChecker runs the periodic version check and keeps its result.
 	updateChecker *update.Checker
+
+	// offers is the file-transfer offer table, with its own mutex.
+	offers *offerTable
 }
 
 // New assembles the Broker. Deps.Topics and Deps.Config are required; the
@@ -148,8 +151,27 @@ func New(deps Deps) (*Broker, error) {
 		cancel()
 		return nil, err
 	}
+	offerCfg := offerSettings{cfg: deps.Config}
+	b.offers = newOfferTable(func() time.Time { return b.deps.Clock.Now() }, offerCfg.resumeWindow, offerCfg.offerLifetime, deps.Logger, b.offerPath)
+	b.onUnregister(func(id AgentID) { b.offers.endAgent(id, b.deps.Clock.Now()) })
 	localpb.RegisterLocalServer(b.grpc, b)
 	return b, nil
+}
+
+// offerPath names the path of a peer transfer for the run log line: direct or
+// relayed, or local for an offer between two local agents.
+func (b *Broker) offerPath(side offerSide) string {
+	fp, ok := parseOfferSide(side)
+	if !ok {
+		return "local"
+	}
+	if b.deps.PeerLinks == nil {
+		return "direct"
+	}
+	if b.deps.PeerLinks.Status(fp).Via != "" {
+		return "relayed"
+	}
+	return "direct"
 }
 
 func checkServerOptions(base credentials.TransportCredentials, opts []grpc.ServerOption) error {

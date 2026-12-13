@@ -36,6 +36,8 @@ const (
 	EvNameOwnersWriteFailed         = "name_owners_write_failed"
 	EvNameOwnersCorruptRemoved      = "broker_name_owners_corrupt_removed"
 	EvDeliveryRefusedOwner          = "delivery_refused_owner"
+	// EvFileTransferFinished is the run log line of one finished transfer.
+	EvFileTransferFinished = "file_transfer_finished"
 )
 
 // Event names of the local interface limits.
