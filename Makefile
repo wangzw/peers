@@ -735,7 +735,8 @@ _demo:
 # each scene's line once with the chosen provider and writes the files the
 # renderer mixes. The edge provider needs no key; the azure provider reads
 # AZURE_SPEECH_KEY and AZURE_SPEECH_REGION from the environment and never
-# writes them anywhere.
+# writes them anywhere. The container runs as the calling account so the files
+# it writes into DEMO_NARRATION_OUT stay that account's, not root's.
 DEMO_NARRATOR_IMAGE ?= peers-demo-narrator:7.4.2
 
 demo-narrator-image:
@@ -744,6 +745,7 @@ demo-narrator-image:
 demo-narration: demo-narrator-image
 	mkdir -p '$(DEMO_NARRATION_OUT)'
 	docker run --rm --network bridge \
+		--user "$$(id -u):$$(id -g)" -e HOME=/tmp \
 		-e AZURE_SPEECH_KEY -e AZURE_SPEECH_REGION \
 		-v '$(CURDIR)':/repo:ro \
 		-v '$(DEMO_NARRATION_OUT)':/out \

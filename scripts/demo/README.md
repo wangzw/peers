@@ -116,8 +116,10 @@ The Chinese narration pronounces the English words it contains.
 
 `make demo-narration` synthesises every scene's line once into
 `DEMO_NARRATION_OUT` (default `scripts/demo/narration`); `make demo` only mixes
-those files and needs no network. To re-synthesise one changed caption, pass
-`DEMO_NARRATION_SCENES`, for example `make demo-narration DEMO_NARRATION_SCENES=3`.
+those files and needs no network. The narrator's container runs as the calling
+account, so the files it writes belong to that account. To re-synthesise one
+changed caption, pass `DEMO_NARRATION_SCENES`, for example
+`make demo-narration DEMO_NARRATION_SCENES=3`.
 The files in `scripts/demo/narration/` are the approved narration; `make demo`
 mixes them. Re-synthesising a changed line writes the new file there for review
 before it is committed.
