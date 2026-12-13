@@ -20,9 +20,10 @@ const MaxNoticeFieldBytes = 8192
 const noticeTruncatedMarker = " [truncated]"
 
 // QuoteUntrusted returns s as a JSON string literal in which, beyond JSON's own
-// escapes, every code point of Unicode categories Cc, Cf, Zl and Zp and of the tag
-// block U+E0000 to U+E007F is written as a \u escape; an invalid UTF-8 byte is
-// written as U+FFFD.
+// escapes, every code point of Unicode categories Cc, Cf, Zl and Zp, of the tag
+// block U+E0000 to U+E007F and of the variation selectors U+FE00 to U+FE0F and
+// U+E0100 to U+E01EF is written as a \u escape; an invalid UTF-8 byte is written
+// as U+FFFD.
 func QuoteUntrusted(s string) string {
 	var b strings.Builder
 	b.Grow(len(s) + 2)
@@ -72,6 +73,12 @@ func QuoteUntrustedMax(s string, max int) string {
 // noticeEscaped reports whether r is written as a \u escape rather than literally.
 func noticeEscaped(r rune) bool {
 	if r >= 0xE0000 && r <= 0xE007F {
+		return true
+	}
+	if r >= 0xFE00 && r <= 0xFE0F {
+		return true
+	}
+	if r >= 0xE0100 && r <= 0xE01EF {
 		return true
 	}
 	return unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp)
