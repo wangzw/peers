@@ -764,9 +764,8 @@ func TestCheckTransferEngineImports(t *testing.T) {
 			pkg:  packageInfo{ImportPath: transfer, Imports: []string{project("pkg/peers/localpb")}},
 		},
 		{
-			name:    "the engine may not import envelope",
-			pkg:     packageInfo{ImportPath: transfer, Imports: []string{project("pkg/peers/envelope")}},
-			wantErr: true,
+			name: "the engine may import envelope",
+			pkg:  packageInfo{ImportPath: transfer, Imports: []string{project("pkg/peers/envelope")}},
 		},
 		{
 			name:    "the engine may not import localclient",
