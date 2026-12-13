@@ -59,6 +59,52 @@ type AgentConn struct {
 	// tests wait on it to order Stop after that branch.
 	clientEnded    chan struct{}
 	clientEndedOne sync.Once
+
+	// reportMu guards reportWaiters, the waiters for each delivery's report.
+	reportMu      sync.Mutex
+	reportWaiters map[uint64][]chan struct{}
+}
+
+// reportWaiter registers a waiter for the delivery's report and returns a
+// function that waits for it, or ctx ending. Registering before the delivery is
+// written keeps a fast report from being missed.
+func (c *AgentConn) reportWaiter(id uint64) func(context.Context) error {
+	ch := make(chan struct{})
+	c.reportMu.Lock()
+	c.reportWaiters[id] = append(c.reportWaiters[id], ch)
+	c.reportMu.Unlock()
+	return func(ctx context.Context) error {
+		select {
+		case <-ch:
+			return nil
+		case <-ctx.Done():
+			c.reportMu.Lock()
+			list := c.reportWaiters[id]
+			for i, w := range list {
+				if w == ch {
+					list = append(list[:i], list[i+1:]...)
+					break
+				}
+			}
+			if len(list) == 0 {
+				delete(c.reportWaiters, id)
+			} else {
+				c.reportWaiters[id] = list
+			}
+			c.reportMu.Unlock()
+			return ctx.Err()
+		}
+	}
+}
+
+// signalReport wakes the waiters for one delivery's report.
+func (c *AgentConn) signalReport(id uint64) {
+	c.reportMu.Lock()
+	for _, ch := range c.reportWaiters[id] {
+		close(ch)
+	}
+	delete(c.reportWaiters, id)
+	c.reportMu.Unlock()
 }
 
 func (c *AgentConn) signalClientEnded() {
@@ -215,13 +261,14 @@ func (svc *service) RegisterAgent(stream localpb.Local_RegisterAgentServer) erro
 	}
 	s.regWG.Add(1)
 	c := &AgentConn{
-		s:           s,
-		stream:      stream,
-		connID:      connIDFromContext(stream.Context()),
-		done:        make(chan struct{}),
-		end:         make(chan struct{}),
-		recvCh:      make(chan agentRecvResult, agentRecvBuffer),
-		clientEnded: make(chan struct{}),
+		s:             s,
+		stream:        stream,
+		connID:        connIDFromContext(stream.Context()),
+		done:          make(chan struct{}),
+		end:           make(chan struct{}),
+		recvCh:        make(chan agentRecvResult, agentRecvBuffer),
+		clientEnded:   make(chan struct{}),
+		reportWaiters: make(map[uint64][]chan struct{}),
 	}
 	s.agentStreams[c] = struct{}{}
 	s.mu.Unlock()
@@ -273,6 +320,9 @@ func (svc *service) RegisterAgent(stream localpb.Local_RegisterAgentServer) erro
 		defer close(readerExited)
 		for {
 			up, err := stream.Recv()
+			if up != nil && up.GetDeliveryReport() != nil {
+				c.signalReport(up.GetDeliveryReport().GetDeliveryId())
+			}
 			// Hand the frame to Recv first, so a frame read before the stream
 			// ends is not dropped when done closes.
 			r := agentRecvResult{up: up, err: err}
