@@ -243,6 +243,16 @@ export class Source {
     this.hashed = true;
   }
 
+  /** The file's size in bytes, read when the source was opened. */
+  get sizeBytes(): number {
+    return this.size;
+  }
+
+  /** How the file travels: inline at or below the inline maximum, else channel. */
+  get delivery(): "inline" | "channel" {
+    return this.deliveryOf();
+  }
+
   /** Returns the offer's members, every member but key and expires_in_ms. */
   offer(): FileOffer {
     if (!this.hashed) {
