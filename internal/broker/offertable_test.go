@@ -433,6 +433,46 @@ func TestOfferTableAcceptedFor(t *testing.T) {
 	}
 }
 
+// TestOfferTableClaimReport checks that a report is claimed once per offer and
+// kind, only for an accepted incoming entry of that agent.
+func TestOfferTableClaimReport(t *testing.T) {
+	f := newOfferTableFixture(t)
+	id := "11111111-2222-4333-8444-555555555555"
+	e := f.peerEntry(id, "peer [cccccc]@ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff")
+	if err := f.table.admit(e, f.now); err != nil {
+		t.Fatalf("admit: %v", err)
+	}
+	if _, ok := f.table.claimReport(offerTestB, id, "file_token_rejected"); ok {
+		t.Fatal("an offered entry's report was claimed")
+	}
+	if _, err := f.table.apply(e.key, acceptMsg(id), incoming, f.now); err != nil {
+		t.Fatalf("accept: %v", err)
+	}
+
+	if got, ok := f.table.claimReport(offerTestB, id, "file_token_rejected"); !ok || got.key != e.key {
+		t.Fatalf("first claim = %v, %v, want the accepted entry", got, ok)
+	}
+	if _, ok := f.table.claimReport(offerTestB, id, "file_token_rejected"); ok {
+		t.Fatal("the same kind was claimed twice for one offer")
+	}
+	if _, ok := f.table.claimReport(offerTestB, id, "file_content_mismatch"); !ok {
+		t.Fatal("a second kind was refused for the same offer")
+	}
+	if _, ok := f.table.claimReport(offerTestA, id, "file_content_mismatch"); ok {
+		t.Fatal("another agent claimed the offer's report")
+	}
+
+	out := f.peerEntry("22222222-2222-4222-8222-222222222222", "peer")
+	out.key.dir = outgoing
+	out.state = offerStateAccepted
+	if err := f.table.admit(out, f.now); err != nil {
+		t.Fatalf("admit outgoing: %v", err)
+	}
+	if _, ok := f.table.claimReport(offerTestB, out.key.offerID, "file_token_rejected"); ok {
+		t.Fatal("an outgoing entry's report was claimed")
+	}
+}
+
 // TestOfferTableUniquePerSide checks that an offer id is unique for one peer
 // side across agents and directions, and stays so while its tombstone lives.
 func TestOfferTableUniquePerSide(t *testing.T) {

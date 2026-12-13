@@ -65,6 +65,9 @@ type offerEntry struct {
 	// state.
 	answerMsgID string
 	answerKind  string
+	// reported marks the adapter report kinds the Broker accepted for this
+	// offer, so each kind is recorded at most once.
+	reported map[string]bool
 }
 
 const (
@@ -696,6 +699,33 @@ func (t *offerTable) acceptedFor(local AgentID, other, offerID string) (*offerEn
 	var snap *offerEntry
 	if ok && rec.entry != nil && rec.entry.state == offerStateAccepted && rec.entry.other == other {
 		snap = snapshotEntry(rec.entry)
+	}
+	t.mu.Unlock()
+	t.logAll(finished)
+	return snap, snap != nil
+}
+
+// claimReport marks the adapter report kind reported once for the accepted
+// incoming entry of local and offerID, returning a snapshot of it. It reports
+// false for an offer the table does not hold that way or a kind already
+// reported for it.
+func (t *offerTable) claimReport(local AgentID, offerID, kind string) (*offerEntry, bool) {
+	t.mu.Lock()
+	var finished []finishedTransfer
+	t.expireLocked(t.now(), &finished)
+	rec, ok := t.heldByLocalLocked(local, offerID)
+	var snap *offerEntry
+	if ok && rec.entry != nil {
+		entry := rec.entry
+		if entry.key.dir == incoming && entry.state == offerStateAccepted {
+			if entry.reported == nil {
+				entry.reported = make(map[string]bool)
+			}
+			if !entry.reported[kind] {
+				entry.reported[kind] = true
+				snap = snapshotEntry(entry)
+			}
+		}
 	}
 	t.mu.Unlock()
 	t.logAll(finished)

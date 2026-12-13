@@ -1622,9 +1622,9 @@ var (
 // selects on the event and never spends this time.
 const eventTimeout = 30 * time.Second
 
-// TestFileTransferCallsAnswer checks the file-transfer calls as their behavior
-// lands: GetFilePolicy refuses an unregistered agent, ReportFileEvent and
-// Transfer stay unimplemented.
+// TestFileTransferCallsAnswer checks that GetFilePolicy and ReportFileEvent are
+// served and refuse an unregistered agent, and that Transfer stays
+// unimplemented until its behavior lands.
 func TestFileTransferCallsAnswer(t *testing.T) {
 	tb := newTestBroker(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -1633,8 +1633,8 @@ func TestFileTransferCallsAnswer(t *testing.T) {
 	if _, err := tb.client.GetFilePolicy(ctx, &localpb.FilePolicyRequest{AgentId: "a"}); status.Code(err) != codes.FailedPrecondition {
 		t.Errorf("GetFilePolicy code = %v, want a not_registered refusal (err %v)", status.Code(err), err)
 	}
-	if _, err := tb.client.ReportFileEvent(ctx, &localpb.FileEventRequest{AgentId: "a"}); status.Code(err) != codes.Unimplemented {
-		t.Errorf("ReportFileEvent code = %v, want Unimplemented (err %v)", status.Code(err), err)
+	if _, err := tb.client.ReportFileEvent(ctx, &localpb.FileEventRequest{AgentId: "a"}); status.Code(err) != codes.FailedPrecondition {
+		t.Errorf("ReportFileEvent code = %v, want a not_registered refusal (err %v)", status.Code(err), err)
 	}
 
 	stream, err := tb.client.Transfer(ctx)
