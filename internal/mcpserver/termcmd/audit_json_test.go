@@ -36,6 +36,7 @@ func goldenAuditEvents(t *testing.T) []*localpb.AuditEvent {
 			Actor:    "root",
 			Account:  "alice",
 			Peer:     &localpb.PeerRef{Alias: "peerA", Fingerprint: []byte{0xab, 0xcd}},
+			Target:   &localpb.TargetRef{Address: "hostA.bob/bob-1", Account: "bob"},
 			Key:      "broker.alias",
 			OldValue: secretValue(true),
 			NewValue: stringValue("hostB"),
@@ -121,6 +122,10 @@ func TestRunAuditJSONGolden(t *testing.T) {
 	}
 	if peer["alias"] != "peerA" || peer["fingerprint"] != "abcd" {
 		t.Errorf("event[0].peer = %#v, want alias peerA and fingerprint abcd", peer)
+	}
+	target, ok := first["target"].(map[string]any)
+	if !ok || target["address"] != "hostA.bob/bob-1" || target["account"] != "bob" {
+		t.Errorf("event[0].target = %#v, want the local agent and its account", first["target"])
 	}
 	oldValue, ok := first["old_value"].(map[string]any)
 	if !ok {

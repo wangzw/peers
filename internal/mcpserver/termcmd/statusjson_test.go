@@ -6,9 +6,11 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 	"unicode"
 
 	"github.com/wangzw/peers/pkg/peers/localpb"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 // statusFingerprint is a Broker fingerprint of 32 bytes 0x00 to 0x1f, whose hex
@@ -74,6 +76,10 @@ func statusGoldenResponse() *localpb.StatusResponse {
 			},
 		},
 		ObsoleteKeys: []string{"relays.r1.fingerprint"},
+		FileSecurityEvents: &localpb.FileSecurityEvents{
+			Count: 4,
+			Since: timestamppb.New(time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)),
+		},
 	}
 }
 
@@ -91,7 +97,9 @@ const statusGoldenDocument = `{"format":1,"service":"broker","level":"user","sta
 	`{"name":"r1","address":"relay.example.com:443","state":"registered","detail":"","user":"alice","connections":3,"connection_limit":32,"bytes_sent":2048,"notice":""},` +
 	`{"name":"r2","address":"relay2.example.com:17444","state":"registering","detail":"connecting","notice":"a dial to this Broker was refused at 2026-12-09T10:00:00Z because this relay user is at its relayed connections limit"}` +
 	`],` +
-	`"obsolete_keys":["relays.r1.fingerprint"],"available_version":"0.11.0"}` + "\n"
+	`"obsolete_keys":["relays.r1.fingerprint"],` +
+	`"file_security_events":{"count":4,"since":"2026-12-13T10:00:00Z"},` +
+	`"available_version":"0.11.0"}` + "\n"
 
 // TestWriteStatusDocumentGolden checks the document of a Broker with agents, a
 // relay with and without relay-user data, a notice, an obsolete key, the
@@ -106,6 +114,44 @@ func TestWriteStatusDocumentGolden(t *testing.T) {
 	}
 	if n := strings.Count(got.String(), "\n"); n != 1 {
 		t.Errorf("document holds %d newlines, want 1", n)
+	}
+}
+
+// TestWriteStatusDocumentFileSecurityEvents checks the file security count
+// member and that the diagnostics-only document leaves it out.
+func TestWriteStatusDocumentFileSecurityEvents(t *testing.T) {
+	since := timestamppb.New(time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC))
+	resp := &localpb.StatusResponse{
+		FileSecurityEvents: &localpb.FileSecurityEvents{Count: 7, Since: since, AllAccounts: true},
+	}
+	var got bytes.Buffer
+	if err := writeStatusDocument(&got, localpb.ServiceLevel_SERVICE_LEVEL_USER, resp); err != nil {
+		t.Fatalf("writeStatusDocument: %v", err)
+	}
+	var doc struct {
+		FileSecurityEvents struct {
+			Count uint64 `json:"count"`
+			Since string `json:"since"`
+		} `json:"file_security_events"`
+	}
+	if err := json.Unmarshal(got.Bytes(), &doc); err != nil {
+		t.Fatalf("decode document %q: %v", got.String(), err)
+	}
+	if doc.FileSecurityEvents.Count != 7 || doc.FileSecurityEvents.Since != "2026-12-13T10:00:00Z" {
+		t.Errorf("file_security_events = %+v, want count 7 and the RFC 3339 since", doc.FileSecurityEvents)
+	}
+
+	resp.Degraded = &localpb.DegradedState{Level: localpb.DegradedLevel_DEGRADED_LEVEL_DIAGNOSTICS_ONLY}
+	got.Reset()
+	if err := writeStatusDocument(&got, localpb.ServiceLevel_SERVICE_LEVEL_USER, resp); err != nil {
+		t.Fatalf("writeStatusDocument: %v", err)
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(got.Bytes(), &members); err != nil {
+		t.Fatalf("decode document %q: %v", got.String(), err)
+	}
+	if _, ok := members["file_security_events"]; ok {
+		t.Errorf("diagnostics-only document carries file_security_events")
 	}
 }
 
@@ -225,9 +271,9 @@ func TestWriteStatusDocumentMembers(t *testing.T) {
 	}{
 		{
 			name: "answering",
-			resp: &localpb.StatusResponse{},
+			resp: &localpb.StatusResponse{FileSecurityEvents: &localpb.FileSecurityEvents{}},
 			want: []string{
-				"advertised_addresses", "agents", "alias", "format", "level",
+				"advertised_addresses", "agents", "alias", "file_security_events", "format", "level",
 				"obsolete_keys", "offline", "relays", "service", "state", "version",
 			},
 		},
