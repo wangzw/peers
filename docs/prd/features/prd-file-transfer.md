@@ -59,7 +59,7 @@ Before any of a file's content is sent, and whatever the file's size, the offer 
 The messages that make, accept, decline, carry and conclude a file transfer on the link MUST be Agent2Agent Messages ([REF-a2a](../../references.md)) that carry their structured fields in a data part; an offer and inline content MUST also describe the file in a file part giving its file name and media type, with the content itself in inline content, and in an offer a URL that only the sending Broker resolves.
 
 - **Acceptance**: A test peer Broker decodes the body of every file transfer message it receives as an A2A 1.0.0 Message. The offer holds a data part and a file part whose file name equals the offered base name, with a media type and a URL and no content; inline content holds a data part and a file part whose content equals the file; an accept, a decline and a result hold a data part alone.
-- **Status**: Not implemented
+- **Status**: Implemented
 - **E2E test**: Not implemented
 
 ### REQ-file-transfer-004
@@ -939,7 +939,7 @@ A Broker MUST have at most 256 open offers charged to one account, an offer bein
 A Broker MUST limit the file transfer messages one of its agents sends to another of its agents as `REQ-agent-messaging-046` limits the messages from one peer to one session, the sending agent getting an explicit failure beyond the limit.
 
 - **Acceptance**: An agent sends offers to another agent of the same Broker as fast as it can: beyond the limit its sends fail with an explicit failure, and offers to the same target from a third agent of the Broker are made.
-- **Status**: Not implemented
+- **Status**: Implemented
 - **E2E test**: Not implemented
 
 ### REQ-file-transfer-115
