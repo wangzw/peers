@@ -62,7 +62,7 @@ func (f *offerTableFixture) localEntry(offerID string, dir offerDir, local, pair
 		key:          offerKey{side: localOfferSide, sender: sender, offerID: offerID, dir: dir},
 		local:        local,
 		localAddress: string(local) + " [aaaaaa]@" + testFingerprint,
-		account:      "alice",
+		accountKey:   1,
 		other:        string(paired) + " [bbbbbb]@" + testFingerprint,
 		delivery:     "inline",
 		size:         100,
@@ -80,7 +80,7 @@ func (f *offerTableFixture) peerEntry(offerID, sender string) offerEntry {
 		key:          offerKey{side: offerSide(testFingerprint), sender: sender, offerID: offerID, dir: incoming},
 		local:        offerTestB,
 		localAddress: string(offerTestB) + " [bbbbbb]@" + testFingerprint,
-		account:      "bob",
+		accountKey:   2,
 		other:        "peer [cccccc]@ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
 		delivery:     "inline",
 		size:         100,
@@ -829,7 +829,7 @@ func TestBrokerUnregisterEndsOffers(t *testing.T) {
 		key:          offerKey{side: localOfferSide, sender: string(agentID), offerID: id, dir: incoming},
 		local:        agentID,
 		localAddress: complete.GetAgentUniqueAddress(),
-		account:      "bob",
+		accountKey:   2,
 		other:        "other [bbbbbb]@f",
 		delivery:     "inline",
 		size:         100,
@@ -939,11 +939,12 @@ func (t *offerTable) apply(k offerKey, m *localpb.FileMessage, from offerDir, no
 	if !ok {
 		return nil, &offerRuleError{member: "offer_id"}
 	}
-	pre, _, finish, failed := t.prepareAnswer(local, k.offerID, other, m, testAnswerSourceIsLocal(m, from), "00000000-0000-4000-8000-000000000001", now)
+	pre, paired, finish, failed := t.prepareAnswer(local, k.offerID, other, m, testAnswerSourceIsLocal(m, from), "00000000-0000-4000-8000-000000000001", now)
 	if failed != "" {
 		return nil, &offerRuleError{member: failed}
 	}
 	if finish != nil {
+		t.completeEnd(pre, paired)
 		t.logFinished(*finish)
 	}
 	if pre != nil {
@@ -953,6 +954,355 @@ func (t *offerTable) apply(k offerKey, m *localpb.FileMessage, from offerDir, no
 	snap := snapshotEntry(t.entries[k])
 	t.mu.Unlock()
 	return snap, nil
+}
+
+// capOfferID returns a distinct canonical offer id for cap tests.
+func capOfferID(n int) string {
+	return fmt.Sprintf("11111111-2222-4333-8444-%012x", n)
+}
+
+// capPeerSide returns a distinct peer side for cap tests.
+func capPeerSide(n int) offerSide {
+	return offerSide(fmt.Sprintf("%064x", n+1))
+}
+
+// capAgentID returns a distinct local agent for cap tests.
+func capAgentID(n int) AgentID {
+	return AgentID(fmt.Sprintf("%064x", 1000+n))
+}
+
+// capEntry builds an open entry of the given identity for cap tests.
+func (f *offerTableFixture) capEntry(side offerSide, dir offerDir, local AgentID, accountKey uint32, id string) offerEntry {
+	return offerEntry{
+		key:          offerKey{side: side, sender: string(local), offerID: id, dir: dir},
+		local:        local,
+		localAddress: string(local) + " [000000]@f",
+		accountKey:   accountKey,
+		other:        "other [111111]@f",
+		delivery:     "inline",
+		size:         10,
+		state:        offerStateOffered,
+		offeredAt:    f.now,
+		offersUntil:  f.now.Add(30 * time.Minute),
+	}
+}
+
+// admitCapEntries admits n distinct entries built by build and fails on any error.
+func (f *offerTableFixture) admitCapEntries(t *testing.T, n int, build func(i int) offerEntry) {
+	t.Helper()
+	for i := 0; i < n; i++ {
+		if err := f.table.admit(build(i), f.now); err != nil {
+			t.Fatalf("admit %d of %d: %v", i, n, err)
+		}
+	}
+}
+
+// wantCap refuses e with the given cap.
+func wantCap(t *testing.T, err error, want offerCap) {
+	t.Helper()
+	var ce *offerCapError
+	if !errors.As(err, &ce) {
+		t.Fatalf("admit error = %v, want the %s cap", err, want)
+	}
+	if ce.cap != want {
+		t.Fatalf("cap = %v, want %v", ce.cap, want)
+	}
+}
+
+// TestOfferTableCapAgentDirection checks the 64 per agent and direction cap: the
+// 64th offer is admitted and the 65th refused, incoming entries counted across
+// their sending Brokers.
+func TestOfferTableCapAgentDirection(t *testing.T) {
+	t.Run("outgoing", func(t *testing.T) {
+		f := newOfferTableFixture(t)
+		side := capPeerSide(0)
+		f.admitCapEntries(t, maxOffersPerAgentDir, func(i int) offerEntry {
+			return f.capEntry(side, outgoing, offerTestA, 1, capOfferID(i))
+		})
+		wantCap(t, f.table.admit(f.capEntry(side, outgoing, offerTestA, 1, capOfferID(9999)), f.now), capAgentOutgoing)
+	})
+	t.Run("incoming", func(t *testing.T) {
+		f := newOfferTableFixture(t)
+		// 8 from each of 8 sending Brokers keeps the per-Broker cap out of the way.
+		f.admitCapEntries(t, maxOffersPerAgentDir, func(i int) offerEntry {
+			return f.capEntry(capPeerSide(i/maxIncomingPerSendingBroker), incoming, offerTestB, 2, capOfferID(i))
+		})
+		wantCap(t, f.table.admit(f.capEntry(capPeerSide(99), incoming, offerTestB, 2, capOfferID(9999)), f.now), capAgentIncoming)
+	})
+}
+
+// TestOfferTableCapIncomingPerSendingBroker checks REQ-file-transfer-090 and the
+// REQ-file-transfer-093 rule that another sending Broker is unaffected.
+func TestOfferTableCapIncomingPerSendingBroker(t *testing.T) {
+	f := newOfferTableFixture(t)
+	side := capPeerSide(0)
+	f.admitCapEntries(t, maxIncomingPerSendingBroker, func(i int) offerEntry {
+		return f.capEntry(side, incoming, offerTestB, 2, capOfferID(i))
+	})
+	wantCap(t, f.table.admit(f.capEntry(side, incoming, offerTestB, 2, capOfferID(9998)), f.now), capSendingBrokerPerAgent)
+	if err := f.table.admit(f.capEntry(capPeerSide(1), incoming, offerTestB, 2, capOfferID(9999)), f.now); err != nil {
+		t.Fatalf("another sending Broker was refused: %v", err)
+	}
+}
+
+// TestOfferTableCapPeerIncoming checks REQ-file-transfer-091: 256 incoming offers
+// from one peer Broker, spread over 32 agents at 8 each, admit the 256th and
+// refuse the first offer to a 33rd agent.
+func TestOfferTableCapPeerIncoming(t *testing.T) {
+	f := newOfferTableFixture(t)
+	side := capPeerSide(0)
+	const agents = maxIncomingPerPeerBroker / maxIncomingPerSendingBroker
+	f.admitCapEntries(t, maxIncomingPerPeerBroker, func(i int) offerEntry {
+		return f.capEntry(side, incoming, capAgentID(i/maxIncomingPerSendingBroker), 2, capOfferID(i))
+	})
+	if agents != 32 {
+		t.Fatalf("the arrangement uses %d agents, want 32", agents)
+	}
+	wantCap(t, f.table.admit(f.capEntry(side, incoming, capAgentID(agents), 2, capOfferID(9999)), f.now), capPeerIncoming)
+}
+
+// TestOfferTableCapPeerOutgoing checks REQ-file-transfer-112: 256 outgoing offers
+// to one peer Broker, 64 from each of 4 agents, admit the 256th and refuse the
+// first from a 5th agent.
+func TestOfferTableCapPeerOutgoing(t *testing.T) {
+	f := newOfferTableFixture(t)
+	side := capPeerSide(0)
+	const agents = maxOutgoingPerPeerBroker / maxOffersPerAgentDir
+	f.admitCapEntries(t, maxOutgoingPerPeerBroker, func(i int) offerEntry {
+		return f.capEntry(side, outgoing, capAgentID(i/maxOffersPerAgentDir), 1, capOfferID(i))
+	})
+	if agents != 4 {
+		t.Fatalf("the arrangement uses %d agents, want 4", agents)
+	}
+	wantCap(t, f.table.admit(f.capEntry(side, outgoing, capAgentID(agents), 1, capOfferID(9999)), f.now), capPeerOutgoing)
+}
+
+// TestOfferTableCapAccount checks REQ-file-transfer-113: 256 open offers charged
+// to one account, and a further offer charged to it refused.
+func TestOfferTableCapAccount(t *testing.T) {
+	f := newOfferTableFixture(t)
+	const sides, perSide = 4, 4
+	const perAgent = maxOffersPerAccount / (sides * perSide)
+	f.admitCapEntries(t, maxOffersPerAccount, func(i int) offerEntry {
+		side := capPeerSide(i / (perSide * perAgent))
+		agent := capAgentID(i / perAgent)
+		return f.capEntry(side, outgoing, agent, 1, capOfferID(i))
+	})
+	wantCap(t, f.table.admit(f.capEntry(capPeerSide(50), outgoing, capAgentID(500), 1, capOfferID(9999)), f.now), capAccount)
+}
+
+// TestOfferTableCapTotal checks REQ-file-transfer-092 at its full limit: 4096 open
+// offers admit the 4096th and refuse the next.
+func TestOfferTableCapTotal(t *testing.T) {
+	f := newOfferTableFixture(t)
+	const sides, perSideAgents = 16, 4
+	const perAgentPerSide = maxOffersPerAgentDir
+	admitted := 0
+	for s := 0; s < sides; s++ {
+		for a := 0; a < perSideAgents; a++ {
+			agent := capAgentID(s*perSideAgents + a)
+			accountKey := uint32(s*perSideAgents + a + 1)
+			for i := 0; i < perAgentPerSide; i++ {
+				if err := f.table.admit(f.capEntry(capPeerSide(s), outgoing, agent, accountKey, capOfferID(admitted)), f.now); err != nil {
+					t.Fatalf("admit %d: %v", admitted, err)
+				}
+				admitted++
+			}
+		}
+	}
+	if admitted != maxOffersTotal {
+		t.Fatalf("admitted %d entries, want %d", admitted, maxOffersTotal)
+	}
+	wantCap(t, f.table.admit(f.capEntry(capPeerSide(99), outgoing, capAgentID(9999), 999999, capOfferID(999999)), f.now), capTotal)
+}
+
+// TestOfferTableCapsCountAccepted checks REQ-file-transfer-027: accepted entries
+// count while their receivers send nothing, so 60 offered and 4 accepted fill the
+// agent's direction.
+func TestOfferTableCapsCountAccepted(t *testing.T) {
+	f := newOfferTableFixture(t)
+	side := capPeerSide(0)
+	f.admitCapEntries(t, 60, func(i int) offerEntry {
+		return f.capEntry(side, outgoing, offerTestA, 1, capOfferID(i))
+	})
+	f.admitCapEntries(t, 4, func(i int) offerEntry {
+		e := f.capEntry(side, outgoing, offerTestA, 1, capOfferID(100+i))
+		e.state = offerStateAccepted
+		e.acceptedAt = f.now
+		e.lastToReceiver = f.now
+		return e
+	})
+	wantCap(t, f.table.admit(f.capEntry(side, outgoing, offerTestA, 1, capOfferID(9999)), f.now), capAgentOutgoing)
+}
+
+// TestOfferTableLocalPairCountsOnce checks REQ-file-transfer-092: a transfer
+// between two local agents counts once toward the total and the sender's account,
+// and its receiving entry rides on the sender's entry.
+func TestOfferTableLocalPairCountsOnce(t *testing.T) {
+	f := newOfferTableFixture(t)
+	out := f.capEntry(localOfferSide, outgoing, offerTestA, 1, capOfferID(0))
+	out.pairedLocal = offerTestB
+	out.localTarget = offerTestB
+	in := f.capEntry(localOfferSide, incoming, offerTestB, 2, capOfferID(0))
+	in.pairedLocal = offerTestA
+	if err := f.table.admit(out, f.now); err != nil {
+		t.Fatalf("admit outgoing: %v", err)
+	}
+	if err := f.table.admit(in, f.now); err != nil {
+		t.Fatalf("admit incoming: %v", err)
+	}
+	f.table.mu.Lock()
+	var total, charged int
+	for _, e := range f.table.entries {
+		if countsTowardAccount(e) {
+			total++
+			if e.accountKey == 1 {
+				charged++
+			}
+		}
+	}
+	entries := len(f.table.entries)
+	f.table.mu.Unlock()
+	if entries != 2 {
+		t.Fatalf("a local transfer holds %d entries, want 2", entries)
+	}
+	if total != 1 {
+		t.Fatalf("a local transfer counts %d toward the total, want 1", total)
+	}
+	if charged != 1 {
+		t.Fatalf("a local transfer charges its sender's account %d times, want 1", charged)
+	}
+	if !countsTowardAccount(&out) || countsTowardAccount(&in) {
+		t.Fatal("the outgoing entry must carry the charge and the incoming one ride on it")
+	}
+}
+
+// TestOfferTableCapsRelease checks that a decline, a result, an expiry and an
+// agent's end each release an entry's counts.
+func TestOfferTableCapsRelease(t *testing.T) {
+	side := capPeerSide(0)
+	fill := func(f *offerTableFixture, agent AgentID) {
+		f.admitCapEntries(t, maxOffersPerAgentDir, func(i int) offerEntry {
+			return f.capEntry(side, outgoing, agent, 1, capOfferID(i))
+		})
+	}
+	free := func(t *testing.T, f *offerTableFixture, agent AgentID, id string) {
+		t.Helper()
+		if err := f.table.admit(f.capEntry(side, outgoing, agent, 1, id), f.now); err != nil {
+			t.Fatalf("the released slot was not admitted: %v", err)
+		}
+	}
+	t.Run("decline", func(t *testing.T) {
+		f := newOfferTableFixture(t)
+		fill(f, offerTestA)
+		k := offerKey{side: side, sender: string(offerTestA), offerID: capOfferID(3), dir: outgoing}
+		if _, err := f.table.apply(k, declineMsg(capOfferID(3)), outgoing, f.now); err != nil {
+			t.Fatalf("decline: %v", err)
+		}
+		free(t, f, offerTestA, capOfferID(9999))
+	})
+	t.Run("result", func(t *testing.T) {
+		f := newOfferTableFixture(t)
+		fill(f, offerTestA)
+		k := offerKey{side: side, sender: string(offerTestA), offerID: capOfferID(3), dir: outgoing}
+		f.table.mu.Lock()
+		e := f.table.entries[k]
+		e.state = offerStateAccepted
+		e.acceptedAt = f.now
+		e.lastToReceiver = f.now
+		f.table.mu.Unlock()
+		if _, err := f.table.apply(k, resultMsg(capOfferID(3), "completed", ""), outgoing, f.now); err != nil {
+			t.Fatalf("result: %v", err)
+		}
+		free(t, f, offerTestA, capOfferID(9999))
+	})
+	t.Run("expiry", func(t *testing.T) {
+		f := newOfferTableFixture(t)
+		fill(f, offerTestA)
+		f.advance(31 * time.Minute)
+		free(t, f, offerTestA, capOfferID(9999))
+	})
+	t.Run("endAgent", func(t *testing.T) {
+		f := newOfferTableFixture(t)
+		fill(f, offerTestA)
+		f.table.endAgent(offerTestA, f.now)
+		free(t, f, offerTestA, capOfferID(9999))
+	})
+}
+
+// TestOfferTableConcurrentCap checks that concurrent admits never exceed a cap.
+func TestOfferTableConcurrentCap(t *testing.T) {
+	f := newOfferTableFixture(t)
+	side := capPeerSide(0)
+	const n = 200
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	admitted := 0
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			err := f.table.admit(f.capEntry(side, outgoing, offerTestA, 1, capOfferID(i)), f.now)
+			if err == nil {
+				mu.Lock()
+				admitted++
+				mu.Unlock()
+				return
+			}
+			var ce *offerCapError
+			if !errors.As(err, &ce) {
+				t.Errorf("concurrent admit %d = %v, want the agent cap", i, err)
+			}
+		}(i)
+	}
+	wg.Wait()
+	if admitted != maxOffersPerAgentDir {
+		t.Fatalf("concurrent admits admitted %d, want the cap %d", admitted, maxOffersPerAgentDir)
+	}
+}
+
+// TestOfferTableInFlightAnswerCounts checks that an entry whose decline is still
+// in flight keeps counting toward its sending Broker's cap, so the restore after
+// a definite failure never exceeds the cap.
+func TestOfferTableInFlightAnswerCounts(t *testing.T) {
+	f := newOfferTableFixture(t)
+	side := capPeerSide(0)
+	ids := make([]string, maxIncomingPerSendingBroker)
+	for i := range ids {
+		ids[i] = capOfferID(i)
+		if err := f.table.admit(f.capEntry(side, incoming, offerTestB, 2, ids[i]), f.now); err != nil {
+			t.Fatalf("admit %d: %v", i, err)
+		}
+	}
+	const msgID = "00000000-0000-4000-8000-000000000001"
+	other := "other [111111]@f"
+	pre, paired, finish, failed := f.table.prepareAnswer(offerTestB, ids[0], other, declineMsg(ids[0]), true, msgID, f.now)
+	if failed != "" {
+		t.Fatalf("prepareAnswer: %s", failed)
+	}
+	if finish == nil {
+		t.Fatal("the decline ended nothing")
+	}
+	// The ended entry still counts while its hand-off is in flight.
+	wantCap(t, f.table.admit(f.capEntry(side, incoming, offerTestB, 2, capOfferID(99)), f.now), capSendingBrokerPerAgent)
+	// A definite failure restores it without ever exceeding the cap.
+	f.table.revoke(pre, paired, msgID, "decline")
+	f.table.mu.Lock()
+	open := len(f.table.entries)
+	f.table.mu.Unlock()
+	if open != maxIncomingPerSendingBroker {
+		t.Fatalf("restoring left %d open entries, want %d", open, maxIncomingPerSendingBroker)
+	}
+	// Once the result is determined, the reservation is released.
+	const secondID = "00000000-0000-4000-8000-000000000002"
+	pre, paired, _, failed = f.table.prepareAnswer(offerTestB, ids[0], other, declineMsg(ids[0]), true, secondID, f.now)
+	if failed != "" {
+		t.Fatalf("second prepareAnswer: %s", failed)
+	}
+	f.table.completeEnd(pre, paired)
+	if err := f.table.admit(f.capEntry(side, incoming, offerTestB, 2, capOfferID(99)), f.now); err != nil {
+		t.Fatalf("the released slot was not admitted after the result: %v", err)
+	}
 }
 
 // testAnswerSourceIsLocal picks the sending side the "Sent by" table allows for a

@@ -40,7 +40,7 @@ type offerEntry struct {
 	key            offerKey
 	local          AgentID
 	localAddress   string
-	account        string
+	accountKey     uint32 // the account share this offer is charged to
 	other          string // the other agent's unique address
 	delivery       string // "inline" or "channel"
 	size           uint64
@@ -73,6 +73,62 @@ const (
 )
 
 var errOfferConflict = errors.New("offer id already held")
+
+const (
+	maxOffersPerAgentDir        = 64
+	maxIncomingPerSendingBroker = 8
+	maxIncomingPerPeerBroker    = 256
+	maxOutgoingPerPeerBroker    = 256
+	maxOffersPerAccount         = 256
+	maxOffersTotal              = 4096
+)
+
+type offerCap uint8
+
+const (
+	capAgentOutgoing offerCap = iota + 1
+	capAgentIncoming
+	capSendingBrokerPerAgent
+	capPeerIncoming
+	capPeerOutgoing
+	capAccount
+	capTotal
+)
+
+func (c offerCap) String() string {
+	switch c {
+	case capAgentOutgoing:
+		return "agent outgoing"
+	case capAgentIncoming:
+		return "agent incoming"
+	case capSendingBrokerPerAgent:
+		return "sending Broker per agent"
+	case capPeerIncoming:
+		return "peer incoming"
+	case capPeerOutgoing:
+		return "peer outgoing"
+	case capAccount:
+		return "account"
+	case capTotal:
+		return "total"
+	}
+	return "unknown"
+}
+
+// incomingOnly reports whether the cap can only be met by a receiving entry.
+func (c offerCap) incomingOnly() bool {
+	switch c {
+	case capAgentIncoming, capSendingBrokerPerAgent, capPeerIncoming:
+		return true
+	}
+	return false
+}
+
+// offerCapError reports an offer refused for meeting a cap; unlike
+// errOfferConflict it is answered busy with no audit record.
+type offerCapError struct{ cap offerCap }
+
+func (e *offerCapError) Error() string { return "offer cap reached: " + e.cap.String() }
 
 // offerRuleError names the member a message broke against the offer table.
 type offerRuleError struct{ member string }
@@ -158,13 +214,16 @@ type finishedTransfer struct {
 // offerTable is protected by mu, which sits below Broker.mu. The lock is held
 // only to read or change entries; no link, audit or logger call happens under it.
 type offerTable struct {
-	mu            sync.Mutex
-	entries       map[offerKey]*offerEntry
-	tombstones    map[offerKey]*offerTombstone
-	localIDs      map[AgentID]map[string]*offerRecord
-	bySide        map[offerSide]map[string][]*offerRecord
-	tombOrder     []*offerTombstone
-	tombBySide    map[offerSide]int
+	mu         sync.Mutex
+	entries    map[offerKey]*offerEntry
+	tombstones map[offerKey]*offerTombstone
+	localIDs   map[AgentID]map[string]*offerRecord
+	bySide     map[offerSide]map[string][]*offerRecord
+	tombOrder  []*offerTombstone
+	tombBySide map[offerSide]int
+	// pending holds the entries an in-flight decline or result ended, so they
+	// keep counting toward the caps until the hand-off's result is determined.
+	pending       []*offerEntry
 	now           func() time.Time
 	resumeWindow  func() time.Duration
 	offerLifetime func() time.Duration
@@ -221,6 +280,26 @@ func (t *offerTable) admit(e offerEntry, now time.Time) error {
 	return err
 }
 
+// admitPair adds a local transfer's outgoing and receiving entries in one hold
+// of the table's mutex. When the receiving entry is refused, the outgoing one is
+// ended as a discard would end it, so a refused pair leaves no open entry.
+func (t *offerTable) admitPair(out, in offerEntry, now time.Time) error {
+	t.mu.Lock()
+	var finished []finishedTransfer
+	t.expireLocked(now, &finished)
+	err := t.admitLocked(out, now)
+	if err == nil {
+		if err = t.admitLocked(in, now); err != nil {
+			if entry, ok := t.entries[out.key]; ok {
+				t.endOneLocked(entry, now)
+			}
+		}
+	}
+	t.mu.Unlock()
+	t.logAll(finished)
+	return err
+}
+
 func (t *offerTable) admitLocked(e offerEntry, now time.Time) error {
 	if _, ok := t.entries[e.key]; ok {
 		return errOfferConflict
@@ -240,6 +319,10 @@ func (t *offerTable) admitLocked(e offerEntry, now time.Time) error {
 		}
 	}
 
+	if met := t.capReachedLocked(e); met != 0 {
+		return &offerCapError{cap: met}
+	}
+
 	if e.state == "" {
 		e.state = offerStateOffered
 	}
@@ -252,6 +335,96 @@ func (t *offerTable) admitLocked(e offerEntry, now time.Time) error {
 	t.linkLocalLocked(entry.local, entry.key.offerID, rec)
 	t.linkSideLocked(entry.key.side, entry.key.offerID, rec)
 	return nil
+}
+
+// countsTowardAccount reports whether an entry counts toward an account share
+// and the Broker's total; a local transfer's receiving entry rides on its
+// outgoing entry, so the transfer counts once.
+func countsTowardAccount(e *offerEntry) bool {
+	return e.key.side != localOfferSide || e.key.dir != incoming || e.pairedLocal == ""
+}
+
+// offerUsage holds the open-offer counts a candidate entry is checked against.
+type offerUsage struct {
+	agentOut, agentIn         int
+	brokerIn, peerIn, peerOut int
+	account, total            int
+}
+
+func (u *offerUsage) add(x *offerEntry, e offerEntry) {
+	if countsTowardAccount(x) {
+		u.total++
+		if x.accountKey == e.accountKey {
+			u.account++
+		}
+	}
+	switch x.key.dir {
+	case outgoing:
+		if x.local == e.local {
+			u.agentOut++
+		}
+		if e.key.side != localOfferSide && x.key.side == e.key.side {
+			u.peerOut++
+		}
+	case incoming:
+		if x.local == e.local {
+			u.agentIn++
+		}
+		if e.key.side != localOfferSide && x.key.side == e.key.side {
+			u.peerIn++
+			if x.local == e.local {
+				u.brokerIn++
+			}
+		}
+	}
+}
+
+func (u offerUsage) reached(e offerEntry) offerCap {
+	if e.key.dir == outgoing {
+		switch {
+		case u.agentOut >= maxOffersPerAgentDir:
+			return capAgentOutgoing
+		case e.key.side != localOfferSide && u.peerOut >= maxOutgoingPerPeerBroker:
+			return capPeerOutgoing
+		case u.account >= maxOffersPerAccount:
+			return capAccount
+		case u.total >= offerTotalCap():
+			return capTotal
+		}
+		return 0
+	}
+	if u.agentIn >= maxOffersPerAgentDir {
+		return capAgentIncoming
+	}
+	if e.key.side != localOfferSide {
+		switch {
+		case u.brokerIn >= maxIncomingPerSendingBroker:
+			return capSendingBrokerPerAgent
+		case u.peerIn >= maxIncomingPerPeerBroker:
+			return capPeerIncoming
+		case u.account >= maxOffersPerAccount:
+			return capAccount
+		case u.total >= offerTotalCap():
+			return capTotal
+		}
+	}
+	return 0
+}
+
+// capReachedLocked returns the first cap e would meet, or 0, reading the counts
+// from the open entries and the entries whose answer is in flight.
+func (t *offerTable) capReachedLocked(e offerEntry) offerCap {
+	if e.key.dir == incoming && noIncomingOfferCaps() {
+		return 0
+	}
+	var u offerUsage
+	for _, x := range t.entries {
+		u.add(x, e)
+	}
+	for _, x := range t.pending {
+		u.add(x, e)
+	}
+	return u.reached(e)
 }
 
 // resumable reports whether k holds an entry admitted under messageID, so a
@@ -323,6 +496,7 @@ func (t *offerTable) prepareAnswer(local AgentID, offerID, other string, m *loca
 			entry.answerMsgID = msgID
 			entry.answerKind = answerKindName(m)
 			finish = t.endFinalLocked(entry, "declined", k.Decline.GetReason(), 0, now)
+			t.reservePendingLocked(pre, paired)
 		case *localpb.FileMessage_Result:
 			pre = snapshotEntry(entry)
 			if p := t.pairedLocalLocked(entry); p != nil {
@@ -331,6 +505,7 @@ func (t *offerTable) prepareAnswer(local AgentID, offerID, other string, m *loca
 			entry.answerMsgID = msgID
 			entry.answerKind = answerKindName(m)
 			finish = t.endFinalLocked(entry, k.Result.GetOutcome(), k.Result.GetReason(), k.Result.GetBytes(), now)
+			t.reservePendingLocked(pre, paired)
 		case *localpb.FileMessage_Content:
 			// Content changes no state and records no answer, so it never
 			// overrides the answer that accepted the offer.
@@ -369,7 +544,41 @@ func (t *offerTable) cancelAnswer(pre, paired *offerEntry, msgID, kind string, n
 		}
 	}
 	f := t.finishRecord(pre, "cancelled", "cancelled", 0, now)
+	t.dropPendingLocked(pre)
+	t.dropPendingLocked(paired)
 	return &f
+}
+
+// reservePendingLocked keeps the entries an in-flight decline or result ended
+// counting toward the caps until the hand-off's result is determined.
+func (t *offerTable) reservePendingLocked(recs ...*offerEntry) {
+	for _, rec := range recs {
+		if rec != nil {
+			t.pending = append(t.pending, rec)
+		}
+	}
+}
+
+// dropPendingLocked releases one entry's in-flight reservation.
+func (t *offerTable) dropPendingLocked(rec *offerEntry) {
+	if rec == nil {
+		return
+	}
+	for i, held := range t.pending {
+		if held == rec {
+			t.pending = append(t.pending[:i], t.pending[i+1:]...)
+			return
+		}
+	}
+}
+
+// completeEnd releases the reservation an ended entry's answer held, once its
+// hand-off succeeded or its outcome became unknown; the tombstone remains.
+func (t *offerTable) completeEnd(pre, paired *offerEntry) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.dropPendingLocked(pre)
+	t.dropPendingLocked(paired)
 }
 
 // revoke restores an entry and its local pair to their state before an answer
@@ -379,6 +588,8 @@ func (t *offerTable) revoke(pre, paired *offerEntry, msgID, kind string) {
 	defer t.mu.Unlock()
 	t.restoreLocked(pre, msgID, kind)
 	t.restoreLocked(paired, msgID, kind)
+	t.dropPendingLocked(pre)
+	t.dropPendingLocked(paired)
 }
 
 func (t *offerTable) restoreLocked(pre *offerEntry, msgID, kind string) {
