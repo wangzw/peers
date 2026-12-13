@@ -27,8 +27,8 @@ jobs:
       # run only when it is true, and publish-pypi only on a release tag.
       release: ${{ steps.tag.outputs.release }}
       # true when the tagged commit publishes the TypeScript SDK, false when it
-      # does not. The Makefile's TS_SDK_RELEASE holds it, so it follows from the
-      # tagged commit: off until npm is set up, and a one-line change to turn on.
+      # does not. The Makefile's TS_SDK_RELEASE on the tagged commit decides it,
+      # so a release's behaviour follows from its tag.
       typescript: ${{ steps.ts.outputs.typescript }}
     steps:
       - name: Classify the tag

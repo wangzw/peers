@@ -200,12 +200,12 @@ SITE_RELEASES ?=
 # extracts.
 RELEASE_NOTES_VERSION ?= v0.13.0
 
-# Whether the Release workflow publishes the TypeScript SDK. It is off until the
-# npm registry is set up, so a release tag then builds and publishes only the
-# Python SDK. The TypeScript release's unit turns it on by setting this to on;
-# the release-check job reads it from the tagged commit through the
+# Whether the Release workflow publishes the TypeScript SDK. It is on, so a
+# release tag builds and publishes the TypeScript SDK together with the Python
+# SDK; setting it to off makes a release tag build and publish only the Python
+# SDK. The release-check job reads it from the tagged commit through the
 # release-switches target, so a release's behaviour follows from that commit.
-TS_SDK_RELEASE = off
+TS_SDK_RELEASE = on
 
 # Print the release switches the Release workflow reads from the tagged commit.
 release-switches:
