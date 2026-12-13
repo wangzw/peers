@@ -438,7 +438,7 @@ A Go binary built with the `peers_testenv` build tag reads these environment var
 |---|---|---|
 | Sending checks, hashing and offers | Partially implemented | `pkg/peers/internal/transfer/source.go` `OpenSource`, `Source`; `neversend.go` `newEntryMatcher`, `entryMatcher`; `name.go` `checkComponent`, `memberBytes`; `mediatype.go` `guessMediaType` |
 | Offer check, receiving policy filter, accepting and the receiving directory's checks | Partially implemented | `pkg/peers/internal/transfer/offercheck.go` `CheckOffer`, `ValidOfferID`; `recvdir.go` `OpenReceiveDir`, `ReceiveDir` |
-| Inline delivery | Not implemented | — |
+| Inline delivery | Implemented | `pkg/peers/internal/transfer/messages.go` `Engine.Dispatch`, `handleOffer`, `handleAccept`, `handleDecline`, `sendInlineContent`, `handleContent`, `contentMatches`, `handleResult`, `CancelTransfer` |
 | Records, sealing and resume over `Transfer` streams | Not implemented | — |
 | Publication, quota and part-file cleanup | Implemented | `pkg/peers/internal/transfer/part.go` `Part`, `ReceiveDir.CreatePart`; `quota.go` `ReceiveDir.Reserve`; `cleanup.go` |
-| State reports to the SDK and the list of transfers | Not implemented | — |
+| State reports to the SDK and the list of transfers | Partially implemented | `pkg/peers/internal/transfer/engine.go` `Engine`, `eventLocked`, `transitionLocked`, `Transfers`; `pkg/peers/files.go` `Agent.handleFileEvent`; `pkg/peers/filenotice.go` `fileNotice` |

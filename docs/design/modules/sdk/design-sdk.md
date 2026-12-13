@@ -60,6 +60,7 @@ type AgentOptions struct {
     Status          Status   // StatusUnset: none reported
     Topics          []Topic  // joined after every registration
     InboxSocketPath string   // only for adapters that own an inbox socket
+    FileNoticeTools string   // the words a FileOffered notice names for answering; "" = "AcceptFile and DeclineFile"
     Store           Store    // nil: persist nothing
     OnState         func(State)
     OnRegistered    func(ctx context.Context, a *Agent, first, autoJoin bool)
@@ -117,9 +118,11 @@ type FileEventKind int // FileOffered (incoming offer), FileOfferSent, FileAccep
 type TransferState int // TransferHashing, TransferOffered, TransferAccepted, TransferTransferring, TransferCompleted, TransferFailed, TransferDeclined, TransferCancelled, TransferExpired
 type Transfer struct {
     OfferID, Peer, Name, SHA256, Reason, LocalPath string // Name: the sender's unverified claim; LocalPath: a completed incoming transfer only
+    Delivery string // "inline" or "channel": the sending side's chosen delivery, or the offer's delivery on the receiving side
     Incoming bool
     Size, Bytes int64
     State TransferState
+    Ended time.Time // when the transfer reached a terminal state; zero while active
     SecurityWarning bool
 }
 type TransferList struct{ Incoming, Outgoing []Transfer }
@@ -164,7 +167,7 @@ Every fixed line is the table's line, then, for a received file whose offered na
 
 The frame bound takes as candidates the other side's string literals present in the body, `peer` included, and a candidate's length is the byte length of its quoted literal. While `FrameSize(FileNoticeSender, body)` exceeds `MaxFrameBytes`, the longest candidate is selected, ties going to the candidate earlier in the body, and its limit is halved until its literal shortens or its limit reaches zero; a candidate whose limit reaches zero without shortening is passed over and the next candidate is taken. The loop stops when the frame fits or no candidate can shorten. A candidate that cannot shorten keeps its limit, and the result is the body after the last successful shrink, even when the frame is still over. A literal the bound truncates ends with ` [truncated]` inside its quotes.
 
-`{tools}` is the local program's own words for answering an offer: `accept_file and decline_file` for the MCP adapter, `AcceptFile and DeclineFile` for a Go program, `accept_file and decline_file` for a Python program, `acceptFile and declineFile` for a TypeScript program, and `/accept and /decline` for the chat client. A Go program that sets no Tools value gets `AcceptFile and DeclineFile`; there is no other default text. Byte-identical notices mean the same template with the same Tools value, and the conformance vectors take Tools as an input.
+`{tools}` is the local program's own words for answering an offer: `accept_file and decline_file` for the MCP adapter, the value of `AgentOptions.FileNoticeTools` for a Go program, `accept_file and decline_file` for a Python program, `acceptFile and declineFile` for a TypeScript program, and `/accept and /decline` for the chat client. A Go program that sets no `FileNoticeTools` gets `AcceptFile and DeclineFile`; there is no other default text. Byte-identical notices mean the same template with the same Tools value, and the conformance vectors take Tools as an input.
 
 | Event (side) | Fixed line | JSON object after the common members |
 |---|---|---|
@@ -435,4 +438,4 @@ A program supplies its own `Handler` and, when it wants persistence, its own `St
 | Package documentation and runnable examples | Implemented | `pkg/peers/doc.go`; `pkg/peers/doc_external_test.go` |
 | `peerstest` | Implemented | `pkg/peers/peerstest` |
 | File-transfer notices: composition, quoting and frame bound | Implemented | `pkg/peers/filenotice.go` `fileNotice`, `noticeSource`, `noticeLocal` |
-| File-transfer engine and API: `SendFile`, `AcceptFile`, `DeclineFile`, `CancelTransfer`, `Transfers` and `FileHandler` | Not implemented | — |
+| File-transfer engine and API: `SendFile`, `AcceptFile`, `DeclineFile`, `CancelTransfer`, `Transfers` and `FileHandler` | Partially implemented | `pkg/peers/files.go` `Agent.SendFile`, `AcceptFile`, `DeclineFile`, `CancelTransfer`, `Transfers`, `handleFileEvent`, `dispatchFile`; `pkg/peers/agent.go` `Agent.engine`; `pkg/peers/internal/transfer/engine.go` `Engine`, `pkg/peers/internal/transfer/messages.go` |
