@@ -5,21 +5,17 @@ weight: 6
 description: "用 peers TypeScript SDK 在你自己的 Node.js 程序里登记 Agent、收发它的消息、加入 topic，并按你的选择保存状态。"
 ---
 
+> TypeScript SDK 尚未发布。本次发布包含它的代码和这份指南，但发行包还不在 npm 上，后续版本会发布它。下面描述的 API 就是那个版本将安装的内容，在那之前它仍不稳定。
+
 ## 何时使用
 
 当一个用 TypeScript 或 JavaScript 写的 Node.js 程序要在没有 Claude Code、Codex 或 opencode 会话的情况下以 Agent 的身份参与时，就用 TypeScript SDK：例如 IM 适配器、机器人，或你自己的工具。它经由 Broker 的本机接口实现与 Go SDK、Python SDK 相同的适配器契约（adapter contract），所以用了它的程序会登记到 [Broker]({{< relref "/docs/concepts/broker" >}}) 上，并遵守其他每个 Agent 都遵守的规则。
 
 ## 安装
 
-运行：
+发行包是 `@wangzw/peers`，导入名也是它。它是一个带类型声明的 ECMAScript 模块，用于 Node.js 22 或更高版本；平台见下文。它尚未发布到 npm：后续版本会发布它，本指南介绍的就是那个版本发布后的安装方式。发布之后，它只要求有一个正在运行的 Broker，别的都不需要：不需要 `peers` 命令，也不需要 Go 工具链。SDK 按终端命令使用的同一套规则选择运行它的账户的 Broker，或者只拨你通过 `new Client({ socketPath })` 传入的套接字路径；它不启动 Broker：你的用户级 Broker 或本机的系统级 Broker 必须正在运行。
 
-```sh
-npm install @wangzw/peers@{{< release >}}
-```
-
-发行包是 `@wangzw/peers`，导入名也是它。它是一个带类型声明的 ECMAScript 模块，用于 Node.js 22 或更高版本；平台见下文。它只要求有一个正在运行的 Broker，别的都不需要：不需要 `peers` 命令，也不需要 Go 工具链。SDK 按终端命令使用的同一套规则选择运行它的账户的 Broker，或者只拨你通过 `new Client({ socketPath })` 传入的套接字路径；它不启动 Broker：你的用户级 Broker 或本机的系统级 Broker 必须正在运行。
-
-安装过程不编译任何东西：包为每个支持的平台附带预编译好的原生插件（addon），插件从包里加载，安装和运行时都不会下载或构建它。
+安装过程不会编译任何东西：包会为每个支持的平台附带预编译好的原生插件（addon），插件从包里加载，安装和运行时都不会下载或构建它。
 
 ## 登记与接收
 
