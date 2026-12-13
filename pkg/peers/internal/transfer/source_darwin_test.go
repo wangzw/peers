@@ -42,10 +42,13 @@ func TestSourceDarwinDescriptorPathThroughSymlinkedDirectory(t *testing.T) {
 }
 
 // TestSourceDarwinVolumeCaseInsensitive checks that the default volume a
-// temporary directory lies on reports case-insensitive, and that the never-send
-// matcher folds case on it.
+// temporary directory lies on reports case-insensitive, and that OpenSource
+// folds a case-variant never-send entry through it.
 func TestSourceDarwinVolumeCaseInsensitive(t *testing.T) {
-	dir := t.TempDir()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	path := filepath.Join(dir, "key")
 	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
@@ -54,12 +57,22 @@ func TestSourceDarwinVolumeCaseInsensitive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = f.Close() }()
 	if !volumeCaseInsensitive(int(f.Fd())) {
+		_ = f.Close()
 		t.Fatal("the default volume reported case-sensitive")
 	}
-	m := newEntryMatcher([]string{strings.ToUpper(path)}, homes{euid: 1000, home: dir}, true)
-	if _, ok := m.match(path); !ok {
-		t.Fatalf("the matcher did not fold %q against %q", path, strings.ToUpper(path))
+	_ = f.Close()
+
+	_, err = OpenSource(context.Background(), Policy{NeverSend: []string{strings.ToUpper(path)}}, SourceRequest{Path: path})
+	if err == nil || !strings.Contains(err.Error(), "is under the never-send entry") {
+		t.Fatalf("error = %v, want a case-folded never-send hit", err)
+	}
+}
+
+// TestSourceDarwinFpathconfErrorFolds checks that an unreadable case
+// sensitivity counts as case-insensitive.
+func TestSourceDarwinFpathconfErrorFolds(t *testing.T) {
+	if !volumeCaseInsensitive(-1) {
+		t.Fatal("an unreadable case sensitivity did not fold")
 	}
 }
