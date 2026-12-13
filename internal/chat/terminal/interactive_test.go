@@ -21,6 +21,7 @@ import (
 	"golang.org/x/text/width"
 
 	"github.com/wangzw/peers/internal/chat"
+	"github.com/wangzw/peers/pkg/peers/envelope"
 )
 
 // safeBuffer is a bytes.Buffer that the line editor's escaped read goroutine
@@ -235,7 +236,8 @@ func TestInteractiveHelp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("serve returned %v", err)
 	}
-	for _, input := range []string{"/to <address>", "/msg <address> <text>", "/join", "/leave", "/agents", "/topics", "/quit"} {
+	for _, input := range []string{"/to <address>", "/msg <address> <text>", "/join", "/leave", "/agents", "/topics",
+		"/sendfile <address> <path> [<note>]", "/accept <offer>", "/decline <offer>", "/cancel <offer>", "/files", "/quit"} {
 		if !strings.Contains(out.String(), input) {
 			t.Fatalf("help output %q does not list %q", out.String(), input)
 		}
@@ -893,6 +895,83 @@ func TestInteractiveOutputLines(t *testing.T) {
 		want := []string{"Not registered: bad name; retrying", "Registered as alice@hostA"}
 		if got := outputLines(out); !reflect.DeepEqual(got, want) {
 			t.Fatalf("lines = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("file command result", func(t *testing.T) {
+		i, out := newDirectInteractive()
+		if err := i.Result(chat.Result{Kind: chat.OpAcceptFile, OK: true, Message: "Accepted offer 1; receiving into /r."}); err != nil {
+			t.Fatalf("result: %v", err)
+		}
+		if got, want := outputLines(out), []string{"Accepted offer 1; receiving into /r."}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("lines = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("files result quotes each field from the other side", func(t *testing.T) {
+		i, out := newDirectInteractive()
+		long := strings.Repeat("n", envelope.MaxNoticeFieldBytes)
+		peer := "bob\nhost" + string(rune(0x202E))
+		name := "evil\nname" + string(rune(0x202E))
+		reason := "declined\nwhy" + string(rune(0x202E))
+		err := i.Result(chat.Result{
+			Kind: chat.OpListTransfers,
+			OK:   true,
+			Incoming: []chat.TransferInfo{
+				{OfferID: "o1", Peer: peer, Name: name, Size: 5, State: "completed",
+					Reason: reason, LocalPath: "/recv/file.txt"},
+			},
+			Outgoing: []chat.TransferInfo{
+				{OfferID: "o2", Peer: "c@hostC", Name: long, Size: 900_000, Delivery: "channel", State: "offered"},
+			},
+		})
+		if err != nil {
+			t.Fatalf("result: %v", err)
+		}
+		quote := func(s string) string { return envelope.QuoteUntrustedMax(s, envelope.MaxNoticeFieldBytes) }
+		want := []string{
+			"incoming " + escapeText("o1") + " " + quote(peer) + " " + quote(name) + " 5 bytes completed " +
+				quote(reason) + " -> " + escapeText("/recv/file.txt"),
+			"outgoing " + escapeText("o2") + " " + quote("c@hostC") + " " + quote(long) + " 900000 bytes offered",
+		}
+		if got := outputLines(out); !reflect.DeepEqual(got, want) {
+			t.Fatalf("lines = %q, want %q", got, want)
+		}
+		if strings.ContainsRune(strings.Join(want, "\n"), 0x202E) {
+			t.Fatal("a line carries a raw U+202E")
+		}
+	})
+
+	t.Run("no transfers", func(t *testing.T) {
+		i, out := newDirectInteractive()
+		if err := i.Result(chat.Result{Kind: chat.OpListTransfers, OK: true}); err != nil {
+			t.Fatalf("result: %v", err)
+		}
+		if got, want := outputLines(out), []string{"No transfers."}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("lines = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("notice stays on its two lines", func(t *testing.T) {
+		i, out := newDirectInteractive()
+		name := "evil\nname" + string(rune(0x202E)) + ".txt"
+		notice := "file transfer: the other agent offers a file; the JSON object below gives the offer.\n" +
+			`{"event":"offered","peer":"bob@hostB","name":` + envelope.QuoteUntrusted(name) + `}`
+		if _, err := i.Message(envelope.FileNoticeSender, notice, at); err != nil {
+			t.Fatalf("message: %v", err)
+		}
+		lines := outputLines(out)
+		if len(lines) != 2 {
+			t.Fatalf("lines = %q, want the fixed line and the JSON object", lines)
+		}
+		if !strings.HasPrefix(lines[1], "  {") {
+			t.Fatalf("second line = %q, want the indented JSON object", lines[1])
+		}
+		if !strings.Contains(lines[1], "u000a") || !strings.Contains(lines[1], "u202e") {
+			t.Fatalf("JSON line %q does not quote the name", lines[1])
+		}
+		if strings.ContainsRune(strings.Join(lines, "\n"), 0x202E) {
+			t.Fatal("the notice carries a raw U+202E")
 		}
 	})
 
@@ -2738,5 +2817,84 @@ func TestRenderQuitAndCancelLeaveCursorOnNewRow(t *testing.T) {
 				t.Fatalf("cursor row %d = %q, want empty", row, em.screen()[row])
 			}
 		})
+	}
+}
+
+// TestInteractiveFileCommandInputs checks the file commands' parsing.
+func TestInteractiveFileCommandInputs(t *testing.T) {
+	cases := []struct {
+		name  string
+		input string
+		want  []chat.Op
+	}{
+		{
+			name:  "sendfile with a note",
+			input: "/sendfile bob@hostB proj/report.pdf the rest is the note\r\x04",
+			want:  []chat.Op{{Kind: chat.OpSendFile, To: "bob@hostB", Path: "proj/report.pdf", Note: "the rest is the note"}},
+		},
+		{
+			name:  "sendfile without a note",
+			input: "/sendfile bob@hostB report.pdf\r\x04",
+			want:  []chat.Op{{Kind: chat.OpSendFile, To: "bob@hostB", Path: "report.pdf"}},
+		},
+		{
+			name:  "accept",
+			input: "/accept 11111111-1111-4111-8111-111111111111\r\x04",
+			want:  []chat.Op{{Kind: chat.OpAcceptFile, OfferID: "11111111-1111-4111-8111-111111111111"}},
+		},
+		{
+			name:  "decline",
+			input: "/decline offer-1\r\x04",
+			want:  []chat.Op{{Kind: chat.OpDeclineFile, OfferID: "offer-1"}},
+		},
+		{
+			name:  "cancel",
+			input: "/cancel offer-1\r\x04",
+			want:  []chat.Op{{Kind: chat.OpCancelTransfer, OfferID: "offer-1"}},
+		},
+		{
+			name:  "files",
+			input: "/files\r\x04",
+			want:  []chat.Op{{Kind: chat.OpListTransfers}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ops, _, err := runInteractive(t, tc.input)
+			if err != nil {
+				t.Fatalf("serve returned %v", err)
+			}
+			if !reflect.DeepEqual(ops, tc.want) {
+				t.Fatalf("operations = %#v, want %#v", ops, tc.want)
+			}
+		})
+	}
+}
+
+// TestInteractiveFileCommandUsage checks that a file command with the wrong
+// number of arguments performs nothing and writes its usage line.
+func TestInteractiveFileCommandUsage(t *testing.T) {
+	cases := []struct {
+		input string
+		want  string
+	}{
+		{"/sendfile bob\r\x04", "Usage: /sendfile <address> <path> [<note>]"},
+		{"/accept\r\x04", "Usage: /accept <offer>"},
+		{"/accept one two\r\x04", "Usage: /accept <offer>"},
+		{"/decline\r\x04", "Usage: /decline <offer>"},
+		{"/cancel one two\r\x04", "Usage: /cancel <offer>"},
+		{"/files now\r\x04", "Usage: /files"},
+	}
+	for _, tc := range cases {
+		ops, out, err := runInteractive(t, tc.input)
+		if err != nil {
+			t.Fatalf("%q: serve returned %v", tc.input, err)
+		}
+		if len(ops) != 0 {
+			t.Fatalf("%q: operations = %#v, want none", tc.input, ops)
+		}
+		if !strings.Contains(out.String(), tc.want) {
+			t.Fatalf("%q: output %q does not hold %q", tc.input, out.String(), tc.want)
+		}
 	}
 }

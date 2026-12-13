@@ -19,6 +19,7 @@ import (
 	"golang.org/x/text/width"
 
 	"github.com/wangzw/peers/internal/chat"
+	"github.com/wangzw/peers/pkg/peers/envelope"
 )
 
 // interactiveRunner is the part of a running session the interactive front
@@ -299,8 +300,47 @@ func (i *interactive) Result(r chat.Result) error {
 			lines = append(lines, line)
 		}
 		return i.writeLines(lines)
+	case chat.OpSendFile, chat.OpAcceptFile, chat.OpDeclineFile, chat.OpCancelTransfer:
+		return i.writeLine(escapeText(r.Message))
+	case chat.OpListTransfers:
+		return i.writeLines(fileLines(r))
 	}
 	return nil
+}
+
+// fileLines returns one line per transfer: its direction, offer id, other
+// agent, name, size and state, with its reason and, for a completed incoming
+// transfer, its local path. The other agent's strings are quoted as
+// list_transfers quotes them.
+func fileLines(r chat.Result) []string {
+	var lines []string
+	add := func(direction string, t chat.TransferInfo) {
+		line := direction + " " + escapeText(t.OfferID) + " " + quotedField(t.Peer) + " " +
+			quotedField(t.Name) + " " + fmt.Sprintf("%d bytes", t.Size) + " " + escapeText(t.State)
+		if t.Reason != "" {
+			line += " " + quotedField(t.Reason)
+		}
+		if t.LocalPath != "" {
+			line += " -> " + escapeText(t.LocalPath)
+		}
+		lines = append(lines, line)
+	}
+	for _, t := range r.Incoming {
+		add("incoming", t)
+	}
+	for _, t := range r.Outgoing {
+		add("outgoing", t)
+	}
+	if len(lines) == 0 {
+		lines = append(lines, "No transfers.")
+	}
+	return lines
+}
+
+// quotedField returns s as the JSON string literal used by list_transfers for
+// every string from the other side.
+func quotedField(s string) string {
+	return envelope.QuoteUntrustedMax(s, envelope.MaxNoticeFieldBytes)
 }
 
 // warningLine returns text written as one warning line.
@@ -509,6 +549,41 @@ func (i *interactive) handle(ctx context.Context, s interactiveRunner, line stri
 		}
 		s.Do(ctx, chat.Op{Kind: chat.OpListTopics})
 		return false, nil
+	case "/sendfile":
+		address, remainder := splitFirst(rest)
+		path, note := splitFirst(remainder)
+		if address == "" || path == "" {
+			return false, i.local(s, "Usage: /sendfile <address> <path> [<note>]")
+		}
+		s.Do(ctx, chat.Op{Kind: chat.OpSendFile, To: address, Path: path, Note: note})
+		return false, nil
+	case "/accept":
+		offerID, ok := oneField(rest)
+		if !ok {
+			return false, i.local(s, "Usage: /accept <offer>")
+		}
+		s.Do(ctx, chat.Op{Kind: chat.OpAcceptFile, OfferID: offerID})
+		return false, nil
+	case "/decline":
+		offerID, ok := oneField(rest)
+		if !ok {
+			return false, i.local(s, "Usage: /decline <offer>")
+		}
+		s.Do(ctx, chat.Op{Kind: chat.OpDeclineFile, OfferID: offerID})
+		return false, nil
+	case "/cancel":
+		offerID, ok := oneField(rest)
+		if !ok {
+			return false, i.local(s, "Usage: /cancel <offer>")
+		}
+		s.Do(ctx, chat.Op{Kind: chat.OpCancelTransfer, OfferID: offerID})
+		return false, nil
+	case "/files":
+		if strings.TrimSpace(rest) != "" {
+			return false, i.local(s, "Usage: /files")
+		}
+		s.Do(ctx, chat.Op{Kind: chat.OpListTransfers})
+		return false, nil
 	case "/help":
 		return false, i.local(s, helpText)
 	case "/quit":
@@ -593,6 +668,16 @@ func splitFirst(s string) (first, rest string) {
 	return s, ""
 }
 
+// oneField returns s's only whitespace-delimited word, and false when s holds
+// no word or more than one.
+func oneField(s string) (string, bool) {
+	fields := strings.Fields(s)
+	if len(fields) != 1 {
+		return "", false
+	}
+	return fields[0], true
+}
+
 const helpText = `Commands:
   <text>                                       Send text to the current recipient
   //text                                       Send /text to the current recipient
@@ -603,6 +688,11 @@ const helpText = `Commands:
   /agents [--topic <t>] [--broker <b>] [--name <n>]
                                                List the visible agents
   /topics                                      List the joined and public topics
+  /sendfile <address> <path> [<note>]          Offer a file to the address
+  /accept <offer>                              Accept an offer into the receiving directory
+  /decline <offer>                             Decline an offer
+  /cancel <offer>                              Cancel a transfer
+  /files                                       List this session's transfers
   /help                                        List these inputs
   /quit                                        End the program`
 
