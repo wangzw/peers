@@ -245,7 +245,6 @@ func TestProxyUnusableValue(t *testing.T) {
 // connectRecord is one CONNECT one test proxy received.
 type connectRecord struct {
 	target        string
-	status        int
 	authenticated bool
 	auth          string
 }
@@ -271,6 +270,9 @@ type proxyOptions struct {
 	// hang accepts a CONNECT and never answers; the client's cancellation or
 	// timeout ends it.
 	hang bool
+	// dialDelay holds the upstream dial for this long, so a test can make the
+	// dial outlast the client's budget.
+	dialDelay time.Duration
 }
 
 // testProxy is a user-space HTTP CONNECT proxy for the tests.
@@ -341,9 +343,9 @@ func (p *testProxy) serve() {
 	}
 }
 
-func (p *testProxy) record(target string, status int, authenticated bool, auth string) {
+func (p *testProxy) record(target string, authenticated bool, auth string) {
 	p.mu.Lock()
-	p.connects = append(p.connects, connectRecord{target: target, status: status, authenticated: authenticated, auth: auth})
+	p.connects = append(p.connects, connectRecord{target: target, authenticated: authenticated, auth: auth})
 	p.mu.Unlock()
 }
 
@@ -377,24 +379,24 @@ func (p *testProxy) handle(conn net.Conn) {
 	if p.options.requireAuth != "" {
 		want := "Basic " + base64.StdEncoding.EncodeToString([]byte(p.options.requireAuth))
 		authenticated = auth == want
-		if !authenticated {
-			p.record(target, 407, false, auth)
-			_, _ = io.WriteString(conn, "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic\r\n\r\n")
-			return
-		}
+	}
+	// Record the request before answering, refusing or dialing: a test that
+	// reads the record to see what the client sent must not wait for a later
+	// step or depend on how long one takes.
+	p.record(target, authenticated, auth)
+	if !authenticated {
+		_, _ = io.WriteString(conn, "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic\r\n\r\n")
+		return
 	}
 	if p.options.answer != "" {
-		p.record(target, 0, authenticated, auth)
 		_, _ = io.WriteString(conn, p.options.answer)
 		return
 	}
 	if p.options.status != 0 {
-		p.record(target, p.options.status, authenticated, auth)
 		_, _ = io.WriteString(conn, "HTTP/1.1 "+itoa(p.options.status)+" Refused\r\n\r\n")
 		return
 	}
 	if p.options.hang {
-		p.record(target, 0, authenticated, auth)
 		_, _ = io.Copy(io.Discard, reader)
 		return
 	}
@@ -402,9 +404,17 @@ func (p *testProxy) handle(conn net.Conn) {
 	if redirected, ok := p.options.redirect[target]; ok {
 		upstreamAddr = redirected
 	}
+	if !isLoopbackAddr(upstreamAddr) {
+		// Never reach outside the test: a CONNECT to anything but a local
+		// upstream the test set up gets a fixed refusal, not a real dial.
+		_, _ = io.WriteString(conn, "HTTP/1.1 502 Bad Gateway\r\n\r\n")
+		return
+	}
+	if p.options.dialDelay > 0 {
+		time.Sleep(p.options.dialDelay)
+	}
 	upstream, err := net.Dial("tcp", upstreamAddr)
 	if err != nil {
-		p.record(target, 502, authenticated, auth)
 		_, _ = io.WriteString(conn, "HTTP/1.1 502 Bad Gateway\r\n\r\n")
 		return
 	}
@@ -413,7 +423,6 @@ func (p *testProxy) handle(conn net.Conn) {
 	if p.options.successStatus != 0 {
 		successStatus = p.options.successStatus
 	}
-	p.record(target, successStatus, authenticated, auth)
 	// One write for the answer and the banner: separate writes let the
 	// answer arrive alone often enough for a lost banner to pass.
 	_, _ = io.WriteString(conn, "HTTP/1.1 "+itoa(successStatus)+" Connection Established\r\n\r\n"+p.options.banner)
@@ -427,6 +436,20 @@ func (p *testProxy) handle(conn net.Conn) {
 		done <- struct{}{}
 	}()
 	<-done
+}
+
+// isLoopbackAddr reports whether addr is a loopback address the test itself
+// set up, so the proxy may tunnel there without reaching outside.
+func isLoopbackAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		host = addr
+	}
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // firstHop dials one hop through netdial as a product caller does.
@@ -458,6 +481,11 @@ func TestProxyTunnelFailures(t *testing.T) {
 	t.Run("credentials reach the proxy exactly", func(t *testing.T) {
 		proxy := startTestProxy(t, proxyOptions{requireAuth: "user:pass"})
 		_, _ = dialRelay(context.Background(), proxyRoute{addr: proxy.Addr(), scheme: "http", user: "user", password: "pass", variable: "HTTPS_PROXY"}, "relay.example.net:443", 5*time.Second, nil, "test", firstHop)
+		// Wait for the record the proxy writes when it reads the request, not
+		// for the dial's return, so a slow refusal or dial cannot hide it.
+		waitFor(t, time.Second, "the proxy's CONNECT record", func() bool {
+			return len(proxy.ConnectRecords()) >= 1
+		})
 		records := proxy.ConnectRecords()
 		if len(records) != 1 {
 			t.Fatalf("proxy saw %d CONNECTs, want 1", len(records))
@@ -494,6 +522,48 @@ func TestProxyTunnelFailures(t *testing.T) {
 			t.Fatalf("error = %v, want %q", err, want)
 		}
 	})
+}
+
+// TestProxyRecordsConnectBeforeDialing checks that the proxy records a CONNECT
+// as soon as it reads the request, not after it reaches the target. It forces
+// the dial to outlast the client's budget, the timing that left no record
+// behind when credentials_reach_the_proxy_exactly failed on a loaded macOS
+// runner.
+func TestProxyRecordsConnectBeforeDialing(t *testing.T) {
+	upstream, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listening: %v", err)
+	}
+	t.Cleanup(func() { _ = upstream.Close() })
+	go func() {
+		for {
+			conn, err := upstream.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
+
+	proxy := startTestProxy(t, proxyOptions{requireAuth: "user:pass", dialDelay: time.Second})
+	// The dial budget ends before the delayed dial, so a record written after
+	// the dial would be missing when the client returns.
+	_, _ = dialRelay(context.Background(), proxyRoute{addr: proxy.Addr(), scheme: "http", user: "user", password: "pass", variable: "HTTPS_PROXY"}, upstream.Addr().String(), 200*time.Millisecond, nil, "test", firstHop)
+	deadline := time.Now().Add(400 * time.Millisecond)
+	for len(proxy.ConnectRecords()) == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	records := proxy.ConnectRecords()
+	if len(records) != 1 {
+		t.Fatalf("proxy saw %d CONNECTs before its dial finished, want 1", len(records))
+	}
+	want := "Basic " + base64.StdEncoding.EncodeToString([]byte("user:pass"))
+	if records[0].auth != want {
+		t.Errorf("Proxy-Authorization = %q, want %q", records[0].auth, want)
+	}
+	if !records[0].authenticated {
+		t.Error("the proxy did not accept the credentials")
+	}
 }
 
 // TestProxyErrorTexts checks one whole sentence for each proxy row of the Error
