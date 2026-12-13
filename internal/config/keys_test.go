@@ -18,7 +18,7 @@ import (
 // TestKeyTableCompleteAndDefaults checks that every key's type and default
 // match the table and that no entry is missing.
 func TestKeyTableCompleteAndDefaults(t *testing.T) {
-	if got, want := len(keyTable), 37; got != want {
+	if got, want := len(keyTable), 47; got != want {
 		t.Fatalf("key table has %d keys, want %d", got, want)
 	}
 	type expectation struct {
@@ -63,6 +63,31 @@ func TestKeyTableCompleteAndDefaults(t *testing.T) {
 		"log.audit_keep":                     {keyInt, intValue(5)},
 		"update.check":                       {keyBool, boolValue(true)},
 		"update.check_interval":              {keyDuration, durationValue(24 * time.Hour)},
+		"files.receive_dir":                  {keyString, stringValue("")},
+		"files.receive_quota_mib":            {keyInt, intValue(10240)},
+		"files.min_free_mib":                 {keyInt, intValue(1024)},
+		"files.no_write_dirs": {keyStringList, stringListValue([]string{
+			"/etc", "/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/boot",
+			"/System", "/Library", "/private/etc", "~/.ssh", "~/.gnupg", "~/.aws",
+			"~/.config", "~/.local", "~/.bashrc.d", "~/.zshrc.d", "~/.ipython",
+			"~/.mozilla", "~/.vscode", "~/.cursor", "~/.peers", "~/.claude",
+			"~/.codex", "~/Library/LaunchAgents", ".git", ".claude", ".github",
+			"site-packages",
+		})},
+		"files.never_send": {keyStringList, stringListValue([]string{
+			"/proc", "/sys", "/dev", "~/.ssh", "~/.gnupg", "~/.aws", "~/.azure",
+			"~/.kube", "~/.docker/config.json", "~/.config/gcloud", "~/.config/gh",
+			"~/.config/op", "~/.netrc", "~/.git-credentials", "~/.npmrc",
+			"~/.pypirc", "~/.cargo/credentials.toml", "~/.password-store",
+			"~/.local/share/keyrings", "~/.peers", "~/.claude/.credentials.json",
+			"~/.codex/auth.json", "/etc/peers", "/var/lib/peers", "/etc/shadow",
+			"/etc/ssh",
+		})},
+		"files.accept_from":    {keyStringList, stringListValue([]string{"*"})},
+		"files.offer_lifetime": {keyDuration, durationValue(30 * time.Minute)},
+		"files.resume_window":  {keyDuration, durationValue(5 * time.Minute)},
+		"files.stall_timeout":  {keyDuration, durationValue(2 * time.Minute)},
+		"files.bandwidth":      {keyInt, intValue(16777216)},
 	}
 	for name, spec := range keyTable {
 		exp, ok := want[name]
@@ -238,6 +263,23 @@ func TestValidateValueBoundaries(t *testing.T) {
 		{"link.reconnect_grace", durationValue(0), false},
 		{"link.reconnect_grace", durationValue(-time.Second), false},
 		{"link.reconnect_grace", durationValue(2 * time.Minute), true},
+		{"files.receive_quota_mib", intValue(1), true},
+		{"files.receive_quota_mib", intValue(1048576), true},
+		{"files.receive_quota_mib", intValue(0), false},
+		{"files.receive_quota_mib", intValue(1048577), false},
+		{"files.min_free_mib", intValue(0), true},
+		{"files.min_free_mib", intValue(-1), false},
+		{"files.bandwidth", intValue(1), true},
+		{"files.bandwidth", intValue(0), false},
+		{"files.offer_lifetime", durationValue(time.Minute), true},
+		{"files.offer_lifetime", durationValue(0), false},
+		{"files.offer_lifetime", durationValue(-time.Second), false},
+		{"files.resume_window", durationValue(time.Minute), true},
+		{"files.resume_window", durationValue(0), false},
+		{"files.resume_window", durationValue(-time.Second), false},
+		{"files.stall_timeout", durationValue(time.Minute), true},
+		{"files.stall_timeout", durationValue(0), false},
+		{"files.stall_timeout", durationValue(-time.Second), false},
 	}
 	for _, tc := range cases {
 		spec, ok := lookupKey(tc.key)
@@ -895,7 +937,11 @@ func expectedConfigurationDefault(spec *keySpec, words refpage.Vocabulary) (defa
 		if len(spec.Default.Strings) == 0 {
 			return defaultExpectation{word: words.Empty, label: "empty"}, true
 		}
-		return defaultExpectation{text: "[" + strings.Join(spec.Default.Strings, ", ") + "]"}, true
+		text, err := encodeValueText(spec, spec.Default)
+		if err != nil {
+			return defaultExpectation{}, false
+		}
+		return defaultExpectation{text: text}, true
 	case keySecret:
 		if !spec.Default.SecretIsSet {
 			return defaultExpectation{word: words.Empty, label: "empty"}, true
@@ -1087,5 +1133,168 @@ func TestREQTopics020_AutoJoinDefault(t *testing.T) {
 	}
 	if v.Kind != KindBool || !v.Bool {
 		t.Fatalf("default topics.auto_join = %+v, want true", v)
+	}
+}
+
+// TestFilePolicyKeyDocs checks that each files.* key has a documentation
+// sentence.
+func TestFilePolicyKeyDocs(t *testing.T) {
+	for _, name := range []string{
+		"files.receive_dir", "files.receive_quota_mib", "files.min_free_mib",
+		"files.no_write_dirs", "files.never_send", "files.accept_from",
+		"files.offer_lifetime", "files.resume_window", "files.stall_timeout",
+		"files.bandwidth",
+	} {
+		if strings.TrimSpace(KeyDoc(name)) == "" {
+			t.Errorf("%s has no documentation sentence", name)
+		}
+	}
+}
+
+// TestFilePolicyListForms checks each list key's accepted entry forms and a
+// refused entry of every kind, and that an empty list is accepted.
+func TestFilePolicyListForms(t *testing.T) {
+	hex := func(n int) string { return strings.Repeat("a", n) }
+	cases := []struct {
+		key   string
+		valid []string
+		bad   []string
+	}{
+		{
+			key:   "files.no_write_dirs",
+			valid: []string{"/etc", "~/.ssh", "~/Library/LaunchAgents", ".git", "site-packages"},
+			bad:   []string{"relative/path", "~user/.ssh", "", ".", ".."},
+		},
+		{
+			key:   "files.never_send",
+			valid: []string{"/proc", "~/.ssh", "~/.docker/config.json"},
+			bad:   []string{".git", "relative", "~user/.ssh", ""},
+		},
+		{
+			key: "files.accept_from",
+			valid: []string{
+				"*",
+				"*@" + hex(12),
+				"*@" + hex(64),
+				"name@" + hex(12),
+				"name [" + hex(6) + "]@" + hex(12),
+				"name [" + hex(64) + "]@" + hex(64),
+				"a[1] [abcdef]@" + hex(12),
+			},
+			bad: []string{
+				"name",
+				"name@" + hex(11),
+				"name@" + hex(65),
+				"name [" + hex(5) + "]@" + hex(12),
+				"name [" + hex(65) + "]@" + hex(12),
+				"name [" + strings.ToUpper(hex(6)) + "]@" + hex(12),
+				"name@" + strings.ToUpper(hex(12)),
+				"@" + hex(12),
+				"",
+			},
+		},
+	}
+	for _, tc := range cases {
+		spec, ok := lookupKey(tc.key)
+		if !ok {
+			t.Fatalf("%s is missing from the key table", tc.key)
+		}
+		t.Run(tc.key, func(t *testing.T) {
+			for _, entry := range tc.valid {
+				if err := validateValue(spec, stringListValue([]string{entry})); err != nil {
+					t.Errorf("entry %q: unexpected error %v", entry, err)
+				}
+			}
+			for _, entry := range tc.bad {
+				if err := validateValue(spec, stringListValue([]string{entry})); err == nil {
+					t.Errorf("entry %q: expected an error", entry)
+				}
+			}
+			if err := validateValue(spec, stringListValue([]string{})); err != nil {
+				t.Errorf("empty list: unexpected error %v", err)
+			}
+		})
+	}
+}
+
+// TestFilePolicySetNamesTheKey checks that a refused files.* value names the
+// key, changes nothing, and that an empty list reads back empty.
+func TestFilePolicySetNamesTheKey(t *testing.T) {
+	c, path := newValueCore(t, "", "")
+	installCoreForTest(t, c)
+
+	refused := []struct {
+		key   string
+		value Value
+	}{
+		{"files.receive_quota_mib", intValue(0)},
+		{"files.min_free_mib", intValue(-1)},
+		{"files.bandwidth", intValue(0)},
+		{"files.offer_lifetime", durationValue(0)},
+		{"files.resume_window", durationValue(-time.Second)},
+		{"files.stall_timeout", durationValue(0)},
+		{"files.no_write_dirs", stringListValue([]string{"relative/path"})},
+		{"files.never_send", stringListValue([]string{".git"})},
+		{"files.accept_from", stringListValue([]string{"name"})},
+	}
+	for _, tc := range refused {
+		before, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("reading %s: %v", path, err)
+		}
+		_, err = Set(Actor{}, tc.key, tc.value)
+		if !errors.Is(err, ErrInvalidValue) {
+			t.Errorf("Set(%s) error = %v, want ErrInvalidValue", tc.key, err)
+		}
+		if err != nil && !strings.Contains(err.Error(), tc.key) {
+			t.Errorf("Set(%s) error = %v, want it to name %s", tc.key, err, tc.key)
+		}
+		after, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("reading %s: %v", path, err)
+		}
+		if !bytes.Equal(before, after) {
+			t.Errorf("a refused Set of %s changed the configuration file", tc.key)
+		}
+	}
+
+	for _, key := range []string{"files.no_write_dirs", "files.never_send", "files.accept_from"} {
+		if _, err := Set(Actor{}, key, stringListValue([]string{})); err != nil {
+			t.Fatalf("Set(%s) to an empty list: %v", key, err)
+		}
+		v, err := Get(key)
+		if err != nil {
+			t.Fatalf("Get(%s): %v", key, err)
+		}
+		if v.Kind != KindStringList || len(v.Strings) != 0 {
+			t.Errorf("%s = %+v after emptying it, want an empty string list", key, v)
+		}
+	}
+}
+
+// TestREQFileTransfer079And082_ChangeAndEmptyLists checks that the user can
+// change and empty files.never_send and files.no_write_dirs.
+func TestREQFileTransfer079And082_ChangeAndEmptyLists(t *testing.T) {
+	c, _ := newValueCore(t, "", "")
+	installCoreForTest(t, c)
+
+	if _, err := Set(Actor{}, "files.never_send", stringListValue([]string{"~/.ssh"})); err != nil {
+		t.Fatalf("Set(files.never_send): %v", err)
+	}
+	if _, err := Set(Actor{}, "files.never_send", stringListValue([]string{})); err != nil {
+		t.Fatalf("emptying files.never_send: %v", err)
+	}
+	if v, err := Get("files.never_send"); err != nil || len(v.Strings) != 0 {
+		t.Fatalf("files.never_send = %+v, %v after emptying it", v, err)
+	}
+
+	if _, err := Set(Actor{}, "files.no_write_dirs", stringListValue([]string{"/etc", ".git"})); err != nil {
+		t.Fatalf("Set(files.no_write_dirs): %v", err)
+	}
+	if _, err := Set(Actor{}, "files.no_write_dirs", stringListValue([]string{})); err != nil {
+		t.Fatalf("emptying files.no_write_dirs: %v", err)
+	}
+	if v, err := Get("files.no_write_dirs"); err != nil || len(v.Strings) != 0 {
+		t.Fatalf("files.no_write_dirs = %+v, %v after emptying it", v, err)
 	}
 }

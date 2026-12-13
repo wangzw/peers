@@ -1434,6 +1434,8 @@ func TestFormatConfigValueKinds(t *testing.T) {
 		{"int", &localpb.ConfigValue{Value: &localpb.ConfigValue_IntValue{IntValue: -42}}, "-42"},
 		{"duration", &localpb.ConfigValue{Value: &localpb.ConfigValue_DurationValue{DurationValue: durationpb.New(90 * time.Second)}}, "1m30s"},
 		{"string list", &localpb.ConfigValue{Value: &localpb.ConfigValue_StringListValue{StringListValue: &localpb.StringList{Values: []string{"a", "b"}}}}, "[a, b]"},
+		{"string list with an alias indicator", &localpb.ConfigValue{Value: &localpb.ConfigValue_StringListValue{StringListValue: &localpb.StringList{Values: []string{"*"}}}}, `["*"]`},
+		{"string list with a space", &localpb.ConfigValue{Value: &localpb.ConfigValue_StringListValue{StringListValue: &localpb.StringList{Values: []string{"name [abcdef]@aaaaaaaaaaaa"}}}}, `["name [abcdef]@aaaaaaaaaaaa"]`},
 		{"secret set", &localpb.ConfigValue{Value: &localpb.ConfigValue_SecretIsSet{SecretIsSet: true}}, "<set>"},
 		{"secret unset", &localpb.ConfigValue{Value: &localpb.ConfigValue_SecretIsSet{SecretIsSet: false}}, "<unset>"},
 	}

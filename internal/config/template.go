@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-var templateSections = []string{"broker", "pairing", "topics", "directory", "send", "link", "update", "log"}
+var templateSections = []string{"broker", "pairing", "topics", "directory", "send", "link", "update", "log", "files"}
 
 const systemTemplateHeader = `# peers system Broker configuration.
 #

@@ -79,6 +79,10 @@ func TestRenderValue(t *testing.T) {
 		{"empty list", list(), "[]"},
 		{"list element with comma", list("a,b"), `["a,b"]`},
 		{"list element with bracket", list("[x]"), `["[x]"]`},
+		{"list element with alias indicator", list("*"), `["*"]`},
+		{"list element with an at sign and an alias indicator", list("*@" + strings.Repeat("a", 12)), `["*@aaaaaaaaaaaa"]`},
+		{"list element with a double quote", list(`a "b" c`), `["a \"b\" c"]`},
+		{"list element with a backslash", list(`a\b c`), `["a\\b c"]`},
 		{"secret is set", secret(true), "(set)"},
 		{"secret is not set", secret(false), "(not set)"},
 	}

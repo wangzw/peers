@@ -16,6 +16,7 @@ import (
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/wangzw/peers/internal/mcpserver"
 	"github.com/wangzw/peers/internal/mcpserver/pairingprompt"
 	"github.com/wangzw/peers/pkg/peers/localpb"
 	"github.com/wangzw/peers/pkg/relay/relayaddr"
@@ -377,6 +378,13 @@ func WriteConfigChange(w io.Writer, level localpb.ServiceLevel, key string, oldV
 	return err
 }
 
+// FormatStringList renders a string list the way config get does; an entry that
+// YAML would otherwise read as an alias or another type is quoted, so the text
+// parses back to the same list.
+func FormatStringList(values []string) string {
+	return mcpserver.RenderStringList(values)
+}
+
 // configValueText renders a configuration value for the terminal; a secret value
 // shows only "set" or "unset" and never its contents.
 func configValueText(v *localpb.ConfigValue) string {
@@ -543,7 +551,7 @@ func FormatConfigValue(v *localpb.ConfigValue) string {
 		if value.StringListValue == nil {
 			return ""
 		}
-		return "[" + strings.Join(value.StringListValue.GetValues(), ", ") + "]"
+		return FormatStringList(value.StringListValue.GetValues())
 	case *localpb.ConfigValue_SecretIsSet:
 		if value.SecretIsSet {
 			return "<set>"

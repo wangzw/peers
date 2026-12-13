@@ -10,11 +10,76 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/wangzw/peers/internal/broker"
+	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/internal/mcpserver"
+	"github.com/wangzw/peers/internal/mcpserver/termcmd"
 	"github.com/wangzw/peers/internal/progname"
 )
 
 func configCalls(s *termcmdStub) int {
 	return len(s.configGetCalls) + len(s.configSetCalls)
+}
+
+// TestAcceptFromRendersAsParsableYAML checks that config get and get_config
+// render every accepted files.accept_from form as text that config.ParseValue
+// turns back into the same list, so a value read from either tool can be set
+// again without change.
+func TestAcceptFromRendersAsParsableYAML(t *testing.T) {
+	hex := func(n int) string { return strings.Repeat("a", n) }
+	forms := []string{
+		"*",
+		"*@" + hex(12),
+		"*@" + hex(64),
+		"name@" + hex(12),
+		"name [" + hex(6) + "]@" + hex(12),
+		"name [" + hex(64) + "]@" + hex(64),
+		"a[1] [abcdef]@" + hex(12),
+	}
+	for _, form := range forms {
+		list := []string{form}
+		rendered := map[string]string{
+			"config get": termcmd.FormatStringList(list),
+			"get_config": mcpserver.RenderStringList(list),
+		}
+		for tool, text := range rendered {
+			parsed, err := config.ParseValue("files.accept_from", text)
+			if err != nil {
+				t.Errorf("%s rendered %q for %q, which does not parse: %v", tool, text, form, err)
+				continue
+			}
+			if len(parsed.Strings) != 1 || parsed.Strings[0] != form {
+				t.Errorf("%s rendered %q for %q, which parses as %v", tool, text, form, parsed.Strings)
+			}
+		}
+	}
+}
+
+// TestStringListRendersAsParsableYAML checks that a path list holding a double
+// quote or a backslash renders, from both config get and get_config, as text
+// that config.ParseValue turns back into the same list.
+func TestStringListRendersAsParsableYAML(t *testing.T) {
+	lists := [][]string{
+		{`/data/a "quoted" dir`},
+		{`/data/a back\slash dir`},
+		{`/data/a literal \n sequence`},
+		{`/data/comma,"quote\`, `/data/other\entry`},
+	}
+	for _, list := range lists {
+		rendered := map[string]string{
+			"config get": termcmd.FormatStringList(list),
+			"get_config": mcpserver.RenderStringList(list),
+		}
+		for tool, text := range rendered {
+			parsed, err := config.ParseValue("files.no_write_dirs", text)
+			if err != nil {
+				t.Errorf("%s rendered %q for %q, which does not parse: %v", tool, text, list, err)
+				continue
+			}
+			if !slices.Equal(parsed.Strings, list) {
+				t.Errorf("%s rendered %q for %q, which parses as %q", tool, text, list, parsed.Strings)
+			}
+		}
+	}
 }
 
 // TestConfigKeyCompletion checks that key completion offers the configuration

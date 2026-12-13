@@ -105,7 +105,7 @@ func renderValue(v *localpb.ConfigValue) string {
 		if x.StringListValue == nil {
 			return "[]"
 		}
-		return renderStringList(x.StringListValue.GetValues())
+		return RenderStringList(x.StringListValue.GetValues())
 	case *localpb.ConfigValue_SecretIsSet:
 		if x.SecretIsSet {
 			return "(set)"
@@ -142,16 +142,20 @@ func trimZeroUnit(s, unit, unitLetters string) string {
 	return s
 }
 
-// renderStringList renders values as a YAML flow sequence, double-quoting an
-// element that is empty or contains a comma, a bracket or whitespace.
-func renderStringList(values []string) string {
+// RenderStringList renders values as a YAML flow sequence, double-quoting an
+// element that is empty or contains a comma, a bracket, an asterisk or
+// whitespace, so that the text parses back to the same list; an element
+// beginning with an asterisk would otherwise read as a YAML alias. Inside the
+// quoted form a backslash and a double quote are escaped, so that an element
+// holding either still parses back to itself.
+func RenderStringList(values []string) string {
 	if len(values) == 0 {
 		return "[]"
 	}
 	parts := make([]string, len(values))
 	for i, v := range values {
 		if needsYAMLQuote(v) {
-			parts[i] = `"` + v + `"`
+			parts[i] = `"` + escapeYAMLDoubleQuoted(v) + `"`
 		} else {
 			parts[i] = v
 		}
@@ -159,11 +163,19 @@ func renderStringList(values []string) string {
 	return "[" + strings.Join(parts, ", ") + "]"
 }
 
+// escapeYAMLDoubleQuoted escapes a value for a YAML double-quoted scalar: a
+// backslash becomes \\ and a double quote becomes \", the two characters the
+// quoted form cannot hold literally.
+func escapeYAMLDoubleQuoted(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	return strings.ReplaceAll(s, `"`, `\"`)
+}
+
 func needsYAMLQuote(s string) bool {
 	if s == "" {
 		return true
 	}
-	if strings.ContainsAny(s, ",[]") {
+	if strings.ContainsAny(s, ",[]*") {
 		return true
 	}
 	return strings.ContainsFunc(s, unicode.IsSpace)

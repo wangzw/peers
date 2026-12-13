@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
@@ -112,6 +113,124 @@ func nonNegativeDuration() func(Value) error {
 }
 
 var logLevels = map[string]bool{"debug": true, "info": true, "warn": true, "error": true}
+
+var (
+	defaultNeverSend = []string{
+		"/proc", "/sys", "/dev", "~/.ssh", "~/.gnupg", "~/.aws", "~/.azure",
+		"~/.kube", "~/.docker/config.json", "~/.config/gcloud", "~/.config/gh",
+		"~/.config/op", "~/.netrc", "~/.git-credentials", "~/.npmrc",
+		"~/.pypirc", "~/.cargo/credentials.toml", "~/.password-store",
+		"~/.local/share/keyrings", "~/.peers", "~/.claude/.credentials.json",
+		"~/.codex/auth.json", "/etc/peers", "/var/lib/peers", "/etc/shadow",
+		"/etc/ssh",
+	}
+	defaultNoWriteDirs = []string{
+		"/etc", "/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/boot",
+		"/System", "/Library", "/private/etc", "~/.ssh", "~/.gnupg", "~/.aws",
+		"~/.config", "~/.local", "~/.bashrc.d", "~/.zshrc.d", "~/.ipython",
+		"~/.mozilla", "~/.vscode", "~/.cursor", "~/.peers", "~/.claude",
+		"~/.codex", "~/Library/LaunchAgents", ".git", ".claude", ".github",
+		"site-packages",
+	}
+)
+
+// A build compiled only under the peers_testenv tag replaces acceptFromMinPrefix.
+var acceptFromMinPrefix = 12
+
+func validatePathEntry(v Value) error {
+	for _, entry := range v.Strings {
+		if !isAbsoluteOrHomePath(entry) {
+			return fmt.Errorf("entry %q must be an absolute path or begin with ~/", entry)
+		}
+	}
+	return nil
+}
+
+func validateNoWriteEntry(v Value) error {
+	for _, entry := range v.Strings {
+		if isAbsoluteOrHomePath(entry) {
+			continue
+		}
+		if strings.Contains(entry, "/") {
+			return fmt.Errorf("entry %q must be an absolute path, begin with ~/, or be one directory component without /", entry)
+		}
+		if entry == "" || entry == "." || entry == ".." {
+			return fmt.Errorf("entry %q must be a directory component", entry)
+		}
+	}
+	return nil
+}
+
+func isAbsoluteOrHomePath(s string) bool {
+	return strings.HasPrefix(s, "/") || strings.HasPrefix(s, "~/")
+}
+
+func validateAcceptFromEntry(v Value) error {
+	for _, entry := range v.Strings {
+		if err := checkAcceptFromEntry(entry); err != nil {
+			return fmt.Errorf("entry %q %s", entry, err.Error())
+		}
+	}
+	return nil
+}
+
+func checkAcceptFromEntry(entry string) error {
+	if entry == "*" {
+		return nil
+	}
+	at := strings.LastIndexByte(entry, '@')
+	if at < 0 {
+		return errors.New("must be name [<id>]@<fingerprint>, *@<fingerprint> or *")
+	}
+	fingerprint := entry[at+1:]
+	if !isLowerHexRun(fingerprint, acceptFromMinPrefix, 64) {
+		return fmt.Errorf("fingerprint must be %d to 64 lowercase hexadecimal digits", acceptFromMinPrefix)
+	}
+	who := entry[:at]
+	if who == "*" {
+		return nil
+	}
+	name := who
+	if open := strings.LastIndex(who, " ["); open >= 0 && strings.HasSuffix(who, "]") {
+		if id := who[open+2 : len(who)-1]; isLowerHexRun(id, 6, 64) {
+			name = who[:open]
+		}
+	}
+	if !isValidAcceptName(name) {
+		return errors.New("must begin with a valid agent name")
+	}
+	return nil
+}
+
+func isLowerHexRun(s string, min, max int) bool {
+	if len(s) < min || len(s) > max {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// isValidAcceptName reports whether name is free of @, *, whitespace and
+// control or format characters.
+func isValidAcceptName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for _, r := range name {
+		switch {
+		case r == '@', r == '*':
+			return false
+		case unicode.IsSpace(r), unicode.IsControl(r), unicode.Is(unicode.Cf, r):
+			return false
+		}
+	}
+	return true
+}
 
 var keyTable = map[string]*keySpec{
 	"broker.alias": {
@@ -327,6 +446,58 @@ var keyTable = map[string]*keySpec{
 		Name: "update.check_interval", Kind: keyDuration,
 		Default: durationValue(24 * time.Hour), MinDur: time.Hour,
 		Doc: "Interval between GitHub release checks; values below 1h are invalid.",
+	},
+	"files.receive_dir": {
+		Name: "files.receive_dir", Kind: keyString, Default: stringValue(""),
+		Doc: "Receiving directory of file transfers; empty means .peers-received under the receiving adapter's working directory, and a relative value resolves against it.",
+	},
+	"files.receive_quota_mib": {
+		Name: "files.receive_quota_mib", Kind: keyInt, Default: intValue(10240),
+		Doc:      "Limit in MiB on the regular files directly in the receiving directory; 1 to 1048576.",
+		Validate: intBetween(1, 1048576),
+	},
+	"files.min_free_mib": {
+		Name: "files.min_free_mib", Kind: keyInt, Default: intValue(1024),
+		Doc:      "Free space in MiB that must remain on the receiving directory's file system after a received file; 0 or more.",
+		Validate: nonNegativeInt(),
+	},
+	"files.no_write_dirs": {
+		Name: "files.no_write_dirs", Kind: keyStringList,
+		Default:  stringListValue(defaultNoWriteDirs),
+		Doc:      "Directories in or below which no receiving directory may lie; an entry is an absolute path, a ~/ path, or one directory component without /.",
+		Validate: validateNoWriteEntry,
+	},
+	"files.never_send": {
+		Name: "files.never_send", Kind: keyStringList,
+		Default:  stringListValue(defaultNeverSend),
+		Doc:      "Paths never sent, with everything below them; each entry is an absolute path or a ~/ path.",
+		Validate: validatePathEntry,
+	},
+	"files.accept_from": {
+		Name: "files.accept_from", Kind: keyStringList,
+		Default:  stringListValue([]string{"*"}),
+		Doc:      "Senders whose offers reach the receiving agent; each entry is name [<id>]@<fingerprint>, *@<fingerprint> or *, and a list is written like ['*'] or ['*@<fingerprint>'].",
+		Validate: validateAcceptFromEntry,
+	},
+	"files.offer_lifetime": {
+		Name: "files.offer_lifetime", Kind: keyDuration, Default: durationValue(30 * time.Minute),
+		Doc:      "Lifetime of an offer made or held; positive.",
+		Validate: positiveDuration(),
+	},
+	"files.resume_window": {
+		Name: "files.resume_window", Kind: keyDuration, Default: durationValue(5 * time.Minute),
+		Doc:      "How long an accepted transfer survives without verified progress; positive.",
+		Validate: positiveDuration(),
+	},
+	"files.stall_timeout": {
+		Name: "files.stall_timeout", Kind: keyDuration, Default: durationValue(2 * time.Minute),
+		Doc:      "How long an accepted transfer's verified offset may stay unchanged before the transfer fails; positive.",
+		Validate: positiveDuration(),
+	},
+	"files.bandwidth": {
+		Name: "files.bandwidth", Kind: keyInt, Default: intValue(16777216),
+		Doc:      "Bytes per second per file-transfer connection and direction this Broker forwards; at least 1.",
+		Validate: positiveInt(),
 	},
 }
 
