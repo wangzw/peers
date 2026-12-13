@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/testkit/refpage"
+	"github.com/wangzw/peers/pkg/peers/peerstest"
 	"gopkg.in/yaml.v3"
 )
 
@@ -1296,5 +1297,30 @@ func TestREQFileTransfer079And082_ChangeAndEmptyLists(t *testing.T) {
 	}
 	if v, err := Get("files.no_write_dirs"); err != nil || len(v.Strings) != 0 {
 		t.Fatalf("files.no_write_dirs = %+v, %v after emptying it", v, err)
+	}
+}
+
+// TestFileTransferDefaultsMatchPeerstest checks that the test fake's default
+// file policy is the configuration's files.* defaults.
+func TestFileTransferDefaultsMatchPeerstest(t *testing.T) {
+	p := peerstest.DefaultFilePolicy()
+	cases := []struct {
+		key  string
+		want string
+		got  string
+	}{
+		{"files.receive_dir", p.GetReceiveDir(), keyTable["files.receive_dir"].Default.String},
+		{"files.receive_quota_mib", strconv.FormatUint(p.GetReceiveQuotaMib(), 10), strconv.FormatInt(keyTable["files.receive_quota_mib"].Default.Int, 10)},
+		{"files.min_free_mib", strconv.FormatUint(p.GetMinFreeMib(), 10), strconv.FormatInt(keyTable["files.min_free_mib"].Default.Int, 10)},
+		{"files.no_write_dirs", strings.Join(p.GetNoWriteDirs(), ","), strings.Join(keyTable["files.no_write_dirs"].Default.Strings, ",")},
+		{"files.never_send", strings.Join(p.GetNeverSend(), ","), strings.Join(keyTable["files.never_send"].Default.Strings, ",")},
+		{"files.offer_lifetime", p.GetOfferLifetime().AsDuration().String(), keyTable["files.offer_lifetime"].Default.Duration.String()},
+		{"files.resume_window", p.GetResumeWindow().AsDuration().String(), keyTable["files.resume_window"].Default.Duration.String()},
+		{"files.stall_timeout", p.GetStallTimeout().AsDuration().String(), keyTable["files.stall_timeout"].Default.Duration.String()},
+	}
+	for _, c := range cases {
+		if c.got != c.want {
+			t.Errorf("%s default = %q, want the peerstest default %q", c.key, c.got, c.want)
+		}
 	}
 }

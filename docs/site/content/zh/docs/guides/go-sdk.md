@@ -82,6 +82,35 @@ for _, r := range results {
 
 每次调用都带 context，SDK 自己不设超时。给 `Send` 至少 30 秒，因为 Broker 的 `send.request_timeout` 默认是 20 秒。`SendTopic` 只在 topic 名为空或列举失败时返回错误，这时不发送任何消息；发送者未加入的 topic 返回空结果，不报错。某个收件人的失败出现在该收件人的 `SendResult` 里。Agent 尚未登记时，`Send`、`SendTopic`、`Join`、`JoinIf`、`Leave`、`LeaveJoined`、`ListAgents` 和 `ListTopics` 立即失败，返回匹配 `ErrNotRegistered` 的错误，不排队任何消息。`Rename` 和 `SetStatus` 这时仍然可用，下次登记时生效；`Rename` 在本地拒绝不合规的名字。`Join`、`JoinIf` 和 `Leave` 在本地以 `invalid_argument` 拒绝空 topic 名，因为 Agent 没有默认 topic。
 
+## 发送与接收文件
+
+`SendFile` 把一个普通文件发给另一个 Agent。它先从 Broker 取文件策略、检查文件路径，然后返回，此时传输处于 `TransferHashing`；哈希计算和发送 offer 在后台继续。`Handler` 同时实现了 `FileHandler` 的程序通过 `HandleFile` 得知每次传输，并且只有调用 `AcceptFile` 才接受一个入站 offer，`AcceptFile` 返回接收目录。`DeclineFile` 拒绝 offer，`CancelTransfer` 结束一次传输，`Transfers` 按从新到旧列出该 Agent 的活动传输和已结束传输。
+
+```go
+type bot struct{ agent *peers.Agent }
+
+func (b *bot) Deliver(context.Context, peers.Message) peers.Outcome { return peers.Accepted }
+
+func (b *bot) HandleFile(ctx context.Context, e peers.FileEvent) {
+	switch e.Kind {
+	case peers.FileOffered:
+		dir, err := b.agent.AcceptFile(ctx, e.Transfer.OfferID)
+		if err != nil {
+			log.Print(err)
+			return
+		}
+		log.Printf("receiving to %s", dir)
+	case peers.FileReceived:
+		log.Printf("saved to %s", e.Transfer.LocalPath)
+	}
+	fmt.Print(e.Notice)
+}
+
+offer, err := agent.SendFile(ctx, "bob@workstation", "/home/me/report.pdf", peers.FileOptions{Note: "please review"})
+```
+
+文件策略来自 Broker，`ClientOptions.NeverSend` 追加这个客户端的所有 Agent 都不发送的路径。收到的文件写入接收目录，名字随机，权限为 `0600`。offer 里的名字、路径、权限和备注是发送方的未经验证的说法，仅供参考；文件到达时会校验大小和 SHA-256。每个 offer 都要等你调用 `AcceptFile`；没有 `FileHandler` 时，通过策略的每个 offer 都以 `not_supported` 被拒绝。每个 `FileEvent` 带有 `Notice`，其中来自对方的字符串都加了引号并标明未经核实。
+
 ## 错误
 
 Broker 的拒绝以 `*peers.Error` 返回，带有 `Code` 和 Broker 的说明；错误由另一个 Broker 产生时，还带该 Broker 的指纹。用 `errors.Is` 与对应错误码的哨兵错误值比较：
@@ -104,6 +133,9 @@ Broker 的拒绝以 `*peers.Error` 返回，带有 `Code` 和 Broker 的说明�
 | `version_mismatch` | `ErrVersionMismatch` | 本机接口版本不兼容。 |
 | `quota_exceeded` | `ErrQuotaExceeded` | topic、Agent 或入站消息的某项额度已满。 |
 | `relay_failed` | `ErrRelayFailed` | 经中继配对失败；`RelayReason` 给出原因。 |
+| `connection_lost` | `ErrConnectionLost` | 到 Broker 或某个对端的连接断了。 |
+| `refused` | `ErrRefused` | Broker 没有为该 Agent 和该对端持有已接受的 offer。 |
+| `busy` | `ErrBusy` | 未答复 offer 的数量已到上限，稍后再试。 |
 | `internal` | `ErrInternal` | 不属于以上各类的内部错误。 |
 
 请求已经写出之后结束、却没有收到 Broker 答复的发送匹配 `ErrDeliveryUnknown`，因为消息可能已经送达；不要盲目重发。请求写出之前 context 已经结束的发送返回 context 的错误，不发送任何消息。
@@ -130,7 +162,7 @@ SDK 不假定任何文件布局。`peers chat` 保存自己的文件，它的布
 
 ## 测试你的程序
 
-`pkg/peers/peerstest` 是 Broker 本机接口的公开假实现。它应答 SDK 发出的调用，让你的测试安排登记结果和投递，还提供辅助函数，得到一个足够短的本机 Unix socket 路径。它只供测试使用：任何包的测试文件都可以导入它，非测试文件不得导入。
+`pkg/peers/peerstest` 是 Broker 本机接口的公开假实现。它应答 SDK 发出的调用，让你的测试安排登记结果和投递，还提供辅助函数，得到一个足够短的本机 Unix socket 路径。它只供测试使用：任何包的测试文件都可以导入它，非测试文件不得导入。文件传输方面，它为 `GetFilePolicy` 提供 `FilePolicyAnswer` 和 `DefaultFilePolicy`，为 `ReportFileEvent` 提供 `FileEventAnswer`，并用 `FileRoute` 和 `NewFileRoute` 在一个测试服务器的两个 Agent 之间投递文件消息。
 
 ```go
 func TestBot(t *testing.T) {

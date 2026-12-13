@@ -82,6 +82,35 @@ for _, r := range results {
 
 Every call takes a context and the SDK adds no timeout of its own. Give `Send` at least 30 seconds, because the Broker's `send.request_timeout` is 20 seconds by default. `SendTopic` returns an error only when the topic name is empty or the listing fails, and sends nothing then; a topic you have not joined gives an empty result and no error. A per-recipient failure appears in that recipient's `SendResult`. While the agent is not registered, `Send`, `SendTopic`, `Join`, `JoinIf`, `Leave`, `LeaveJoined`, `ListAgents` and `ListTopics` fail fast with an error matching `ErrNotRegistered`, and nothing is queued. `Rename` and `SetStatus` still work then and take effect at the next registration; `Rename` refuses a non-compliant name locally. `Join`, `JoinIf` and `Leave` refuse an empty topic name locally with `invalid_argument`, because the agent has no default topic.
 
+## Send and receive files
+
+`SendFile` offers one regular file to another agent. It fetches the file policy from the Broker and checks the file's path before it returns, and returns the transfer in `TransferHashing`; hashing and the offer continue in the background. A program whose `Handler` also implements `FileHandler` learns of every transfer through `HandleFile` and accepts an incoming offer only by calling `AcceptFile`, which returns the receiving directory. `DeclineFile` refuses an offer, `CancelTransfer` ends a transfer, and `Transfers` lists the agent's active and finished transfers, newest first.
+
+```go
+type bot struct{ agent *peers.Agent }
+
+func (b *bot) Deliver(context.Context, peers.Message) peers.Outcome { return peers.Accepted }
+
+func (b *bot) HandleFile(ctx context.Context, e peers.FileEvent) {
+	switch e.Kind {
+	case peers.FileOffered:
+		dir, err := b.agent.AcceptFile(ctx, e.Transfer.OfferID)
+		if err != nil {
+			log.Print(err)
+			return
+		}
+		log.Printf("receiving to %s", dir)
+	case peers.FileReceived:
+		log.Printf("saved to %s", e.Transfer.LocalPath)
+	}
+	fmt.Print(e.Notice)
+}
+
+offer, err := agent.SendFile(ctx, "bob@workstation", "/home/me/report.pdf", peers.FileOptions{Note: "please review"})
+```
+
+The file policy comes from the Broker, and `ClientOptions.NeverSend` adds paths that no agent of the client sends. A received file is written to the receiving directory under a random name with mode `0600`. The offered name, path, mode and note are the sender's unverified claims, given for reference only; the size and SHA-256 are checked when the file arrives. Every offer waits for your `AcceptFile`, and without a `FileHandler` every offer that passes the policy is declined `not_supported`. Each `FileEvent` carries a `Notice` whose strings from the other side are quoted and marked unverified.
+
 ## Errors
 
 A Broker refusal comes back as `*peers.Error`, with a `Code`, the Broker's message and, for an error another Broker produced, that Broker's fingerprint. Match it with `errors.Is` against the sentinel of its code:
@@ -104,6 +133,9 @@ A Broker refusal comes back as `*peers.Error`, with a `Code`, the Broker's messa
 | `version_mismatch` | `ErrVersionMismatch` | The local interface version is incompatible. |
 | `quota_exceeded` | `ErrQuotaExceeded` | A limit on topics, agents or inbound messages is full. |
 | `relay_failed` | `ErrRelayFailed` | A pairing through a relay failed; `RelayReason` names the reason. |
+| `connection_lost` | `ErrConnectionLost` | The connection to the Broker or a peer was lost. |
+| `refused` | `ErrRefused` | The Broker holds no accepted offer for this agent and peer. |
+| `busy` | `ErrBusy` | A limit on open offers is full; try again later. |
 | `internal` | `ErrInternal` | An internal error not of the kinds above. |
 
 A send that ends after the request was written but without the Broker's answer matches `ErrDeliveryUnknown`, because the message may already have been delivered; do not resend it blindly. A send whose context has already ended before the request is written returns the context's error and sends nothing.
@@ -130,7 +162,7 @@ The SDK assumes no file layout. `peers chat` keeps its own files, and its layout
 
 ## Testing your program
 
-`pkg/peers/peerstest` is the public fake of the Broker's local interface. It answers the calls the SDK makes, lets your test script the registration outcome and the deliveries, and gives helpers for a socket path short enough for a Unix socket. It is a test-only package: any package's test files may import it, and no non-test file may.
+`pkg/peers/peerstest` is the public fake of the Broker's local interface. It answers the calls the SDK makes, lets your test script the registration outcome and the deliveries, and gives helpers for a socket path short enough for a Unix socket. It is a test-only package: any package's test files may import it, and no non-test file may. For file transfer it offers `FilePolicyAnswer` and `DefaultFilePolicy` for `GetFilePolicy`, `FileEventAnswer` for `ReportFileEvent`, and `FileRoute` with `NewFileRoute` to deliver file messages between two agents of one test server.
 
 ```go
 func TestBot(t *testing.T) {
