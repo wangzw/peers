@@ -99,8 +99,8 @@ The sending side MUST refuse a file that has more than one hard link when anothe
 `files.never_send` MUST default to `/proc`, `/sys`, `/dev`, `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.azure`, `~/.kube`, `~/.docker/config.json`, `~/.config/gcloud`, `~/.config/gh`, `~/.config/op`, `~/.netrc`, `~/.git-credentials`, `~/.npmrc`, `~/.pypirc`, `~/.cargo/credentials.toml`, `~/.password-store`, `~/.local/share/keyrings`, `~/.peers`, `~/.claude/.credentials.json`, `~/.codex/auth.json`, `/etc/peers`, `/var/lib/peers`, `/etc/shadow` and `/etc/ssh`, where `~` is the home directory of the sending adapter's account.
 
 - **Acceptance**: Without configuration, reading `files.never_send` gives exactly this list.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/file_config_test.go` `TestREQFileTransfer008_NeverSendDefault`
 
 ### REQ-file-transfer-009
 
@@ -427,8 +427,8 @@ The receiving side MUST refuse a receiving directory whose resolved path equals 
 `files.no_write_dirs` MUST default to `/etc`, `/usr`, `/bin`, `/sbin`, `/lib`, `/lib32`, `/lib64`, `/boot`, `/System`, `/Library`, `/private/etc`, `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config`, `~/.local`, `~/.bashrc.d`, `~/.zshrc.d`, `~/.ipython`, `~/.mozilla`, `~/.vscode`, `~/.cursor`, `~/.peers`, `~/.claude`, `~/.codex`, `~/Library/LaunchAgents`, and the components `.git`, `.claude`, `.github` and `site-packages`, where `~` is the home directory of the receiving adapter's account.
 
 - **Acceptance**: Without configuration, reading `files.no_write_dirs` gives exactly this list.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/file_config_test.go` `TestREQFileTransfer050_NoWriteDirsDefault`
 
 ### REQ-file-transfer-051
 
@@ -667,16 +667,16 @@ The user MUST be able to change `files.never_send` and to empty it.
 `files.offer_lifetime` MUST default to 30 minutes.
 
 - **Acceptance**: Without configuration, reading `files.offer_lifetime` gives 30 minutes.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/file_config_test.go` `TestREQFileTransfer080_OfferLifetimeDefault`
 
 ### REQ-file-transfer-081
 
 `files.resume_window` MUST default to 5 minutes.
 
 - **Acceptance**: Without configuration, reading `files.resume_window` gives 5 minutes.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/file_config_test.go` `TestREQFileTransfer081_ResumeWindowDefault`
 
 ### REQ-file-transfer-082
 
@@ -691,8 +691,8 @@ The user MUST be able to change `files.no_write_dirs` and to empty it.
 `files.receive_quota_mib` MUST default to 10240 and MUST accept only values from 1 to 1048576.
 
 - **Acceptance**: Without configuration, reading `files.receive_quota_mib` gives 10240; setting 1 and 1048576 succeeds, and setting 0 or 1048577 is refused.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/file_config_test.go` `TestREQFileTransfer083_ReceiveQuotaDefaultAndRange`
 
 ### REQ-file-transfer-084
 
@@ -715,8 +715,8 @@ A transfer that runs out of space on the receiving directory's volume MUST fail 
 `files.min_free_mib` MUST default to 1024.
 
 - **Acceptance**: Without configuration, reading `files.min_free_mib` gives 1024.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/file_config_test.go` `TestREQFileTransfer086_MinFreeDefault`
 
 ### REQ-file-transfer-087
 
@@ -731,8 +731,8 @@ A change of `files.bandwidth` MUST apply to the file-transfer connections alread
 `files.bandwidth` MUST default to 16 MiB/s.
 
 - **Acceptance**: Without configuration, reading `files.bandwidth` gives 16777216.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/file_config_test.go` `TestREQFileTransfer088_BandwidthDefault`
 
 ### REQ-file-transfer-089
 
@@ -859,8 +859,8 @@ While a file-transfer connection of a transfer is established, the transfer MUST
 `files.stall_timeout` MUST default to 2 minutes.
 
 - **Acceptance**: Without configuration, reading `files.stall_timeout` gives 2 minutes.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/file_config_test.go` `TestREQFileTransfer104_StallTimeoutDefault`
 
 ### REQ-file-transfer-105
 
