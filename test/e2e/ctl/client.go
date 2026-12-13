@@ -158,6 +158,12 @@ func (c *Client) WaitBroker(ctx context.Context, req BrokerWaitRequest) (BrokerW
 	return out, err
 }
 
+// SettleBroker stops the current Broker when it still runs and waits until the
+// account lock is free.
+func (c *Client) SettleBroker(ctx context.Context, req BrokerSettleRequest) error {
+	return c.do(ctx, "/v1/broker/settle", req, nil)
+}
+
 // BrokerLog returns the current Broker log, or every log so far.
 func (c *Client) BrokerLog(ctx context.Context, req BrokerLogRequest) (BrokerLogResult, error) {
 	var out BrokerLogResult

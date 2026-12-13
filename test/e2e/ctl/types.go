@@ -267,6 +267,14 @@ type BrokerWaitRequest struct {
 	BoundMS int64 `json:"bound_ms,omitempty"`
 }
 
+// BrokerSettleRequest stops the current Broker when it still runs and waits
+// until the account lock is free.
+type BrokerSettleRequest struct {
+	// BoundMS bounds the wait for the Broker to exit and then for the lock to be
+	// free; zero uses the agent's default.
+	BoundMS int64 `json:"bound_ms,omitempty"`
+}
+
 // BrokerWaitResult reports the Broker exit code.
 type BrokerWaitResult struct {
 	// ExitCode is the Broker's exit code.

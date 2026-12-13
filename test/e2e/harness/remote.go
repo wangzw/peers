@@ -3,6 +3,7 @@ package harness
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"syscall"
@@ -27,6 +28,7 @@ type oracleRemote interface {
 	hello(t testing.TB) *localpb.HelloResponse
 	listBrokers(t testing.TB) (*localpb.ListBrokersResponse, *localpb.ErrorDetail)
 	status(t testing.TB) (*localpb.StatusResponse, *localpb.ErrorDetail)
+	statusRaw(t testing.TB) (*localpb.StatusResponse, error)
 	getConfig(t testing.TB, key string) (*localpb.GetConfigResponse, *localpb.ErrorDetail)
 	audit(t testing.TB, since time.Time, limit uint32) ([]*localpb.AuditEvent, *localpb.ErrorDetail)
 	close()
@@ -77,6 +79,15 @@ func (r *remoteNode) stopBroker(tb testing.TB, sig syscall.Signal) int {
 		return -1
 	}
 	return res.ExitCode
+}
+
+func (r *remoteNode) releaseBroker(tb testing.TB) {
+	tb.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*brokerStopBound+5*time.Second)
+	defer cancel()
+	if err := r.client.SettleBroker(ctx, ctl.BrokerSettleRequest{BoundMS: brokerStopBound.Milliseconds()}); err != nil {
+		tb.Fatalf("harness: node %s: releasing the Broker: %v", r.name, err)
+	}
 }
 
 func (r *remoteNode) brokerPID(tb testing.TB) int {
@@ -590,6 +601,31 @@ func (o *remoteOracle) status(t testing.TB) (*localpb.StatusResponse, *localpb.E
 	return message, nil
 }
 
+// statusRaw is status but returns the error instead of failing the test, so a
+// caller polling through a Broker restart can retry.
+func (o *remoteOracle) statusRaw(t testing.TB) (*localpb.StatusResponse, error) {
+	t.Helper()
+	res, err := o.localRaw(t, ctl.LocalRequest{RPC: "status"})
+	if err != nil {
+		return nil, err
+	}
+	if len(res.ErrorDetail) > 0 {
+		detail := &localpb.ErrorDetail{}
+		if err := protojson.Unmarshal(res.ErrorDetail, detail); err != nil {
+			return nil, fmt.Errorf("harness: node %s: decoding an error detail: %w", o.name, err)
+		}
+		return nil, errors.New(detail.GetMessage())
+	}
+	if len(res.Response) == 0 {
+		return nil, fmt.Errorf("harness: node %s: the local interface returned no answer", o.name)
+	}
+	message := &localpb.StatusResponse{}
+	if err := protojson.Unmarshal(res.Response, message); err != nil {
+		return nil, fmt.Errorf("harness: node %s: decoding a status: %w", o.name, err)
+	}
+	return message, nil
+}
+
 func (o *remoteOracle) getConfig(t testing.TB, key string) (*localpb.GetConfigResponse, *localpb.ErrorDetail) {
 	t.Helper()
 	message := &localpb.GetConfigResponse{}
@@ -634,6 +670,15 @@ func (o *remoteOracle) local(t testing.TB, req ctl.LocalRequest) ctl.LocalResult
 		return ctl.LocalResult{}
 	}
 	return res
+}
+
+// localRaw is local but returns the control call's error instead of failing the
+// test.
+func (o *remoteOracle) localRaw(t testing.TB, req ctl.LocalRequest) (ctl.LocalResult, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), oracleBound)
+	defer cancel()
+	return o.client.Local(ctx, req)
 }
 
 func (o *remoteOracle) errorDetail(t testing.TB, res ctl.LocalResult) *localpb.ErrorDetail {

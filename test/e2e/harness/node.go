@@ -320,6 +320,41 @@ func (o *OracleClient) Status(t testing.TB) (*localpb.StatusResponse, *localpb.E
 	return resp, nil
 }
 
+// StatusRaw is Status but returns a transport error or a product error's text
+// instead of failing the test.
+func (o *OracleClient) StatusRaw(t testing.TB) (*localpb.StatusResponse, error) {
+	t.Helper()
+	if o.remote != nil {
+		return o.remote.statusRaw(t)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), oracleBound)
+	defer cancel()
+	resp, err := o.oracle.Status(ctx)
+	if detail := node.ErrorDetailOf(err); detail != nil {
+		return nil, errors.New(detail.GetMessage())
+	}
+	return resp, err
+}
+
+// EventuallyStatus polls Status until want accepts an answer or bound elapses,
+// retrying an error as a state, and returns the accepted answer. A bound shorter
+// than ToolCallWaitBound is raised to it. want reports success and a state for
+// the failure message.
+func (o *OracleClient) EventuallyStatus(t testing.TB, bound time.Duration, what string, want func(*localpb.StatusResponse) (bool, string)) *localpb.StatusResponse {
+	t.Helper()
+	bound = effectiveWaitBound(bound)
+	var got *localpb.StatusResponse
+	Eventually(t, bound, what, func() (bool, string) {
+		resp, err := o.StatusRaw(t)
+		if err != nil {
+			return false, err.Error()
+		}
+		got = resp
+		return want(resp)
+	})
+	return got
+}
+
 // GetConfig returns the configuration entry for key, or every entry when key
 // is empty.
 func (o *OracleClient) GetConfig(t testing.TB, key string) (*localpb.GetConfigResponse, *localpb.ErrorDetail) {
@@ -391,6 +426,7 @@ func (o *OracleClient) close() {
 type backend interface {
 	startBroker(t testing.TB, spec BrokerSpec) BrokerStart
 	stopBroker(t testing.TB, sig syscall.Signal) int
+	releaseBroker(t testing.TB)
 	brokerPID(t testing.TB) int
 	brokerLog(t testing.TB) []byte
 	startSession(t testing.TB, spec SessionSpec) *Session
@@ -443,6 +479,13 @@ func (n *Node) StartBroker(t testing.TB, spec BrokerSpec) BrokerStart {
 func (n *Node) StopBroker(t testing.TB, sig syscall.Signal) int {
 	t.Helper()
 	return n.impl.stopBroker(t, sig)
+}
+
+// ReleaseBroker stops the Broker the node started when one still runs and waits
+// until the account lock is free.
+func (n *Node) ReleaseBroker(t testing.TB) {
+	t.Helper()
+	n.impl.releaseBroker(t)
 }
 
 // BrokerPID returns the process id of the running Broker.

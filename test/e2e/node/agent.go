@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/sys/unix"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -924,6 +925,65 @@ func (a *Agent) WaitBroker(bound time.Duration) (int, error) {
 		return 0, err
 	}
 	return code, nil
+}
+
+// SettleBroker stops the Broker this node started when its process still runs,
+// waits for it to exit, and waits until the account lock is free. It returns an
+// error when the Broker does not exit or the lock stays held within bound.
+func (a *Agent) SettleBroker(bound time.Duration) error {
+	if bound <= 0 {
+		bound = agentBrokerStopBound
+	}
+	return Guard(func() {
+		a.mu.Lock()
+		broker := a.broker
+		a.mu.Unlock()
+		if broker != nil {
+			if err := broker.SendSignal(syscall.SIGTERM); err != nil && !errors.Is(err, ErrBrokerReaped) {
+				a.tb.Fatalf("%v", err)
+			}
+			if _, err := broker.Wait(bound); err != nil {
+				a.tb.Fatalf("%v", err)
+			}
+		}
+		paths := []string{filepath.Join(filepath.Dir(a.brokerSock), "broker.lock")}
+		deadline := time.Now().Add(bound)
+		for {
+			free, detail := AccountLockFree(paths)
+			if free {
+				return
+			}
+			if !time.Now().Before(deadline) {
+				a.tb.Fatalf("node: the account lock %s is still held after %s", detail, bound)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	})
+}
+
+// AccountLockFree reports whether no process holds the account lock at any of
+// paths. When one is held, detail names its path.
+func AccountLockFree(paths []string) (free bool, detail string) {
+	for _, path := range paths {
+		f, err := os.OpenFile(path, os.O_RDWR, 0)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return false, fmt.Sprintf("could not open %s: %v", path, err)
+		}
+		err = unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+		if err != nil {
+			_ = f.Close()
+			if errors.Is(err, unix.EWOULDBLOCK) {
+				return false, path
+			}
+			return false, fmt.Sprintf("could not probe %s: %v", path, err)
+		}
+		_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
+		_ = f.Close()
+	}
+	return true, ""
 }
 
 // BrokerLog returns the current Broker log, or every Broker log when all is

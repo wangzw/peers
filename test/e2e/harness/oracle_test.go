@@ -2,7 +2,9 @@ package harness
 
 import (
 	"context"
+	"encoding/json"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,8 +15,10 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protojson"
 
 	"github.com/wangzw/peers/pkg/peers/localpb"
+	"github.com/wangzw/peers/test/e2e/ctl"
 	"github.com/wangzw/peers/test/e2e/node"
 )
 
@@ -28,6 +32,34 @@ type fakeLocalServer struct {
 	events                []*localpb.AuditEvent
 	listBrokersCalls      int
 	blockListBrokersAfter int
+	statusErrs            int
+	statusCalls           int
+	statusResp            *localpb.StatusResponse
+}
+
+// Status fails the first statusErrs calls with the transport error a replaced
+// local service leaves, then answers statusResp.
+func (f *fakeLocalServer) Status(context.Context, *localpb.StatusRequest) (*localpb.StatusResponse, error) {
+	f.mu.Lock()
+	f.statusCalls++
+	n := f.statusCalls
+	errs := f.statusErrs
+	resp := f.statusResp
+	f.mu.Unlock()
+	if n <= errs {
+		return nil, status.Error(codes.Unavailable, "error reading from server: EOF")
+	}
+	if resp != nil {
+		return resp, nil
+	}
+	return &localpb.StatusResponse{}, nil
+}
+
+// statusCount returns how many Status calls the server has answered.
+func (f *fakeLocalServer) statusCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.statusCalls
 }
 
 // ListBrokers answers normally until blockListBrokersAfter calls, then hangs
@@ -244,6 +276,123 @@ func TestOracleGetConfigAndAudit(t *testing.T) {
 			t.Errorf("ErrorDetail.Code = %v, want %v", detail.GetCode(), localpb.ErrorCode_ERROR_CODE_NOT_FOUND)
 		}
 	})
+}
+
+// TestEventuallyStatusRetriesATransportError checks that a status poll retries
+// the closed connection a replaced local service leaves instead of failing on
+// the first one.
+func TestEventuallyStatusRetriesATransportError(t *testing.T) {
+	fake := &fakeLocalServer{
+		statusErrs: 2,
+		statusResp: &localpb.StatusResponse{Degraded: &localpb.DegradedState{
+			Level: localpb.DegradedLevel_DEGRADED_LEVEL_LOCAL_ONLY,
+		}},
+	}
+	oracle := newFakeOracleClient(t, fake)
+
+	got := oracle.EventuallyStatus(t, 5*time.Second, "the Broker answers after the handover", func(s *localpb.StatusResponse) (bool, string) {
+		if s.GetDegraded() == nil {
+			return false, "the answer is not degraded"
+		}
+		return true, ""
+	})
+	if got == nil || got.GetDegraded() == nil {
+		t.Fatalf("EventuallyStatus returned %v, want the degraded answer", got)
+	}
+	if calls := fake.statusCount(); calls < 3 {
+		t.Fatalf("EventuallyStatus made %d status calls, want at least 3: the two transport errors were not retried", calls)
+	}
+}
+
+// TestRemoteStatusRaw checks the container path of StatusRaw: a response
+// decodes, and a product error detail and a control error come back as errors
+// instead of failing the test.
+func TestRemoteStatusRaw(t *testing.T) {
+	respJSON, err := protojson.Marshal(&localpb.StatusResponse{Degraded: &localpb.DegradedState{
+		Level: localpb.DegradedLevel_DEGRADED_LEVEL_LOCAL_ONLY,
+	}})
+	if err != nil {
+		t.Fatalf("encoding a status: %v", err)
+	}
+	detailJSON, err := protojson.Marshal(&localpb.ErrorDetail{
+		Code:    localpb.ErrorCode_ERROR_CODE_BROKER_DEGRADED,
+		Message: "the Broker is degraded",
+	})
+	if err != nil {
+		t.Fatalf("encoding an error detail: %v", err)
+	}
+
+	cases := []struct {
+		name     string
+		envelope ctl.Envelope
+		wantErr  string
+	}{
+		{
+			name:     "a response decodes",
+			envelope: mustEnvelope(t, ctl.LocalResult{Response: respJSON}),
+		},
+		{
+			name:     "a product error detail becomes an error",
+			envelope: mustEnvelope(t, ctl.LocalResult{ErrorDetail: detailJSON}),
+			wantErr:  "the Broker is degraded",
+		},
+		{
+			name:     "a control error is returned",
+			envelope: ctl.Envelope{Error: "rpc error: code = Unavailable desc = error reading from server: EOF"},
+			wantErr:  "EOF",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			oracle := &OracleClient{remote: &remoteOracle{name: "fake", client: newFakeControlClient(t, tc.envelope)}}
+			resp, err := oracle.StatusRaw(t)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("StatusRaw error = %v, want it to contain %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("StatusRaw returned error %v, want a response", err)
+			}
+			if resp.GetDegraded() == nil {
+				t.Fatalf("StatusRaw returned %v, want the degraded status", resp)
+			}
+		})
+	}
+}
+
+func mustEnvelope(t *testing.T, result ctl.LocalResult) ctl.Envelope {
+	t.Helper()
+	data, err := json.Marshal(result)
+	if err != nil {
+		t.Fatalf("encoding a local result: %v", err)
+	}
+	return ctl.Envelope{OK: true, Result: data}
+}
+
+// newFakeControlClient returns a control client whose requests are answered with
+// envelope.
+func newFakeControlClient(t *testing.T, envelope ctl.Envelope) *ctl.Client {
+	t.Helper()
+	data, err := json.Marshal(envelope)
+	if err != nil {
+		t.Fatalf("encoding an envelope: %v", err)
+	}
+	socket := filepath.Join(newSocketTempDir(t, "ctl.sock"), "ctl.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatalf("listening on %s: %v", socket, err)
+	}
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(data)
+	})}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+	client := ctl.Dial(socket)
+	t.Cleanup(client.Close)
+	return client
 }
 
 // TestListBrokersWithinStallsAtTheWindowEnd checks that a consistency window

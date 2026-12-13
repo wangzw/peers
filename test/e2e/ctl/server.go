@@ -250,6 +250,16 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 		}
 		return BrokerWaitResult{ExitCode: code}, nil
 
+	case "/v1/broker/settle":
+		req, err := decode[BrokerSettleRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		if err := h.agent.SettleBroker(time.Duration(req.BoundMS) * time.Millisecond); err != nil {
+			return nil, err
+		}
+		return struct{}{}, nil
+
 	case "/v1/broker/log":
 		req, err := decode[BrokerLogRequest](body)
 		if err != nil {

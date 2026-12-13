@@ -1175,6 +1175,33 @@ func (l *localNode) stopBroker(tb testing.TB, sig syscall.Signal) int {
 	return code
 }
 
+func (l *localNode) releaseBroker(tb testing.TB) {
+	tb.Helper()
+	l.mu.Lock()
+	broker := l.broker
+	l.mu.Unlock()
+	if broker != nil {
+		l.stopBroker(tb, syscall.SIGTERM)
+	}
+	paths := l.accountLockPaths()
+	Eventually(tb, brokerStopBound, "node "+l.name+" releases the account lock", func() (bool, string) {
+		free, detail := node.AccountLockFree(paths)
+		if free {
+			return true, ""
+		}
+		return false, "the account lock " + detail + " is held"
+	})
+}
+
+func (l *localNode) accountLockPaths() []string {
+	uid := os.Geteuid()
+	preferred := filepath.Join(l.root, runtimeDirName(uid), "broker.lock")
+	if uid == 0 {
+		return []string{preferred}
+	}
+	return []string{preferred, filepath.Join(l.root, "fallback", strconv.Itoa(uid), "peers", "broker.lock")}
+}
+
 func (l *localNode) brokerPID(tb testing.TB) int {
 	tb.Helper()
 

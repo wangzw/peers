@@ -46,6 +46,23 @@ func TestDegradedRun(t *testing.T) {
 			t.Fatalf("the degraded Broker exited %d on SIGTERM, want 0", code)
 		}
 	}
+	// drHoldPort holds addr on hostA and registers a cleanup that releases it.
+	// The returned function releases it once, so a failure before the caller
+	// releases it does not leave the port held for the next subtest.
+	drHoldPort := func(t *testing.T, addr string) (release func()) {
+		t.Helper()
+		id := c.HoldPort(t, "hostA", addr)
+		released := false
+		release = func() {
+			if released {
+				return
+			}
+			released = true
+			c.ReleasePort(t, "hostA", id)
+		}
+		t.Cleanup(release)
+		return release
+	}
 	// drExec bounds every one-off command, so a Broker that stays in the
 	// foreground fails instead of hanging.
 	drExec := func(t *testing.T, argv []string, env map[string]string) harness.ExecResult {
@@ -58,22 +75,19 @@ func TestDegradedRun(t *testing.T) {
 	}
 	drWaitStatus := func(t *testing.T, what string, want func(*localpb.StatusResponse) bool, bound time.Duration) *localpb.StatusResponse {
 		t.Helper()
-		var got *localpb.StatusResponse
-		harness.EventuallyPoll(t, bound, what, func(time.Time) (bool, string) {
-			resp, detail := host.Oracle().Status(t)
-			if detail != nil {
-				return false, detail.GetMessage()
-			}
-			got = resp
+		// The Broker replaces the service on its local socket when it leaves
+		// diagnostics only for the full service or rebinds the socket, so a
+		// status call can read a closed connection.
+		return host.Oracle().EventuallyStatus(t, bound, what, func(resp *localpb.StatusResponse) (bool, string) {
 			if !want(resp) {
 				return false, fmt.Sprintf("degraded = %+v", resp.GetDegraded())
 			}
 			return true, ""
 		})
-		return got
 	}
 
 	t.Run("REQ-broker-config-056 foreground failures exit", func(t *testing.T) {
+		t.Cleanup(func() { host.ReleaseBroker(t) })
 		host.WriteConfig(t, "broker: [unclosed\n")
 		res := drExec(t, []string{brokerBin, "run"}, nil)
 		if res.ExitCode == 0 {
@@ -94,7 +108,7 @@ func TestDegradedRun(t *testing.T) {
 		drNoSocket(t)
 
 		host.WriteConfig(t, drConfig(":17443"))
-		held := c.HoldPort(t, "hostA", ":17443")
+		release := drHoldPort(t, ":17443")
 		res = drExec(t, []string{brokerBin, "run"}, nil)
 		if res.ExitCode != 4 {
 			t.Fatalf("the Broker exited %d with 17443 held, want 4: %s", res.ExitCode, res.Stderr)
@@ -103,7 +117,7 @@ func TestDegradedRun(t *testing.T) {
 			t.Fatalf("the last standard-error line is %q, want the unavailable listen address", last)
 		}
 		drNoSocket(t)
-		c.ReleasePort(t, "hostA", held)
+		release()
 
 		start := host.StartBroker(t, harness.BrokerSpec{})
 		if !start.Running {
@@ -123,6 +137,7 @@ func TestDegradedRun(t *testing.T) {
 	})
 
 	t.Run("REQ-broker-config-060 before-lock failures exit", func(t *testing.T) {
+		t.Cleanup(func() { host.ReleaseBroker(t) })
 		host.WriteConfig(t, drConfig(":17443"))
 		first := host.StartBroker(t, harness.BrokerSpec{})
 		if !first.Running {
@@ -137,7 +152,9 @@ func TestDegradedRun(t *testing.T) {
 	})
 
 	t.Run("REQ-broker-config-057 diagnostics entry and recovery", func(t *testing.T) {
+		t.Cleanup(func() { host.ReleaseBroker(t) })
 		drChmod(t, host, identity, "000")
+		t.Cleanup(func() { drChmod(t, host, identity, "600") })
 		host.WriteConfig(t, drConfig(":17443"))
 		start := host.StartBroker(t, harness.BrokerSpec{Args: []string{"--allow-degraded"}})
 		if !start.Running {
@@ -169,6 +186,7 @@ func TestDegradedRun(t *testing.T) {
 	})
 
 	t.Run("REQ-broker-config-059 diagnostics from the audit log", func(t *testing.T) {
+		t.Cleanup(func() { host.ReleaseBroker(t) })
 		if res := host.Exec(t, []string{"rm", "-f", audit}, nil); res.ExitCode != 0 {
 			t.Fatalf("removing the audit log: %s", res.Stderr)
 		}
@@ -286,6 +304,8 @@ func TestDegradedRun(t *testing.T) {
 
 	t.Run("REQ-broker-config-058 local only keeps local features", func(t *testing.T) {
 		hostB := c.Node("hostB")
+		t.Cleanup(func() { host.ReleaseBroker(t) })
+		t.Cleanup(func() { hostB.ReleaseBroker(t) })
 		aConfig := srConfig("broker:\n  listen: \":17443\"")
 		bConfig := srConfig()
 
@@ -314,8 +334,7 @@ func TestDegradedRun(t *testing.T) {
 		if code := host.StopBroker(t, syscall.SIGTERM); code != 0 {
 			t.Fatalf("hostA's healthy Broker exited %d", code)
 		}
-		held := c.HoldPort(t, "hostA", ":17443")
-		defer c.ReleasePort(t, "hostA", held)
+		drHoldPort(t, ":17443")
 		start := host.StartBroker(t, harness.BrokerSpec{ConfigYAML: aConfig, Args: []string{"--allow-degraded"}})
 		if !start.Running {
 			t.Fatalf("the local-only Broker did not answer: exit %d: %s", start.ExitCode, start.StderrLast)
@@ -450,8 +469,9 @@ func TestDegradedRun(t *testing.T) {
 	})
 
 	t.Run("REQ-broker-config-061 recovery listens on the new port", func(t *testing.T) {
+		t.Cleanup(func() { host.ReleaseBroker(t) })
 		host.WriteConfig(t, drConfig(":17443"))
-		held := c.HoldPort(t, "hostA", ":17443")
+		release := drHoldPort(t, ":17443")
 		start := host.StartBroker(t, harness.BrokerSpec{Args: []string{"--allow-degraded"}})
 		if !start.Running {
 			t.Fatalf("the local-only Broker did not answer: exit %d: %s", start.ExitCode, start.StderrLast)
@@ -475,13 +495,14 @@ func TestDegradedRun(t *testing.T) {
 		if res := host.Exec(t, []string{"kill", "-0", strconv.Itoa(start.PID)}, nil); res.ExitCode != 0 {
 			t.Fatalf("the Broker process %d did not survive recovery", start.PID)
 		}
-		c.ReleasePort(t, "hostA", held)
+		release()
 		drStop(t)
 	})
 
 	t.Run("REQ-broker-config-062 listen retry reaches the address", func(t *testing.T) {
+		t.Cleanup(func() { host.ReleaseBroker(t) })
 		host.WriteConfig(t, drConfig(":17443"))
-		held := c.HoldPort(t, "hostA", ":17443")
+		release := drHoldPort(t, ":17443")
 		start := host.StartBroker(t, harness.BrokerSpec{Args: []string{"--allow-degraded"}})
 		if !start.Running {
 			t.Fatalf("the local-only Broker did not answer: exit %d: %s", start.ExitCode, start.StderrLast)
@@ -491,7 +512,7 @@ func TestDegradedRun(t *testing.T) {
 				s.GetDegraded().GetLevel() == localpb.DegradedLevel_DEGRADED_LEVEL_LOCAL_ONLY
 		}, 10*time.Second)
 
-		c.ReleasePort(t, "hostA", held)
+		release()
 		addr := net.JoinHostPort(c.Addr("hostA", "net"), "17443")
 		harness.Eventually(t, 2*time.Minute, "hostB reaches 17443 after the port is released", func() (bool, string) {
 			if !c.TCPReachable(t, "hostB", addr, 2*time.Second) {

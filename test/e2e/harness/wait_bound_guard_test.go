@@ -429,7 +429,6 @@ var boundGuardExpectedSkips = []boundGuardSkipRecord{
 	boundGuardSkipAt("darwinservice/system/relay_test.go", "TestRelayUpdateLaunchd", "waitForNewRelayPID", 1, "the callback polls no statically resolvable tool"),                                          // relayPID reads the pid from launchctl print
 	boundGuardSkipAt("darwinservice/system/relay_test.go", "TestRelayUpdateLaunchd", "waitForRelayGone", 1, "the callback polls no statically resolvable tool"),                                            // relayPID reads the pid from launchctl print
 	boundGuardSkipAt("degraded_run_test.go", "TestDegradedRun", "EventuallyPoll", 1, "the callback polls no statically resolvable tool"),
-	boundGuardSkipAt("degraded_run_test.go", "TestDegradedRun", "EventuallyPoll", 2, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("degraded_run_test.go", "TestDegradedRun", "srWaitConnected", 1, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("degraded_run_test.go", "TestDegradedRun", "srWaitConnected", 2, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("degraded_run_test.go", "TestDegradedRun", "srWaitConnected", 3, "the callback polls no statically resolvable tool"),
@@ -482,6 +481,7 @@ var boundGuardExpectedSkips = []boundGuardSkipRecord{
 	boundGuardSkipAt("harness/wait_test.go", "TestCallUntilOKRetriesToolError", "CallUntilOK", 1, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("harness/wait_test.go", "TestEventuallyPollKeepsLongerBound", "EventuallyPoll", 1, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("harness/wait_test.go", "TestEventuallyPollLiftsBoundAndPassesDeadline", "EventuallyPoll", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("harness/oracle_test.go", "TestEventuallyStatusRetriesATransportError", "EventuallyStatus", 1, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("journey_collaborate_test.go", "TestJourneyCollaborateInTopic", "collabWaitPeer", 1, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("journey_collaborate_test.go", "TestJourneyCollaborateInTopic", "collabWaitPeer", 2, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("journey_human_test.go", "humanPairedHosts", "pairWaitOraclePeer", 1, "the callback polls no statically resolvable tool"),
