@@ -28,6 +28,8 @@ const (
 	RejectReason_REJECT_REASON_PROTOCOL_VERSION_INCOMPATIBLE RejectReason = 1
 	RejectReason_REJECT_REASON_NOT_A_PEER                    RejectReason = 2
 	RejectReason_REJECT_REASON_ROLE_MISMATCH                 RejectReason = 3
+	RejectReason_REJECT_REASON_REFUSED                       RejectReason = 4
+	RejectReason_REJECT_REASON_BUSY                          RejectReason = 5
 )
 
 // Enum value maps for RejectReason.
@@ -37,12 +39,16 @@ var (
 		1: "REJECT_REASON_PROTOCOL_VERSION_INCOMPATIBLE",
 		2: "REJECT_REASON_NOT_A_PEER",
 		3: "REJECT_REASON_ROLE_MISMATCH",
+		4: "REJECT_REASON_REFUSED",
+		5: "REJECT_REASON_BUSY",
 	}
 	RejectReason_value = map[string]int32{
 		"REJECT_REASON_UNSPECIFIED":                   0,
 		"REJECT_REASON_PROTOCOL_VERSION_INCOMPATIBLE": 1,
 		"REJECT_REASON_NOT_A_PEER":                    2,
 		"REJECT_REASON_ROLE_MISMATCH":                 3,
+		"REJECT_REASON_REFUSED":                       4,
+		"REJECT_REASON_BUSY":                          5,
 	}
 )
 
@@ -349,6 +355,50 @@ func (x *Unsupported) GetRequestKind() uint32 {
 	return 0
 }
 
+type DataOpen struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	OfferId       string                 `protobuf:"bytes,1,opt,name=offer_id,json=offerId,proto3" json:"offer_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DataOpen) Reset() {
+	*x = DataOpen{}
+	mi := &file_internal_link_linkpb_link_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DataOpen) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DataOpen) ProtoMessage() {}
+
+func (x *DataOpen) ProtoReflect() protoreflect.Message {
+	mi := &file_internal_link_linkpb_link_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DataOpen.ProtoReflect.Descriptor instead.
+func (*DataOpen) Descriptor() ([]byte, []int) {
+	return file_internal_link_linkpb_link_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *DataOpen) GetOfferId() string {
+	if x != nil {
+		return x.OfferId
+	}
+	return ""
+}
+
 type AdvertisedAddress struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Kind          string                 `protobuf:"bytes,1,opt,name=kind,proto3" json:"kind,omitempty"`
@@ -359,7 +409,7 @@ type AdvertisedAddress struct {
 
 func (x *AdvertisedAddress) Reset() {
 	*x = AdvertisedAddress{}
-	mi := &file_internal_link_linkpb_link_proto_msgTypes[5]
+	mi := &file_internal_link_linkpb_link_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -371,7 +421,7 @@ func (x *AdvertisedAddress) String() string {
 func (*AdvertisedAddress) ProtoMessage() {}
 
 func (x *AdvertisedAddress) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_link_linkpb_link_proto_msgTypes[5]
+	mi := &file_internal_link_linkpb_link_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -384,7 +434,7 @@ func (x *AdvertisedAddress) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AdvertisedAddress.ProtoReflect.Descriptor instead.
 func (*AdvertisedAddress) Descriptor() ([]byte, []int) {
-	return file_internal_link_linkpb_link_proto_rawDescGZIP(), []int{5}
+	return file_internal_link_linkpb_link_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *AdvertisedAddress) GetKind() string {
@@ -423,15 +473,19 @@ const file_internal_link_linkpb_link_proto_rawDesc = "" +
 	"\x06Reject\x12:\n" +
 	"\x06reason\x18\x01 \x01(\x0e2\".internal.link.linkpb.RejectReasonR\x06reason\"0\n" +
 	"\vUnsupported\x12!\n" +
-	"\frequest_kind\x18\x01 \x01(\rR\vrequestKind\";\n" +
+	"\frequest_kind\x18\x01 \x01(\rR\vrequestKind\"%\n" +
+	"\bDataOpen\x12\x19\n" +
+	"\boffer_id\x18\x01 \x01(\tR\aofferId\";\n" +
 	"\x11AdvertisedAddress\x12\x12\n" +
 	"\x04kind\x18\x01 \x01(\tR\x04kind\x12\x12\n" +
-	"\x04addr\x18\x02 \x01(\tR\x04addr*\x9d\x01\n" +
+	"\x04addr\x18\x02 \x01(\tR\x04addr*\xd0\x01\n" +
 	"\fRejectReason\x12\x1d\n" +
 	"\x19REJECT_REASON_UNSPECIFIED\x10\x00\x12/\n" +
 	"+REJECT_REASON_PROTOCOL_VERSION_INCOMPATIBLE\x10\x01\x12\x1c\n" +
 	"\x18REJECT_REASON_NOT_A_PEER\x10\x02\x12\x1f\n" +
-	"\x1bREJECT_REASON_ROLE_MISMATCH\x10\x032O\n" +
+	"\x1bREJECT_REASON_ROLE_MISMATCH\x10\x03\x12\x19\n" +
+	"\x15REJECT_REASON_REFUSED\x10\x04\x12\x16\n" +
+	"\x12REJECT_REASON_BUSY\x10\x052O\n" +
 	"\x04Link\x12G\n" +
 	"\aConnect\x12\x1b.internal.link.linkpb.Frame\x1a\x1b.internal.link.linkpb.Frame(\x010\x01B5Z3github.com/wangzw/peers/internal/link/linkpb;linkpbb\x06proto3"
 
@@ -448,7 +502,7 @@ func file_internal_link_linkpb_link_proto_rawDescGZIP() []byte {
 }
 
 var file_internal_link_linkpb_link_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_internal_link_linkpb_link_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
+var file_internal_link_linkpb_link_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
 var file_internal_link_linkpb_link_proto_goTypes = []any{
 	(RejectReason)(0),         // 0: internal.link.linkpb.RejectReason
 	(*Frame)(nil),             // 1: internal.link.linkpb.Frame
@@ -456,11 +510,12 @@ var file_internal_link_linkpb_link_proto_goTypes = []any{
 	(*PeerInfo)(nil),          // 3: internal.link.linkpb.PeerInfo
 	(*Reject)(nil),            // 4: internal.link.linkpb.Reject
 	(*Unsupported)(nil),       // 5: internal.link.linkpb.Unsupported
-	(*AdvertisedAddress)(nil), // 6: internal.link.linkpb.AdvertisedAddress
+	(*DataOpen)(nil),          // 6: internal.link.linkpb.DataOpen
+	(*AdvertisedAddress)(nil), // 7: internal.link.linkpb.AdvertisedAddress
 }
 var file_internal_link_linkpb_link_proto_depIdxs = []int32{
-	6, // 0: internal.link.linkpb.Hello.advertised_addresses:type_name -> internal.link.linkpb.AdvertisedAddress
-	6, // 1: internal.link.linkpb.PeerInfo.advertised_addresses:type_name -> internal.link.linkpb.AdvertisedAddress
+	7, // 0: internal.link.linkpb.Hello.advertised_addresses:type_name -> internal.link.linkpb.AdvertisedAddress
+	7, // 1: internal.link.linkpb.PeerInfo.advertised_addresses:type_name -> internal.link.linkpb.AdvertisedAddress
 	0, // 2: internal.link.linkpb.Reject.reason:type_name -> internal.link.linkpb.RejectReason
 	1, // 3: internal.link.linkpb.Link.Connect:input_type -> internal.link.linkpb.Frame
 	1, // 4: internal.link.linkpb.Link.Connect:output_type -> internal.link.linkpb.Frame
@@ -482,7 +537,7 @@ func file_internal_link_linkpb_link_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_internal_link_linkpb_link_proto_rawDesc), len(file_internal_link_linkpb_link_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   6,
+			NumMessages:   7,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

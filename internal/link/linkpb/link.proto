@@ -39,10 +39,16 @@ enum RejectReason {
   REJECT_REASON_PROTOCOL_VERSION_INCOMPATIBLE = 1;
   REJECT_REASON_NOT_A_PEER = 2;
   REJECT_REASON_ROLE_MISMATCH = 3;
+  REJECT_REASON_REFUSED = 4;
+  REJECT_REASON_BUSY = 5;
 }
 
 message Unsupported {
   uint32 request_kind = 1;
+}
+
+message DataOpen {
+  string offer_id = 1;
 }
 
 message AdvertisedAddress {
