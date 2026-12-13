@@ -34,6 +34,11 @@ func testBrokerRestart(t *testing.T, lang *language) {
 		return state.Phase == "registered" && state.UniqueAddress == first.UniqueAddress
 	}, 30*time.Second)
 	pollJoined(t, driver, "kept", 30*time.Second)
+	// The observer reconnects on its own too. Wait for it to register again
+	// before it lists the topic: a listing made while it is still reconnecting
+	// is refused with not_registered, and this wait still fails the scenario if
+	// the observer never comes back.
+	observer.Expect(func(ev lineproto.Event) bool { return ev.Event == "registered" && !ev.First }, 60*time.Second)
 	// Another driver lists the restored agent in the topic, so the rejoin
 	// reached the Broker rather than the SDK's own memory.
 	pollAgentIn(t, observer, "kept", func(entry agentListing) bool { return entry.address == again.Address }, 30*time.Second)
