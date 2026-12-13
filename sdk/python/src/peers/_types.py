@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
+from enum import StrEnum
 from typing import Protocol
 
 from ._errors import PeersError
@@ -88,6 +90,86 @@ class TopicList:
 
     joined: list[str] = field(default_factory=list)
     public: list[PublicTopic] = field(default_factory=list)
+
+
+class FileEventKind(StrEnum):
+    """The kind of a file-transfer event; each value is its lowercase word."""
+
+    OFFERED = "offered"
+    OFFER_SENT = "offer_sent"
+    ACCEPTED = "accepted"
+    DECLINED = "declined"
+    RECEIVED = "received"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+    EXPIRED = "expired"
+
+
+class TransferState(StrEnum):
+    """The state of one transfer; each value is its lowercase word."""
+
+    HASHING = "hashing"
+    OFFERED = "offered"
+    ACCEPTED = "accepted"
+    TRANSFERRING = "transferring"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    DECLINED = "declined"
+    CANCELLED = "cancelled"
+    EXPIRED = "expired"
+
+
+@dataclass(frozen=True)
+class FileOffer:
+    """What ``send_file`` returns: the offer id, delivery, size and state."""
+
+    offer_id: str
+    delivery: str
+    size: int
+    state: TransferState
+
+
+@dataclass(frozen=True)
+class Transfer:
+    """One transfer in an agent's list, active or finished."""
+
+    offer_id: str
+    peer: str
+    name: str
+    sha256: str
+    incoming: bool
+    size: int
+    bytes: int
+    state: TransferState
+    reason: str
+    local_path: str
+    security_warning: bool
+    # The delivery the offer chose: the sender's choice, or the receiver's
+    # offer's delivery.
+    delivery: str = ""
+    # When the transfer ended, or None while it is active.
+    ended: datetime | None = None
+
+
+@dataclass(frozen=True)
+class TransferList:
+    """The agent's incoming and outgoing transfers."""
+
+    incoming: list[Transfer] = field(default_factory=list)
+    outgoing: list[Transfer] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class FileEvent:
+    """One file-transfer event handed to a program's ``file_handler``."""
+
+    kind: FileEventKind
+    transfer: Transfer
+    notice: str
+
+
+FileHandler = Callable[[FileEvent], Awaitable[None] | None]
 
 
 @dataclass(frozen=True)
