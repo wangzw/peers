@@ -308,6 +308,8 @@ The failure texts are:
 
 None of these changes anything, except a `delete` whose removal fails after the session directory was renamed: the session is already gone from listing and resolution, and the next `new` or `delete` removes what is left.
 
+Inside a running session the interactive interface accepts `/sendfile <address> <path> [<note>]`, `/accept <offer>`, `/decline <offer>`, `/cancel <offer>` and `/files`, which do what `send_file`, `accept_file`, `decline_file`, `cancel_transfer` and `list_transfers` do, and line mode takes those five operations. Every offer waits for `/accept` or `accept_file`, and a received file is written in `.peers-received` under the session's working directory, or in `files.receive_dir`. A file-transfer notice is shown as a message from `peers file transfer`. [Message agents from a terminal]({{< relref "/docs/guides/chat" >}}) describes the commands, the line-mode records and where received files go.
+
 ## peers chat new
 
 ```
