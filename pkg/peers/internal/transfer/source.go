@@ -2,8 +2,11 @@ package transfer
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/user"
@@ -72,19 +75,28 @@ type Source struct {
 	delivery  string
 	note      string
 	stat      sourceStat
+	sha256    string
+	blocks    [][sha256.Size]byte
+	inline    []byte
 }
 
-// OpenSource makes the path absolute, follows every link, opens the result and
-// runs the sending checks of design-sdk-transfer.md "Sending" steps 2 to 6.
+// OpenSource makes the path absolute, checks it against the never-send list,
+// opens the resolved file without opening a device or FIFO for reading, and
+// returns it ready for hashing.
 func OpenSource(ctx context.Context, p Policy, r SourceRequest) (*Source, error) {
 	abs, err := absolutePath(r.Path, r.WorkDir)
 	if err != nil {
 		return nil, openError(r.Path, err)
 	}
-	if err := pathLengthError(abs); err != nil {
+	h, err := currentHomes()
+	if err != nil {
+		return nil, openError(abs, err)
+	}
+	entries := effectiveNeverSend(p, r.NeverSend)
+	if err := refuseNeverSendBeforeOpen(r, entries, h, abs); err != nil {
 		return nil, err
 	}
-	if err := noteLengthError(r.Note); err != nil {
+	if err := pathLengthError(abs); err != nil {
 		return nil, err
 	}
 
@@ -97,16 +109,9 @@ func OpenSource(ctx context.Context, p Policy, r SourceRequest) (*Source, error)
 		pathType = "symlink"
 	}
 
-	resolved, err := filepath.EvalSymlinks(abs)
-	if err != nil {
-		return nil, openError(abs, err)
-	}
-	f, err := os.OpenFile(resolved, sourceOpenFlags, 0)
-	if err != nil {
-		if kind := specialKind(resolved); kind != "" {
-			return nil, kindError(abs, kind)
-		}
-		return nil, openError(abs, err)
+	f, info, openErr := openSourceFile(abs)
+	if openErr != nil {
+		return nil, openErr
 	}
 	ok := false
 	defer func() {
@@ -120,13 +125,6 @@ func OpenSource(ctx context.Context, p Policy, r SourceRequest) (*Source, error)
 		return nil, openError(abs, err)
 	}
 	if err := pathLengthError(realPath); err != nil {
-		return nil, err
-	}
-	info, err := f.Stat()
-	if err != nil {
-		return nil, openError(abs, err)
-	}
-	if err := checkKind(int(f.Fd()), abs, info); err != nil {
 		return nil, err
 	}
 	id, err := statOf(info)
@@ -147,30 +145,30 @@ func OpenSource(ctx context.Context, p Policy, r SourceRequest) (*Source, error)
 		modified:  time.Unix(id.mtime.Sec, id.mtime.Nsec).UTC().Format(time.RFC3339),
 		mediaType: guessMediaType(filepath.Base(abs)),
 		delivery:  deliveryOf(uint64(info.Size())),
-		note:      r.Note,
 		stat:      id,
 	}
 
-	h, err := currentHomes()
-	if err != nil {
-		return nil, openError(abs, err)
-	}
-	m := newEntryMatcher(effectiveNeverSend(p, r.NeverSend), h, volumeCaseInsensitive(int(f.Fd())))
-	if entry, hit := m.match(abs); hit {
-		return nil, s.refuseSend(r, abs, entry)
-	}
-	if entry, hit := m.match(realPath); hit {
-		return nil, s.refuseSend(r, realPath, entry)
+	m := newEntryMatcher(entries, h, volumeCaseInsensitive(int(f.Fd())))
+	if entry, candidate, hit := m.matchAny(abs, resolveDirs(abs), realPath); hit {
+		return nil, s.refuseSend(r, realPath, candidate, entry)
 	}
 	if id.nlink > 1 {
-		if entry, hit := m.hardLinkMatches(id.dev, id.ino, r.Log); hit {
-			return nil, s.refuseSend(r, realPath, entry)
+		if entry, link, hit := m.hardLinkMatches(id.dev, id.ino, r.Log); hit {
+			return nil, s.refuseSend(r, realPath, link, entry)
 		}
 	}
 
 	if rule, valid := checkComponent(s.name); !valid {
 		return nil, nameRefusal(abs, rule)
 	}
+	if err := sizeLimitError(abs, s.size); err != nil {
+		return nil, err
+	}
+	note := replaceInvalid(r.Note)
+	if err := noteLengthError(note); err != nil {
+		return nil, err
+	}
+	s.note = note
 	if err := offerSizeError(s.baseOffer()); err != nil {
 		return nil, err
 	}
@@ -182,14 +180,188 @@ func OpenSource(ctx context.Context, p Policy, r SourceRequest) (*Source, error)
 // Close closes the open descriptor.
 func (s *Source) Close() error { return s.f.Close() }
 
+// ErrSourceChanged reports a file that changed after it was offered.
+var ErrSourceChanged = errors.New("transfer: source changed")
+
+// Hash records the descriptor's identity and hashes the file from the
+// descriptor. An inline file is held whole in memory; a channel file keeps one
+// SHA-256 per BlockSize block. Hash stops when ctx ends.
+func (s *Source) Hash(ctx context.Context) error {
+	info, err := s.f.Stat()
+	if err != nil {
+		return err
+	}
+	id, err := statOf(info)
+	if err != nil {
+		return err
+	}
+	s.stat = id
+	s.size = uint64(id.size)
+	s.mode = id.mode
+	s.uid = id.uid
+	s.owner = ownerName(id.uid)
+	s.modified = time.Unix(id.mtime.Sec, id.mtime.Nsec).UTC().Format(time.RFC3339)
+	s.delivery = deliveryOf(s.size)
+	if err := sizeLimitError(s.path, s.size); err != nil {
+		return err
+	}
+
+	if s.size <= InlineMax {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		buf := make([]byte, int(s.size))
+		n, err := s.f.ReadAt(buf, 0)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return err
+		}
+		if uint64(n) != s.size {
+			return ErrSourceChanged
+		}
+		s.inline = buf
+		sum := sha256.Sum256(buf)
+		s.sha256 = hex.EncodeToString(sum[:])
+		return nil
+	}
+
+	whole := sha256.New()
+	block := make([]byte, BlockSize)
+	s.blocks = nil
+	for off := int64(0); off < int64(s.size); off += BlockSize {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		want := BlockSize
+		if remaining := int64(s.size) - off; remaining < int64(want) {
+			want = int(remaining)
+		}
+		n, err := s.f.ReadAt(block[:want], off)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return err
+		}
+		if n != want {
+			return ErrSourceChanged
+		}
+		s.blocks = append(s.blocks, sha256.Sum256(block[:n]))
+		whole.Write(block[:n])
+	}
+	s.sha256 = hex.EncodeToString(whole.Sum(nil))
+	return nil
+}
+
+// Offer returns the offer with every member but key and expires_in_ms.
+func (s *Source) Offer() *localpb.FileOffer {
+	offer := s.baseOffer()
+	offer.Sha256 = s.sha256
+	return offer
+}
+
+// Inline returns the hashed buffer of an inline delivery, nil otherwise.
+func (s *Source) Inline() []byte { return s.inline }
+
+// Unchanged returns ErrSourceChanged when the descriptor's device, inode, size,
+// modification time or change time differ from the hashed ones. The pinned
+// descriptor is never looked up again by name.
+func (s *Source) Unchanged() error {
+	info, err := s.f.Stat()
+	if err != nil {
+		return err
+	}
+	id, err := statOf(info)
+	if err != nil {
+		return err
+	}
+	if id.dev != s.stat.dev || id.ino != s.stat.ino || id.size != s.stat.size ||
+		id.mtime != s.stat.mtime || id.ctime != s.stat.ctime {
+		return ErrSourceChanged
+	}
+	return nil
+}
+
+// ReadBlock reads one block at off from the kept descriptor and checks it
+// against its block hash. A changed source or block returns ErrSourceChanged
+// and none of the block's bytes.
+func (s *Source) ReadBlock(off int64, p []byte) (int, error) {
+	if err := s.Unchanged(); err != nil {
+		return 0, err
+	}
+	if off < 0 || uint64(off) >= s.size {
+		return 0, io.EOF
+	}
+	if off%BlockSize != 0 {
+		return 0, fmt.Errorf("transfer: read at offset %d is not block-aligned", off)
+	}
+	index := int(off / BlockSize)
+	if index >= len(s.blocks) {
+		return 0, ErrSourceChanged
+	}
+	want := BlockSize
+	if remaining := int64(s.size) - off; remaining < int64(want) {
+		want = int(remaining)
+	}
+	if len(p) < want {
+		return 0, fmt.Errorf("transfer: a %d-byte buffer cannot hold the %d-byte block", len(p), want)
+	}
+	n, err := s.f.ReadAt(p[:want], off)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return n, err
+	}
+	if n != want {
+		return 0, ErrSourceChanged
+	}
+	if sha256.Sum256(p[:n]) != s.blocks[index] {
+		return 0, ErrSourceChanged
+	}
+	return n, nil
+}
+
 // refuseSend reports a refused send and returns its error.
-func (s *Source) refuseSend(r SourceRequest, path, entry string) *Error {
+func (s *Source) refuseSend(r SourceRequest, detail, path, entry string) *Error {
+	return refuseSendError(r, detail, path, entry)
+}
+
+// refuseSendError reports a refused send and returns its error. The detail is
+// the resolved path with each invalid byte replaced by U+FFFD, cut to
+// maxReportDetailBytes on a character boundary.
+func refuseSendError(r SourceRequest, detail, path, entry string) *Error {
 	if r.Report != nil {
-		r.Report(localpb.AuditEventKind_AUDIT_EVENT_KIND_FILE_SEND_REFUSED, cutUTF8(s.realPath, maxReportDetailBytes))
+		r.Report(localpb.AuditEventKind_AUDIT_EVENT_KIND_FILE_SEND_REFUSED,
+			cutUTF8(replaceInvalid(detail), maxReportDetailBytes))
 	}
 	return &Error{
 		Code: "invalid_argument",
-		Text: fmt.Sprintf("%s is under the never-send entry %s", quotePath(path), entry),
+		Text: fmt.Sprintf("%s is under the never-send entry %s", quotePath(path), quotePath(entry)),
+	}
+}
+
+// refuseNeverSendBeforeOpen checks the given path and its resolved directory
+// components against the entries before the file is opened, so a never-send hit
+// is reported before the length checks.
+func refuseNeverSendBeforeOpen(r SourceRequest, entries []string, h homes, abs string) *Error {
+	m := newEntryMatcher(entries, h, volumeCaseInsensitiveDir(filepath.Dir(abs)))
+	entry, candidate, hit := m.matchAny(abs, resolveDirs(abs))
+	if !hit {
+		return nil
+	}
+	detail := resolveDirs(abs)
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		detail = resolved
+	}
+	return refuseSendError(r, detail, candidate, entry)
+}
+
+// maxOfferSize is the largest file an offer can carry.
+const maxOfferSize = 1<<53 - 1
+
+// sizeLimitError returns the error a file larger than maxOfferSize gets, before
+// any byte is read.
+func sizeLimitError(path string, size uint64) *Error {
+	if size <= maxOfferSize {
+		return nil
+	}
+	return &Error{
+		Code: "invalid_argument",
+		Text: fmt.Sprintf("%s is larger than %d bytes", quotePath(path), uint64(maxOfferSize)),
 	}
 }
 
@@ -218,8 +390,7 @@ func (s *Source) baseOffer() *localpb.FileOffer {
 }
 
 // offerSizeError returns the error an offer whose encoded data part exceeds
-// MaxDataPartBytes gets. Within the path and note limits no accepted offer
-// reaches it; it is a defensive bound.
+// MaxDataPartBytes gets.
 func offerSizeError(offer *localpb.FileOffer) *Error {
 	offer.Sha256 = strings.Repeat("0", 64)
 	if offer.Delivery == deliveryChannel {
@@ -247,22 +418,20 @@ func deliveryOf(size uint64) string {
 	return deliveryChannel
 }
 
-// absolutePath makes path absolute: a leading `~/` expands to the adapter
-// account's home, and a relative path resolves against workDir.
+// absolutePath makes path absolute without lexical cleaning: a leading `~/`
+// expands to the adapter account's home, and a relative path, `~` alone
+// included, is joined to workDir. The kernel resolves `..` and a trailing
+// slash.
 func absolutePath(path, workDir string) (string, error) {
 	if path == "" {
 		return "", errors.New("the path is empty")
 	}
-	if path == "~" || strings.HasPrefix(path, "~/") {
+	if strings.HasPrefix(path, "~/") {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return "", err
 		}
-		if path == "~" {
-			path = home
-		} else {
-			path = filepath.Join(home, path[2:])
-		}
+		path = joinRaw(home, path[2:])
 	}
 	if !filepath.IsAbs(path) {
 		if workDir == "" {
@@ -272,51 +441,28 @@ func absolutePath(path, workDir string) (string, error) {
 			}
 			workDir = wd
 		}
-		path = filepath.Join(workDir, path)
+		path = joinRaw(workDir, path)
 	}
-	return filepath.Clean(path), nil
+	return path, nil
 }
 
-// checkKind refuses a path that is not a regular file, with the kind's text.
-func checkKind(fd int, path string, info os.FileInfo) *Error {
-	if info.Mode().IsRegular() {
-		if pseudo, err := isPseudoFileSystem(fd); err == nil && pseudo {
-			return kindError(path, "file on a pseudo file system")
-		}
-		return nil
+// joinRaw joins dir and name with one separator and no lexical cleaning.
+func joinRaw(dir, name string) string {
+	if dir == "" {
+		return name
 	}
-	switch {
-	case info.IsDir():
-		return &Error{
-			Code: "invalid_argument",
-			Text: fmt.Sprintf("%s is a directory; pack it into one file first", quotePath(path)),
-		}
-	case info.Mode()&os.ModeDevice != 0:
-		return kindError(path, "device")
-	case info.Mode()&os.ModeNamedPipe != 0:
-		return kindError(path, "FIFO")
-	case info.Mode()&os.ModeSocket != 0:
-		return kindError(path, "socket")
+	if strings.HasSuffix(dir, string(filepath.Separator)) {
+		return dir + name
 	}
-	return kindError(path, "device")
+	return dir + string(filepath.Separator) + name
 }
 
-// specialKind returns the kind of a path that refuses to open, or "" when the
-// path is not one of the special kinds.
-func specialKind(path string) string {
-	info, err := os.Lstat(path)
-	if err != nil {
-		return ""
+// directoryError returns the error a directory path gets.
+func directoryError(path string) *Error {
+	return &Error{
+		Code: "invalid_argument",
+		Text: fmt.Sprintf("%s is a directory; pack it into one file first", quotePath(path)),
 	}
-	switch {
-	case info.Mode()&os.ModeSocket != 0:
-		return "socket"
-	case info.Mode()&os.ModeNamedPipe != 0:
-		return "FIFO"
-	case info.Mode()&os.ModeDevice != 0:
-		return "device"
-	}
-	return ""
 }
 
 // kindError returns the error a non-regular file gets.
@@ -346,14 +492,29 @@ func causeOf(err error) error {
 	return err
 }
 
-// ownerName returns the account name of uid, empty when the lookup fails or the
-// name is longer than MaxOwnerBytes.
-func ownerName(uid uint32) string {
+// usernameOf returns the account name of uid; it is a variable so a test can
+// supply a non-UTF-8 name.
+var usernameOf = func(uid uint32) (string, error) {
 	u, err := user.LookupId(strconv.FormatUint(uint64(uid), 10))
-	if err != nil || len(u.Username) > MaxOwnerBytes {
+	if err != nil {
+		return "", err
+	}
+	return u.Username, nil
+}
+
+// ownerName returns the account name of uid with each invalid byte replaced by
+// U+FFFD, empty when the lookup fails or the replaced name is longer than
+// MaxOwnerBytes.
+func ownerName(uid uint32) string {
+	name, err := usernameOf(uid)
+	if err != nil {
 		return ""
 	}
-	return u.Username
+	name = replaceInvalid(name)
+	if len(name) > MaxOwnerBytes {
+		return ""
+	}
+	return name
 }
 
 // cutUTF8 cuts s to at most max bytes on a character boundary.
