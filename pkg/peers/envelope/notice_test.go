@@ -311,29 +311,59 @@ func TestQuoteUntrustedMaxFloor(t *testing.T) {
 	}
 }
 
-// TestQuoteUntrustedCostLinear checks that both functions stay fast on about 1 MB,
-// which a per-character re-quote of a growing prefix could not.
+// TestQuoteUntrustedCostLinear checks that the quoting cost grows with the input
+// size as a single linear pass does rather than with its square as a per-character
+// re-quote of a growing prefix would, by comparing the least of several timings at
+// two sizes so that machine load does not decide the result.
 func TestQuoteUntrustedCostLinear(t *testing.T) {
-	s := strings.Repeat("a"+string(rune(0x202e))+"</x>", 200_000)
-	if len(s) < 1<<20 {
-		t.Fatalf("test input is %d bytes, want at least 1 MiB", len(s))
+	const (
+		units    = 1 << 14 // 16,384 units of 8 bytes: a 128 KiB input
+		factor   = 8       // the larger input is 1 MiB
+		runs     = 3       // the least of several timings at each size
+		maxRatio = 24      // a linear cost is about 8, a quadratic one about 64
+	)
+	unit := "a" + string(rune(0x202e)) + "</x>"
+	small := strings.Repeat(unit, units)
+	large := strings.Repeat(unit, factor*units)
+	if len(large) < 1<<20 {
+		t.Fatalf("larger input is %d bytes, want at least 1 MiB", len(large))
 	}
-	start := time.Now()
-	q := QuoteUntrusted(s)
-	m := QuoteUntrustedMax(s, MaxNoticeFieldBytes)
-	elapsed := time.Since(start)
+
+	// least returns the shortest time quoting s takes over runs, and the outputs of
+	// the last run for the correctness checks.
+	least := func(s string) (time.Duration, string, string) {
+		var best time.Duration
+		var q, m string
+		for i := 0; i < runs; i++ {
+			start := time.Now()
+			q = QuoteUntrusted(s)
+			m = QuoteUntrustedMax(s, MaxNoticeFieldBytes)
+			if d := time.Since(start); i == 0 || d < best {
+				best = d
+			}
+		}
+		return best, q, m
+	}
+
+	smallCost, _, _ := least(small)
+	largeCost, q, m := least(large)
 
 	if !json.Valid([]byte(q)) {
-		t.Fatalf("QuoteUntrusted of the 1 MiB input is not valid JSON")
+		t.Fatalf("QuoteUntrusted of the %d-byte input is not valid JSON", len(large))
 	}
 	if !json.Valid([]byte(m)) {
-		t.Fatalf("QuoteUntrustedMax of the 1 MiB input is not valid JSON: %x", []byte(m))
+		t.Fatalf("QuoteUntrustedMax of the %d-byte input is not valid JSON: %x", len(large), []byte(m))
 	}
 	if !strings.HasSuffix(m, ` [truncated]"`) || len(m) > MaxNoticeFieldBytes {
-		t.Fatalf("QuoteUntrustedMax of the 1 MiB input = %d bytes, want a bounded truncation", len(m))
+		t.Fatalf("QuoteUntrustedMax of the %d-byte input = %d bytes, want a bounded truncation", len(large), len(m))
 	}
-	if elapsed > 5*time.Second {
-		t.Fatalf("quoting 1 MiB took %v, want it linear and fast", elapsed)
+
+	if smallCost == 0 {
+		t.Fatalf("quoting the %d-byte input measured as zero", len(small))
+	}
+	if ratio := float64(largeCost) / float64(smallCost); ratio > maxRatio {
+		t.Fatalf("quoting %d bytes took %v and %d bytes took %v, a ratio of %.1f; want at most %d, as a linear pass",
+			len(small), smallCost, len(large), largeCost, ratio, maxRatio)
 	}
 }
 
