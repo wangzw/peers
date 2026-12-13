@@ -110,6 +110,16 @@ Broker 监视 `relays.yaml` 的方式与监视配置文件相同。手工修改�
 | `log.audit_keep` | 整数 | `5` | 审计文件旁保留的轮转代数。取值 1 至 100。修改从下一次写入起生效。 | 可以 |
 | `update.check` | 布尔 | `true` | Broker 是否周期检查 GitHub 上是否有更新的正式发布版本。为 `false` 时不发出检查请求。 | 可以 |
 | `update.check_interval` | 时长 | `24h` | Broker 检查新版本的间隔。下限为 `1h`。 | 可以 |
+| `files.receive_dir` | 字符串 | 空 | 文件传输的接收目录。空值表示接收方适配器工作目录下的 `.peers-received`；相对路径按该工作目录解析。 | 可以 |
+| `files.receive_quota_mib` | 整数 | `10240` | 直接位于接收目录中的普通文件合计的 MiB 上限。普通文件按已分配大小计；已接受传输的部分文件在报出大小更大时按报出大小计。取值 1 至 1048576。 | 可以 |
+| `files.min_free_mib` | 整数 | `1024` | 收到一个文件后，接收目录所在文件系统必须保留的可用空间，单位 MiB。取 0 或更大。 | 可以 |
+| `files.no_write_dirs` | 字符串列表 | `[/etc, /usr, /bin, /sbin, /lib, /lib32, /lib64, /boot, /System, /Library, /private/etc, ~/.ssh, ~/.gnupg, ~/.aws, ~/.config, ~/.local, ~/.bashrc.d, ~/.zshrc.d, ~/.ipython, ~/.mozilla, ~/.vscode, ~/.cursor, ~/.peers, ~/.claude, ~/.codex, ~/Library/LaunchAgents, .git, .claude, .github, site-packages]` | 接收目录不得位于其中或之下的目录。每项为绝对路径、`~/` 路径，或不含 `/` 的一个目录组成部分。 | 可以 |
+| `files.never_send` | 字符串列表 | `[/proc, /sys, /dev, ~/.ssh, ~/.gnupg, ~/.aws, ~/.azure, ~/.kube, ~/.docker/config.json, ~/.config/gcloud, ~/.config/gh, ~/.config/op, ~/.netrc, ~/.git-credentials, ~/.npmrc, ~/.pypirc, ~/.cargo/credentials.toml, ~/.password-store, ~/.local/share/keyrings, ~/.peers, ~/.claude/.credentials.json, ~/.codex/auth.json, /etc/peers, /var/lib/peers, /etc/shadow, /etc/ssh]` | 永不发送的路径，其下内容同样不发送。每项为绝对路径或 `~/` 路径。 | 可以 |
+| `files.accept_from` | 字符串列表 | `['*']` | 其 offer 能到达接收方 Agent 的发送方；Broker 对每个 offer 求值，通过者仍要等 Agent 接受。 | 可以 |
+| `files.offer_lifetime` | 时长 | `30m` | 发出的或持有的 offer 的有效期。必须大于零。 | 可以 |
+| `files.resume_window` | 时长 | `5m` | 已接受的传输在最后一次已验证进展之后（此前则为接受之后）能存活多久。必须大于零。 | 可以 |
+| `files.stall_timeout` | 时长 | `2m` | 已接受传输的已验证偏移可以多久不变，超过即以 `connection_lost` 失败。必须大于零。 | 可以 |
+| `files.bandwidth` | 整数 | `16777216` | 本 Broker 为每条文件传输连接的每个方向转发的字节数/秒。至少 1。 | 可以 |
 
 更新检查会访问 GitHub。[安全模型]({{< relref "docs/security" >}})说明它发送什么、接收什么。`peers update` 也访问 GitHub，但只在你运行它时。
 
@@ -120,7 +130,8 @@ Broker 监视 `relays.yaml` 的方式与监视配置文件相同。手工修改�
 ## 类型与约束
 
 - 时长写成 Go 时长语法，例如 `10m`、`500ms`、`1s` 或 `1h30m`。时长必须大于零，`link.direct_probe_interval` 例外，可以取 `0` 关闭直连探测。
-- 整数必须大于零，`send.link_retries` 和 `send.inbox_retries` 例外，可以取 `0`；审计键也例外：`log.audit_max_mib` 接受 0 至 1024，取 `0` 关闭轮转；`log.audit_keep` 接受 1 至 100。
+- 整数必须大于零，`send.link_retries` 和 `send.inbox_retries` 例外，可以取 `0`；审计键也例外：`log.audit_max_mib` 接受 0 至 1024，取 `0` 关闭轮转；`log.audit_keep` 接受 1 至 100。`files.min_free_mib` 接受 0 或更大；`files.receive_quota_mib` 接受 1 至 1048576；`files.bandwidth` 至少为 1。
+- `files.no_write_dirs` 与 `files.never_send` 的每项是绝对路径或 `~/` 路径，`files.no_write_dirs` 还接受不含 `/` 的一个目录组成部分，例如 `.git`。`files.accept_from` 的一项写作 `name [<id>]@<fingerprint>`、`*@<fingerprint>`（某个 Broker 的全部 Agent）或 `*`（全部发送方），其中 `<id>` 为 6 至 64 个小写十六进制数字，`<fingerprint>` 为完整指纹或其 12 至 64 位前缀。列表中以 `*` 开头的条目必须加引号，例如 `['*']` 或 `['*@<fingerprint>']`。三个列表都可以为空。
 - `link.reconnect_max` 不得小于 `link.reconnect_min`；`link.keepalive_timeout` 必须小于 `link.keepalive_interval`。修改其中一对里的一个键时，会与另一个一起校验。
 - `broker.listen` 写作 `host:port`、`:port` 或 `[v6]:port`，端口为 1 至 65535。修改为另一个值时，系统会先探测该地址，无法绑定的地址会被拒绝。系统级 Broker 的端口小于 1024 时，只有在配置文件只能由 root 写时才生效。配置文件可被组或其他人写入时，前台运行的 Broker 会拒绝启动，作为服务运行的 Broker 会进入仅本机降级；执行 `chmod g-w <path>`，或把端口改为不小于 1024，即可恢复。root 经 `set_config` 或 `peers-broker config set` 把端口设为小于 1024 时，配置文件可被 root 以外的账户写入则请求被拒绝，错误说明文件必须具备的条件，并给出同样的两种办法。调用者不是 root 时一律拒绝，报错为 `changing broker.listen to a port below 1024 requires root`。启动或热加载被拒绝时，提示会写出文件中当前的 `broker.listen` 取值，要求 root 先核对该值是不是自己想要的，再收紧权限，因为能写这个文件的账户可能已经改过它。这条规则见[以配置文件权限管理 Broker]({{< relref "management-permissions.md" >}}#管理组)。
 - `broker.advertise` 与 `broker.advertise_extra` 要求有监听地址；只有端口的 `broker.advertise` 还要求监听本机全部地址。两者的主机部分是 IP 地址或域名：IP 地址不能是通配地址，IPv6 地址写在方括号里、不带 zone；域名按 `.` 分成的每段 1 至 63 字节，只含 ASCII 字母、数字、`-` 和 `_`，不以 `-` 开头或结尾，总长不超过 253 字节，最多带一个结尾的点。不符合这条规则的值使配置加载失败，`set_config` 与 `peers-broker config set` 也同样拒绝，报错形如 `invalid value: <key>: host "<host>" is not a valid host name`；IPv6 地址未加方括号时报 `invalid value: <key>: IPv6 addresses must be written in brackets`。其中 `<key>` 是所设的键，即 `broker.advertise` 或 `broker.advertise_extra`。
