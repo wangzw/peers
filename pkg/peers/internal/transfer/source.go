@@ -427,11 +427,11 @@ func absolutePath(path, workDir string) (string, error) {
 		return "", errors.New("the path is empty")
 	}
 	if strings.HasPrefix(path, "~/") {
-		home, err := os.UserHomeDir()
+		h, err := currentHomes()
 		if err != nil {
 			return "", err
 		}
-		path = joinRaw(home, path[2:])
+		path = joinRaw(h.home, path[2:])
 	}
 	if !filepath.IsAbs(path) {
 		if workDir == "" {
@@ -487,7 +487,11 @@ func openError(path string, err error) *Error {
 func causeOf(err error) error {
 	var pe *os.PathError
 	if errors.As(err, &pe) {
-		return pe.Err
+		err = pe.Err
+	}
+	var se *os.SyscallError
+	if errors.As(err, &se) {
+		err = se.Err
 	}
 	return err
 }
