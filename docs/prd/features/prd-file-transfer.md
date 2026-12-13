@@ -251,7 +251,7 @@ An agent MUST have at most 64 open offers in each direction, an open offer being
 A Broker MUST accept a file transfer message, and a file-transfer connection, for an offer only between the agent and the peer Broker that offer is between, only of a kind that side of the transfer sends, and only in the state of the transfer that kind answers, and MUST refuse an offer whose id that peer already used for an open offer or for one that ended less than 1 hour before; each refusal MUST record `file_transfer_refused`.
 
 - **Acceptance**: On a system Broker, a test adapter of another account that knows the offer id of an accepted transfer to B opens a transfer for it: it is refused and receives no byte. A test peer that made an offer sends an accept for that offer: it is dropped. A test receiving peer sends a second accept for an offer it already accepted: it is dropped, and the sending adapter sends the inline content once. A test peer reuses the offer id of a pending offer, and the offer id of an offer that ended 50 minutes before: each offer is refused. Each case adds a `file_transfer_refused` record to the audit log.
-- **Status**: Not implemented
+- **Status**: Implemented
 - **E2E test**: Not implemented
 
 ### REQ-file-transfer-029
@@ -307,7 +307,7 @@ A file of at most 750 000 bytes MUST travel inside a message on the [link](../..
 A file-transfer connection MUST be established by the two Brokers apart from their link, only over the path the link's current connection uses, to the same address or through the same relay, with the link's [dialer](../../glossary.md) dialing, and the link MUST keep carrying messages while a transfer runs. When that path fails, the Broker MUST NOT try another address of the peer for the file-transfer connection.
 
 - **Acceptance**: In a topology where the hosts connect directly and in one where they reach each other only through a relay, a 50 MiB file arrives intact, the run log gives the path as direct and as relayed, and a text message sent during each transfer is delivered before the transfer ends. A test peer advertises further direct addresses served by test listeners while its link runs through a relay, and the relay refuses the file-transfer connection: none of the listeners receives a connection.
-- **Status**: Not implemented
+- **Status**: Implemented
 - **E2E test**: Not implemented
 
 ### REQ-file-transfer-036
@@ -347,7 +347,7 @@ A Broker MUST close a relayed connection whose dial declared it a file-transfer 
 A Broker MUST hold at most 8 established file-transfer connections with one peer, and MUST refuse a further one with `busy`.
 
 - **Acceptance**: Agents of A's Broker start 9 transfers of 50 MiB at once to two agents of B's Broker, 5 to B1 and 4 to B2, with `files.bandwidth` at 64 KiB/s and `files.resume_window` at 30 minutes on both sides: at no time are more than 8 file-transfer connections between the two Brokers established, and the 9th transfer's connection is refused with `busy` while 8 are established.
-- **Status**: Not implemented
+- **Status**: Implemented
 - **E2E test**: Not implemented
 
 ### REQ-file-transfer-041
@@ -355,7 +355,7 @@ A Broker MUST hold at most 8 established file-transfer connections with one peer
 The relayed file-transfer connections of one Broker through one relay, across all its peers, MUST NOT exceed half of the limit on relayed connections that relay reports for the Broker's [relay user](../../glossary.md), rounded down, and at least 1. An inbound relayed file-transfer connection MUST count toward that limit only once the link has authenticated its peer and admitted the connection for an accepted offer.
 
 - **Acceptance**: With the relay user's `limits.relayed_connections` at 6 and three peers reached only through the relay, A starts two transfers to each peer at once: at no time are more than 3 relayed file-transfer connections of A's Broker joined, and every link stays established. A test relay user holds 8 relayed connections to A's Broker declared as file-transfer connections, each stalled before authentication: a transfer from a peer through the relay still gets its file-transfer connection.
-- **Status**: Not implemented
+- **Status**: Implemented
 - **E2E test**: Not implemented
 
 ### REQ-file-transfer-042
@@ -531,7 +531,7 @@ The sending side and the receiving side MUST NOT refuse a file for its size alon
 Each Broker MUST limit every file-transfer connection to `files.bandwidth` bytes per second from the sending side to the receiving side and to 64 KiB per second in the other direction, including the transfers between two of its own agents.
 
 - **Acceptance**: With A's `files.bandwidth` at 1 MiB/s and B's at the default, a 64 MiB transfer takes at least 60 seconds; with B's at 1 MiB/s and A's at the default, likewise. Two agents of one Broker with `files.bandwidth` at 1 MiB/s take at least 60 seconds for a 64 MiB transfer. A test receiving adapter writes toward the sending side of its file-transfer connection as fast as it can while a test sending adapter records what arrives: after the first second, no more than 64 KiB arrives in any second.
-- **Status**: Not implemented
+- **Status**: Implemented
 - **E2E test**: Not implemented
 
 ### REQ-file-transfer-064
@@ -579,7 +579,7 @@ Records of one file security event for one account, one peer and one reason with
 The Broker's run log MUST record one line per transfer giving the offer id, the sending and receiving agents, inline delivery or a file-transfer connection, the size, whether the path was direct, relayed or local, the outcome, the reason, the bytes transferred and the duration, and MUST NOT record a file path, a file name or content.
 
 - **Acceptance**: After a completed and a failed transfer, the run log holds one such line for each, and neither the offered name, the sender's path, the receiving directory nor any content occurs in the run log.
-- **Status**: Not implemented
+- **Status**: Implemented
 - **E2E test**: Not implemented
 
 ### REQ-file-transfer-070
@@ -723,7 +723,7 @@ A transfer that runs out of space on the receiving directory's volume MUST fail 
 A change of `files.bandwidth` MUST apply to the file-transfer connections already running.
 
 - **Acceptance**: During a 64 MiB transfer with `files.bandwidth` at 1 MiB/s on both sides, both values are raised to 16 MiB/s after 10 seconds: the transfer ends within 20 seconds of the change, without a restart.
-- **Status**: Not implemented
+- **Status**: Implemented
 - **E2E test**: Not implemented
 
 ### REQ-file-transfer-088
@@ -739,7 +739,7 @@ A change of `files.bandwidth` MUST apply to the file-transfer connections alread
 Inline content MUST NOT count against `files.bandwidth`.
 
 - **Acceptance**: With `files.bandwidth` at 1 KiB/s on both sides, a file of 750 000 bytes arrives within 30 seconds of the accept.
-- **Status**: Not implemented
+- **Status**: Implemented
 - **E2E test**: Not implemented
 
 ### REQ-file-transfer-090
@@ -963,7 +963,7 @@ On Linux, the receiving side MUST refuse a receiving directory on a tmpfs or ram
 When the other Broker does not open the file-transfer connection of an accepted transfer, a Broker that waits for it MUST stop waiting `link.dial_timeout` plus 10 seconds after the adapter's request and report the connection as unreachable to that adapter, which treats it as a dropped connection.
 
 - **Acceptance**: A test peer Broker, the dialer of its pair with B's Broker, sends B an offer of a file larger than 750 000 bytes and, after B accepts it, never opens a file-transfer connection: B's adapter's request for the connection is answered as unreachable no earlier than `link.dial_timeout` plus 10 seconds and within `link.dial_timeout` plus 15 seconds after it was made, and B's adapter requests it again.
-- **Status**: Not implemented
+- **Status**: Implemented
 - **E2E test**: Not implemented
 
 ### REQ-file-transfer-118
@@ -971,7 +971,7 @@ When the other Broker does not open the file-transfer connection of an accepted 
 A Broker MUST close a file-transfer connection, direct, relayed or between two of its own agents, over which nothing passed in either direction for 120 seconds, and the transfer MUST treat it as a dropped connection.
 
 - **Acceptance**: With `files.stall_timeout` and `files.resume_window` at 10 minutes on both sides, a test sending adapter and a test receiving adapter exchange the start of a file-transfer connection and then send nothing, once over a direct path, once through a relay and once between two agents of one Broker: each Broker closes the connection no earlier than 120 seconds and within 130 seconds after the last record passed.
-- **Status**: Not implemented
+- **Status**: Implemented
 - **E2E test**: Not implemented
 
 ### REQ-file-transfer-119
