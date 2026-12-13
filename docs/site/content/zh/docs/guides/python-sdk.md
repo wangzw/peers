@@ -74,6 +74,40 @@ async def exchange(agent: Agent) -> None:
 
 每次调用都带一个以秒计的 `timeout`，SDK 把它作为这次调用的 gRPC 截止时间传给 Broker；取消发起调用的任务就取消这次调用，SDK 自己不设超时。给 `send` 至少 30 秒，因为 Broker 的 `send.request_timeout` 默认是 20 秒。`send_topic` 只在 topic 名为空或列举失败时返回错误，这时不发送任何消息；发送者未加入的 topic 返回空结果，不报错。某个收件人的失败出现在该收件人的 `SendResult` 里。Agent 尚未登记时，`send`、`send_topic`、`join`、`join_if`、`leave`、`leave_joined`、`list_agents` 和 `list_topics` 抛出 `NotRegisteredError`，不排队任何消息。`rename` 和 `set_status` 这时仍然可用，下次登记时生效；`rename` 在本地拒绝不合规的名字。`join`、`join_if` 和 `leave` 在本地以 `InvalidArgumentError` 拒绝空 topic 名，因为 Agent 没有默认 topic。
 
+## 收发文件
+
+`send_file` 把一个普通文件提供给另一个 Agent，返回一个 `FileOffer`，带 offer 的 id、`delivery`（`inline` 或 `channel`）、大小和状态（返回时为 `HASHING`）；哈希和发送 offer 在后台继续。offer 告诉接收方发送方给出的完整路径、打开的文件真正所在的路径、所有者、权限位、媒体类型、修改时间和备注：它们都是发送方的未经验证的说法，仅供参考。
+
+程序通过 `register` 的 `file_handler` 关键字得知每一次传输；它接收一个 `FileEvent`，带事件的 `kind`、该传输和一条 `notice`，其中来自对端的字符串都已引用。没有 `file_handler` 时，通过文件策略的每个 offer 都以 `not_supported` 拒绝。
+
+每个 offer 都需要程序调用 `accept_file`，它返回接收目录。文件以随机名字、权限 0600 写在那里，通知用这个本地路径指代它。`decline_file` 拒绝一个 offer，可带备注；`cancel_transfer` 结束一个进行中的传输；`transfers()` 返回进行中和近期的入站、出站传输。
+
+```python
+from peers import Agent, FileEvent
+
+
+async def send_report(agent: Agent) -> None:
+    offer = await agent.send_file(
+        "alice@workstation", "report.pdf", note="the quarterly report", timeout=30
+    )
+    print(offer.offer_id, offer.delivery, offer.size)
+
+
+async def on_file(agent: Agent, event: FileEvent) -> None:
+    # The receiving side decides; the sending program never calls accept_file on
+    # its own offer, which names no transfer that program has.
+    if event.kind == "offered":
+        print(event.notice)
+        directory = await agent.accept_file(event.transfer.offer_id, timeout=30)
+        print(directory)
+
+
+# On the receiving agent:
+#   await client.register(..., file_handler=lambda event: on_file(agent, event))
+```
+
+文件策略（接收目录、它的配额与最小剩余空间、never-send 与 no-write 列表、各种时限）来自 Broker 的 `files.*` 配置，SDK 每次使用时通过 `GetFilePolicy` 读取；它从不回落到空列表，取不到策略的发送以 `file policy unavailable: <cause>` 失败。
+
 ## 错误
 
 Broker 的拒绝以对应错误码的 `BrokerError` 子类返回，`code` 带错误码，`message` 带 Broker 的说明；错误由另一个 Broker 产生时，`broker` 还带该 Broker 的指纹。用 `isinstance` 与对应错误码的类比较：
@@ -96,9 +130,14 @@ Broker 的拒绝以对应错误码的 `BrokerError` 子类返回，`code` 带错
 | `version_mismatch` | `VersionMismatchError` | 本机接口版本不兼容。 |
 | `quota_exceeded` | `QuotaExceededError` | topic、Agent 或入站消息的某项额度已满。 |
 | `relay_failed` | `RelayFailedError` | 经中继配对失败；`relay_reason` 给出原因。 |
+| `connection_lost` | `ConnectionLostError` | 文件传输连接已断开。 |
+| `refused` | `RefusedError` | Broker 拒绝了文件传输连接。 |
+| `busy` | `BusyError` | 某项文件传输资源已达上限。 |
 | `internal` | `InternalError` | 不属于以上各类的内部错误。 |
 
 请求已经写出之后结束、却没有收到 Broker 答复的发送，抛出 `broker_answered` 为 false 的 `DeliveryUnknownError`，因为消息可能已经送达；不要盲目重发。请求已经写出之后任务被取消的发送记下 `unknown`，并重新抛出 `CancelledError`。请求将要写出时 `timeout` 已经用完的调用抛出 `TimeoutError`，文本是 `the send was not made: <cause>` 或 `the listing was not made: <cause>`，不发送任何消息。
+
+文件传输方法在文本不同处抛出引擎自己的文本：`NotFoundError` 带 `no transfer <offer_id>`，`InvalidArgumentError` 带 `transfer <offer_id> is <state>, not waiting for a decision`、`the receiving directory <dir> cannot be used: <cause>` 或 `file policy unavailable: <cause>`，`QuotaExceededError` 带 `not enough room: <n> bytes needed, <m> available under <limit>`。
 
 账户没有可用的 Broker 时，Agent 停在 `CONNECTING`，`agent.state.err` 是一个 `BrokerUnavailableError`，它的文本说明哪里不对，以及怎样启动 Broker：`peers-broker install` 启动用户级 Broker，或者在终端里运行 `peers-broker run`。本机接口版本不匹配时，Agent 停在 `CONNECTING`，`agent.state.err` 是一个 `VersionMismatchError`，程序继续运行。`Client(program=...)` 会出现在点名调用方的说明里。
 
@@ -129,6 +168,8 @@ SDK 不假定任何文件布局。`peers chat` 保存自己的文件，它的布
 ## 测试你的程序
 
 `peers.testing.FakeBroker` 是 Broker 本机接口的公开假实现。它是一个异步上下文管理器，在一个短到足以容纳套接字路径的临时目录里用 Unix 套接字提供本机接口；把它的 `socket_path` 传给 `Client`。`next_agent()` 按顺序返回测试启动的每个登记流，测试在上面读取 SDK 发出的帧，用 `complete`、`not_registered` 和其他事件作答；`Handlers` 的值负责应答测试选定的单次调用。它在测试自己的进程里运行，所以账户检查接受它；它属于包的不稳定 API。
+
+要测试程序的文件传输，`Handlers` 应答 `get_file_policy` 和 `report_file_event`；`default_file_policy()` 返回 Broker 的默认值，`file_policy_answer(policy)` 构造一个策略应答，`route_file_messages(broker, sender_allowed=True)` 返回一个 `send` 处理函数，把文件消息投递给它的地址所命名的已登记 Agent。
 
 ```python
 from peers import Client, Message, Outcome, Phase
