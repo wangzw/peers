@@ -31,6 +31,7 @@ import {
 import {
   AgentStatus,
   AgentUpSchema,
+  AuditEventKind,
   JoinTopicRequestSchema,
   LeaveTopicRequestSchema,
   NotRegisteredReason,
@@ -58,6 +59,7 @@ import {
 import type { Record as StoredRecord, Store } from "./store.js";
 import { StoreQueue } from "./store.js";
 import { rpcTimeoutMs } from "./timeout.js";
+import { Engine } from "./transfer/engine.js";
 import {
   type CallOptions,
   type Logger,
@@ -118,6 +120,8 @@ export interface AgentOptions {
   onMembership?: (topics: Topic[]) => void;
   /** Receives a topic a restoring round dropped, with the Broker's refusal. */
   onDropped?: (topic: string, err: BrokerError) => void;
+  /** Receives each file event; absent declines every offer that passes the policy. */
+  fileHandler?: FileHandler;
 }
 
 /** One recipient's result of {@link Agent.sendTopic}. */
@@ -126,6 +130,93 @@ export interface SendResult {
   to: string;
   /** The failure of this recipient's send, when it failed. */
   err?: PeersError;
+}
+
+/** Receives each file event, one at a time, with a signal that aborts on close. */
+export type FileHandler = (event: FileEvent, signal: AbortSignal) => void | Promise<void>;
+
+/** What changed in a file transfer. */
+export type FileEventKind =
+  | "offered"
+  | "offer_sent"
+  | "accepted"
+  | "declined"
+  | "received"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "expired";
+
+/** The lifecycle state of a file transfer. */
+export type TransferState =
+  | "hashing"
+  | "offered"
+  | "accepted"
+  | "transferring"
+  | "completed"
+  | "failed"
+  | "declined"
+  | "cancelled"
+  | "expired";
+
+/** A file the SDK accepted to send, as {@link Agent.sendFile} returns it. */
+export interface FileOffer {
+  /** The transfer's offer id. */
+  offerId: string;
+  /** How the file travels, from its size alone. */
+  delivery: "inline" | "channel";
+  /** The file's size in bytes. */
+  size: number;
+  /** `hashing` when the call returns. */
+  state: TransferState;
+}
+
+/** One file transfer as the program sees it. */
+export interface Transfer {
+  /** The transfer's offer id. */
+  offerId: string;
+  /** The other agent's unique address. */
+  peer: string;
+  /** The sender's unverified claim of the file's name. */
+  name: string;
+  /** The offered file's SHA-256. */
+  sha256: string;
+  /** Whether the transfer is incoming. */
+  incoming: boolean;
+  /** The delivery chosen for the offer: inline or channel. */
+  delivery: "inline" | "channel";
+  /** The file's size in bytes. */
+  size: number;
+  /** The bytes transferred so far. */
+  bytes: number;
+  /** The transfer's state. */
+  state: TransferState;
+  /** Why the transfer ended as it did; empty before it ends. */
+  reason: string;
+  /** The published path of a completed incoming transfer. */
+  localPath: string;
+  /** Whether the transfer failed for a security reason. */
+  securityWarning: boolean;
+  /** When the transfer ended; absent while it is active. */
+  ended?: Date;
+}
+
+/** An agent's active and finished transfers. */
+export interface TransferList {
+  /** The incoming transfers, newest first. */
+  incoming: Transfer[];
+  /** The outgoing transfers, newest first. */
+  outgoing: Transfer[];
+}
+
+/** One change in a file transfer, with the notice the SDK composed for it. */
+export interface FileEvent {
+  /** What changed. */
+  kind: FileEventKind;
+  /** The transfer after the change. */
+  transfer: Transfer;
+  /** The notice body for the program, safe to show as is. */
+  notice: string;
 }
 
 /** Narrows a listing; an empty field places no condition on it. */
@@ -218,7 +309,10 @@ export class Agent {
   private readonly store: Store | undefined;
   private readonly storeQueue = new StoreQueue();
   private readonly memory: TopicMemory;
+  private readonly engine: Engine;
   private readonly stop = new AbortController();
+  private readonly fileEvents: FileEvent[] = [];
+  private fileEventRunning = false;
 
   private name: string;
   private stableId: string;
@@ -277,6 +371,18 @@ export class Agent {
           : (topic, err) => this.safeCallback("onDropped", () => opts.onDropped!(topic, err)),
       logger: peer.logger,
     });
+    this.engine = new Engine(
+      {
+        local: () => this.currentRegistration()?.client,
+        agentId: () => this.currentRegistration()?.agentId ?? "",
+        logger: peer.logger,
+        workDir: process.cwd(),
+        signal: this.stop.signal,
+        fileEvent: (kind, transfer, notice) => this.queueFileEvent(kind, transfer, notice),
+        securityEvent: (kind, detail, offerId) => this.reportSecurity(kind, detail, offerId),
+      },
+      { hasFileHandler: opts.fileHandler !== undefined },
+    );
   }
 
   /** The agent's latest state. */
@@ -557,6 +663,50 @@ export class Agent {
     }
   }
 
+  /**
+   * Offers one file to an agent address. It returns once the policy and path
+   * checks pass, with the transfer in `hashing`; hashing and the offer
+   * continue in the background.
+   */
+  async sendFile(
+    to: string,
+    path: string,
+    options: CallOptions & { note?: string } = {},
+  ): Promise<FileOffer> {
+    this.requireRegistered();
+    return this.engine.sendFile(to, path, options);
+  }
+
+  /**
+   * Accepts an offered transfer and returns the receiving directory, once the
+   * first accept has been sent. It rejects with `invalid_argument`,
+   * `not_found` or `quota_exceeded`.
+   */
+  async acceptFile(offerId: string, options: CallOptions = {}): Promise<string> {
+    this.requireRegistered();
+    return this.engine.acceptFile(offerId, options);
+  }
+
+  /** Declines an offered transfer with `declined` and an optional note. */
+  async declineFile(
+    offerId: string,
+    options: CallOptions & { note?: string } = {},
+  ): Promise<void> {
+    this.requireRegistered();
+    return this.engine.declineFile(offerId, options);
+  }
+
+  /** Cancels an active transfer, telling the other side once. */
+  async cancelTransfer(offerId: string, options: CallOptions = {}): Promise<void> {
+    this.requireRegistered();
+    return this.engine.cancelTransfer(offerId, options);
+  }
+
+  /** The agent's active transfers and its finished ones of the last hour. */
+  transfers(): TransferList {
+    return this.engine.transfers();
+  }
+
   /** The generated client on the agent's current connection, or undefined. */
   local(): LocalClient | undefined {
     const registration = this.registration;
@@ -579,6 +729,9 @@ export class Agent {
   }
 
   private async finishClose(): Promise<void> {
+    // The engine tells the other side before the registration ends, so it runs
+    // while the agent is still registered.
+    await this.engine.close();
     this.closed = true;
     for (const dispatcher of this.active) {
       dispatcher.markClosing();
@@ -743,6 +896,7 @@ export class Agent {
       (report) =>
         writer.push({ event: { case: "deliveryReport", value: report } }),
       this.logger,
+      (delivery, signal) => this.engine.deliverFile(delivery, signal),
     );
     this.active.add(dispatcher);
     const registration: Registration = {
@@ -1256,6 +1410,57 @@ export class Agent {
     } catch (error) {
       this.logger.warn("recording a message failed", { error });
     }
+  }
+
+  /** Queues one file event for the program's handler, run one at a time. */
+  private queueFileEvent(kind: FileEventKind, transfer: Transfer, notice: string): void {
+    const handler = this.opts.fileHandler;
+    if (handler === undefined) {
+      return;
+    }
+    this.fileEvents.push({ kind, transfer, notice });
+    if (this.fileEventRunning) {
+      return;
+    }
+    this.fileEventRunning = true;
+    void this.runFileEvents(handler);
+  }
+
+  private async runFileEvents(handler: FileHandler): Promise<void> {
+    try {
+      while (this.fileEvents.length > 0) {
+        const event = this.fileEvents.shift() as FileEvent;
+        try {
+          await handler(event, this.stop.signal);
+        } catch (error) {
+          this.logger.error("fileHandler threw", { error });
+        }
+      }
+    } finally {
+      this.fileEventRunning = false;
+    }
+  }
+
+  /** Reports a file security event to the Broker; a failure is logged at warn. */
+  private reportSecurity(
+    kind: AuditEventKind,
+    detail: string,
+    offerId: string,
+  ): void {
+    const registration = this.currentRegistration();
+    if (registration === undefined) {
+      return;
+    }
+    void registration.client
+      .reportFileEvent({
+        agentId: registration.agentId,
+        kind,
+        detail,
+        offerId,
+      })
+      .catch((error: unknown) => {
+        this.logger.warn("file event report failed", { error });
+      });
   }
 
   private safeCallback(name: string, callback: () => void): void {

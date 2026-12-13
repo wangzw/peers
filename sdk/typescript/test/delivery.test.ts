@@ -13,7 +13,11 @@ import {
   type IncomingDelivery,
   type Message,
 } from "../src/delivery.js";
-import { DeliveryOutcome } from "../src/gen/pkg/peers/localpb/local_pb.js";
+import { create } from "@bufbuild/protobuf";
+import {
+  DeliveryOutcome,
+  FileMessageSchema,
+} from "../src/gen/pkg/peers/localpb/local_pb.js";
 import type { Outcome } from "../src/status.js";
 import type { Logger } from "../src/topics.js";
 
@@ -372,5 +376,100 @@ describe("the dispatcher", () => {
     await waitUntil(() => reports.length === 1);
     await dispatcher.close();
     expect(reports[0]?.deliveryId).toBe(2n);
+  });
+});
+
+describe("the dispatcher's file deliveries", () => {
+  function fileDelivery(id: number, limitMs = 4000): IncomingDelivery {
+    return {
+      ...delivery(id, "", limitMs),
+      file: create(FileMessageSchema, { offerId: "7c1e5f2a-0000-4000-8000-000000000000" }),
+      senderUniqueAddress: "alice [3f2a1c]@a".repeat(1) + "a".repeat(63),
+      senderAllowed: true,
+    };
+  }
+
+  it("hands a file delivery to the engine, not the handler, and answers after the report", async () => {
+    const order: string[] = [];
+    const { sink } = collect();
+    const dispatcher = new Dispatcher(
+      () => {
+        order.push("handler");
+        return "accepted";
+      },
+      async () => {
+        order.push("record");
+      },
+      (report) => {
+        order.push(`report:${report.outcome === ACCEPTED ? "accepted" : "other"}`);
+        sink(report);
+      },
+      logger,
+      () => {
+        order.push("file");
+        return () => order.push("answer");
+      },
+    );
+    dispatcher.dispatch(fileDelivery(1));
+    await waitUntil(() => order.includes("answer"));
+    await dispatcher.close();
+    expect(order).toEqual(["file", "report:accepted", "answer"]);
+  });
+
+  it("reports a file delivery the engine handled without an answer as accepted", async () => {
+    const { reports, sink } = collect();
+    const dispatcher = new Dispatcher(
+      () => "not_accepted",
+      async () => undefined,
+      sink,
+      logger,
+      () => undefined,
+    );
+    dispatcher.dispatch(fileDelivery(1));
+    await waitUntil(() => reports.length === 1);
+    await dispatcher.close();
+    expect(reports).toEqual([{ deliveryId: 1n, outcome: ACCEPTED, detail: "" }]);
+  });
+
+  it("reports a throwing file sink as uncertain and runs no answer", async () => {
+    const { reports, sink } = collect();
+    const errors: unknown[] = [];
+    const failing: Logger = {
+      debug: () => undefined,
+      warn: () => undefined,
+      error: (_message, attrs) => errors.push(attrs),
+    };
+    const dispatcher = new Dispatcher(
+      () => "accepted",
+      async () => undefined,
+      sink,
+      failing,
+      () => {
+        throw new Error("engine failed");
+      },
+    );
+    dispatcher.dispatch(fileDelivery(1));
+    await waitUntil(() => reports.length === 1);
+    await dispatcher.close();
+    expect(reports).toEqual([
+      { deliveryId: 1n, outcome: UNCERTAIN, detail: "handler panicked" },
+    ]);
+    expect(errors).toHaveLength(1);
+  });
+
+  it("reports a file sink that misses the deadline as uncertain", async () => {
+    const { reports, sink } = collect();
+    const dispatcher = new Dispatcher(
+      () => "accepted",
+      async () => undefined,
+      sink,
+      logger,
+      () => new Promise<void>(() => undefined),
+    );
+    dispatcher.dispatch(fileDelivery(1, 20));
+    await waitUntil(() => reports.length === 1);
+    await dispatcher.close();
+    expect(reports[0]?.outcome).toBe(UNCERTAIN);
+    expect(reports[0]?.detail).toBe("time limit reached");
   });
 });
