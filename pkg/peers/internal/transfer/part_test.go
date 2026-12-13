@@ -738,6 +738,23 @@ func TestConcurrentParts(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+	if _, _, reserved := accountsOf(d.key); reserved != 0 {
+		var parts, holds []uint64
+		if a := dirAccountRef(d.key, false); a != nil {
+			a.mu.Lock()
+			for _, list := range a.parts {
+				for _, p := range list {
+					parts = append(parts, p.size)
+				}
+			}
+			for _, h := range a.holds {
+				holds = append(holds, h)
+			}
+			a.mu.Unlock()
+			dirAccountUnref(d.key)
+		}
+		t.Fatalf("reserved = %d after every part was aborted (parts %v, holds %v)", reserved, parts, holds)
+	}
 }
 
 // TestHardLinksUnsupported checks which link errors mean the volume has no
