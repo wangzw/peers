@@ -122,6 +122,16 @@ class Source:
         self._inline = b""
         self._blocks: list[bytes] = []
 
+    @property
+    def size(self) -> int:
+        """The file's size from the open descriptor."""
+        return self._size
+
+    @property
+    def delivery(self) -> str:
+        """``inline`` when the size is at most 750 000 bytes, else ``channel``."""
+        return self._delivery
+
     def hash(self) -> None:
         """Record the file's identity and hash it from the descriptor."""
         file_stat = os.fstat(self._fd)
