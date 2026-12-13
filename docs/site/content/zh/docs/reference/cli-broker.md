@@ -254,6 +254,15 @@ Broker service, <level> level
 
 空一行之后是 Relays 一节：`Relays (<n>):` 与一张表，列为 `NAME`、`ADDRESS`、`STATE`、`USER`、`CONNECTIONS`、`SENT` 与 `DETAIL`；没有中继时写 `Relays: none`。这一节按配置顺序列出每个已配置的中继：`NAME` 是条目名，`ADDRESS` 是中继的 `host:port`，`STATE` 是其状态，写作 `registered`、`registering`、`registration failed` 或 `registration off`，`USER` 是该条目密钥所属的中继用户，`CONNECTIONS` 是该中继用户已用的中继连接数与其上限之比，写作 `3/32`，`SENT` 是该中继用户经该中继发出的字节数，低于 1 KiB 时写作 `<n> B`，否则用二进制单位、保留一位小数，例如 `1.2 GiB`，`DETAIL` 是最近一次失败的原因，没有时写 `-`。`USER`、`CONNECTIONS` 与 `SENT` 都是中继最近一次报告的值，Broker 至少每 5 分钟向中继询问一次，中继尚未答复时写 `-`。表格下方，为每个经 HTTP 代理到达的中继各写一行：`relay <name>: reached through proxy <host:port>`，写出代理地址，绝不写其凭据。接着、任何 `ignored:` 行之前，为最近一小时内拒绝过发往本 Broker 拨号的中继各写一行：`relay <name>: a dial to this Broker was refused at <time> because this relay user is at its <limit> limit`，`<time>` 按 RFC 3339 UTC 写出。表里不出现任何中继 API 密钥。凡是有权使用本 Broker 的账户，都能看到头部、状态行、中继与更新提示。
 
+在 `ignored:` 行之后、更新行之前输出一行：
+
+```text
+file transfer: <n> security events in the last 24 hours; see peers-broker audit
+file transfer: <n> security events in the last 24 hours; ask the Broker's administrator for the audit records
+```
+
+有配置文件读权限的调用方得到第一种结尾，计数覆盖每个账户；其他调用方得到第二种，只覆盖本账户。计数保存在内存中，Broker 启动时为空；计数以整分钟为单位，`since` 取 Broker 启动时间与最早保留分钟的起点两者中较晚者。Broker 应答并给出计数时总会输出这一行，仅诊断降级时除外；更早版本的 Broker 不给出计数，此时这一行与 JSON 成员都略去。
+
 有更新的正式发布版本时，空一行后再输出一行：
 
 ```text
@@ -267,7 +276,7 @@ Update: <latest> available (running <current_version>); run [sudo ]peers update
   Broker 应答时，文档如下：
 
   ```json
-  {"format":1,"service":"broker","level":"user","state":"running","version":"{{< release >}}","alias":"host-a","fingerprint":"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f","advertised_addresses":[{"kind":"direct","addr":"host-a.example:17443"}],"offline":false,"agents":[],"relays":[],"obsolete_keys":[],"available_version":"0.14.0"}
+  {"format":1,"service":"broker","level":"user","state":"running","version":"{{< release >}}","alias":"host-a","fingerprint":"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f","advertised_addresses":[{"kind":"direct","addr":"host-a.example:17443"}],"offline":false,"agents":[],"relays":[],"obsolete_keys":[],"file_security_events":{"count":0,"since":"2026-12-14T00:00:00Z"},"available_version":"0.14.0"}
   ```
 
   | 成员 | 类型 | 出现时机 | 含义 |
@@ -285,6 +294,7 @@ Update: <latest> available (running <current_version>); run [sudo ]peers update
   | `agents` | `{address, account, status, topics, previous_name}` 数组 | Broker 应答且不处于仅诊断降级时 | Agent 列表，按地址排序；`topics` 已排序，没有时写 `[]`；Broker 不报告 `status` 时略去该成员，`previous_name` 只在 Agent 有时出现。 |
   | `relays` | `{name, address, state, detail, proxy, user, connections, connection_limit, bytes_sent, notice}` 数组 | Broker 应答且不处于仅诊断降级时 | 已配置的中继，按配置顺序；`address` 保留端口。`proxy` 是到达该中继所经 HTTP 代理的 `host:port`，只在环境选定代理时出现。`user`、`connections`、`connection_limit` 与 `bytes_sent` 在中继答复之后才出现。 |
   | `obsolete_keys` | 字符串数组 | 始终 | 被忽略的键，Broker 没有忽略任何键时写 `[]`。 |
+  | `file_security_events` | `{count, since}` | Broker 应答并给出计数、且不处于仅诊断降级时 | 文件传输行所显示的计数及其周期的起点，`since` 按 RFC 3339 写出。计数保存在内存中，Broker 启动时为空；计数以整分钟为单位，`since` 取 Broker 启动时间与最早保留分钟的起点两者中较晚者。 |
   | `available_version` | 字符串 | 只在已知有更新的发布版本时 | 最新版本。 |
 
   `state` 取表格给出的那个小写词，中继与 Agent 的状态取 `STATE` 与 `STATUS` 列的小写词，保留其中的空格。命令不认识的枚举值写成它的十进制字符串。字符串是 Broker 提供的原文，不用文字行的转义形式；控制字符和 Unicode 格式字符写成 JSON 转义。仅诊断降级时，文档只写 `format`、`service`、它给出的 `level`、`state`、`version`、`alias`、有指纹时的 `fingerprint`、`advertised_addresses` 与 `degraded`，并以退出码 1 结束。
@@ -359,12 +369,12 @@ peers-broker audit [flags]
 
 按时间顺序逐行打印正在运行的 Broker 的审计日志，然后退出。它不启动 Broker，运行期间也不跟随新事件。除当前文件外，它还读取审计文件旁保留的轮转世代，因此在某个世代被删除之前，输出跨过轮转仍然连续。
 
-每行先是 RFC 3339 UTC 格式的事件时间，接着是事件名，然后是 `actor`、`account`、`peer`、`key`、`old`、`new`、`count`、`detail` 中非空的字段，按这个顺序排列；空字段略去。知道别名时 `peer` 写成 `<alias>(<fingerprint>)`，否则只写指纹。`actor` 是发起该事件的 Agent 的唯一地址，事件不是 Agent 发起时为空。含空格、引号或等号的字段加引号。事件名有 `config_set`、`config_file_changed`、`pairing_key_created`、`pairing_succeeded`、`pairing_failed`、`link_up`、`link_down`、`unpaired`、`connection_rejected`、`rejected_by_peer`、`config_rejected`、`address_list_refused` 与 `card_invalid`。`update_applied`、`update_failed` 与 `local_alias_assigned` 只出现在旧版本写下的审计日志里：本版本能读出它们，但都不再写入。
+每行先是 RFC 3339 UTC 格式的事件时间，接着是事件名，然后是 `actor`、`account`、`peer`、`target`、`key`、`old`、`new`、`count`、`detail` 中非空的字段，按这个顺序排列；空字段略去。知道别名时 `peer` 写成 `<alias>(<fingerprint>)`，否则只写指纹。`target` 是文件事件所指的本机 Agent，写成 `<unique address>(<account>)`。`actor` 是发起该事件的 Agent 的唯一地址，事件不是 Agent 发起时为空。含空格、引号或等号的字段加引号。事件名有 `config_set`、`config_file_changed`、`pairing_key_created`、`pairing_succeeded`、`pairing_failed`、`link_up`、`link_down`、`unpaired`、`connection_rejected`、`rejected_by_peer`、`config_rejected`、`address_list_refused`、`card_invalid`、`file_token_rejected`、`file_content_mismatch`、`file_send_refused`、`file_write_refused` 与 `file_transfer_refused`。`update_applied`、`update_failed` 与 `local_alias_assigned` 只出现在旧版本写下的审计日志里：本版本能读出它们，但都不再写入。
 
 命令与账户选择器选中的 Broker 通信，没有按级别选择的选项：先找本账户正在运行的用户级 Broker，再找本账户有权使用的系统级 Broker。
 
 - `--limit <n>` 最多读取 `n` 条，取最新的那些，仍按从旧到新打印。`0` 表示全部，也是默认值。上限为 `4294967295`；不是数字或超过上限的值属于用法错误。
-- `--json` 把日志打印成一个 JSON 文档，不再逐行打印：`{"format":1,"events":[...]}`，`format` 在最前，事件按从旧到新排列。每个事件有 `time`（RFC 3339 UTC）、`event`（与文本输出同名），以及 `actor`、`account`、`peer`（`alias` 与 `fingerprint`）、`key`、`old_value`、`new_value`、`count`、`detail` 中非空的成员。`old_value` 与 `new_value` 是不带键的类型化配置值，写成 `{"type":...,"value":...}`，密钥项写成 `{"type":"secret","set":true|false}`。`--limit` 的用法与不加 `--json` 时相同。文档随事件到达流式写出，不保留事件列表。例如：
+- `--json` 把日志打印成一个 JSON 文档，不再逐行打印：`{"format":1,"events":[...]}`，`format` 在最前，事件按从旧到新排列。每个事件有 `time`（RFC 3339 UTC）、`event`（与文本输出同名），以及 `actor`、`account`、`peer`（`alias` 与 `fingerprint`）、`target`（`address` 与 `account`）、`key`、`old_value`、`new_value`、`count`、`detail` 中非空的成员。`old_value` 与 `new_value` 是不带键的类型化配置值，写成 `{"type":...,"value":...}`，密钥项写成 `{"type":"secret","set":true|false}`。`--limit` 的用法与不加 `--json` 时相同。文档随事件到达流式写出，不保留事件列表。例如：
 
 ```json
 {"format":1,"events":[{"time":"2026-11-18T10:00:00Z","event":"config_set","actor":"alice [a1b2c3]@000102030405","account":"wangzw","key":"broker.alias","old_value":{"type":"string","value":"hostA"},"new_value":{"type":"string","value":"hostB"}}]}
@@ -378,11 +388,12 @@ peers-broker audit [flags]
 | `events[].event` | 字符串 | 总是 | 事件名，与文本输出相同 |
 | `events[].actor`、`events[].account`、`events[].key`、`events[].detail` | 字符串 | 非空时 | 与文本输出相同的字段 |
 | `events[].peer` | 对象 | 知道别名或指纹时 | `alias` 与 `fingerprint`，各自为空时略去 |
+| `events[].target` | 对象 | 文件事件指本机 Agent 时 | `address` 与 `account`，各自为空时略去 |
 | `events[].old_value`、`events[].new_value` | 对象 | 事件带该值时 | 不带键的类型化配置值；密钥项只带 `set` |
 | `events[].count` | 整数 | 非零时 | 该事件合并了多少条记录 |
 
 在第一个事件之前或空流结束时什么都不写，所以第一个事件之前失败时标准输出为空。事件之后失败会留下一个解析不了的残缺文档，然后照旧写标准错误并以退出码 1 结束。不加 `--json` 时，文本输出、标准错误与退出码都不变。
 
-被拒绝的连接在写入前会合并。同一来源被拒绝的连接，每十分钟最多写一条，一条代表多次时带 `count` 字段；来源按一个 IPv4 地址或一个 IPv6 的 /64 划分。Broker 同时最多保留 256 个这样的合并窗口，与频繁失败的配对尝试共用；超出这个数量的来源被拒绝时并入一条记录，`detail` 为 `other sources`，`count` 表示合并的次数。两类配对失败按同样的方式合并，按来源与原因分别成组：同一来源因请求过于频繁被拒以及同一来源因链路协议版本不兼容被拒，各自单独成一条，都在十分钟内合并，每个打开的窗口都占用上面这 256 个名额。密钥无效、密钥过期、验证失败则每条失败单独写一条记录。被拒绝的对外地址列表按对端合并，无效的 Broker 名片按发布方合并，都在自第一个事件起的十分钟内合并，每个打开的窗口都占用上面这 256 个名额。某一类窗口用满后，更多来源并入该类自己的一条记录，`detail` 为 `other sources`。
+被拒绝的连接在写入前会合并。同一来源被拒绝的连接，每十分钟最多写一条，一条代表多次时带 `count` 字段；来源按一个 IPv4 地址或一个 IPv6 的 /64 划分。Broker 同时最多保留 256 个这样的合并窗口，与频繁失败的配对尝试共用；超出这个数量的来源被拒绝时并入一条记录，`detail` 为 `other sources`，`count` 表示合并的次数。两类配对失败按同样的方式合并，按来源与原因分别成组：同一来源因请求过于频繁被拒以及同一来源因链路协议版本不兼容被拒，各自单独成一条，都在十分钟内合并，每个打开的窗口都占用上面这 256 个名额。密钥无效、密钥过期、验证失败则每条失败单独写一条记录。被拒绝的对外地址列表按对端合并，无效的 Broker 名片按发布方合并，都在自第一个事件起的十分钟内合并，每个打开的窗口都占用上面这 256 个名额。五种文件事件在各自独立的十分钟窗口内合并，不占用这 256 个名额，按事件、对端、账户与原因分组，因此其他事件的洪流不会让文件事件丢掉对端。某一类窗口用满后，更多来源并入该类自己的一条记录，`detail` 为 `other sources`。
 
 读取审计日志需要 Broker 配置文件的读权限。用户级 Broker 下，本账户本来就具备该权限。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
