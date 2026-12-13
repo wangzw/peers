@@ -4,6 +4,7 @@ go 1.27
 
 require (
 	github.com/PeterSR/claude-code-socket-transport v0.1.1
+	github.com/ebitengine/purego v0.11.3
 	github.com/fsnotify/fsnotify v1.10.1
 	github.com/modelcontextprotocol/go-sdk v1.9.0
 	github.com/spf13/cobra v1.10.2
