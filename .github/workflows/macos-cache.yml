@@ -47,13 +47,13 @@ jobs:
         run: |
           echo "GOMODCACHE=$(go env GOMODCACHE)" >> "$GITHUB_ENV"
           echo "GOCACHE=$(go env GOCACHE)" >> "$GITHUB_ENV"
-      # The keys are the ones the three macOS unit-test jobs use in ci.yml. The
-      # cache action saves at the end of the job, because no key exists on main
-      # before this job runs the first time; a later push restores it and
-      # refreshes it when go.sum changed, since the restore key matches the
-      # previous cache.
-      - name: Restore and save the Go cache of part 1
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # The keys are the ones the three macOS unit-test jobs and the service
+      # end-to-end job use in ci.yml. All four cover the same two directories,
+      # so one restore fills them from whichever key is warmest, and four
+      # restores would extract the same files onto directories an earlier
+      # restore already filled and fail with "Cannot open: File exists".
+      - name: Restore the Go cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ${{ env.GOMODCACHE }}
@@ -61,35 +61,8 @@ jobs:
           key: go-macos-test-part-1-${{ hashFiles('go.sum', 'third_party/fsnotify/go.sum') }}
           restore-keys: |
             go-macos-test-part-1-
-      - name: Restore and save the Go cache of part 2
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ env.GOMODCACHE }}
-            ${{ env.GOCACHE }}
-          key: go-macos-test-part-2-${{ hashFiles('go.sum', 'third_party/fsnotify/go.sum') }}
-          restore-keys: |
             go-macos-test-part-2-
-      - name: Restore and save the Go cache of part 3
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ env.GOMODCACHE }}
-            ${{ env.GOCACHE }}
-          key: go-macos-test-part-3-${{ hashFiles('go.sum', 'third_party/fsnotify/go.sum') }}
-          restore-keys: |
             go-macos-test-part-3-
-      # The key and paths are the ones the service end-to-end job uses in
-      # ci.yml. A pull request's run restores its base branch's cache, so a new
-      # pull request branch starts warm only when a job on main saved this key.
-      - name: Restore and save the Go cache of the service job
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ env.GOMODCACHE }}
-            ${{ env.GOCACHE }}
-          key: go-macos-service-${{ hashFiles('go.sum', 'third_party/fsnotify/go.sum') }}
-          restore-keys: |
             go-macos-service-
       # -run '^$' compiles each package's test binary and runs no test. The
       # peers_testenv round and the darwin kqueue round of make test compile
@@ -118,3 +91,35 @@ jobs:
           go test -run '^$' -tags e2e_darwin ./test/e2e/darwinservice/system
           dir="$(mktemp -d "$RUNNER_TEMP/e2e-darwin-warm.XXXXXX")"
           go run ./test/e2e/darwinservice/sysfixture/build -out "$dir"
+      # The keys the macOS jobs of ci.yml restore. A key the restore matched
+      # already exists, so its save is skipped; a push that changed go.sum
+      # stores the caches under the new keys here, as the post-job save of
+      # actions/cache did.
+      - name: Save the Go cache of part 1
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ env.GOMODCACHE }}
+            ${{ env.GOCACHE }}
+          key: go-macos-test-part-1-${{ hashFiles('go.sum', 'third_party/fsnotify/go.sum') }}
+      - name: Save the Go cache of part 2
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ env.GOMODCACHE }}
+            ${{ env.GOCACHE }}
+          key: go-macos-test-part-2-${{ hashFiles('go.sum', 'third_party/fsnotify/go.sum') }}
+      - name: Save the Go cache of part 3
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ env.GOMODCACHE }}
+            ${{ env.GOCACHE }}
+          key: go-macos-test-part-3-${{ hashFiles('go.sum', 'third_party/fsnotify/go.sum') }}
+      - name: Save the Go cache of the service job
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ env.GOMODCACHE }}
+            ${{ env.GOCACHE }}
+          key: go-macos-service-${{ hashFiles('go.sum', 'third_party/fsnotify/go.sum') }}
