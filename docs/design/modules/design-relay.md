@@ -228,6 +228,8 @@ YAML under the structural rules of the Broker's configuration file: one document
 | `limits.attempts_per_minute` | integer ≥ 1, per relay user | 600 | at once |
 | `limits.dials_per_target_per_minute` | integer ≥ 1, per relay user and rendezvous id | 120 | at once |
 | `limits.bandwidth` | integer ≥ 1, bytes per second per relay user | 1048576 | at once |
+| `limits.link_connection_bandwidth` | integer ≥ 1, bytes per second per relayed connection of connection type `link` and direction (`REQ-relay-133`) | 1048576 | at once |
+| `limits.file_connection_bandwidth` | integer ≥ 1, bytes per second per relayed connection of connection type `file` and direction (`REQ-relay-134`) | 524288 | at once |
 | `user_limits.<user>.<limit>` | any key of `limits`, for relay user `<user>` | the `limits` value | at once |
 | `log.level` | `debug`, `info`, `warn` or `error` | `info` | at once |
 | `update.check` | boolean | true | at once |
@@ -594,3 +596,4 @@ An adoption calls the engine's `SetUsers` outside the program's own locks and th
 | `peers-relay config list`, `get` and `set` | Implemented | `internal/relay/configedit.go` `ListConfigValues`, `GetConfigValue`, `SetConfigValue`; `cmd/peers/relay_config_cmd.go`; `cmd/peers/wire.go` `relayPathsForLevel` |
 | `--json` for `peers-relay user list` and `peers-relay key list` | Implemented | `cmd/peers/relay_cmd.go` `newRelayUserListDocument`, `newRelayKeyListDocument` |
 | Traffic quota (REQ-relay-099) | Not implemented | — |
+| The per-connection bandwidth keys `limits.link_connection_bandwidth` and `limits.file_connection_bandwidth` | Not implemented | — |

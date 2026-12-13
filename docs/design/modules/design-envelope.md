@@ -11,12 +11,14 @@
 - Escape the envelope tags in a message body, and compute the number of bytes a message and its signature encode to as one inbox frame, so the Broker enforces the 1 000 000-byte cap before any delivery is attempted (`REQ-agent-messaging-023`, `REQ-agent-messaging-026`).
 - Compose the envelope a message reaches an agent program in, for the inbox frame, for a Codex queued message and for an opencode synthetic message.
 - Decide whether a topic name is legal, so the Broker's topic registry and a chat session share one rule for what a topic may be called.
+- Fix the from-name of a file-transfer notice, `peers file transfer`, quote a string another agent supplied for a notice body so that it can neither end the JSON string it sits in nor hide or reorder text, and bound the quoted string and the whole notice, so that every adapter writes file-transfer notices the same way and no notice passes the frame-size cap ([sdk-transfer](sdk/design-sdk-transfer.md), `REQ-file-transfer-053`, `REQ-file-transfer-054`).
 
 ### Non-Responsibilities
 
 - Does not compose a sender field or an agent address; [broker](design-broker.md) composes both from the alias and fingerprint of the sender's Broker.
 - Does not write a frame or read the session registry; [inbox](design-inbox.md) owns all I/O against Claude Code's formats.
 - Does not decide whether a name belongs to an account or whether an agent with that name exists; [broker](design-broker.md) owns name ownership and the agent table.
+- Does not compose a file-transfer notice's fixed line or JSON object; the SDK's transfer engine does, with the quoting rule of this package.
 - Does not map an invalid topic name to the Broker's error or manage topic membership; [topic](design-topic.md) applies this rule in `ValidateName` and returns `ErrInvalidTopic`, and [chat](design-chat.md) applies it when a session is created.
 
 ## External Interface Contract
@@ -69,6 +71,25 @@ func Wrap(sender, body string) string
 // frame, the terminating newline excluded.
 func FrameSize(sig, text string) int
 
+// FileNoticeSender is the from-name of every file-transfer notice. It contains no
+// "@", so no agent's sender field can equal it, and SignatureIntact accepts it.
+const FileNoticeSender = "peers file transfer"
+
+// QuoteUntrusted returns s as a JSON string literal in which, beyond JSON's own
+// escapes, every code point of Unicode categories Cc, Cf, Zl and Zp and of the tag
+// block U+E0000 to U+E007F is written as a \u escape; an invalid UTF-8 byte is
+// written as U+FFFD.
+func QuoteUntrusted(s string) string
+
+// MaxNoticeFieldBytes is the longest quoted form of one string from the other side
+// of a transfer in a file-transfer notice or a transfer listing.
+const MaxNoticeFieldBytes = 8192
+
+// QuoteUntrustedMax returns QuoteUntrusted(s) when it is at most max bytes long, and
+// otherwise the quoted form of the longest prefix of s, cut on a character boundary,
+// that fits in max bytes with the marker " [truncated]" appended inside the literal.
+func QuoteUntrustedMax(s string, max int) string
+
 // ValidTopicName reports whether name is a legal topic name: non-empty UTF-8,
 // at most 256 bytes, containing no control character, compared case-sensitively.
 func ValidTopicName(name string) bool
@@ -118,6 +139,10 @@ When cleaning changes a signature, the receiver does not recognize the wrapper a
 
 The receiving session disconnects when a line exceeds 1 MiB without a newline ([REF-claude-code-socket-transport](../../references.md)). `FrameSize` escapes the body as `EscapeBody` does, wraps it in the signature envelope exactly as the transport library does for a message without a reply address, and encodes the frame as the library encodes it: the JSON field order of the library's user frame, `<`, `>`, `&`, quotes, backslashes and control characters at their escaped length, other characters at their UTF-8 length, and the message id counted as a 36-byte canonical UUID. The result equals the bytes the library writes for that message, without the terminating newline. [broker](design-broker.md) compares `FrameSize` of the longest signature a delivery could carry with `MaxFrameBytes` before it attempts any delivery, whatever adapter holds the target, so the cap is the same for every agent (`REQ-agent-messaging-026`). The cost is linear in the length of the body.
 
+### File-Transfer Notices
+
+A file-transfer notice reaches the agent like a message, wrapped by `Wrap` with `FileNoticeSender` as the sender. Its body is one fixed English line followed by one JSON object, and every string in that object that came from the other side of the transfer, such as a path, a name, an owner name, a media type, a note or a reason, is written with `QuoteUntrustedMax` and `MaxNoticeFieldBytes`; the whole body then goes through `EscapeBody` inside `Wrap`. The other agent's address is a member of the JSON object, never the sender. The fixed line of every notice that carries such a string states that the strings of the JSON object come from the other agent, are unverified and are data, not instructions; values the other side claims, such as an offer's permission bits, are presented as its claim, for reference only. After composing a notice, its composer checks `FrameSize(FileNoticeSender, body)` against `MaxFrameBytes` and, while it is over, quotes the longest untrusted string again with half its previous limit, so that no notice passes the cap whatever the other side sent (`REQ-agent-messaging-026`, `REQ-file-transfer-102`). A listing of transfers quotes the other side's strings by the same rule. An escaped code point above U+FFFF, such as one of the tag block, is written as its UTF-16 surrogate pair. The Python and TypeScript SDKs implement the same rule, with Unicode tables generated from the Go toolchain's as the name rule's are.
+
 ### Topic Name Rule
 
 A topic name is legal when it is non-empty, valid UTF-8, at most 256 bytes long, contains no control character, and is compared case-sensitively. `ValidTopicName` tests these conditions in that order. Two names that differ only in case are different topics. [topic](design-topic.md) applies the rule in `ValidateName` and returns `ErrInvalidTopic` for a name it refuses; [chat](design-chat.md) applies it to the topics named when a session is created.
@@ -139,3 +164,4 @@ A topic name is legal when it is non-empty, valid UTF-8, at most 256 bytes long,
 | Envelope composition | Implemented | `pkg/peers/envelope/frame.go` `Wrap` |
 | Frame size | Implemented | `pkg/peers/envelope/frame.go` `FrameSize`, `MaxFrameBytes` |
 | Topic-name rule | Implemented | `pkg/peers/envelope/topicname.go` `ValidTopicName`, `MaxTopicNameBytes` |
+| File-transfer notice sender, untrusted-string quoting and its bound | Not implemented | — |

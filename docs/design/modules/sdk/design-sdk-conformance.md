@@ -19,6 +19,7 @@ The Broker is a real one. In the container mode, used on Linux, the suite starts
 - Compare the texts the SDK produces byte for byte, up to the language's rendering of a cause, and the Broker's texts as the Broker gives them.
 - Check every SDK's name and stable identifier rules against the shared vectors in `test/conformance/testdata/`.
 - Use root only inside the container, only to run the system Broker of the selection scenarios, naming `REQ-broker-config-118`.
+- Run the file-transfer scenarios between every ordered pair of languages on one Broker: an inline and a channel transfer sent and received, a declined offer, a cancelled transfer, whose other side gets a `cancelled` file event, an offer that waits for the receiving program's `accept_file` and is never accepted without it, a resumed transfer, content whose size or SHA-256 differs from its offer, a `Data` record reaching one byte past the offered size, which never grows the part file past that size, a short `Data` record that is not the last, a record that fails authentication, a sender that stops after `Ready` until `files.stall_timeout` ends the transfer on both sides, and a receiving directory replaced by a symbolic link between the accept and the publication, each checked by the notices, the outcomes, the received file's bytes, name and mode, and the Broker's audit records ([sdk-transfer](design-sdk-transfer.md), `REQ-file-transfer-076`).
 
 ### Non-Responsibilities
 
@@ -37,7 +38,8 @@ The Broker is a real one. In the container mode, used on Linux, the suite starts
   - on macOS, the text given when no Broker of the account runs (`REQ-sdk-002`);
   - every connection being a Unix socket from the SDK's one connection factory or transport factory;
   - the serialization of store calls and their completion after the caller's cancellation;
-  - the choice by account lock when both user candidates answer.
+  - the choice by account lock when both user candidates answer;
+  - the file-transfer rules only a faulty Broker or a modified receiving side can exercise: the engine's own offer check, the sender's checks of `Ready.offset`, `Ack` and `Done`, its resume and byte caps and its `Ready` deadline, the sender ignoring a received `security_warning`, and a block that changes after hashing.
 - Does not replace `test/e2e/sdk_test.go`, which runs the Go SDK beside a Claude Code session's agent across hosts; that test starts the same Go driver and line protocol, built with `peers_testenv` so that it selects the Broker of the test's node.
 - Does not test the Broker's own rules beyond what a scenario needs to observe the SDK.
 
@@ -87,7 +89,15 @@ Every command has `cmd` and `id`; an agent command also has `agent`, a key the d
 | `close` | none | none |
 | `client_close` | none | none |
 | `check_name` | `name` | none |
+| `send_file` | `to`, `path`, `note`, `timeout_ms` | `offer_id`, `delivery`, `size`, `state` |
+| `accept_file` | `offer_id`, `timeout_ms` | `directory` |
+| `decline_file` | `offer_id`, `note`, `timeout_ms` | none |
+| `cancel_transfer` | `offer_id`, `timeout_ms` | none |
+| `transfers` | none | `incoming`, `outgoing`: `[{offer_id, peer, name, sha256, size, bytes, state, reason, local_path, security_warning}]` |
+| `raw_transfer` | `offer_id`, `peer`, `plan`, `drop_after`, `pause_ms`; accepted by the Go driver only | `bytes` |
 | `exit` | none | none |
+
+`register` also takes `file_handler`, `none` for a program that handles no file, so that every offer is declined `not_supported`, or `record`, which writes a `file` event for each file event and leaves the decision to the scenario's `accept_file` and `decline_file`. `raw_transfer` makes the Go driver open a `Transfer` stream through `Agent.Local()` and speak the transfer protocol of [sdk-transfer](design-sdk-transfer.md) itself as the sending side of an accepted offer, following `plan`: `honest`, `drop` (close the stream after `drop_after` bytes and reopen it), `wrong_size`, `wrong_hash`, `excess` (one byte of `Data` past `size`), `short_data` (a `Data` record of fewer than 65 536 bytes that does not end at `size`), `stall` (send nothing after `Ready`), `bad_tag` (a `Data` record whose authentication tag is altered) and `pause_before_end` (wait `pause_ms` before `End`, while the scenario replaces the receiving directory); the receiving side is the SDK under test.
 
 `handler` is one of `accept`, `refuse` (returns not accepted), `uncertain`, `late` (returns accepted only after its time limit has ended), `raise` (raises, throws or panics) and `slow` (waits `handler_ms`, then accepts). `store` is empty for none, `file` for the file store at `store_path`, or `failing` for a store whose `load_topics` returns the topics in `store_path` and whose other calls fail. A missing `timeout_ms` gives the call no deadline.
 
@@ -101,6 +111,7 @@ Events, written as they happen:
 | `membership` | `agent`, `topics` |
 | `dropped` | `agent`, `topic`, `sentinel`, `error` |
 | `message` | `agent`, `message_id`, `from`, `text`, `handler`; written when the handler is called |
+| `file` | `agent`, `kind`, the transfer's fields as `transfers` gives them, and `notice`; written when the file handler is called |
 | `fatal` | `error` |
 
 `sentinel` names the error the SDK returned: the error code's name (`not_found`, `delivery_unknown`, `version_mismatch` and so on) for an error of a code; `invalid_name` for a name refusal; `broker_unavailable` for an unavailable Broker, with `unavailable_phase` one of `no_broker`, `unavailable`, `rejected` and `version_mismatch`; `timeout` for a call whose time ended before its request was written; empty for no error and for any other error. `error` is the error's text as the SDK renders it. `phase` and `status` are the lowercase names of the contract, as the TypeScript values spell them.
@@ -172,3 +183,4 @@ A further language joins with a driver under `test/conformance/drivers/<language
 | Container mode and image | Implemented | `test/conformance/container_test.go` `startContainer` and `test/conformance/conformance.Dockerfile` |
 | Host mode | Implemented | `test/conformance/host_test.go` `startHostBroker` |
 | Scenarios and vectors | Implemented | `test/conformance/suite_test.go` `forEachLanguage` and `test/conformance/vectors_test.go` `TestConformanceVectors` |
+| File-transfer commands, the Go driver's raw transfer and the file-transfer scenarios | Not implemented | — |

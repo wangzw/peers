@@ -21,14 +21,16 @@ A Go context's deadline is a call's `timeoutMs`, which Connect-ES sends as the g
 - Ship the messages and service descriptors generated from `local.proto`, unchanged in proto package, and the addon prebuilt for every supported platform, so installing the package compiles nothing.
 - Reach the Broker with no `peers` command and no Go toolchain on the host (`REQ-sdk-019`).
 - Serve a fake Local server for programs' tests at `@wangzw85/peers/testing`, with the capabilities of [sdk](design-sdk.md) "Testing Support".
+- Implement the file-transfer engine of [sdk](design-sdk.md) and [sdk-transfer](design-sdk-transfer.md) at parity with the Go SDK, with `node:crypto` for SHA-256, the block hashes, X25519, HKDF-SHA256 and ChaCha20-Poly1305, `node:fs` for the part file's `ftruncate` and the sender's positioned reads, and the addon's file functions for the descriptor-relative, allocation, lock and ACL calls `node:fs` lacks; a package whose addon lacks them declines every offer and sends no file (`REQ-file-transfer-076`).
 
 ### Non-Responsibilities
 
 - Runs on no JavaScript runtime but Node.js, and on no host but Linux and macOS: the package declares its platforms, and loading it elsewhere throws an error naming the platform.
 - Offers no embedded-Broker dialer and no injectable connector; the socket path option is the only way to name the Broker.
-- Writes no file, reads no environment variable, and contains no code that reads a `PEERS_TEST_` variable; the addon is loaded from the package and never compiled or downloaded at install or run time; `@wangzw85/peers/testing` writes only the temporary directory of its socket, and only when a test starts it.
+- Writes no file other than the part files and received files of its agents' transfers, in their receiving directory; reads no environment variable, and contains no code that reads a `PEERS_TEST_` variable; the addon is loaded from the package and never compiled or downloaded at install or run time; `@wangzw85/peers/testing` writes only the temporary directory of its socket, and only when a test starts it.
 - Does not wrap the local interface calls the Go SDK does not wrap; `Agent.local` gives the generated client for them.
 - Offers no counterpart of `AgentOptions.InboxSocketPath`.
+- Offers no counterpart of `ClientOptions.NeverSend`: a program in this language runs no embedded Broker, whose persistence directory is what the Go field carries for the MCP adapter, and adds its own paths to `files.never_send`.
 
 ## External Interface Contract
 
@@ -46,7 +48,15 @@ export interface AgentOptions {
   onRegistered?: (agent: Agent, first: boolean, autoJoin: boolean, signal: AbortSignal) => void | Promise<void>;
   onMembership?: (topics: Topic[]) => void;
   onDropped?: (topic: string, err: BrokerError) => void;
+  fileHandler?: FileHandler; // absent: every offer that passes the policy is declined not_supported
 }
+export type FileHandler = (event: FileEvent, signal: AbortSignal) => void | Promise<void>;
+export type FileEventKind = "offered" | "offer_sent" | "accepted" | "declined" | "received" | "completed" | "failed" | "cancelled" | "expired";
+export type TransferState = "hashing" | "offered" | "accepted" | "transferring" | "completed" | "failed" | "declined" | "cancelled" | "expired";
+export interface FileOffer { offerId: string; delivery: "inline" | "channel"; size: number; state: TransferState }
+export interface Transfer { offerId: string; peer: string; name: string; sha256: string; incoming: boolean; size: number; bytes: number; state: TransferState; reason: string; localPath: string; securityWarning: boolean }
+export interface TransferList { incoming: Transfer[]; outgoing: Transfer[] }
+export interface FileEvent { kind: FileEventKind; transfer: Transfer; notice: string }
 export type Handler = (message: Message, signal: AbortSignal) => Outcome | Promise<Outcome>;
 export interface CallOptions { signal?: AbortSignal; timeoutMs?: number }
 
@@ -64,6 +74,11 @@ export class Agent {
   rename(name: string): void;          // throws InvalidNameError before sending
   setStatus(status: Status): void;
   local(): LocalClient | undefined;    // generated client on the agent's connection
+  sendFile(to: string, path: string, options?: CallOptions & { note?: string }): Promise<FileOffer>;
+  acceptFile(offerId: string, options?: CallOptions): Promise<string>; // the receiving directory
+  declineFile(offerId: string, options?: CallOptions & { note?: string }): Promise<void>;
+  cancelTransfer(offerId: string, options?: CallOptions): Promise<void>;
+  transfers(): TransferList;
   close(): Promise<void>;
 }
 export function checkName(name: string): void; // throws InvalidNameError; envelope.CheckName
@@ -117,6 +132,8 @@ The contract's names map to TypeScript names as follows; every name not listed m
 | `*localclient.Unavailable` in `State.Err` | `BrokerUnavailableError` |
 | `Record.Result` | the same strings, `""` for an incoming record |
 | `envelope.CheckName` | `checkName` |
+| a `Handler` that also implements `FileHandler` | `AgentOptions.fileHandler` |
+| `Transfer.Size`, `Transfer.Bytes`, `FileOffer.Size` | `number`, exact up to 2^53 − 1, the bound the offer's `size` has on the link |
 
 Rules the TypeScript API adds to the contract:
 
@@ -154,7 +171,7 @@ sdk/typescript/
 
 ## Dependencies
 
-The SDK depends on Node's `net`, `http2`, `fs`, `child_process` and `perf_hooks` modules, on Connect-ES and its Node transport, on the Protobuf-ES runtime, and on `node-gyp-build` to load the addon. The addon is written in C against Node-API ([REF-node-api](../../../references.md)) at Node-API version 8, so one binary per platform loads on every supported Node.js release. `src/gen/` is generated by `protoc-gen-es` through buf, as a development dependency only, and `src/unicodeTables.ts` from the Go toolchain's `unicode` and `strconv` packages; the name rule uses no Unicode property of the JavaScript engine. The SDK references no Go package; it shares `pkg/peers/localpb/local.proto` with the Go SDK and the Broker, and the contract with [sdk](design-sdk.md). No Go package references it.
+The SDK depends on Node's `net`, `http2`, `fs`, `child_process`, `perf_hooks` and `crypto` modules, the last for the file-transfer engine ([REF-x25519](../../../references.md), [REF-hkdf](../../../references.md), [REF-chacha20-poly1305](../../../references.md)), on Connect-ES and its Node transport, on the Protobuf-ES runtime, and on `node-gyp-build` to load the addon. The addon is written in C against Node-API ([REF-node-api](../../../references.md)) at Node-API version 8, so one binary per platform loads on every supported Node.js release. `src/gen/` is generated by `protoc-gen-es` through buf, as a development dependency only, and `src/unicodeTables.ts` from the Go toolchain's `unicode` and `strconv` packages; the name rule uses no Unicode property of the JavaScript engine. The SDK references no Go package; it shares `pkg/peers/localpb/local.proto` with the Go SDK and the Broker, and the contract with [sdk](design-sdk.md). No Go package references it.
 
 ## UML Diagrams
 
@@ -183,12 +200,22 @@ sequenceDiagram
 
 ## Core Data Structures
 
-The public types are those of the External Interface Contract. The addon exports three functions and nothing else:
+The public types are those of the External Interface Contract. The addon exports the functions below and nothing else; every descriptor it returns carries close-on-exec, and every error carries the POSIX errno name as `code`:
 
 | Function | Behaviour |
 |---|---|
 | `connectChecked(path, timeoutMs, callback)` | In a libuv worker thread: create an `AF_UNIX` stream socket with close-on-exec, set atomically by the creating call on Linux (`SOCK_CLOEXEC`, not `fcntl` afterwards) and by `fcntl` immediately after creation on macOS, whose `socket(2)` takes no such flag; connect it to `path` within `timeoutMs`, read the peer credentials (`SO_PEERCRED` on Linux, `LOCAL_PEERCRED` at level `SOL_LOCAL` on macOS), and call back with `{ fd, uid }` on Linux or `{ fd, uid, version }` on macOS, `version` being the `cr_version` read, refusing with `EPROTO`, closing the socket, when it is not `XUCRED_VERSION`; or call back with an error whose `code` is the errno name (`ENOENT`, `ECONNREFUSED`, `ENOTSOCK`, `EACCES`, `EPERM`, `EAGAIN`, `ETIMEDOUT`, `EPROTO`) after closing the socket |
 | `accountLockHeld(path, euid)` | Synchronously: open `path` with `O_RDWR \| O_NOFOLLOW \| O_CLOEXEC`, require that the caller's effective uid owns it, try `flock(LOCK_EX \| LOCK_NB)`, and return true exactly when that fails with `EWOULDBLOCK`; a lock it obtains it releases at once |
+| `openatCreate(dirFd, name)` | Synchronously: create `name` in the directory `dirFd` with `O_CREAT \| O_EXCL \| O_NOFOLLOW \| O_WRONLY \| O_CLOEXEC` and mode 0600, and return its descriptor; an existing name or a link fails |
+| `openDirNoFollow(dirFd, name, create)` | Synchronously: when `create` is true and `name` is absent, create it in `dirFd` with `mkdirat` and mode 0700; open it with `O_DIRECTORY \| O_NOFOLLOW \| O_CLOEXEC` and return the descriptor, so a link as the last component fails |
+| `descriptorPath(fd)` | Synchronously: the path of the file `fd` names, the `readlink` of `/proc/self/fd/<fd>` on Linux and `fcntl(F_GETPATH)` on macOS |
+| `linkatNoReplace(dirFd, from, to)` and `unlinkat(dirFd, name)` | Synchronously: `linkat` without following a link, which never replaces `to`, and `unlinkat` of a regular file |
+| `renameNoReplace(dirFd, from, to)` | Synchronously: `renameat2` with `RENAME_NOREPLACE` on Linux, `renamex_np` with `RENAME_EXCL` on macOS, for a file system without hard links |
+| `fstatfsType(fd)` | Synchronously: the file system type of `fd` from `fstatfs`, the `f_type` number on Linux and the `f_fstypename` string on macOS, by which the sender tells a pseudo file system and the receiver a memory-backed one |
+| `fallocate(fd, offset, length)` | Synchronously: allocate disk blocks for `length` bytes from `offset`, one segment of the part file, `posix_fallocate` on Linux and `F_PREALLOCATE` on macOS |
+| `flock(fd, exclusive, nonBlocking)` | Synchronously: `flock` on `fd`, returning false when a non-blocking lock is held elsewhere; the engine relies on its local-file-system semantics and on its registered part-file inodes, as [sdk-transfer](design-sdk-transfer.md) "Quota and Cleanup" states |
+| `aclGrantsOthersWrite(fd)` | Synchronously: true when the directory's ACL lets a principal other than its owner write, add or delete, by the rule of [sdk-transfer](design-sdk-transfer.md) "Accepting": the named user and named group entries of `system.posix_acl_access` on Linux, the allow entries of `acl_get_fd_np` on macOS |
+| `getpwuidName(uid)` | Synchronously: the account name of `uid` from the account database, empty when the lookup fails |
 | `descriptorCloseOnExec(fd)` | Synchronously: report whether `fd` carries `FD_CLOEXEC` in its descriptor flags, read with `fcntl(fd, F_GETFD)`; a test uses it to assert that a descriptor the addon returned is not inherited by a child process |
 
 The selection reads the errno names the way [localclient](../design-localclient.md) reads Go's errors: `ECONNREFUSED` and `ENOTSOCK` on the system socket start its retries, `EACCES` and `EPERM` mark the candidate not permitted and the SDK reports no Broker with the no-Broker text, as localclient's `Connector` does, and the others make the candidate unavailable. The caller's effective uid is `process.geteuid()`; on macOS the fallback runtime directory comes from `/usr/bin/getconf DARWIN_USER_TEMP_DIR`, run through `child_process.execFile` with a 5-second timeout and cached for the process after its first success.
@@ -279,3 +306,4 @@ Node runs the SDK on one thread; the addon's connect is the only work on another
 | Generated code and `make gen-check` | Implemented | `sdk/typescript/src/gen/pkg/peers/localpb/local_pb.ts`; `Makefile` `_gen` |
 | `@wangzw85/peers/testing` | Implemented | `sdk/typescript/src/testing.ts` `FakeBroker` |
 | Distribution and publishing | Implemented | `sdk/typescript/package.json`; `.github/workflows/release.yml` `sdk-addon`, `sdk-node-pack`, `sdk-verify`, `publish-npm`, `publish-release` |
+| File-transfer engine, API and the addon's file functions | Not implemented | — |

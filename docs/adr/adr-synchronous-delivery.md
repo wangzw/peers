@@ -1,8 +1,8 @@
-# Deliver synchronously without buffering or resending
+# Brokers deliver synchronously without buffering or resending
 
 ## Context
 
-A send can fail because the sender's [Broker](../glossary.md) cannot reach the receiver's Broker, or because the receiver's Broker cannot write the message to the target session. A write usually fails because the target session has exited. A message between agents is usually a request or a notice for the moment, and a message that arrives later may no longer mean anything.
+A send can fail because the sender's [Broker](../glossary.md) cannot reach the receiver's Broker, or because the receiver's Broker cannot write the message to the target session. A write usually fails because the target session has exited. A message between agents is usually a request or a notice for the moment, and a message that arrives later may no longer mean anything. A file transfer is different: it spans several messages and a stream of content, and lasts longer than any one send call.
 
 ## Options Considered
 
@@ -26,11 +26,11 @@ The send call makes every attempt before it returns. It retries a fixed number o
 
 ## Decision
 
-Sending is synchronous throughout: after a bounded number of retries the call returns success, not delivered or an unknown result when it cannot tell whether the message was written. The system does not buffer, persist, resend or notify asynchronously.
+A send through the Broker is synchronous throughout: after a bounded number of retries the call returns success, not delivered or an unknown result when it cannot tell whether the message was written. The Broker does not buffer, persist, resend or notify asynchronously.
 
 ## Consequences
 
-The Broker stores no messages and has no inbox, outbound queue or failure notice. The result the send call returns is final, and whether to resend is the sending agent's decision.
+The Broker stores no messages and has no inbox, outbound queue or failure notice. The result the send call returns is final, and whether to resend is the decision of the sending agent or its adapter. A file transfer keeps its state in the adapters ([ADR-file-content-in-adapters](adr-file-content-in-adapters.md)): their transfer engine resends a file message with the same message identifier while the offer lives, resumes the content within a resume window counted from the last verified progress, ends a transfer that makes no verified progress within the stall timeout or outlives its total lifetime, and tells the agents of each transfer's outcome by notices. The Broker keeps only an in-memory table of the offers it carries, bounded in count and in lifetime, to check each file message against; it resends nothing and sends no notice of its own.
 
 **Costs accepted:**
 

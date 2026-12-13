@@ -40,16 +40,24 @@ This directory records the architecture decisions in force in peers whose reason
 
 | Decision |
 |---|
-| [Deliver synchronously without buffering or resending](adr-synchronous-delivery.md) |
+| [Brokers deliver synchronously without buffering or resending](adr-synchronous-delivery.md) |
 | [Hold each peer as connected, reconnecting or unreachable](adr-peer-reachability-grace.md) |
 | [Count a message as sent once the target's adapter accepts it](adr-inbox-write-is-success.md) |
 | [Write into a Claude Code session from its own MCP adapter, with the child token when present](adr-inbox-write-by-mcp-adapter.md) |
 | [Deliver into a Codex session through the app-server control socket](adr-codex-delivery-through-control-socket.md) |
 | [Deliver into an opencode session through the background service's synthetic route](adr-opencode-delivery-through-synthetic-route.md) |
 | [Do not rate-limit or detect message loops in the Broker](adr-no-broker-rate-limiting.md) |
-| [Reuse A2A's Message structure as the link message body](adr-a2a-message-body.md) |
+| [Reuse A2A's Message structure, with its text, file and data parts, as the link message body](adr-a2a-message-body.md) |
 | [Refuse peer delivery while the Broker is offline](adr-offline-refuses-peer-delivery.md) |
 | [Start conversations through Claude Code's built-in send tool when its session list shows the agent](adr-built-in-send-for-listed-sessions.md) |
+
+## File transfer
+
+| Decision |
+|---|
+| [Read and write transferred files in the adapters, never in the Broker](adr-file-content-in-adapters.md) |
+| [Carry large files on a separate connection the Brokers forward](adr-file-channel-forwarded-by-brokers.md) |
+| [Seal file-transfer records end to end in the adapters with a key agreed by X25519](adr-file-records-sealed-by-adapters.md) |
 
 ## Trust and links
 

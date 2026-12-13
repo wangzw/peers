@@ -1,6 +1,6 @@
 # sdk
 
-The [SDK](../../../glossary.md) is the public form of the adapter runtime, through which a program outside this repository becomes an [adapter](../../../glossary.md). It is offered in Go, as the package `peers` at `pkg/peers` ([ADR-agent-sdk-under-pkg](../../../adr/adr-agent-sdk-under-pkg.md)), and in Python and TypeScript as native packages over the [local interface](../../../glossary.md) ([ADR-native-sdks-over-local-interface](../../../adr/adr-native-sdks-over-local-interface.md)), documented in [sdk-python](design-sdk-python.md) and [sdk-typescript](design-sdk-typescript.md). This document states the contract every language's SDK follows, in the Go SDK's names, together with the Go SDK itself. The Go SDK sits on [localclient](../design-localclient.md) for selecting and reaching the [Broker](../../../glossary.md), on `pkg/peers/localpb` for the messages of the local interface, and on [envelope](../design-envelope.md) for the name rule. The [MCP adapter](../design-mcpserver.md) and the [command-line client](../design-chat.md) are built on it, and a third-party program with its own interface and storage is the case it exists for. It owns the registration lifecycle, delivery dispatch and the topic memory; [adapter](../design-adapter.md) keeps the default-topic rules, and the program supplies any storage. The mental model is a tenant for one account: a `Client` finds that account's Broker and an `Agent` is one registration the program holds, carrying messages to the program's handler and keeping the agent's topics while the program keeps whatever it chooses to persist.
+The [SDK](../../../glossary.md) is the public form of the adapter runtime, through which a program outside this repository becomes an [adapter](../../../glossary.md). It is offered in Go, as the package `peers` at `pkg/peers` ([ADR-agent-sdk-under-pkg](../../../adr/adr-agent-sdk-under-pkg.md)), and in Python and TypeScript as native packages over the [local interface](../../../glossary.md) ([ADR-native-sdks-over-local-interface](../../../adr/adr-native-sdks-over-local-interface.md)), documented in [sdk-python](design-sdk-python.md) and [sdk-typescript](design-sdk-typescript.md). This document states the contract every language's SDK follows, in the Go SDK's names, together with the Go SDK itself. The Go SDK sits on [localclient](../design-localclient.md) for selecting and reaching the [Broker](../../../glossary.md), on `pkg/peers/localpb` for the messages of the local interface, and on [envelope](../design-envelope.md) for the name rule. The [MCP adapter](../design-mcpserver.md) and the [command-line client](../design-chat.md) are built on it, and a third-party program with its own interface and storage is the case it exists for. It owns the registration lifecycle, delivery dispatch, the topic memory and the file-transfer engine, whose protocol, checks and publication [sdk-transfer](design-sdk-transfer.md) specifies; [adapter](../design-adapter.md) keeps the default-topic rules, and the program supplies any storage. The mental model is a tenant for one account: a `Client` finds that account's Broker and an `Agent` is one registration the program holds, carrying messages to the program's handler and keeping the agent's topics while the program keeps whatever it chooses to persist.
 
 Reading guide: Core Concepts, External Interface Contract and the Worked Example give the model. The remaining flows and Error and Failure Semantics are reference for implementers, and Concurrency and Transaction Boundaries is the final self-check for the races between a program's handler, its store and the SDK.
 
@@ -27,6 +27,8 @@ The same contract is implemented once per language. Every rule in Responsibiliti
 - Turn each Broker error into a `*Error` with its code and a sentinel that matches it, and report a send that ends without the Broker's answer as delivery unknown (`REQ-sdk-005`).
 - Record each message sent and each message accepted through the store, and restore the agent's topics from it when the program starts again (`REQ-sdk-013`, `REQ-sdk-014`).
 - Remove the agent when the program closes it or its process exits, by closing the registration (`REQ-sdk-011`).
+- Run the file-transfer engine for each agent: offer, accept, decline and cancel transfers and list them; check and hash the files the agent sends and create, verify and publish the files it receives under the program's account; seal the records of a file-transfer connection end to end; resend file messages and reopen `Transfer` streams within the offer's lifetime and the transfer's lifetimes, which `files.resume_window` counted from the last verified progress, `files.stall_timeout` and a total lifetime bound ([sdk-transfer](design-sdk-transfer.md)); and tell the program of each offer and outcome in a notice that marks every string from the other side as unverified ([ADR-file-content-in-adapters](../../../adr/adr-file-content-in-adapters.md), [ADR-file-channel-forwarded-by-brokers](../../../adr/adr-file-channel-forwarded-by-brokers.md), [ADR-file-records-sealed-by-adapters](../../../adr/adr-file-records-sealed-by-adapters.md), `REQ-file-transfer-074`, `REQ-file-transfer-076`).
+- Apply the [file policy](../../../glossary.md) the Broker gives through `GetFilePolicy` each time the engine uses it, refusing to send and declining offers with `policy_unavailable` when it cannot be obtained, and decline every offer that passes the policy with `not_supported` for a program that does not handle files (`REQ-file-transfer-014`, `REQ-file-transfer-075`). The effective never-send list is `files.never_send` plus `ClientOptions.NeverSend`, through which the [MCP adapter](../design-mcpserver.md) adds its embedded Broker's persistence directory (`REQ-file-transfer-006`).
 
 ### Non-Responsibilities
 
@@ -37,6 +39,7 @@ The same contract is implemented once per language. Every rule in Responsibiliti
 - Does not read an environment variable to select or reach a Broker; a program that must name the socket passes it explicitly, through `ConnectorOptions.Target` in Go and the socket path option in Python and TypeScript. A socket path given through that option is a user Broker target: the SDK dials only it, accepts this account or root on every connection, and probes it, classifies its failures and words its texts and remedies as a Go `Connector` built with `Target{Path: p, Kind: KindUser}` and, as `Caller`, the program's name, or `this program` when the program gives none. A test build with the `peers_testenv` build tag is an exception: `PEERS_TEST_RUNTIME_ROOT` and `PEERS_TEST_HOME` may change the runtime directory and the account home directory, and a release build does not contain this code.
 - Does not decide name compliance or the frame size; [envelope](../design-envelope.md) owns both rules, [broker](../design-broker.md) enforces them and the SDK refuses a non-compliant name first only to save a round trip.
 - Does not decide visibility, the result of a send or the caller's account; those are the Broker's.
+- Does not choose the file policy, does not ask the agent or the person whether to accept an offer, and accepts no offer on its own; the Broker's configuration holds the policy, and the program decides each offer the policy leaves to it by calling `AcceptFile` or `DeclineFile`.
 
 ## External Interface Contract
 
@@ -46,6 +49,7 @@ type ClientOptions struct {
     Dial      func(ctx context.Context) (net.Conn, error) // nil: select this account's Broker
     Connector *localclient.Connector                     // nil: built from Program and Dial
     Logger    *slog.Logger                               // nil: discard
+    NeverSend []string                                   // absolute paths every agent of this Client never sends, beside files.never_send
 }
 func NewClient(o ClientOptions) *Client
 func (c *Client) Register(o AgentOptions, h Handler) (*Agent, error) // error only for local checks
@@ -92,6 +96,34 @@ type AgentList struct{ Self, SelfUnique string; Agents []AgentInfo }
 type AgentInfo struct{ Address, UniqueAddress, PreviousName, Account string; SharedTopics []string; Status Status }
 type PublicTopic struct{ Name, Description, PublisherFingerprint, PublisherAlias string; Declarers uint32 } // mirrors localpb.PublicTopic's fields
 type TopicList struct{ Joined []string; Public []PublicTopic }
+func (a *Agent) SendFile(ctx context.Context, to, path string, o FileOptions) (FileOffer, error)
+func (a *Agent) AcceptFile(ctx context.Context, offerID string) (directory string, err error)
+func (a *Agent) DeclineFile(ctx context.Context, offerID, note string) error
+func (a *Agent) CancelTransfer(ctx context.Context, offerID string) error
+func (a *Agent) Transfers() TransferList
+
+// FileHandler is optional: a Handler that also implements it learns of file
+// transfers and accepts an offer only by calling AcceptFile; without it every
+// offer that passes the policy is declined not_supported.
+type FileHandler interface{ HandleFile(ctx context.Context, e FileEvent) }
+type FileOptions struct{ Note string }
+type FileOffer struct{ OfferID, Delivery string; Size int64; State TransferState } // Delivery: "inline" or "channel"; State: TransferHashing
+type FileEvent struct {
+    Kind     FileEventKind
+    Transfer Transfer
+    Notice   string // the notice body: the other side's strings marked unverified and quoted by envelope.QuoteUntrustedMax with MaxNoticeFieldBytes; FrameSize(FileNoticeSender, body) at most envelope.MaxFrameBytes
+}
+type FileEventKind int // FileOffered (incoming offer), FileOfferSent, FileAccepted, FileDeclined, FileReceived, FileCompleted, FileFailed, FileCancelled, FileExpired
+type TransferState int // TransferHashing, TransferOffered, TransferAccepted, TransferTransferring, TransferCompleted, TransferFailed, TransferDeclined, TransferCancelled, TransferExpired
+type Transfer struct {
+    OfferID, Peer, Name, SHA256, Reason, LocalPath string // Name: the sender's unverified claim; LocalPath: a completed incoming transfer only
+    Incoming bool
+    Size, Bytes int64
+    State TransferState
+    SecurityWarning bool
+}
+type TransferList struct{ Incoming, Outgoing []Transfer }
+
 type Code int // one per localpb.ErrorCode; constants named Code<Name>, e.g. CodeBrokerDegraded, CodeNotRegistered
 type Error struct{ Code Code; Reason, Message, Broker, RelayReason string }
 func (e *Error) Error() string
@@ -99,7 +131,7 @@ func (e *Error) GRPCStatus() *status.Status
 var ErrNotFound, ErrAmbiguous, ErrNotVisible, ErrPeerUnreachable, ErrInboxUnwritable,
     ErrDeliveryUnknown, ErrTooLarge, ErrInvalidArgument, ErrNotRegistered, ErrVersionMismatch,
     ErrQuotaExceeded, ErrBrokerOffline, ErrBrokerDegraded, ErrRelayFailed, ErrInternal,
-    ErrPairingRejected, ErrPermissionDenied error
+    ErrPairingRejected, ErrPermissionDenied, ErrConnectionLost, ErrRefused, ErrBusy error
 
 type Store interface {
     LoadTopics(ctx context.Context) ([]Topic, error)
@@ -122,6 +154,8 @@ type Record struct {
 
 Every call takes a context and the SDK adds no timeout of its own; the package documentation recommends at least 30 seconds for `Send`, because the Broker's `send.request_timeout` is 20 seconds by default. A call whose context has already ended before its request is written returns the context's error, and `Send` sends nothing then; delivery unknown covers only a send that ended after the request was written. `Client.Register` returns an error only for a local check: a name `envelope.CheckName` refuses, a `StableID` outside 1 to 512 bytes of UTF-8 without control or format characters, or a `LoadTopics` failure. `Rename` with a name the envelope rule refuses returns the `*envelope.NameError` without sending anything. `ClientOptions.Connector`, when set, is used as is and `Program` and `Dial` are ignored; when it is nil, the SDK builds a connector from `Program` and `Dial`.
 
+The SDK composes the notice of each `FileEvent` by the rules of [envelope](../design-envelope.md)'s file-transfer notices (`REQ-file-transfer-054` to `REQ-file-transfer-058`). Every member that came from the other side, its paths, name, owner, permission bits, media type, note and reason, is presented as the other side's unverified claim, for reference only. No fixed line presents the offered name, path or mode as something to apply to the received file, which the notice names only by its local path. The detail of an `Abort` the other side sent never appears. Each member is quoted with `envelope.QuoteUntrustedMax` and `envelope.MaxNoticeFieldBytes`, and the whole notice, after quoting and escaping, has an `envelope.FrameSize` with `envelope.FileNoticeSender` of at most `envelope.MaxFrameBytes`, a long member being truncated with a marker as envelope specifies. The security warning of a failed transfer is the one each side derives from the reason itself ([sdk-transfer](design-sdk-transfer.md)).
+
 ### Texts the SDK Produces
 
 The texts below are produced by the SDK, not by the Broker, and are the same in every language. Where a text ends in `<cause>`, the cause is the language's own rendering of the underlying error and is not part of the contract. Texts the Broker produces reach the program unchanged in the error's message; the SDK never rewrites them.
@@ -143,6 +177,8 @@ The texts below are produced by the SDK, not by the Broker, and are the same in 
 | Delivery report detail: the handler did not finish in time | `UNCERTAIN` | `time limit reached` |
 | Delivery report detail: the handler panicked or raised | `UNCERTAIN` | `handler panicked` |
 | Delivery report detail: the agent is closing | `NOT_ACCEPTED` | `closing` |
+| `SendFile` with an offer whose encoded data part exceeds 128 KiB | `invalid_argument` | `offer too large: <n> bytes encoded, limit 131072; shorten the note` |
+| `SendFile` when the file policy cannot be obtained or parsed | `invalid_argument` | `file policy unavailable: <cause>` |
 
 A delivery unknown the SDK produces itself is an error that matches `ErrDeliveryUnknown` but is not an `*Error`: its whole text is the row above, cause included, with no code name before it. A delivery unknown the Broker answers is an `*Error` of code `delivery_unknown`, whose text is `delivery_unknown: ` followed by the Broker's message. The delivery report details reach only the Broker, which logs them at debug level.
 
@@ -160,6 +196,12 @@ The SDK bounds the waits below and no other; every call a program makes is bound
 | Each `JoinTopic` of a restoring round | 10 seconds |
 | The wait between restoring rounds of deferred topics | 250 milliseconds, doubled after each round up to 30 seconds; each wait is multiplied by a factor drawn uniformly from [0.5, 1.5) and then clamped to [250 milliseconds, 30 seconds] |
 | A delivery's handler | the delivery's deadline, its arrival time plus `time_limit_ms` |
+| `SendFile` before it returns: the policy and path checks | 30 seconds; hashing continues in the background, unbounded |
+| Resending a file message after `delivery_unknown`, `peer_unreachable` or `quota_exceeded` | 1 second, doubled after each attempt up to 30 seconds, until the offer's lifetime ends for an offer, accept or decline, or `files.resume_window` has passed since the transfer's last verified progress for inline content or a result |
+| Reopening a `Transfer` stream after a lost file-transfer connection | 1 second, doubled after each attempt up to 30 seconds, until `files.resume_window` has passed since the transfer's last verified progress or its total lifetime ends; neither a reopened nor a refused stream restarts that window |
+| `Ready` after the sender writes `Start` | 30 seconds; the sender then closes the stream and reopens it as after a lost connection, counting one resume |
+| Verified progress on an open `Transfer` stream | `files.stall_timeout` |
+| Declines and results sent when the agent closes | 2 seconds in all |
 
 The store rules:
 
@@ -175,7 +217,7 @@ The SDK's Go API is unstable: an incompatible change is allowed only in a minor 
 
 ## Dependencies
 
-`sdk` references [localclient](../design-localclient.md) for selecting, dialing and reconnecting to the Broker and for the `Connector` a program may inject; `pkg/peers/localpb` for the local interface's client and messages; and [envelope](../design-envelope.md) for the name rule and the topic-name rule. Its tests, and the tests of the packages that import it, use [peerstest](#testing-support). It references no package under `internal/`, so its exported API names nothing a program outside this module cannot import. [adapter](../design-adapter.md) keeps the default-topic rules; the SDK does not reference it.
+`sdk` references [localclient](../design-localclient.md) for selecting, dialing and reconnecting to the Broker and for the `Connector` a program may inject; `pkg/peers/localpb` for the local interface's client and messages; and [envelope](../design-envelope.md) for the name rule, the topic-name rule and the quoting of notices. Its file-transfer engine uses the standard library's `crypto/ecdh`, `crypto/hkdf` and `crypto/sha256`, and `golang.org/x/crypto/chacha20poly1305`, already in the module graph, for the key agreement, key derivation and sealing of the records of a file-transfer connection ([REF-x25519](../../../references.md), [REF-hkdf](../../../references.md), [REF-chacha20-poly1305](../../../references.md)). Its tests, and the tests of the packages that import it, use [peerstest](#testing-support). Its file-transfer engine is the package `transfer` at `pkg/peers/internal/transfer` ([sdk-transfer](design-sdk-transfer.md)), which only `pkg/peers` imports. It references no package under the top-level `internal/`, so its exported API names nothing a program outside this module cannot import. [adapter](../design-adapter.md) keeps the default-topic rules; the SDK does not reference it.
 
 The Python and TypeScript SDKs reference no Go package: they share only `pkg/peers/localpb/local.proto`, from which they generate their messages and clients, and this document's contract.
 
@@ -361,3 +403,4 @@ A program supplies its own `Handler` and, when it wants persistence, its own `St
 | Store and records | Implemented | `pkg/peers/store.go` `Store`, `Record`, `Direction`, `mergeTopics`; `pkg/peers/client.go` `Register`; `pkg/peers/delivery.go` `dispatcher` |
 | Package documentation and runnable examples | Implemented | `pkg/peers/doc.go`; `pkg/peers/doc_external_test.go` |
 | `peerstest` | Implemented | `pkg/peers/peerstest` |
+| File-transfer engine and API: `SendFile`, `AcceptFile`, `DeclineFile`, `CancelTransfer`, `Transfers` and `FileHandler` | Not implemented | — |

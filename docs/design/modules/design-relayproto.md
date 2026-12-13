@@ -61,6 +61,7 @@ type AcceptResponse struct{ ... }
 type DeclineRequest struct{ ... }
 type Endpoint struct{ ... }
 type DeclineReason string
+type Purpose string // PurposeLink "link", PurposeFile "file"
 
 type Event interface{ EventName() string }
 type Registered struct{ ... }
@@ -130,7 +131,7 @@ The control-plane bodies carry these JSON fields:
 | me usage | `registrations`, `relayed_connections`, `control_connections`, `bytes_sent`, `quota_used`, `quota_resets_at` |
 | nonce answer | `nonce`, `expires_in_ms` |
 | registration request | `public_key`, `address`, `rendezvous_id`, `nonce`, `signature` |
-| dial request | `rendezvous_id` |
+| dial request | `rendezvous_id`, `purpose` |
 | dial answer | `dial_id`, `token`, `expires_in_ms`, `endpoints`, `address` |
 | accept answer | `token`, `expires_in_ms`, `endpoints` |
 | decline request | `reason` |
@@ -142,12 +143,14 @@ The registration-stream events carry these JSON fields:
 |---|---|
 | `registered` | `registration_id`, `rendezvous_id`, `address`, `heartbeat_interval_ms`, `registration_timeout_ms` |
 | `heartbeat` | `time` |
-| `dial` | `dial_id`, `dialer_tag`, `expires_in_ms`, `endpoints` |
+| `dial` | `dial_id`, `dialer_tag`, `expires_in_ms`, `endpoints`, `purpose` |
 | `dial_cancelled` | `dial_id`, `reason` |
 | `dial_refused` | `limit`, `dialer_tag` |
 | `superseded` | none; the value is `{}` |
 | `key_invalid` | `code` |
 | `closing` | `reason` |
+
+`purpose` is the relayed connection's [connection type](../../glossary.md): `link` for a link or a pairing handshake, `file` for a file-transfer connection. It is required in the dial request and in the `dial` event, with no default (`REQ-relay-135`); the relay refuses a dial request without it as `bad_request`, stores it with the dial and applies the per-connection bandwidth of that connection type.
 
 Durations are integer fields whose names end in `_ms`; times are RFC 3339 with a zero offset. Binary values are unpadded base64url.
 
@@ -192,13 +195,13 @@ Each `Decode*` function accepts one JSON object and checks every field against i
 | `token` | `prt_` and 78 base64url characters |
 | `nonce` | 43 base64url characters |
 | `code` | 1 to 32 characters of `[a-z0-9_]`; a code this version does not define is returned as decoded with status 0 |
-| `limit`, `cause`, `detail`, `reason` | one of the values the protocol defines for the field |
+| `limit`, `cause`, `detail`, `reason`, `purpose` | one of the values the protocol defines for the field |
 | `limits.quota_period` | `day`, `week` or `month`; absent only while `limits.quota` is 0 |
 | integers | JSON integers from 0 to 2^53 − 1 |
 | times | RFC 3339 with a zero offset |
 | `endpoints` | at most 8 entries; an entry whose `protocol` is not 1 to 32 characters of `[a-z0-9-]` or whose `url` exceeds 512 bytes is dropped |
 
-A required field missing from an error object is an error: `canonical_address` for `address_mismatch`, `cause` for `target_unavailable`, `detail` for `bad_registration`, `limit` for `user_limit` and `relay_full`, `resets_at` for `quota_exhausted` and `supported` for `unsupported_version`. In the body of `GET /v2/me` every integer of `limits` and every `usage` counter is required; `usage.quota_used` and `usage.quota_resets_at` may be absent only while `limits.quota` is 0 and are required when it is positive. A missing required field is an error naming that field (`limits.bandwidth`, `usage.quota_used`). Unknown JSON fields and unknown event names are ignored by a receiver.
+A required field missing from an error object is an error: `canonical_address` for `address_mismatch`, `cause` for `target_unavailable`, `detail` for `bad_registration`, `limit` for `user_limit` and `relay_full`, `resets_at` for `quota_exhausted` and `supported` for `unsupported_version`. In the `dial` event `purpose` is required. In the body of `GET /v2/me` every integer of `limits` and every `usage` counter is required; `usage.quota_used` and `usage.quota_resets_at` may be absent only while `limits.quota` is 0 and are required when it is positive. A missing required field is an error naming that field (`limits.bandwidth`, `usage.quota_used`). Unknown JSON fields and unknown event names are ignored by a receiver.
 
 ## Error and Failure Semantics
 
@@ -217,3 +220,4 @@ The form checks return a boolean. `CheckPublicKey` returns nil only for an accep
 | Registration statement and fingerprint | Implemented | `pkg/relay/relayproto/statement.go` `RegistrationStatement`, `Fingerprint` |
 | Public-key check | Implemented | `pkg/relay/relayproto/statement.go` `CheckPublicKey` |
 | Decoding of answers and events | Implemented | `pkg/relay/relayproto/decode.go` `DecodeInfo`, `DecodeMe`, `DecodeNonce`, `DecodeDialResponse`, `DecodeAcceptResponse`, `DecodeErrorBody`, `DecodeEvent` |
+| The connection type in the dial request and the `dial` event | Not implemented | — |
