@@ -51,21 +51,24 @@ The program-facing API (`SendFile`, `AcceptFile`, `DeclineFile`, `CancelTransfer
 
 ### Texts the Engine Produces
 
-Beyond the SDK's own rows, the engine returns these errors, the same in every language. A path in a text is written as a JSON string.
+Beyond the SDK's own rows, the engine returns these errors, the same in every language. A path in a text is written as a JSON string with the fixed quoted form of [envelope](../design-envelope.md)'s `QuoteUntrusted`, the same quoting the notices use, never a language's JSON encoder. The engine's own causes in a `cannot open <path>: <cause>` text are `the path is empty` and `the file changed while it was opened`.
 
 | Situation | Code | Text |
 |---|---|---|
 | The path names a directory | `invalid_argument` | `<path> is a directory; pack it into one file first` |
 | The path names something other than a regular file | `invalid_argument` | `<path> is a <kind>; only a regular file can be sent`, `<kind>` being `device`, `FIFO`, `socket` or `file on a pseudo file system` |
-| The given or resolved path, or another link of the file, falls under a never-send entry | `invalid_argument` | `<path> is under the never-send entry <entry>` |
+| The given or resolved path, or another link of the file, falls under a never-send entry | `invalid_argument` | `<path> is under the never-send entry <entry>`, `<path>` being the path that hit (for a hard-link hit, the link found under the entry) and `<entry>` the entry as the list writes it, both quoted by `QuoteUntrusted` |
 | The file cannot be opened | `invalid_argument` | `cannot open <path>: <cause>` |
 | The base name of the given path is not one valid path component | `invalid_argument` | `<path> has a name that cannot be offered: <rule>; rename the file first`, `<rule>` being `it is longer than 255 bytes` or `it contains a backslash or a control character` |
 | A path longer than 4096 bytes | `invalid_argument` | `the path is longer than 4096 bytes` |
+| A file larger than 2^53−1 bytes | `invalid_argument` | `<path> is larger than 9007199254740991 bytes` |
 | A note longer than 4096 bytes | `invalid_argument` | `the note is longer than 4096 bytes` |
 | An offer id the agent has no transfer for | `not_found` | `no transfer <offer_id>` |
 | `AcceptFile` or `DeclineFile` on a transfer not waiting for a decision | `invalid_argument` | `transfer <offer_id> is <state>, not waiting for a decision` |
 | The receiving directory fails its checks at `AcceptFile` | `invalid_argument` | `the receiving directory <dir> cannot be used: <cause>`, `<cause>` being `it is a symbolic link`, `it is not owned by this account`, `it is writable by group or others`, `its ACL lets another account write to it`, `it is on a memory-backed file system`, `it is under the no-write entry <entry>` or the system's error |
 | Quota or free space short at `AcceptFile` | `quota_exceeded` | `not enough room: <n> bytes needed, <m> available under <limit>`, `<limit>` being `files.receive_quota_mib` or `files.min_free_mib` |
+
+Every size limit and every comparison on `path`, `real_path` or `name` measures the exact bytes: the `<member>_bytes` bytes when they are present, and otherwise the member's UTF-8. The member's replacement form may then be up to three times longer. A note and an owner name have no `<member>_bytes`: each invalid byte in one is replaced by U+FFFD, and their 4096- and 256-byte limits measure the replaced form.
 
 ### Lifetimes
 
@@ -85,7 +88,7 @@ Verified progress is, on the receiver, a rise of its verified offset, and on the
 
 ## Dependencies
 
-`transfer` belongs to the `sdk` node of the module dependency graph and references, among this project's packages, only `pkg/peers/localpb`: `Send` with a `file` message, the `file`, `sender_unique_address` and `sender_allowed` members of a `Delivery`, `Transfer`, `GetFilePolicy`, `ReportFileEvent` and `ListBrokers`, whose shapes [broker](../design-broker.md) specifies. It reaches them through the `localpb.LocalClient` and the agent identifier the SDK's `Agent` gives it, and references neither the rest of `pkg/peers` nor any package under the top-level `internal/`. Outside the project it uses the cryptographic libraries [sdk](design-sdk.md) lists, and `golang.org/x/sys/unix` for the descriptor-relative calls.
+`transfer` belongs to the `sdk` node of the module dependency graph and references, among this project's packages, only `pkg/peers/localpb` and `pkg/peers/envelope`: from `localpb`, `Send` with a `file` message, the `file`, `sender_unique_address` and `sender_allowed` members of a `Delivery`, `Transfer`, `GetFilePolicy`, `ReportFileEvent` and `ListBrokers`, whose shapes [broker](../design-broker.md) specifies; from `envelope`, `QuoteUntrusted`, the quoted form a path gets in an error text. It reaches them through the `localpb.LocalClient` and the agent identifier the SDK's `Agent` gives it, and references neither the rest of `pkg/peers` nor any package under the top-level `internal/`. Outside the project it uses the cryptographic libraries [sdk](design-sdk.md) lists, and `golang.org/x/sys/unix` for the descriptor-relative calls.
 
 ## UML Diagrams
 
@@ -151,20 +154,52 @@ The members of the file messages are fixed by [broker](../design-broker.md); the
 
 | Member | Value |
 |---|---|
-| offer `path` | the given path made absolute, links not resolved, at most 4096 bytes |
-| offer `real_path` | the path of the open descriptor, at most 4096 bytes; equal to `path` when no link is on it |
-| offer `name` | the base name of `path`, which must pass the offer check's component rule |
+| offer `path` | the given path made absolute, links not resolved, at most 4096 exact bytes |
+| offer `real_path` | the path of the open descriptor, at most 4096 exact bytes; equal to `path` when no link is on it |
+| offer `name` | the base name of `path`, one path component of at most 255 exact bytes |
 | offer `path_type` | `symlink` when `path` itself is a symbolic link, otherwise `file` |
 | offer `size`, `sha256` | from the descriptor: the size, and 64 lowercase hex digits |
 | offer `mode` | four octal digits of the file's mode, setuid, setgid and sticky included |
-| offer `owner` | the file's uid, and its account name, empty when the lookup fails or the name is longer than 256 bytes |
-| offer `modified` | the file's mtime, RFC 3339 UTC |
+| offer `owner` | the file's uid, and its account name with each invalid byte replaced by U+FFFD, empty when the lookup fails or the replaced name is longer than 256 bytes; Python and TypeScript replace a lone surrogate with U+FFFD, as their encoders do |
+| offer `modified` | the file's mtime, RFC 3339 in UTC at second precision ending in `Z`, the fraction truncated |
+| offer `note` | the sending agent's note, empty when it gave none, each invalid byte replaced by U+FFFD, at most 4096 bytes as replaced; Python and TypeScript replace a lone surrogate with U+FFFD, as their encoders do |
 | offer `media_type` | guessed from the extension, `application/octet-stream` when unknown or when the guess breaks the offer check's media type rule |
 | offer `delivery` | `inline` when `size` is at most 750 000, otherwise `channel` |
 | offer and accept `key` | `channel` only: the side's ephemeral X25519 public key, 32 bytes in base64url without padding |
 | accept `token` | 32 bytes from the cryptographic random source, in base64url without padding |
-| `<member>_bytes` | the exact bytes of `path`, `real_path` or `name` in base64 when they are not UTF-8, the member then holding them with each invalid byte replaced by U+FFFD |
+| `<member>_bytes` | the exact bytes of `path`, `real_path` or `name` in base64 when they are not UTF-8, the member then holding them with each invalid byte replaced by U+FFFD; the bytes must not be valid UTF-8 and the member must be their replacement form, otherwise the offer is malformed |
 | offer id | a random (version 4) UUID in canonical lowercase form, never one of the agent's transfers in `Transfers` |
+
+The media type comes from the name's extension: the part after its last `.` when that `.` is not the name's first byte, with only A–Z lowercased. An unknown extension, a name with no extension and a value that breaks the offer check's media type rule give `application/octet-stream`.
+
+| Extension | Media type |
+|---|---|
+| `avif` | `image/avif` |
+| `css` | `text/css` |
+| `csv` | `text/csv` |
+| `gif` | `image/gif` |
+| `gz` | `application/gzip` |
+| `htm`, `html` | `text/html` |
+| `ico` | `image/vnd.microsoft.icon` |
+| `jpeg`, `jpg` | `image/jpeg` |
+| `js`, `mjs` | `text/javascript` |
+| `json` | `application/json` |
+| `md` | `text/markdown` |
+| `mp3` | `audio/mpeg` |
+| `mp4` | `video/mp4` |
+| `ogg` | `audio/ogg` |
+| `pdf` | `application/pdf` |
+| `png` | `image/png` |
+| `svg` | `image/svg+xml` |
+| `tar` | `application/x-tar` |
+| `toml` | `application/toml` |
+| `txt` | `text/plain` |
+| `wav` | `audio/wav` |
+| `webm` | `video/webm` |
+| `webp` | `image/webp` |
+| `xml` | `application/xml` |
+| `yaml`, `yml` | `application/yaml` |
+| `zip` | `application/zip` |
 
 ### Offer Check
 
@@ -173,10 +208,11 @@ Both Brokers and the receiving engine run the same complete check on every offer
 | Member | Rule |
 |---|---|
 | `offer_id` | a canonical lowercase UUID, on the offer and on every later file message and `Start` |
-| `path`, `real_path` | absolute, at most 4096 bytes |
-| `name` | one path component: not empty, not `.` or `..`, no `/`, `\`, NUL or other control (Cc) character, at most 255 bytes, equal to the file part's `filename` and to the base name of `path` |
-| `note` | at most 4096 bytes |
-| `owner.name` | at most 256 bytes |
+| `path`, `real_path` | absolute, at most 4096 exact bytes (`<member>_bytes` decoded when present, else the member's UTF-8) |
+| `name` | one path component: not empty, not `.` or `..`, no `/`, `\`, NUL or other control (Cc) character, at most 255 exact bytes, equal to the base name of `path` by exact bytes and to the file part's `filename` by the replacement form |
+| `path_bytes`, `real_path_bytes`, `name_bytes` | present only with a member that is not UTF-8; the bytes must not be valid UTF-8 and the member must be their replacement form, one U+FFFD per invalid byte, otherwise the offer is malformed |
+| `note` | at most 4096 bytes measured on the replaced form |
+| `owner.name` | at most 256 bytes measured on the replaced form |
 | `media_type` | `type/subtype`, each part 1 to 63 bytes of ASCII letters, digits and `!#$&-^_.+`, beginning with a letter or digit; at most 127 bytes in all |
 | `url` | exactly `peers-file://<fingerprint>/<offer_id>`, `<fingerprint>` being the full fingerprint of the Broker the offer arrived from as the link authenticated it |
 | `mode` | an integer from 0 to 07777 |
@@ -248,7 +284,7 @@ Each sealed body is ChaCha20-Poly1305 under its direction's key. The nonce is th
 
 The engine does not read `files.accept_from`, which `GetFilePolicy` does not carry: the Broker resolves each entry to the full fingerprint and, for an agent entry, the agent's full identifier when the entry is written, matches the sender of each offer against those, and puts the result on the delivery as `sender_allowed` ([broker](../design-broker.md)). The engine declines an offer whose delivery says the sender is not allowed.
 
-In `files.never_send` and `files.no_write_dirs`, a leading `~/` is the home of the adapter's account, or of every account the account database lists when the adapter's effective uid is 0. A `files.no_write_dirs` entry without `/` names a path component. The effective never-send list is `files.never_send` plus the SDK's `ClientOptions.NeverSend`, which carries the persistence directory of an embedded Broker the process runs ([sdk](design-sdk.md)).
+In `files.never_send` and `files.no_write_dirs`, a leading `~/` is the home of the adapter's account, or of every account the account database lists when the adapter's effective uid is 0. The account database is `/etc/passwd`; on macOS it is joined by every directory directly under `/Users` other than `Shared`. A home directory elsewhere that only Directory Services knows is not covered. A `files.no_write_dirs` entry without `/` names a path component. A comparison is not normalization-insensitive: a name in a different Unicode normalization is a different name. On a case-insensitive volume each code point is folded to its simple lowercase, and an invalid byte is left unchanged. The effective never-send list is `files.never_send` plus the SDK's `ClientOptions.NeverSend`, which carries the persistence directory of an embedded Broker the process runs ([sdk](design-sdk.md)).
 
 ### State at a Glance
 
@@ -288,12 +324,17 @@ Before step 8 no file in the directory carried a name without a leading dot from
 ### Sending
 
 1. Get the policy with `GetFilePolicy`; a failed call or an answer that does not parse refuses the send, and the engine never falls back to empty lists.
-2. Make the path absolute: a leading `~/` expands to the home of the adapter's account, and a relative path resolves against the process's working directory. An lstat of this path sets `path_type`.
-3. Resolve every link on the path and open the result with `O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC`. `real_path` is the path of the open descriptor, read from `/proc/self/fd/<n>` on Linux and with `F_GETPATH` on macOS; every later check uses the descriptor and this path, never another lookup by name.
-4. fstat must show a regular file; on Linux a file on procfs, sysfs, debugfs, securityfs or tracefs counts as not regular.
-5. Check the absolute given path and `real_path` against the effective never-send list. An entry matches itself and every path below it, compared by whole components after resolving the entry's links, and case-folded on a case-insensitive volume. When the descriptor's link count is above 1, the engine also compares its device and inode with the regular files under the entries, at most 10 000 files in all, and logs once when that bound cut the walk short. A match refuses the send and is reported with `ReportFileEvent` as `file_send_refused`.
-6. Check the base name of the given path against the offer check's component rule, and the lengths and the encoded size of the offer's data part; every member but `sha256`, whose length is fixed, is known here. Within the length limits of `REQ-file-transfer-012` the encoded data part stays below 128 KiB, so the size check is a defensive bound that no accepted path and note reach.
-7. Return the transfer in `hashing`. In the background: record the descriptor's device, inode, size, mtime and ctime, and hash from the descriptor. For an `inline` delivery the engine reads the whole content into memory once, hashes that buffer and later sends the same buffer; for a `channel` delivery it keeps the SHA-256 of every 64 KiB block beside the whole file's, 32 bytes per block. It then makes the key pair for a `channel` delivery, records the offer and sends it.
+2. Make the given path absolute against the process's working directory without lexical cleaning, expanding a leading `~/` only; a path that is `~` alone names a file called `~`. An lstat of this path sets `path_type`.
+3. Check the absolute given path as written and the given path with its directories resolved by the kernel against the effective never-send list, before the length checks. A hit refuses the send and is reported once with `ReportFileEvent` as `file_send_refused`.
+4. Check the path's length, at most 4096 exact bytes.
+5. Resolve every link on the path and open the result without opening a device or FIFO for reading. On Linux open with `O_PATH|O_NOFOLLOW|O_CLOEXEC`, fstat it, refuse anything but a regular file, then open `/proc/self/fd/<n>` with `O_RDONLY|O_CLOEXEC|O_NOCTTY` and require the same device and inode. On macOS lstat the resolved path, refuse anything but a regular file before any open, then open it with `O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC|O_NOCTTY` and require the fstat to equal the lstat in device, inode and type. On Linux a file on procfs, sysfs, debugfs, securityfs or tracefs counts as not regular. `real_path` is the path of the open descriptor, read from `/proc/self/fd/<n>` on Linux (the ` (deleted)` suffix stripped only when fstat reports a link count of 0) and with `F_GETPATH` on macOS; every later check uses the descriptor and this path, never another lookup by name.
+6. Check `real_path`, and when the descriptor's link count is above 1 another link of the file, against the never-send list. An entry matches as written and as resolved; it covers itself and every path below it by whole components, case-folded on a case-insensitive volume: on macOS `_PC_CASE_SENSITIVE` on the directory descriptor decides, and an error counts as case-insensitive. Comparisons are not normalization-insensitive, so two spellings of one name in different Unicode normalizations are different names. The hard-link walk compares the descriptor's device and inode with the regular files under the entries: it visits only entries on the file's device and never crosses into another device, visits `~/` entries first and then the others in list order, and each directory's entries in ascending byte order of their names; it examines at most 10 000 regular files and logs once when that bound cuts it short. When root resolves an entry inside another account's home, a link there is not followed and the entry is compared as written, and an account whose home is `/` is left out of that decision. A hit refuses the send and is reported once as `file_send_refused`, with the resolved path, each invalid byte replaced by U+FFFD, cut to 1024 bytes.
+7. Check the base name of the given path against the offer check's component rule: a backslash or a control character is reported before the length.
+8. A file larger than 2^53−1 bytes is refused before any read with the text of the Texts table.
+9. Check the note length, measured on its replaced form.
+10. Return the transfer in `hashing`. In the background: record the descriptor's device, inode, size, mtime and ctime, and hash from the descriptor. For an `inline` delivery the engine reads the whole content into memory once, hashes that buffer and later sends the same buffer; for a `channel` delivery it keeps the SHA-256 of every 64 KiB block beside the whole file's, 32 bytes per block. It then makes the key pair for a `channel` delivery, records the offer and sends it.
+
+The engine writes the encoded size of the offer's data part as a defensive bound; within the path and note limits it stays below 128 KiB, so no accepted path and note reach it.
 
 The offer is recorded before it is sent, so an accept that arrives before the send call returns finds it. Every read of the file after hashing is a positioned read bounded to [offset, `size`) on the kept descriptor; the engine compares each 64 KiB block it reads with that block's hash before sealing it, and a mismatch ends the transfer with `source_changed` without sending the block.
 
@@ -390,11 +431,11 @@ A Go binary built with the `peers_testenv` build tag reads these environment var
 
 ## Implementation Status
 
-| Capability | Status |
-|---|---|
-| Sending checks, hashing and offers | Not implemented |
-| Offer check, receiving policy filter, accepting and the receiving directory's checks | Not implemented |
-| Inline delivery | Not implemented |
-| Records, sealing and resume over `Transfer` streams | Not implemented |
-| Publication, quota and part-file cleanup | Not implemented |
-| State reports to the SDK and the list of transfers | Not implemented |
+| Capability | Status | Code |
+|---|---|---|
+| Sending checks, hashing and offers | Partially implemented | `pkg/peers/internal/transfer/source.go` `OpenSource`, `Source`; `neversend.go` `newEntryMatcher`, `entryMatcher`; `name.go` `checkComponent`, `memberBytes`; `mediatype.go` `guessMediaType` |
+| Offer check, receiving policy filter, accepting and the receiving directory's checks | Not implemented | — |
+| Inline delivery | Not implemented | — |
+| Records, sealing and resume over `Transfer` streams | Not implemented | — |
+| Publication, quota and part-file cleanup | Not implemented | — |
+| State reports to the SDK and the list of transfers | Not implemented | — |
