@@ -2,6 +2,26 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.13.0] - 2026-12-13
+
+### Added
+
+- A Python SDK for programs that chat through peers: `pip install peers-sdk` installs the `peers` package, an asyncio API over the Broker's local interface that offers `Client` and `Agent` (register, receive, rename, status), sends by name and topic, topic memory, a `Store` for topics and message records, one error class for each Broker code, and `peers.testing.FakeBroker` for a program's tests without a Broker. The API is unstable: an incompatible change is allowed in a minor release and is listed here. It needs CPython 3.11 or later on Linux and macOS, and needs neither the `peers` command nor a Go toolchain.
+- Documentation: a guide for the Python SDK; a guide for letting sessions of Claude Code, Codex and opencode hand tasks to each other; a guide for running Claude Code on a remote Linux server over SSH and pairing it with a laptop; a page that explains Claude Code Remote Control and how peers differs from it; and a new Messages concept page that explains envelopes, replies, send results, and what Brokers pass between them.
+
+### Changed
+
+- The Go SDK's `AgentOptions.OnDropped` receives the Broker's refusal as a `*peers.Error` that carries the Broker's code and text and matches the code's sentinel, a breaking change: a program that compared the error's text or a concrete status type must instead use `errors.As` for `*peers.Error` or `errors.Is` with the code's sentinel. A program that reads the error with `status.FromError` is unaffected.
+- The README leads with agent-to-agent messaging for Claude Code, Codex and opencode across machines, and adds the home page's use cases, a how-it-works diagram, the relay's security model, a comparison with Claude Code's cross-session messaging and claude-peers-mcp, and an FAQ; its documentation links use descriptive text. It also names the Go, Python and TypeScript SDKs and links the SDK guides, shows the Python SDK's `pip install peers-sdk` install, and says the TypeScript SDK comes in a later release.
+- The home page adds four use cases below the feature cards, each with a sample request and a link to its guide or concept page, and links the comparison page from the note below them; its title, description, hero and share cards now name the three agent programs and the relay you can host yourself.
+- The comparison page replaces its single-host section with the single-machine messaging tools, adds a cross-machine section and a comparison of Claude Code subagents and agent teams, and updates its opening table and description; the page is in English and Chinese, and the FAQ points to the new guides.
+- The website's service guide now says that a user-level Broker stops when the account's last session ends unless lingering is enabled, naming `loginctl enable-linger` and the system service as the ways a host reached only over SSH keeps it running.
+- The demo's video and animated image are re-recorded from a storyboard with narration, in English and Chinese.
+
+### Fixed
+
+- The home page's JSON-LD `downloadUrl` points at the `releases/latest` page for every version class instead of a per-release tag path, and the Person's `alternateName` no longer repeats the page's own name.
+
 ## [0.12.0] - 2026-12-12
 
 ### Added
