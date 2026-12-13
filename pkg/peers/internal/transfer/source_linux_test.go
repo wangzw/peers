@@ -3,9 +3,14 @@
 package transfer
 
 import (
+	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // TestSourceLinuxDescriptorPath checks that the descriptor's path is the
@@ -99,5 +104,114 @@ func TestSourceLinuxDescriptorPathClosed(t *testing.T) {
 func TestSourceLinuxPseudoFileSystemError(t *testing.T) {
 	if _, err := isPseudoFileSystem(-1); err == nil {
 		t.Fatal("an invalid descriptor was accepted")
+	}
+}
+
+// TestSourceLinuxFIFONotOpened checks that refusing a FIFO does not open it for
+// reading: a writer blocked opening it for writing stays blocked.
+func TestSourceLinuxFIFONotOpened(t *testing.T) {
+	fifo := filepath.Join(t.TempDir(), "fifo")
+	if err := unix.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writerDone := make(chan struct{})
+	go func() {
+		f, err := os.OpenFile(fifo, os.O_WRONLY, 0)
+		if err == nil {
+			_ = f.Close()
+		}
+		close(writerDone)
+	}()
+	time.Sleep(100 * time.Millisecond)
+
+	_, err := OpenSource(context.Background(), Policy{}, SourceRequest{Path: fifo})
+	if err == nil || !strings.Contains(err.Error(), "is a FIFO") {
+		t.Fatalf("error = %v, want the FIFO text", err)
+	}
+	select {
+	case <-writerDone:
+		t.Fatal("the blocked writer was released by OpenSource")
+	case <-time.After(time.Second):
+	}
+
+	reader, rerr := os.OpenFile(fifo, os.O_RDONLY, 0)
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	<-writerDone
+	_ = reader.Close()
+}
+
+// TestSourceLinuxOpenNoFollow checks that the open refuses a symbolic link at
+// the final component.
+func TestSourceLinuxOpenNoFollow(t *testing.T) {
+	dir := t.TempDir()
+	real := filepath.Join(dir, "real")
+	if err := os.WriteFile(real, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := openSourceFile(link, link); err == nil {
+		t.Fatal("a symbolic link was opened with O_NOFOLLOW")
+	}
+}
+
+// TestSourceLinuxDeletedSuffix checks that the suffix is stripped only from an
+// unlinked file and not from a live file whose name ends in it.
+func TestSourceLinuxDeletedSuffix(t *testing.T) {
+	dir := t.TempDir()
+	live := filepath.Join(dir, "x (deleted)")
+	if err := os.WriteFile(live, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := descriptorPath(f)
+	_ = f.Close()
+	if err != nil || got != live {
+		t.Fatalf("live descriptorPath = (%q, %v), want %q", got, err, live)
+	}
+
+	gone := filepath.Join(dir, "gone")
+	if err := os.WriteFile(gone, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g, err := os.Open(gone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(gone); err != nil {
+		t.Fatal(err)
+	}
+	got, err = descriptorPath(g)
+	_ = g.Close()
+	if err != nil || got != gone {
+		t.Fatalf("deleted descriptorPath = (%q, %v), want %q", got, err, gone)
+	}
+}
+
+// TestSourceSpecialKind checks the kinds an unopenable path is classified as.
+func TestSourceSpecialKind(t *testing.T) {
+	fifo := filepath.Join(t.TempDir(), "fifo")
+	if err := unix.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		path string
+		want string
+	}{
+		{fifo, "FIFO"},
+		{"/dev/null", "device"},
+		{t.TempDir(), ""},
+	}
+	for _, tc := range cases {
+		if got := specialKind(tc.path); got != tc.want {
+			t.Errorf("specialKind(%q) = %q, want %q", tc.path, got, tc.want)
+		}
 	}
 }
