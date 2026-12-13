@@ -91,6 +91,49 @@ func TestHeaderNamesUnicodeVersionAndCommand(t *testing.T) {
 	}
 }
 
+// TestLowercaseMappingIsTheSimpleLowercase checks that the mapping pairs are
+// exactly Go's simple lowercase of every code point that has one, in ascending
+// order, and that both renderers write them.
+func TestLowercaseMappingIsTheSimpleLowercase(t *testing.T) {
+	pairs := lowercasePairs()
+	if len(pairs) == 0 {
+		t.Fatal("no lowercase pairs")
+	}
+	want := 0
+	for r := rune(0); r <= utf8.MaxRune; r++ {
+		if unicode.ToLower(r) != r {
+			want++
+		}
+	}
+	if len(pairs) != want {
+		t.Fatalf("%d pairs, want %d", len(pairs), want)
+	}
+	for i, p := range pairs {
+		if p.to != unicode.ToLower(p.from) || p.from == p.to {
+			t.Fatalf("pair %d: U+%04X -> U+%04X, want U+%04X", i, p.from, p.to, unicode.ToLower(p.from))
+		}
+		if i > 0 && p.from <= pairs[i-1].from {
+			t.Fatalf("pair %d is not ascending: U+%04X after U+%04X", i, p.from, pairs[i-1].from)
+		}
+	}
+	ts := tables()
+	build(ts)
+	python, err := render(ts, renderPython)
+	if err != nil {
+		t.Fatalf("renderPython: %v", err)
+	}
+	if !strings.Contains(python, "LOWERCASE = (") {
+		t.Fatalf("Python output lacks the lowercase mapping")
+	}
+	typescript, err := render(ts, renderTypeScript)
+	if err != nil {
+		t.Fatalf("renderTypeScript: %v", err)
+	}
+	if !strings.Contains(typescript, "export const lower: readonly number[] = [") {
+		t.Fatalf("TypeScript output lacks the lowercase mapping")
+	}
+}
+
 func typescriptTables(t *testing.T) map[string][]cpRange {
 	t.Helper()
 	ts := tables()
