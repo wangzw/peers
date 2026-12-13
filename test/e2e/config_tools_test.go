@@ -109,6 +109,16 @@ var cf121Keys = []cf121Key{
 	{"log.audit_keep", cf121Int},
 	{"update.check", cf121Bool},
 	{"update.check_interval", cf121Duration},
+	{"files.receive_dir", cf121String},
+	{"files.receive_quota_mib", cf121Int},
+	{"files.min_free_mib", cf121Int},
+	{"files.no_write_dirs", cf121List},
+	{"files.never_send", cf121List},
+	{"files.accept_from", cf121List},
+	{"files.offer_lifetime", cf121Duration},
+	{"files.resume_window", cf121Duration},
+	{"files.stall_timeout", cf121Duration},
+	{"files.bandwidth", cf121Int},
 }
 
 // TestConfigToolAnnotations checks that readOnlyHint is set on exactly the MCP
@@ -1334,6 +1344,16 @@ func TestConfigTools(t *testing.T) {
 			"log.audit_keep":                     "3",
 			"update.check":                       "false",
 			"update.check_interval":              "2h",
+			"files.receive_dir":                  "incoming",
+			"files.receive_quota_mib":            "2048",
+			"files.min_free_mib":                 "512",
+			"files.no_write_dirs":                "[/tmp]",
+			"files.never_send":                   "[/tmp]",
+			"files.accept_from":                  "[]",
+			"files.offer_lifetime":               "45m",
+			"files.resume_window":                "10m",
+			"files.stall_timeout":                "4m",
+			"files.bandwidth":                    "8388608",
 		}
 		for _, item := range cf121Keys {
 			value, ok := values[item.key]

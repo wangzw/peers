@@ -16,6 +16,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/wangzw/peers/internal/mcpserver"
 	"github.com/wangzw/peers/test/e2e/harness"
 	"github.com/wangzw/peers/test/e2e/syscontainer"
 )
@@ -77,6 +78,16 @@ var cteKeys = []cteKey{
 	{"log.audit_keep", "int"},
 	{"update.check", "bool"},
 	{"update.check_interval", "duration"},
+	{"files.receive_dir", "string"},
+	{"files.receive_quota_mib", "int"},
+	{"files.min_free_mib", "int"},
+	{"files.no_write_dirs", "list"},
+	{"files.never_send", "list"},
+	{"files.accept_from", "list"},
+	{"files.offer_lifetime", "duration"},
+	{"files.resume_window", "duration"},
+	{"files.stall_timeout", "duration"},
+	{"files.bandwidth", "int"},
 }
 
 var cteCommentedKeys = map[string]bool{
@@ -462,7 +473,7 @@ func cteNodeText(node *yaml.Node) string {
 	for _, item := range node.Content {
 		parts = append(parts, item.Value)
 	}
-	return "[" + strings.Join(parts, ", ") + "]"
+	return mcpserver.RenderStringList(parts)
 }
 
 // cteCommentedKeysInFile returns every key the file holds as a commented
