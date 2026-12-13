@@ -42,6 +42,10 @@ from ._status import Code, Direction, Outcome, Phase, Status
 from ._types import (
     AgentInfo,
     AgentList,
+    FileEvent,
+    FileEventKind,
+    FileHandler,
+    FileOffer,
     Message,
     PublicTopic,
     Record,
@@ -50,6 +54,9 @@ from ._types import (
     Store,
     Topic,
     TopicList,
+    Transfer,
+    TransferList,
+    TransferState,
 )
 from ._version import __version__
 
@@ -70,6 +77,10 @@ __all__ = [
     "ConnectionLostError",
     "DeliveryUnknownError",
     "Direction",
+    "FileEvent",
+    "FileEventKind",
+    "FileHandler",
+    "FileOffer",
     "Handler",
     "InboxUnwritableError",
     "InternalError",
@@ -97,6 +108,9 @@ __all__ = [
     "TooLargeError",
     "Topic",
     "TopicList",
+    "Transfer",
+    "TransferList",
+    "TransferState",
     "UnavailablePhase",
     "UnspecifiedError",
     "VersionMismatchError",

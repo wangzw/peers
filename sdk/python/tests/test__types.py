@@ -1,12 +1,18 @@
 """Tests of the public value types and their conversions."""
 
+from dataclasses import FrozenInstanceError, replace
 from datetime import UTC, datetime
+
+import pytest
 
 from peers._localpb import local_pb2
 from peers._status import Direction, Phase, Status
 from peers._types import (
     AgentInfo,
     AgentList,
+    FileEvent,
+    FileEventKind,
+    FileOffer,
     Message,
     PublicTopic,
     Record,
@@ -14,6 +20,9 @@ from peers._types import (
     State,
     Topic,
     TopicList,
+    Transfer,
+    TransferList,
+    TransferState,
     agent_list_from_proto,
     topic_list_from_proto,
 )
@@ -107,3 +116,95 @@ def test_topic_list_from_proto() -> None:
             )
         ],
     )
+
+
+def test_file_event_kind_values() -> None:
+    assert {member.value for member in FileEventKind} == {
+        "offered",
+        "offer_sent",
+        "accepted",
+        "declined",
+        "received",
+        "completed",
+        "failed",
+        "cancelled",
+        "expired",
+    }
+    assert FileEventKind.OFFER_SENT.value == "offer_sent"
+    assert FileEventKind("offered") is FileEventKind.OFFERED
+
+
+def test_transfer_state_values() -> None:
+    assert {member.value for member in TransferState} == {
+        "hashing",
+        "offered",
+        "accepted",
+        "transferring",
+        "completed",
+        "failed",
+        "declined",
+        "cancelled",
+        "expired",
+    }
+    assert TransferState.TRANSFERRING.value == "transferring"
+    assert TransferState("hashing") is TransferState.HASHING
+
+
+def test_file_offer_and_transfer_are_frozen() -> None:
+    offer = FileOffer(
+        offer_id="id", delivery="inline", size=10, state=TransferState.HASHING
+    )
+    assert offer.state is TransferState.HASHING
+    with pytest.raises(FrozenInstanceError):
+        setattr(offer, "size", 11)  # noqa: B010
+
+    transfer = Transfer(
+        offer_id="id",
+        peer="a@b",
+        name="report.pdf",
+        sha256="ab",
+        incoming=True,
+        size=10,
+        bytes=3,
+        state=TransferState.OFFERED,
+        reason="",
+        local_path="",
+        security_warning=False,
+    )
+    assert transfer.incoming is True
+    assert transfer.bytes == 3
+    # The transfer record carries the offer's delivery.
+    assert transfer.delivery == ""
+    channel = replace(transfer, delivery="channel")
+    assert channel.delivery == "channel"
+    # An active transfer's ended is zero; a finished one records a moment.
+    assert transfer.ended is None
+    finished = replace(transfer, ended=datetime.now(UTC))
+    assert finished.ended is not None
+
+
+def test_transfer_list_defaults_to_empty() -> None:
+    listing = TransferList()
+    assert listing.incoming == []
+    assert listing.outgoing == []
+
+
+def test_file_event_carries_the_notice() -> None:
+    transfer = Transfer(
+        offer_id="id",
+        peer="a@b",
+        name="report.pdf",
+        sha256="ab",
+        incoming=False,
+        size=10,
+        bytes=0,
+        state=TransferState.OFFERED,
+        reason="",
+        local_path="",
+        security_warning=False,
+    )
+    event = FileEvent(
+        kind=FileEventKind.OFFER_SENT, transfer=transfer, notice="file transfer"
+    )
+    assert event.kind is FileEventKind.OFFER_SENT
+    assert event.notice == "file transfer"
