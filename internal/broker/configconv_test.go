@@ -221,6 +221,11 @@ func TestAuditEventKindMappingIsComplete(t *testing.T) {
 		config.EventUpdateFailed,
 		config.EventAddressListRefused,
 		config.EventCardInvalid,
+		config.EventFileTokenRejected,
+		config.EventFileContentMismatch,
+		config.EventFileSendRefused,
+		config.EventFileWriteRefused,
+		config.EventFileTransferRefused,
 	}
 	seen := make(map[localpb.AuditEventKind]config.EventKind, len(kinds))
 	for _, kind := range kinds {
@@ -279,6 +284,49 @@ func TestRefusalAuditEventNumbersMatchTheProtocol(t *testing.T) {
 		if got := int32(tc.wire); got != tc.number {
 			t.Errorf("%s has protocol number %d, want %d", tc.wire, got, tc.number)
 		}
+	}
+}
+
+// TestFileAuditEventNumbersMatchTheProtocol checks that the file audit events
+// keep their assigned local-protocol numbers.
+func TestFileAuditEventNumbersMatchTheProtocol(t *testing.T) {
+	cases := []struct {
+		kind   config.EventKind
+		wire   localpb.AuditEventKind
+		number int32
+	}{
+		{config.EventFileTokenRejected, localpb.AuditEventKind_AUDIT_EVENT_KIND_FILE_TOKEN_REJECTED, 17},
+		{config.EventFileContentMismatch, localpb.AuditEventKind_AUDIT_EVENT_KIND_FILE_CONTENT_MISMATCH, 18},
+		{config.EventFileSendRefused, localpb.AuditEventKind_AUDIT_EVENT_KIND_FILE_SEND_REFUSED, 19},
+		{config.EventFileWriteRefused, localpb.AuditEventKind_AUDIT_EVENT_KIND_FILE_WRITE_REFUSED, 20},
+		{config.EventFileTransferRefused, localpb.AuditEventKind_AUDIT_EVENT_KIND_FILE_TRANSFER_REFUSED, 21},
+	}
+	for _, tc := range cases {
+		if got := toAuditEventKind(tc.kind); got != tc.wire {
+			t.Errorf("%s maps to %s, want %s", tc.kind, got, tc.wire)
+		}
+		if got := int32(tc.wire); got != tc.number {
+			t.Errorf("%s has protocol number %d, want %d", tc.wire, got, tc.number)
+		}
+	}
+}
+
+// TestToAuditEventTarget checks that a file event's target survives the
+// conversion and that an event without one leaves the target unset.
+func TestToAuditEventTarget(t *testing.T) {
+	got := toAuditEvent(config.Event{
+		Event:  config.EventFileTokenRejected,
+		Target: &config.TargetRef{Address: "hostA.bob/bob-1", Account: "bob"},
+	})
+	if got.Event != localpb.AuditEventKind_AUDIT_EVENT_KIND_FILE_TOKEN_REJECTED {
+		t.Errorf("event = %s, want FILE_TOKEN_REJECTED", got.Event)
+	}
+	if got.Target == nil || got.Target.GetAddress() != "hostA.bob/bob-1" || got.Target.GetAccount() != "bob" {
+		t.Errorf("target = %+v, want the local agent and its account", got.Target)
+	}
+
+	if target := toAuditEvent(config.Event{Event: config.EventLinkUp}).Target; target != nil {
+		t.Errorf("an event without a target carries %+v", target)
 	}
 }
 

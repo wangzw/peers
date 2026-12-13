@@ -78,6 +78,16 @@ func toAuditEventKind(k config.EventKind) localpb.AuditEventKind {
 		return localpb.AuditEventKind_AUDIT_EVENT_KIND_ADDRESS_LIST_REFUSED
 	case config.EventCardInvalid:
 		return localpb.AuditEventKind_AUDIT_EVENT_KIND_CARD_INVALID
+	case config.EventFileTokenRejected:
+		return localpb.AuditEventKind_AUDIT_EVENT_KIND_FILE_TOKEN_REJECTED
+	case config.EventFileContentMismatch:
+		return localpb.AuditEventKind_AUDIT_EVENT_KIND_FILE_CONTENT_MISMATCH
+	case config.EventFileSendRefused:
+		return localpb.AuditEventKind_AUDIT_EVENT_KIND_FILE_SEND_REFUSED
+	case config.EventFileWriteRefused:
+		return localpb.AuditEventKind_AUDIT_EVENT_KIND_FILE_WRITE_REFUSED
+	case config.EventFileTransferRefused:
+		return localpb.AuditEventKind_AUDIT_EVENT_KIND_FILE_TRANSFER_REFUSED
 	default:
 		return localpb.AuditEventKind_AUDIT_EVENT_KIND_UNSPECIFIED
 	}
@@ -100,6 +110,9 @@ func toAuditEvent(e config.Event) *localpb.AuditEvent {
 			Fingerprint: fingerprint,
 			Alias:       e.Peer.Alias,
 		}
+	}
+	if e.Target != nil {
+		out.Target = &localpb.TargetRef{Address: e.Target.Address, Account: e.Target.Account}
 	}
 	if e.Old != nil {
 		out.OldValue = toConfigValue(*e.Old)

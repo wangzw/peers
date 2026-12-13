@@ -92,6 +92,35 @@ func TestAuditStreamsInOrder(t *testing.T) {
 	}
 }
 
+// TestAuditStreamsFileEventTarget checks that a file event streams with its
+// kind and target.
+func TestAuditStreamsFileEventTarget(t *testing.T) {
+	tb := newTestBroker(t)
+	base := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
+	tb.cfg.audits = []config.Event{{
+		Time:   base,
+		Event:  config.EventFileTokenRejected,
+		Peer:   &config.PeerRef{Fingerprint: fp(3), Alias: "hostB"},
+		Target: &config.TargetRef{Address: "hostA.bob/bob-1", Account: "bob"},
+		Detail: "token_rejected; offer 11111111-2222-4333-8444-555555555551",
+	}}
+
+	stream := newAuditStream(t)
+	if err := tb.b.Audit(&localpb.AuditRequest{}, stream); err != nil {
+		t.Fatalf("Audit: %v", err)
+	}
+	if len(stream.sent) != 1 {
+		t.Fatalf("sent %d events, want 1", len(stream.sent))
+	}
+	got := stream.sent[0]
+	if got.GetEvent() != localpb.AuditEventKind_AUDIT_EVENT_KIND_FILE_TOKEN_REJECTED {
+		t.Errorf("event = %s, want FILE_TOKEN_REJECTED", got.GetEvent())
+	}
+	if got.GetTarget().GetAddress() != "hostA.bob/bob-1" || got.GetTarget().GetAccount() != "bob" {
+		t.Errorf("target = %+v, want the local agent and its account", got.GetTarget())
+	}
+}
+
 // TestAuditLimitKeepsNewest checks that a limit keeps the newest records in
 // time order.
 func TestAuditLimitKeepsNewest(t *testing.T) {
