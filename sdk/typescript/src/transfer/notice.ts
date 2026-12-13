@@ -4,7 +4,8 @@
  * byte so that the Go, Python and TypeScript SDKs write the same notice.
  *
  * The quoted form is fixed: a double quote is `\"`, a backslash `\\`, every
- * code point of Cc, Cf, Zl, Zp and of the tag block U+E0000 to U+E007F is a
+ * code point of Cc, Cf, Zl, Zp, of the tag block U+E0000 to U+E007F and of
+ * the variation selectors U+FE00 to U+FE0F and U+E0100 to U+E01EF is a
  * `\u` escape with four lowercase hexadecimal digits (an astral code point as
  * its UTF-16 surrogate pair), `<`, `>`, `&` and `/` are literal, and every
  * other code point is literal UTF-8. A byte of an invalid UTF-8 sequence, or a
@@ -33,6 +34,10 @@ const MAX_SIGNATURE_BYTES = 200;
 
 const TAG_BLOCK_LOW = 0xe0000;
 const TAG_BLOCK_HIGH = 0xe007f;
+const VARIATION_SELECTOR_LOW = 0xfe00;
+const VARIATION_SELECTOR_HIGH = 0xfe0f;
+const VARIATION_SELECTOR_SUPPLEMENT_LOW = 0xe0100;
+const VARIATION_SELECTOR_SUPPLEMENT_HIGH = 0xe01ef;
 
 /**
  * Returns `value` as a JSON string literal under the notice quoting rule. A
@@ -279,6 +284,15 @@ function isContinuation(byte: number): boolean {
 /** noticeEscaped reports whether a code point is written as a `\u` escape. */
 function noticeEscaped(code: number): boolean {
   if (code >= TAG_BLOCK_LOW && code <= TAG_BLOCK_HIGH) {
+    return true;
+  }
+  if (code >= VARIATION_SELECTOR_LOW && code <= VARIATION_SELECTOR_HIGH) {
+    return true;
+  }
+  if (
+    code >= VARIATION_SELECTOR_SUPPLEMENT_LOW &&
+    code <= VARIATION_SELECTOR_SUPPLEMENT_HIGH
+  ) {
     return true;
   }
   return (
@@ -907,7 +921,13 @@ export function autoLoadedName(name: string): boolean {
     return true;
   }
   const upper = name.toUpperCase();
-  return upper === "CLAUDE.MD" || upper === "AGENTS.MD" || upper === "GEMINI.MD";
+  return (
+    upper === "CLAUDE.MD" ||
+    upper === "CLAUDE.LOCAL.MD" ||
+    upper === "AGENTS.MD" ||
+    upper === "AGENTS.OVERRIDE.MD" ||
+    upper === "GEMINI.MD"
+  );
 }
 
 /**
