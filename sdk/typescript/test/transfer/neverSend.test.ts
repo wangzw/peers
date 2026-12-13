@@ -1,4 +1,6 @@
+import { execFileSync } from "node:child_process";
 import {
+  linkSync,
   mkdirSync,
   mkdtempSync,
   rmSync,
@@ -6,17 +8,18 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import type { Logger } from "../../src/topics.js";
 import { utf8 } from "../../src/transfer/bytes.js";
 import {
+  expandPolicyEntries,
   HARD_LINK_WALK_BOUND,
-  neverSendEntry as findEntry,
+  neverSendEntry as findOpened,
+  neverSendGiven,
   type NeverSendOptions,
-  volumeIsCaseInsensitive,
 } from "../../src/transfer/neverSend.js";
 import type { Policy } from "../../src/transfer/policy.js";
 
@@ -29,8 +32,14 @@ function neverSendEntry(
   nlink: number,
   log: Logger,
   options?: NeverSendOptions,
+  insensitive = false,
 ): string | undefined {
-  return findEntry(policy, utf8(path), utf8(realPath), dev, ino, nlink, log, options);
+  const entries = expandPolicyEntries(policy.neverSend, options);
+  const given = neverSendGiven(entries, [utf8(path)], insensitive);
+  if (given !== undefined) {
+    return given.entry;
+  }
+  return findOpened(entries, utf8(realPath), dev, ino, nlink, insensitive, log)?.entry;
 }
 
 const workDirs: string[] = [];
@@ -156,6 +165,42 @@ describe("neverSendEntry", () => {
     ).toBeUndefined();
   });
 
+  it("unions the account database with /Users under root on macOS", () => {
+    const options: NeverSendOptions = {
+      euid: 0,
+      platform: "darwin",
+      listAccounts: () => [{ name: "root", home: "/root" }],
+      listUserHomes: () => [{ name: "alice", home: "/Users/alice" }],
+    };
+    expect(
+      neverSendEntry(
+        policy(["~/.ssh"]),
+        "/Users/alice/.ssh/id",
+        "/Users/alice/.ssh/id",
+        1n,
+        2n,
+        1,
+        silent,
+        options,
+      ),
+    ).toBe("~/.ssh");
+    expect(
+      neverSendEntry(policy(["~/.ssh"]), "/root/.ssh/id", "/root/.ssh/id", 1n, 2n, 1, silent, options),
+    ).toBe("~/.ssh");
+    // Linux reads the account database alone.
+    expect(
+      findOpened(
+        expandPolicyEntries(["~/.ssh"], { ...options, platform: "linux" }),
+        utf8("/Users/alice/.ssh/id"),
+        1n,
+        2n,
+        1,
+        false,
+        silent,
+      ),
+    ).toBeUndefined();
+  });
+
   it("expands a home entry to the adapter's account when it is not root", () => {
     const home = "/home/someone";
     const listing = [{ name: "someone", home }];
@@ -252,41 +297,142 @@ describe("neverSendEntry", () => {
     expect(warnings).toHaveLength(0);
   });
 
-  it("compares the exact bytes of a path that is not valid UTF-8", () => {
-    const realPath = Buffer.concat([utf8("/a/"), Buffer.from([0xff])]);
-    expect(
-      findEntry(policy(["/a"]), utf8("/elsewhere"), realPath, 1n, 2n, 1, silent, { euid: 1 }),
-    ).toBe("/a");
-    expect(
-      findEntry(policy(["/a"]), utf8("/elsewhere"), utf8("/a/x"), 1n, 2n, 1, silent, { euid: 1 }),
-    ).toBe("/a");
+  it("matches the given path with its directory components resolved", () => {
+    const hit = neverSendGiven(
+      expandPolicyEntries(["/a/secret"]),
+      [utf8("/elsewhere"), utf8("/a/secret/missing")],
+      false,
+    );
+    expect(hit?.path.toString()).toBe("/a/secret/missing");
   });
 
-  it("folds case on a case-insensitive volume and compares exactly otherwise", () => {
+  it("reports a home entry before a plain entry that also matches", () => {
+    const entries = expandPolicyEntries(["/home/u", "~/.ssh"], {
+      euid: 0,
+      listAccounts: () => [{ name: "u", home: "/home/u" }],
+      platform: "linux",
+    });
+    const hit = neverSendGiven(entries, [utf8("/home/u/.ssh/id")], false);
+    expect(hit?.entry).toBe("~/.ssh");
+  });
+
+  it("reports the first path that matches, with the given path before the resolved one", () => {
+    const hit = neverSendGiven(
+      expandPolicyEntries(["/x", "/y"]),
+      [utf8("/y/link"), utf8("/x/file")],
+      false,
+    );
+    expect(hit?.entry).toBe("/y");
+    expect(hit?.path.toString()).toBe("/y/link");
+  });
+
+  it("walks a directory whose name is not valid UTF-8", () => {
+    if (process.platform === "darwin") {
+      return;
+    }
+    const dir = workDir();
+    const entry = join(dir, "entry");
+    mkdirSync(entry);
+    const rawDir = Buffer.concat([Buffer.from(entry + "/"), Buffer.from([0xff])]);
+    mkdirSync(rawDir);
+    const link = Buffer.concat([rawDir, Buffer.from("/link")]);
+    writeFileSync(link, "secret");
+    const target = join(dir, "target");
+    linkSync(link, target);
+    const status = statSync(target, { bigint: true });
+    const hit = findOpened(
+      expandPolicyEntries([entry], { euid: 1 }),
+      utf8(target),
+      status.dev,
+      status.ino,
+      2,
+      false,
+      silent,
+    );
+    expect(hit?.entry).toBe(entry);
+    expect(hit === undefined ? undefined : Buffer.from(hit.path)).toEqual(link);
+  });
+
+  it("compares the exact bytes of a path that is not valid UTF-8", () => {
+    const realPath = Buffer.concat([utf8("/a/"), Buffer.from([0xff])]);
+    const entries = expandPolicyEntries(["/a"], { euid: 1 });
+    expect(findOpened(entries, realPath, 1n, 2n, 1, false, silent)?.entry).toBe("/a");
+    expect(findOpened(entries, utf8("/a/x"), 1n, 2n, 1, false, silent)?.entry).toBe("/a");
+  });
+
+  it("uses an absolute $HOME for the adapter account's home", () => {
+    const dir = workDir();
+    const previous = process.env.HOME;
+    try {
+      process.env.HOME = join(dir, "home");
+      const entries = expandPolicyEntries(["~/.ssh"], { euid: 1 });
+      expect(entries.map((entry) => entry.path)).toEqual([join(dir, "home", ".ssh")]);
+      process.env.HOME = "relative";
+      const fallback = expandPolicyEntries(["~/.ssh"], { euid: 1 });
+      expect(fallback[0]?.path).toBe(join(userInfo().homedir, ".ssh"));
+    } finally {
+      if (previous === undefined) {
+        delete process.env.HOME;
+      } else {
+        process.env.HOME = previous;
+      }
+    }
+  });
+
+  it("continues with no entries when the account database lists none", () => {
+    expect(
+      expandPolicyEntries(["~/.ssh"], { euid: 0, platform: "linux", listAccounts: () => [] }),
+    ).toEqual([]);
+  });
+
+  it("reads no account database for an empty entry list", () => {
+    expect(
+      expandPolicyEntries([], {
+        euid: 0,
+        listAccounts: () => {
+          throw new Error("the database was read");
+        },
+      }),
+    ).toEqual([]);
+  });
+
+  it("leaves out a home of / when expanding the entries", () => {
+    const entries = expandPolicyEntries(["~/.ssh"], {
+      euid: 0,
+      platform: "darwin",
+      listAccounts: () => [{ name: "root", home: "/root" }],
+      listUserHomes: () => [{ name: "all", home: "/" }],
+    });
+    expect(entries.map((entry) => entry.path)).toEqual(["/root/.ssh"]);
+  });
+
+  it("folds each code point's simple lowercase when the volume is case-insensitive", () => {
     const dir = workDir();
     mkdirSync(join(dir, "secret"));
     writeFileSync(join(dir, "secret", "f"), "x");
+    const entry = join(dir, "secret");
     const upper = join(dir, "SECRET", "F");
-    const matched = neverSendEntry(
-      policy([join(dir, "secret")]),
-      upper,
-      upper,
-      1n,
-      2n,
-      1,
-      silent,
-      { euid: 1 },
-    );
-    if (process.platform === "darwin") {
-      expect(matched).toBe(join(dir, "secret"));
-    } else {
-      expect(matched).toBeUndefined();
-    }
+    expect(
+      neverSendEntry(policy([entry]), upper, upper, 1n, 2n, 1, silent, { euid: 1 }, true),
+    ).toBe(entry);
+    expect(
+      neverSendEntry(policy([entry]), upper, upper, 1n, 2n, 1, silent, { euid: 1 }, false),
+    ).toBeUndefined();
+    const umlaut = join(dir, "Ärger");
+    expect(
+      neverSendEntry(policy([umlaut]), join(dir, "ärger", "f"), join(dir, "ärger", "f"), 1n, 2n, 1, silent, { euid: 1 }, true),
+    ).toBe(umlaut);
   });
-});
 
-describe("volumeIsCaseInsensitive", () => {
-  it("reports the platform's usual file system for a temporary directory", () => {
-    expect(volumeIsCaseInsensitive(tmpdir())).toBe(process.platform === "darwin");
+  it("refuses another hard link of a file that is itself an entry", () => {
+    const dir = workDir();
+    const entry = join(dir, "credentials");
+    writeFileSync(entry, "secret");
+    const link = join(dir, "link");
+    execFileSync("ln", [entry, link]);
+    const status = statSync(link, { bigint: true });
+    expect(
+      neverSendEntry(policy([entry]), link, link, status.dev, status.ino, 2, silent, { euid: 1 }),
+    ).toBe(entry);
   });
 });
