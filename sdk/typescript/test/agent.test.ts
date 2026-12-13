@@ -29,6 +29,7 @@ import {
 } from "../src/errors.js";
 import {
   AgentStatus,
+  DeliveryOutcome,
   ErrorCode,
   ErrorDetailSchema,
   NotRegisteredReason,
@@ -37,13 +38,24 @@ import {
 } from "../src/gen/pkg/peers/localpb/local_pb.js";
 import {
   Client,
+  InvalidArgumentError as PublicInvalidArgumentError,
+  NotFoundError as PublicNotFoundError,
   type Agent,
   type AgentOptions,
+  type FileEvent,
 } from "../src/index.js";
 import type { Outcome, Phase } from "../src/status.js";
 import type { Record as StoredRecord, Store } from "../src/store.js";
 import type { Logger, Topic } from "../src/topics.js";
-import { FakeBroker, type FakeAgentConn } from "../src/testing.js";
+import {
+  FakeBroker,
+  defaultFilePolicy,
+  filePolicyAnswer,
+  type FakeAgentConn,
+} from "../src/testing.js";
+import { mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const accept = (): Outcome => "accepted";
 
@@ -1836,6 +1848,216 @@ describe("the agent's error paths", () => {
       await sleep(20);
       expect(agent.state.phase).toBe("waiting");
       await agent.close();
+    } finally {
+      await client.close();
+      await broker.close();
+    }
+  });
+});
+
+const FILE_PEER = `alice [3f2a1c]@${"a".repeat(64)}`;
+
+function offerInit(offerId: string, name: string) {
+  return {
+    offerId,
+    kind: {
+      case: "offer" as const,
+      value: {
+        path: `/home/alice/${name}`,
+        realPath: `/home/alice/${name}`,
+        name,
+        pathType: "file",
+        size: 3n,
+        sha256: "ab".repeat(32),
+        mode: 0o644,
+        owner: { uid: 1000, name: "alice" },
+        modified: "2026-12-14T01:02:03Z",
+        delivery: "inline",
+        note: "",
+        mediaType: "text/plain",
+        expiresInMs: 1_800_000n,
+      },
+    },
+  };
+}
+
+function fileDelivery(id: number, offerId: string, name: string) {
+  return {
+    deliveryId: BigInt(id),
+    messageId: `00000000-0000-4000-8000-00000000000${id}`,
+    sender: "",
+    text: "",
+    timeLimitMs: 3000,
+    file: offerInit(offerId, name),
+    senderUniqueAddress: FILE_PEER,
+    senderAllowed: true,
+  };
+}
+
+function fileBrokerHandlers() {
+  const policy = defaultFilePolicy();
+  policy.minFreeMib = 0n;
+  return {
+    getFilePolicy: filePolicyAnswer(policy),
+    reportFileEvent: () => ({}),
+    send: () => ({}),
+  };
+}
+
+describe("the agent's file transfers", () => {
+  it("hands a file delivery to the engine, not the text handler, and reports acceptance", async () => {
+    const broker = await FakeBroker.start(fileBrokerHandlers());
+    const client = new Client({ socketPath: broker.socketPath });
+    try {
+      const events: FileEvent[] = [];
+      let textCalls = 0;
+      const agent = await client.register(
+        {
+          name: "bot",
+          stableId: "id-1",
+          fileHandler: (event) => {
+            events.push(event);
+          },
+        },
+        () => {
+          textCalls += 1;
+          return "accepted";
+        },
+      );
+      const conn = await broker.nextAgent();
+      await conn.complete("agent-1", "bot@hostA");
+      await agent.waitRegistered();
+      await conn.deliver(
+        fileDelivery(1, "11111111-1111-4111-8111-111111111111", "one.txt"),
+      );
+      await waitUntil(() => events.length === 1);
+      expect(textCalls).toBe(0);
+      expect(events[0]?.kind).toBe("offered");
+      expect(events[0]?.transfer.name).toBe("one.txt");
+      expect(events[0]?.notice).toContain("the other agent offers a file");
+      expect(agent.transfers().incoming).toHaveLength(1);
+      expect(agent.transfers().incoming[0]?.state).toBe("offered");
+
+      const report = await nextReport(conn);
+      expect(report.outcome).toBe(DeliveryOutcome.ACCEPTED);
+    } finally {
+      await client.close();
+      await broker.close();
+    }
+  });
+
+  it("calls fileHandler in order, one at a time, with the closing signal", async () => {
+    const broker = await FakeBroker.start(fileBrokerHandlers());
+    const client = new Client({ socketPath: broker.socketPath });
+    try {
+      const order: string[] = [];
+      let active = 0;
+      let maxActive = 0;
+      let captured: AbortSignal | undefined;
+      const agent = await client.register(
+        {
+          name: "bot",
+          stableId: "id-1",
+          fileHandler: async (event, signal) => {
+            captured = signal;
+            active += 1;
+            maxActive = Math.max(maxActive, active);
+            order.push(event.transfer.name);
+            await sleep(20);
+            active -= 1;
+          },
+        },
+        accept,
+      );
+      const conn = await broker.nextAgent();
+      await conn.complete("agent-1", "bot@hostA");
+      await agent.waitRegistered();
+      await conn.deliver(
+        fileDelivery(1, "22222222-2222-4222-8222-222222222222", "one.txt"),
+      );
+      await conn.deliver(
+        fileDelivery(2, "33333333-3333-4333-8333-333333333333", "two.txt"),
+      );
+      await waitUntil(() => order.length === 2);
+      expect(order).toEqual(["one.txt", "two.txt"]);
+      expect(maxActive).toBe(1);
+      expect(captured?.aborted).toBe(false);
+      await agent.close();
+      expect(captured?.aborted).toBe(true);
+    } finally {
+      await client.close();
+      await broker.close();
+    }
+  });
+
+  it("returns the class of each engine text", async () => {
+    const broker = await FakeBroker.start(fileBrokerHandlers());
+    const client = new Client({ socketPath: broker.socketPath });
+    const work = await mkdtemp(join(tmpdir(), "peers-transfer-agent-"));
+    try {
+      const { agent } = await startAgent(broker, client);
+      const unknown = await agent
+        .acceptFile("00000000-0000-4000-8000-000000000000")
+        .catch((error: unknown) => error);
+      expect(unknown).toBeInstanceOf(PublicNotFoundError);
+      expect((unknown as PublicNotFoundError).text).toBe(
+        "no transfer 00000000-0000-4000-8000-000000000000",
+      );
+      const unknownDecline = await agent
+        .declineFile("00000000-0000-4000-8000-000000000000")
+        .catch((error: unknown) => error);
+      expect(unknownDecline).toBeInstanceOf(PublicNotFoundError);
+
+      const large = join(work, "large.bin");
+      await writeFile(large, "a".repeat(750_001));
+      const channel = await agent
+        .sendFile("bob@hostB", large)
+        .catch((error: unknown) => error);
+      expect(channel).toBeInstanceOf(PublicInvalidArgumentError);
+      expect((channel as PublicInvalidArgumentError).text).toBe(
+        "channel delivery is not available yet",
+      );
+      expect(agent.transfers()).toEqual({ incoming: [], outgoing: [] });
+    } finally {
+      await client.close();
+      await broker.close();
+    }
+  });
+
+  it("runs the engine's close path before ending the registration", async () => {
+    const broker = await FakeBroker.start(fileBrokerHandlers());
+    const client = new Client({ socketPath: broker.socketPath });
+    try {
+      const events: FileEvent[] = [];
+      const agent = await client.register(
+        {
+          name: "bot",
+          stableId: "id-1",
+          fileHandler: (event) => {
+            events.push(event);
+          },
+        },
+        accept,
+      );
+      const conn = await broker.nextAgent();
+      await conn.complete("agent-1", "bot@hostA");
+      await agent.waitRegistered();
+      await conn.deliver(
+        fileDelivery(1, "44444444-4444-4444-8444-444444444444", "pending.txt"),
+      );
+      await waitUntil(() => events.length === 1);
+      await agent.close();
+      const declines = broker.calls.filter(
+        (call) =>
+          call.method === "Send" &&
+          (call.request as { file?: { kind: { case?: string; value?: { reason?: string } } } }).file
+            ?.kind.case === "decline",
+      );
+      expect(declines.length).toBeGreaterThanOrEqual(1);
+      const decline = declines[0]?.request as {
+        file?: { kind: { value?: { reason?: string } } };
+      };
+      expect(decline.file?.kind.value?.reason).toBe("receiver_gone");
     } finally {
       await client.close();
       await broker.close();

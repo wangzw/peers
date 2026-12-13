@@ -10,7 +10,10 @@
 
 import { performance } from "node:perf_hooks";
 
-import type { DeliveryOutcome } from "./gen/pkg/peers/localpb/local_pb.js";
+import type {
+  DeliveryOutcome,
+  FileMessage,
+} from "./gen/pkg/peers/localpb/local_pb.js";
 import {
   REPORT_CLOSING_TEXT,
   REPORT_PANICKED_TEXT,
@@ -45,7 +48,26 @@ export interface IncomingDelivery {
   sender: string;
   text: string;
   timeLimitMs: number;
+  /** A file message; `text` is then empty and the engine, not the handler, reads it. */
+  file?: FileMessage | undefined;
+  /** The sender's unique address, set on a file message. */
+  senderUniqueAddress?: string;
+  /** On an offer, whether the receiver's `files.accept_from` admits the sender. */
+  senderAllowed?: boolean;
 }
+
+/** The function a file delivery hands to after its report has been sent. */
+export type FileAnswer = () => void;
+
+/**
+ * Hands a file delivery to the engine. It returns a function the dispatcher
+ * calls after the delivery has been reported `ACCEPTED`, so that any file
+ * message in answer follows the report.
+ */
+export type FileSink = (
+  delivery: IncomingDelivery,
+  signal: AbortSignal,
+) => Promise<FileAnswer | void> | FileAnswer | void;
 
 /** One report the dispatcher sends for a delivery. */
 export interface DeliveryReport {
@@ -77,6 +99,7 @@ export class Dispatcher {
   private readonly accepted: AcceptedRecorder;
   private readonly report: ReportSink;
   private readonly logger: Logger;
+  private readonly files: FileSink | undefined;
   private readonly queue: QueuedDelivery[] = [];
   private readonly done: Promise<void>;
 
@@ -89,11 +112,13 @@ export class Dispatcher {
     accepted: AcceptedRecorder,
     report: ReportSink,
     logger: Logger,
+    files?: FileSink,
   ) {
     this.handler = handler;
     this.accepted = accepted;
     this.report = report;
     this.logger = logger;
+    this.files = files;
     this.done = new Promise<void>((resolve) => {
       this.returnWorker = resolve;
     });
@@ -182,14 +207,22 @@ export class Dispatcher {
       }, remaining);
     });
 
+    const isFile = delivery.file !== undefined && this.files !== undefined;
     const outcome = Promise.resolve()
-      .then(() => this.handler(message, controller.signal))
+      .then(() =>
+        isFile
+          ? this.files!(delivery, controller.signal)
+          : this.handler(message, controller.signal),
+      )
       .then(
         (value) => ({ kind: "outcome" as const, value }),
         (error: unknown) => ({ kind: "panic" as const, error }),
       );
 
-    let result: "deadline" | { kind: "outcome"; value: Outcome } | { kind: "panic"; error: unknown };
+    let result:
+      | "deadline"
+      | { kind: "outcome"; value: unknown }
+      | { kind: "panic"; error: unknown };
     try {
       result = await Promise.race([limit, outcome]);
     } finally {
@@ -211,7 +244,14 @@ export class Dispatcher {
       this.settle(delivery.deliveryId, "uncertain", REPORT_PANICKED_TEXT);
       return;
     }
-    const settled = normalizeOutcome(result.value);
+    if (isFile) {
+      this.settle(delivery.deliveryId, "accepted", "");
+      if (typeof result.value === "function") {
+        (result.value as FileAnswer)();
+      }
+      return;
+    }
+    const settled = normalizeOutcome(result.value as Outcome);
     if (settled === "accepted") {
       try {
         await this.accepted(message);

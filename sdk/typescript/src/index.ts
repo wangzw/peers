@@ -8,10 +8,17 @@ export type {
   AgentInfo,
   AgentList,
   AgentOptions,
+  FileEvent,
+  FileEventKind,
+  FileHandler,
+  FileOffer,
   PublicTopic,
   SendResult,
   State,
   TopicList,
+  Transfer,
+  TransferList,
+  TransferState,
 } from "./agent.js";
 export type { Handler, Message } from "./delivery.js";
 export type { CallOptions, Logger, Topic } from "./topics.js";

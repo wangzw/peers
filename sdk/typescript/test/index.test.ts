@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import {
+  Agent,
   BusyError,
   ConnectionLostError,
   PeersError,
@@ -29,6 +30,15 @@ describe("the package entry point", () => {
     for (const errorClass of classes) {
       expect(typeof errorClass).toBe("function");
       expect(errorClass.prototype).toBeInstanceOf(PeersError);
+    }
+  });
+
+
+  it("exposes the five file-transfer methods on the agent", () => {
+    for (const method of ["sendFile", "acceptFile", "declineFile", "cancelTransfer", "transfers"]) {
+      expect(typeof (Agent.prototype as unknown as Record<string, unknown>)[method]).toBe(
+        "function",
+      );
     }
   });
 
