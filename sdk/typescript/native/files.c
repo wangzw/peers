@@ -828,10 +828,11 @@ static const unsigned char well_known_owner_guid[16] = {
 static const unsigned char well_known_nobody_guid[16] = {
     0xab, 0xcd, 0xef, 0xab, 0xcd, 0xef, 0xab, 0xcd, 0xef, 0xab, 0xcd, 0xef, 0xff, 0xff, 0xff, 0xfe};
 
-/* ACL_REFUSING_RIGHTS is the set ruling 37 refuses: write_data/add_file
- * (1<<2), delete (1<<4), append_data/add_subdirectory (1<<5), delete_child
- * (1<<6), write_security (1<<12), change_owner (1<<13), and the generic all
- * (1<<21) and generic write (1<<23) bits. */
+/* ACL_REFUSING_RIGHTS is the write-right set the accepting directory check
+ * refuses: write_data/add_file (1<<2), delete (1<<4),
+ * append_data/add_subdirectory (1<<5), delete_child (1<<6), write_security
+ * (1<<12), change_owner (1<<13), and the generic all (1<<21) and generic
+ * write (1<<23) bits. */
 #define ACL_REFUSING_RIGHTS                                                                    \
   ((uint32_t)((1u << 2) | (1u << 4) | (1u << 5) | (1u << 6) | (1u << 12) | (1u << 13) |     \
               (1u << 21) | (1u << 23)))
@@ -891,32 +892,29 @@ static bool darwin_acl_grants_others_write(int fd, const unsigned char *owner, i
       *error = EIO;
       break;
     }
-    /* Deny entries never refuse, and an entry for the owner grants nothing extra. */
-    if (tag == ACL_EXTENDED_ALLOW) {
-      void *qualifier = acl_get_qualifier(entry);
-      if (qualifier == NULL) {
-        *error = EIO;
-        break;
-      }
-      acl_permset_t perms;
-      if (acl_get_permset(entry, &perms) != 0) {
-        acl_free(qualifier);
-        *error = EIO;
-        break;
-      }
-      /* Read ruling 37's rights from the entry's permset, one bit at a time. */
-      uint32_t rights = 0;
-      for (uint32_t bit = 1; bit != 0; bit <<= 1) {
-        if ((bit & ACL_REFUSING_RIGHTS) != 0 && acl_get_perm_np(perms, (acl_perm_t)bit) == 1) {
-          rights |= bit;
-        }
-      }
-      bool refuses = acl_entry_refuses(true, qualifier, owner, rights);
+    void *qualifier = acl_get_qualifier(entry);
+    if (qualifier == NULL) {
+      *error = EIO;
+      break;
+    }
+    acl_permset_t perms;
+    if (acl_get_permset(entry, &perms) != 0) {
       acl_free(qualifier);
-      if (refuses) {
-        found = true;
-        break;
+      *error = EIO;
+      break;
+    }
+    /* Read the refusing rights from the entry's permset, one bit at a time. */
+    uint32_t rights = 0;
+    for (uint32_t bit = 1; bit != 0; bit <<= 1) {
+      if ((bit & ACL_REFUSING_RIGHTS) != 0 && acl_get_perm_np(perms, (acl_perm_t)bit) == 1) {
+        rights |= bit;
       }
+    }
+    bool refuses = acl_entry_refuses(tag == ACL_EXTENDED_ALLOW, qualifier, owner, rights);
+    acl_free(qualifier);
+    if (refuses) {
+      found = true;
+      break;
     }
     errno = 0;
     rc = acl_get_entry(acl, ACL_NEXT_ENTRY, &entry);

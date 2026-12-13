@@ -70,7 +70,8 @@ export interface FileFunctions {
   /**
    * Reports whether an ACL entry refuses the directory: an allow entry whose
    * 16-byte principal qualifier is neither the owner's UUID nor the well-known
-   * owner or nobody principal, granting a right in ruling 37's write set.
+   * owner or nobody principal, granting a right in the write set the accepting
+   * directory check refuses.
    */
   aclEntryRefuses(allow: boolean, qualifier: Buffer, owner: Buffer, rights: number): boolean;
   /** Returns the exact bytes of the account name of `uid`, empty when the lookup fails. */

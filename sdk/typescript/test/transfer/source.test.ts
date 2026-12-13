@@ -780,6 +780,26 @@ describe("openSource", () => {
     expect(Buffer.byteLength(log.reports[0]?.detail ?? "", "utf8")).toBeLessThanOrEqual(1024);
   });
 
+  it("cuts a long lexical path's refusal detail to 1024 bytes", async () => {
+    const dir = workDir();
+    const secret = join(dir, "secret");
+    // The path is lexically under the never-send entry and is never created, so
+    // the given leg refuses it before any file is opened.
+    const given = join(secret, "p".repeat(2000));
+    const log = recorder();
+    const error = await refusal(() =>
+      openSource(policy({ neverSend: [secret] }), {
+        path: given,
+        workDir: dir,
+        note: "",
+        report: log.report,
+      }),
+    );
+    expect(error.text).toContain("is under the never-send entry");
+    expect(log.reports).toHaveLength(1);
+    expect(Buffer.from(log.reports[0]?.detail ?? "", "utf8")).toHaveLength(1024);
+  });
+
   it("sends a file under a never-send entry's sibling", async () => {
     const dir = workDir();
     const secret = join(dir, "secret");
