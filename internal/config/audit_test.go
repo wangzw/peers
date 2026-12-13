@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 const auditTestClockText = "2026-11-18T12:00:00.123456789Z"
@@ -4243,7 +4244,7 @@ func TestREQFileTransfer094_FileEventsCarryTarget(t *testing.T) {
 func TestConfigAuditTargetOmittedWhenEmpty(t *testing.T) {
 	log, path, _ := newAuditTestLog(t, 0o700)
 	base := auditTestClock(t)
-	for index, target := range []*TargetRef{nil, &TargetRef{}} {
+	for index, target := range []*TargetRef{nil, new(TargetRef)} {
 		if err := log.append(Event{
 			Time:   base.Add(time.Duration(index) * time.Minute),
 			Event:  EventLinkUp,
@@ -4309,5 +4310,334 @@ func TestEmbeddedAuditRunLogCarriesTarget(t *testing.T) {
 	}
 	if reserved := reservedRunLogAttrs(record); len(reserved) != 0 {
 		t.Errorf("record fields use runlog's reserved keys: %v", reserved)
+	}
+}
+
+// TestConfigAuditFileEventsMergeByPeerAccountAndReason checks that a
+// peer-triggered file event merges by its type, the peer, the target agent's
+// account and the reason, and keeps the first event's target.
+func TestConfigAuditFileEventsMergeByPeerAccountAndReason(t *testing.T) {
+	log, path, clock, timers, _ := newAuditTestLogAt(t)
+	base := auditTestClock(t)
+	peerA := &PeerRef{Fingerprint: testFingerprint(0x40)}
+	peerC := &PeerRef{Fingerprint: testFingerprint(0x50)}
+	alice := &TargetRef{Address: "hostA.alice/a1", Account: "alice"}
+	bob := &TargetRef{Address: "hostA.bob/b1", Account: "bob"}
+	appendEvent := func(offset time.Duration, peer *PeerRef, target *TargetRef, reason string) {
+		t.Helper()
+		if err := log.append(Event{
+			Time:     base.Add(offset),
+			Event:    EventFileTransferRefused,
+			Peer:     peer,
+			Target:   target,
+			MergeKey: reason,
+			Detail:   reason,
+		}); err != nil {
+			t.Fatalf("append: %v", err)
+		}
+	}
+	for _, offset := range []time.Duration{0, time.Minute, 2 * time.Minute} {
+		appendEvent(offset, peerA, alice, "invalid_offer")
+	}
+	appendEvent(3*time.Minute, peerA, bob, "invalid_offer")
+	appendEvent(4*time.Minute, peerC, alice, "invalid_offer")
+	appendEvent(5*time.Minute, peerA, alice, "bad_kind")
+	clock.Advance(2*auditMergeWindow + time.Minute)
+	timers.fireAll()
+
+	records := auditFileRecords(t, path)
+	if len(records) != 4 {
+		t.Fatalf("file has %d records, want four (peer, account and reason separate)", len(records))
+	}
+	merged := 0
+	for _, record := range records {
+		if record.Count == 0 {
+			continue
+		}
+		merged++
+		if record.Count != 3 {
+			t.Errorf("merged count = %d, want 3", record.Count)
+		}
+		if record.Peer == nil || record.Peer.Fingerprint != peerA.Fingerprint {
+			t.Errorf("merged peer = %+v, want peer A", record.Peer)
+		}
+		if record.Target == nil || record.Target.Account != "alice" || record.Detail != "invalid_offer" {
+			t.Errorf("merged record = %+v, want alice and invalid_offer", record)
+		}
+	}
+	if merged != 1 {
+		t.Errorf("merged records = %d, want 1", merged)
+	}
+}
+
+// TestConfigAuditFileEventsMergeAcrossOfferIDs checks that file events of the
+// same peer, target account and reason merge even when their details name
+// different offer ids, so the merge key is the reason and never the offer id.
+func TestConfigAuditFileEventsMergeAcrossOfferIDs(t *testing.T) {
+	log, path, clock, timers, _ := newAuditTestLogAt(t)
+	base := auditTestClock(t)
+	peer := &PeerRef{Fingerprint: testFingerprint(0x70)}
+	target := &TargetRef{Address: "hostA.bob/b1", Account: "bob"}
+	details := []string{
+		"invalid_offer 8b1e6e0a-1c44-4c4c-9a5e-5a4c3f2b1a01",
+		"invalid_offer 1f0a6d9c-2b3e-4f5a-8c7d-9e0f1a2b3c4d",
+	}
+	for index, detail := range details {
+		if err := log.append(Event{
+			Time:     base.Add(time.Duration(index) * time.Minute),
+			Event:    EventFileTransferRefused,
+			Peer:     peer,
+			Target:   target,
+			MergeKey: "invalid_offer",
+			Detail:   detail,
+		}); err != nil {
+			t.Fatalf("append event %d: %v", index, err)
+		}
+	}
+	clock.Advance(2*auditMergeWindow + time.Minute)
+	timers.fireAll()
+
+	records := auditFileRecords(t, path)
+	if len(records) != 1 {
+		t.Fatalf("file has %d records, want one merged record: %+v", len(records), records)
+	}
+	if records[0].Count != 2 {
+		t.Errorf("merged count = %d, want 2", records[0].Count)
+	}
+	if records[0].Detail != details[0] {
+		t.Errorf("merged detail = %q, want the first event's %q", records[0].Detail, details[0])
+	}
+}
+
+// TestConfigAuditFileWindowOutsideOrdinaryCap checks that an open file window
+// does not count toward the 256 ordinary windows: 256 connection_rejected
+// sources still each open their own record, and no summary window appears.
+func TestConfigAuditFileWindowOutsideOrdinaryCap(t *testing.T) {
+	log, path, clock, timers, _ := newAuditTestLogAt(t)
+	base := auditTestClock(t)
+	if err := log.append(Event{
+		Time:     base,
+		Event:    EventFileTransferRefused,
+		Peer:     &PeerRef{Fingerprint: testFingerprint(0x68)},
+		Target:   &TargetRef{Address: "hostA.bob/b1", Account: "bob"},
+		MergeKey: "invalid_offer",
+		Detail:   "invalid_offer",
+	}); err != nil {
+		t.Fatalf("append file event: %v", err)
+	}
+	for index := 0; index < auditMaxPendingWindows; index++ {
+		if err := log.append(Event{
+			Time:     base,
+			Event:    EventConnectionRejected,
+			MergeKey: fmt.Sprintf("source:203.0.113.%d/32", index),
+		}); err != nil {
+			t.Fatalf("append ordinary window %d: %v", index, err)
+		}
+	}
+	clock.Advance(auditMergeWindow)
+	timers.fireAll()
+
+	records := auditFileRecords(t, path)
+	rejected, summaries, files := 0, 0, 0
+	for _, record := range records {
+		switch record.Event {
+		case EventConnectionRejected:
+			if record.Detail == auditOverflowDetail {
+				summaries++
+			} else {
+				rejected++
+			}
+		case EventFileTransferRefused:
+			files++
+		}
+	}
+	if rejected != auditMaxPendingWindows {
+		t.Errorf("connection_rejected records = %d, want %d", rejected, auditMaxPendingWindows)
+	}
+	if summaries != 0 {
+		t.Errorf("summary records = %d, want none", summaries)
+	}
+	if files != 1 {
+		t.Errorf("file_transfer_refused records = %d, want 1", files)
+	}
+}
+
+// TestConfigAuditLocalFileEventsMergeByAccountAndReason checks that a local
+// agent's file event merges by the event type, the account and the reason.
+func TestConfigAuditLocalFileEventsMergeByAccountAndReason(t *testing.T) {
+	log, path, clock, timers, _ := newAuditTestLogAt(t)
+	base := auditTestClock(t)
+	appendEvent := func(offset time.Duration, account, reason string) {
+		t.Helper()
+		if err := log.append(Event{
+			Time:     base.Add(offset),
+			Event:    EventFileWriteRefused,
+			Account:  account,
+			MergeKey: reason,
+			Detail:   reason,
+		}); err != nil {
+			t.Fatalf("append: %v", err)
+		}
+	}
+	for _, offset := range []time.Duration{0, time.Minute, 2 * time.Minute} {
+		appendEvent(offset, "alice", "write_refused")
+	}
+	appendEvent(3*time.Minute, "bob", "write_refused")
+	appendEvent(4*time.Minute, "alice", "quota")
+	clock.Advance(2*auditMergeWindow + time.Minute)
+	timers.fireAll()
+
+	records := auditFileRecords(t, path)
+	if len(records) != 3 {
+		t.Fatalf("file has %d records, want three (account and reason separate)", len(records))
+	}
+	for _, record := range records {
+		want := uint64(0)
+		if record.Account == "alice" && record.Detail == "write_refused" {
+			want = 3
+		}
+		if record.Count != want {
+			t.Errorf("record %+v count = %d, want %d", record, record.Count, want)
+		}
+	}
+}
+
+// TestREQFileTransfer067_FileEventDistinctFromFullOrdinaryWindows checks that a
+// file event gets its own record naming its peer even when the 256 ordinary
+// windows are full, and that it never merges into a summary window.
+func TestREQFileTransfer067_FileEventDistinctFromFullOrdinaryWindows(t *testing.T) {
+	log, path, clock, timers, _ := newAuditTestLogAt(t)
+	base := auditTestClock(t)
+	for index := 0; index < auditMaxPendingWindows+44; index++ {
+		if err := log.append(Event{
+			Time:     base,
+			Event:    EventConnectionRejected,
+			MergeKey: fmt.Sprintf("source:203.0.113.%d/32", index),
+		}); err != nil {
+			t.Fatalf("append ordinary window %d: %v", index, err)
+		}
+	}
+	peerD := &PeerRef{Fingerprint: testFingerprint(0x60)}
+	target := &TargetRef{Address: "hostA.bob/b1", Account: "bob"}
+	for index := 0; index < 2; index++ {
+		if err := log.append(Event{
+			Time:     base.Add(time.Duration(index) * time.Minute),
+			Event:    EventFileTransferRefused,
+			Peer:     peerD,
+			Target:   target,
+			MergeKey: "invalid_offer",
+			Detail:   "invalid_offer",
+		}); err != nil {
+			t.Fatalf("append file event %d: %v", index, err)
+		}
+	}
+	clock.Advance(auditMergeWindow + time.Minute)
+	timers.fireAll()
+
+	records := auditFileRecords(t, path)
+	var fileRecords []Event
+	for _, record := range records {
+		if record.Event != EventFileTransferRefused {
+			continue
+		}
+		fileRecords = append(fileRecords, record)
+	}
+	if len(fileRecords) != 1 {
+		t.Fatalf("file has %d file_transfer_refused records, want 1", len(fileRecords))
+	}
+	got := fileRecords[0]
+	if got.Detail == auditOverflowDetail {
+		t.Fatalf("the file event merged into a summary window: %+v", got)
+	}
+	if got.Peer == nil || got.Peer.Fingerprint != peerD.Fingerprint {
+		t.Errorf("file record peer = %+v, want peer D", got.Peer)
+	}
+	if got.Count != 2 {
+		t.Errorf("file record count = %d, want 2", got.Count)
+	}
+}
+
+// TestConfigAuditFileDetailCutOnCharacterBoundary checks that a file event's
+// detail is cut to 1024 bytes without splitting a character.
+func TestConfigAuditFileDetailCutOnCharacterBoundary(t *testing.T) {
+	log, path, _, _, _ := newAuditTestLogAt(t)
+	base := auditTestClock(t)
+	tooLong := strings.Repeat("a", 1023) + "é" + "z"
+	if err := log.append(Event{
+		Time:     base,
+		Event:    EventFileSendRefused,
+		Account:  "alice",
+		MergeKey: "never_send",
+		Detail:   tooLong,
+	}); err != nil {
+		t.Fatalf("append: %v", err)
+	}
+	exact := strings.Repeat("b", auditMaxFileDetailBytes)
+	if err := log.append(Event{
+		Time:     base.Add(time.Minute),
+		Event:    EventFileSendRefused,
+		Account:  "alice",
+		MergeKey: "other_reason",
+		Detail:   exact,
+	}); err != nil {
+		t.Fatalf("append: %v", err)
+	}
+	log.flush()
+
+	records := auditFileRecords(t, path)
+	if len(records) != 2 {
+		t.Fatalf("file has %d records, want 2", len(records))
+	}
+	for _, record := range records {
+		if record.Detail == exact {
+			continue
+		}
+		if len(record.Detail) != 1023 {
+			t.Errorf("cut detail is %d bytes, want 1023", len(record.Detail))
+		}
+		if !utf8.ValidString(record.Detail) {
+			t.Errorf("cut detail is not valid UTF-8: %q", record.Detail)
+		}
+		if record.Detail != strings.Repeat("a", 1023) {
+			t.Errorf("cut detail = %q, want the a's before the character", record.Detail)
+		}
+	}
+}
+
+// TestConfigAuditFileWindowReadsOpenAndFlushes checks that ReadAudit returns an
+// open file window and that FlushAudit writes it at once.
+func TestConfigAuditFileWindowReadsOpenAndFlushes(t *testing.T) {
+	log, path, _, _, _ := newAuditTestLogAt(t)
+	base := auditTestClock(t)
+	peer := &PeerRef{Fingerprint: testFingerprint(0x70)}
+	target := &TargetRef{Address: "hostA.alice/a1", Account: "alice"}
+	for _, offset := range []time.Duration{0, time.Minute} {
+		if err := log.append(Event{
+			Time:     base.Add(offset),
+			Event:    EventFileContentMismatch,
+			Peer:     peer,
+			Target:   target,
+			MergeKey: "checksum_mismatch",
+			Detail:   "checksum_mismatch",
+		}); err != nil {
+			t.Fatalf("append: %v", err)
+		}
+	}
+	if records := auditFileRecords(t, path); len(records) != 0 {
+		t.Fatalf("file has %d records before the window flushed, want 0", len(records))
+	}
+	events, err := log.read(time.Time{}, 0)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if len(events) != 1 || events[0].Count != 2 {
+		t.Fatalf("open read = %d records with counts %v, want one record with count 2",
+			len(events), auditCounts(events))
+	}
+	log.flush()
+	records := auditFileRecords(t, path)
+	if len(records) != 1 || records[0].Count != 2 {
+		t.Fatalf("after flush the file holds %d records with counts %v, want one record with count 2",
+			len(records), auditCounts(records))
 	}
 }
