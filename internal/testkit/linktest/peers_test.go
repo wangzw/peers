@@ -15,6 +15,42 @@ import (
 	"github.com/wangzw/peers/pkg/relay/relayaddr"
 )
 
+// TestRelayAddressAndIntroduceRelayed checks that the relay address names the
+// acceptor's rendezvous id and that IntroduceRelayed makes it the dialer's only
+// candidate.
+func TestRelayAddressAndIntroduceRelayed(t *testing.T) {
+	dialer := NewFakePeers(t)
+	acceptor := NewFakePeers(t)
+	const relay = "r1.example:17444"
+
+	if got := RelayAddress(relay, [32]byte(acceptor.Fingerprint())); got == "" {
+		t.Fatal("RelayAddress returned an empty address")
+	}
+	addr := IntroduceRelayed(dialer, acceptor, "d", "a", relay)
+	if addr == "" {
+		t.Fatal("IntroduceRelayed returned an empty address")
+	}
+	gotRelay, id, err := relayaddr.Parse(addr)
+	if err != nil {
+		t.Fatalf("the introduced address does not parse: %v", err)
+	}
+	wantID, err := relayaddr.ID(relay, [32]byte(acceptor.Fingerprint()))
+	if err != nil {
+		t.Fatalf("relayaddr.ID: %v", err)
+	}
+	if gotRelay != relay || id != wantID {
+		t.Fatalf("address = %q/%q, want %q/%q", gotRelay, id, relay, wantID)
+	}
+
+	addrs, last := dialer.Candidates(acceptor.Fingerprint())
+	if len(addrs) != 1 || addrs[0] != addr || last != "" {
+		t.Fatalf("dialer candidates = %v, last %q, want only %q", addrs, last, addr)
+	}
+	if role := acceptor.Role(dialer.Fingerprint()); role != pairing.RoleAcceptor {
+		t.Fatalf("acceptor role in the pair = %v, want RoleAcceptor", role)
+	}
+}
+
 // TestIdentityFingerprintMatchesPairing checks that a fake identity's
 // fingerprint matches pairing's derivation over both the public key and the
 // certificate.
