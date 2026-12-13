@@ -17,17 +17,17 @@ func (d *delivery) sendToPeer(ctx context.Context, r peerSend) (err error) {
 	ctx, cancel := context.WithDeadline(ctx, r.Budget.Deadline)
 	defer cancel()
 
-	// A file offer is admitted once the target is resolved. A definite failure
-	// aborts it; delivery_unknown leaves it, so a resend goes out again. An
-	// answer is applied only after its send succeeded.
-	var abort, commit func()
+	// A file offer is admitted once the target is resolved, and an answer moves
+	// its entry at the start of the hand-off. A definite failure aborts the
+	// change; delivery_unknown keeps it, so a resend goes out again. A finished
+	// transfer's run log line is written only once the end is final.
+	var abort, finish func()
 	defer func() {
 		switch {
-		case err == nil:
-			if commit != nil {
-				commit()
+		case err == nil || isDeliveryUnknown(err):
+			if finish != nil {
+				finish()
 			}
-		case isDeliveryUnknown(err):
 		default:
 			if abort != nil {
 				abort()
@@ -113,7 +113,9 @@ func (d *delivery) sendToPeer(ctx context.Context, r peerSend) (err error) {
 				matched := cands[idx]
 				other := FormatUnique(matched.Name, matched.Ref, [32]byte(r.Peer))
 				var ferr *fileApplyError
-				abort, commit, ferr = d.prepareFileSend(r.Caller, r.File, r.MessageID, other, offerSide(r.Peer.String()), nil)
+				// A send to a peer has no local target to lose, so a definite
+				// refusal restores the entry rather than cancelling the transfer.
+				abort, _, finish, ferr = d.prepareFileSend(r.Caller, r.File, r.MessageID, other, offerSide(r.Peer.String()), nil)
 				if ferr != nil {
 					return ferr.err
 				}

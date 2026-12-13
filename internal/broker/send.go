@@ -404,7 +404,7 @@ func (d *delivery) sendFileLocal(ctx context.Context, caller, target agentView, 
 			"%s is receiving too many messages from your Broker; try again in %d %s", name, secs, unit)
 	}
 
-	abort, commit, ferr := d.prepareFileSend(caller, file, msgID, target.Address, localOfferSide, &target)
+	abort, cancel, finish, ferr := d.prepareFileSend(caller, file, msgID, target.Address, localOfferSide, &target)
 	if ferr != nil {
 		return ferr.err
 	}
@@ -424,15 +424,18 @@ func (d *delivery) sendFileLocal(ctx context.Context, caller, target agentView, 
 	}
 	switch d.writeFileInbox(ctx, deadline, target, msg) {
 	case written:
-		if commit != nil {
-			commit()
+		if finish != nil {
+			finish()
 		}
 		return nil
 	case uncertain:
+		if finish != nil {
+			finish()
+		}
 		return unknownResult("%s did not confirm the message; it may have been delivered", name)
 	case gone:
-		if abort != nil {
-			abort()
+		if cancel != nil {
+			cancel()
 		}
 		return notSent(localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE, "%s is no longer registered", name)
 	default:
@@ -476,12 +479,12 @@ func (d *delivery) checkFileSend(caller agentView, file *localpb.FileMessage) *E
 }
 
 // prepareFileSend runs the offer table work before a file message leaves: an
-// offer is admitted, and any other kind is checked against the entry it
-// addresses. abort undoes an admitted offer whose send failed definitely;
-// commit applies an answer once the send succeeded.
-func (d *delivery) prepareFileSend(caller agentView, file *localpb.FileMessage, msgID, otherUnique string, otherSide offerSide, localTarget *agentView) (abort, commit func(), ferr *fileApplyError) {
+// offer is admitted, and any other kind is moved against the entry it addresses.
+// abort undoes the change when the send fails definitely, and cancel ends the
+// transfer as cancelled when the target is gone.
+func (d *delivery) prepareFileSend(caller agentView, file *localpb.FileMessage, msgID, otherUnique string, otherSide offerSide, localTarget *agentView) (abort, cancel, finish func(), ferr *fileApplyError) {
 	if d.deps.Offers == nil {
-		return nil, nil, &fileApplyError{Member: "offer", err: notSent(localpb.ErrorCode_ERROR_CODE_INTERNAL, "the offer table is not wired")}
+		return nil, nil, nil, &fileApplyError{Member: "offer", err: notSent(localpb.ErrorCode_ERROR_CODE_INTERNAL, "the offer table is not wired")}
 	}
 	now := d.now()
 	if offer := file.GetOffer(); offer != nil {
@@ -490,10 +493,18 @@ func (d *delivery) prepareFileSend(caller agentView, file *localpb.FileMessage, 
 			targetID = AgentID(localTarget.ID)
 		}
 		key := offerKey{side: otherSide, sender: caller.ID, offerID: file.GetOfferId(), dir: outgoing}
+		inKey := offerKey{side: localOfferSide, sender: caller.ID, offerID: file.GetOfferId(), dir: incoming}
+		discardEntries := func() {
+			n := d.now()
+			d.deps.Offers.discard(key, n)
+			if localTarget != nil {
+				d.deps.Offers.discard(inKey, n)
+			}
+		}
 		if d.deps.Offers.resumable(key, msgID) {
 			// A resend after delivery_unknown goes out again under the entry the
 			// first attempt admitted.
-			return nil, nil, nil
+			return discardEntries, discardEntries, nil, nil
 		}
 		offersUntil := d.deps.Offers.offeredUntil(now, offer.GetExpiresInMs())
 		entry := offerEntry{
@@ -515,11 +526,9 @@ func (d *delivery) prepareFileSend(caller agentView, file *localpb.FileMessage, 
 		}
 		if aerr := d.deps.Offers.admit(entry, now); aerr != nil {
 			d.auditFileRefused(&caller, nil, localTarget, file.GetOfferId(), "offer_id")
-			return nil, nil, &fileApplyError{Member: "offer_id", err: notSent(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "offer id %s is already held", file.GetOfferId())}
+			return nil, nil, nil, &fileApplyError{Member: "offer_id", err: notSent(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "offer id %s is already held", file.GetOfferId())}
 		}
-		var inKey offerKey
 		if localTarget != nil {
-			inKey = offerKey{side: localOfferSide, sender: caller.ID, offerID: file.GetOfferId(), dir: incoming}
 			incoming := offerEntry{
 				key:          inKey,
 				local:        targetID,
@@ -539,28 +548,36 @@ func (d *delivery) prepareFileSend(caller agentView, file *localpb.FileMessage, 
 			if aerr := d.deps.Offers.admit(incoming, now); aerr != nil {
 				d.deps.Offers.discard(key, now)
 				d.auditFileRefused(&caller, nil, localTarget, file.GetOfferId(), "offer_id")
-				return nil, nil, &fileApplyError{Member: "offer_id", err: notSent(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "offer id %s is already held", file.GetOfferId())}
+				return nil, nil, nil, &fileApplyError{Member: "offer_id", err: notSent(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "offer id %s is already held", file.GetOfferId())}
 			}
 		}
-		abort = func() {
-			n := d.now()
-			d.deps.Offers.discard(key, n)
-			if localTarget != nil {
-				d.deps.Offers.discard(inKey, n)
-			}
-		}
-		return abort, nil, nil
+		return discardEntries, discardEntries, nil, nil
 	}
 
-	entry, member := d.deps.Offers.answerEntry(AgentID(caller.ID), file.GetOfferId(), otherUnique, file, true, now)
+	kind := answerKindName(file)
+	if d.deps.Offers.resumableAnswer(AgentID(caller.ID), file.GetOfferId(), otherUnique, msgID, kind) {
+		// A resend of the same answer is accepted in the state that answer moved
+		// the entry to.
+		return nil, nil, nil, nil
+	}
+	pre, paired, finishRec, member := d.deps.Offers.prepareAnswer(AgentID(caller.ID), file.GetOfferId(), otherUnique, file, true, msgID, now)
 	if member != "" {
 		d.auditFileRefused(&caller, nil, localTarget, file.GetOfferId(), member)
-		return nil, nil, &fileApplyError{Member: member, err: notSent(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "offer %s does not accept this message", file.GetOfferId())}
+		return nil, nil, nil, &fileApplyError{Member: member, err: notSent(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "offer %s does not accept this message", file.GetOfferId())}
 	}
-	commit = func() {
-		_, _ = d.deps.Offers.apply(entry.key, file, entry.key.dir, d.now())
+	if pre != nil {
+		abort = func() { d.deps.Offers.revoke(pre, paired, msgID, kind) }
+		cancel = func() {
+			if f := d.deps.Offers.cancelAnswer(pre, paired, msgID, kind, d.now()); f != nil {
+				d.deps.Offers.logFinished(*f)
+			}
+		}
 	}
-	return nil, commit, nil
+	if finishRec != nil {
+		f := *finishRec
+		finish = func() { d.deps.Offers.logFinished(f) }
+	}
+	return abort, cancel, finish, nil
 }
 
 // isDeliveryUnknown reports whether err says the message's fate is unknown.

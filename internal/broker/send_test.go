@@ -18,6 +18,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -2299,5 +2300,798 @@ func TestSendFileLocalDedupeShareEvicts(t *testing.T) {
 	}
 	if got := len(hand.FileCalls()); got != 4 {
 		t.Fatalf("the evicted entry was answered from the store: %d offers, want 4", got)
+	}
+}
+
+// gatedFileHand blocks a file hand-off until release, so a test can deliver a
+// message that follows while the first is in flight.
+type gatedFileHand struct {
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+	result  handResult
+}
+
+func newGatedFileHand() *gatedFileHand {
+	return &gatedFileHand{started: make(chan struct{}), release: make(chan struct{}), result: handWritten}
+}
+
+func (h *gatedFileHand) Hand(context.Context, string, string, string, time.Duration) handResult {
+	return handWritten
+}
+
+func (h *gatedFileHand) HandFile(ctx context.Context, _ fileHandoffMessage, _ time.Duration) handResult {
+	h.once.Do(func() { close(h.started) })
+	select {
+	case <-h.release:
+		return h.result
+	case <-ctx.Done():
+		return handNotWritten
+	}
+}
+
+func contentMessage(id string, size int) *localpb.FileMessage {
+	return &localpb.FileMessage{OfferId: id, Kind: &localpb.FileMessage_Content{Content: &localpb.FileContent{
+		Token: make([]byte, 32), Raw: make([]byte, size), Name: "report.bin", MediaType: "application/octet-stream",
+	}}}
+}
+
+// TestSendFileAcceptAndContentRaceLocal checks that an accept moves its entry
+// before the hand-off, so content sent at once finds the accepted state.
+func TestSendFileAcceptAndContentRaceLocal(t *testing.T) {
+	f, _ := newFileSendFixture(t)
+	gate := newGatedFileHand()
+	offerer := f.addHandTarget("api-worker", gate)
+	hand := newScriptedHandoff()
+	receiver := f.addHandTarget("frontend", hand)
+	f.share(offerer.ID, "t1")
+	f.share(receiver.ID, "t1")
+
+	id := "11111111-2222-4333-8444-555555555555"
+	if err := f.sendFile(offerer, "frontend@hostA", fullOffer(id), fileSendMsgID); err != nil {
+		t.Fatalf("offer: %v", err)
+	}
+	acceptDone := make(chan error, 1)
+	go func() {
+		acceptDone <- f.sendFile(receiver, "api-worker@hostA", acceptMsg(id), "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6c")
+	}()
+	<-gate.started
+	if err := f.sendFile(offerer, "frontend@hostA", contentMessage(id, 512), "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6d"); err != nil {
+		t.Fatalf("content while the accept is in flight: %v", err)
+	}
+	close(gate.release)
+	if err := <-acceptDone; err != nil {
+		t.Fatalf("accept: %v", err)
+	}
+	if got := len(hand.FileCalls()); got != 2 {
+		t.Fatalf("the receiver took %d file deliveries, want the offer and the content", got)
+	}
+	entry, ok := f.delivery.deps.Offers.entryFor(AgentID(offerer.ID), id)
+	if !ok || entry.state != offerStateAccepted {
+		t.Fatalf("the entry after the race = %v %v", entry, ok)
+	}
+}
+
+// TestSendFileAcceptFailuresLocal checks that an uncertain accept keeps the new
+// state and a definite failure restores the previous one.
+func TestSendFileAcceptFailuresLocal(t *testing.T) {
+	cases := []struct {
+		name  string
+		hand  handResult
+		code  localpb.ErrorCode
+		state string
+	}{
+		{"uncertain keeps accepted", handUncertain, localpb.ErrorCode_ERROR_CODE_DELIVERY_UNKNOWN, offerStateAccepted},
+		{"not written restores offered", handNotWritten, localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE, offerStateOffered},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _ := newFileSendFixture(t)
+			offerer := f.addHandTarget("api-worker", newScriptedHandoff(tc.hand))
+			receiver := f.addHandTarget("frontend", newScriptedHandoff())
+			f.share(offerer.ID, "t1")
+			f.share(receiver.ID, "t1")
+			id := "11111111-2222-4333-8444-555555555555"
+			if err := f.sendFile(offerer, "frontend@hostA", fullOffer(id), fileSendMsgID); err != nil {
+				t.Fatalf("offer: %v", err)
+			}
+			err := f.sendFile(receiver, "api-worker@hostA", acceptMsg(id), "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6c")
+			if e, ok := err.(*Error); !ok || e.Code != tc.code {
+				t.Fatalf("accept = %v, want %v", err, tc.code)
+			}
+			entry, ok := f.delivery.deps.Offers.entryFor(AgentID(offerer.ID), id)
+			if !ok || entry.state != tc.state {
+				t.Fatalf("the entry = %v %v, want %s", entry, ok, tc.state)
+			}
+		})
+	}
+}
+
+// TestSendFileAcceptAndContentRaceLink checks the same race over the link.
+func TestSendFileAcceptAndContentRaceLink(t *testing.T) {
+	f := newSendPeerFixture(t, pairing.RoleDialer)
+	f.net.setUp(f.self, f.peer, true)
+	f.delivery.deps.Offers = newOfferTable(
+		func() time.Time { return time.Now() },
+		func() time.Duration { return 5 * time.Minute },
+		func() time.Duration { return 30 * time.Minute },
+		nil,
+		func(offerSide) string { return "direct" },
+	)
+	hand := newScriptedHandoff()
+	target := agentView{
+		ID:      "bbbbbb" + strings.Repeat("0", 58),
+		Name:    "frontend",
+		Ref:     "bbbbbb",
+		Address: FormatUnique("frontend", "bbbbbb", [32]byte(f.self)),
+		Account: "bob",
+		Hand:    hand,
+	}
+	f.delivery.deps.Agents = newFakeAgents(target)
+	f.share(target.ID, "t1")
+	f.member(remoteMember{Name: "sender", Ref: "aaaaaa"}, "t1")
+
+	id := "11111111-2222-4333-8444-555555555555"
+	key := offerKey{side: offerSide(f.peer.String()), sender: "sender\x00aaaaaa", offerID: id, dir: incoming}
+	entry := offerEntry{
+		key:          key,
+		local:        AgentID(target.ID),
+		localAddress: target.Address,
+		account:      "bob",
+		other:        FormatUnique("sender", "aaaaaa", [32]byte(f.peer)),
+		delivery:     "inline",
+		size:         512,
+		name:         "report.bin",
+		mediaType:    "application/octet-stream",
+		state:        offerStateOffered,
+		offeredAt:    time.Now(),
+		offersUntil:  time.Now().Add(30 * time.Minute),
+		messageID:    sendPeerMsgID,
+	}
+	if err := f.delivery.deps.Offers.admit(entry, time.Now()); err != nil {
+		t.Fatalf("admit: %v", err)
+	}
+	gate := make(chan struct{})
+	started := make(chan struct{})
+	var once sync.Once
+	f.handle(func(ctx context.Context, _ peerID, _ link.Frame) link.Frame {
+		once.Do(func() { close(started) })
+		select {
+		case <-gate:
+		case <-ctx.Done():
+		}
+		return encodeDeliverResult(nil)
+	})
+	acceptDone := make(chan error, 1)
+	go func() {
+		acceptDone <- f.delivery.sendWithin(context.Background(), target, "sender@hostB", "", acceptMsg(id),
+			"3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6c", f.delivery.budgetAt(context.Background(), time.Now()))
+	}()
+	<-started
+	frame, err := encodeDeliverRequest(deliverRequest{
+		MessageID:   "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6d",
+		SenderName:  "sender",
+		SenderRef:   "aaaaaa",
+		TargetName:  target.Name,
+		TargetRef:   target.Ref,
+		Remaining:   2 * time.Second,
+		File:        contentMessage(id, 512),
+		Fingerprint: f.peer.String(),
+	})
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	if detail, err := decodeDeliverResult(f.delivery.handleDeliver(context.Background(), f.peer, frame)); detail != nil || err != nil {
+		t.Fatalf("content while the accept is in flight = %v %v", detail, err)
+	}
+	close(gate)
+	if err := <-acceptDone; err != nil {
+		t.Fatalf("accept: %v", err)
+	}
+	if got := len(hand.FileCalls()); got != 1 {
+		t.Fatalf("the target took %d content deliveries, want 1", got)
+	}
+	if got, ok := f.delivery.deps.Offers.entryFor(AgentID(target.ID), id); !ok || got.state != offerStateAccepted {
+		t.Fatalf("the entry after the race = %v %v", got, ok)
+	}
+}
+
+// TestSendFileAcceptFailuresLink checks the uncertain and definite outcomes over
+// the link.
+func TestSendFileAcceptFailuresLink(t *testing.T) {
+	cases := []struct {
+		name  string
+		code  localpb.ErrorCode
+		state string
+		reply func(context.Context) link.Frame
+	}{
+		{"uncertain keeps accepted", localpb.ErrorCode_ERROR_CODE_DELIVERY_UNKNOWN, offerStateAccepted,
+			func(ctx context.Context) link.Frame { <-ctx.Done(); return link.Frame{} }},
+		{"refused restores offered", localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, offerStateOffered,
+			func(context.Context) link.Frame {
+				return encodeDeliverResult(notSent(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "no"))
+			}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newSendPeerFixture(t, pairing.RoleDialer)
+			f.net.setUp(f.self, f.peer, true)
+			f.delivery.deps.Offers = newOfferTable(
+				func() time.Time { return time.Now() },
+				func() time.Duration { return 5 * time.Minute },
+				func() time.Duration { return 30 * time.Minute },
+				nil,
+				func(offerSide) string { return "direct" },
+			)
+			target := agentView{
+				ID:      "bbbbbb" + strings.Repeat("0", 58),
+				Name:    "frontend",
+				Ref:     "bbbbbb",
+				Address: FormatUnique("frontend", "bbbbbb", [32]byte(f.self)),
+				Account: "bob",
+			}
+			f.share(target.ID, "t1")
+			f.member(remoteMember{Name: "sender", Ref: "aaaaaa"}, "t1")
+			id := "11111111-2222-4333-8444-555555555555"
+			key := offerKey{side: offerSide(f.peer.String()), sender: "sender\x00aaaaaa", offerID: id, dir: incoming}
+			entry := offerEntry{
+				key:          key,
+				local:        AgentID(target.ID),
+				localAddress: target.Address,
+				account:      "bob",
+				other:        FormatUnique("sender", "aaaaaa", [32]byte(f.peer)),
+				delivery:     "inline",
+				size:         512,
+				name:         "report.bin",
+				mediaType:    "application/octet-stream",
+				state:        offerStateOffered,
+				offeredAt:    time.Now(),
+				offersUntil:  time.Now().Add(30 * time.Minute),
+				messageID:    sendPeerMsgID,
+			}
+			if err := f.delivery.deps.Offers.admit(entry, time.Now()); err != nil {
+				t.Fatalf("admit: %v", err)
+			}
+			f.handle(func(ctx context.Context, _ peerID, _ link.Frame) link.Frame {
+				return tc.reply(ctx)
+			})
+			settings := f.settings.Send()
+			settings.RequestTimeout = 300 * time.Millisecond
+			f.settings.SetSettings(settings)
+			err := f.delivery.sendWithin(context.Background(), target, "sender@hostB", "", acceptMsg(id),
+				"3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6c", f.delivery.budgetAt(context.Background(), time.Now()))
+			if e, ok := err.(*Error); !ok || e.Code != tc.code {
+				t.Fatalf("accept = %v, want %v", err, tc.code)
+			}
+			if got, ok := f.delivery.deps.Offers.entryFor(AgentID(target.ID), id); !ok || got.state != tc.state {
+				t.Fatalf("the entry = %v %v, want %s", got, ok, tc.state)
+			}
+		})
+	}
+}
+
+// TestSendFileAnswerResendAfterDeliveryUnknown checks that a resend of the same
+// answer under the same message id is accepted in the state the answer moved the
+// entry to.
+func TestSendFileAnswerResendAfterDeliveryUnknown(t *testing.T) {
+	f := newSendPeerFixture(t, pairing.RoleDialer)
+	f.net.setUp(f.self, f.peer, true)
+	f.delivery.deps.Offers = newOfferTable(
+		func() time.Time { return time.Now() },
+		func() time.Duration { return 5 * time.Minute },
+		func() time.Duration { return 30 * time.Minute },
+		nil,
+		func(offerSide) string { return "direct" },
+	)
+	target := agentView{
+		ID:      "bbbbbb" + strings.Repeat("0", 58),
+		Name:    "frontend",
+		Ref:     "bbbbbb",
+		Address: FormatUnique("frontend", "bbbbbb", [32]byte(f.self)),
+		Account: "bob",
+	}
+	f.share(target.ID, "t1")
+	f.member(remoteMember{Name: "sender", Ref: "aaaaaa"}, "t1")
+	id := "11111111-2222-4333-8444-555555555555"
+	key := offerKey{side: offerSide(f.peer.String()), sender: "sender\x00aaaaaa", offerID: id, dir: incoming}
+	entry := offerEntry{
+		key:          key,
+		local:        AgentID(target.ID),
+		localAddress: target.Address,
+		account:      "bob",
+		other:        FormatUnique("sender", "aaaaaa", [32]byte(f.peer)),
+		delivery:     "inline",
+		size:         512,
+		name:         "report.bin",
+		mediaType:    "application/octet-stream",
+		state:        offerStateOffered,
+		offeredAt:    time.Now(),
+		offersUntil:  time.Now().Add(30 * time.Minute),
+		messageID:    sendPeerMsgID,
+	}
+	if err := f.delivery.deps.Offers.admit(entry, time.Now()); err != nil {
+		t.Fatalf("admit: %v", err)
+	}
+	var calls int32
+	f.handle(func(ctx context.Context, _ peerID, _ link.Frame) link.Frame {
+		if atomic.AddInt32(&calls, 1) == 1 {
+			<-ctx.Done()
+			return link.Frame{}
+		}
+		return encodeDeliverResult(nil)
+	})
+	settings := f.settings.Send()
+	settings.RequestTimeout = 300 * time.Millisecond
+	f.settings.SetSettings(settings)
+	msgID := "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6c"
+	err := f.delivery.sendWithin(context.Background(), target, "sender@hostB", "", acceptMsg(id), msgID,
+		f.delivery.budgetAt(context.Background(), time.Now()))
+	if e, ok := err.(*Error); !ok || e.Code != localpb.ErrorCode_ERROR_CODE_DELIVERY_UNKNOWN {
+		t.Fatalf("first accept = %v, want delivery_unknown", err)
+	}
+	settings = f.settings.Send()
+	settings.RequestTimeout = 2 * time.Second
+	f.settings.SetSettings(settings)
+	if err := f.delivery.sendWithin(context.Background(), target, "sender@hostB", "", acceptMsg(id), msgID,
+		f.delivery.budgetAt(context.Background(), time.Now())); err != nil {
+		t.Fatalf("resend of the same answer = %v, want success", err)
+	}
+	if got, ok := f.delivery.deps.Offers.entryFor(AgentID(target.ID), id); !ok || got.state != offerStateAccepted {
+		t.Fatalf("the entry = %v %v, want accepted", got, ok)
+	}
+}
+
+// TestSendFileRacingAnswers checks that two answers for one entry deliver once:
+// the first moves it and the second is refused.
+func TestSendFileRacingAnswers(t *testing.T) {
+	f, audit := newFileSendFixture(t)
+	gate := newGatedFileHand()
+	offerer := f.addHandTarget("api-worker", gate)
+	hand := newScriptedHandoff()
+	receiver := f.addHandTarget("frontend", hand)
+	f.share(offerer.ID, "t1")
+	f.share(receiver.ID, "t1")
+	id := "11111111-2222-4333-8444-555555555555"
+	if err := f.sendFile(offerer, "frontend@hostA", fullOffer(id), fileSendMsgID); err != nil {
+		t.Fatalf("offer: %v", err)
+	}
+	first := make(chan error, 1)
+	go func() {
+		first <- f.sendFile(receiver, "api-worker@hostA", acceptMsg(id), "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6c")
+	}()
+	<-gate.started
+	err := f.sendFile(receiver, "api-worker@hostA", acceptMsg(id), "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6d")
+	if e, isErr := err.(*Error); !isErr || e.Code != localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT {
+		t.Fatalf("the second accept = %v, want invalid_argument", err)
+	}
+	close(gate.release)
+	if err := <-first; err != nil {
+		t.Fatalf("the first accept = %v, want success", err)
+	}
+	if got := len(hand.FileCalls()); got != 1 {
+		t.Fatalf("the receiver took %d file deliveries, want the offer only", got)
+	}
+	if len(audit.Events()) != 1 {
+		t.Fatalf("audit events = %d, want 1", len(audit.Events()))
+	}
+}
+
+// TestSendFileResumableDefiniteFailureDiscards checks that a resend of an offer
+// admitted before a delivery_unknown discards the entry when it fails
+// definitely.
+func TestSendFileResumableDefiniteFailureDiscards(t *testing.T) {
+	f := newSendPeerFixture(t, pairing.RoleDialer)
+	f.net.setUp(f.self, f.peer, true)
+	f.delivery.deps.Offers = newOfferTable(
+		func() time.Time { return time.Now() },
+		func() time.Duration { return 5 * time.Minute },
+		func() time.Duration { return 30 * time.Minute },
+		nil,
+		func(offerSide) string { return "direct" },
+	)
+	caller := f.caller("api-worker", "aaaaaa")
+	caller.Address = FormatUnique(caller.Name, caller.Ref, [32]byte(f.self))
+	f.share(caller.ID, "t1")
+	f.member(remoteMember{Name: "frontend", Ref: "bbbbbb"}, "t1")
+	var calls int32
+	f.handle(func(ctx context.Context, _ peerID, _ link.Frame) link.Frame {
+		if atomic.AddInt32(&calls, 1) == 1 {
+			<-ctx.Done()
+			return link.Frame{}
+		}
+		return encodeDeliverResult(notSent(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "no"))
+	})
+	settings := f.settings.Send()
+	settings.RequestTimeout = 300 * time.Millisecond
+	f.settings.SetSettings(settings)
+	offer := fullOffer("11111111-2222-4333-8444-555555555555")
+	err := f.delivery.sendWithin(context.Background(), caller, "frontend@hostB", "", offer, sendPeerMsgID,
+		f.delivery.budgetAt(context.Background(), time.Now()))
+	if e, ok := err.(*Error); !ok || e.Code != localpb.ErrorCode_ERROR_CODE_DELIVERY_UNKNOWN {
+		t.Fatalf("first send = %v, want delivery_unknown", err)
+	}
+	settings = f.settings.Send()
+	settings.RequestTimeout = 2 * time.Second
+	f.settings.SetSettings(settings)
+	err = f.delivery.sendWithin(context.Background(), caller, "frontend@hostB", "", offer, sendPeerMsgID,
+		f.delivery.budgetAt(context.Background(), time.Now()))
+	if e, ok := err.(*Error); !ok || e.Code != localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT {
+		t.Fatalf("resend = %v, want the peer's invalid_argument", err)
+	}
+	if _, ok := f.delivery.deps.Offers.entryFor(AgentID(caller.ID), offer.GetOfferId()); ok {
+		t.Fatal("the entry survived a definite failure of the resend")
+	}
+}
+
+// TestSendFileAcceptContentThenResend checks that content arriving after an
+// accepted offer does not overwrite the accept's record, so the same accept
+// resent under the same message id is accepted.
+func TestSendFileAcceptContentThenResend(t *testing.T) {
+	f := newSendPeerFixture(t, pairing.RoleDialer)
+	f.net.setUp(f.self, f.peer, true)
+	f.delivery.deps.Offers = newOfferTable(
+		func() time.Time { return time.Now() },
+		func() time.Duration { return 5 * time.Minute },
+		func() time.Duration { return 30 * time.Minute },
+		nil,
+		func(offerSide) string { return "direct" },
+	)
+	audit := &recordingAudit{}
+	f.delivery.deps.Audit = audit
+	hand := newScriptedHandoff()
+	target := agentView{
+		ID:      "bbbbbb" + strings.Repeat("0", 58),
+		Name:    "frontend",
+		Ref:     "bbbbbb",
+		Address: FormatUnique("frontend", "bbbbbb", [32]byte(f.self)),
+		Account: "bob",
+		Hand:    hand,
+	}
+	f.delivery.deps.Agents = newFakeAgents(target)
+	f.share(target.ID, "t1")
+	f.member(remoteMember{Name: "sender", Ref: "aaaaaa"}, "t1")
+
+	id := "11111111-2222-4333-8444-555555555555"
+	key := offerKey{side: offerSide(f.peer.String()), sender: "sender\x00aaaaaa", offerID: id, dir: incoming}
+	entry := offerEntry{
+		key:          key,
+		local:        AgentID(target.ID),
+		localAddress: target.Address,
+		account:      "bob",
+		other:        FormatUnique("sender", "aaaaaa", [32]byte(f.peer)),
+		delivery:     "inline",
+		size:         512,
+		name:         "report.bin",
+		mediaType:    "application/octet-stream",
+		state:        offerStateOffered,
+		offeredAt:    time.Now(),
+		offersUntil:  time.Now().Add(30 * time.Minute),
+		messageID:    sendPeerMsgID,
+	}
+	if err := f.delivery.deps.Offers.admit(entry, time.Now()); err != nil {
+		t.Fatalf("admit: %v", err)
+	}
+	var calls int32
+	f.handle(func(ctx context.Context, _ peerID, _ link.Frame) link.Frame {
+		if atomic.AddInt32(&calls, 1) == 1 {
+			<-ctx.Done()
+			return link.Frame{}
+		}
+		return encodeDeliverResult(nil)
+	})
+	settings := f.settings.Send()
+	settings.RequestTimeout = 300 * time.Millisecond
+	f.settings.SetSettings(settings)
+	msgID := "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6c"
+	err := f.delivery.sendWithin(context.Background(), target, "sender@hostB", "", acceptMsg(id), msgID,
+		f.delivery.budgetAt(context.Background(), time.Now()))
+	if e, ok := err.(*Error); !ok || e.Code != localpb.ErrorCode_ERROR_CODE_DELIVERY_UNKNOWN {
+		t.Fatalf("accept = %v, want delivery_unknown", err)
+	}
+
+	frame, err := encodeDeliverRequest(deliverRequest{
+		MessageID:   "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6d",
+		SenderName:  "sender",
+		SenderRef:   "aaaaaa",
+		TargetName:  target.Name,
+		TargetRef:   target.Ref,
+		Remaining:   2 * time.Second,
+		File:        contentMessage(id, 512),
+		Fingerprint: f.peer.String(),
+	})
+	if err != nil {
+		t.Fatalf("encode content: %v", err)
+	}
+	if detail, err := decodeDeliverResult(f.delivery.handleDeliver(context.Background(), f.peer, frame)); detail != nil || err != nil {
+		t.Fatalf("content = %v %v", detail, err)
+	}
+
+	settings = f.settings.Send()
+	settings.RequestTimeout = 2 * time.Second
+	f.settings.SetSettings(settings)
+	if err := f.delivery.sendWithin(context.Background(), target, "sender@hostB", "", acceptMsg(id), msgID,
+		f.delivery.budgetAt(context.Background(), time.Now())); err != nil {
+		t.Fatalf("resend of the accept = %v, want success", err)
+	}
+	if len(audit.Events()) != 0 {
+		t.Fatalf("audit events = %d, want 0", len(audit.Events()))
+	}
+}
+
+// TestSendFileDeclineLogsOnce checks that a finished transfer's run log line is
+// written only when the end is final.
+func TestSendFileDeclineLogsOnce(t *testing.T) {
+	failed, _ := newFileSendFixture(t)
+	offerer := failed.addHandTarget("api-worker", newScriptedHandoff(handNotWritten))
+	receiver := failed.addHandTarget("frontend", newScriptedHandoff())
+	failed.share(offerer.ID, "t1")
+	failed.share(receiver.ID, "t1")
+	id := "11111111-2222-4333-8444-555555555551"
+	if err := failed.sendFile(offerer, "frontend@hostA", fullOffer(id), fileSendMsgID); err != nil {
+		t.Fatalf("offer: %v", err)
+	}
+	if err := failed.sendFile(receiver, "api-worker@hostA", declineMsg(id), "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6c"); err == nil {
+		t.Fatal("the decline was delivered although the hand-off failed")
+	}
+	if got := bytes.Count(failed.log.Bytes(), []byte(EvFileTransferFinished)); got != 0 {
+		t.Fatalf("a failed decline wrote %d run log lines, want 0", got)
+	}
+	if got, ok := failed.delivery.deps.Offers.entryFor(AgentID(offerer.ID), id); !ok || got.state != offerStateOffered {
+		t.Fatalf("the entry after the failed decline = %v %v", got, ok)
+	}
+
+	ok, _ := newFileSendFixture(t)
+	offerer2 := ok.addHandTarget("api-worker", newScriptedHandoff())
+	receiver2 := ok.addHandTarget("frontend", newScriptedHandoff())
+	ok.share(offerer2.ID, "t1")
+	ok.share(receiver2.ID, "t1")
+	if err := ok.sendFile(offerer2, "frontend@hostA", fullOffer(id), fileSendMsgID); err != nil {
+		t.Fatalf("offer: %v", err)
+	}
+	if err := ok.sendFile(receiver2, "api-worker@hostA", declineMsg(id), "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6c"); err != nil {
+		t.Fatalf("decline: %v", err)
+	}
+	if got := bytes.Count(ok.log.Bytes(), []byte(EvFileTransferFinished)); got != 1 {
+		t.Fatalf("the delivered decline wrote %d run log lines, want 1", got)
+	}
+}
+
+// TestSendFileAcceptUnregisterRace checks that an accept whose target left the
+// table while it was handed off does not restore the entry the registration's
+// end already ended, and writes one run log line for the transfer.
+func TestSendFileAcceptUnregisterRace(t *testing.T) {
+	f, _ := newFileSendFixture(t)
+	gate := newGatedFileHand()
+	gate.result = handGone
+	offerer := f.addHandTarget("api-worker", gate)
+	receiver := f.addHandTarget("frontend", newScriptedHandoff())
+	f.share(offerer.ID, "t1")
+	f.share(receiver.ID, "t1")
+	id := "11111111-2222-4333-8444-555555555555"
+	if err := f.sendFile(offerer, "frontend@hostA", fullOffer(id), fileSendMsgID); err != nil {
+		t.Fatalf("offer: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- f.sendFile(receiver, "api-worker@hostA", acceptMsg(id), "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6c")
+	}()
+	<-gate.started
+	f.delivery.deps.Offers.endAgent(AgentID(offerer.ID), time.Now())
+	close(gate.release)
+	err := <-done
+	if e, ok := err.(*Error); !ok || e.Code != localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE {
+		t.Fatalf("accept after the target left = %v, want inbox_unwritable", err)
+	}
+	if got := bytes.Count(f.log.Bytes(), []byte(EvFileTransferFinished)); got != 1 {
+		t.Fatalf("run log lines = %d, want 1", got)
+	}
+	if _, ok := f.delivery.deps.Offers.entryFor(AgentID(offerer.ID), id); ok {
+		t.Fatal("the registration's end restored the offering entry")
+	}
+	if _, ok := f.delivery.deps.Offers.entryFor(AgentID(receiver.ID), id); ok {
+		t.Fatal("the registration's end restored the receiving entry")
+	}
+}
+
+// TestSendFileDeclineUnregisterRace checks that a decline whose target left the
+// table while it was handed off ends the transfer as cancelled, without
+// restoring the entries the answer had already ended.
+func TestSendFileDeclineUnregisterRace(t *testing.T) {
+	f, _ := newFileSendFixture(t)
+	gate := newGatedFileHand()
+	gate.result = handGone
+	offerer := f.addHandTarget("api-worker", gate)
+	receiver := f.addHandTarget("frontend", newScriptedHandoff())
+	f.share(offerer.ID, "t1")
+	f.share(receiver.ID, "t1")
+	id := "11111111-2222-4333-8444-555555555555"
+	if err := f.sendFile(offerer, "frontend@hostA", fullOffer(id), fileSendMsgID); err != nil {
+		t.Fatalf("offer: %v", err)
+	}
+	answerMsgID := "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6c"
+	done := make(chan error, 1)
+	go func() {
+		done <- f.sendFile(receiver, "api-worker@hostA", declineMsg(id), answerMsgID)
+	}()
+	<-gate.started
+	f.delivery.deps.Offers.endAgent(AgentID(offerer.ID), time.Now())
+	close(gate.release)
+	err := <-done
+	if e, ok := err.(*Error); !ok || e.Code != localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE {
+		t.Fatalf("decline after the target left = %v, want inbox_unwritable", err)
+	}
+	wantCancelledOnce(t, f.log, "decline")
+	if _, ok := f.delivery.deps.Offers.entryFor(AgentID(offerer.ID), id); ok {
+		t.Fatal("the cancelled decline restored the offering entry")
+	}
+	if _, ok := f.delivery.deps.Offers.entryFor(AgentID(receiver.ID), id); ok {
+		t.Fatal("the cancelled decline restored the receiving entry")
+	}
+	if f.delivery.deps.Offers.resumableAnswer(AgentID(receiver.ID), id, offerer.Address, answerMsgID, "decline") {
+		t.Fatal("the cancelled decline is still resumable as its answer")
+	}
+	if f.delivery.deps.Offers.resumableAnswer(AgentID(offerer.ID), id, receiver.Address, answerMsgID, "decline") {
+		t.Fatal("the offering side's tombstone still names the cancelled decline")
+	}
+	if err := f.sendFile(receiver, "api-worker@hostA", declineMsg(id), answerMsgID); err == nil {
+		t.Fatal("a resend of the cancelled decline was accepted")
+	}
+	if got := bytes.Count(f.log.Bytes(), []byte(EvFileTransferFinished)); got != 1 {
+		t.Fatalf("the resend wrote %d run log lines, want 1", got)
+	}
+}
+
+// TestSendFileResultUnregisterRace checks that a result whose target left the
+// table while it was handed off ends the transfer as cancelled, without
+// restoring the entries the answer had already ended.
+func TestSendFileResultUnregisterRace(t *testing.T) {
+	f, _ := newFileSendFixture(t)
+	offerer := f.addHandTarget("api-worker", newScriptedHandoff())
+	receiver := f.addHandTarget("frontend", newScriptedHandoff())
+	f.share(offerer.ID, "t1")
+	f.share(receiver.ID, "t1")
+	id := "11111111-2222-4333-8444-555555555555"
+	if err := f.sendFile(offerer, "frontend@hostA", fullOffer(id), fileSendMsgID); err != nil {
+		t.Fatalf("offer: %v", err)
+	}
+	if err := f.sendFile(receiver, "api-worker@hostA", acceptMsg(id), "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6c"); err != nil {
+		t.Fatalf("accept: %v", err)
+	}
+	gate := newGatedFileHand()
+	gate.result = handGone
+	offerer.Hand = gate
+	f.agents.put(offerer)
+	answerMsgID := "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6d"
+	done := make(chan error, 1)
+	go func() {
+		done <- f.sendFile(receiver, "api-worker@hostA", resultMsg(id, "completed", ""), answerMsgID)
+	}()
+	<-gate.started
+	f.delivery.deps.Offers.endAgent(AgentID(offerer.ID), time.Now())
+	close(gate.release)
+	err := <-done
+	if e, ok := err.(*Error); !ok || e.Code != localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE {
+		t.Fatalf("result after the target left = %v, want inbox_unwritable", err)
+	}
+	wantCancelledOnce(t, f.log, "result")
+	if _, ok := f.delivery.deps.Offers.entryFor(AgentID(offerer.ID), id); ok {
+		t.Fatal("the cancelled result restored the offering entry")
+	}
+	if _, ok := f.delivery.deps.Offers.entryFor(AgentID(receiver.ID), id); ok {
+		t.Fatal("the cancelled result restored the receiving entry")
+	}
+	if f.delivery.deps.Offers.resumableAnswer(AgentID(receiver.ID), id, offerer.Address, answerMsgID, "result") {
+		t.Fatal("the cancelled result is still resumable as its answer")
+	}
+	if f.delivery.deps.Offers.resumableAnswer(AgentID(offerer.ID), id, receiver.Address, answerMsgID, "result") {
+		t.Fatal("the offering side's tombstone still names the cancelled result")
+	}
+	if err := f.sendFile(receiver, "api-worker@hostA", resultMsg(id, "completed", ""), answerMsgID); err == nil {
+		t.Fatal("a resend of the cancelled result was accepted")
+	}
+	if got := bytes.Count(f.log.Bytes(), []byte(EvFileTransferFinished)); got != 1 {
+		t.Fatalf("the resend wrote %d run log lines, want 1", got)
+	}
+}
+
+// TestSendFileDeclineDeliveryUnknownLogsOnce checks that a decline whose
+// hand-off ends delivery_unknown writes one run log line and its resend under
+// the same message id writes none.
+func TestSendFileDeclineDeliveryUnknownLogsOnce(t *testing.T) {
+	f, _ := newFileSendFixture(t)
+	offerer := f.addHandTarget("api-worker", newScriptedHandoff(handUncertain, handWritten))
+	receiver := f.addHandTarget("frontend", newScriptedHandoff())
+	f.share(offerer.ID, "t1")
+	f.share(receiver.ID, "t1")
+	id := "11111111-2222-4333-8444-555555555555"
+	if err := f.sendFile(offerer, "frontend@hostA", fullOffer(id), fileSendMsgID); err != nil {
+		t.Fatalf("offer: %v", err)
+	}
+	msgID := "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6c"
+	err := f.sendFile(receiver, "api-worker@hostA", declineMsg(id), msgID)
+	if e, ok := err.(*Error); !ok || e.Code != localpb.ErrorCode_ERROR_CODE_DELIVERY_UNKNOWN {
+		t.Fatalf("decline = %v, want delivery_unknown", err)
+	}
+	if got := bytes.Count(f.log.Bytes(), []byte(EvFileTransferFinished)); got != 1 {
+		t.Fatalf("run log lines after delivery_unknown = %d, want 1", got)
+	}
+	if err := f.sendFile(receiver, "api-worker@hostA", declineMsg(id), msgID); err != nil {
+		t.Fatalf("resend of the decline = %v, want success", err)
+	}
+	if got := bytes.Count(f.log.Bytes(), []byte(EvFileTransferFinished)); got != 1 {
+		t.Fatalf("run log lines after the resend = %d, want 1", got)
+	}
+}
+
+// TestSendFileDeclineLogsOnceLink checks the run log count over the link.
+func TestSendFileDeclineLogsOnceLink(t *testing.T) {
+	f := newSendPeerFixture(t, pairing.RoleDialer)
+	f.net.setUp(f.self, f.peer, true)
+	logs := &bytes.Buffer{}
+	f.delivery.deps.Offers = newOfferTable(
+		func() time.Time { return time.Now() },
+		func() time.Duration { return 5 * time.Minute },
+		func() time.Duration { return 30 * time.Minute },
+		slog.New(slog.NewJSONHandler(logs, nil)),
+		func(offerSide) string { return "direct" },
+	)
+	target := agentView{
+		ID:      "bbbbbb" + strings.Repeat("0", 58),
+		Name:    "frontend",
+		Ref:     "bbbbbb",
+		Address: FormatUnique("frontend", "bbbbbb", [32]byte(f.self)),
+		Account: "bob",
+	}
+	f.share(target.ID, "t1")
+	f.member(remoteMember{Name: "sender", Ref: "aaaaaa"}, "t1")
+	id := "11111111-2222-4333-8444-555555555555"
+	key := offerKey{side: offerSide(f.peer.String()), sender: "sender\x00aaaaaa", offerID: id, dir: incoming}
+	entry := offerEntry{
+		key:          key,
+		local:        AgentID(target.ID),
+		localAddress: target.Address,
+		account:      "bob",
+		other:        FormatUnique("sender", "aaaaaa", [32]byte(f.peer)),
+		delivery:     "inline",
+		size:         512,
+		name:         "report.bin",
+		mediaType:    "application/octet-stream",
+		state:        offerStateOffered,
+		offeredAt:    time.Now(),
+		offersUntil:  time.Now().Add(30 * time.Minute),
+		messageID:    sendPeerMsgID,
+	}
+	if err := f.delivery.deps.Offers.admit(entry, time.Now()); err != nil {
+		t.Fatalf("admit: %v", err)
+	}
+	var calls int32
+	f.handle(func(ctx context.Context, _ peerID, _ link.Frame) link.Frame {
+		if atomic.AddInt32(&calls, 1) == 1 {
+			<-ctx.Done()
+			return link.Frame{}
+		}
+		return encodeDeliverResult(nil)
+	})
+	settings := f.settings.Send()
+	settings.RequestTimeout = 300 * time.Millisecond
+	f.settings.SetSettings(settings)
+	msgID := "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6c"
+	err := f.delivery.sendWithin(context.Background(), target, "sender@hostB", "", declineMsg(id), msgID,
+		f.delivery.budgetAt(context.Background(), time.Now()))
+	if e, ok := err.(*Error); !ok || e.Code != localpb.ErrorCode_ERROR_CODE_DELIVERY_UNKNOWN {
+		t.Fatalf("decline = %v, want delivery_unknown", err)
+	}
+	if got := bytes.Count(logs.Bytes(), []byte(EvFileTransferFinished)); got != 1 {
+		t.Fatalf("run log lines after delivery_unknown = %d, want 1", got)
+	}
+	settings = f.settings.Send()
+	settings.RequestTimeout = 2 * time.Second
+	f.settings.SetSettings(settings)
+	if err := f.delivery.sendWithin(context.Background(), target, "sender@hostB", "", declineMsg(id), msgID,
+		f.delivery.budgetAt(context.Background(), time.Now())); err != nil {
+		t.Fatalf("resend = %v, want success", err)
+	}
+	if got := bytes.Count(logs.Bytes(), []byte(EvFileTransferFinished)); got != 1 {
+		t.Fatalf("run log lines after the resend = %d, want 1", got)
 	}
 }

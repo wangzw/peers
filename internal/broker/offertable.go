@@ -60,6 +60,11 @@ type offerEntry struct {
 	// messageID is the message id the offer arrived under, so a resend under the
 	// same id goes out again after delivery_unknown.
 	messageID string
+	// answerMsgID and answerKind record the answer that moved this entry, so a
+	// resend of that answer under the same message id is accepted in the new
+	// state.
+	answerMsgID string
+	answerKind  string
 }
 
 const (
@@ -74,13 +79,19 @@ type offerRuleError struct{ member string }
 
 func (e *offerRuleError) Error() string { return "offer table rule: " + e.member }
 
-// offerRuleMember returns the failed member an apply error names, or "offer".
-func offerRuleMember(err error) string {
-	var re *offerRuleError
-	if errors.As(err, &re) {
-		return re.member
+// answerKindName names the answer a message is, or "" for an offer.
+func answerKindName(m *localpb.FileMessage) string {
+	switch m.GetKind().(type) {
+	case *localpb.FileMessage_Accept:
+		return "accept"
+	case *localpb.FileMessage_Decline:
+		return "decline"
+	case *localpb.FileMessage_Content:
+		return "content"
+	case *localpb.FileMessage_Result:
+		return "result"
 	}
-	return "offer"
+	return ""
 }
 
 // Tombstone limits: an ended offer's tombstone is kept for an hour, at most
@@ -101,11 +112,13 @@ type offerRecord struct {
 
 // offerTombstone is the record of an ended offer id.
 type offerTombstone struct {
-	key       offerKey
-	offerID   string
-	local     AgentID
-	messageID string
-	expires   time.Time
+	key        offerKey
+	offerID    string
+	local      AgentID
+	other      string
+	messageID  string
+	answerKind string
+	expires    time.Time
 }
 
 // offerSettings reads the file settings the table uses.
@@ -254,66 +267,147 @@ func (t *offerTable) resumable(k offerKey, messageID string) bool {
 	return res
 }
 
-// answerEntry validates an answer against the entry it addresses without
-// changing it, returning the entry as a snapshot. sourceIsLocal is true for a
-// local agent's Send. The failed member is "" when the answer may be applied.
-func (t *offerTable) answerEntry(local AgentID, offerID, other string, m *localpb.FileMessage, sourceIsLocal bool, now time.Time) (*offerEntry, string) {
+// resumableAnswer reports whether the entry was moved by the same answer under
+// the same message id, so a resend is accepted in the new state.
+func (t *offerTable) resumableAnswer(local AgentID, offerID, other, msgID, kind string) bool {
 	t.mu.Lock()
-	var finished []finishedTransfer
-	t.expireLocked(now, &finished)
-	entry, ok := t.heldByLocalLocked(local, offerID)
-	var snap *offerEntry
-	failed := ""
-	switch {
-	case !ok || entry.entry == nil:
-		failed = "offer_id"
-	case entry.entry.other != other:
-		failed = "offer_id"
-	case !kindSideCheck(m, *entry.entry, sourceIsLocal):
-		failed = "kind"
-	default:
-		failed = validateAnswerLocked(m, entry.entry)
-		snap = snapshotEntry(entry.entry)
+	defer t.mu.Unlock()
+	rec, ok := t.heldByLocalLocked(local, offerID)
+	if !ok {
+		return false
 	}
-	t.mu.Unlock()
-	t.logAll(finished)
-	return snap, failed
+	if rec.entry != nil {
+		return rec.entry.other == other && rec.entry.answerMsgID == msgID && rec.entry.answerKind == kind
+	}
+	return rec.tomb.other == other && rec.tomb.messageID == msgID && rec.tomb.answerKind == kind
 }
 
-// apply changes the entry the message addresses: an accept moves an offered
-// entry to accepted, inline content must match the entry, and a decline or
-// result ends it with a tombstone. The caller has already checked the message's
-// side and may have sent it.
-func (t *offerTable) apply(k offerKey, m *localpb.FileMessage, from offerDir, now time.Time) (*offerEntry, error) {
+// prepareAnswer validates an answer and moves its entry at the start of the
+// hand-off, so a message that follows it at once finds the new state. It returns
+// the entry's state before the move, and the paired entry's, for revoke after a
+// definite failure.
+func (t *offerTable) prepareAnswer(local AgentID, offerID, other string, m *localpb.FileMessage, sourceIsLocal bool, msgID string, now time.Time) (pre, paired *offerEntry, finish *finishedTransfer, failed string) {
 	t.mu.Lock()
 	var finished []finishedTransfer
 	t.expireLocked(now, &finished)
-	entry, ok := t.entries[k]
-	if !ok || entry.key.dir != from {
-		t.mu.Unlock()
-		t.logAll(finished)
-		return nil, &offerRuleError{member: "offer_id"}
+	rec, ok := t.heldByLocalLocked(local, offerID)
+	switch {
+	case !ok || rec.entry == nil:
+		failed = "offer_id"
+	case rec.entry.other != other:
+		failed = "offer_id"
+	case !kindSideCheck(m, *rec.entry, sourceIsLocal):
+		failed = "kind"
+	default:
+		failed = validateAnswerLocked(m, rec.entry)
 	}
-	if member := validateAnswerLocked(m, entry); member != "" {
-		t.mu.Unlock()
-		t.logAll(finished)
-		return nil, &offerRuleError{member: member}
-	}
-	snap := snapshotEntry(entry)
-	switch kind := m.GetKind().(type) {
-	case *localpb.FileMessage_Accept:
-		entry.state = offerStateAccepted
-		entry.acceptedAt = now
-		entry.lastToReceiver = now
-		t.mirrorAcceptedLocked(entry, now)
-	case *localpb.FileMessage_Decline:
-		t.endLocked(entry, "declined", kind.Decline.GetReason(), 0, now, &finished)
-	case *localpb.FileMessage_Result:
-		t.endLocked(entry, kind.Result.GetOutcome(), kind.Result.GetReason(), kind.Result.GetBytes(), now, &finished)
+	if failed == "" {
+		entry := rec.entry
+		switch k := m.GetKind().(type) {
+		case *localpb.FileMessage_Accept:
+			pre = snapshotEntry(entry)
+			if p := t.pairedLocalLocked(entry); p != nil {
+				paired = snapshotEntry(p)
+			}
+			entry.answerMsgID = msgID
+			entry.answerKind = answerKindName(m)
+			entry.state = offerStateAccepted
+			entry.acceptedAt = now
+			entry.lastToReceiver = now
+			t.mirrorAcceptedLocked(entry, now)
+		case *localpb.FileMessage_Decline:
+			pre = snapshotEntry(entry)
+			if p := t.pairedLocalLocked(entry); p != nil {
+				paired = snapshotEntry(p)
+			}
+			entry.answerMsgID = msgID
+			entry.answerKind = answerKindName(m)
+			finish = t.endFinalLocked(entry, "declined", k.Decline.GetReason(), 0, now)
+		case *localpb.FileMessage_Result:
+			pre = snapshotEntry(entry)
+			if p := t.pairedLocalLocked(entry); p != nil {
+				paired = snapshotEntry(p)
+			}
+			entry.answerMsgID = msgID
+			entry.answerKind = answerKindName(m)
+			finish = t.endFinalLocked(entry, k.Result.GetOutcome(), k.Result.GetReason(), k.Result.GetBytes(), now)
+		case *localpb.FileMessage_Content:
+			// Content changes no state and records no answer, so it never
+			// overrides the answer that accepted the offer.
+		}
 	}
 	t.mu.Unlock()
 	t.logAll(finished)
-	return snap, nil
+	return pre, paired, finish, failed
+}
+
+// endsOwnEntry reports whether an answer of this kind ends its own entry, so
+// only it is restored from, or cancelled through, its tombstone.
+func endsOwnEntry(kind string) bool {
+	return kind == "decline" || kind == "result"
+}
+
+// cancelAnswer ends the transfer an answer moved, after its target left before
+// the answer reached it. The tombstones the answer left are rewritten to record
+// the transfer's end rather than the answer, so a resend of the answer is not
+// taken for the one that ended it, and the run log record is returned for the
+// caller to write once. An answer that does not end its own entry is left to
+// the registration's end, which already ended its entries and wrote their line.
+func (t *offerTable) cancelAnswer(pre, paired *offerEntry, msgID, kind string, now time.Time) *finishedTransfer {
+	if pre == nil || !endsOwnEntry(kind) {
+		return nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, e := range []*offerEntry{pre, paired} {
+		if e == nil {
+			continue
+		}
+		if tomb, ok := t.tombstones[e.key]; ok && tomb.messageID == msgID && tomb.answerKind == kind {
+			tomb.messageID = e.messageID
+			tomb.answerKind = ""
+		}
+	}
+	f := t.finishRecord(pre, "cancelled", "cancelled", 0, now)
+	return &f
+}
+
+// revoke restores an entry and its local pair to their state before an answer
+// moved them, when that answer's hand-off failed definitely.
+func (t *offerTable) revoke(pre, paired *offerEntry, msgID, kind string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.restoreLocked(pre, msgID, kind)
+	t.restoreLocked(paired, msgID, kind)
+}
+
+func (t *offerTable) restoreLocked(pre *offerEntry, msgID, kind string) {
+	if pre == nil {
+		return
+	}
+	if entry, ok := t.entries[pre.key]; ok {
+		if entry.answerMsgID != msgID || entry.answerKind != kind {
+			return
+		}
+		*entry = *pre
+		return
+	}
+	// Only a decline or a result ends its own entry, so only they may be
+	// restored from a tombstone. An entry ended by a registration's end, by
+	// expiry or by cancellation is never restored.
+	if !endsOwnEntry(kind) {
+		return
+	}
+	tomb, ok := t.tombstones[pre.key]
+	if !ok || tomb.messageID != msgID || tomb.answerKind != kind {
+		return
+	}
+	t.dropTombstoneLocked(tomb)
+	e := *pre
+	t.entries[e.key] = &e
+	rec := &offerRecord{entry: &e}
+	t.linkLocalLocked(e.local, e.key.offerID, rec)
+	t.linkSideLocked(e.key.side, e.key.offerID, rec)
 }
 
 // validateAnswerLocked checks an answer's state and members against the entry.
@@ -380,21 +474,6 @@ func (t *offerTable) sideConflictLocked(e offerEntry) bool {
 		}
 	}
 	return true
-}
-
-// entryFor returns local's open entry holding offerID.
-func (t *offerTable) entryFor(local AgentID, offerID string) (*offerEntry, bool) {
-	t.mu.Lock()
-	var finished []finishedTransfer
-	t.expireLocked(t.now(), &finished)
-	rec, ok := t.heldByLocalLocked(local, offerID)
-	var snap *offerEntry
-	if ok && rec.entry != nil {
-		snap = snapshotEntry(rec.entry)
-	}
-	t.mu.Unlock()
-	t.logAll(finished)
-	return snap, snap != nil
 }
 
 // acceptedFor returns the accepted entry of local with other and offerID.
@@ -530,20 +609,33 @@ func (t *offerTable) mirrorAcceptedLocked(entry *offerEntry, now time.Time) {
 	paired.state = offerStateAccepted
 	paired.acceptedAt = now
 	paired.lastToReceiver = now
+	paired.answerMsgID = entry.answerMsgID
+	paired.answerKind = entry.answerKind
 }
 
 // endLocked ends entry with a tombstone, ends the paired entry of a local
 // transfer, and records one run log line.
 func (t *offerTable) endLocked(entry *offerEntry, outcome, reason string, bytes uint64, now time.Time, finished *[]finishedTransfer) {
+	if f := t.endFinalLocked(entry, outcome, reason, bytes, now); f != nil {
+		*finished = append(*finished, *f)
+	}
+}
+
+// endFinalLocked ends entry and its local pair and returns the run log record,
+// without recording it; the caller writes it once the end is final.
+func (t *offerTable) endFinalLocked(entry *offerEntry, outcome, reason string, bytes uint64, now time.Time) *finishedTransfer {
 	if _, ok := t.entries[entry.key]; !ok {
-		return
+		return nil
 	}
 	paired := t.pairedLocalLocked(entry)
 	t.endOneLocked(entry, now)
 	if paired != nil {
+		paired.answerMsgID = entry.answerMsgID
+		paired.answerKind = entry.answerKind
 		t.endOneLocked(paired, now)
 	}
-	*finished = append(*finished, t.finishRecord(entry, outcome, reason, bytes, now))
+	f := t.finishRecord(entry, outcome, reason, bytes, now)
+	return &f
 }
 
 // endOneLocked removes one entry and records its tombstone.
@@ -579,12 +671,19 @@ func (t *offerTable) addTombstoneLocked(entry *offerEntry, now time.Time) {
 	if retention == nil {
 		retention = tombstoneRetention
 	}
+	messageID, answerKind := entry.messageID, ""
+	if entry.answerKind != "" {
+		messageID = entry.answerMsgID
+		answerKind = entry.answerKind
+	}
 	tomb := &offerTombstone{
-		key:       entry.key,
-		offerID:   entry.key.offerID,
-		local:     entry.local,
-		messageID: entry.messageID,
-		expires:   now.Add(retention()),
+		key:        entry.key,
+		offerID:    entry.key.offerID,
+		local:      entry.local,
+		other:      entry.other,
+		messageID:  messageID,
+		answerKind: answerKind,
+		expires:    now.Add(retention()),
 	}
 	t.tombstones[tomb.key] = tomb
 	t.tombOrder = append(t.tombOrder, tomb)
@@ -596,44 +695,55 @@ func (t *offerTable) addTombstoneLocked(entry *offerEntry, now time.Time) {
 }
 
 // pruneTombstonesLocked drops expired tombstones, then each side's oldest while
-// that side is over its cap, then the oldest overall while the total is over.
+// that side is over its cap, then the oldest overall while the total is over. It
+// rebuilds the order in at most three passes, so its cost is linear in the
+// tombstones held rather than one lookup per drop.
 func (t *offerTable) pruneTombstonesLocked(now time.Time) {
-	kept := t.tombOrder[:0]
+	live := t.tombOrder[:0]
 	for _, tomb := range t.tombOrder {
 		if !tomb.expires.After(now) {
-			t.dropTombstoneLocked(tomb)
+			t.dropTombstoneMapsLocked(tomb)
 			continue
 		}
-		kept = append(kept, tomb)
+		live = append(live, tomb)
 	}
-	t.tombOrder = kept
-	for side, n := range t.tombBySide {
-		for n > maxTombstonesPerSide && t.dropOldestOfSideLocked(side) {
-			n--
+	overSide := false
+	for _, n := range t.tombBySide {
+		if n > maxTombstonesPerSide {
+			overSide = true
+			break
 		}
 	}
-	for len(t.tombstones) > maxTombstones && len(t.tombOrder) > 0 {
-		oldest := t.tombOrder[0]
-		t.tombOrder = t.tombOrder[1:]
-		t.dropTombstoneLocked(oldest)
-	}
-}
-
-// dropOldestOfSideLocked drops the oldest tombstone of one side.
-func (t *offerTable) dropOldestOfSideLocked(side offerSide) bool {
-	for i, tomb := range t.tombOrder {
-		if tomb.key.side != side {
-			continue
+	if overSide {
+		drop := make(map[offerSide]int, len(t.tombBySide))
+		for side, n := range t.tombBySide {
+			if n > maxTombstonesPerSide {
+				drop[side] = n - maxTombstonesPerSide
+			}
 		}
-		t.tombOrder = append(t.tombOrder[:i], t.tombOrder[i+1:]...)
-		t.dropTombstoneLocked(tomb)
-		return true
+		kept := live[:0]
+		for _, tomb := range live {
+			if drop[tomb.key.side] > 0 {
+				drop[tomb.key.side]--
+				t.dropTombstoneMapsLocked(tomb)
+				continue
+			}
+			kept = append(kept, tomb)
+		}
+		live = kept
 	}
-	return false
+	if overTotal := len(live) - maxTombstones; overTotal > 0 {
+		for _, tomb := range live[:overTotal] {
+			t.dropTombstoneMapsLocked(tomb)
+		}
+		live = live[overTotal:]
+	}
+	t.tombOrder = live
 }
 
-// dropTombstoneLocked removes a tombstone from every index.
-func (t *offerTable) dropTombstoneLocked(tomb *offerTombstone) {
+// dropTombstoneMapsLocked removes a tombstone from the maps and indices that
+// resolve it, leaving the drop order to the caller.
+func (t *offerTable) dropTombstoneMapsLocked(tomb *offerTombstone) {
 	if held, ok := t.tombstones[tomb.key]; !ok || held != tomb {
 		return
 	}
@@ -645,6 +755,27 @@ func (t *offerTable) dropTombstoneLocked(tomb *offerTombstone) {
 	}
 	t.unlinkLocalRecordLocked(tomb.local, tomb.key.offerID, tomb)
 	t.unlinkSideLocked(tomb.key.side, tomb.key.offerID, tomb)
+}
+
+// dropTombstoneLocked removes a tombstone from every index, the drop order
+// included.
+func (t *offerTable) dropTombstoneLocked(tomb *offerTombstone) {
+	if held, ok := t.tombstones[tomb.key]; !ok || held != tomb {
+		return
+	}
+	t.dropTombstoneMapsLocked(tomb)
+	t.removeFromTombOrderLocked(tomb)
+}
+
+// removeFromTombOrderLocked takes a tombstone out of the drop order, so a
+// dropped tombstone is never counted for a cap.
+func (t *offerTable) removeFromTombOrderLocked(tomb *offerTombstone) {
+	for i, held := range t.tombOrder {
+		if held == tomb {
+			t.tombOrder = append(t.tombOrder[:i], t.tombOrder[i+1:]...)
+			return
+		}
+	}
 }
 
 // heldByLocalLocked returns the record holding offerID for local.

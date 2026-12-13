@@ -3,6 +3,7 @@ package broker
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -330,6 +331,84 @@ func TestOfferTableTombstoneCaps(t *testing.T) {
 	if err := f.table.admit(f.peerEntry(ids[4], sender), f.now); err == nil {
 		t.Fatal("the newest tombstone was dropped before the oldest")
 	}
+}
+
+// TestOfferTableRestoredTombstoneLeavesTheCap checks that a tombstone a revoke
+// drops no longer counts toward its side's cap, so a later end drops a live
+// tombstone instead.
+func TestOfferTableRestoredTombstoneLeavesTheCap(t *testing.T) {
+	oldSide, oldTotal := maxTombstonesPerSide, maxTombstones
+	maxTombstonesPerSide, maxTombstones = 2, 100
+	defer func() { maxTombstonesPerSide, maxTombstones = oldSide, oldTotal }()
+
+	f := newOfferTableFixture(t)
+	sender := "peer [cccccc]@ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+	restored := "11111111-2222-4333-8444-555555555551"
+	e := f.peerEntry(restored, sender)
+	if err := f.table.admit(e, f.now); err != nil {
+		t.Fatalf("admit: %v", err)
+	}
+	msgID := "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6b"
+	pre, paired, _, failed := f.table.prepareAnswer(offerTestB, restored, e.other, declineMsg(restored), true, msgID, f.now)
+	if failed != "" {
+		t.Fatalf("prepareAnswer failed %q", failed)
+	}
+	f.table.revoke(pre, paired, msgID, "decline")
+	if _, ok := f.table.entryFor(offerTestB, restored); !ok {
+		t.Fatal("revoke did not restore the entry")
+	}
+
+	for i := 0; i < 3; i++ {
+		id := fmt.Sprintf("11111111-2222-4333-8444-%012x", 0x200+i)
+		e := f.peerEntry(id, sender)
+		if err := f.table.admit(e, f.now); err != nil {
+			t.Fatalf("admit %s: %v", id, err)
+		}
+		if _, err := f.table.apply(e.key, declineMsg(id), incoming, f.now); err != nil {
+			t.Fatalf("end %s: %v", id, err)
+		}
+	}
+	if len(f.table.tombstones) != 2 {
+		t.Fatalf("held %d tombstones for the side, want the cap 2", len(f.table.tombstones))
+	}
+}
+
+// BenchmarkOfferTablePruneTombstones measures one prune of n tombstones of one
+// side against a side cap of n/2, so the prune drops half of them.
+func BenchmarkOfferTablePruneTombstones(b *testing.B) {
+	for _, n := range []int{1000, 8000, 64000} {
+		b.Run(fmt.Sprintf("%d", n), func(b *testing.B) {
+			oldSide, oldTotal := maxTombstonesPerSide, maxTombstones
+			maxTombstonesPerSide, maxTombstones = n/2, 2*n
+			defer func() { maxTombstonesPerSide, maxTombstones = oldSide, oldTotal }()
+			now := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				b.StopTimer()
+				t := benchmarkTombstoneTable(n, now)
+				b.StartTimer()
+				t.pruneTombstonesLocked(now)
+			}
+		})
+	}
+}
+
+// benchmarkTombstoneTable fills a table with n live tombstones of one side and
+// one agent, the shape the caps walk, without pruning while it fills.
+func benchmarkTombstoneTable(n int, now time.Time) *offerTable {
+	t := newOfferTable(func() time.Time { return now }, nil, nil, nil, nil)
+	t.tombOrder = make([]*offerTombstone, 0, n)
+	for i := 0; i < n; i++ {
+		key := offerKey{side: localOfferSide, sender: string(offerTestB), offerID: fmt.Sprintf("%032x", i), dir: incoming}
+		tomb := &offerTombstone{key: key, offerID: key.offerID, local: offerTestB, other: "peer", messageID: "m", expires: now.Add(time.Hour)}
+		t.tombstones[key] = tomb
+		t.tombOrder = append(t.tombOrder, tomb)
+		t.tombBySide[key.side]++
+		rec := &offerRecord{tomb: tomb}
+		t.linkLocalLocked(offerTestB, key.offerID, rec)
+		t.linkSideLocked(key.side, key.offerID, rec)
+	}
+	return t
 }
 
 // TestOfferTableAcceptedFor checks the lookup other units use.
@@ -675,6 +754,18 @@ func TestOfferTableRunLogLine(t *testing.T) {
 	}
 }
 
+// wantCancelledOnce checks that a transfer ended as cancelled wrote exactly one
+// run log line.
+func wantCancelledOnce(t *testing.T, logs *bytes.Buffer, what string) {
+	t.Helper()
+	if got := bytes.Count(logs.Bytes(), []byte(EvFileTransferFinished)); got != 1 {
+		t.Fatalf("%s run log lines = %d, want 1", what, got)
+	}
+	if got := bytes.Count(logs.Bytes(), []byte(`"outcome":"cancelled"`)); got != 1 {
+		t.Fatalf("%s cancelled lines = %d, want 1", what, got)
+	}
+}
+
 // TestKindSideCheck checks the "Sent by" table: one positive and one negative
 // case for each row, with the offering side's entry outgoing when the offering
 // agent is local and incoming when it is a peer.
@@ -754,4 +845,136 @@ func TestBrokerUnregisterEndsOffers(t *testing.T) {
 		_, ok := tb.b.offers.entryFor(agentID, id)
 		return !ok
 	})
+}
+
+// entryFor returns a local agent's open entry holding offerID. It is test
+// support: the Broker's paths use resumable, prepareAnswer and acceptedFor.
+func (t *offerTable) entryFor(local AgentID, offerID string) (*offerEntry, bool) {
+	t.mu.Lock()
+	var finished []finishedTransfer
+	t.expireLocked(t.now(), &finished)
+	rec, ok := t.heldByLocalLocked(local, offerID)
+	var snap *offerEntry
+	if ok && rec.entry != nil {
+		snap = snapshotEntry(rec.entry)
+	}
+	t.mu.Unlock()
+	t.logAll(finished)
+	return snap, snap != nil
+}
+
+// offerRuleMember returns the failed member an apply error names, or "offer".
+func offerRuleMember(err error) string {
+	var re *offerRuleError
+	if errors.As(err, &re) {
+		return re.member
+	}
+	return "offer"
+}
+
+// TestOfferTablePrepareAndRevokeAnswer checks that an answer moves at the start,
+// a resend under the same message id is accepted in the new state, and revoke
+// restores the previous state.
+func TestOfferTablePrepareAndRevokeAnswer(t *testing.T) {
+	id := "11111111-2222-4333-8444-555555555555"
+	msgID := "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6b"
+	kind := "accept"
+
+	f := newOfferTableFixture(t)
+	e := f.peerEntry(id, "peer [cccccc]@f")
+	if err := f.table.admit(e, f.now); err != nil {
+		t.Fatalf("admit: %v", err)
+	}
+	pre, paired, _, failed := f.table.prepareAnswer(offerTestB, id, e.other, acceptMsg(id), true, msgID, f.now)
+	if failed != "" {
+		t.Fatalf("prepareAnswer failed %q", failed)
+	}
+	if got, ok := f.table.entryFor(offerTestB, id); !ok || got.state != offerStateAccepted {
+		t.Fatalf("the entry after accept = %v %v", got, ok)
+	}
+	if !f.table.resumableAnswer(offerTestB, id, e.other, msgID, kind) {
+		t.Fatal("a resend of the same accept was not resumable")
+	}
+	if f.table.resumableAnswer(offerTestB, id, e.other, "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6c", kind) {
+		t.Fatal("another message id was resumable")
+	}
+	f.table.revoke(pre, paired, msgID, kind)
+	if got, ok := f.table.entryFor(offerTestB, id); !ok || got.state != offerStateOffered {
+		t.Fatalf("the entry after revoke = %v %v, want offered", got, ok)
+	}
+
+	// A decline ends the entry; the same answer resent under the same message id
+	// is resumable while its tombstone lives, and revoke restores the entry.
+	pre, paired, _, failed = f.table.prepareAnswer(offerTestB, id, e.other, declineMsg(id), true, msgID, f.now)
+	if failed != "" {
+		t.Fatalf("prepareAnswer decline failed %q", failed)
+	}
+	if _, ok := f.table.entryFor(offerTestB, id); ok {
+		t.Fatal("the entry survived the decline")
+	}
+	if !f.table.resumableAnswer(offerTestB, id, e.other, msgID, "decline") {
+		t.Fatal("a resend of the same decline was not resumable")
+	}
+	f.table.revoke(pre, paired, msgID, "decline")
+	if got, ok := f.table.entryFor(offerTestB, id); !ok || got.state != offerStateOffered {
+		t.Fatalf("the entry after revoke of the decline = %v %v, want offered", got, ok)
+	}
+}
+
+// apply answers m against the entry k addresses through prepareAnswer, as the
+// Broker's paths do. It is test support and writes a finished transfer's run log
+// line as the Broker does once the end is final.
+func (t *offerTable) apply(k offerKey, m *localpb.FileMessage, from offerDir, now time.Time) (*offerEntry, error) {
+	if k.dir != from {
+		return nil, &offerRuleError{member: "offer_id"}
+	}
+	t.mu.Lock()
+	entry, ok := t.entries[k]
+	var local AgentID
+	var other string
+	if ok {
+		local, other = entry.local, entry.other
+	}
+	t.mu.Unlock()
+	if !ok {
+		return nil, &offerRuleError{member: "offer_id"}
+	}
+	pre, _, finish, failed := t.prepareAnswer(local, k.offerID, other, m, testAnswerSourceIsLocal(m, from), "00000000-0000-4000-8000-000000000001", now)
+	if failed != "" {
+		return nil, &offerRuleError{member: failed}
+	}
+	if finish != nil {
+		t.logFinished(*finish)
+	}
+	if pre != nil {
+		return pre, nil
+	}
+	t.mu.Lock()
+	snap := snapshotEntry(t.entries[k])
+	t.mu.Unlock()
+	return snap, nil
+}
+
+// testAnswerSourceIsLocal picks the sending side the "Sent by" table allows for a
+// test's answer and direction.
+func testAnswerSourceIsLocal(m *localpb.FileMessage, from offerDir) bool {
+	switch m.GetKind().(type) {
+	case *localpb.FileMessage_Content:
+		return from == outgoing
+	case *localpb.FileMessage_Accept, *localpb.FileMessage_Decline:
+		return from == incoming
+	case *localpb.FileMessage_Result:
+		switch m.GetResult().GetOutcome() {
+		case "completed":
+			return from == incoming
+		case "failed":
+			switch m.GetResult().GetReason() {
+			case "source_changed":
+				return from == outgoing
+			case "token_rejected", "size_mismatch", "checksum_mismatch", "write_failed", "no_space":
+				return from == incoming
+			}
+		}
+	}
+	return false
 }

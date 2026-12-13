@@ -1,6 +1,7 @@
 package broker
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"log/slog"
@@ -1628,11 +1629,242 @@ func TestReceiveFileOfferLifetimeCapped(t *testing.T) {
 		SenderID:   "222222" + strings.Repeat("0", 58),
 		File:       file,
 	}
-	if _, _, ferr := d.prepareIncomingFile(peer, req, target, now); ferr != nil {
+	if _, _, _, ferr := d.prepareIncomingFile(peer, req, target, now); ferr != nil {
 		t.Fatalf("prepareIncomingFile: %v", ferr.err)
 	}
 	now = now.Add(31 * time.Minute)
 	if _, ok := d.deps.Offers.entryFor(AgentID(target.ID), id); ok {
 		t.Fatal("the receiving entry outlived files.offer_lifetime")
 	}
+}
+
+// TestReceiveFileAcceptFailures checks that an uncertain hand-off keeps the
+// accepted state and a definite one restores the offered state.
+func TestReceiveFileAcceptFailures(t *testing.T) {
+	cases := []struct {
+		name  string
+		hand  handResult
+		code  localpb.ErrorCode
+		state string
+	}{
+		{"uncertain keeps accepted", handUncertain, localpb.ErrorCode_ERROR_CODE_DELIVERY_UNKNOWN, offerStateAccepted},
+		{"not written restores offered", handNotWritten, localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE, offerStateOffered},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f, target, _, audit := newFileReceiveFixture(t)
+			f.setHand(target.ID, newScriptedHandoff(tc.hand))
+			id := "11111111-2222-4333-8444-555555555555"
+			sender := remoteMember{Name: "sender", Ref: "222222"}
+			key := offerKey{side: offerSide(f.peer.String()), sender: target.ID, offerID: id, dir: outgoing}
+			entry := offerEntry{
+				key:          key,
+				local:        AgentID(target.ID),
+				localAddress: target.Address,
+				account:      "bob",
+				other:        FormatUnique(sender.Name, sender.Ref, [32]byte(f.peer)),
+				delivery:     "inline",
+				size:         512,
+				name:         "report.bin",
+				mediaType:    "application/octet-stream",
+				state:        offerStateOffered,
+				offeredAt:    time.Now(),
+				offersUntil:  time.Now().Add(30 * time.Minute),
+				messageID:    receiveMsgID,
+			}
+			if err := f.d.deps.Offers.admit(entry, time.Now()); err != nil {
+				t.Fatalf("admit: %v", err)
+			}
+			frame := f.fileDeliverFrame(t, sender, "222222"+strings.Repeat("0", 58), target, acceptMsg(id), "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6c")
+			detail, _ := decodeDeliverResult(f.d.handleDeliver(context.Background(), f.peer, frame))
+			if detail == nil || detail.GetCode() != tc.code {
+				t.Fatalf("accept = %v, want %v", detail, tc.code)
+			}
+			if got, ok := f.d.deps.Offers.entryFor(AgentID(target.ID), id); !ok || got.state != tc.state {
+				t.Fatalf("the entry = %v %v, want %s", got, ok, tc.state)
+			}
+			if len(audit.Events()) != 0 {
+				t.Fatalf("audit events = %d, want 0", len(audit.Events()))
+			}
+		})
+	}
+}
+
+// TestReceiveFileDeclineLogsOnce checks the run log count on the receiving path
+// for a delivered and an uncertain hand-off.
+func TestReceiveFileDeclineLogsOnce(t *testing.T) {
+	cases := []struct {
+		name string
+		hand handResult
+		code localpb.ErrorCode
+	}{
+		{"delivered", handWritten, 0},
+		{"uncertain", handUncertain, localpb.ErrorCode_ERROR_CODE_DELIVERY_UNKNOWN},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f, target, _, _ := newFileReceiveFixture(t)
+			f.setHand(target.ID, newScriptedHandoff(tc.hand))
+			logs := &bytes.Buffer{}
+			f.d.deps.Offers = newOfferTable(
+				func() time.Time { return time.Now() },
+				func() time.Duration { return 5 * time.Minute },
+				func() time.Duration { return 30 * time.Minute },
+				slog.New(slog.NewJSONHandler(logs, nil)),
+				func(offerSide) string { return "direct" },
+			)
+			id := "11111111-2222-4333-8444-555555555555"
+			sender := remoteMember{Name: "sender", Ref: "222222"}
+			key := offerKey{side: offerSide(f.peer.String()), sender: target.ID, offerID: id, dir: outgoing}
+			entry := offerEntry{
+				key:          key,
+				local:        AgentID(target.ID),
+				localAddress: target.Address,
+				account:      "bob",
+				other:        FormatUnique(sender.Name, sender.Ref, [32]byte(f.peer)),
+				delivery:     "inline",
+				size:         512,
+				name:         "report.bin",
+				mediaType:    "application/octet-stream",
+				state:        offerStateOffered,
+				offeredAt:    time.Now(),
+				offersUntil:  time.Now().Add(30 * time.Minute),
+				messageID:    receiveMsgID,
+			}
+			if err := f.d.deps.Offers.admit(entry, time.Now()); err != nil {
+				t.Fatalf("admit: %v", err)
+			}
+			frame := f.fileDeliverFrame(t, sender, "222222"+strings.Repeat("0", 58), target, declineMsg(id), "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6c")
+			detail, _ := decodeDeliverResult(f.d.handleDeliver(context.Background(), f.peer, frame))
+			if tc.code == 0 {
+				if detail != nil {
+					t.Fatalf("decline = %v, want delivered", detail)
+				}
+			} else if detail == nil || detail.GetCode() != tc.code {
+				t.Fatalf("decline = %v, want %v", detail, tc.code)
+			}
+			if got := bytes.Count(logs.Bytes(), []byte(EvFileTransferFinished)); got != 1 {
+				t.Fatalf("run log lines = %d, want 1", got)
+			}
+		})
+	}
+}
+
+// TestReceiveFileDeclineUnregisterRace checks that a peer's decline whose local
+// target left the table while it was handed off ends the transfer as cancelled,
+// without restoring the entry the answer had already ended.
+func TestReceiveFileDeclineUnregisterRace(t *testing.T) {
+	f, target, _, _ := newFileReceiveFixture(t)
+	logs := &bytes.Buffer{}
+	f.d.deps.Offers = newOfferTable(
+		func() time.Time { return time.Now() },
+		func() time.Duration { return 5 * time.Minute },
+		func() time.Duration { return 30 * time.Minute },
+		slog.New(slog.NewJSONHandler(logs, nil)),
+		func(offerSide) string { return "direct" },
+	)
+	gate := newGatedFileHand()
+	gate.result = handGone
+	f.setHand(target.ID, gate)
+	id := "11111111-2222-4333-8444-555555555555"
+	sender := remoteMember{Name: "sender", Ref: "222222"}
+	if err := f.d.deps.Offers.admit(receivePeerEntry(target, f.peer, sender, id, offerStateOffered), time.Now()); err != nil {
+		t.Fatalf("admit: %v", err)
+	}
+	answerMsgID := "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6c"
+	frame := f.fileDeliverFrame(t, sender, "222222"+strings.Repeat("0", 58), target, declineMsg(id), answerMsgID)
+	done := make(chan link.Frame, 1)
+	go func() { done <- f.d.handleDeliver(context.Background(), f.peer, frame) }()
+	<-gate.started
+	f.d.deps.Offers.endAgent(AgentID(target.ID), time.Now())
+	close(gate.release)
+	detail, _ := decodeDeliverResult(<-done)
+	if detail == nil || detail.GetCode() != localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE {
+		t.Fatalf("decline after the target left = %v, want inbox_unwritable", detail)
+	}
+	wantCancelledOnce(t, logs, "decline")
+	if _, ok := f.d.deps.Offers.entryFor(AgentID(target.ID), id); ok {
+		t.Fatal("the cancelled decline restored the entry")
+	}
+	other := FormatUnique(sender.Name, sender.Ref, [32]byte(f.peer))
+	if f.d.deps.Offers.resumableAnswer(AgentID(target.ID), id, other, answerMsgID, "decline") {
+		t.Fatal("the cancelled decline is still resumable as its answer")
+	}
+	detail, _ = decodeDeliverResult(f.d.handleDeliver(context.Background(), f.peer, frame))
+	if detail == nil || detail.GetCode() != localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE {
+		t.Fatalf("resend of the cancelled decline = %v, want inbox_unwritable", detail)
+	}
+	wantCancelledOnce(t, logs, "decline")
+}
+
+// TestReceiveFileResultUnregisterRace checks that a peer's result whose local
+// target left the table while it was handed off ends the transfer as cancelled,
+// without restoring the entry the answer had already ended.
+func TestReceiveFileResultUnregisterRace(t *testing.T) {
+	f, target, _, _ := newFileReceiveFixture(t)
+	logs := &bytes.Buffer{}
+	f.d.deps.Offers = newOfferTable(
+		func() time.Time { return time.Now() },
+		func() time.Duration { return 5 * time.Minute },
+		func() time.Duration { return 30 * time.Minute },
+		slog.New(slog.NewJSONHandler(logs, nil)),
+		func(offerSide) string { return "direct" },
+	)
+	gate := newGatedFileHand()
+	gate.result = handGone
+	f.setHand(target.ID, gate)
+	id := "11111111-2222-4333-8444-555555555555"
+	sender := remoteMember{Name: "sender", Ref: "222222"}
+	if err := f.d.deps.Offers.admit(receivePeerEntry(target, f.peer, sender, id, offerStateAccepted), time.Now()); err != nil {
+		t.Fatalf("admit: %v", err)
+	}
+	answerMsgID := "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6c"
+	frame := f.fileDeliverFrame(t, sender, "222222"+strings.Repeat("0", 58), target, resultMsg(id, "completed", ""), answerMsgID)
+	done := make(chan link.Frame, 1)
+	go func() { done <- f.d.handleDeliver(context.Background(), f.peer, frame) }()
+	<-gate.started
+	f.d.deps.Offers.endAgent(AgentID(target.ID), time.Now())
+	close(gate.release)
+	detail, _ := decodeDeliverResult(<-done)
+	if detail == nil || detail.GetCode() != localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE {
+		t.Fatalf("result after the target left = %v, want inbox_unwritable", detail)
+	}
+	wantCancelledOnce(t, logs, "result")
+	if _, ok := f.d.deps.Offers.entryFor(AgentID(target.ID), id); ok {
+		t.Fatal("the cancelled result restored the entry")
+	}
+	other := FormatUnique(sender.Name, sender.Ref, [32]byte(f.peer))
+	if f.d.deps.Offers.resumableAnswer(AgentID(target.ID), id, other, answerMsgID, "result") {
+		t.Fatal("the cancelled result is still resumable as its answer")
+	}
+	detail, _ = decodeDeliverResult(f.d.handleDeliver(context.Background(), f.peer, frame))
+	if detail == nil || detail.GetCode() != localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE {
+		t.Fatalf("resend of the cancelled result = %v, want inbox_unwritable", detail)
+	}
+	wantCancelledOnce(t, logs, "result")
+}
+
+// receivePeerEntry builds one entry of a peer transfer for the receive tests.
+func receivePeerEntry(target agentView, peer peerID, sender remoteMember, id, state string) offerEntry {
+	now := time.Now()
+	e := offerEntry{
+		key:          offerKey{side: offerSide(peer.String()), sender: target.ID, offerID: id, dir: outgoing},
+		local:        AgentID(target.ID),
+		localAddress: target.Address,
+		account:      "bob",
+		other:        FormatUnique(sender.Name, sender.Ref, [32]byte(peer)),
+		delivery:     "inline",
+		size:         512,
+		name:         "report.bin",
+		mediaType:    "application/octet-stream",
+		state:        state,
+		offeredAt:    now,
+		offersUntil:  now.Add(30 * time.Minute),
+		messageID:    receiveMsgID,
+	}
+	if state == offerStateAccepted {
+		e.acceptedAt = now
+		e.lastToReceiver = now
+	}
+	return e
 }
