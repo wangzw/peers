@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+import os
 import random
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
@@ -41,8 +42,13 @@ from ._status import (
 from ._status import Status as AgentStatus
 from ._store import StoreQueue, append_record, save_topics
 from ._topics import TopicMemory
+from ._transfer._engine import Engine
 from ._types import (
     AgentList,
+    FileEvent,
+    FileEventKind,
+    FileHandler,
+    FileOffer,
     Message,
     Record,
     SendResult,
@@ -50,6 +56,8 @@ from ._types import (
     Store,
     Topic,
     TopicList,
+    Transfer,
+    TransferList,
 )
 
 if TYPE_CHECKING:
@@ -67,6 +75,14 @@ BACKOFF_MAX = 5.0
 _INVALID_ARGUMENT = local_pb2.ERROR_CODE_INVALID_ARGUMENT
 _PERMISSION_DENIED = local_pb2.ERROR_CODE_PERMISSION_DENIED
 _BROKER_DEGRADED = local_pb2.NOT_REGISTERED_REASON_BROKER_DEGRADED
+
+
+async def _no_answer() -> None:
+    return None
+
+
+async def _await_result(awaitable: Awaitable[None]) -> None:
+    await awaitable
 
 
 class _Stopped(Exception):
@@ -151,6 +167,7 @@ class Agent:
         on_registered: OnRegistered | None,
         on_membership: OnMembership | None,
         on_dropped: OnDropped | None,
+        file_handler: FileHandler | None = None,
     ) -> None:
         self._client = client
         self._logger: logging.Logger = client._logger
@@ -179,6 +196,9 @@ class Agent:
         self._dispatchers: list[Dispatcher] = []
         self._retire_tasks: set[asyncio.Task[None]] = set()
         self._close_task: asyncio.Task[None] | None = None
+        self._file_handler = file_handler
+        self._engine: Engine | None = None
+        self._file_tasks: set[asyncio.Task[None]] = set()
         self._store = store
         self._store_queue = StoreQueue(store) if store is not None else None
         self._memory = TopicMemory(self, list(topics))
@@ -278,6 +298,97 @@ class Agent:
 
     def agent_id(self) -> str:
         return self._state.agent_id
+
+    # -- file transfers ------------------------------------------------------
+
+    async def send_file(
+        self, to: str, path: str, *, note: str = "", timeout: float | None = None
+    ) -> FileOffer:
+        """Offer one file to another agent."""
+        self.require_registered()
+        return await self._require_engine().send_file(
+            to, path, note=note, timeout=timeout
+        )
+
+    async def accept_file(self, offer_id: str, *, timeout: float | None = None) -> str:
+        """Accept an offered transfer and return the receiving directory."""
+        self.require_registered()
+        return await self._require_engine().accept_file(offer_id, timeout=timeout)
+
+    async def decline_file(
+        self, offer_id: str, *, note: str = "", timeout: float | None = None
+    ) -> None:
+        """Decline an offered transfer."""
+        self.require_registered()
+        await self._require_engine().decline_file(offer_id, note=note, timeout=timeout)
+
+    async def cancel_transfer(
+        self, offer_id: str, *, timeout: float | None = None
+    ) -> None:
+        """Cancel an active transfer."""
+        self.require_registered()
+        await self._require_engine().cancel_transfer(offer_id, timeout=timeout)
+
+    def transfers(self) -> TransferList:
+        """The agent's incoming and outgoing transfers."""
+        engine = self._engine
+        if engine is None:
+            return TransferList()
+        return engine.transfers()
+
+    def _require_engine(self) -> Engine:
+        engine = self._engine
+        if engine is None:
+            raise not_registered_error()
+        return engine
+
+    async def _dispatch_file(
+        self, delivery: local_pb2.Delivery
+    ) -> Callable[[], Awaitable[None]]:
+        engine = self._engine
+        if engine is None:
+            return _no_answer
+        return await engine.handle_delivery(delivery)
+
+    def _report_file_event(
+        self, kind: FileEventKind, transfer: Transfer, notice: str
+    ) -> None:
+        handler = self._file_handler
+        if handler is None:
+            return
+        event = FileEvent(kind=kind, transfer=transfer, notice=notice)
+        try:
+            result = handler(event)
+        except Exception:
+            self._logger.error("file handler raised", exc_info=True)
+            return
+        if inspect.isawaitable(result):
+            task = self._loop.create_task(_await_result(result))
+            self._file_tasks.add(task)
+            task.add_done_callback(self._file_task_done)
+
+    def _file_task_done(self, task: asyncio.Task[None]) -> None:
+        self._file_tasks.discard(task)
+        if task.cancelled():
+            return
+        error = task.exception()
+        if error is not None:
+            self._logger.error("file handler raised", exc_info=error)
+
+    async def _close_engine(self) -> None:
+        engine = self._engine
+        self._engine = None
+        if engine is not None:
+            try:
+                await engine.close()
+            except (asyncio.CancelledError, Exception):
+                pass
+        tasks = list(self._file_tasks)
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self._file_tasks.clear()
 
     # -- topic and store helpers --------------------------------------------
 
@@ -450,6 +561,7 @@ class Agent:
         for dispatcher in self._dispatchers:
             dispatcher.mark_closing()
         await self._mark_closed()
+        await self._close_engine()
         self._stop.set()
         if self._run_task is not None:
             try:
@@ -681,6 +793,7 @@ class Agent:
             self._record_incoming,
             s.report_delivery,
             self._logger,
+            file_dispatch=self._dispatch_file,
         )
         self._dispatchers.append(dispatcher)
         self._completed = False
@@ -706,6 +819,7 @@ class Agent:
                 except (asyncio.CancelledError, Exception):
                     pass
             await _close_stream(stream)
+            await self._close_engine()
             self._stream = None
             self._stub = None
             if self._completion is not None:
@@ -871,6 +985,16 @@ class Agent:
         name = self._name
         status = self._status
         self._completed = True
+        if self._engine is not None:
+            await self._engine.close()
+        self._engine = Engine(
+            agent_id=event.agent_id,
+            stub=s.stub,
+            logger=self._logger,
+            report=self._report_file_event,
+            has_file_handler=self._file_handler is not None,
+            work_dir=os.getcwd(),
+        )
         await self._set_state(
             State(
                 Phase.REGISTERED,
