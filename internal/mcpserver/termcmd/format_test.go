@@ -203,6 +203,76 @@ func TestWriteStatusIgnoredRelaysSection(t *testing.T) {
 	}
 }
 
+// TestWriteStatusFileSecurityLine checks the count line's two endings, its
+// place after the ignored lines and before the update line, and its absence in
+// diagnostics only.
+func TestWriteStatusFileSecurityLine(t *testing.T) {
+	since := timestamppb.New(time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC))
+	cases := []struct {
+		name string
+		resp *localpb.StatusResponse
+		line string
+	}{
+		{
+			name: "all accounts",
+			resp: &localpb.StatusResponse{
+				CurrentVersion:     "1.0.0",
+				AvailableVersion:   "1.1.0",
+				ObsoleteKeys:       []string{"relays.home.fingerprint"},
+				FileSecurityEvents: &localpb.FileSecurityEvents{Count: 3, Since: since, AllAccounts: true},
+			},
+			line: "file transfer: 3 security events in the last 24 hours; see peers-broker audit",
+		},
+		{
+			name: "own account only",
+			resp: &localpb.StatusResponse{
+				CurrentVersion:     "1.0.0",
+				FileSecurityEvents: &localpb.FileSecurityEvents{Count: 2, Since: since, AllAccounts: false},
+			},
+			line: "file transfer: 2 security events in the last 24 hours; ask the Broker's administrator for the audit records",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			if err := WriteStatus(&buf, localpb.ServiceLevel_SERVICE_LEVEL_USER, tc.resp); err != nil {
+				t.Fatalf("WriteStatus: %v", err)
+			}
+			out := buf.String()
+			fileAt := strings.Index(out, tc.line)
+			if fileAt < 0 {
+				t.Fatalf("output = %q, want it to contain %q", out, tc.line)
+			}
+			if ignoredAt := strings.Index(out, "ignored"); ignoredAt >= 0 && ignoredAt > fileAt {
+				t.Errorf("the file transfer line precedes the ignored lines: %q", out)
+			}
+			if updateAt := strings.Index(out, "Update: "); updateAt >= 0 && updateAt < fileAt {
+				t.Errorf("the file transfer line follows the update line: %q", out)
+			}
+		})
+	}
+
+	var diagnostics bytes.Buffer
+	resp := &localpb.StatusResponse{
+		FileSecurityEvents: &localpb.FileSecurityEvents{Count: 3, Since: since, AllAccounts: true},
+		Degraded:           &localpb.DegradedState{Level: localpb.DegradedLevel_DEGRADED_LEVEL_DIAGNOSTICS_ONLY, Reason: "x", Fix: "y"},
+	}
+	if err := WriteStatus(&diagnostics, localpb.ServiceLevel_SERVICE_LEVEL_USER, resp); err != nil {
+		t.Fatalf("WriteStatus: %v", err)
+	}
+	if strings.Contains(diagnostics.String(), "file transfer:") {
+		t.Errorf("diagnostics-only output = %q, want no file transfer line", diagnostics.String())
+	}
+
+	var missing bytes.Buffer
+	if err := WriteStatus(&missing, localpb.ServiceLevel_SERVICE_LEVEL_USER, &localpb.StatusResponse{CurrentVersion: "1.0.0"}); err != nil {
+		t.Fatalf("WriteStatus: %v", err)
+	}
+	if strings.Contains(missing.String(), "file transfer:") {
+		t.Errorf("output without file_security_events = %q, want no line, as the JSON document omits the member", missing.String())
+	}
+}
+
 // TestWriteStatusRelays checks the relays table: its position between the agents
 // section and the update line, the seven columns in reply order, the state
 // spellings, the relay user with its connections and bytes sent, the empty
@@ -773,6 +843,48 @@ func TestWriteAuditEventRefusalKinds(t *testing.T) {
 				t.Errorf("WriteAuditEvent output = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestWriteAuditEventTarget checks that a file event's target follows the peer
+// as <address>(<account>), is quoted when the address holds a space, and is
+// left out when the event has none.
+func TestWriteAuditEventTarget(t *testing.T) {
+	ev := &localpb.AuditEvent{
+		Time:   timestamppb.New(time.Date(2026, 11, 18, 10, 0, 0, 0, time.UTC)),
+		Event:  localpb.AuditEventKind_AUDIT_EVENT_KIND_FILE_TOKEN_REJECTED,
+		Peer:   &localpb.PeerRef{Alias: "hostB", Fingerprint: bytes.Repeat([]byte{0xcd}, 32)},
+		Target: &localpb.TargetRef{Address: "hostA.bob/bob-1", Account: "bob"},
+	}
+	var buf bytes.Buffer
+	if err := WriteAuditEvent(&buf, ev); err != nil {
+		t.Fatalf("WriteAuditEvent: %v", err)
+	}
+	got := buf.String()
+	if want := "target=hostA.bob/bob-1(bob)"; !strings.Contains(got, want) {
+		t.Errorf("output = %q, want it to contain %q", got, want)
+	}
+	peerAt, targetAt := strings.Index(got, "peer="), strings.Index(got, "target=")
+	if peerAt < 0 || targetAt < 0 || peerAt > targetAt {
+		t.Errorf("output = %q, want the target after the peer", got)
+	}
+
+	ev.Target = &localpb.TargetRef{Address: "host A/bob-1", Account: "bob"}
+	buf.Reset()
+	if err := WriteAuditEvent(&buf, ev); err != nil {
+		t.Fatalf("WriteAuditEvent: %v", err)
+	}
+	if want := `target="host A/bob-1(bob)"`; !strings.Contains(buf.String(), want) {
+		t.Errorf("output = %q, want the addressed quoted as %q", buf.String(), want)
+	}
+
+	ev.Target = nil
+	buf.Reset()
+	if err := WriteAuditEvent(&buf, ev); err != nil {
+		t.Fatalf("WriteAuditEvent: %v", err)
+	}
+	if strings.Contains(buf.String(), "target=") {
+		t.Errorf("output = %q, want no target field without a target", buf.String())
 	}
 }
 

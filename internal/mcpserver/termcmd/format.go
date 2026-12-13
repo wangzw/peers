@@ -70,6 +70,15 @@ func WriteStatus(w io.Writer, level localpb.ServiceLevel, resp *localpb.StatusRe
 		return err
 	}
 
+	if resp.GetFileSecurityEvents() != nil {
+		if _, err := io.WriteString(w, "\n"); err != nil {
+			return err
+		}
+		if err := writeFileSecurityLine(w, resp); err != nil {
+			return err
+		}
+	}
+
 	if available := resp.GetAvailableVersion(); available != "" {
 		if _, err := io.WriteString(w, "\n"); err != nil {
 			return err
@@ -239,6 +248,19 @@ func writeIgnoredRelaysSection(w io.Writer, resp *localpb.StatusResponse) error 
 	return err
 }
 
+// writeFileSecurityLine writes the count of file security events and the
+// ending that says where to read them: the audit log for a caller with read
+// permission on the configuration file, the administrator otherwise.
+func writeFileSecurityLine(w io.Writer, resp *localpb.StatusResponse) error {
+	events := resp.GetFileSecurityEvents()
+	ending := "; ask the Broker's administrator for the audit records"
+	if events.GetAllAccounts() {
+		ending = "; see peers-broker audit"
+	}
+	_, err := fmt.Fprintf(w, "file transfer: %d security events in the last 24 hours%s\n", events.GetCount(), ending)
+	return err
+}
+
 // obsoleteKeyName returns the entry name inside a relay key of the grammar
 // relays.<name>.<field>, or the empty string for any other key.
 func obsoleteKeyName(key string) string {
@@ -304,6 +326,9 @@ func WriteAuditEvent(w io.Writer, ev *localpb.AuditEvent) error {
 	appendField(&b, "account", ev.GetAccount())
 	if peer := formatPeerRef(ev.GetPeer()); peer != "" {
 		appendField(&b, "peer", peer)
+	}
+	if target := formatTargetRef(ev.GetTarget()); target != "" {
+		appendField(&b, "target", target)
 	}
 	appendField(&b, "key", ev.GetKey())
 	if v := FormatConfigValue(ev.GetOldValue()); v != "" {
@@ -704,6 +729,23 @@ func formatPeerRef(p *localpb.PeerRef) string {
 		return alias
 	default:
 		return fp
+	}
+}
+
+// formatTargetRef renders a file event's local agent as
+// <unique address>(<account>), either part alone when the other is empty.
+func formatTargetRef(t *localpb.TargetRef) string {
+	if t == nil {
+		return ""
+	}
+	address, account := t.GetAddress(), t.GetAccount()
+	switch {
+	case address != "" && account != "":
+		return address + "(" + account + ")"
+	case address != "":
+		return address
+	default:
+		return account
 	}
 }
 

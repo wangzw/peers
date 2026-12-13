@@ -36,6 +36,7 @@ type auditEventJSON struct {
 	Actor    string           `json:"actor,omitempty"`
 	Account  string           `json:"account,omitempty"`
 	Peer     *auditPeerJSON   `json:"peer,omitempty"`
+	Target   *auditTargetJSON `json:"target,omitempty"`
 	Key      string           `json:"key,omitempty"`
 	OldValue *ConfigValueJSON `json:"old_value,omitempty"`
 	NewValue *ConfigValueJSON `json:"new_value,omitempty"`
@@ -47,6 +48,12 @@ type auditEventJSON struct {
 type auditPeerJSON struct {
 	Alias       string `json:"alias,omitempty"`
 	Fingerprint string `json:"fingerprint,omitempty"`
+}
+
+// auditTargetJSON is the local agent a file event names.
+type auditTargetJSON struct {
+	Address string `json:"address,omitempty"`
+	Account string `json:"account,omitempty"`
 }
 
 // auditEventJSONOf builds the JSON form of one audit event with the same event
@@ -68,6 +75,12 @@ func auditEventJSONOf(ev *localpb.AuditEvent) auditEventJSON {
 		alias, fingerprint := peer.GetAlias(), fingerprintHex(peer.GetFingerprint())
 		if alias != "" || fingerprint != "" {
 			doc.Peer = &auditPeerJSON{Alias: alias, Fingerprint: fingerprint}
+		}
+	}
+	if target := ev.GetTarget(); target != nil {
+		address, account := target.GetAddress(), target.GetAccount()
+		if address != "" || account != "" {
+			doc.Target = &auditTargetJSON{Address: address, Account: account}
 		}
 	}
 	if value, ok := configValueJSON(ev.GetOldValue()); ok {
