@@ -9,6 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/durationpb"
+
 	"github.com/wangzw/peers/internal/broker/deliverpb"
 	"github.com/wangzw/peers/internal/link"
 	"github.com/wangzw/peers/internal/runlog"
@@ -1257,5 +1260,183 @@ func TestHandoffReceiveDisambiguator(t *testing.T) {
 	want := "Not sent: frontend [" + target.Ref + "] is no longer registered"
 	if detail.GetMessage() != want {
 		t.Fatalf("message = %q, want %q", detail.GetMessage(), want)
+	}
+}
+
+// fileDeliverFrame builds a peer's file delivery request whose offer URL names
+// the peer's fingerprint.
+func (f *receiveFixture) fileDeliverFrame(t *testing.T, sender remoteMember, senderID string, target agentView, file *localpb.FileMessage, id string) link.Frame {
+	t.Helper()
+	body, err := encodeFileBody(file, f.peer.String())
+	if err != nil {
+		t.Fatalf("encodeFileBody: %v", err)
+	}
+	body.MessageId = id
+	req := &deliverpb.DeliverRequest{
+		MessageId:       id,
+		SenderName:      sender.Name,
+		SenderRef:       sender.Ref,
+		TargetName:      target.Name,
+		TargetRef:       target.Ref,
+		RemainingBudget: durationpb.New(2 * time.Second),
+		SenderId:        senderID,
+		Body:            body,
+	}
+	payload, err := proto.Marshal(req)
+	if err != nil {
+		t.Fatalf("proto.Marshal: %v", err)
+	}
+	return link.Frame{Kind: link.FrameKind(deliverpb.KindDeliver), Payload: payload}
+}
+
+func newFileReceiveFixture(t *testing.T) (*receiveFixture, agentView, *scriptedHandoff, *recordingAudit) {
+	t.Helper()
+	target, hand := newHandTarget("frontend", "target-frontend")
+	f := newReceiveFixture(t, defaultReceiveSettings(), target)
+	f.share(target.ID, "t1")
+	f.member(remoteMember{Name: "sender", Ref: "222222"}, "t1")
+	// The target's unique address names this Broker's own fingerprint.
+	f.agents.mu.Lock()
+	v := f.agents.byID[target.ID]
+	v.Address = FormatUnique(v.Name, v.Ref, [32]byte(f.self))
+	v.Account = "bob"
+	f.agents.byID[target.ID] = v
+	f.agents.mu.Unlock()
+	target = v
+	audit := &recordingAudit{}
+	f.d.deps.Audit = audit
+	f.d.deps.Offers = newOfferTable(
+		func() time.Time { return time.Now() },
+		func() time.Duration { return 5 * time.Minute },
+		func() time.Duration { return 30 * time.Minute },
+		nil,
+		func(offerSide) string { return "direct" },
+	)
+	return f, target, hand, audit
+}
+
+// TestReceiveFileOffer checks that a peer's offer reaches the adapter as a file
+// delivery with both added members, and admits an incoming entry.
+func TestReceiveFileOffer(t *testing.T) {
+	f, target, hand, audit := newFileReceiveFixture(t)
+	id := "11111111-2222-4333-8444-555555555555"
+	senderID := "222222" + strings.Repeat("0", 58)
+	offer := fullOffer(id)
+	frame := f.fileDeliverFrame(t, remoteMember{Name: "sender", Ref: "222222"}, senderID, target, offer, receiveMsgID)
+
+	reply := f.d.handleDeliver(context.Background(), f.peer, frame)
+	if detail, err := decodeDeliverResult(reply); err != nil || detail != nil {
+		t.Fatalf("offer reply = %v %v, want delivered", detail, err)
+	}
+	calls := hand.FileCalls()
+	if len(calls) != 1 {
+		t.Fatalf("adapter took %d file deliveries, want 1", len(calls))
+	}
+	got := calls[0].Msg
+	if !proto.Equal(got.File, offer) {
+		t.Fatalf("delivery file = %v, want the offer", got.File)
+	}
+	if want := FormatUnique("sender", "222222", [32]byte(f.peer)); got.SenderUniqueAddress != want {
+		t.Fatalf("sender_unique_address = %q, want %q", got.SenderUniqueAddress, want)
+	}
+	if !got.SenderAllowed {
+		t.Fatal("sender_allowed is false on an offer")
+	}
+	if len(audit.Events()) != 0 {
+		t.Fatalf("a valid offer wrote %d audit records", len(audit.Events()))
+	}
+	if _, ok := f.d.deps.Offers.entryFor(AgentID(target.ID), id); !ok {
+		t.Fatal("no incoming entry was admitted")
+	}
+}
+
+// TestReceiveFileMalformed checks that a malformed offer is refused with
+// invalid_argument, audited, and not handed over.
+func TestReceiveFileMalformed(t *testing.T) {
+	f, target, hand, audit := newFileReceiveFixture(t)
+	id := "11111111-2222-4333-8444-555555555555"
+	senderID := "222222" + strings.Repeat("0", 58)
+	bad := fullOffer(id)
+	bad.GetOffer().Name = "a/b"
+	bad.GetOffer().Path = "/x/a/b"
+	frame := f.fileDeliverFrame(t, remoteMember{Name: "sender", Ref: "222222"}, senderID, target, bad, receiveMsgID)
+
+	reply := f.d.handleDeliver(context.Background(), f.peer, frame)
+	detail, err := decodeDeliverResult(reply)
+	if err != nil || detail == nil || detail.GetCode() != localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT {
+		t.Fatalf("reply = %v %v, want invalid_argument", detail, err)
+	}
+	if len(hand.FileCalls()) != 0 {
+		t.Fatal("a malformed offer reached the adapter")
+	}
+	events := audit.Events()
+	if len(events) != 1 {
+		t.Fatalf("audit events = %d, want 1", len(events))
+	}
+	ev := events[0]
+	if ev.Actor != "" || ev.Account != "" || ev.Peer == nil || ev.Target == nil || ev.Target.Address != target.Address {
+		t.Fatalf("audit record = %+v", ev)
+	}
+	if !strings.Contains(ev.Detail, "name") || strings.Contains(ev.Detail, "a/b") {
+		t.Fatalf("detail = %q, want the member name and not its value", ev.Detail)
+	}
+}
+
+// TestReceiveFileWrongSide checks that an accept for an offer the local agent did
+// not make is refused.
+func TestReceiveFileWrongSide(t *testing.T) {
+	f, target, hand, audit := newFileReceiveFixture(t)
+	id := "11111111-2222-4333-8444-555555555555"
+	senderID := "222222" + strings.Repeat("0", 58)
+	accept := acceptMsg(id)
+	frame := f.fileDeliverFrame(t, remoteMember{Name: "sender", Ref: "222222"}, senderID, target, accept, receiveMsgID)
+
+	reply := f.d.handleDeliver(context.Background(), f.peer, frame)
+	detail, _ := decodeDeliverResult(reply)
+	if detail == nil || detail.GetCode() != localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT {
+		t.Fatalf("accept without an entry = %v, want invalid_argument", detail)
+	}
+	if len(hand.FileCalls()) != 0 {
+		t.Fatal("the wrong-kind message reached the adapter")
+	}
+	if len(audit.Events()) != 1 {
+		t.Fatalf("audit events = %d, want 1", len(audit.Events()))
+	}
+}
+
+// TestReceiveFileContentMismatch checks that inline content of the wrong size or
+// file part members is refused (ruling 52c).
+func TestReceiveFileContentMismatch(t *testing.T) {
+	f, target, hand, audit := newFileReceiveFixture(t)
+	id := "11111111-2222-4333-8444-555555555555"
+	senderID := "222222" + strings.Repeat("0", 58)
+	offer := fullOffer(id)
+	offerFrame := f.fileDeliverFrame(t, remoteMember{Name: "sender", Ref: "222222"}, senderID, target, offer, receiveMsgID)
+	if detail, err := decodeDeliverResult(f.d.handleDeliver(context.Background(), f.peer, offerFrame)); detail != nil || err != nil {
+		t.Fatalf("offer = %v %v", detail, err)
+	}
+	// The receiving side accepts the peer's offer.
+	entry, ok := f.d.deps.Offers.entryFor(AgentID(target.ID), id)
+	if !ok {
+		t.Fatal("no incoming entry")
+	}
+	if _, err := f.d.deps.Offers.apply(entry.key, acceptMsg(id), entry.key.dir, time.Now()); err != nil {
+		t.Fatalf("apply accept: %v", err)
+	}
+
+	content := &localpb.FileMessage{OfferId: id, Kind: &localpb.FileMessage_Content{Content: &localpb.FileContent{
+		Token: make([]byte, 32), Raw: make([]byte, 4), Name: "report.bin", MediaType: "application/octet-stream",
+	}}}
+	frame := f.fileDeliverFrame(t, remoteMember{Name: "sender", Ref: "222222"}, senderID, target, content, "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6d")
+	reply := f.d.handleDeliver(context.Background(), f.peer, frame)
+	detail, _ := decodeDeliverResult(reply)
+	if detail == nil || detail.GetCode() != localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT {
+		t.Fatalf("content of the wrong size = %v, want invalid_argument", detail)
+	}
+	if len(hand.FileCalls()) != 1 {
+		t.Fatalf("adapter took %d file deliveries, want 1 (the offer)", len(hand.FileCalls()))
+	}
+	if len(audit.Events()) != 1 {
+		t.Fatalf("audit events = %d, want 1", len(audit.Events()))
 	}
 }
