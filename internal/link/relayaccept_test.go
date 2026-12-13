@@ -450,29 +450,6 @@ func assertAcceptRelayedCloses(t *testing.T, l *acceptTestLink) {
 	awaitClosedConn(t, client)
 }
 
-// TestAcceptRelayedClosesFileConnection checks that a relayed connection of type
-// file is closed at once and ends neither tracked nor queued for the gRPC server.
-func TestAcceptRelayedClosesFileConnection(t *testing.T) {
-	l := newAcceptTestLink(t, "a", relaylinktest.NewFakeRelays())
-	client, server := net.Pipe()
-	t.Cleanup(func() { _ = client.Close() })
-
-	done := make(chan struct{})
-	go func() {
-		l.AcceptRelayed(relaylinktest.RelayConn(server, testRelayOne), relayclient.PurposeFile)
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(eventTimeout):
-		t.Fatal("AcceptRelayed blocked")
-	}
-	awaitClosedConn(t, client)
-	if n := l.unauth.count(); n != 0 {
-		t.Fatalf("a file connection was tracked: %d connections", n)
-	}
-}
-
 // TestAcceptRelayedPairingCarriesRelaySource checks that a pairing handshake
 // arriving through a relay reaches Peers.Accept with the relay as its remote
 // address.

@@ -330,10 +330,17 @@ func (l *Link) dialCandidate(ctx context.Context, rec *record, fp Fingerprint, a
 	if l.relays == nil || !l.relays.Usable(relay) {
 		return nil, peerIdentity{}, "", relayAttempt{}, false
 	}
-	tc, id, err := l.dialRelayTLS(ctx, relay, rendezvous, check)
+	tc, id, err := l.dialRelayTLS(ctx, relay, rendezvous, relayclient.PurposeLink, check)
 	if err != nil {
 		failure := relayAttemptFailure(relay, err)
 		l.setLastRelayFailure(rec, failure)
+		// A refusal for this side's relay resources may be caused by an
+		// established file-transfer connection holding a relay slot; close the
+		// newest one through this relay before the next round so the link can
+		// rejoin.
+		if failure.Reason == RelayFailUserLimit || relayRefusalFreesFileConn(err) {
+			l.closeNewestDataConnThrough(relay)
+		}
 		since := l.relays.RegisteredSince(relay)
 		return nil, peerIdentity{}, "", relayAttempt{
 			tried:            true,
