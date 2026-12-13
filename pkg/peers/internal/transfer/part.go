@@ -266,7 +266,7 @@ func (p *Part) Finish(sha256hex string) (string, error) {
 	}
 	p.closed = true
 	_ = p.file.Close()
-	p.dir.releasePart(p.id, p.size)
+	p.dir.releasePart(p.id, p.acct, p.size)
 	return path, nil
 }
 
@@ -330,7 +330,7 @@ func (p *Part) Abort() error {
 	if err := p.file.Close(); err != nil && first == nil {
 		first = err
 	}
-	p.dir.releasePart(p.id, p.size)
+	p.dir.releasePart(p.id, p.acct, p.size)
 	return first
 }
 
