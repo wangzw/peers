@@ -28,6 +28,8 @@ A dialer tries the peer's direct addresses first and uses a relay only when they
 
 The bytes of a relayed link travel as two WebSocket data connections, one from each Broker, which the relay joins and forwards without reading them. The link's TLS runs end to end inside those two connections.
 
+The relay limits each relayed connection's bandwidth by whether it carries a link or a file transfer; [relay configuration]({{< relref "/docs/reference/relay-configuration" >}}) gives the two limits and their defaults.
+
 ## Trust
 
 The link's TLS runs end to end between the two Brokers, and the dialer checks the other end's certificate against the rendezvous id or the peer's pinned fingerprint before it presents its own certificate. A relay therefore cannot read, change or impersonate either side. The gateway in front of a relay is as untrusted as the relay: it sees the relay's control-plane requests in plaintext, and it cannot read the link's TLS either. A relay sees which identities register, which rendezvous ids are dialed, when connections open and close, and how many bytes they carry. [The security model]({{< relref "/docs/security" >}}#relays) gives the full account.
