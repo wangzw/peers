@@ -970,6 +970,7 @@ github.com/wangzw/peers/test/e2e/relayreg TestREQRelay109_NamedDataDirectoryChec
 github.com/wangzw/peers/test/e2e/relayreg TestREQRelay112_SetAsideUsageFilesPruned 8.31
 github.com/wangzw/peers/test/e2e/relayreg TestREQRelay113_UserListJSON 6.74
 github.com/wangzw/peers/test/e2e/relayreg TestREQRelay114_KeyListJSON 8.71
+github.com/wangzw/peers/test/e2e/relayreg TestREQRelay133_LinkConnectionBandwidth 45.27
 github.com/wangzw/peers/test/e2e/relayreg TestReplaceFileAsAccountWritesTemporaryFile 0.01
 github.com/wangzw/peers/test/e2e/syscontainer TestAccountLockPaths 0.00
 github.com/wangzw/peers/test/e2e/syscontainer TestAllocSystemSubnetCrossProcess 0.44

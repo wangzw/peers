@@ -1021,15 +1021,15 @@ When a relay is reached through a proxy, the run log MUST record that relay entr
 A relay MUST limit each relayed connection whose [connection type](../../glossary.md) is a link, in each direction, to `limits.link_connection_bandwidth` bytes per second, which MUST default to 1 MiB/s and be overridable per relay user, in addition to the relay user's and the relay-wide bandwidth limits (`REQ-relay-024`, `REQ-relay-091`).
 
 - **Acceptance**: With `limits.link_connection_bandwidth` at 256 KiB/s and the relay user's bandwidth at 4 MiB/s, a transfer of messages over one relayed link proceeds at no more than 256 KiB/s in each direction and the link stays open; with a per-user override of 512 KiB/s for that relay user, at no more than 512 KiB/s. Without configuration, the value is 1 MiB/s.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/connection_bandwidth_test.go` `TestREQRelay133_LinkConnectionBandwidth`
 
 ### REQ-relay-134
 
 A relay MUST limit each relayed connection whose connection type is a [file-transfer connection](../../glossary.md), in each direction, to `limits.file_connection_bandwidth` bytes per second, which MUST default to 512 KiB/s, be overridable per relay user and be set apart from `limits.link_connection_bandwidth`, in addition to the relay user's and the relay-wide bandwidth limits.
 
 - **Acceptance**: With `limits.file_connection_bandwidth` at 256 KiB/s, `limits.link_connection_bandwidth` at 1 MiB/s and the relay user's bandwidth at 4 MiB/s, a relayed 16 MiB file transfer takes at least 60 seconds while a message sent over the relayed link between the same Brokers during it is delivered. Without configuration, the value is 512 KiB/s, and two relayed transfers of one relay user at once together proceed at no more than the relay user's bandwidth of 1 MiB/s.
-- **Status**: Not implemented
+- **Status**: Implemented
 - **E2E test**: Not implemented
 
 ### REQ-relay-135
@@ -1037,7 +1037,7 @@ A relay MUST limit each relayed connection whose connection type is a [file-tran
 A relay MUST take a relayed connection's connection type from the dialing Broker's dial request, MUST pass it to the target Broker with the dial notification, and MUST refuse as invalid a dial request that does not state it.
 
 - **Acceptance**: A Broker's relayed link and relayed file transfer are each charged against the per-connection limit of their type. A test client sends a dial request without a connection type: it is refused as invalid, and no dial notification reaches the target. The target Broker's record of each dial notification names the type the dialer declared.
-- **Status**: Not implemented
+- **Status**: Implemented
 - **E2E test**: Not implemented
 
 ## Data Requirements
