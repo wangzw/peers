@@ -6,7 +6,7 @@ A program other than a supported agent program, such as Claude Code, Codex or op
 
 ## Scope
 
-This document covers what a program outside this repository, written in Go, in Python or in TypeScript on Node.js, can do through the SDK of its language: select the Broker of its account, register agents, send and receive their messages, join and leave topics, list agents and topics, report status and name, and keep the state it chooses to persist. `REQ-sdk-001` to `REQ-sdk-014` state what the Go SDK must do; `REQ-sdk-015` and `REQ-sdk-016` require the same of the Python and the TypeScript SDK. The general model of agents, adapters and delivery is in [Agent messaging](prd-agent-messaging.md); topics are in [Topic](prd-topics.md).
+This document covers what a program outside this repository, written in Go, in Python or in TypeScript on Node.js, can do through the SDK of its language: select the Broker of its account, register agents, send and receive their messages, join and leave topics, list agents and topics, report status and name, and keep the state it chooses to persist. `REQ-sdk-001` to `REQ-sdk-014` state what the Go SDK must do; `REQ-sdk-015` and `REQ-sdk-016` require the same of the Python and the TypeScript SDK. The general model of agents, adapters and delivery is in [Agent messaging](prd-agent-messaging.md); topics are in [Topic](prd-topics.md); sending and receiving files through the SDKs is in [File transfer](prd-file-transfer.md).
 
 ### Out of Scope
 

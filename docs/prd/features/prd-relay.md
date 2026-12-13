@@ -6,7 +6,7 @@ Two [Brokers](../../glossary.md) that cannot connect to each other directly, for
 
 ## Scope
 
-This document covers the [relay](../../glossary.md): its [relay users](../../glossary.md) and [relay API keys](../../glossary.md) and their administration, [relay registrations](../../glossary.md) and how a Broker retries them, [rendezvous ids](../../glossary.md), the [relay address](../../glossary.md), the relay control plane and data plane, relay tokens, admission before authentication, the bounds on authenticated connections, the relay-wide limits, memory, usage and the traffic quota, the relay account of a system-level relay, how a Broker dials and verifies the other end through a relay, falling back to a [relayed link](../../glossary.md) and returning from it to a direct connection, the failure reasons a user sees when pairing through a relay, pairing through a relay the Broker has stopped using, the relay's limits and log, the relay's TLS, canonical address and listen port, who owns the relay's files and which files `peers-relay` acts on, how the relay is provided, reaching a relay through an HTTP proxy named by environment variables, and the machine-readable `--json` output of `peers-relay user list` and `peers-relay key list`. A relay is not a Broker. Relay configuration on the Broker, and installing and controlling the relay service as a [peers service](../../glossary.md), are specified in [Broker configuration, audit and operation](prd-broker-config.md), updating the relay service in [Automatic updates](prd-update.md), pairing through a relay in [Broker pairing and connection](prd-broker-pairing.md), and what listings show about relays in [Broker discovery](prd-broker-discovery.md).
+This document covers the [relay](../../glossary.md): its [relay users](../../glossary.md) and [relay API keys](../../glossary.md) and their administration, [relay registrations](../../glossary.md) and how a Broker retries them, [rendezvous ids](../../glossary.md), the [relay address](../../glossary.md), the relay control plane and data plane, relay tokens, admission before authentication, the bounds on authenticated connections, the relay-wide limits, memory, usage and the traffic quota, the relay account of a system-level relay, how a Broker dials and verifies the other end through a relay, falling back to a [relayed link](../../glossary.md) and returning from it to a direct connection, the failure reasons a user sees when pairing through a relay, pairing through a relay the Broker has stopped using, the relay's limits and log, including the bandwidth of each relayed connection by its [connection type](../../glossary.md), the relay's TLS, canonical address and listen port, who owns the relay's files and which files `peers-relay` acts on, how the relay is provided, reaching a relay through an HTTP proxy named by environment variables, and the machine-readable `--json` output of `peers-relay user list` and `peers-relay key list`. A relay is not a Broker. Relay configuration on the Broker, and installing and controlling the relay service as a [peers service](../../glossary.md), are specified in [Broker configuration, audit and operation](prd-broker-config.md), updating the relay service in [Automatic updates](prd-update.md), pairing through a relay in [Broker pairing and connection](prd-broker-pairing.md), and what listings show about relays in [Broker discovery](prd-broker-discovery.md).
 
 ### Out of Scope
 
@@ -1015,6 +1015,30 @@ When a relay is reached through a proxy, the run log MUST record that relay entr
 - **Acceptance**: With a run log at level Info, the run log has one line, its `level` is `info`, its event is `relay_proxy_reached`, it carries the entry's name and the proxy's `host:port`, its `message` is `relay <name>: reached through proxy <host:port>`, and the proxy's password occurs in no line.
 - **Status**: Implemented
 - **E2E test**: The "407 authentication required" case of `test/e2e/relay_proxy_test.go` `TestRelayThroughHTTPProxy` checks the single `relay_proxy_reached` line, its message and its fields; the line is also covered by `TestProxyInfoLineNamesProxy` in `internal/relayclient/proxy_test.go`
+
+### REQ-relay-133
+
+A relay MUST limit each relayed connection whose [connection type](../../glossary.md) is a link, in each direction, to `limits.link_connection_bandwidth` bytes per second, which MUST default to 1 MiB/s and be overridable per relay user, in addition to the relay user's and the relay-wide bandwidth limits (`REQ-relay-024`, `REQ-relay-091`).
+
+- **Acceptance**: With `limits.link_connection_bandwidth` at 256 KiB/s and the relay user's bandwidth at 4 MiB/s, a transfer of messages over one relayed link proceeds at no more than 256 KiB/s in each direction and the link stays open; with a per-user override of 512 KiB/s for that relay user, at no more than 512 KiB/s. Without configuration, the value is 1 MiB/s.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-relay-134
+
+A relay MUST limit each relayed connection whose connection type is a [file-transfer connection](../../glossary.md), in each direction, to `limits.file_connection_bandwidth` bytes per second, which MUST default to 512 KiB/s, be overridable per relay user and be set apart from `limits.link_connection_bandwidth`, in addition to the relay user's and the relay-wide bandwidth limits.
+
+- **Acceptance**: With `limits.file_connection_bandwidth` at 256 KiB/s, `limits.link_connection_bandwidth` at 1 MiB/s and the relay user's bandwidth at 4 MiB/s, a relayed 16 MiB file transfer takes at least 60 seconds while a message sent over the relayed link between the same Brokers during it is delivered. Without configuration, the value is 512 KiB/s, and two relayed transfers of one relay user at once together proceed at no more than the relay user's bandwidth of 1 MiB/s.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-relay-135
+
+A relay MUST take a relayed connection's connection type from the dialing Broker's dial request, MUST pass it to the target Broker with the dial notification, and MUST refuse as invalid a dial request that does not state it.
+
+- **Acceptance**: A Broker's relayed link and relayed file transfer are each charged against the per-connection limit of their type. A test client sends a dial request without a connection type: it is refused as invalid, and no dial notification reaches the target. The target Broker's record of each dial notification names the type the dialer declared.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
 
 ## Data Requirements
 

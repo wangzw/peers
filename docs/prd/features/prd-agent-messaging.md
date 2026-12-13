@@ -20,7 +20,8 @@ This document covers:
 ### Out of Scope
 
 - The visibility rules themselves, which [Topic](prd-topics.md) specifies.
-- The system's own broadcast capability, file transfer, status reporting after delivery, offline redelivery, and sender-side rate limiting and loop detection.
+- The system's own broadcast capability, status reporting after delivery, offline redelivery, and sender-side rate limiting and loop detection.
+- File transfer, which [File transfer](prd-file-transfer.md) specifies.
 - What is specific to a person taking part through the [human channel](../../glossary.md), which [Human channel](prd-human-channel.md) specifies.
 - Keeping an agent for a grace period after its registration ends.
 - Rewriting or repairing an existing MCP server registration, including one without `--agent-type`, by the install script, `peers update` or `peers mcp`. The user corrects such a registration.
