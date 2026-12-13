@@ -9,6 +9,7 @@ import { isAbsolute } from "node:path";
 import type { Duration } from "@bufbuild/protobuf/wkt";
 
 import type { AuditEventKind, FilePolicy } from "../gen/pkg/peers/localpb/local_pb.js";
+import { quoteUntrusted } from "./bytes.js";
 
 /** The longest file, in bytes, that travels inline in the A2A message. */
 export const INLINE_MAX = 750_000;
@@ -111,14 +112,14 @@ export function parsePolicy(p: FilePolicy | undefined): Policy {
   for (const entry of p.noWriteDirs) {
     if (!validNoWriteDir(entry)) {
       throw invalid(
-        `files.no_write_dirs entry ${JSON.stringify(entry)}: must be an absolute path, ~/…, or one path component without /`,
+        `files.no_write_dirs entry ${quoteUntrusted(entry)}: must be an absolute path, ~/…, or one path component without /`,
       );
     }
   }
   for (const entry of p.neverSend) {
     if (!validNeverSend(entry)) {
       throw invalid(
-        `files.never_send entry ${JSON.stringify(entry)}: must be an absolute path or ~/…`,
+        `files.never_send entry ${quoteUntrusted(entry)}: must be an absolute path or ~/…`,
       );
     }
   }
