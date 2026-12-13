@@ -74,7 +74,8 @@ type RegistrationRequest struct {
 
 // DialRequest is the body of POST /v2/dials.
 type DialRequest struct {
-	RendezvousID string `json:"rendezvous_id"` // the rendezvous id to dial
+	RendezvousID string  `json:"rendezvous_id"` // the rendezvous id to dial
+	Purpose      Purpose `json:"purpose"`       // the connection type; required
 }
 
 // DialResponse is the answer to a successful POST /v2/dials.

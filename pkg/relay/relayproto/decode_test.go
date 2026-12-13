@@ -416,7 +416,7 @@ func TestDecodeErrorBody(t *testing.T) {
 func TestDecodeEvent(t *testing.T) {
 	registered := `{"registration_id":"` + testID() + `","rendezvous_id":"0123456789abcdefghjkmnpqrstvwxyz","address":"relay.example.net:443","heartbeat_interval_ms":15000,"registration_timeout_ms":45000}`
 	heartbeat := `{"time":"2026-01-01T00:00:00Z"}`
-	dial := `{"dial_id":"` + testID() + `","dialer_tag":"` + testID() + `","expires_in_ms":10000,"endpoints":[` + testEndpointJSON + `]}`
+	dial := `{"dial_id":"` + testID() + `","dialer_tag":"` + testID() + `","expires_in_ms":10000,"endpoints":[` + testEndpointJSON + `],"purpose":"link"}`
 	dialCancelled := `{"dial_id":"` + testID() + `","reason":"dialer_gone"}`
 	dialRefused := `{"limit":"relayed_connections","dialer_tag":"` + testID() + `"}`
 	keyInvalid := `{"code":"key_revoked"}`
@@ -429,7 +429,7 @@ func TestDecodeEvent(t *testing.T) {
 	}{
 		{EventRegistered, registered, Registered{RegistrationID: testID(), RendezvousID: "0123456789abcdefghjkmnpqrstvwxyz", Address: "relay.example.net:443", HeartbeatIntervalMS: 15000, RegistrationTimeoutMS: 45000}},
 		{EventHeartbeat, heartbeat, Heartbeat{Time: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}},
-		{EventDial, dial, Dial{DialID: testID(), DialerTag: testID(), ExpiresInMS: 10000, Endpoints: []Endpoint{{Protocol: ProtocolWebSocket, URL: "wss://relay.example.net:443/v2/connect"}}}},
+		{EventDial, dial, Dial{DialID: testID(), DialerTag: testID(), ExpiresInMS: 10000, Endpoints: []Endpoint{{Protocol: ProtocolWebSocket, URL: "wss://relay.example.net:443/v2/connect"}}, Purpose: PurposeLink}},
 		{EventDialCancelled, dialCancelled, DialCancelled{DialID: testID(), Reason: ReasonDialerGone}},
 		{EventDialRefused, dialRefused, DialRefused{Limit: LimitRelayedConnections, DialerTag: testID()}},
 		{EventSuperseded, `{}`, Superseded{}},
@@ -487,6 +487,28 @@ func TestDecodeEvent(t *testing.T) {
 	t.Run("dial endpoints missing", func(t *testing.T) {
 		_, err := DecodeEvent(EventDial, []byte(without(t, dial, "endpoints")))
 		wantFieldError(t, err, "endpoints")
+	})
+	t.Run("dial file purpose", func(t *testing.T) {
+		fileDial := strings.Replace(dial, `"purpose":"link"`, `"purpose":"file"`, 1)
+		got, err := DecodeEvent(EventDial, []byte(fileDial))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.(Dial).Purpose != PurposeFile {
+			t.Fatalf("DecodeEvent(dial file).Purpose = %q, want %q", got.(Dial).Purpose, PurposeFile)
+		}
+	})
+	t.Run("dial purpose missing", func(t *testing.T) {
+		_, err := DecodeEvent(EventDial, []byte(without(t, dial, "purpose")))
+		wantFieldError(t, err, "purpose")
+	})
+	t.Run("dial purpose empty", func(t *testing.T) {
+		_, err := DecodeEvent(EventDial, []byte(strings.Replace(dial, `"purpose":"link"`, `"purpose":""`, 1)))
+		wantFieldError(t, err, "purpose")
+	})
+	t.Run("dial purpose unknown", func(t *testing.T) {
+		_, err := DecodeEvent(EventDial, []byte(strings.Replace(dial, `"purpose":"link"`, `"purpose":"other"`, 1)))
+		wantFieldError(t, err, "purpose")
 	})
 	t.Run("dial nine endpoints", func(t *testing.T) {
 		entries := make([]string, 9)
@@ -552,7 +574,7 @@ func TestDecodeRoundTrip(t *testing.T) {
 	}{
 		{EventRegistered, Registered{RegistrationID: testID(), RendezvousID: "0123456789abcdefghjkmnpqrstvwxyz", Address: "relay.example.net:443", HeartbeatIntervalMS: 15000, RegistrationTimeoutMS: 45000}},
 		{EventHeartbeat, Heartbeat{Time: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}},
-		{EventDial, Dial{DialID: testID(), DialerTag: testID(), ExpiresInMS: 10000, Endpoints: []Endpoint{{Protocol: ProtocolWebSocket, URL: "wss://relay.example.net:443/v2/connect"}}}},
+		{EventDial, Dial{DialID: testID(), DialerTag: testID(), ExpiresInMS: 10000, Endpoints: []Endpoint{{Protocol: ProtocolWebSocket, URL: "wss://relay.example.net:443/v2/connect"}}, Purpose: PurposeLink}},
 		{EventDialCancelled, DialCancelled{DialID: testID(), Reason: ReasonDialerGone}},
 		{EventDialRefused, DialRefused{Limit: LimitQuota, DialerTag: testID()}},
 		{EventSuperseded, Superseded{}},
@@ -633,7 +655,9 @@ func FuzzDecodeMe(f *testing.F) {
 func FuzzDecodeEvent(f *testing.F) {
 	f.Add(EventRegistered, []byte(`{"registration_id":"`+testID()+`","rendezvous_id":"0123456789abcdefghjkmnpqrstvwxyz","address":"relay.example.net:443","heartbeat_interval_ms":15000,"registration_timeout_ms":45000}`))
 	f.Add(EventHeartbeat, []byte(`{"time":"2026-01-01T00:00:00Z"}`))
+	f.Add(EventDial, []byte(`{"dial_id":"`+testID()+`","dialer_tag":"`+testID()+`","expires_in_ms":1,"endpoints":[],"purpose":"link"}`))
 	f.Add(EventDial, []byte(`{"dial_id":"`+testID()+`","dialer_tag":"`+testID()+`","expires_in_ms":1,"endpoints":[]}`))
+	f.Add(EventDial, []byte(`{"dial_id":"`+testID()+`","dialer_tag":"`+testID()+`","expires_in_ms":1,"endpoints":[],"purpose":"other"}`))
 	f.Add(EventDialCancelled, []byte(`{"dial_id":"`+testID()+`","reason":"dialer_gone"}`))
 	f.Add(EventDialRefused, []byte(`{"limit":"quota","dialer_tag":"`+testID()+`"}`))
 	f.Add(EventSuperseded, []byte(`{}`))
@@ -643,14 +667,20 @@ func FuzzDecodeEvent(f *testing.F) {
 	allowed := map[string]bool{
 		"body": true, "registration_id": true, "rendezvous_id": true, "address": true,
 		"heartbeat_interval_ms": true, "registration_timeout_ms": true, "time": true,
-		"dial_id": true, "dialer_tag": true, "expires_in_ms": true, "endpoints": true,
+		"dial_id": true, "dialer_tag": true, "expires_in_ms": true, "endpoints": true, "purpose": true,
 		"reason": true, "limit": true, "code": true,
 	}
 	f.Fuzz(func(t *testing.T, name string, data []byte) {
-		_, err := DecodeEvent(name, data)
-		if err == nil || errors.Is(err, ErrUnknownEvent) {
+		event, err := DecodeEvent(name, data)
+		if err != nil {
+			if errors.Is(err, ErrUnknownEvent) {
+				return
+			}
+			requireFieldError(t, err, allowed)
 			return
 		}
-		requireFieldError(t, err, allowed)
+		if dial, ok := event.(Dial); ok && !ValidPurpose(dial.Purpose) {
+			t.Fatalf("DecodeEvent accepted a dial with purpose %q", dial.Purpose)
+		}
 	})
 }

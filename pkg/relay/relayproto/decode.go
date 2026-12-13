@@ -640,7 +640,11 @@ func decodeDial(data []byte) (Event, error) {
 	if !present {
 		return nil, fieldErr("endpoints")
 	}
-	return Dial{DialID: dialID, DialerTag: dialerTag, ExpiresInMS: expires, Endpoints: endpoints}, nil
+	purpose, present, ok := fieldString(m, "purpose")
+	if !ok || !present || !ValidPurpose(Purpose(purpose)) {
+		return nil, fieldErr("purpose")
+	}
+	return Dial{DialID: dialID, DialerTag: dialerTag, ExpiresInMS: expires, Endpoints: endpoints, Purpose: Purpose(purpose)}, nil
 }
 
 func decodeDialCancelled(data []byte) (Event, error) {

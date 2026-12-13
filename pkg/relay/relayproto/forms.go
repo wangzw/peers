@@ -15,6 +15,25 @@ const (
 	base64URLAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 )
 
+// Purpose is a relayed connection's connection type.
+type Purpose string
+
+const (
+	// PurposeLink is a link or a pairing handshake.
+	PurposeLink Purpose = "link"
+	// PurposeFile is a file-transfer connection.
+	PurposeFile Purpose = "file"
+)
+
+// ValidPurpose reports whether p is one of the defined connection types.
+func ValidPurpose(p Purpose) bool {
+	switch p {
+	case PurposeLink, PurposeFile:
+		return true
+	}
+	return false
+}
+
 // ValidRendezvousID reports whether s is a rendezvous id of the wire form:
 // exactly relayaddr.IDLength lowercase characters of
 // 0123456789abcdefghjkmnpqrstvwxyz.

@@ -166,6 +166,21 @@ func TestValidCodeForm(t *testing.T) {
 	}
 }
 
+// TestValidPurpose checks the two defined connection types and the rejection of
+// an empty or unknown value.
+func TestValidPurpose(t *testing.T) {
+	for _, p := range []Purpose{PurposeLink, PurposeFile} {
+		if !ValidPurpose(p) {
+			t.Errorf("ValidPurpose(%q) = false, want true", p)
+		}
+	}
+	for _, p := range []Purpose{"", "other", "Link"} {
+		if ValidPurpose(p) {
+			t.Errorf("ValidPurpose(%q) = true, want false", p)
+		}
+	}
+}
+
 // TestValidAPIKey checks the prefix, the fixed payload length and the lowercase
 // alphabet of the keys the relay user file holds. The valid key is the form
 // relayusers issues: 52 Crockford characters, the last of which carries the

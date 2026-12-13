@@ -54,6 +54,7 @@ type Dial struct {
 	DialerTag   string     `json:"dialer_tag"`    // the dialer's opaque tag, 16 bytes base64url
 	ExpiresInMS int64      `json:"expires_in_ms"` // the time left to accept or decline, in milliseconds
 	Endpoints   []Endpoint `json:"endpoints"`     // the endpoints the accept answer will carry
+	Purpose     Purpose    `json:"purpose"`       // the connection type; required
 }
 
 // EventName returns "dial".
