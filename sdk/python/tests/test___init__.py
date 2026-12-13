@@ -15,8 +15,10 @@ EXPECTED = [
     "BrokerError",
     "BrokerOfflineError",
     "BrokerUnavailableError",
+    "BusyError",
     "Client",
     "Code",
+    "ConnectionLostError",
     "DeliveryUnknownError",
     "Direction",
     "Handler",
@@ -37,6 +39,7 @@ EXPECTED = [
     "PublicTopic",
     "QuotaExceededError",
     "Record",
+    "RefusedError",
     "RelayFailedError",
     "SendResult",
     "State",
@@ -142,6 +145,9 @@ def test_each_name_is_the_one_its_module_defines() -> None:
         "BrokerOfflineError",
         "BrokerDegradedError",
         "RelayFailedError",
+        "ConnectionLostError",
+        "RefusedError",
+        "BusyError",
     ):
         assert getattr(peers, name) is getattr(_errors, name)
 

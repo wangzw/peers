@@ -76,6 +76,9 @@ _GRPC_STATUS: dict[int, Status] = {
     local_pb2.ERROR_CODE_DELIVERY_UNKNOWN: Status.UNKNOWN,
     local_pb2.ERROR_CODE_QUOTA_EXCEEDED: Status.RESOURCE_EXHAUSTED,
     local_pb2.ERROR_CODE_INTERNAL: Status.INTERNAL,
+    local_pb2.ERROR_CODE_CONNECTION_LOST: Status.UNAVAILABLE,
+    local_pb2.ERROR_CODE_REFUSED: Status.FAILED_PRECONDITION,
+    local_pb2.ERROR_CODE_BUSY: Status.RESOURCE_EXHAUSTED,
 }
 
 
@@ -476,6 +479,24 @@ class _Service:
             local_pb2.AuditRequest,
             local_pb2.AuditEvent,
         )
+        mapping["/internal.broker.localpb.Local/GetFilePolicy"] = Handler(
+            self._unimplemented_unary("GetFilePolicy"),
+            Cardinality.UNARY_UNARY,
+            local_pb2.FilePolicyRequest,
+            local_pb2.FilePolicy,
+        )
+        mapping["/internal.broker.localpb.Local/ReportFileEvent"] = Handler(
+            self._unimplemented_unary("ReportFileEvent"),
+            Cardinality.UNARY_UNARY,
+            local_pb2.FileEventRequest,
+            local_pb2.FileEventResponse,
+        )
+        mapping["/internal.broker.localpb.Local/Transfer"] = Handler(
+            self._unimplemented_stream,
+            Cardinality.STREAM_STREAM,
+            local_pb2.TransferUp,
+            local_pb2.TransferDown,
+        )
         return mapping
 
     def _unary(self, name: str) -> Callable[[Stream[Any, Any]], Awaitable[None]]:
@@ -488,6 +509,26 @@ class _Service:
             await stream.send_message(response)
 
         return answer
+
+    def _unimplemented_unary(
+        self, name: str
+    ) -> Callable[[Stream[Any, Any]], Awaitable[None]]:
+        async def answer(stream: Stream[Any, Any]) -> None:
+            request = await stream.recv_message()
+            timeout: float | None = None
+            if stream.deadline is not None:
+                timeout = stream.deadline.time_remaining()
+            self._broker._record(name, request, timeout)
+            raise unimplemented(name)
+
+        return answer
+
+    async def _unimplemented_stream(self, stream: Stream[Any, Any]) -> None:
+        # Read the first frame first: a stream handler that raises before
+        # consuming the request makes grpclib reset the stream and drop the
+        # status, which the client would then see as a terminated stream.
+        await stream.recv_message()
+        raise unimplemented("Transfer")
 
     async def RegisterAgent(
         self, stream: Stream[local_pb2.AgentUp, local_pb2.AgentDown]

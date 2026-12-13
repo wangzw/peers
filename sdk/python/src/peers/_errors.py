@@ -215,6 +215,18 @@ class RelayFailedError(BrokerError):
     """A refusal of code relay_failed."""
 
 
+class ConnectionLostError(BrokerError):
+    """A refusal of code connection_lost."""
+
+
+class RefusedError(BrokerError):
+    """A refusal of code refused."""
+
+
+class BusyError(BrokerError):
+    """A refusal of code busy."""
+
+
 _CODE_CLASSES: dict[Code, type[BrokerError]] = {
     Code.UNSPECIFIED: UnspecifiedError,
     Code.INVALID_ARGUMENT: InvalidArgumentError,
@@ -234,6 +246,9 @@ _CODE_CLASSES: dict[Code, type[BrokerError]] = {
     Code.BROKER_OFFLINE: BrokerOfflineError,
     Code.BROKER_DEGRADED: BrokerDegradedError,
     Code.RELAY_FAILED: RelayFailedError,
+    Code.CONNECTION_LOST: ConnectionLostError,
+    Code.REFUSED: RefusedError,
+    Code.BUSY: BusyError,
 }
 
 

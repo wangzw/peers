@@ -302,6 +302,18 @@ def test_broker_refusal_maps_codes_to_grpc_statuses() -> None:
         broker_refusal(local_pb2.ERROR_CODE_QUOTA_EXCEEDED, "x").status
         is Status.RESOURCE_EXHAUSTED
     )
+    assert (
+        broker_refusal(local_pb2.ERROR_CODE_CONNECTION_LOST, "x").status
+        is Status.UNAVAILABLE
+    )
+    assert (
+        broker_refusal(local_pb2.ERROR_CODE_REFUSED, "x").status
+        is Status.FAILED_PRECONDITION
+    )
+    assert (
+        broker_refusal(local_pb2.ERROR_CODE_BUSY, "x").status
+        is Status.RESOURCE_EXHAUSTED
+    )
     assert broker_refusal(99, "x").status is Status.INTERNAL
 
 
@@ -628,3 +640,31 @@ async def test_stop_closes_the_listener_before_ending_streams(
                 raw.close()
             await asyncio.wait_for(agent.wait_done(), 5)
             await stopper
+
+
+async def test_file_transfer_calls_answer_unimplemented(
+    channel_factory: Callable[[str], grpclib.client.Channel],
+) -> None:
+    async with FakeBroker() as fake:
+        stub = local_grpc.LocalStub(channel_factory(fake.socket_path))
+        with pytest.raises(GRPCError) as raised:
+            await stub.GetFilePolicy(local_pb2.FilePolicyRequest(agent_id="a"))
+        assert raised.value.status is Status.UNIMPLEMENTED
+        assert raised.value.message == "peerstest: GetFilePolicy not implemented"
+
+        with pytest.raises(GRPCError) as raised:
+            await stub.ReportFileEvent(local_pb2.FileEventRequest(agent_id="a"))
+        assert raised.value.status is Status.UNIMPLEMENTED
+        assert raised.value.message == "peerstest: ReportFileEvent not implemented"
+
+        async with stub.Transfer.open() as stream:
+            await stream.send_message(
+                local_pb2.TransferUp(
+                    open=local_pb2.TransferOpen(agent_id="a", offer_id="o")
+                )
+            )
+            await stream.end()
+            with pytest.raises(GRPCError) as raised:
+                await stream.recv_message()
+        assert raised.value.status is Status.UNIMPLEMENTED
+        assert raised.value.message == "peerstest: Transfer not implemented"

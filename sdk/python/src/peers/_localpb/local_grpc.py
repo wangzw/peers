@@ -84,6 +84,18 @@ class LocalBase(abc.ABC):
     async def Audit(self, stream: 'grpclib.server.Stream[local_pb2.AuditRequest, local_pb2.AuditEvent]') -> None:
         pass
 
+    @abc.abstractmethod
+    async def Transfer(self, stream: 'grpclib.server.Stream[local_pb2.TransferUp, local_pb2.TransferDown]') -> None:
+        pass
+
+    @abc.abstractmethod
+    async def GetFilePolicy(self, stream: 'grpclib.server.Stream[local_pb2.FilePolicyRequest, local_pb2.FilePolicy]') -> None:
+        pass
+
+    @abc.abstractmethod
+    async def ReportFileEvent(self, stream: 'grpclib.server.Stream[local_pb2.FileEventRequest, local_pb2.FileEventResponse]') -> None:
+        pass
+
     def __mapping__(self) -> typing.Dict[str, grpclib.const.Handler]:
         return {
             '/internal.broker.localpb.Local/Hello': grpclib.const.Handler(
@@ -187,6 +199,24 @@ class LocalBase(abc.ABC):
                 grpclib.const.Cardinality.UNARY_STREAM,
                 local_pb2.AuditRequest,
                 local_pb2.AuditEvent,
+            ),
+            '/internal.broker.localpb.Local/Transfer': grpclib.const.Handler(
+                self.Transfer,
+                grpclib.const.Cardinality.STREAM_STREAM,
+                local_pb2.TransferUp,
+                local_pb2.TransferDown,
+            ),
+            '/internal.broker.localpb.Local/GetFilePolicy': grpclib.const.Handler(
+                self.GetFilePolicy,
+                grpclib.const.Cardinality.UNARY_UNARY,
+                local_pb2.FilePolicyRequest,
+                local_pb2.FilePolicy,
+            ),
+            '/internal.broker.localpb.Local/ReportFileEvent': grpclib.const.Handler(
+                self.ReportFileEvent,
+                grpclib.const.Cardinality.UNARY_UNARY,
+                local_pb2.FileEventRequest,
+                local_pb2.FileEventResponse,
             ),
         }
 
@@ -295,4 +325,22 @@ class LocalStub:
             '/internal.broker.localpb.Local/Audit',
             local_pb2.AuditRequest,
             local_pb2.AuditEvent,
+        )
+        self.Transfer = grpclib.client.StreamStreamMethod(
+            channel,
+            '/internal.broker.localpb.Local/Transfer',
+            local_pb2.TransferUp,
+            local_pb2.TransferDown,
+        )
+        self.GetFilePolicy = grpclib.client.UnaryUnaryMethod(
+            channel,
+            '/internal.broker.localpb.Local/GetFilePolicy',
+            local_pb2.FilePolicyRequest,
+            local_pb2.FilePolicy,
+        )
+        self.ReportFileEvent = grpclib.client.UnaryUnaryMethod(
+            channel,
+            '/internal.broker.localpb.Local/ReportFileEvent',
+            local_pb2.FileEventRequest,
+            local_pb2.FileEventResponse,
         )

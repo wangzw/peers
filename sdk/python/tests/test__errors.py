@@ -59,6 +59,9 @@ CODE_CLASSES = {
     Code.BROKER_OFFLINE: "BrokerOfflineError",
     Code.BROKER_DEGRADED: "BrokerDegradedError",
     Code.RELAY_FAILED: "RelayFailedError",
+    Code.CONNECTION_LOST: "ConnectionLostError",
+    Code.REFUSED: "RefusedError",
+    Code.BUSY: "BusyError",
 }
 
 

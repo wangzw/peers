@@ -28,6 +28,9 @@ class Code(IntEnum):
     BROKER_OFFLINE = 18
     BROKER_DEGRADED = 19
     RELAY_FAILED = 20
+    CONNECTION_LOST = 21
+    REFUSED = 22
+    BUSY = 23
 
 
 def code_from_value(value: int) -> Code | int:
