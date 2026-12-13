@@ -134,7 +134,7 @@ The file store a driver keeps at `store_path` is one JSON document, rewritten wh
 }
 ```
 
-The vectors are `test/conformance/testdata/names.json`, a list of `{name, error}` where `error` is the full refusal text or empty for a compliant name, and `test/conformance/testdata/stable_ids.json`, a list of `{stable_id, ok}`. Strings that hold control or format characters are written with JSON escapes. The Go driver checks them through `envelope.CheckName` and `Client.Register`, so the vectors and the Go rule cannot disagree.
+The vectors are `test/conformance/testdata/names.json`, a list of `{name, error}` where `error` is the full refusal text or empty for a compliant name, `test/conformance/testdata/stable_ids.json`, a list of `{stable_id, ok}`, and `test/conformance/testdata/notice-quoting.json`, a list of `{name, input_hex, max, output_hex}` where the two hex strings are the input bytes and the bytes `envelope.QuoteUntrustedMax` must return for them at `max`. Strings that hold control or format characters are written with JSON escapes. `TestConformanceVectors` checks the notice cases through `envelope.QuoteUntrustedMax`, and the Go driver checks the name and stable identifier vectors through `envelope.CheckName` and `Client.Register`, so the vectors and the Go rule cannot disagree.
 
 ## Core Algorithms and Flows
 
