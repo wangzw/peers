@@ -19,6 +19,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
 )
@@ -38,6 +39,9 @@ const (
 	auditMaxPendingWindows = 256
 	auditOverflowDetail    = "other sources"
 	auditTimeLayout        = "2006-01-02T15:04:05.000000000Z"
+	// auditMaxFileDetailBytes bounds a file event's detail, which the writer
+	// composes.
+	auditMaxFileDetailBytes = 1024
 )
 
 var errAuditClosed = errors.New("the audit log is closed")
@@ -81,6 +85,7 @@ type pendingAudit struct {
 	started     time.Time
 	occurrences uint64
 	summary     bool
+	file        bool
 	index       int
 }
 
@@ -155,11 +160,12 @@ type auditLog struct {
 	// the callback on command.
 	afterFunc func(time.Duration, func()) auditTimer
 
-	pending  map[string]*pendingAudit
-	summary  map[EventKind]*pendingAudit
-	expiry   auditExpiryHeap
-	timer    auditTimer
-	timerDue time.Time
+	pending     map[string]*pendingAudit
+	summary     map[EventKind]*pendingAudit
+	fileWindows map[string]*pendingAudit
+	expiry      auditExpiryHeap
+	timer       auditTimer
+	timerDue    time.Time
 	// timerGen identifies the current timer, so a callback from a stopped or
 	// replaced timer does nothing.
 	timerGen uint64
@@ -197,13 +203,14 @@ func openAuditWithDirMode(path string, dirMode os.FileMode, now func() time.Time
 		return nil, fmt.Errorf("cannot repair the audit log %s: %w", path, err)
 	}
 	return &auditLog{
-		file:      file,
-		path:      path,
-		now:       now,
-		logger:    logger,
-		afterFunc: newRealAuditTimer,
-		pending:   make(map[string]*pendingAudit),
-		summary:   make(map[EventKind]*pendingAudit),
+		file:        file,
+		path:        path,
+		now:         now,
+		logger:      logger,
+		afterFunc:   newRealAuditTimer,
+		pending:     make(map[string]*pendingAudit),
+		summary:     make(map[EventKind]*pendingAudit),
+		fileWindows: make(map[string]*pendingAudit),
 	}, nil
 }
 
@@ -219,11 +226,12 @@ func newMemoryAudit(now func() time.Time, logger *slog.Logger) *auditLog {
 		logger = slog.Default()
 	}
 	return &auditLog{
-		now:       now,
-		logger:    logger,
-		afterFunc: newRealAuditTimer,
-		pending:   make(map[string]*pendingAudit),
-		summary:   make(map[EventKind]*pendingAudit),
+		now:         now,
+		logger:      logger,
+		afterFunc:   newRealAuditTimer,
+		pending:     make(map[string]*pendingAudit),
+		summary:     make(map[EventKind]*pendingAudit),
+		fileWindows: make(map[string]*pendingAudit),
 	}
 }
 
@@ -320,6 +328,9 @@ func (a *auditLog) append(e Event) error {
 		e.Time = a.now()
 	}
 	e.Count = 0
+	if isFileEventKind(e.Event) {
+		e.Detail = cutAuditDetail(e.Detail)
+	}
 	if e.Event == EventConfigSet || e.Event == EventConfigFileChanged {
 		if spec, ok := lookupKey(e.Key); ok && spec.Secret {
 			e.Old = nil
@@ -341,6 +352,19 @@ func (a *auditLog) append(e Event) error {
 
 func (a *auditLog) mergeLocked(key string, e Event) {
 	a.flushExpiredLocked(a.now())
+	file := isFileEventKind(e.Event)
+	if file {
+		if pending, ok := a.fileWindows[key]; ok {
+			if pending.withinMergeWindow(e.Time) {
+				pending.occurrences++
+				return
+			}
+			a.closeWindowLocked(pending)
+		}
+		a.openWindowLocked(&pendingAudit{key: key, event: e, started: e.Time, occurrences: 1, file: true})
+		a.rescheduleLocked()
+		return
+	}
 	if pending, ok := a.pending[key]; ok {
 		if pending.withinMergeWindow(e.Time) {
 			pending.occurrences++
@@ -381,9 +405,12 @@ func (a *auditLog) mergeSummaryLocked(kind EventKind, e Event) {
 }
 
 func (a *auditLog) openWindowLocked(window *pendingAudit) {
-	if window.summary {
+	switch {
+	case window.summary:
 		a.summary[EventKind(window.key)] = window
-	} else {
+	case window.file:
+		a.fileWindows[window.key] = window
+	default:
 		a.pending[window.key] = window
 	}
 	heap.Push(&a.expiry, window)
@@ -404,9 +431,12 @@ func (a *auditLog) forgetWindowLocked(window *pendingAudit) {
 // deleteWindowKeyLocked removes a window from its table without touching the
 // heap, for callers that already popped its entry.
 func (a *auditLog) deleteWindowKeyLocked(window *pendingAudit) {
-	if window.summary {
+	switch {
+	case window.summary:
 		delete(a.summary, EventKind(window.key))
-	} else {
+	case window.file:
+		delete(a.fileWindows, window.key)
+	default:
 		delete(a.pending, window.key)
 	}
 }
@@ -770,7 +800,7 @@ func (a *auditLog) orderedPendingLocked() []*pendingAudit {
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
-	windows := make([]*pendingAudit, 0, len(a.pending)+len(a.summary))
+	windows := make([]*pendingAudit, 0, len(a.pending)+len(a.summary)+len(a.fileWindows))
 	for _, key := range keys {
 		windows = append(windows, a.pending[key])
 	}
@@ -781,6 +811,14 @@ func (a *auditLog) orderedPendingLocked() []*pendingAudit {
 	sort.Strings(kinds)
 	for _, kind := range kinds {
 		windows = append(windows, a.summary[EventKind(kind)])
+	}
+	fileKeys := make([]string, 0, len(a.fileWindows))
+	for key := range a.fileWindows {
+		fileKeys = append(fileKeys, key)
+	}
+	sort.Strings(fileKeys)
+	for _, key := range fileKeys {
+		windows = append(windows, a.fileWindows[key])
 	}
 	return windows
 }
@@ -1017,9 +1055,46 @@ func auditMergeKey(e Event) (string, bool) {
 			return "", false
 		}
 		return string(e.Event) + ":" + e.MergeKey + ":" + e.Detail, true
+	case EventFileTokenRejected, EventFileContentMismatch, EventFileSendRefused,
+		EventFileWriteRefused, EventFileTransferRefused:
+		key := string(e.Event)
+		if e.Peer != nil {
+			account := ""
+			if e.Target != nil {
+				account = e.Target.Account
+			}
+			key += ":" + hex.EncodeToString(e.Peer.Fingerprint[:]) + ":" + account
+		} else {
+			key += ":" + e.Account
+		}
+		return key + ":" + e.MergeKey, true
 	default:
 		return "", false
 	}
+}
+
+// isFileEventKind reports whether kind is one of the file security events,
+// whose windows are kept apart from the ordinary ones.
+func isFileEventKind(kind EventKind) bool {
+	switch kind {
+	case EventFileTokenRejected, EventFileContentMismatch, EventFileSendRefused,
+		EventFileWriteRefused, EventFileTransferRefused:
+		return true
+	}
+	return false
+}
+
+// cutAuditDetail cuts s to auditMaxFileDetailBytes bytes on a character
+// boundary.
+func cutAuditDetail(s string) string {
+	if len(s) <= auditMaxFileDetailBytes {
+		return s
+	}
+	cut := auditMaxFileDetailBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
 }
 
 func validEventKind(kind EventKind) bool {
