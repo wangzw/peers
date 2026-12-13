@@ -243,7 +243,7 @@ When the receiving adapter exits or its agent's registration ends, the sending a
 An agent MUST have at most 64 open offers in each direction, an open offer being one that is pending, or accepted and not yet finished, and an offer beyond that limit MUST be refused, its sending agent being told `busy`.
 
 - **Acceptance**: An agent with 64 pending outgoing offers makes a 65th: it is refused, and the agent is told `busy`. An agent with 60 pending outgoing offers and 4 accepted ones whose receivers send nothing makes another: it is refused with `busy`. Agents of 8 peers send B 8 offers each without B answering: a 65th offer, from a ninth peer, is refused, and its sending agent is told `busy`.
-- **Status**: Not implemented
+- **Status**: Implemented
 - **E2E test**: Not implemented
 
 ### REQ-file-transfer-028
@@ -747,7 +747,7 @@ Inline content MUST NOT count against `files.bandwidth`.
 A Broker MUST have at most 8 open incoming offers from one sending Broker to one local agent, and an offer beyond that limit MUST be refused, its sending agent being told `busy`.
 
 - **Acceptance**: Agents of A's Broker send 9 offers to B without B answering: the 9th is refused, and its sending agent is told `busy`. B accepts 8 offers of test sending adapters of A's Broker that then send nothing: a 9th offer from A's Broker is refused with `busy`.
-- **Status**: Not implemented
+- **Status**: Implemented
 - **E2E test**: Not implemented
 
 ### REQ-file-transfer-091
@@ -755,7 +755,7 @@ A Broker MUST have at most 8 open incoming offers from one sending Broker to one
 A Broker MUST have at most 256 open incoming offers from one peer Broker, and an offer beyond that limit MUST be refused, its sending agent being told `busy`.
 
 - **Acceptance**: Agents of A's Broker send 8 offers to each of 32 agents of B's Broker without answers, then one more to a 33rd agent: the last is refused, and its sending agent is told `busy`.
-- **Status**: Not implemented
+- **Status**: Implemented
 - **E2E test**: Not implemented
 
 ### REQ-file-transfer-092
@@ -763,7 +763,7 @@ A Broker MUST have at most 256 open incoming offers from one peer Broker, and an
 A Broker MUST have at most 4096 open offers in all, an offer between two agents of this Broker counted once, and an offer beyond that limit MUST be refused, its sending agent being told `busy`.
 
 - **Acceptance**: Through the `peers_testenv` injection point that lowers the limit to 4, a fifth pending offer through B's Broker is refused, and its sending agent is told `busy`; with the same limit, four pending offers between two agents of B's Broker leave room for no further offer.
-- **Status**: Not implemented
+- **Status**: Implemented
 - **E2E test**: Not implemented
 
 ### REQ-file-transfer-093
@@ -771,7 +771,7 @@ A Broker MUST have at most 4096 open offers in all, an offer between two agents 
 An offer refused under a limit on open offers other than the Broker's total (`REQ-file-transfer-092`) MUST be refused only to the sending agent, the sending Broker or the account that is at that limit.
 
 - **Acceptance**: After A's Broker reached its limit of `REQ-file-transfer-090` toward B, an offer to B from an agent of another peer reaches B. On a system Broker, after one account reached its limit of `REQ-file-transfer-113`, an agent of another account still receives an offer from a peer and still makes one.
-- **Status**: Not implemented
+- **Status**: Implemented
 - **E2E test**: Not implemented
 
 ### REQ-file-transfer-094
@@ -923,7 +923,7 @@ The sending side MUST fail with `connection_lost` a transfer that would start mo
 A Broker MUST have at most 256 open outgoing offers to one peer Broker, and an offer beyond that limit MUST be refused, its sending agent being told `busy`.
 
 - **Acceptance**: Through the `peers_testenv` injection point that lifts B's Broker's limits on incoming offers, agents of A's Broker make 256 offers to agents of B's Broker that are not answered, then one more: it is refused by A's Broker, and its sending agent is told `busy`.
-- **Status**: Not implemented
+- **Status**: Implemented
 - **E2E test**: Not implemented
 
 ### REQ-file-transfer-113
@@ -931,7 +931,7 @@ A Broker MUST have at most 256 open outgoing offers to one peer Broker, and an o
 A Broker MUST have at most 256 open offers charged to one account, an offer being charged to the account of its sending agent when that agent is local to the Broker and otherwise to the account of its receiving agent, and an offer beyond that limit MUST be refused, its sending agent being told `busy`.
 
 - **Acceptance**: On a system Broker, 32 agents of one account make 256 offers among themselves and to an agent of another account, none answered: that account's next offer is refused with `busy`, while an offer from a peer to an agent of the other account, and that other account's own offer, are made.
-- **Status**: Not implemented
+- **Status**: Implemented
 - **E2E test**: Not implemented
 
 ### REQ-file-transfer-114
