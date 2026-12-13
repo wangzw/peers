@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/link"
 	"github.com/wangzw/peers/internal/pairing"
 	"github.com/wangzw/peers/pkg/peers/localpb"
@@ -17,6 +18,11 @@ type agentView struct {
 	Name      string
 	Ref       string
 	RefPinned bool
+	// Address is the agent's unique address, with this Broker's full
+	// fingerprint.
+	Address string
+	// Account is the account that registered the agent.
+	Account string
 	// UID is 0 for a view built without an account; with NameOwned it keeps
 	// by-name resolution from treating the view as the owner.
 	UID uint32
@@ -38,6 +44,11 @@ type agentView struct {
 // "Delivery to Adapters".
 type handoff interface {
 	Hand(ctx context.Context, sig, text, msgID string, duration time.Duration) handResult
+}
+
+// fileHandoff hands a file message to a target's adapter.
+type fileHandoff interface {
+	HandFile(ctx context.Context, msg fileHandoffMessage, duration time.Duration) handResult
 }
 
 // handResult is the outcome of one hand-off attempt.
@@ -128,6 +139,10 @@ type settingsSource interface {
 	Offline() bool
 }
 
+type auditSink interface {
+	Audit(e config.Event)
+}
+
 type deliveryDeps struct {
 	Agents       localAgents
 	Topics       visibility
@@ -135,6 +150,8 @@ type deliveryDeps struct {
 	Brokers      brokerLookup
 	Link         deliveryLink
 	Settings     settingsSource
+	Offers       *offerTable        // nil: file messages are refused
+	Audit        auditSink          // nil: no audit record is written
 	Reachability reachabilitySource // nil: no reachability record
 	Roster       rosterSource       // nil: no roster readiness
 	Clock        func() time.Time   // dedupe expiry and inbound quota refill
@@ -149,7 +166,9 @@ type peerSend struct {
 	Addr      parsedAddress
 	MessageID string
 	Text      string
-	Budget    sendBudget
+	// File is the file message; Text is empty then.
+	File   *localpb.FileMessage
+	Budget sendBudget
 }
 
 // delivery implements sending and receiving messages; one instance is shared by
@@ -158,9 +177,10 @@ type delivery struct {
 	deps   deliveryDeps
 	toPeer func(ctx context.Context, r peerSend) error
 
-	dedupe  *dedupeTable
-	inbound *inboundLimiter
-	waiter  *linkWaiter
+	dedupe      *dedupeTable
+	localDedupe *localDedupe
+	inbound     *inboundLimiter
+	waiter      *linkWaiter
 
 	// lifecycle is canceled by Run before link Close; a receive handler runs on a
 	// child, so a blocked inbox write cannot hold Close open.
@@ -186,6 +206,9 @@ func newDelivery(deps deliveryDeps) *delivery {
 	lifecycle, stop := context.WithCancel(context.Background())
 	d := &delivery{deps: deps, lifecycle: lifecycle, stopFunc: stop}
 	d.dedupe = newDedupeTable(clock, func() time.Duration {
+		return d.deps.Settings.Send().DedupeWindow
+	})
+	d.localDedupe = newLocalDedupe(clock, func() time.Duration {
 		return d.deps.Settings.Send().DedupeWindow
 	})
 	d.inbound = newInboundLimiter(clock)

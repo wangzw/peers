@@ -147,3 +147,19 @@ func ephemeralRemovedEvent(fp pairing.Fingerprint, alias string) config.Event {
 		Detail: ephemeralRemovalDetail,
 	}
 }
+
+// fileRefusalDetail builds a file_transfer_refused record's detail: the reason,
+// the offer id or the fixed text for a malformed one, and the failed member in
+// fixed text. It never holds a value from the message.
+func fileRefusalDetail(reason, offerID, member string) string {
+	detail := reason
+	if canonicalUUID(offerID) {
+		detail += "; offer " + offerID
+	} else {
+		detail += "; malformed offer id"
+	}
+	if member != "" {
+		detail += "; " + member
+	}
+	return detail
+}

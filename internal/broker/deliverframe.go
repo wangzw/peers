@@ -17,6 +17,17 @@ type deliverRequest struct {
 	MessageID, SenderName, SenderRef, TargetName, TargetRef string
 	Remaining                                               time.Duration
 	Text                                                    string
+	// File, SenderID and Fingerprint carry a file message: the typed message,
+	// the sending agent's full ID on an offer, and this Broker's fingerprint for
+	// the offer's URL.
+	File        *localpb.FileMessage
+	SenderID    string
+	Fingerprint string
+	// FileURL, FileFilename and FileMediaType are an incoming offer's file part
+	// members.
+	FileURL       string
+	FileFilename  string
+	FileMediaType string
 }
 
 const (
@@ -81,6 +92,18 @@ func isHexDigit(c byte) bool {
 }
 
 func encodeDeliverRequest(r deliverRequest) (link.Frame, error) {
+	parts := []*deliverpb.Part{{Content: &deliverpb.Part_Text{Text: r.Text}}}
+	senderID := ""
+	if r.File != nil {
+		var err error
+		parts, err = encodeFileParts(r.File, r.Fingerprint)
+		if err != nil {
+			return link.Frame{}, fmt.Errorf("cannot encode the file message: %w", err)
+		}
+		if r.File.GetOffer() != nil {
+			senderID = r.SenderID
+		}
+	}
 	msg := &deliverpb.DeliverRequest{
 		MessageId:       r.MessageID,
 		SenderName:      r.SenderName,
@@ -88,10 +111,11 @@ func encodeDeliverRequest(r deliverRequest) (link.Frame, error) {
 		TargetName:      r.TargetName,
 		TargetRef:       r.TargetRef,
 		RemainingBudget: durationpb.New(r.Remaining),
+		SenderId:        senderID,
 		Body: &deliverpb.Message{
 			MessageId: r.MessageID,
 			Role:      deliverpb.Role_ROLE_USER,
-			Parts:     []*deliverpb.Part{{Content: &deliverpb.Part_Text{Text: r.Text}}},
+			Parts:     parts,
 		},
 	}
 	payload, err := proto.Marshal(msg)
@@ -145,20 +169,36 @@ func decodeDeliverRequest(f link.Frame) (deliverRequest, *Error) {
 		return deliverRequest{}, badDeliverRequest("body message id %q does not match %q", body.GetMessageId(), id)
 	}
 	parts := body.GetParts()
-	if len(parts) != 1 {
-		return deliverRequest{}, badDeliverRequest("message %s has %d parts, want 1", id, len(parts))
+	if len(parts) == 1 && parts[0].GetText() != "" {
+		return deliverRequest{
+			MessageID:  id,
+			SenderName: msg.GetSenderName(),
+			SenderRef:  msg.GetSenderRef(),
+			TargetName: msg.GetTargetName(),
+			TargetRef:  msg.GetTargetRef(),
+			Remaining:  budget.AsDuration(),
+			Text:       parts[0].GetText(),
+		}, nil
 	}
-	if parts[0].GetText() == "" {
-		return deliverRequest{}, badDeliverRequest("message %s has empty text", id)
+	env, failed, err := decodeFileBody(body)
+	if err != nil {
+		return deliverRequest{}, badDeliverRequest("message %s has a malformed file message: %v", id, err)
+	}
+	if failed != "" {
+		return deliverRequest{}, badDeliverRequest("message %s has a malformed file message: %s", id, failed)
 	}
 	return deliverRequest{
-		MessageID:  id,
-		SenderName: msg.GetSenderName(),
-		SenderRef:  msg.GetSenderRef(),
-		TargetName: msg.GetTargetName(),
-		TargetRef:  msg.GetTargetRef(),
-		Remaining:  budget.AsDuration(),
-		Text:       parts[0].GetText(),
+		MessageID:     id,
+		SenderName:    msg.GetSenderName(),
+		SenderRef:     msg.GetSenderRef(),
+		TargetName:    msg.GetTargetName(),
+		TargetRef:     msg.GetTargetRef(),
+		Remaining:     budget.AsDuration(),
+		File:          env.Message,
+		SenderID:      msg.GetSenderId(),
+		FileURL:       env.URL,
+		FileFilename:  env.Filename,
+		FileMediaType: env.MediaType,
 	}, nil
 }
 

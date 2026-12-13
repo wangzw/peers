@@ -45,6 +45,7 @@ type agentSnapshot struct {
 	RefMandatory     bool
 	PrevName         string
 	Address          string
+	UniqueAddress    string
 	Caller           Caller
 	Hand             handoff
 	NameOwnerUID     uint32
@@ -113,6 +114,7 @@ func (b *Broker) snapshotLocked(a *agent) agentSnapshot {
 		RefMandatory:     needRef,
 		PrevName:         a.prevName,
 		Address:          FormatDisplay(a.name, a.ref, b.localAlias(), needRef),
+		UniqueAddress:    b.uniqueAddressOf(a),
 		Caller:           a.caller,
 		Hand:             adapterHandoff{broker: b, id: a.id, uid: a.caller.UID},
 		NameOwnerUID:     ownerUID,

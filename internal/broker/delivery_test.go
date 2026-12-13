@@ -740,13 +740,23 @@ type handoffCall struct {
 	Deadline time.Time // the deadline carried by the call's context
 }
 
+// fileHandoffCall is one file hand-off attempt a test observed.
+type fileHandoffCall struct {
+	Msg      fileHandoffMessage
+	Duration time.Duration
+	At       time.Time
+	Deadline time.Time
+}
+
 // scriptedHandoff is a handoff fake that answers each call from a script; the
-// last result repeats. With no result it reports handWritten.
+// last result repeats. With no result it reports handWritten. It also answers
+// file deliveries from the same script.
 type scriptedHandoff struct {
-	mu      sync.Mutex
-	results []handResult
-	next    int
-	calls   []handoffCall
+	mu        sync.Mutex
+	results   []handResult
+	next      int
+	calls     []handoffCall
+	fileCalls []fileHandoffCall
 }
 
 func newScriptedHandoff(results ...handResult) *scriptedHandoff {
@@ -770,7 +780,27 @@ func (h *scriptedHandoff) Hand(ctx context.Context, sig, text, msgID string, dur
 		At:       at,
 		Deadline: deadline,
 	})
+	return h.nextResultLocked()
+}
 
+// HandFile answers a file delivery from the same script.
+func (h *scriptedHandoff) HandFile(ctx context.Context, msg fileHandoffMessage, duration time.Duration) handResult {
+	at := time.Now()
+	deadline, _ := ctx.Deadline()
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.fileCalls = append(h.fileCalls, fileHandoffCall{
+		Msg:      msg,
+		Duration: duration,
+		At:       at,
+		Deadline: deadline,
+	})
+	return h.nextResultLocked()
+}
+
+func (h *scriptedHandoff) nextResultLocked() handResult {
 	if len(h.results) == 0 {
 		return handWritten
 	}
@@ -779,6 +809,13 @@ func (h *scriptedHandoff) Hand(ctx context.Context, sig, text, msgID string, dur
 		h.next++
 	}
 	return result
+}
+
+// FileCalls returns the file hand-offs the fake saw.
+func (h *scriptedHandoff) FileCalls() []fileHandoffCall {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]fileHandoffCall(nil), h.fileCalls...)
 }
 
 func (h *scriptedHandoff) Calls() []handoffCall {
@@ -901,6 +938,7 @@ var (
 	_ peerTable          = (*deliveryPeers)(nil)
 	_ settingsSource     = (*fakeSettings)(nil)
 	_ handoff            = (*scriptedHandoff)(nil)
+	_ fileHandoff        = (*scriptedHandoff)(nil)
 	_ rosterSource       = (*fakeRoster)(nil)
 	_ retainedRoster     = (*fakeRoster)(nil)
 	_ reachabilitySource = newFakeReachability()

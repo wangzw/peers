@@ -53,6 +53,43 @@ func (h adapterHandoff) Hand(ctx context.Context, sig, text, msgID string, durat
 	return reg.hand(ctx, sig, text, msgID, duration)
 }
 
+// fileHandoffMessage is one file message to hand to an adapter.
+type fileHandoffMessage struct {
+	// Sig is the sender field this Broker composes.
+	Sig string
+	// MessageID is the delivery's message id.
+	MessageID string
+	// File is the file message; the delivery's text is then empty.
+	File *localpb.FileMessage
+	// SenderUniqueAddress is the sender's unique address with this Broker's full
+	// fingerprint, set on a file message.
+	SenderUniqueAddress string
+	// SenderAllowed is set on an offer: whether files.accept_from admits the
+	// sender.
+	SenderAllowed bool
+}
+
+// HandFile makes one file delivery attempt against the agent's earliest open
+// registration.
+func (h adapterHandoff) HandFile(ctx context.Context, msg fileHandoffMessage, duration time.Duration) handResult {
+	if duration <= adapterHandoffGrace {
+		return handNotWritten
+	}
+	h.broker.mu.Lock()
+	a, ok := h.broker.agents[h.id]
+	if !ok || a.caller.UID != h.uid {
+		h.broker.mu.Unlock()
+		return handGone
+	}
+	if len(a.regs) == 0 {
+		h.broker.mu.Unlock()
+		return handNotWritten
+	}
+	reg := a.regs[0]
+	h.broker.mu.Unlock()
+	return reg.handFile(ctx, msg, duration)
+}
+
 // handedDelivery is one delivery attempt a registration has queued, and perhaps
 // begun sending, and whose report it is waiting for. All fields except result
 // are guarded by adapterReg.deliveryMu; result is written before done closes.
@@ -69,14 +106,31 @@ type handedDelivery struct {
 func (c *adapterReg) hand(ctx context.Context, sig, text, msgID string, duration time.Duration) handResult {
 	p, ok := c.startDelivery(sig, text, msgID, duration)
 	if !ok {
-		c.deliveryMu.Lock()
-		gone := c.deliveryGone
-		c.deliveryMu.Unlock()
-		if gone {
-			return handGone
-		}
-		return handNotWritten
+		return c.notStarted()
 	}
+	return c.waitDelivery(ctx, p, duration)
+}
+
+// handFile makes one file delivery attempt, like hand.
+func (c *adapterReg) handFile(ctx context.Context, msg fileHandoffMessage, duration time.Duration) handResult {
+	p, ok := c.startFileDelivery(msg, duration)
+	if !ok {
+		return c.notStarted()
+	}
+	return c.waitDelivery(ctx, p, duration)
+}
+
+func (c *adapterReg) notStarted() handResult {
+	c.deliveryMu.Lock()
+	gone := c.deliveryGone
+	c.deliveryMu.Unlock()
+	if gone {
+		return handGone
+	}
+	return handNotWritten
+}
+
+func (c *adapterReg) waitDelivery(ctx context.Context, p *handedDelivery, duration time.Duration) handResult {
 	timer := time.NewTimer(duration)
 	defer timer.Stop()
 	select {
@@ -89,9 +143,31 @@ func (c *adapterReg) hand(ctx context.Context, sig, text, msgID string, duration
 	}
 }
 
-// startDelivery records a delivery attempt and queues its downstream event; ok
-// is false when the registration has ended or the delivery limit is reached.
+// startDelivery records a text delivery attempt and queues its downstream event;
+// ok is false when the registration has ended or the delivery limit is reached.
 func (c *adapterReg) startDelivery(sig, text, msgID string, duration time.Duration) (*handedDelivery, bool) {
+	return c.queueDelivery(&localpb.Delivery{
+		MessageId: msgID,
+		Sender:    sig,
+		Text:      text,
+	}, duration)
+}
+
+// startFileDelivery records a file delivery attempt and queues its downstream
+// event.
+func (c *adapterReg) startFileDelivery(msg fileHandoffMessage, duration time.Duration) (*handedDelivery, bool) {
+	return c.queueDelivery(&localpb.Delivery{
+		MessageId:           msg.MessageID,
+		Sender:              msg.Sig,
+		File:                msg.File,
+		SenderUniqueAddress: msg.SenderUniqueAddress,
+		SenderAllowed:       msg.SenderAllowed,
+	}, duration)
+}
+
+// queueDelivery records a delivery attempt and queues it downstream; ok is false
+// when the registration has ended or the delivery limit is reached.
+func (c *adapterReg) queueDelivery(d *localpb.Delivery, duration time.Duration) (*handedDelivery, bool) {
 	c.deliveryMu.Lock()
 	defer c.deliveryMu.Unlock()
 	if c.deliveryClosed || len(c.pending) >= adapterDeliveryLimit {
@@ -101,16 +177,10 @@ func (c *adapterReg) startDelivery(sig, text, msgID string, duration time.Durati
 	c.nextDeliveryID++
 	p := &handedDelivery{id: id, done: make(chan struct{})}
 	c.pending[id] = p
+	d.DeliveryId = id
+	d.TimeLimitMs = uint32((duration - adapterHandoffGrace) / time.Millisecond)
 	c.deliveries.push(&localpb.AgentDown{
-		Event: &localpb.AgentDown_Delivery{
-			Delivery: &localpb.Delivery{
-				DeliveryId:  id,
-				MessageId:   msgID,
-				Sender:      sig,
-				Text:        text,
-				TimeLimitMs: uint32((duration - adapterHandoffGrace) / time.Millisecond),
-			},
-		},
+		Event: &localpb.AgentDown_Delivery{Delivery: d},
 	})
 	return p, true
 }

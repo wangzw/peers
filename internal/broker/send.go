@@ -3,19 +3,21 @@ package broker
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
 	"log/slog"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/pkg/peers/envelope"
 	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 // Send runs one send for caller under a budget counted from now.
 func (d *delivery) Send(ctx context.Context, caller agentView, to, text string) error {
-	return d.sendWithin(ctx, caller, to, text, d.budgetAt(ctx, time.Now()))
+	return d.sendWithin(ctx, caller, to, text, nil, "", d.budgetAt(ctx, time.Now()))
 }
 
 // budgetAt returns the hard budget of a send entered at start: the request
@@ -33,22 +35,36 @@ func (d *delivery) budgetAt(ctx context.Context, start time.Time) sendBudget {
 // sendWithin runs one send for caller and returns nil or a *Error. The body, the
 // longest-signature frame size and the address are checked in that order, so an
 // oversized message is rejected before any request leaves or any inbox write.
-func (d *delivery) sendWithin(ctx context.Context, caller agentView, to, text string, budget sendBudget) (err error) {
+func (d *delivery) sendWithin(ctx context.Context, caller agentView, to, text string, file *localpb.FileMessage, msgID string, budget sendBudget) (err error) {
 	start := budget.Start
 
 	// The log line is written whatever the result, including a validation
 	// failure that never produced a message id or a parsed target.
-	msgID := ""
 	target := to
 	defer func() {
 		d.logSend(caller, target, msgID, err, time.Since(start))
 	}()
 
+	if file != nil {
+		if text != "" {
+			return notSent(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "a send carries a message or a file, not both")
+		}
+		if msgID == "" {
+			msgID = d.messageID()
+		} else if !canonicalUUID(msgID) {
+			return notSent(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "message id %q is not a canonical UUID", msgID)
+		}
+		return d.sendFileDeduped(ctx, caller, to, file, msgID, budget)
+	}
+
 	if text == "" {
 		return notSent(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "message is empty")
 	}
-
-	msgID = d.messageID()
+	if msgID == "" {
+		msgID = d.messageID()
+	} else if !canonicalUUID(msgID) {
+		return notSent(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "message id %q is not a canonical UUID", msgID)
+	}
 
 	size := MaxSendFrameSize(caller.Name, caller.Ref, text)
 	if size > envelope.MaxFrameBytes {
@@ -63,13 +79,37 @@ func (d *delivery) sendWithin(ctx context.Context, caller agentView, to, text st
 	}
 	target = addr.Name
 
-	return d.sendResolved(ctx, caller, addr, strings.TrimSpace(to), text, msgID, budget)
+	return d.sendResolved(ctx, caller, addr, strings.TrimSpace(to), text, nil, msgID, budget)
+}
+
+// sendFileDeduped runs one file send, answering a resend under the same message
+// id with the first outcome and not delivering it again (I-03).
+func (d *delivery) sendFileDeduped(ctx context.Context, caller agentView, to string, file *localpb.FileMessage, msgID string, budget sendBudget) (err error) {
+	key := localDedupeKey{agent: caller.ID, messageID: msgID}
+	entry, owner := d.localDedupe.acquire(key)
+	if !owner {
+		res, ok := entry.wait(ctx)
+		if !ok {
+			return unknownResult("the first copy of message %s is still being processed", msgID)
+		}
+		return errorFromResult(res)
+	}
+	defer func() { d.localDedupe.complete(entry, resultOfError(err)) }()
+
+	if checkErr := d.checkFileSend(caller, file); checkErr != nil {
+		return checkErr
+	}
+	addr, parseErr := parseTargetAddress(to)
+	if parseErr != nil {
+		return Errorf(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "%s", parseErr)
+	}
+	return d.sendResolved(ctx, caller, addr, strings.TrimSpace(to), "", file, msgID, budget)
 }
 
 // sendResolved routes a parsed address: it resolves the Broker reference, then
 // the agent part, as the two-address model describes. given is the caller's
 // address text, used in an ambiguity error.
-func (d *delivery) sendResolved(ctx context.Context, caller agentView, addr parsedAddress, given, text, msgID string, budget sendBudget) error {
+func (d *delivery) sendResolved(ctx context.Context, caller agentView, addr parsedAddress, given, text string, file *localpb.FileMessage, msgID string, budget sendBudget) error {
 	if d.deps.Brokers == nil {
 		return notSent(localpb.ErrorCode_ERROR_CODE_INTERNAL, "Broker lookup is not wired")
 	}
@@ -82,15 +122,15 @@ func (d *delivery) sendResolved(ctx context.Context, caller agentView, addr pars
 			addr.Broker.Text, brokerLabels(matches))
 	}
 	if len(matches) == 1 {
-		return d.sendToMatch(ctx, caller, addr, matches[0], text, msgID, budget)
+		return d.sendToMatch(ctx, caller, addr, matches[0], text, file, msgID, budget)
 	}
-	return d.sendAmongAliases(ctx, caller, addr, given, matches, text, msgID, budget)
+	return d.sendAmongAliases(ctx, caller, addr, given, matches, text, file, msgID, budget)
 }
 
 // sendToMatch sends to the one Broker the reference names.
-func (d *delivery) sendToMatch(ctx context.Context, caller agentView, addr parsedAddress, m brokerMatch, text, msgID string, budget sendBudget) error {
+func (d *delivery) sendToMatch(ctx context.Context, caller agentView, addr parsedAddress, m brokerMatch, text string, file *localpb.FileMessage, msgID string, budget sendBudget) error {
 	if m.Self {
-		return d.sendLocal(ctx, caller, addr, d.deps.Settings.LocalAlias(), text, msgID, budget.Deadline)
+		return d.sendLocal(ctx, caller, addr, d.deps.Settings.LocalAlias(), text, file, msgID, budget.Deadline)
 	}
 	addr.Alias = m.Alias
 	if d.toPeer == nil {
@@ -102,6 +142,7 @@ func (d *delivery) sendToMatch(ctx context.Context, caller agentView, addr parse
 		Addr:      addr,
 		MessageID: msgID,
 		Text:      text,
+		File:      file,
 		Budget:    budget,
 	})
 }
@@ -117,7 +158,7 @@ type selectedTarget struct {
 // sendAmongAliases handles a display address whose alias names several Brokers:
 // it selects the agents the agent part names among every Broker's visible
 // candidates and sends to the only one, or reports the ambiguity.
-func (d *delivery) sendAmongAliases(ctx context.Context, caller agentView, addr parsedAddress, given string, matches []brokerMatch, text, msgID string, budget sendBudget) error {
+func (d *delivery) sendAmongAliases(ctx context.Context, caller agentView, addr parsedAddress, given string, matches []brokerMatch, text string, file *localpb.FileMessage, msgID string, budget sendBudget) error {
 	d.waitForAliasRosters(ctx, matches, budget)
 
 	var sel []selectedTarget
@@ -194,7 +235,7 @@ func (d *delivery) sendAmongAliases(ctx context.Context, caller agentView, addr 
 	case 1:
 		s := sel[0]
 		if s.self {
-			return d.sendLocal(ctx, caller, addr, d.deps.Settings.LocalAlias(), text, msgID, budget.Deadline)
+			return d.sendLocal(ctx, caller, addr, d.deps.Settings.LocalAlias(), text, file, msgID, budget.Deadline)
 		}
 		addr.Alias = s.alias
 		if d.toPeer == nil {
@@ -206,6 +247,7 @@ func (d *delivery) sendAmongAliases(ctx context.Context, caller agentView, addr 
 			Addr:      addr,
 			MessageID: msgID,
 			Text:      text,
+			File:      file,
 			Budget:    budget,
 		})
 	default:
@@ -297,7 +339,7 @@ func uniqueAddressFunc(fp peerID) func(name, ref string, _ bool) string {
 	}
 }
 
-func (d *delivery) sendLocal(ctx context.Context, caller agentView, addr parsedAddress, alias, text, msgID string, deadline time.Time) error {
+func (d *delivery) sendLocal(ctx context.Context, caller agentView, addr parsedAddress, alias, text string, file *localpb.FileMessage, msgID string, deadline time.Time) error {
 	selfFP := d.deps.Brokers.Self()
 	all := d.deps.Agents.All()
 	cands := localCandidates(all,
@@ -321,6 +363,10 @@ func (d *delivery) sendLocal(ctx context.Context, caller agentView, addr parsedA
 		return notSent(localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE, "%s is no longer registered", name)
 	}
 
+	if file != nil {
+		return d.sendFileLocal(ctx, caller, target, name, file, msgID, deadline)
+	}
+
 	sig, ok := FormatSender(caller.Name, caller.Ref, alias, caller.RefMandatory, [32]byte(selfFP))
 	if !ok {
 		return notSent(localpb.ErrorCode_ERROR_CODE_INTERNAL, "cannot build a signature for %q", caller.Name)
@@ -338,11 +384,222 @@ func (d *delivery) sendLocal(ctx context.Context, caller agentView, addr parsedA
 	}
 }
 
+// sendFileLocal hands a file message to a local target after its checks, its
+// offer table work and the local file quota (REQ-file-transfer-114).
+func (d *delivery) sendFileLocal(ctx context.Context, caller, target agentView, name string, file *localpb.FileMessage, msgID string, deadline time.Time) error {
+	if ok, retryAfter := d.inbound.takeLocal(caller.ID, target.ID); !ok {
+		secs := inboundRetrySeconds(retryAfter)
+		unit := "seconds"
+		if secs == 1 {
+			unit = "second"
+		}
+		return notSent(localpb.ErrorCode_ERROR_CODE_QUOTA_EXCEEDED,
+			"%s is receiving too many messages from your Broker; try again in %d %s", name, secs, unit)
+	}
+
+	cleanup, err := d.prepareFileSend(caller, file, msgID, target.Address, localOfferSide, &target)
+	if err != nil {
+		return err
+	}
+	sig, ok := FormatSender(caller.Name, caller.Ref, d.deps.Settings.LocalAlias(), caller.RefMandatory, [32]byte(d.deps.Brokers.Self()))
+	if !ok {
+		if cleanup != nil {
+			cleanup()
+		}
+		return notSent(localpb.ErrorCode_ERROR_CODE_INTERNAL, "cannot build a signature for %q", caller.Name)
+	}
+	msg := fileHandoffMessage{
+		Sig:                 sig,
+		MessageID:           msgID,
+		File:                file,
+		SenderUniqueAddress: caller.Address,
+		SenderAllowed:       file.GetOffer() != nil,
+	}
+	switch d.writeFileInbox(ctx, deadline, target, msg) {
+	case written:
+		return nil
+	case uncertain:
+		if cleanup != nil {
+			cleanup()
+		}
+		return unknownResult("%s did not confirm the message; it may have been delivered", name)
+	case gone:
+		if cleanup != nil {
+			cleanup()
+		}
+		return notSent(localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE, "%s is no longer registered", name)
+	default:
+		if cleanup != nil {
+			cleanup()
+		}
+		return notSent(localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE, "%s did not accept the message", name)
+	}
+}
+
 func (d *delivery) messageID() string {
 	if d.deps.NewID != nil {
 		return d.deps.NewID()
 	}
 	return newMessageID()
+}
+
+// checkFileSend runs the offer check or the kind checks on a local agent's file
+// message and audits a refusal.
+func (d *delivery) checkFileSend(caller agentView, file *localpb.FileMessage) *Error {
+	var failed string
+	switch kind := file.GetKind().(type) {
+	case *localpb.FileMessage_Offer:
+		fp := d.selfFingerprintHex()
+		failed = offerCheck(file, offerCheckContext{
+			Fingerprint: fp,
+			URL:         offerURL(fp, file.GetOfferId()),
+			Filename:    kind.Offer.GetName(),
+			MediaType:   kind.Offer.GetMediaType(),
+		})
+	case nil:
+		failed = "kind"
+	default:
+		failed = kindCheck(file)
+	}
+	if failed == "" {
+		return nil
+	}
+	d.auditFileRefused(&caller, nil, nil, file.GetOfferId(), failed)
+	return notSent(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "file message has an invalid %s", failed)
+}
+
+// prepareFileSend runs the offer table work before a file message leaves: an
+// offer is admitted, and any other kind is applied to the entry it addresses.
+// The returned cleanup undoes an admitted offer whose delivery failed.
+func (d *delivery) prepareFileSend(caller agentView, file *localpb.FileMessage, msgID, otherUnique string, otherSide offerSide, localTarget *agentView) (cleanup func(), err *Error) {
+	if d.deps.Offers == nil {
+		return nil, notSent(localpb.ErrorCode_ERROR_CODE_INTERNAL, "the offer table is not wired")
+	}
+	now := d.now()
+	if offer := file.GetOffer(); offer != nil {
+		offersUntil := d.deps.Offers.offeredUntil(now, offer.GetExpiresInMs())
+		var targetID AgentID
+		if localTarget != nil {
+			targetID = AgentID(localTarget.ID)
+		}
+		key := offerKey{side: otherSide, sender: caller.ID, offerID: file.GetOfferId(), dir: outgoing}
+		entry := offerEntry{
+			key:          key,
+			local:        AgentID(caller.ID),
+			localAddress: caller.Address,
+			account:      caller.Account,
+			other:        otherUnique,
+			delivery:     offer.GetDelivery(),
+			size:         offer.GetSize(),
+			name:         offer.GetName(),
+			mediaType:    offer.GetMediaType(),
+			state:        offerStateOffered,
+			offeredAt:    now,
+			offersUntil:  offersUntil,
+			localTarget:  targetID,
+			pairedLocal:  targetID,
+			messageID:    msgID,
+		}
+		if aerr := d.deps.Offers.admit(entry, now); aerr != nil {
+			d.auditFileRefused(&caller, nil, localTarget, file.GetOfferId(), "offer_id")
+			return nil, notSent(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "offer id %s is already held", file.GetOfferId())
+		}
+		var inKey offerKey
+		if localTarget != nil {
+			inKey = offerKey{side: localOfferSide, sender: caller.ID, offerID: file.GetOfferId(), dir: incoming}
+			incoming := offerEntry{
+				key:          inKey,
+				local:        targetID,
+				localAddress: localTarget.Address,
+				account:      localTarget.Account,
+				other:        caller.Address,
+				delivery:     offer.GetDelivery(),
+				size:         offer.GetSize(),
+				name:         offer.GetName(),
+				mediaType:    offer.GetMediaType(),
+				state:        offerStateOffered,
+				offeredAt:    now,
+				offersUntil:  offersUntil,
+				pairedLocal:  AgentID(caller.ID),
+				messageID:    msgID,
+			}
+			if aerr := d.deps.Offers.admit(incoming, now); aerr != nil {
+				d.deps.Offers.discard(key, now)
+				d.auditFileRefused(&caller, nil, localTarget, file.GetOfferId(), "offer_id")
+				return nil, notSent(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "offer id %s is already held", file.GetOfferId())
+			}
+		}
+		return func() {
+			n := d.now()
+			d.deps.Offers.discard(key, n)
+			if localTarget != nil {
+				d.deps.Offers.discard(inKey, n)
+			}
+		}, nil
+	}
+
+	entry, ok := d.deps.Offers.entryFor(AgentID(caller.ID), file.GetOfferId())
+	if !ok {
+		d.auditFileRefused(&caller, nil, localTarget, file.GetOfferId(), "offer_id")
+		return nil, notSent(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "no open offer %s", file.GetOfferId())
+	}
+	if entry.other != otherUnique {
+		d.auditFileRefused(&caller, nil, localTarget, file.GetOfferId(), "to_address")
+		return nil, notSent(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "offer %s is not between these agents", file.GetOfferId())
+	}
+	if !kindSideCheck(file, *entry, true) {
+		d.auditFileRefused(&caller, nil, localTarget, file.GetOfferId(), "kind")
+		return nil, notSent(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "a %s may not be sent by this side of offer %s", fileKindType(file), file.GetOfferId())
+	}
+	if _, aerr := d.deps.Offers.apply(entry.key, file, entry.key.dir, now); aerr != nil {
+		d.auditFileRefused(&caller, nil, localTarget, file.GetOfferId(), offerRuleMember(aerr))
+		return nil, notSent(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "offer %s is not in the state this message answers", file.GetOfferId())
+	}
+	return nil, nil
+}
+
+// auditFileRefused records file_transfer_refused for a message this Broker
+// refused: a peer's message leaves actor and account empty and names the peer,
+// and a local agent's own message carries that agent as actor and account.
+func (d *delivery) auditFileRefused(caller *agentView, peer *peerID, target *agentView, offerID, failed string) {
+	if d.deps.Audit == nil {
+		return
+	}
+	e := config.Event{
+		Event:    config.EventFileTransferRefused,
+		MergeKey: "invalid_argument",
+		Detail:   fileRefusalDetail("invalid_argument", offerID, failed),
+	}
+	if peer != nil {
+		alias, _ := d.deps.Peers.Alias(*peer)
+		e.Peer = &config.PeerRef{Fingerprint: *peer, Alias: alias}
+		if target != nil {
+			e.Target = &config.TargetRef{Address: target.Address, Account: target.Account}
+		}
+	} else {
+		e.Actor = caller.Address
+		e.Account = caller.Account
+		e.Target = &config.TargetRef{Address: caller.Address, Account: caller.Account}
+	}
+	d.deps.Audit.Audit(e)
+}
+
+// selfFingerprintHex returns this Broker's fingerprint as 64 lowercase hex
+// digits, or the empty string when none is known.
+func (d *delivery) selfFingerprintHex() string {
+	if d.deps.Brokers == nil {
+		return ""
+	}
+	fp := d.deps.Brokers.Self()
+	return hex.EncodeToString(fp[:])
+}
+
+// now returns the delivery's clock.
+func (d *delivery) now() time.Time {
+	if d.deps.Clock != nil {
+		return d.deps.Clock()
+	}
+	return time.Now()
 }
 
 func (d *delivery) logSend(caller agentView, target, msgID string, err error, elapsed time.Duration) {

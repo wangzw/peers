@@ -176,6 +176,8 @@ func viewOf(s agentSnapshot) agentView {
 		Ref:              s.Ref,
 		RefPinned:        s.RefPinned,
 		RefMandatory:     s.RefMandatory,
+		Address:          s.UniqueAddress,
+		Account:          callerAccount(s.Caller),
 		UID:              s.Caller.UID,
 		NameOwnerUID:     s.NameOwnerUID,
 		NameOwned:        s.NameOwned,
@@ -249,6 +251,7 @@ func (deliveryAssembler) Assemble(_ context.Context, cfg ConfigSource, deps *Dep
 		Peers:        deps.Pairing,
 		Link:         linkAdapter{asm.Link},
 		Settings:     settings,
+		Audit:        cfg,
 		Reachability: tracker,
 		Roster:       roster,
 		Clock:        time.Now,
@@ -302,6 +305,7 @@ func (c *deliveryComponent) Start(_ context.Context, b *Broker) error {
 	c.agents.setBroker(b)
 	if c.delivery != nil {
 		c.delivery.deps.Brokers = brokerLookupAdapter{b: b}
+		c.delivery.deps.Offers = b.offers
 	}
 	// A target that leaves the table cannot receive another message; dropping
 	// its buckets keeps the quota table bounded.

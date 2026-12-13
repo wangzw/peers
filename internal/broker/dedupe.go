@@ -2,6 +2,7 @@ package broker
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -235,4 +236,116 @@ func (t *dedupeTable) len() int {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return len(t.entries)
+}
+
+// localDedupeKey identifies one file message a local agent sent, so a resend
+// under the same message id gets the stored outcome (I-03).
+type localDedupeKey struct {
+	agent     string
+	messageID string
+}
+
+// localDedupe stores the outcome of each file message a local agent sent within
+// send.dedupe_window. Its bounds mirror the peer-path table.
+type localDedupe struct {
+	mu       sync.Mutex
+	entries  map[localDedupeKey]*dedupeEntry
+	perAgent map[string]int
+	now      func() time.Time
+	window   func() time.Duration
+}
+
+func newLocalDedupe(now func() time.Time, window func() time.Duration) *localDedupe {
+	return &localDedupe{
+		entries:  make(map[localDedupeKey]*dedupeEntry),
+		perAgent: make(map[string]int),
+		now:      now,
+		window:   window,
+	}
+}
+
+// acquire returns the entry for k and whether the caller owns its processing; a
+// refused acquire returns a completed entry without storing it.
+func (t *localDedupe) acquire(k localDedupeKey) (e *dedupeEntry, owner bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	now := t.now()
+	if entry, ok := t.entries[k]; ok {
+		if entry.expires.IsZero() || entry.expires.After(now) {
+			return entry, false
+		}
+		t.deleteLocked(k)
+	}
+	t.sweepLocked(now)
+	if t.perAgent[k.agent] >= maxDedupeEntriesPerSource {
+		return quotaDedupeEntry(), false
+	}
+	if len(t.entries) >= maxDedupeEntries {
+		return fullDedupeEntry(), false
+	}
+	entry := &dedupeEntry{done: make(chan struct{})}
+	t.entries[k] = entry
+	t.perAgent[k.agent]++
+	return entry, true
+}
+
+// complete records r for e and closes its done channel; the processing owner
+// calls it once.
+func (t *localDedupe) complete(e *dedupeEntry, r *deliverpb.DeliverResult) {
+	t.mu.Lock()
+	e.result = r
+	e.expires = t.now().Add(t.window())
+	t.mu.Unlock()
+	close(e.done)
+}
+
+func (t *localDedupe) sweepLocked(now time.Time) {
+	seen := 0
+	for key, entry := range t.entries {
+		if seen == dedupeSweepPerAcquire {
+			return
+		}
+		seen++
+		if !entry.expires.IsZero() && !entry.expires.After(now) {
+			t.deleteLocked(key)
+		}
+	}
+}
+
+func (t *localDedupe) deleteLocked(k localDedupeKey) {
+	if _, ok := t.entries[k]; !ok {
+		return
+	}
+	delete(t.entries, k)
+	if n := t.perAgent[k.agent]; n > 1 {
+		t.perAgent[k.agent] = n - 1
+	} else {
+		delete(t.perAgent, k.agent)
+	}
+}
+
+// resultOfError stores a send's outcome as a delivery result.
+func resultOfError(err error) *deliverpb.DeliverResult {
+	if err == nil {
+		return deliveredRecord()
+	}
+	var e *Error
+	if errors.As(err, &e) {
+		return errorRecord(e)
+	}
+	return errorRecord(Errorf(localpb.ErrorCode_ERROR_CODE_INTERNAL, "%v", err))
+}
+
+// errorFromResult turns a stored outcome back into the send's error.
+func errorFromResult(res *deliverpb.DeliverResult) error {
+	switch r := res.GetResult().(type) {
+	case *deliverpb.DeliverResult_Delivered:
+		return nil
+	case *deliverpb.DeliverResult_Error:
+		if r.Error != nil {
+			return &Error{Code: r.Error.GetCode(), Message: r.Error.GetMessage()}
+		}
+	}
+	return unknownResult("the recorded result is unreadable")
 }

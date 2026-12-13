@@ -17,6 +17,15 @@ func (d *delivery) sendToPeer(ctx context.Context, r peerSend) error {
 	ctx, cancel := context.WithDeadline(ctx, r.Budget.Deadline)
 	defer cancel()
 
+	// A file offer's entry is admitted once the target is resolved; a failed
+	// delivery ends it again.
+	var cleanup func()
+	defer func() {
+		if cleanup != nil {
+			cleanup()
+		}
+	}()
+
 	role := d.deps.Peers.Role(r.Peer)
 	if role == pairing.RoleUnknown {
 		return notSent(localpb.ErrorCode_ERROR_CODE_NOT_FOUND, "no Broker is known as %q", r.Addr.Alias)
@@ -83,7 +92,7 @@ func (d *delivery) sendToPeer(ctx context.Context, r peerSend) error {
 					return d.deps.Topics.VisibleRemote(r.Caller.ID, r.Peer, m.Name, m.Ref)
 				},
 				uniqueAddressFunc(r.Peer))
-			_, perr := pickTarget(r.Addr, cands, remoteRefMatch, "on Broker "+alias)
+			idx, perr := pickTarget(r.Addr, cands, remoteRefMatch, "on Broker "+alias)
 			if perr != nil {
 				return perr
 			}
@@ -91,16 +100,28 @@ func (d *delivery) sendToPeer(ctx context.Context, r peerSend) error {
 				Name: r.Addr.Name,
 				Ref:  r.Addr.Ref,
 			}
+			if r.File != nil {
+				matched := cands[idx]
+				other := FormatUnique(matched.Name, matched.Ref, [32]byte(r.Peer))
+				var ferr *Error
+				cleanup, ferr = d.prepareFileSend(r.Caller, r.File, r.MessageID, other, offerSide(r.Peer.String()), nil)
+				if ferr != nil {
+					return ferr
+				}
+			}
 		}
 
 		f, err := encodeDeliverRequest(deliverRequest{
-			MessageID:  r.MessageID,
-			SenderName: r.Caller.Name,
-			SenderRef:  r.Caller.Ref,
-			TargetName: target.Name,
-			TargetRef:  target.Ref,
-			Remaining:  time.Until(r.Budget.Deadline),
-			Text:       r.Text,
+			MessageID:   r.MessageID,
+			SenderName:  r.Caller.Name,
+			SenderRef:   r.Caller.Ref,
+			TargetName:  target.Name,
+			TargetRef:   target.Ref,
+			Remaining:   time.Until(r.Budget.Deadline),
+			Text:        r.Text,
+			File:        r.File,
+			SenderID:    r.Caller.ID,
+			Fingerprint: d.selfFingerprintHex(),
 		})
 		if err != nil {
 			return notSent(localpb.ErrorCode_ERROR_CODE_INTERNAL, "cannot encode the delivery request: %v", err)
@@ -123,6 +144,7 @@ func (d *delivery) sendToPeer(ctx context.Context, r peerSend) error {
 				return unknownResult("unreadable reply from %s", alias)
 			}
 			if detail == nil {
+				cleanup = nil
 				return nil
 			}
 			return d.peerError(r.Peer, alias, detail)

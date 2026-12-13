@@ -461,3 +461,16 @@ func TestEphemeralRemovedEvent(t *testing.T) {
 		t.Fatalf("Detail = %q, want %q", e.Detail, want)
 	}
 }
+
+// TestFileRefusalDetail checks that a refusal's detail names the failed member
+// and handles a malformed offer id as fixed text.
+func TestFileRefusalDetail(t *testing.T) {
+	canonical := fileRefusalDetail("invalid_argument", checkOfferID, "name")
+	if !strings.Contains(canonical, "offer "+checkOfferID) || !strings.HasSuffix(canonical, "name") {
+		t.Fatalf("canonical detail = %q", canonical)
+	}
+	malformed := fileRefusalDetail("invalid_argument", "not-a-uuid", "offer_id")
+	if !strings.Contains(malformed, "malformed offer id") || strings.Contains(malformed, "not-a-uuid") {
+		t.Fatalf("malformed detail = %q", malformed)
+	}
+}

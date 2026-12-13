@@ -35,7 +35,13 @@ func (b *Broker) Send(ctx context.Context, req *localpb.SendRequest) (*localpb.S
 			"message delivery is not assembled"))
 	}
 
-	if err := b.deps.Delivery.sendWithin(ctx, viewOf(snap), req.GetToAddress(), req.GetMessage(), budget); err != nil {
+	text, file := req.GetMessage(), req.GetFile()
+	if (text == "") == (file == nil) {
+		return nil, toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT,
+			"a send carries a message or a file, not both, and not neither"))
+	}
+
+	if err := b.deps.Delivery.sendWithin(ctx, viewOf(snap), req.GetToAddress(), text, file, req.GetMessageId(), budget); err != nil {
 		return nil, toStatus(b.decoratePeerUnreachable(err, req.GetToAddress()))
 	}
 	return &localpb.SendResponse{}, nil

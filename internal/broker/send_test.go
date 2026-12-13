@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"github.com/wangzw/peers/internal/broker/deliverpb"
+	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/link"
 	"github.com/wangzw/peers/internal/pairing"
 	"github.com/wangzw/peers/internal/runlog"
 	"github.com/wangzw/peers/pkg/peers/envelope"
 	"github.com/wangzw/peers/pkg/peers/localpb"
+	"google.golang.org/protobuf/proto"
 	"log/slog"
 	"os"
 	"regexp"
@@ -116,6 +118,8 @@ func newSendFixture(t *testing.T, settings sendSettings, alias string) *sendFixt
 func (f *sendFixture) caller(name string) agentView {
 	f.next++
 	v := handTestAgent(name, fmt.Sprintf("caller-%s-%d", name, f.next), uint32(os.Geteuid()), nil)
+	v.Address = FormatUnique(v.Name, v.Ref, [32]byte(f.peers.self))
+	v.Account = "alice"
 	f.agents.put(v)
 	return v
 }
@@ -536,6 +540,8 @@ func TestSendLogsWithoutBody(t *testing.T) {
 func (f *sendFixture) addHandTarget(name string, h handoff) agentView {
 	f.next++
 	v := handTestAgent(name, fmt.Sprintf("target-%s-%d", name, f.next), uint32(os.Geteuid()), h)
+	v.Address = FormatUnique(v.Name, v.Ref, [32]byte(f.peers.self))
+	v.Account = "bob"
 	f.agents.put(v)
 	return v
 }
@@ -1690,4 +1696,372 @@ func TestSendDisplayAddressOverSharedAlias(t *testing.T) {
 			t.Fatalf("dispatches = %d, want 0", len(*calls))
 		}
 	})
+}
+
+// recordingAudit collects the audit records a test's Broker writes.
+type recordingAudit struct {
+	mu     sync.Mutex
+	events []config.Event
+}
+
+func (r *recordingAudit) Audit(e config.Event) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.events = append(r.events, e)
+}
+
+func (r *recordingAudit) Events() []config.Event {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]config.Event(nil), r.events...)
+}
+
+const fileSendMsgID = "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6b"
+
+// newFileSendFixture builds a send fixture with an offer table and a recording
+// audit sink.
+func newFileSendFixture(t *testing.T) (*sendFixture, *recordingAudit) {
+	t.Helper()
+	f := newSendFixture(t, defaultSendSettings(), "hostA")
+	audit := &recordingAudit{}
+	f.delivery.deps.Audit = audit
+	logger := slog.New(slog.NewJSONHandler(f.log, nil))
+	f.delivery.deps.Offers = newOfferTable(
+		func() time.Time { return time.Now() },
+		func() time.Duration { return 5 * time.Minute },
+		func() time.Duration { return 30 * time.Minute },
+		logger,
+		func(offerSide) string { return "direct" },
+	)
+	return f, audit
+}
+
+func (f *sendFixture) sendFile(caller agentView, to string, file *localpb.FileMessage, msgID string) error {
+	return f.delivery.sendWithin(context.Background(), caller, to, "", file, msgID,
+		f.delivery.budgetAt(context.Background(), time.Now()))
+}
+
+// TestSendFileLocalOffer checks that an offer reaches the target as a file
+// delivery and admits one entry per direction.
+func TestSendFileLocalOffer(t *testing.T) {
+	f, audit := newFileSendFixture(t)
+	sender := f.addHandTarget("api-worker", newScriptedHandoff())
+	targetHand := newScriptedHandoff()
+	target := f.addHandTarget("frontend", targetHand)
+	f.share(sender.ID, "t1")
+	f.share(target.ID, "t1")
+
+	offer := fullOffer("11111111-2222-4333-8444-555555555555")
+	if err := f.sendFile(sender, "frontend@hostA", offer, fileSendMsgID); err != nil {
+		t.Fatalf("sendFile: %v", err)
+	}
+	calls := targetHand.FileCalls()
+	if len(calls) != 1 {
+		t.Fatalf("target took %d file hand-offs, want 1", len(calls))
+	}
+	got := calls[0].Msg
+	if !proto.Equal(got.File, offer) {
+		t.Fatalf("delivery file = %v, want the offer", got.File)
+	}
+	if got.SenderUniqueAddress != sender.Address {
+		t.Fatalf("sender unique address = %q, want %q", got.SenderUniqueAddress, sender.Address)
+	}
+	if !got.SenderAllowed {
+		t.Fatal("sender_allowed is false on an offer")
+	}
+	if len(audit.Events()) != 0 {
+		t.Fatalf("a valid offer wrote %d audit records", len(audit.Events()))
+	}
+	out, ok := f.delivery.deps.Offers.entryFor(AgentID(sender.ID), offer.GetOfferId())
+	if !ok || out.key.dir != outgoing {
+		t.Fatalf("no outgoing entry for the sender: %v %v", out, ok)
+	}
+	in, ok := f.delivery.deps.Offers.entryFor(AgentID(target.ID), offer.GetOfferId())
+	if !ok || in.key.dir != incoming {
+		t.Fatalf("no incoming entry for the target: %v %v", in, ok)
+	}
+}
+
+// TestSendFileLocalAcceptAndResult checks that a local accept moves both entries
+// and a result ends both.
+func TestSendFileLocalAcceptAndResult(t *testing.T) {
+	f, _ := newFileSendFixture(t)
+	offerer := f.addHandTarget("api-worker", newScriptedHandoff())
+	receiver := f.addHandTarget("frontend", newScriptedHandoff())
+	f.share(offerer.ID, "t1")
+	f.share(receiver.ID, "t1")
+
+	id := "11111111-2222-4333-8444-555555555555"
+	if err := f.sendFile(offerer, "frontend@hostA", fullOffer(id), fileSendMsgID); err != nil {
+		t.Fatalf("offer: %v", err)
+	}
+	accept := acceptMsg(id)
+	if err := f.sendFile(receiver, "api-worker@hostA", accept, "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6c"); err != nil {
+		t.Fatalf("accept: %v", err)
+	}
+	out, ok := f.delivery.deps.Offers.entryFor(AgentID(offerer.ID), id)
+	if !ok || out.state != offerStateAccepted {
+		t.Fatalf("the offering entry after accept = %v %v", out, ok)
+	}
+	result := resultMsg(id, "completed", "")
+	if err := f.sendFile(receiver, "api-worker@hostA", result, "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6d"); err != nil {
+		t.Fatalf("result: %v", err)
+	}
+	if _, ok := f.delivery.deps.Offers.entryFor(AgentID(offerer.ID), id); ok {
+		t.Fatal("the offering entry survived the result")
+	}
+	if _, ok := f.delivery.deps.Offers.entryFor(AgentID(receiver.ID), id); ok {
+		t.Fatal("the receiving entry survived the result")
+	}
+	if got := bytes.Count(f.log.Bytes(), []byte(EvFileTransferFinished)); got != 1 {
+		t.Fatalf("a local transfer wrote %d run log lines, want 1", got)
+	}
+}
+
+// TestSendFileCheckFailureAudited checks that a malformed offer is refused with
+// invalid_argument, audited, and never handed over.
+func TestSendFileCheckFailureAudited(t *testing.T) {
+	f, audit := newFileSendFixture(t)
+	sender := f.addHandTarget("api-worker", newScriptedHandoff())
+	hand := newScriptedHandoff()
+	target := f.addHandTarget("frontend", hand)
+	f.share(sender.ID, "t1")
+	f.share(target.ID, "t1")
+
+	bad := fullOffer("11111111-2222-4333-8444-555555555555")
+	bad.GetOffer().Name = "a/b"
+	bad.GetOffer().Path = "/x/a/b"
+	err := f.sendFile(sender, "frontend@hostA", bad, fileSendMsgID)
+	if err == nil {
+		t.Fatal("a malformed offer was sent")
+	}
+	if e, ok := err.(*Error); !ok || e.Code != localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT {
+		t.Fatalf("error = %v, want invalid_argument", err)
+	}
+	if len(hand.FileCalls()) != 0 {
+		t.Fatal("a malformed offer reached the target")
+	}
+	events := audit.Events()
+	if len(events) != 1 {
+		t.Fatalf("audit events = %d, want 1", len(events))
+	}
+	ev := events[0]
+	if ev.Event != config.EventFileTransferRefused || ev.Actor != sender.Address || ev.Target == nil || ev.Target.Address != sender.Address {
+		t.Fatalf("audit record = %+v", ev)
+	}
+	if !strings.Contains(ev.Detail, "name") || strings.Contains(ev.Detail, "a/b") {
+		t.Fatalf("detail = %q, want the member name and not its value", ev.Detail)
+	}
+	if ev.MergeKey != "invalid_argument" {
+		t.Fatalf("merge key = %q, want invalid_argument", ev.MergeKey)
+	}
+}
+
+// TestSendFileLocalQuota checks REQ-file-transfer-114: beyond the per-pair
+// bucket the sending agent gets quota_exceeded, and a third agent still reaches
+// the target.
+func TestSendFileLocalQuota(t *testing.T) {
+	f, _ := newFileSendFixture(t)
+	sender := f.addHandTarget("api-worker", newScriptedHandoff())
+	third := f.addHandTarget("worker-3", newScriptedHandoff())
+	target := f.addHandTarget("frontend", newScriptedHandoff())
+	for _, a := range []agentView{sender, third, target} {
+		f.share(a.ID, "t1")
+	}
+	offerID := func(i int) string { return fmt.Sprintf("11111111-2222-4333-8444-%012x", i) }
+	msgID := func(i int) string { return fmt.Sprintf("3f2a1c4e-5b6d-4e8f-9a0b-%012x", i) }
+	for i := 0; i < inboundLimitBurst; i++ {
+		if err := f.sendFile(sender, "frontend@hostA", fullOffer(offerID(i)), msgID(i)); err != nil {
+			t.Fatalf("send %d: %v", i, err)
+		}
+	}
+	err := f.sendFile(sender, "frontend@hostA", fullOffer(offerID(99)), msgID(99))
+	if e, ok := err.(*Error); !ok || e.Code != localpb.ErrorCode_ERROR_CODE_QUOTA_EXCEEDED {
+		t.Fatalf("the 11th offer = %v, want quota_exceeded", err)
+	}
+	if err := f.sendFile(third, "frontend@hostA", fullOffer(offerID(100)), msgID(100)); err != nil {
+		t.Fatalf("a third agent's offer was refused: %v", err)
+	}
+}
+
+// TestSendFileToPeerBody checks that a file Send to a peer carries the I-22 body
+// and the offer's sender_id.
+func TestSendFileToPeerBody(t *testing.T) {
+	f := newSendPeerFixture(t, pairing.RoleDialer)
+	f.net.setUp(f.self, f.peer, true)
+	f.delivery.deps.Offers = newOfferTable(
+		func() time.Time { return time.Now() },
+		func() time.Duration { return 5 * time.Minute },
+		func() time.Duration { return 30 * time.Minute },
+		nil,
+		func(offerSide) string { return "direct" },
+	)
+	caller := f.caller("api-worker", "aaaaaa")
+	caller.Address = FormatUnique(caller.Name, caller.Ref, [32]byte(f.self))
+	f.share(caller.ID, "t1")
+	f.member(remoteMember{Name: "frontend", Ref: "bbbbbb"}, "t1")
+
+	var got *deliverRequest
+	f.handle(func(_ context.Context, _ peerID, fr link.Frame) link.Frame {
+		req, err := decodeDeliverRequest(fr)
+		if err != nil {
+			t.Errorf("the receiver could not decode the file request: %v", err)
+			return encodeDeliverResult(err)
+		}
+		got = &req
+		return encodeDeliverResult(nil)
+	})
+
+	offer := fullOffer("11111111-2222-4333-8444-555555555555")
+	now := time.Now()
+	err := f.delivery.sendToPeer(context.Background(), peerSend{
+		Caller:    caller,
+		Peer:      f.peer,
+		Addr:      parsedAddress{Name: "frontend", Alias: "hostB"},
+		MessageID: sendPeerMsgID,
+		File:      offer,
+		Budget:    sendBudget{Start: now, Deadline: now.Add(f.settings.Send().RequestTimeout)},
+	})
+	if err != nil {
+		t.Fatalf("sendToPeer: %v", err)
+	}
+	if got == nil || got.File == nil {
+		t.Fatalf("the peer decoded no file message: %v", got)
+	}
+	if !proto.Equal(got.File, offer) {
+		t.Fatalf("decoded file = %v, want the offer", got.File)
+	}
+	if got.SenderID != caller.ID {
+		t.Fatalf("sender_id = %q, want %q", got.SenderID, caller.ID)
+	}
+	if self := f.delivery.selfFingerprintHex(); got.FileURL != offerURL(self, offer.GetOfferId()) {
+		t.Fatalf("offer url = %q, want %q", got.FileURL, offerURL(self, offer.GetOfferId()))
+	}
+	if _, ok := f.delivery.deps.Offers.entryFor(AgentID(caller.ID), offer.GetOfferId()); !ok {
+		t.Fatal("the outgoing entry was not admitted")
+	}
+}
+
+// TestSendFileResendSameMessageID checks that a resend under the same message id
+// gets the first outcome and reaches the receiver once.
+func TestSendFileResendSameMessageID(t *testing.T) {
+	f, audit := newFileSendFixture(t)
+	sender := f.addHandTarget("api-worker", newScriptedHandoff())
+	hand := newScriptedHandoff()
+	target := f.addHandTarget("frontend", hand)
+	f.share(sender.ID, "t1")
+	f.share(target.ID, "t1")
+
+	offer := fullOffer("11111111-2222-4333-8444-555555555555")
+	if err := f.sendFile(sender, "frontend@hostA", offer, fileSendMsgID); err != nil {
+		t.Fatalf("first send: %v", err)
+	}
+	if err := f.sendFile(sender, "frontend@hostA", offer, fileSendMsgID); err != nil {
+		t.Fatalf("resend: %v", err)
+	}
+	if len(hand.FileCalls()) != 1 {
+		t.Fatalf("resend reached the target %d times, want 1", len(hand.FileCalls()))
+	}
+	if len(audit.Events()) != 0 {
+		t.Fatalf("a resend wrote %d audit records", len(audit.Events()))
+	}
+}
+
+// TestSendFileOfferIDUnderOtherMessageID checks that reusing an offer id under
+// another message id is refused and audited.
+func TestSendFileOfferIDUnderOtherMessageID(t *testing.T) {
+	f, audit := newFileSendFixture(t)
+	sender := f.addHandTarget("api-worker", newScriptedHandoff())
+	hand := newScriptedHandoff()
+	target := f.addHandTarget("frontend", hand)
+	f.share(sender.ID, "t1")
+	f.share(target.ID, "t1")
+
+	offer := fullOffer("11111111-2222-4333-8444-555555555555")
+	if err := f.sendFile(sender, "frontend@hostA", offer, fileSendMsgID); err != nil {
+		t.Fatalf("first send: %v", err)
+	}
+	err := f.sendFile(sender, "frontend@hostA", offer, "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6c")
+	if e, ok := err.(*Error); !ok || e.Code != localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT {
+		t.Fatalf("reuse under another message id = %v, want invalid_argument", err)
+	}
+	if len(hand.FileCalls()) != 1 {
+		t.Fatalf("the refused reuse reached the target")
+	}
+	events := audit.Events()
+	if len(events) != 1 || !strings.Contains(events[0].Detail, "offer_id") {
+		t.Fatalf("audit records = %+v", events)
+	}
+}
+
+// TestSendFileMalformedMessageID checks that a message id that is not a canonical
+// UUID is refused.
+func TestSendFileMalformedMessageID(t *testing.T) {
+	f, _ := newFileSendFixture(t)
+	sender := f.addHandTarget("api-worker", newScriptedHandoff())
+	hand := newScriptedHandoff()
+	target := f.addHandTarget("frontend", hand)
+	f.share(sender.ID, "t1")
+	f.share(target.ID, "t1")
+	err := f.sendFile(sender, "frontend@hostA", fullOffer("11111111-2222-4333-8444-555555555555"), "not-a-uuid")
+	if e, ok := err.(*Error); !ok || e.Code != localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT {
+		t.Fatalf("malformed message id = %v, want invalid_argument", err)
+	}
+	if len(hand.FileCalls()) != 0 {
+		t.Fatal("a malformed message id reached the target")
+	}
+}
+
+// TestSendFileResendAfterEndedOffer checks that a resend of a file message whose
+// offer has ended gets the stored outcome and is not delivered or audited again.
+func TestSendFileResendAfterEndedOffer(t *testing.T) {
+	f, audit := newFileSendFixture(t)
+	offerer := f.addHandTarget("api-worker", newScriptedHandoff())
+	receiver := f.addHandTarget("frontend", newScriptedHandoff())
+	f.share(offerer.ID, "t1")
+	f.share(receiver.ID, "t1")
+
+	id := "11111111-2222-4333-8444-555555555555"
+	offer := fullOffer(id)
+	if err := f.sendFile(offerer, "frontend@hostA", offer, fileSendMsgID); err != nil {
+		t.Fatalf("offer: %v", err)
+	}
+	if err := f.sendFile(receiver, "api-worker@hostA", acceptMsg(id), "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6c"); err != nil {
+		t.Fatalf("accept: %v", err)
+	}
+	content := &localpb.FileMessage{OfferId: id, Kind: &localpb.FileMessage_Content{Content: &localpb.FileContent{
+		Token: make([]byte, 32), Raw: make([]byte, 512), Name: "report.bin", MediaType: "application/octet-stream",
+	}}}
+	contentID := "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6d"
+	if err := f.sendFile(offerer, "frontend@hostA", content, contentID); err != nil {
+		t.Fatalf("content: %v", err)
+	}
+	if err := f.sendFile(receiver, "api-worker@hostA", resultMsg(id, "completed", ""), "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6e"); err != nil {
+		t.Fatalf("result: %v", err)
+	}
+	if _, ok := f.delivery.deps.Offers.entryFor(AgentID(offerer.ID), id); ok {
+		t.Fatal("the offering entry survived the result")
+	}
+	if err := f.sendFile(offerer, "frontend@hostA", content, contentID); err != nil {
+		t.Fatalf("resend after the offer ended: %v", err)
+	}
+	if len(audit.Events()) != 0 {
+		t.Fatalf("the resend wrote %d audit records", len(audit.Events()))
+	}
+}
+
+// TestSendFileExclusiveWithText checks that a send carries a message or a file,
+// not both.
+func TestSendFileExclusiveWithText(t *testing.T) {
+	f, _ := newFileSendFixture(t)
+	sender := f.addHandTarget("api-worker", newScriptedHandoff())
+	target := f.addHandTarget("frontend", newScriptedHandoff())
+	f.share(sender.ID, "t1")
+	f.share(target.ID, "t1")
+	err := f.delivery.sendWithin(context.Background(), sender, "frontend@hostA", "hello",
+		fullOffer("11111111-2222-4333-8444-555555555555"), fileSendMsgID,
+		f.delivery.budgetAt(context.Background(), time.Now()))
+	if e, ok := err.(*Error); !ok || e.Code != localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT {
+		t.Fatalf("both message and file = %v, want invalid_argument", err)
+	}
 }

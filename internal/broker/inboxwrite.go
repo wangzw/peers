@@ -22,6 +22,25 @@ const (
 )
 
 func (d *delivery) writeInbox(ctx context.Context, deadline time.Time, target agentView, sig, text, msgID string) writeOutcome {
+	return d.writeWith(ctx, deadline, func(opCtx context.Context, timeout time.Duration) handResult {
+		return target.Hand.Hand(opCtx, sig, text, msgID, timeout)
+	})
+}
+
+// writeFileInbox hands a file message to target, retrying like writeInbox. An
+// adapter that cannot take a file message is not written.
+func (d *delivery) writeFileInbox(ctx context.Context, deadline time.Time, target agentView, msg fileHandoffMessage) writeOutcome {
+	fh, ok := target.Hand.(fileHandoff)
+	if !ok {
+		return notWritten
+	}
+	return d.writeWith(ctx, deadline, func(opCtx context.Context, timeout time.Duration) handResult {
+		return fh.HandFile(opCtx, msg, timeout)
+	})
+}
+
+// writeWith runs the inbox retry loop around one hand-off attempt.
+func (d *delivery) writeWith(ctx context.Context, deadline time.Time, hand func(context.Context, time.Duration) handResult) writeOutcome {
 	settings := d.deps.Settings.Send()
 
 	for attempt := 0; attempt <= settings.InboxRetries; attempt++ {
@@ -31,7 +50,7 @@ func (d *delivery) writeInbox(ctx context.Context, deadline time.Time, target ag
 		}
 
 		opCtx, cancel := context.WithDeadline(ctx, deadline)
-		outcome := target.Hand.Hand(opCtx, sig, text, msgID, min(settings.InboxTimeout, remaining))
+		outcome := hand(opCtx, min(settings.InboxTimeout, remaining))
 		cancel()
 		switch outcome {
 		case handWritten:
