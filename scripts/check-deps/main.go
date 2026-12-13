@@ -60,6 +60,7 @@ const peerstestNode = "peerstest"
 const (
 	sdkPkg       = modulePath + "/pkg/peers"
 	localpbPkg   = modulePath + "/pkg/peers/localpb"
+	envelopePkg  = modulePath + "/pkg/peers/envelope"
 	peerstestPkg = modulePath + "/pkg/peers/peerstest"
 	transferPkg  = modulePath + "/pkg/peers/internal/transfer"
 )
@@ -325,10 +326,10 @@ func checkImport(importer, from string, pkgImport bool, imported string, isTest 
 }
 
 // checkTransferImport reports whether the transfer engine may import imported:
-// among project packages only itself and localpb, and peerstest from its test
-// files.
+// among project packages only itself, localpb and envelope, and peerstest from
+// its test files.
 func checkTransferImport(imported string, isTest bool) []string {
-	if imported == transferPkg || imported == localpbPkg {
+	if imported == transferPkg || imported == localpbPkg || imported == envelopePkg {
 		return nil
 	}
 	if isTest && imported == peerstestPkg {
@@ -338,8 +339,8 @@ func checkTransferImport(imported string, isTest bool) []string {
 		return nil
 	}
 	return []string{fmt.Sprintf(
-		"%s imports %s: the file-transfer engine imports no project package other than %s, and peerstest from its tests",
-		transferPkg, imported, localpbPkg)}
+		"%s imports %s: the file-transfer engine imports no project package other than %s or %s, and peerstest from its tests",
+		transferPkg, imported, localpbPkg, envelopePkg)}
 }
 
 // checkEdge reports whether from may import to. A package may always import
