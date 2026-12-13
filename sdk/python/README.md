@@ -52,4 +52,4 @@ unstable: an incompatible change is allowed only in a minor release.
 
 ## Documentation
 
-The guides live at <https://wangzw.github.io/peers/>.
+The guides live at <https://peers.zhanwei.wang/docs/guides/>.

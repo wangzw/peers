@@ -167,7 +167,7 @@ SDK 的 API 不稳定：不兼容的改动只允许出现在次版本发布里�
 
 ## 平台
 
-SDK 在 Node.js 22 或更高版本上运行，支持 Linux 与 macOS、x64 与 arm64，Linux 上依赖 glibc。它不支持其他 JavaScript 运行时，也不支持其他操作系统；npm 会拒绝在包没有声明的平台上安装。原生插件为 `linux-x64`、`linux-arm64`、`darwin-x64` 和 `darwin-arm64` 预编译；在没有预编译插件的平台上导入包会抛出错误，并指出平台和架构。
+SDK 在 Node.js 22 或更高版本上运行，支持 Linux 与 macOS、x64 与 arm64，Linux 上依赖 glibc 2.35 或更新版本。它不支持其他 JavaScript 运行时，也不支持其他操作系统；npm 会拒绝在包没有声明的平台上安装。原生插件为 `linux-x64`、`linux-arm64`、`darwin-x64` 和 `darwin-arm64` 预编译；在没有预编译插件的平台上导入包会抛出错误，并指出平台和架构。
 
 ## 完整示例
 

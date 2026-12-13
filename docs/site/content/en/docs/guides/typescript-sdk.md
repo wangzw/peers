@@ -167,7 +167,7 @@ The protocol is more stable. The SDK and the Broker exchange the local interface
 
 ## Platforms
 
-The SDK runs on Node.js 22 or later, on Linux and macOS, on x64 and arm64, and against glibc on Linux. It runs on no other JavaScript runtime and no other operating system, and npm refuses an install on a platform the package does not declare. The addon is prebuilt for `linux-x64`, `linux-arm64`, `darwin-x64` and `darwin-arm64`; importing the package on a platform without a prebuild throws an error naming the platform and architecture.
+The SDK runs on Node.js 22 or later, on Linux and macOS, on x64 and arm64, and against glibc 2.35 or later on Linux. It runs on no other JavaScript runtime and no other operating system, and npm refuses an install on a platform the package does not declare. The addon is prebuilt for `linux-x64`, `linux-arm64`, `darwin-x64` and `darwin-arm64`; importing the package on a platform without a prebuild throws an error naming the platform and architecture.
 
 ## A complete example
 
