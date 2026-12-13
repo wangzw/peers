@@ -6,10 +6,10 @@ import {
   isWithin,
   isValidUtf8,
   memberValue,
-  quoteUntrusted,
   replaceInvalid,
   utf8,
 } from "../../src/transfer/bytes.js";
+import { quoteUntrusted } from "../../src/transfer/notice.js";
 
 describe("replaceInvalid", () => {
   it("writes one U+FFFD for each invalid byte, not for a whole subpart", () => {

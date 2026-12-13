@@ -17,6 +17,7 @@ import {
   type NoticeSource,
   type NoticeTransfer,
 } from "../../src/transfer/notice.js";
+import { replaceInvalid } from "../../src/transfer/bytes.js";
 
 interface QuotingVector {
   name: string;
@@ -41,6 +42,10 @@ describe("quoteUntrusted and quoteUntrustedMax", () => {
       const input = Buffer.from(vector.input_hex, "hex");
       const got = quoteUntrustedMax(input, vector.max);
       expect(`${vector.name}: ${hex(got)}`).toBe(`${vector.name}: ${vector.output_hex}`);
+      const text = replaceInvalid(input);
+      expect(`${vector.name} (string): ${hex(quoteUntrustedMax(text, vector.max))}`).toBe(
+        `${vector.name} (string): ${vector.output_hex}`,
+      );
     }
   });
 

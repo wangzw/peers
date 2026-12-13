@@ -19,7 +19,8 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 
 import { AuditEventKind } from "../gen/pkg/peers/localpb/local_pb.js";
 import { nativeFileFunctions, type FileFunctions } from "../native.js";
-import { cutUtf8, foldCase, isWithin, quoteUntrusted, replaceInvalid, utf8 } from "./bytes.js";
+import { cutUtf8, foldCase, isWithin, replaceInvalid, utf8 } from "./bytes.js";
+import { quoteUntrusted } from "./notice.js";
 import { expandPolicyEntries, resolveEntry } from "./neverSend.js";
 import { PART_PREFIX, Part, randomId } from "./part.js";
 import { causeForErrno, systemCause } from "./systemError.js";
