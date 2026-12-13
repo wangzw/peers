@@ -736,14 +736,15 @@ func pairRuns(sender, receiver *language, mode string) ([]pairRun, error) {
 }
 
 // TestConformanceRunner checks the runner itself: the two variables, the
-// release-binary check, the runtime lines, a driver that writes a non-JSON
-// line, the image's TypeScript parts, the TypeScript language entry and its
-// build, and a smoke scenario in which two drivers register and one sends to
-// the other.
+// prebuilt inputs, the release-binary check, the runtime lines, a driver that
+// writes a non-JSON line, the image's TypeScript parts, the TypeScript language
+// entry and its build, and a smoke scenario in which two drivers register and
+// one sends to the other.
 func TestConformanceRunner(t *testing.T) {
 	t.Run("mode", testSelectMode)
 	t.Run("languages", testSelectLanguages)
 	t.Run("prebuilt wheel", testPrebuiltWheel)
+	t.Run("prebuilt tarball", testPrebuiltTarball)
 	t.Run("release binary", testCheckReleaseBinary)
 	t.Run("go build info", testGoBuildInfo)
 	t.Run("runtime lines", testRuntimeLines)
@@ -758,6 +759,7 @@ func TestConformanceRunner(t *testing.T) {
 	t.Run("typescript non-JSON line", testTypeScriptNonJSON)
 	t.Run("typescript build failure", testTypeScriptBuildFailure)
 	t.Run("typescript tarball refused", testTypeScriptTarballRefused)
+	t.Run("typescript prebuilt tarball refused", testTypeScriptPrebuiltTarballRefused)
 	t.Run("smoke", testRunnerSmoke)
 }
 

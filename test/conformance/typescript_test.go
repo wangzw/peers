@@ -28,10 +28,11 @@ import (
 // under the program root, which the image gives the conformance account. A
 // scenario container receives the program directory at containerTypeScriptProgram.
 const (
-	containerTypeScriptSource  = programRoot + "/typescript-src"
-	containerTypeScriptProgram = programRoot + "/typescript"
-	containerNode22            = "/opt/node22"
-	containerNode24            = "/opt/node24"
+	containerTypeScriptSource   = programRoot + "/typescript-src"
+	containerTypeScriptProgram  = programRoot + "/typescript"
+	containerTypeScriptTarballs = programRoot + "/tarballs"
+	containerNode22             = "/opt/node22"
+	containerNode24             = "/opt/node24"
 )
 
 // typeScriptProgramManifest is the package.json the suite writes into the
@@ -98,11 +99,57 @@ func buildTypeScript(tb testing.TB, b buildRequest) (string, error) {
 	return buildTypeScriptContainer(tb, source)
 }
 
+// checkPrebuiltTarball refuses a CONFORMANCE_TYPESCRIPT_TARBALL value that is
+// not an absolute path to a wangzw-peers npm tarball, before any scenario runs.
+func checkPrebuiltTarball(value string) error {
+	if value == "" {
+		return nil
+	}
+	if !filepath.IsAbs(value) {
+		return fmt.Errorf("CONFORMANCE_TYPESCRIPT_TARBALL=%q is not an absolute path", value)
+	}
+	info, err := os.Stat(value)
+	if err != nil {
+		return fmt.Errorf("CONFORMANCE_TYPESCRIPT_TARBALL=%q: %w", value, err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("CONFORMANCE_TYPESCRIPT_TARBALL=%q is not a regular file", value)
+	}
+	name := filepath.Base(value)
+	if !strings.HasPrefix(name, "wangzw-peers-") || !strings.HasSuffix(name, ".tgz") {
+		return fmt.Errorf("CONFORMANCE_TYPESCRIPT_TARBALL=%q is not a wangzw-peers-*.tgz file", value)
+	}
+	return nil
+}
+
+// prebuiltTypeScriptTarball returns the CONFORMANCE_TYPESCRIPT_TARBALL path,
+// empty when it is unset, after checking that its archive holds no test hook.
+func prebuiltTypeScriptTarball() (string, error) {
+	value := os.Getenv("CONFORMANCE_TYPESCRIPT_TARBALL")
+	if value == "" {
+		return "", nil
+	}
+	data, err := os.ReadFile(value)
+	if err != nil {
+		return "", fmt.Errorf("reading CONFORMANCE_TYPESCRIPT_TARBALL=%q: %w", value, err)
+	}
+	if err := checkTypeScriptTarball(filepath.Base(value), data); err != nil {
+		return "", err
+	}
+	return value, nil
+}
+
 // buildTypeScriptContainer builds the addon once and the npm tarball in a
 // build container started from the run's image, with no network, installs the
 // tarball into a program directory there, compiles the driver against the
-// installed declarations, and copies the program directory out.
+// installed declarations, and copies the program directory out. With
+// CONFORMANCE_TYPESCRIPT_TARBALL set it installs that tarball instead of
+// building and packing one.
 func buildTypeScriptContainer(tb testing.TB, source string) (string, error) {
+	prebuilt, err := prebuiltTypeScriptTarball()
+	if err != nil {
+		return "", err
+	}
 	image := conformanceImage(tb)
 	dir, err := newRunDir("conformance-typescript-")
 	if err != nil {
@@ -133,30 +180,40 @@ func buildTypeScriptContainer(tb testing.TB, source string) (string, error) {
 	if out, err := typeScriptExec(containerID, containerTypeScriptSource, env, "npm", "ci", "--offline", "--ignore-scripts"); err != nil {
 		return "", fmt.Errorf("npm ci of the TypeScript SDK: %w\n%s", err, out)
 	}
-	tb.Logf("typescript: npm run build:addon with npm_config_nodedir=%s", containerNode22)
-	addonEnv := append(append([]string(nil), env...), "npm_config_nodedir="+containerNode22)
-	if out, err := typeScriptExec(containerID, containerTypeScriptSource, addonEnv, "npm", "run", "build:addon"); err != nil {
-		return "", fmt.Errorf("building the TypeScript SDK's addon: %w\n%s", err, out)
-	}
-	tb.Logf("typescript: npm pack")
-	if out, err := typeScriptExec(containerID, containerTypeScriptSource, env, "npm", "pack"); err != nil {
-		return "", fmt.Errorf("packing the TypeScript SDK: %w\n%s", err, out)
-	}
-
-	tarball, err := findTypeScriptTarballInContainer(containerID)
-	if err != nil {
-		return "", err
-	}
-	outTarball := filepath.Join(dir, filepath.Base(tarball))
-	if out, err := exec.Command("docker", "cp", containerID+":"+tarball, outTarball).CombinedOutput(); err != nil {
-		return "", fmt.Errorf("copying the TypeScript tarball out: %w\n%s", err, out)
-	}
-	data, err := os.ReadFile(outTarball)
-	if err != nil {
-		return "", fmt.Errorf("reading the TypeScript tarball: %w", err)
-	}
-	if err := checkTypeScriptTarball(filepath.Base(outTarball), data); err != nil {
-		return "", err
+	var tarball string
+	if prebuilt == "" {
+		tb.Logf("typescript: npm run build:addon with npm_config_nodedir=%s", containerNode22)
+		addonEnv := append(append([]string(nil), env...), "npm_config_nodedir="+containerNode22)
+		if out, err := typeScriptExec(containerID, containerTypeScriptSource, addonEnv, "npm", "run", "build:addon"); err != nil {
+			return "", fmt.Errorf("building the TypeScript SDK's addon: %w\n%s", err, out)
+		}
+		tb.Logf("typescript: npm pack")
+		if out, err := typeScriptExec(containerID, containerTypeScriptSource, env, "npm", "pack"); err != nil {
+			return "", fmt.Errorf("packing the TypeScript SDK: %w\n%s", err, out)
+		}
+		tarball, err = findTypeScriptTarballInContainer(containerID)
+		if err != nil {
+			return "", err
+		}
+		outTarball := filepath.Join(dir, filepath.Base(tarball))
+		if out, err := exec.Command("docker", "cp", containerID+":"+tarball, outTarball).CombinedOutput(); err != nil {
+			return "", fmt.Errorf("copying the TypeScript tarball out: %w\n%s", err, out)
+		}
+		data, err := os.ReadFile(outTarball)
+		if err != nil {
+			return "", fmt.Errorf("reading the TypeScript tarball: %w", err)
+		}
+		if err := checkTypeScriptTarball(filepath.Base(outTarball), data); err != nil {
+			return "", err
+		}
+	} else {
+		if out, err := typeScriptExec(containerID, "", nil, "mkdir", "-p", containerTypeScriptTarballs); err != nil {
+			return "", fmt.Errorf("creating the TypeScript tarball directory: %w\n%s", err, out)
+		}
+		tarball = containerTypeScriptTarballs + "/" + filepath.Base(prebuilt)
+		if out, err := exec.Command("docker", "cp", prebuilt, containerID+":"+tarball).CombinedOutput(); err != nil {
+			return "", fmt.Errorf("copying the prebuilt TypeScript tarball into the build container: %w\n%s", err, out)
+		}
 	}
 
 	if out, err := typeScriptExec(containerID, "", nil, "mkdir", "-p", containerTypeScriptProgram); err != nil {
@@ -206,9 +263,14 @@ func buildTypeScriptContainer(tb testing.TB, source string) (string, error) {
 // buildTypeScriptHost runs the container build's steps on the host, offline
 // from the npm cache make sdk-deps fills, with the host's node and its own
 // headers. A step that needs the network fails the TypeScript scenarios with
-// its output, and the program directory is scanned for Go's build-info magic as
-// in the container mode.
+// its output. With CONFORMANCE_TYPESCRIPT_TARBALL set it installs that tarball
+// instead of building and packing one, and the program directory is scanned
+// for Go's build-info magic as in the container mode.
 func buildTypeScriptHost(tb testing.TB, source string) (string, error) {
+	prebuilt, err := prebuiltTypeScriptTarball()
+	if err != nil {
+		return "", err
+	}
 	node, err := exec.LookPath("node")
 	if err != nil {
 		return "", fmt.Errorf("the host mode needs Node.js as node on the search path: %w", err)
@@ -235,25 +297,28 @@ func buildTypeScriptHost(tb testing.TB, source string) (string, error) {
 	if out, err := runHostTypeScript(15*time.Minute, stage, env, npm, "ci", "--offline", "--ignore-scripts"); err != nil {
 		return "", fmt.Errorf("npm ci of the TypeScript SDK: %w\n%s", err, out)
 	}
-	tb.Logf("typescript: %s run build:addon with npm_config_nodedir=%s", npm, nodedir)
-	addonEnv := append(append([]string(nil), env...), "npm_config_nodedir="+nodedir)
-	if out, err := runHostTypeScript(15*time.Minute, stage, addonEnv, npm, "run", "build:addon"); err != nil {
-		return "", fmt.Errorf("building the TypeScript SDK's addon: %w\n%s", err, out)
-	}
-	tb.Logf("typescript: %s pack", npm)
-	if out, err := runHostTypeScript(10*time.Minute, stage, env, npm, "pack"); err != nil {
-		return "", fmt.Errorf("packing the TypeScript SDK: %w\n%s", err, out)
-	}
-	tarball, err := findTypeScriptTarball(stage)
-	if err != nil {
-		return "", err
-	}
-	data, err := os.ReadFile(tarball)
-	if err != nil {
-		return "", fmt.Errorf("reading the TypeScript tarball: %w", err)
-	}
-	if err := checkTypeScriptTarball(filepath.Base(tarball), data); err != nil {
-		return "", err
+	tarball := prebuilt
+	if prebuilt == "" {
+		tb.Logf("typescript: %s run build:addon with npm_config_nodedir=%s", npm, nodedir)
+		addonEnv := append(append([]string(nil), env...), "npm_config_nodedir="+nodedir)
+		if out, err := runHostTypeScript(15*time.Minute, stage, addonEnv, npm, "run", "build:addon"); err != nil {
+			return "", fmt.Errorf("building the TypeScript SDK's addon: %w\n%s", err, out)
+		}
+		tb.Logf("typescript: %s pack", npm)
+		if out, err := runHostTypeScript(10*time.Minute, stage, env, npm, "pack"); err != nil {
+			return "", fmt.Errorf("packing the TypeScript SDK: %w\n%s", err, out)
+		}
+		tarball, err = findTypeScriptTarball(stage)
+		if err != nil {
+			return "", err
+		}
+		data, err := os.ReadFile(tarball)
+		if err != nil {
+			return "", fmt.Errorf("reading the TypeScript tarball: %w", err)
+		}
+		if err := checkTypeScriptTarball(filepath.Base(tarball), data); err != nil {
+			return "", err
+		}
 	}
 
 	program := filepath.Join(dir, "typescript")
@@ -618,6 +683,47 @@ func testTypeScriptOldHostNode(t *testing.T) {
 	}
 }
 
+// testPrebuiltTarball checks that a CONFORMANCE_TYPESCRIPT_TARBALL value is
+// refused before any scenario unless it names an absolute wangzw-peers tarball,
+// with the path in every message.
+func testPrebuiltTarball(t *testing.T) {
+	if err := checkPrebuiltTarball(""); err != nil {
+		t.Errorf("checkPrebuiltTarball(\"\") = %v, want no error", err)
+	}
+	relative := "wangzw-peers-0.0.0-dev.tgz"
+	err := checkPrebuiltTarball(relative)
+	if err == nil {
+		t.Error("checkPrebuiltTarball accepted a relative path")
+	} else if !strings.Contains(err.Error(), relative) {
+		t.Errorf("checkPrebuiltTarball(%q) = %q, want the path in the message", relative, err)
+	}
+	missing := filepath.Join(t.TempDir(), "wangzw-peers-0.0.0-dev.tgz")
+	err = checkPrebuiltTarball(missing)
+	if err == nil {
+		t.Error("checkPrebuiltTarball accepted a missing file")
+	} else if !strings.Contains(err.Error(), missing) {
+		t.Errorf("checkPrebuiltTarball(%q) = %q, want the path in the message", missing, err)
+	}
+	dir := t.TempDir()
+	wrongName := filepath.Join(dir, "peers-0.0.0-dev.tgz")
+	if err := os.WriteFile(wrongName, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err = checkPrebuiltTarball(wrongName)
+	if err == nil {
+		t.Error("checkPrebuiltTarball accepted a file that is not a wangzw-peers tarball")
+	} else if !strings.Contains(err.Error(), wrongName) {
+		t.Errorf("checkPrebuiltTarball(%q) = %q, want the path in the message", wrongName, err)
+	}
+	tarball := filepath.Join(dir, "wangzw-peers-0.0.0-dev.tgz")
+	if err := os.WriteFile(tarball, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkPrebuiltTarball(tarball); err != nil {
+		t.Errorf("checkPrebuiltTarball(%q) = %v, want no error", tarball, err)
+	}
+}
+
 // testTypeScriptTarballCheck checks that a tarball holding a test hook marker
 // is refused and a clean one accepted, without Docker.
 func testTypeScriptTarballCheck(t *testing.T) {
@@ -707,6 +813,9 @@ func testTypeScriptBuildFailure(t *testing.T) {
 	if findLanguage(run.languages, "typescript") == nil {
 		t.Skip("CONFORMANCE_LANGUAGES does not include typescript, so this check is skipped")
 	}
+	if tarball := os.Getenv("CONFORMANCE_TYPESCRIPT_TARBALL"); tarball != "" {
+		t.Skipf("CONFORMANCE_TYPESCRIPT_TARBALL=%q installs a prebuilt tarball, so the broken sources are never built; unset it to exercise the build's failure path", tarball)
+	}
 	root, err := moduleRoot()
 	if err != nil {
 		t.Fatalf("locating the module root: %v", err)
@@ -763,6 +872,9 @@ func testTypeScriptTarballRefused(t *testing.T) {
 	if findLanguage(run.languages, "typescript") == nil {
 		t.Skip("CONFORMANCE_LANGUAGES does not include typescript, so this check is skipped")
 	}
+	if tarball := os.Getenv("CONFORMANCE_TYPESCRIPT_TARBALL"); tarball != "" {
+		t.Skipf("CONFORMANCE_TYPESCRIPT_TARBALL=%q installs a prebuilt tarball, so the planted source is never packed; unset it to exercise the packing check", tarball)
+	}
 	root, err := moduleRoot()
 	if err != nil {
 		t.Fatalf("locating the module root: %v", err)
@@ -787,4 +899,31 @@ func testTypeScriptTarballRefused(t *testing.T) {
 		t.Errorf("the TypeScript build's error = %q, want it to name the marker and the tarball file", err)
 	}
 	t.Logf("the TypeScript build refused the tarball:\n%s", err)
+}
+
+// testTypeScriptPrebuiltTarballRefused checks that a
+// CONFORMANCE_TYPESCRIPT_TARBALL holding a test hook marker fails the
+// TypeScript build before it starts one.
+func testTypeScriptPrebuiltTarballRefused(t *testing.T) {
+	if run.mode != modeContainer {
+		t.Skip("the TypeScript build is checked in the container mode, whose build needs no network")
+	}
+	if findLanguage(run.languages, "typescript") == nil {
+		t.Skip("CONFORMANCE_LANGUAGES does not include typescript, so this check is skipped")
+	}
+	tarball := filepath.Join(t.TempDir(), "wangzw-peers-1.2.3.tgz")
+	data := typeScriptTarballForTest(t, map[string]string{
+		"package/dist/index.js": "export const hook = \"PEERS_TEST_SOCKET\";\n",
+	})
+	if err := os.WriteFile(tarball, data, 0o644); err != nil {
+		t.Fatalf("writing the prebuilt tarball: %v", err)
+	}
+	t.Setenv("CONFORMANCE_TYPESCRIPT_TARBALL", tarball)
+	_, err := buildTypeScriptContainer(t, t.TempDir())
+	if err == nil {
+		t.Fatal("the TypeScript build accepted a prebuilt tarball holding PEERS_TEST_")
+	}
+	if !strings.Contains(err.Error(), "PEERS_TEST_") || !strings.Contains(err.Error(), filepath.Base(tarball)) {
+		t.Errorf("the TypeScript build's error = %q, want it to name the marker and the tarball", err)
+	}
 }

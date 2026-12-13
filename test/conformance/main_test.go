@@ -53,6 +53,9 @@ func loadSettings() (settings, error) {
 	if err := checkPrebuiltWheel(os.Getenv("CONFORMANCE_PYTHON_WHEEL")); err != nil {
 		return settings{}, err
 	}
+	if err := checkPrebuiltTarball(os.Getenv("CONFORMANCE_TYPESCRIPT_TARBALL")); err != nil {
+		return settings{}, err
+	}
 	return settings{mode: mode, languages: languages}, nil
 }
 
