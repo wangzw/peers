@@ -12,6 +12,20 @@
 // pkg/peers/envelope for the name rule, so a program outside this module
 // imports no package under internal/.
 //
+// # File transfer
+//
+// An agent can send and receive files. SendFile offers a regular file to one
+// agent and returns once the file policy and the path checks pass, with the
+// transfer in TransferHashing; hashing and the offer continue in the
+// background. A program that also implements FileHandler learns of each transfer
+// through HandleFile and accepts an incoming offer only by calling AcceptFile,
+// which returns the receiving directory; DeclineFile refuses one, CancelTransfer
+// ends one, and Transfers lists the agent's active and finished transfers. A
+// received file is written to the receiving directory under a random name with
+// mode 0600; the offered name, path, mode and note are the sender's unverified
+// claims. The file policy comes from the Broker, and ClientOptions.NeverSend adds
+// paths no agent of the Client sends.
+//
 // # Contexts and timeouts
 //
 // Every call takes a context, and the SDK adds no timeout of its own. Give Send

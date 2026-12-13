@@ -676,3 +676,51 @@ func drainReports(reports <-chan *localpb.DeliveryReport) []*localpb.DeliveryRep
 		}
 	}
 }
+
+// TestDispatcherHandsFileDeliveryToEngine checks that a file delivery goes to
+// the file handler, never the text handler, is reported ACCEPTED, and runs the
+// engine's answer after the report.
+func TestDispatcherHandsFileDeliveryToEngine(t *testing.T) {
+	reports := make(chan *localpb.DeliveryReport, 4)
+	called := make(chan *localpb.Delivery, 1)
+	after := make(chan struct{}, 1)
+	d := newDispatcherWithAccepted(
+		func(context.Context, Message) Outcome {
+			t.Error("the text handler was called for a file delivery")
+			return Accepted
+		},
+		nil,
+		func(ev *localpb.Delivery) func() {
+			called <- ev
+			return func() { after <- struct{}{} }
+		},
+		func(r *localpb.DeliveryReport) { reports <- r },
+		slog.New(slog.DiscardHandler),
+	)
+	defer d.close()
+
+	fm := &localpb.FileMessage{OfferId: "11111111-1111-4111-8111-111111111111", Kind: &localpb.FileMessage_Result{Result: &localpb.FileResult{Outcome: "completed"}}}
+	d.dispatch(&localpb.Delivery{DeliveryId: 5, TimeLimitMs: 5000, File: fm})
+
+	select {
+	case ev := <-called:
+		if ev.GetFile().GetOfferId() != fm.GetOfferId() {
+			t.Errorf("file handler got offer %q", ev.GetFile().GetOfferId())
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the file handler was not called")
+	}
+	select {
+	case r := <-reports:
+		if r.GetDeliveryId() != 5 || r.GetOutcome() != localpb.DeliveryOutcome_DELIVERY_OUTCOME_ACCEPTED {
+			t.Errorf("report = %+v, want delivery 5 ACCEPTED", r)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the file delivery was not reported")
+	}
+	select {
+	case <-after:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the engine's answer did not run")
+	}
+}
