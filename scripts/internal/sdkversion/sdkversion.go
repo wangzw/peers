@@ -33,6 +33,11 @@ var Table = []Entry{
 		Placeholder: "0.0.0.dev0",
 		Pattern:     regexp.MustCompile(`(?m)^__version__ = "([^"]*)"$`),
 	},
+	{
+		File:        "sdk/typescript/package.json",
+		Placeholder: "0.0.0-dev",
+		Pattern:     regexp.MustCompile(`(?m)^  "version": "([^"]*)"`),
+	},
 }
 
 // Path returns the absolute path of e's file under root.

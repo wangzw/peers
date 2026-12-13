@@ -18,6 +18,24 @@ func pythonVersionText(version string) string {
 	return "\"\"\"The Python SDK's version.\"\"\"\n\n__version__ = \"" + version + "\"\n"
 }
 
+// typeScriptVersionFile is the TypeScript SDK's version file path relative to a
+// repository root, and typeScriptVersionText returns a package.json holding
+// version in its top-level version field, with the bytes a release must leave
+// alone.
+const typeScriptVersionFile = "sdk/typescript/package.json"
+
+func typeScriptVersionText(version string) string {
+	return `{
+  "name": "@wangzw/peers",
+  "version": "` + version + `",
+  "private": true,
+  "scripts": {
+    "build": "tsc"
+  }
+}
+`
+}
+
 // writeFile writes content at the root-relative path in dir and returns the
 // absolute path.
 func writeFile(t *testing.T, dir, name, content string) string {
@@ -43,7 +61,8 @@ func readText(t *testing.T, path string) string {
 }
 
 // TestRunWritesVersion checks that a tag version is written into the Python
-// version file, without its v, and that every other byte stays.
+// version file and the TypeScript package, without its v, and that every other
+// byte stays.
 func TestRunWritesVersion(t *testing.T) {
 	tests := []struct {
 		version string
@@ -56,14 +75,18 @@ func TestRunWritesVersion(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.version, func(t *testing.T) {
 			dir := t.TempDir()
-			path := writeFile(t, dir, pythonVersionFile, pythonVersionText("0.0.0.dev0"))
+			python := writeFile(t, dir, pythonVersionFile, pythonVersionText("0.0.0.dev0"))
+			typeScript := writeFile(t, dir, typeScriptVersionFile, typeScriptVersionText("0.0.0-dev"))
 
 			var stderr bytes.Buffer
 			if exit := runWith([]string{"-version", tt.version, "-repo", dir}, sdkversion.Table, &stderr); exit != 0 {
 				t.Fatalf("run() = %d, want 0 (stderr: %s)", exit, stderr.String())
 			}
-			if got, want := readText(t, path), pythonVersionText(tt.want); got != want {
-				t.Errorf("the version file holds %q, want %q", got, want)
+			if got, want := readText(t, python), pythonVersionText(tt.want); got != want {
+				t.Errorf("the Python version file holds %q, want %q", got, want)
+			}
+			if got, want := readText(t, typeScript), typeScriptVersionText(tt.want); got != want {
+				t.Errorf("the TypeScript package holds %q, want %q", got, want)
 			}
 		})
 	}
@@ -75,14 +98,18 @@ func TestRunRefusesVersionForms(t *testing.T) {
 	for _, version := range []string{"v1.2", "1.2.3", "v1.2.3-rc.1", "v01.2.3", "v1.2.3.4", "v", "v1.2.03"} {
 		t.Run(version, func(t *testing.T) {
 			dir := t.TempDir()
-			path := writeFile(t, dir, pythonVersionFile, pythonVersionText("0.0.0.dev0"))
+			python := writeFile(t, dir, pythonVersionFile, pythonVersionText("0.0.0.dev0"))
+			typeScript := writeFile(t, dir, typeScriptVersionFile, typeScriptVersionText("0.0.0-dev"))
 
 			var stderr bytes.Buffer
 			if exit := runWith([]string{"-version", version, "-repo", dir}, sdkversion.Table, &stderr); exit != 2 {
 				t.Fatalf("run() = %d, want 2 (stderr: %s)", exit, stderr.String())
 			}
-			if got, want := readText(t, path), pythonVersionText("0.0.0.dev0"); got != want {
-				t.Errorf("the version file changed to %q", got)
+			if got, want := readText(t, python), pythonVersionText("0.0.0.dev0"); got != want {
+				t.Errorf("the Python version file changed to %q", got)
+			}
+			if got, want := readText(t, typeScript), typeScriptVersionText("0.0.0-dev"); got != want {
+				t.Errorf("the TypeScript package changed to %q", got)
 			}
 		})
 	}
@@ -101,14 +128,18 @@ func TestRunRefusesPlaceholderProblems(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
-			path := writeFile(t, dir, pythonVersionFile, tt.contents)
+			python := writeFile(t, dir, pythonVersionFile, tt.contents)
+			typeScript := writeFile(t, dir, typeScriptVersionFile, typeScriptVersionText("0.0.0-dev"))
 
 			var stderr bytes.Buffer
 			if exit := runWith([]string{"-version", "v1.2.3", "-repo", dir}, sdkversion.Table, &stderr); exit != 1 {
 				t.Fatalf("run() = %d, want 1 (stderr: %s)", exit, stderr.String())
 			}
-			if got := readText(t, path); got != tt.contents {
-				t.Errorf("the version file changed to %q", got)
+			if got := readText(t, python); got != tt.contents {
+				t.Errorf("the Python version file changed to %q", got)
+			}
+			if got, want := readText(t, typeScript), typeScriptVersionText("0.0.0-dev"); got != want {
+				t.Errorf("the TypeScript package changed to %q", got)
 			}
 		})
 	}
@@ -141,6 +172,7 @@ func TestRunChangesNoFileWhenOneRowFails(t *testing.T) {
 // read exits 1 with a diagnostic naming it.
 func TestRunReportsUnreadableVersionFile(t *testing.T) {
 	dir := t.TempDir()
+	writeFile(t, dir, typeScriptVersionFile, typeScriptVersionText("0.0.0-dev"))
 
 	var stderr bytes.Buffer
 	if exit := runWith([]string{"-version", "v1.2.3", "-repo", dir}, sdkversion.Table, &stderr); exit != 1 {

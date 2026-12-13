@@ -32,6 +32,26 @@ func pythonVersionText(version string) string {
 	return "\"\"\"The Python SDK's version.\"\"\"\n\n__version__ = \"" + version + "\"\n"
 }
 
+// typeScriptVersionFile is the TypeScript SDK's version file, and
+// typeScriptPlaceholder is the version the source tree must hold.
+const (
+	typeScriptVersionFile = "sdk/typescript/package.json"
+	typeScriptPlaceholder = "0.0.0-dev"
+)
+
+// typeScriptVersionText returns a package.json that holds version.
+func typeScriptVersionText(version string) string {
+	return `{
+  "name": "@wangzw/peers",
+  "version": "` + version + `",
+  "private": true,
+  "scripts": {
+    "build": "tsc"
+  }
+}
+`
+}
+
 // isolateGit keeps git away from the developer's configuration and fixes the
 // commit identity, so the fixtures behave the same on every machine.
 func isolateGit(t *testing.T) {
@@ -107,6 +127,7 @@ func prepareFiles(t *testing.T, makefile, changelog string) *fixture {
 	f.write(t, "CHANGELOG.md", "## [0.6.1] - 2026-11-01\n\nPrevious release.\n")
 	f.write(t, ".gitignore", "dist/\n")
 	f.write(t, pythonVersionFile, pythonVersionText(pythonPlaceholder))
+	f.write(t, typeScriptVersionFile, typeScriptVersionText(typeScriptPlaceholder))
 	f.first = f.commit(t, "the previous release")
 	runGit(t, f.dir, "tag", "-a", "v0.6.0", "-m", "previous release", f.first)
 	f.write(t, "Makefile", makefile)
@@ -388,6 +409,20 @@ func TestRun(t *testing.T) {
 			wantExit:   1,
 			wantCount:  1,
 			wantPhrase: []string{pythonVersionFile, "1.2.3", pythonPlaceholder},
+		},
+		{
+			name: "refuses a changed TypeScript SDK version",
+			setup: func(t *testing.T) *fixture {
+				f := prepare(t)
+				f.write(t, typeScriptVersionFile, typeScriptVersionText("1.2.3"))
+				head := f.commit(t, "change the TypeScript SDK version")
+				f.setOriginMain(t, head)
+				return f
+			},
+			version:    "v0.6.2",
+			wantExit:   1,
+			wantCount:  1,
+			wantPhrase: []string{typeScriptVersionFile, "1.2.3", typeScriptPlaceholder},
 		},
 		{
 			name: "refuses a repeated SDK placeholder",

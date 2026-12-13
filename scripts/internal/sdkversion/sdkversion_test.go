@@ -40,6 +40,44 @@ func TestVersion(t *testing.T) {
 	}
 }
 
+// TestTypeScriptVersion checks that the TypeScript row's pattern reads the
+// top-level package version and not a nested field.
+func TestTypeScriptVersion(t *testing.T) {
+	var entry Entry
+	for _, candidate := range Table {
+		if candidate.File == "sdk/typescript/package.json" {
+			entry = candidate
+			break
+		}
+	}
+	if entry.File == "" {
+		t.Fatal("the table has no TypeScript package.json row")
+	}
+	tests := []struct {
+		name     string
+		contents string
+		want     string
+		wantOK   bool
+	}{
+		{name: "placeholder", contents: "{\n  \"version\": \"0.0.0-dev\",\n}\n", want: "0.0.0-dev", wantOK: true},
+		{name: "release", contents: "{\n  \"version\": \"1.2.3\",\n  \"private\": true\n}\n", want: "1.2.3", wantOK: true},
+		{name: "nested field", contents: "{\n  \"dependencies\": {\n    \"version\": \"1.2.3\"\n  }\n}\n", wantOK: false},
+		{name: "one space", contents: "{\n \"version\": \"1.2.3\"\n}\n", wantOK: false},
+		{name: "empty", contents: "", wantOK: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := entry.Version([]byte(tt.contents))
+			if ok != tt.wantOK {
+				t.Fatalf("Version() ok = %t, want %t", ok, tt.wantOK)
+			}
+			if got != tt.want {
+				t.Errorf("Version() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 // TestReplace checks that the placeholder is replaced exactly once and that a
 // file holding it a number of times other than one is refused unchanged.
 func TestReplace(t *testing.T) {
