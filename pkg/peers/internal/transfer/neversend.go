@@ -1,16 +1,20 @@
 package transfer
 
 import (
+	"errors"
 	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"unicode"
 	"unicode/utf8"
+
+	"golang.org/x/sys/unix"
 )
 
 // hardLinkWalkMax is how many regular files under the policy entries the
@@ -58,8 +62,9 @@ func resolveEntry(p string) string {
 	return filepath.Join(resolveEntry(dir), base)
 }
 
-// resolveDirs resolves every directory component of p with the kernel,
-// leaving its last component as written. It does not clean p lexically.
+// resolveDirs resolves every directory component of p through the kernel,
+// leaving its last component as written. It does not clean p lexically. A
+// parent the kernel cannot open as a directory leaves p unchanged.
 func resolveDirs(p string) string {
 	sep := string(filepath.Separator)
 	i := strings.LastIndex(p, sep)
@@ -70,7 +75,7 @@ func resolveDirs(p string) string {
 	if dir == "" {
 		dir = sep
 	}
-	resolved, err := filepath.EvalSymlinks(dir)
+	resolved, err := dirPath(dir)
 	if err != nil {
 		return p
 	}
@@ -78,6 +83,17 @@ func resolveDirs(p string) string {
 		return resolved
 	}
 	return resolved + sep + base
+}
+
+// dirPath returns the path of the open directory dir.
+func dirPath(dir string) (string, error) {
+	fd, err := unix.Openat(unix.AT_FDCWD, dir, resolveDirFlags, 0)
+	if err != nil {
+		return "", err
+	}
+	f := os.NewFile(uintptr(fd), dir)
+	defer func() { _ = f.Close() }()
+	return dirCanonicalPath(f)
 }
 
 // resolvedEntry is one policy entry after `~/` expansion and link resolution:
@@ -322,14 +338,50 @@ func (m *entryMatcher) hardLinkMatches(dev, ino uint64, log *slog.Logger) (entry
 	return "", "", false
 }
 
+// ownHome returns the adapter's home: an absolute `HOME`, or else the account
+// database's entry for euid.
+func ownHome(euid int, getenv func(string) string, passwdData []byte) (string, error) {
+	if home := getenv("HOME"); home != "" && filepath.IsAbs(home) {
+		return home, nil
+	}
+	if home := homeFromPasswd(passwdData, euid); home != "" {
+		return home, nil
+	}
+	return "", errors.New("the account database has no home for this account")
+}
+
+// homeFromPasswd returns the home directory of uid in /etc/passwd data.
+func homeFromPasswd(data []byte, uid int) string {
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Split(line, ":")
+		if len(fields) < 6 {
+			continue
+		}
+		id, err := strconv.Atoi(fields[2])
+		if err == nil && id == uid {
+			return fields[5]
+		}
+	}
+	return ""
+}
+
 // currentHomes reads the adapter's homes: its own, and, when it runs as root,
 // every account's.
 func currentHomes() (homes, error) {
-	home, err := os.UserHomeDir()
+	euid := os.Geteuid()
+	var passwd []byte
+	if home := os.Getenv("HOME"); home == "" || !filepath.IsAbs(home) {
+		data, err := os.ReadFile("/etc/passwd")
+		if err != nil {
+			return homes{}, err
+		}
+		passwd = data
+	}
+	home, err := ownHome(euid, os.Getenv, passwd)
 	if err != nil {
 		return homes{}, err
 	}
-	h := homes{euid: os.Geteuid(), home: home}
+	h := homes{euid: euid, home: home}
 	if h.euid == 0 {
 		h.allHomes, err = accountHomes()
 		if err != nil {
