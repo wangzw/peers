@@ -130,11 +130,21 @@ func prepareFiles(t *testing.T, makefile, changelog string) *fixture {
 	f.write(t, typeScriptVersionFile, typeScriptVersionText(typeScriptPlaceholder))
 	f.first = f.commit(t, "the previous release")
 	runGit(t, f.dir, "tag", "-a", "v0.6.0", "-m", "previous release", f.first)
-	f.write(t, "Makefile", makefile)
+	f.write(t, "Makefile", withTSSwitch(makefile))
 	f.write(t, "CHANGELOG.md", changelog)
 	f.head = f.commit(t, "prepare v0.6.2")
 	f.setOriginMain(t, f.head)
 	return f
+}
+
+// withTSSwitch appends the default TypeScript release switch to a fixture
+// Makefile that does not set it, so a test names the switch only when it checks
+// it.
+func withTSSwitch(makefile string) string {
+	if strings.Contains(makefile, "TS_SDK_RELEASE") {
+		return makefile
+	}
+	return makefile + "TS_SDK_RELEASE = off\n"
 }
 
 // prepare builds the passing fixture.
@@ -337,6 +347,42 @@ func TestRun(t *testing.T) {
 			wantExit:   1,
 			wantCount:  1,
 			wantPhrase: []string{"assigns RELEASE_NOTES_VERSION on 2 lines"},
+		},
+		{
+			name: "passes with TS_SDK_RELEASE on",
+			setup: func(t *testing.T) *fixture {
+				return prepareWith(t, "RELEASE_NOTES_VERSION ?= v0.6.2\nTS_SDK_RELEASE = on\n")
+			},
+			version:  "v0.6.2",
+			wantExit: 0,
+		},
+		{
+			name: "passes with TS_SDK_RELEASE off",
+			setup: func(t *testing.T) *fixture {
+				return prepareWith(t, "RELEASE_NOTES_VERSION ?= v0.6.2\nTS_SDK_RELEASE = off\n")
+			},
+			version:  "v0.6.2",
+			wantExit: 0,
+		},
+		{
+			name: "refuses a TS_SDK_RELEASE value other than on or off",
+			setup: func(t *testing.T) *fixture {
+				return prepareWith(t, "RELEASE_NOTES_VERSION ?= v0.6.2\nTS_SDK_RELEASE = yes\n")
+			},
+			version:    "v0.6.2",
+			wantExit:   1,
+			wantCount:  1,
+			wantPhrase: []string{`sets TS_SDK_RELEASE to "yes", not "on" or "off"`},
+		},
+		{
+			name: "refuses a TS_SDK_RELEASE value with a trailing space",
+			setup: func(t *testing.T) *fixture {
+				return prepareWith(t, "RELEASE_NOTES_VERSION ?= v0.6.2\nTS_SDK_RELEASE = off \n")
+			},
+			version:    "v0.6.2",
+			wantExit:   1,
+			wantCount:  1,
+			wantPhrase: []string{`sets TS_SDK_RELEASE to "off "`},
 		},
 		{
 			name: "reports a Makefile that cannot be read",
@@ -716,6 +762,42 @@ func TestReleaseNotesVersion(t *testing.T) {
 			}
 			if got != tt.want {
 				t.Errorf("releaseNotesVersion() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestTSDKReleaseValue checks that each assignment form is read, that the value
+// is not trimmed, that a comment is stripped the way make strips it, and that a
+// recipe line or a missing assignment is not an assignment.
+func TestTSDKReleaseValue(t *testing.T) {
+	tests := []struct {
+		name  string
+		text  string
+		want  string
+		count int
+	}{
+		{name: "equals", text: "TS_SDK_RELEASE = on\n", want: "on", count: 1},
+		{name: "colon equals", text: "TS_SDK_RELEASE := off\n", want: "off", count: 1},
+		{name: "question equals", text: "TS_SDK_RELEASE ?= off\n", want: "off", count: 1},
+		{name: "override export", text: "override export TS_SDK_RELEASE = on\n", want: "on", count: 1},
+		{name: "trailing space kept", text: "TS_SDK_RELEASE = off \n", want: "off ", count: 1},
+		{name: "trailing comment leaves the space", text: "TS_SDK_RELEASE = off # switch\n", want: "off ", count: 1},
+		{name: "carriage return", text: "TS_SDK_RELEASE = off\r\n", want: "off", count: 1},
+		{name: "empty value", text: "TS_SDK_RELEASE =\n", want: "", count: 1},
+		{name: "repeated", text: "TS_SDK_RELEASE = on\nTS_SDK_RELEASE := off\n", want: "on", count: 2},
+		{name: "recipe line", text: "target:\n\t@printf '%s\\n' '$(TS_SDK_RELEASE)'\n", count: 0},
+		{name: "missing", text: "VERSION ?= v0.6.2\n", count: 0},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, count := tsSDKReleaseValue(tt.text)
+			if count != tt.count {
+				t.Fatalf("tsSDKReleaseValue() count = %d, want %d", count, tt.count)
+			}
+			if got != tt.want {
+				t.Errorf("tsSDKReleaseValue() = %q, want %q", got, tt.want)
 			}
 		})
 	}

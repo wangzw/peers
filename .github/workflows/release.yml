@@ -26,6 +26,10 @@ jobs:
       # true on a release tag vX.Y.Z, false on a prerelease tag. The SDK jobs
       # run only when it is true, and publish-pypi only on a release tag.
       release: ${{ steps.tag.outputs.release }}
+      # true when the tagged commit publishes the TypeScript SDK, false when it
+      # does not. The Makefile's TS_SDK_RELEASE holds it, so it follows from the
+      # tagged commit: off until npm is set up, and a one-line change to turn on.
+      typescript: ${{ steps.ts.outputs.typescript }}
     steps:
       - name: Classify the tag
         id: tag
@@ -45,6 +49,20 @@ jobs:
           # a shallow clone does not provide.
           fetch-depth: 0
           persist-credentials: false
+      - name: Read the TypeScript SDK release switch
+        id: ts
+        if: steps.tag.outputs.release == 'true'
+        run: |
+          set -euo pipefail
+          switch="$(make -s release-switches)"
+          case "$switch" in
+            on) echo "typescript=true" >> "$GITHUB_OUTPUT" ;;
+            off) echo "typescript=false" >> "$GITHUB_OUTPUT" ;;
+            *)
+              echo "release-check: TS_SDK_RELEASE is '$switch', want on or off" >&2
+              exit 1
+              ;;
+          esac
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         if: steps.tag.outputs.release == 'true'
         with:
@@ -121,7 +139,7 @@ jobs:
   sdk-addon:
     runs-on: ${{ matrix.os }}
     needs: release-check
-    if: needs.release-check.outputs.release == 'true'
+    if: needs.release-check.outputs.release == 'true' && needs.release-check.outputs.typescript == 'true'
     permissions:
       contents: read
     strategy:
@@ -188,7 +206,7 @@ jobs:
   sdk-node-pack:
     runs-on: ubuntu-24.04
     needs: [release-check, sdk-addon]
-    if: needs.release-check.outputs.release == 'true'
+    if: needs.release-check.outputs.release == 'true' && needs.release-check.outputs.typescript == 'true'
     permissions:
       contents: read
     timeout-minutes: 20
@@ -343,13 +361,15 @@ jobs:
           if-no-files-found: error
 
   # Install the built wheel on every supported platform and run the conformance
-  # suite against a Broker built from the tagged checkout, then install the
-  # TypeScript tarball and run its scenarios on every supported platform and
-  # Node.js line.
+  # suite against a Broker built from the tagged checkout, and, when the tagged
+  # commit switches the TypeScript SDK's release on, install the TypeScript
+  # tarball and run its scenarios on every supported platform and Node.js line.
+  # A release tag with the switch off skips sdk-node-pack, so this job runs with
+  # the Python parts only.
   sdk-verify:
     runs-on: ${{ matrix.os }}
     needs: [release-check, sdk-python-build, sdk-node-pack]
-    if: needs.release-check.outputs.release == 'true'
+    if: ${{ !cancelled() && needs.release-check.result == 'success' && needs.release-check.outputs.release == 'true' && needs.sdk-python-build.result == 'success' && (needs.sdk-node-pack.result == 'success' || (needs.release-check.outputs.typescript != 'true' && needs.sdk-node-pack.result == 'skipped')) }}
     permissions:
       contents: read
     strategy:
@@ -393,6 +413,7 @@ jobs:
           name: sdk-python
           path: ${{ runner.temp }}/sdk-python
       - name: Download the TypeScript tarball
+        if: needs.release-check.outputs.typescript == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: sdk-node
@@ -423,6 +444,7 @@ jobs:
             exit 1
           fi
       - name: Install the TypeScript tarball and check its exported version
+        if: needs.release-check.outputs.typescript == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -444,11 +466,16 @@ jobs:
       # The host mode installs the TypeScript SDK's locked packages with
       # npm ci --offline, so its cache must be filled first.
       - name: Fill the npm cache for the macOS host mode
-        if: runner.os == 'macOS'
+        if: needs.release-check.outputs.typescript == 'true' && runner.os == 'macOS'
         shell: bash
         run: make sdk-deps
       - name: Run the conformance suite with the built packages
         shell: bash
+        env:
+          # Whether the tagged commit publishes the TypeScript SDK. When it does
+          # not, the suite runs the Go and Python scenarios only and takes no
+          # TypeScript tarball.
+          TS_ENABLED: ${{ needs.release-check.outputs.typescript }}
         run: |
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
@@ -456,28 +483,35 @@ jobs:
           tarball="$RUNNER_TEMP/sdk-node/wangzw-peers-$version.tgz"
           # The Linux runners run the suite in its container mode, macOS in the
           # host mode; the suite builds the Broker from this checkout either way.
-          # The container mode runs the TypeScript scenarios on its own Node.js
-          # 22 and 24; the macOS first run uses Node.js 22 and the second adds
-          # Node.js 24.
+          # With the TypeScript SDK switched on, the container mode runs its
+          # scenarios on its own Node.js 22 and 24, and the macOS first run uses
+          # Node.js 22 and the second adds Node.js 24.
           if [ "$(uname -s)" = Darwin ]; then
             mode=host
           else
             mode=container
           fi
-          make test-conformance \
-            CONFORMANCE_MODE="$mode" \
-            CONFORMANCE_LANGUAGES=go,python,typescript \
-            CONFORMANCE_PYTHON_WHEEL="$wheel" \
-            CONFORMANCE_TYPESCRIPT_TARBALL="$tarball"
+          if [ "$TS_ENABLED" = "true" ]; then
+            make test-conformance \
+              CONFORMANCE_MODE="$mode" \
+              CONFORMANCE_LANGUAGES=go,python,typescript \
+              CONFORMANCE_PYTHON_WHEEL="$wheel" \
+              CONFORMANCE_TYPESCRIPT_TARBALL="$tarball"
+          else
+            make test-conformance \
+              CONFORMANCE_MODE="$mode" \
+              CONFORMANCE_LANGUAGES=go,python \
+              CONFORMANCE_PYTHON_WHEEL="$wheel"
+          fi
       - name: Switch to Node.js 24 for the second TypeScript run
-        if: runner.os == 'macOS'
+        if: needs.release-check.outputs.typescript == 'true' && runner.os == 'macOS'
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           # The exact Node.js 24 patch the conformance image pins.
           node-version: "24.24.0"
           package-manager-cache: false
       - name: Run the TypeScript conformance suite on Node.js 24
-        if: runner.os == 'macOS'
+        if: needs.release-check.outputs.typescript == 'true' && runner.os == 'macOS'
         shell: bash
         run: |
           set -euo pipefail
@@ -569,7 +603,7 @@ jobs:
   publish-npm:
     runs-on: ubuntu-24.04
     needs: [release-check, goreleaser, sdk-node-pack]
-    if: ${{ !cancelled() && needs.release-check.result == 'success' && needs.release-check.outputs.release == 'true' && needs.goreleaser.result == 'success' && needs.sdk-node-pack.result == 'success' }}
+    if: ${{ !cancelled() && needs.release-check.result == 'success' && needs.release-check.outputs.release == 'true' && needs.release-check.outputs.typescript == 'true' && needs.goreleaser.result == 'success' && needs.sdk-node-pack.result == 'success' }}
     environment: npm
     permissions:
       # Trusted publishing exchanges this job's OIDC token for a publish token;
@@ -628,18 +662,19 @@ jobs:
           npm publish "$tarball" --provenance --access public --registry=https://registry.npmjs.org
 
   # Publish the draft the goreleaser job created, as the last job of the run.
-  # Every registry upload job of the run must succeed first: publish-pypi and
-  # publish-npm, now and any job later added beside them. On a prerelease tag
-  # those jobs do not run, and the draft is published the same way with no
-  # upload. A failed upload leaves the draft in place, so the release is never
-  # public before the registries have the packages and the website keeps the
-  # previous release as its default; rerunning the failed jobs finishes the run.
+  # Every registry upload job of the run must succeed first: publish-pypi, and
+  # publish-npm when the tagged commit switches the TypeScript SDK's release on.
+  # On a prerelease tag, or a release tag with that switch off, those jobs do not
+  # run and the draft is published the same way with no upload. A failed upload
+  # leaves the draft in place, so the release is never public before the
+  # registries have the packages and the website keeps the previous release as
+  # its default; rerunning the failed jobs finishes the run.
   publish-release:
     runs-on: ubuntu-24.04
     needs: [release-check, goreleaser, publish-pypi, publish-npm]
     permissions:
       contents: write
-    if: ${{ !cancelled() && needs.release-check.result == 'success' && needs.goreleaser.result == 'success' && (needs.publish-pypi.result == 'success' || (needs.release-check.outputs.release != 'true' && needs.publish-pypi.result == 'skipped')) && (needs.publish-npm.result == 'success' || (needs.release-check.outputs.release != 'true' && needs.publish-npm.result == 'skipped')) }}
+    if: ${{ !cancelled() && needs.release-check.result == 'success' && needs.goreleaser.result == 'success' && (needs.publish-pypi.result == 'success' || (needs.release-check.outputs.release != 'true' && needs.publish-pypi.result == 'skipped')) && (needs.publish-npm.result == 'success' || ((needs.release-check.outputs.release != 'true' || needs.release-check.outputs.typescript != 'true') && needs.publish-npm.result == 'skipped')) }}
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       # The job makes no checkout, so gh cannot read the repository from a git

@@ -1,8 +1,9 @@
 // Command release-check checks the repository state a release of the given
 // version requires: the version form, the existing tags, origin/main, the
-// CHANGELOG.md date, the Makefile release-notes version, the SDKs' placeholder
-// versions and a clean working tree. It reads git, the Makefile, CHANGELOG.md
-// and the SDK version files only; it never fetches and never writes.
+// CHANGELOG.md date, the Makefile release-notes version and TypeScript release
+// switch, the SDKs' placeholder versions and a clean working tree. It reads git,
+// the Makefile, CHANGELOG.md and the SDK version files only; it never fetches
+// and never writes.
 package main
 
 import (
@@ -29,6 +30,15 @@ var versionRE = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9]
 // assignmentRE matches a Makefile assignment to RELEASE_NOTES_VERSION, with one
 // of the =, :=, ?= and += operators and any of the override and export prefixes.
 var assignmentRE = regexp.MustCompile(`^(?:(?:override|export)\s+)*RELEASE_NOTES_VERSION\s*(\?=|:=|\+=|=)\s*(.*)$`)
+
+// tsSDKReleaseRE matches a Makefile assignment to TS_SDK_RELEASE in the same
+// forms as assignmentRE.
+var tsSDKReleaseRE = regexp.MustCompile(`^(?:(?:override|export)\s+)*TS_SDK_RELEASE\s*(\?=|:=|\+=|=)\s*(.*)$`)
+
+// tsSDKReleaseValues are the values TS_SDK_RELEASE accepts. The Release
+// workflow's switch step reads the Makefile's value and fails on anything else,
+// so the check refuses any other value before a tag is cut.
+var tsSDKReleaseValues = map[string]bool{"on": true, "off": true}
 
 // changelogHeadingRE matches the level-two version heading scripts/release-notes
 // extracts: the version in brackets and the date after " - ".
@@ -153,21 +163,39 @@ func originMainProblems(g git) []string {
 }
 
 // makefileProblems compares the value assigned to RELEASE_NOTES_VERSION in the
-// Makefile text with version.
+// Makefile text with version, and checks the TypeScript release switch.
 func makefileProblems(repo, version string) []string {
 	path := filepath.Join(repo, "Makefile")
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return []string{fmt.Sprintf("cannot read %s: %s", path, err)}
 	}
+	var problems []string
 	value, count := releaseNotesVersion(string(data))
 	switch {
 	case count == 0:
-		return []string{fmt.Sprintf("%s has no RELEASE_NOTES_VERSION assignment", path)}
+		problems = append(problems, fmt.Sprintf("%s has no RELEASE_NOTES_VERSION assignment", path))
 	case count > 1:
-		return []string{fmt.Sprintf("%s assigns RELEASE_NOTES_VERSION on %d lines; it must be assigned on exactly one line", path, count)}
+		problems = append(problems, fmt.Sprintf("%s assigns RELEASE_NOTES_VERSION on %d lines; it must be assigned on exactly one line", path, count))
 	case value != version:
-		return []string{fmt.Sprintf("%s sets RELEASE_NOTES_VERSION to %q, not %q", path, value, version)}
+		problems = append(problems, fmt.Sprintf("%s sets RELEASE_NOTES_VERSION to %q, not %q", path, value, version))
+	}
+	return append(problems, tsSDKReleaseProblems(path, string(data))...)
+}
+
+// tsSDKReleaseProblems reports a missing, repeated or unrecognised
+// TS_SDK_RELEASE assignment. The value must be exactly on or off, which is what
+// the Release workflow's switch step accepts; a trailing space or any other
+// character makes the workflow fail, so it fails here first.
+func tsSDKReleaseProblems(path, text string) []string {
+	value, count := tsSDKReleaseValue(text)
+	switch {
+	case count == 0:
+		return []string{fmt.Sprintf("%s has no TS_SDK_RELEASE assignment", path)}
+	case count > 1:
+		return []string{fmt.Sprintf("%s assigns TS_SDK_RELEASE on %d lines; it must be assigned on exactly one line", path, count)}
+	case !tsSDKReleaseValues[value]:
+		return []string{fmt.Sprintf("%s sets TS_SDK_RELEASE to %q, not %q or %q", path, value, "on", "off")}
 	}
 	return nil
 }
@@ -189,6 +217,31 @@ func releaseNotesVersion(text string) (string, int) {
 		count++
 		if count == 1 {
 			value = strings.TrimSpace(stripMakeComment(m[2]))
+		}
+	}
+	return value, count
+}
+
+// tsSDKReleaseValue returns the value of the first TS_SDK_RELEASE assignment in
+// Makefile text and the number of assignment lines. Unlike releaseNotesVersion,
+// it does not trim the value: the Release workflow's switch step sees make's
+// output, trailing spaces included, so a trailing space must stay visible to the
+// caller. Recipe lines and comments are not assignments, and a comment after the
+// value is stripped the way make strips it.
+func tsSDKReleaseValue(text string) (string, int) {
+	value := ""
+	count := 0
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(line, "\t") {
+			continue
+		}
+		m := tsSDKReleaseRE.FindStringSubmatch(strings.TrimSuffix(line, "\r"))
+		if m == nil {
+			continue
+		}
+		count++
+		if count == 1 {
+			value = stripMakeComment(m[2])
 		}
 	}
 	return value, count
