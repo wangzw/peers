@@ -141,6 +141,9 @@ func TestAccessRulesMatchDesign(t *testing.T) {
 		localpb.Local_CreatePairingKey_FullMethodName: {need: AccessWrite},
 		localpb.Local_Connect_FullMethodName:          {need: AccessWrite},
 		localpb.Local_Disconnect_FullMethodName:       {need: AccessWrite},
+		localpb.Local_Transfer_FullMethodName:         {need: AccessNone},
+		localpb.Local_GetFilePolicy_FullMethodName:    {need: AccessNone},
+		localpb.Local_ReportFileEvent_FullMethodName:  {need: AccessNone},
 	}
 	if len(methodAccess) != len(want) {
 		t.Fatalf("methodAccess has %d entries, want %d", len(methodAccess), len(want))
@@ -171,10 +174,14 @@ func TestNoneMethodsSkipChecker(t *testing.T) {
 		localpb.Local_ListTopics_FullMethodName,
 		localpb.Local_ListBrokers_FullMethodName,
 		localpb.Local_UpdateStatus_FullMethodName,
+		localpb.Local_GetFilePolicy_FullMethodName,
+		localpb.Local_ReportFileEvent_FullMethodName,
+		localpb.Local_Transfer_FullMethodName,
 	}
 	streams := map[string]bool{
 		localpb.Local_RegisterAgent_FullMethodName: true,
 		localpb.Local_Register_FullMethodName:      true,
+		localpb.Local_Transfer_FullMethodName:      true,
 	}
 	checker := &fakeAccessChecker{err: errors.New("checker must not run")}
 	handled := 0

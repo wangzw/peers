@@ -11,8 +11,10 @@ import (
 	"github.com/wangzw/peers/internal/testkit/socktest"
 	"github.com/wangzw/peers/pkg/peers/localpb"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
+	"io"
 	"log/slog"
 	"net"
 	"path/filepath"
@@ -1619,3 +1621,34 @@ var (
 // eventTimeout bounds a wait that will never fail on its own: the success path
 // selects on the event and never spends this time.
 const eventTimeout = 30 * time.Second
+
+// TestFileTransferCallsAnswerUnimplemented checks that a running Broker answers
+// the three file-transfer calls unimplemented until their behavior lands.
+func TestFileTransferCallsAnswerUnimplemented(t *testing.T) {
+	tb := newTestBroker(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	if _, err := tb.client.GetFilePolicy(ctx, &localpb.FilePolicyRequest{AgentId: "a"}); status.Code(err) != codes.Unimplemented {
+		t.Errorf("GetFilePolicy code = %v, want Unimplemented (err %v)", status.Code(err), err)
+	}
+	if _, err := tb.client.ReportFileEvent(ctx, &localpb.FileEventRequest{AgentId: "a"}); status.Code(err) != codes.Unimplemented {
+		t.Errorf("ReportFileEvent code = %v, want Unimplemented (err %v)", status.Code(err), err)
+	}
+
+	stream, err := tb.client.Transfer(ctx)
+	if err != nil {
+		t.Fatalf("opening Transfer: %v", err)
+	}
+	// A server status that arrives before the client's frame makes Send return
+	// io.EOF; the status itself is then read from Recv. Only any other Send
+	// error is a failure.
+	if sendErr := stream.Send(&localpb.TransferUp{Msg: &localpb.TransferUp_Open{
+		Open: &localpb.TransferOpen{AgentId: "a", OfferId: "x"},
+	}}); sendErr != nil && !errors.Is(sendErr, io.EOF) {
+		t.Fatalf("Transfer Send: %v (code %v)", sendErr, status.Code(sendErr))
+	}
+	if _, err := stream.Recv(); status.Code(err) != codes.Unimplemented {
+		t.Errorf("Transfer Recv code = %v, want Unimplemented (err %v)", status.Code(err), err)
+	}
+}

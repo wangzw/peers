@@ -227,9 +227,12 @@ func TestToStatusCodeTable(t *testing.T) {
 		{localpb.ErrorCode_ERROR_CODE_BROKER_OFFLINE, "broker_offline", codes.FailedPrecondition},
 		{localpb.ErrorCode_ERROR_CODE_BROKER_DEGRADED, "broker_degraded", codes.FailedPrecondition},
 		{localpb.ErrorCode_ERROR_CODE_RELAY_FAILED, "relay_failed", codes.Unavailable},
+		{localpb.ErrorCode_ERROR_CODE_CONNECTION_LOST, "connection_lost", codes.Unavailable},
+		{localpb.ErrorCode_ERROR_CODE_REFUSED, "refused", codes.FailedPrecondition},
+		{localpb.ErrorCode_ERROR_CODE_BUSY, "busy", codes.ResourceExhausted},
 	}
-	if len(cases) != 18 {
-		t.Fatalf("table covers %d error codes, want all 18", len(cases))
+	if len(cases) != 21 {
+		t.Fatalf("table covers %d error codes, want all 21", len(cases))
 	}
 
 	for _, tc := range cases {

@@ -100,12 +100,16 @@ func grpcCode(code localpb.ErrorCode) codes.Code {
 		return codes.PermissionDenied
 	case localpb.ErrorCode_ERROR_CODE_PEER_UNREACHABLE,
 		localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE,
-		localpb.ErrorCode_ERROR_CODE_RELAY_FAILED:
+		localpb.ErrorCode_ERROR_CODE_RELAY_FAILED,
+		localpb.ErrorCode_ERROR_CODE_CONNECTION_LOST:
 		return codes.Unavailable
 	case localpb.ErrorCode_ERROR_CODE_DELIVERY_UNKNOWN:
 		return codes.Unknown
-	case localpb.ErrorCode_ERROR_CODE_QUOTA_EXCEEDED:
+	case localpb.ErrorCode_ERROR_CODE_QUOTA_EXCEEDED,
+		localpb.ErrorCode_ERROR_CODE_BUSY:
 		return codes.ResourceExhausted
+	case localpb.ErrorCode_ERROR_CODE_REFUSED:
+		return codes.FailedPrecondition
 	default:
 		return codes.Internal
 	}
