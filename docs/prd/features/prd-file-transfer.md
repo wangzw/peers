@@ -555,7 +555,7 @@ Declines, expiry, `source_changed`, a lost connection and refusals for the quota
 A Broker MUST record a file security event an adapter reports only for an agent of the reporting adapter's account, MUST record `file_token_rejected` and `file_content_mismatch` only for an incoming offer it holds as accepted for that agent and at most once per offer and event, and MUST take the peer from its own record of the offer.
 
 - **Acceptance**: A test adapter reports `file_content_mismatch` for an agent of another account, for an offer the Broker never carried, and twice for one accepted offer: the audit log gains exactly one record, and its peer is the Broker that made the offer.
-- **Status**: Not implemented
+- **Status**: Implemented
 - **E2E test**: Not implemented
 
 ### REQ-file-transfer-067
@@ -563,7 +563,7 @@ A Broker MUST record a file security event an adapter reports only for an agent 
 Records of one file security event for one account, one peer and one reason within 10 minutes MUST merge into one record with a count, a file security event MUST NOT merge into a record of another event type or into a record that names no peer when the event has one, and a Broker MUST accept at most 10 reports of file security events per local connection at once, regaining one every 10 seconds.
 
 - **Acceptance**: A test adapter reports 30 `file_write_refused` events within one minute: the audit log gains one `file_write_refused` record, whose count is the number of reports accepted, and the reports beyond the rate are refused. Within 10 minutes, peer C causes one `file_content_mismatch` for B and a test peer D causes 100: the audit log holds one record naming C with count 1 and one naming D with count 100. With the Broker's merge windows filled by `connection_rejected` events from many sources, D's `file_transfer_refused` events are still recorded naming D.
-- **Status**: Not implemented
+- **Status**: Implemented
 - **E2E test**: Not implemented
 
 ### REQ-file-transfer-068
@@ -571,7 +571,7 @@ Records of one file security event for one account, one peer and one reason with
 `peers-broker status` MUST show the line `file transfer: <n> security events in the last 24 hours`. For a caller with read permission on the configuration file the count MUST cover every account and the line MUST end `; see peers-broker audit`; for any other caller it MUST cover the caller's account only and the line MUST end `; ask the Broker's administrator for the audit records`.
 
 - **Acceptance**: On a system Broker with one security event of alice's and two of bob's, an account with read permission sees 3 and the first ending; bob sees 2 and the second ending.
-- **Status**: Not implemented
+- **Status**: Implemented
 - **E2E test**: Not implemented
 
 ### REQ-file-transfer-069
@@ -787,7 +787,7 @@ Each record of `REQ-file-transfer-064` MUST name the local agent in a member of 
 `peers-broker status --json` MUST give `file_security_events` with the count of `REQ-file-transfer-068` and the start of its period.
 
 - **Acceptance**: In the case of `REQ-file-transfer-068`, the JSON document gives 3 for the account with read permission and 2 for bob, with the start of the last 24 hours.
-- **Status**: Not implemented
+- **Status**: Implemented
 - **E2E test**: Not implemented
 
 ### REQ-file-transfer-096
