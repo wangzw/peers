@@ -6,7 +6,7 @@ build-backend = "hatchling.build"
 name = "peers-sdk"
 dynamic = ["version"]
 description = "The peers SDK for Python programs: registration, messages, topics and the store over the local interface"
-readme = { text = "The peers SDK for Python programs. See https://peers.zhanwei.wang/docs/guides/ for the guide.", content-type = "text/plain" }
+readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
@@ -31,8 +31,16 @@ dependencies = [
   "protobuf>=7.37.0,<8",
 ]
 
+[project.urls]
+Homepage = "https://peers.zhanwei.wang/"
+Documentation = "https://peers.zhanwei.wang/docs/guides/python-sdk/"
+Source = "https://github.com/wangzw/peers/tree/main/sdk/python"
+Issues = "https://github.com/wangzw/peers/issues"
+Changelog = "https://github.com/wangzw/peers/blob/main/CHANGELOG.md"
+
 [dependency-groups]
 dev = [
+  "build==1.6.1",
   "coverage==7.18.0",
   "editables==0.6",
   "grpcio-tools==1.86.0",
