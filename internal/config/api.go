@@ -162,25 +162,44 @@ const (
 	EventUpdateFailed       EventKind = "update_failed"
 	EventAddressListRefused EventKind = "address_list_refused"
 	EventCardInvalid        EventKind = "card_invalid"
+
+	EventFileTokenRejected   EventKind = "file_token_rejected"
+	EventFileContentMismatch EventKind = "file_content_mismatch"
+	EventFileSendRefused     EventKind = "file_send_refused"
+	EventFileWriteRefused    EventKind = "file_write_refused"
+	EventFileTransferRefused EventKind = "file_transfer_refused"
 )
 
 var allEventKinds = map[EventKind]bool{
-	EventConfigSet:          true,
-	EventConfigFileChanged:  true,
-	EventPairingKeyCreated:  true,
-	EventPairingSucceeded:   true,
-	EventPairingFailed:      true,
-	EventLinkUp:             true,
-	EventLinkDown:           true,
-	EventUnpaired:           true,
-	EventConnectionRejected: true,
-	EventRejectedByPeer:     true,
-	EventLocalAliasAssigned: true,
-	EventConfigRejected:     true,
-	EventUpdateApplied:      true,
-	EventUpdateFailed:       true,
-	EventAddressListRefused: true,
-	EventCardInvalid:        true,
+	EventConfigSet:           true,
+	EventConfigFileChanged:   true,
+	EventPairingKeyCreated:   true,
+	EventPairingSucceeded:    true,
+	EventPairingFailed:       true,
+	EventLinkUp:              true,
+	EventLinkDown:            true,
+	EventUnpaired:            true,
+	EventConnectionRejected:  true,
+	EventRejectedByPeer:      true,
+	EventLocalAliasAssigned:  true,
+	EventConfigRejected:      true,
+	EventUpdateApplied:       true,
+	EventUpdateFailed:        true,
+	EventAddressListRefused:  true,
+	EventCardInvalid:         true,
+	EventFileTokenRejected:   true,
+	EventFileContentMismatch: true,
+	EventFileSendRefused:     true,
+	EventFileWriteRefused:    true,
+	EventFileTransferRefused: true,
+}
+
+// TargetRef names the local agent of a file event.
+type TargetRef struct {
+	// Address is the agent's unique address.
+	Address string
+	// Account is the agent's account.
+	Account string
 }
 
 // Event is one audit record.
@@ -196,6 +215,9 @@ type Event struct {
 	Account string
 	// Peer is the related Broker, nil when unrelated.
 	Peer *PeerRef
+	// Target names the local agent of a file event, its unique address and
+	// account; every file event sets it.
+	Target *TargetRef
 	// Key is the configuration key of a change.
 	Key string
 	// Old is the value before the change, nil when not a change.
