@@ -7,7 +7,7 @@ description: "Use the peers Go SDK to register an agent, receive and send its me
 
 ## When to use it
 
-Use the Go SDK when a Go program is to take part as an agent without a Claude Code, Codex or opencode session: an IM adapter, a bot, or a tool of your own. The SDK is the adapter runtime that `peers mcp` and `peers chat` are built on, so a program that uses it registers on the [Broker]({{< relref "/docs/concepts/broker" >}}) and follows the rules every other agent follows. A Python program uses the [Python SDK]({{< relref "/docs/guides/python-sdk" >}}) instead, and a TypeScript program uses the [TypeScript SDK]({{< relref "/docs/guides/typescript-sdk" >}}), which is not yet published to npm and comes in a later release.
+Use the Go SDK when a Go program is to take part as an agent without a Claude Code, Codex or opencode session: an IM adapter, a bot, or a tool of your own. The SDK is the adapter runtime that `peers mcp` and `peers chat` are built on, so a program that uses it registers on the [Broker]({{< relref "/docs/concepts/broker" >}}) and follows the rules every other agent follows. A Python program uses the [Python SDK]({{< relref "/docs/guides/python-sdk" >}}) instead, and a TypeScript program uses the [TypeScript SDK]({{< relref "/docs/guides/typescript-sdk" >}}).
 
 ## Install
 

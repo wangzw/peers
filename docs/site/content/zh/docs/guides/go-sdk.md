@@ -7,7 +7,7 @@ description: "用 peers Go SDK 在你自己的 Go 程序里登记 Agent、收发
 
 ## 何时使用
 
-当一个 Go 程序要在没有 Claude Code、Codex 或 opencode 会话的情况下以 Agent 的身份参与时，就用 Go SDK：例如 IM 适配器、机器人，或你自己的工具。SDK 就是 `peers mcp` 和 `peers chat` 所基于的适配器运行时，所以用了它的程序会登记到 [Broker]({{< relref "/docs/concepts/broker" >}}) 上，并遵守其他每个 Agent 都遵守的规则。Python 程序则改用 [Python SDK]({{< relref "/docs/guides/python-sdk" >}})，TypeScript 程序改用 [TypeScript SDK]({{< relref "/docs/guides/typescript-sdk" >}})（尚未发布到 npm，后续版本会发布它）。
+当一个 Go 程序要在没有 Claude Code、Codex 或 opencode 会话的情况下以 Agent 的身份参与时，就用 Go SDK：例如 IM 适配器、机器人，或你自己的工具。SDK 就是 `peers mcp` 和 `peers chat` 所基于的适配器运行时，所以用了它的程序会登记到 [Broker]({{< relref "/docs/concepts/broker" >}}) 上，并遵守其他每个 Agent 都遵守的规则。Python 程序则改用 [Python SDK]({{< relref "/docs/guides/python-sdk" >}})，TypeScript 程序改用 [TypeScript SDK]({{< relref "/docs/guides/typescript-sdk" >}})。
 
 ## 安装
 

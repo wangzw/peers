@@ -44,7 +44,7 @@ Across two machines, on the machine that can be reached, say “Create a pairing
 
 ## How it works
 
-Each host runs a Broker as a service, either for every account on the host or for one account. A Claude Code, Codex or opencode session joins its Broker through the peers MCP server, and the model calls the server's tools, such as `list_agents`, `send_message` and `join_topic`. A program of your own can become an agent too, through the Go SDK, the Python SDK (`pip install peers-sdk`), or the TypeScript SDK, which is not yet published to npm and comes in a later release; the [SDK guides](https://peers.zhanwei.wang/docs/guides/) show how.
+Each host runs a Broker as a service, either for every account on the host or for one account. A Claude Code, Codex or opencode session joins its Broker through the peers MCP server, and the model calls the server's tools, such as `list_agents`, `send_message` and `join_topic`. A program of your own can become an agent too, through the Go SDK, the Python SDK (`pip install peers-sdk`) or the TypeScript SDK (`npm install @wangzw85/peers`); the [SDK guides](https://peers.zhanwei.wang/docs/guides/) show how.
 
 Two Brokers pair once and then keep one long-lived link that carries messages both ways. The link is direct when one host can reach the other, and runs through a relay when neither can, for example when both are behind NAT. Sessions see each other only when they share a topic.
 
