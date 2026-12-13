@@ -46,6 +46,9 @@ export const Code = {
   BrokerOffline: 18,
   BrokerDegraded: 19,
   RelayFailed: 20,
+  ConnectionLost: 21,
+  Refused: 22,
+  Busy: 23,
 } as const;
 
 /**

@@ -8,6 +8,8 @@ import {
   BrokerError,
   BrokerOfflineError,
   BrokerUnavailableError,
+  BusyError,
+  ConnectionLostError,
   DeliveryUnknownError,
   DELIVERY_UNKNOWN_TEXT,
   EMPTY_TOPIC_NAME_TEXT,
@@ -25,6 +27,7 @@ import {
   PeerUnreachableError,
   PermissionDeniedError,
   QuotaExceededError,
+  RefusedError,
   RelayFailedError,
   SEND_NOT_MADE_TEXT,
   TooLargeError,
@@ -62,6 +65,9 @@ const classes: Record<string, BrokerErrorClass> = {
   BrokerOffline: BrokerOfflineError,
   BrokerDegraded: BrokerDegradedError,
   RelayFailed: RelayFailedError,
+  ConnectionLost: ConnectionLostError,
+  Refused: RefusedError,
+  Busy: BusyError,
 };
 
 function pascal(name: string): string {

@@ -23,6 +23,7 @@ import {
   Local,
   NotRegisteredReason,
   RegisterRequestSchema,
+  TransferUpSchema,
 } from "../src/gen/pkg/peers/localpb/local_pb.js";
 import {
   Client as PeersClient,
@@ -243,6 +244,8 @@ describe("the fake Local server", () => {
         ["GetConfig", () => client.getConfig({ key: "broker.alias" })],
         ["SetConfig", () => client.setConfig({ key: "broker.alias", value: "hostA" })],
         ["UpdateStatus", () => client.updateStatus({})],
+        ["GetFilePolicy", () => client.getFilePolicy({ agentId: "a" })],
+        ["ReportFileEvent", () => client.reportFileEvent({ agentId: "a" })],
       ];
       for (const [method, call] of unary) {
         const error = await call().catch((reason: unknown) => reason);
@@ -251,7 +254,11 @@ describe("the fake Local server", () => {
         expect((error as ConnectError).rawMessage).toBe(
           `peerstest: ${method} not implemented`,
         );
+        expect(fake.calls.at(-1)?.method).toBe(method);
       }
+      expect(fake.calls.map((call) => call.method)).toEqual(
+        expect.arrayContaining(["GetFilePolicy", "ReportFileEvent"]),
+      );
       const streams: [string, AsyncIterable<unknown>][] = [
         [
           "Register",
@@ -260,6 +267,10 @@ describe("the fake Local server", () => {
           ),
         ],
         ["Audit", client.audit({})],
+        [
+          "Transfer",
+          client.transfer(channel<MessageInitShape<typeof TransferUpSchema>>().frames),
+        ],
       ];
       for (const [method, source] of streams) {
         const error = await streamError(source);
@@ -311,6 +322,15 @@ describe("the fake Local server", () => {
     );
     expect(ErrorStatus(BrokerCode.NotRegistered, "x").code).toBe(
       ConnectCode.FailedPrecondition,
+    );
+    expect(ErrorStatus(BrokerCode.ConnectionLost, "x").code).toBe(
+      ConnectCode.Unavailable,
+    );
+    expect(ErrorStatus(BrokerCode.Refused, "x").code).toBe(
+      ConnectCode.FailedPrecondition,
+    );
+    expect(ErrorStatus(BrokerCode.Busy, "x").code).toBe(
+      ConnectCode.ResourceExhausted,
     );
     expect(ErrorStatus(99, "x").code).toBe(ConnectCode.Internal);
   });

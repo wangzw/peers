@@ -38,6 +38,8 @@ import {
   DisconnectResponseSchema,
   ErrorCode,
   ErrorDetailSchema,
+  FileEventResponseSchema,
+  FilePolicySchema,
   GetConfigResponseSchema,
   HelloResponseSchema,
   JoinTopicResponseSchema,
@@ -55,6 +57,8 @@ import {
   type ConnectRequest,
   type CreatePairingKeyRequest,
   type DisconnectRequest,
+  type FileEventRequest,
+  type FilePolicyRequest,
   type GetConfigRequest,
   type HelloRequest,
   type JoinTopicRequest,
@@ -167,6 +171,10 @@ export interface Handlers {
   status?: Handler<StatusRequest, typeof StatusResponseSchema>;
   /** Answers UpdateStatus. */
   updateStatus?: Handler<UpdateStatusRequest, typeof UpdateStatusResponseSchema>;
+  /** Answers GetFilePolicy. */
+  getFilePolicy?: Handler<FilePolicyRequest, typeof FilePolicySchema>;
+  /** Answers ReportFileEvent. */
+  reportFileEvent?: Handler<FileEventRequest, typeof FileEventResponseSchema>;
   /**
    * Serves Audit, writing the events the test wants. The server ends the stream
    * when the iterable ends.
@@ -411,6 +419,25 @@ export class FakeBroker {
         throw unimplemented("Register");
       },
       audit: (request, context) => this.serveAudit(request, context),
+      getFilePolicy: (request, context) =>
+        this.answer<typeof FilePolicySchema>(
+          "GetFilePolicy",
+          "getFilePolicy",
+          request,
+          context,
+        ),
+      reportFileEvent: (request, context) =>
+        this.answer<typeof FileEventResponseSchema>(
+          "ReportFileEvent",
+          "reportFileEvent",
+          request,
+          context,
+        ),
+      transfer: () => ({
+        [Symbol.asyncIterator]: () => ({
+          next: () => Promise.reject(unimplemented("Transfer")),
+        }),
+      }),
     };
   }
 
@@ -672,6 +699,9 @@ const brokerStatuses: ReadonlyMap<number, Code> = new Map([
   [ErrorCode.DELIVERY_UNKNOWN, Code.Unknown],
   [ErrorCode.QUOTA_EXCEEDED, Code.ResourceExhausted],
   [ErrorCode.INTERNAL, Code.Internal],
+  [ErrorCode.CONNECTION_LOST, Code.Unavailable],
+  [ErrorCode.REFUSED, Code.FailedPrecondition],
+  [ErrorCode.BUSY, Code.ResourceExhausted],
 ]);
 
 /**

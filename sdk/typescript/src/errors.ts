@@ -195,6 +195,15 @@ export class BrokerDegradedError extends BrokerError {}
 /** A refusal of code `relay_failed`. */
 export class RelayFailedError extends BrokerError {}
 
+/** A refusal of code `connection_lost`. */
+export class ConnectionLostError extends BrokerError {}
+
+/** A refusal of code `refused`. */
+export class RefusedError extends BrokerError {}
+
+/** A refusal of code `busy`. */
+export class BusyError extends BrokerError {}
+
 /**
  * A send that ended without the Broker's answer, or the Broker's refusal of
  * code `delivery_unknown`. `brokerAnswered` is false for the former, whose
@@ -232,6 +241,9 @@ const brokerErrorClasses: ReadonlyMap<number, new (fields: BrokerErrorFields) =>
     [Code.BrokerOffline, BrokerOfflineError],
     [Code.BrokerDegraded, BrokerDegradedError],
     [Code.RelayFailed, RelayFailedError],
+    [Code.ConnectionLost, ConnectionLostError],
+    [Code.Refused, RefusedError],
+    [Code.Busy, BusyError],
   ]);
 
 /**

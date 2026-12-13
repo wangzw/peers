@@ -3,7 +3,13 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
-import { version } from "../src/index.js";
+import {
+  BusyError,
+  ConnectionLostError,
+  PeersError,
+  RefusedError,
+  version,
+} from "../src/index.js";
 
 const packageRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const manifestPath = join(packageRoot, "package.json");
@@ -15,6 +21,15 @@ describe("the package entry point", () => {
     };
     expect(version).toBe(manifest.version);
     expect(version).toBe("0.0.0-dev");
+  });
+
+  it("exports the three file-transfer error classes", () => {
+    const classes = [ConnectionLostError, RefusedError, BusyError];
+    expect(new Set(classes).size).toBe(3);
+    for (const errorClass of classes) {
+      expect(typeof errorClass).toBe("function");
+      expect(errorClass.prototype).toBeInstanceOf(PeersError);
+    }
   });
 
   it("holds the placeholder version nowhere else in package.json", () => {
