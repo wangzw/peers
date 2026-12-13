@@ -5,6 +5,7 @@ import (
 	"sort"
 
 	"github.com/wangzw/peers/pkg/peers/localpb"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 // Status returns the local part of the process status: every local agent with
@@ -86,6 +87,20 @@ func (b *Broker) Status(ctx context.Context, req *localpb.StatusRequest) (*local
 	if granted {
 		resp.ConfigDigest = b.deps.Config.ConfigDigest()
 		resp.RelaysDigest = b.deps.Config.RelaysDigest()
+	}
+	if state, ok := fileSecurityStateOf(b.deps.Config); ok {
+		account := ""
+		if !granted {
+			if caller, found := CallerFrom(ctx); found {
+				account = caller.Username
+			}
+		}
+		count, since := state.counter.count(granted, account)
+		resp.FileSecurityEvents = &localpb.FileSecurityEvents{
+			Count:       count,
+			Since:       timestamppb.New(since),
+			AllAccounts: granted,
+		}
 	}
 	return resp, nil
 }

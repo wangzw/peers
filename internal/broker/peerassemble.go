@@ -5,9 +5,19 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/link"
 	"github.com/wangzw/peers/internal/pairing"
 )
+
+// countingLinkSettings forwards link's audit events through the Broker's
+// ConfigSource, whose Audit counts the file events among them.
+type countingLinkSettings struct {
+	link.Settings
+	audit func(config.Event)
+}
+
+func (s countingLinkSettings) Audit(e config.Event) { s.audit(e) }
 
 // peerAssembler builds pairing and link and connects them to the Broker's peer
 // surfaces. It only constructs instances; Run binds the listener and starts link
@@ -57,9 +67,15 @@ func (a *peerAssembler) Assemble(ctx context.Context, cfg ConfigSource, deps *De
 	}
 
 	relayDialer := &lateRelayDialer{}
+	settings := link.Settings(link.ConfigSettings())
+	if cfg != nil {
+		// Forward link's audit events through the Broker's ConfigSource, so a
+		// file event link records is counted with the Broker's own.
+		settings = countingLinkSettings{Settings: settings, audit: cfg.Audit}
+	}
 	lk, err := a.newLink(link.Options{
 		Peers:           concrete,
-		Settings:        link.ConfigSettings(),
+		Settings:        settings,
 		Relays:          relayDialer,
 		Clock:           link.RealClock(),
 		Logger:          deps.Logger,
