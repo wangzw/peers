@@ -3,6 +3,7 @@ package broker
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"math"
 	"strings"
@@ -331,7 +332,7 @@ func TestOfferTableTombstoneCaps(t *testing.T) {
 	}
 }
 
-// TestOfferTableAcceptedFor checks the lookup #844 and #845 use.
+// TestOfferTableAcceptedFor checks the lookup other units use.
 func TestOfferTableAcceptedFor(t *testing.T) {
 	f := newOfferTableFixture(t)
 	id := "11111111-2222-4333-8444-555555555555"
@@ -353,8 +354,120 @@ func TestOfferTableAcceptedFor(t *testing.T) {
 	}
 }
 
-// TestOfferTableDurationBounds checks ruling 52a and 52b: an offer's entry is
-// capped by files.offer_lifetime, and derived durations saturate.
+// TestOfferTableUniquePerSide checks that an offer id is unique for one peer
+// side across agents and directions, and stays so while its tombstone lives.
+func TestOfferTableUniquePerSide(t *testing.T) {
+	f := newOfferTableFixture(t)
+	id := "11111111-2222-4333-8444-555555555555"
+	first := f.peerEntry(id, "s1 [111111]@f")
+	first.local = offerTestB
+	if err := f.table.admit(first, f.now); err != nil {
+		t.Fatalf("first admit: %v", err)
+	}
+	second := f.peerEntry(id, "s2 [222222]@f")
+	second.local = offerTestC
+	if err := f.table.admit(second, f.now); err == nil {
+		t.Fatal("a second agent of the same peer side admitted the same offer id")
+	}
+
+	// An outgoing entry of the same peer side conflicts with an incoming one.
+	f = newOfferTableFixture(t)
+	out := f.localEntry(id, outgoing, offerTestA, offerTestB)
+	out.key.side = offerSide(testFingerprint)
+	out.pairedLocal = ""
+	out.localTarget = ""
+	if err := f.table.admit(out, f.now); err != nil {
+		t.Fatalf("admit outgoing: %v", err)
+	}
+	in := f.peerEntry(id, "s3 [333333]@f")
+	in.local = offerTestC
+	if err := f.table.admit(in, f.now); err == nil {
+		t.Fatal("a peer's incoming offer admitted an id the local side held toward it")
+	}
+
+	// The id stays held while its tombstone lives.
+	if _, err := f.table.apply(out.key, declineMsg(id), outgoing, f.now); err != nil {
+		t.Fatalf("end outgoing: %v", err)
+	}
+	if err := f.table.admit(f.peerEntry(id, "s3 [333333]@f"), f.now); err == nil {
+		t.Fatal("a tombstoned offer id was admitted again")
+	}
+}
+
+// TestOfferTableTombstonesEvictPerSide checks that one side over its cap drops
+// only its own oldest tombstone.
+func TestOfferTableTombstonesEvictPerSide(t *testing.T) {
+	oldSide, oldTotal := maxTombstonesPerSide, maxTombstones
+	maxTombstonesPerSide, maxTombstones = 3, 100
+	defer func() { maxTombstonesPerSide, maxTombstones = oldSide, oldTotal }()
+
+	f := newOfferTableFixture(t)
+	qID := "11111111-2222-4333-8444-555555555551"
+	q := f.peerEntry(qID, "q [111111]@q")
+	q.key.side = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+	if err := f.table.admit(q, f.now); err != nil {
+		t.Fatalf("admit q: %v", err)
+	}
+	if _, err := f.table.apply(q.key, declineMsg(qID), incoming, f.now); err != nil {
+		t.Fatalf("end q: %v", err)
+	}
+	for i := 0; i < 4; i++ {
+		id := fmt.Sprintf("11111111-2222-4333-8444-%012x", 0x100+i)
+		e := f.peerEntry(id, fmt.Sprintf("p%d [222222]@f", i))
+		if err := f.table.admit(e, f.now); err != nil {
+			t.Fatalf("admit p%d: %v", i, err)
+		}
+		if _, err := f.table.apply(e.key, declineMsg(id), incoming, f.now); err != nil {
+			t.Fatalf("end p%d: %v", i, err)
+		}
+	}
+	if err := f.table.admit(f.peerEntry(qID, "q [111111]@q"), f.now); err == nil {
+		t.Fatal("another side's tombstone was evicted")
+	}
+}
+
+// TestOfferTableStateRules checks that each answer is accepted only in the state
+// it answers.
+func TestOfferTableStateRules(t *testing.T) {
+	id := "11111111-2222-4333-8444-555555555555"
+	accepted := func(f *offerTableFixture) offerEntry {
+		e := f.peerEntry(id, "peer [cccccc]@f")
+		if err := f.table.admit(e, f.now); err != nil {
+			t.Fatalf("admit: %v", err)
+		}
+		if _, err := f.table.apply(e.key, acceptMsg(id), incoming, f.now); err != nil {
+			t.Fatalf("accept: %v", err)
+		}
+		return e
+	}
+	offered := func(f *offerTableFixture, id string) offerEntry {
+		e := f.peerEntry(id, "peer [cccccc]@f")
+		if err := f.table.admit(e, f.now); err != nil {
+			t.Fatalf("admit: %v", err)
+		}
+		return e
+	}
+
+	f := newOfferTableFixture(t)
+	e := accepted(f)
+	if _, err := f.table.apply(e.key, declineMsg(id), incoming, f.now); err == nil || offerRuleMember(err) != "offer" {
+		t.Fatalf("a decline in accepted = %v, want offer", err)
+	}
+
+	f = newOfferTableFixture(t)
+	o := offered(f, id)
+	if _, err := f.table.apply(o.key, resultMsg(id, "completed", ""), incoming, f.now); err == nil || offerRuleMember(err) != "offer" {
+		t.Fatalf("a completed result in offered = %v, want offer", err)
+	}
+	f2 := newOfferTableFixture(t)
+	o2 := offered(f2, id)
+	if _, err := f2.table.apply(o2.key, resultMsg(id, "cancelled", "cancelled"), incoming, f2.now); err == nil || offerRuleMember(err) != "offer" {
+		t.Fatalf("a result in offered = %v, want offer", err)
+	}
+}
+
+// TestOfferTableDurationBounds checks that an offer's entry is capped by
+// files.offer_lifetime and that derived durations saturate.
 func TestOfferTableDurationBounds(t *testing.T) {
 	f := newOfferTableFixture(t)
 	if got := f.table.offeredUntil(f.now, uint64(math.MaxInt64)); !got.Equal(f.now.Add(30 * time.Minute)) {
@@ -379,11 +492,57 @@ func TestOfferTableDurationBounds(t *testing.T) {
 	if _, ok := f.table.entryFor(offerTestB, e.key.offerID); ok {
 		t.Fatal("an offer outlived the receiving Broker's files.offer_lifetime")
 	}
+
+	// A huge size and a huge expires_in_ms saturate instead of wrapping, so an
+	// accepted entry is not immediately expired.
+	f = newOfferTableFixture(t)
+	big := f.peerEntry("11111111-2222-4333-8444-555555555556", "peer [cccccc]@f")
+	big.size = maxFileSize
+	big.offersUntil = f.table.offeredUntil(f.now, uint64(math.MaxInt64))
+	if err := f.table.admit(big, f.now); err != nil {
+		t.Fatalf("admit big: %v", err)
+	}
+	if got := f.table.deadlineLocked(f.table.entries[big.key]); !got.After(f.now) {
+		t.Fatalf("the offered deadline %v is not after now", got)
+	}
+	if _, err := f.table.apply(big.key, acceptMsg(big.key.offerID), incoming, f.now); err != nil {
+		t.Fatalf("accept big: %v", err)
+	}
+	if got := f.table.deadlineLocked(f.table.entries[big.key]); !got.After(f.now) {
+		t.Fatalf("the accepted deadline %v is not after now", got)
+	}
 }
 
-// TestOfferTableContentAndAcceptRules checks ruling 52c and 52d: inline
-// content's file part must match the entry, and an accept's key must match the
-// offer's delivery.
+// TestOfferTablePassedToReceiverRefreshesPair checks that a record toward the
+// receiving agent refreshes both entries of a local transfer.
+func TestOfferTablePassedToReceiverRefreshesPair(t *testing.T) {
+	f := newOfferTableFixture(t)
+	id := "11111111-2222-4333-8444-555555555555"
+	out := f.localEntry(id, outgoing, offerTestA, offerTestB)
+	in := f.localEntry(id, incoming, offerTestB, offerTestA)
+	out.size, in.size = 65536*600, 65536*600
+	if err := f.table.admit(out, f.now); err != nil {
+		t.Fatalf("admit outgoing: %v", err)
+	}
+	if err := f.table.admit(in, f.now); err != nil {
+		t.Fatalf("admit incoming: %v", err)
+	}
+	if _, err := f.table.apply(out.key, acceptMsg(id), outgoing, f.now); err != nil {
+		t.Fatalf("accept: %v", err)
+	}
+	f.advance(4 * time.Minute)
+	f.table.passedToReceiver(in.key, f.now)
+	f.advance(4 * time.Minute)
+	if _, ok := f.table.entryFor(offerTestA, id); !ok {
+		t.Fatal("the offering entry expired although a record passed within the resume window")
+	}
+	if _, ok := f.table.entryFor(offerTestB, id); !ok {
+		t.Fatal("the receiving entry expired although a record passed within the resume window")
+	}
+}
+
+// TestOfferTableContentAndAcceptRules checks that inline content's file part
+// must match the entry, and an accept's key must match the offer's delivery.
 func TestOfferTableContentAndAcceptRules(t *testing.T) {
 	id := "11111111-2222-4333-8444-555555555555"
 	content := func(raw int, name, mediaType string) *localpb.FileMessage {
@@ -566,4 +725,33 @@ func TestKindSideCheck(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestBrokerUnregisterEndsOffers checks that an agent leaving the table ends its
+// offers.
+func TestBrokerUnregisterEndsOffers(t *testing.T) {
+	tb := newTestBroker(t)
+	as, complete := registerAdapter(t, tb, &localpb.Registration{Name: "frontend", StableId: "target-1"})
+	id := "11111111-2222-4333-8444-555555555555"
+	agentID := AgentID(complete.GetAgentId())
+	entry := offerEntry{
+		key:          offerKey{side: localOfferSide, sender: string(agentID), offerID: id, dir: incoming},
+		local:        agentID,
+		localAddress: complete.GetAgentUniqueAddress(),
+		account:      "bob",
+		other:        "other [bbbbbb]@f",
+		delivery:     "inline",
+		size:         100,
+		state:        offerStateOffered,
+		offeredAt:    time.Now(),
+		offersUntil:  time.Now().Add(30 * time.Minute),
+	}
+	if err := tb.b.offers.admit(entry, time.Now()); err != nil {
+		t.Fatalf("admit: %v", err)
+	}
+	as.cancel()
+	waitForReg(t, "the offer to end when its agent leaves", func() bool {
+		_, ok := tb.b.offers.entryFor(agentID, id)
+		return !ok
+	})
 }

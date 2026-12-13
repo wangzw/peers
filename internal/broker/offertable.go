@@ -13,7 +13,7 @@ import (
 
 // The offer table keeps one entry per direction for an offer between two local
 // agents and one entry for an offer between a local agent and a peer, and a
-// tombstone for every ended offer id (design-broker.md, "Core Data Structures").
+// tombstone for every ended offer id.
 
 type offerSide string
 
@@ -58,8 +58,7 @@ type offerEntry struct {
 	// the opposite direction moves and ends with this one.
 	pairedLocal AgentID
 	// messageID is the message id the offer arrived under, so a resend under the
-	// same id is answered from the deduplication table and a reused offer id
-	// under another id is refused (I-03).
+	// same id goes out again after delivery_unknown.
 	messageID string
 }
 
@@ -85,8 +84,8 @@ func offerRuleMember(err error) string {
 }
 
 // Tombstone limits: an ended offer's tombstone is kept for an hour, at most
-// 4096 per peer side and 65536 per Broker, the oldest dropped first. The two
-// caps are variables only so tests can lower them.
+// 4096 per peer side and 65536 per Broker. The two caps are variables only so
+// tests can lower them.
 const defaultTombstoneRetention = time.Hour
 
 var (
@@ -94,8 +93,7 @@ var (
 	maxTombstones        = 65536
 )
 
-// offerRecord is a local agent's current holder of an offer id: an open entry or
-// the tombstone of an ended one.
+// offerRecord is one holder of an offer id: an open entry or a tombstone.
 type offerRecord struct {
 	entry *offerEntry
 	tomb  *offerTombstone
@@ -110,8 +108,7 @@ type offerTombstone struct {
 	expires   time.Time
 }
 
-// offerSettings reads the file settings the table uses; the resume window is
-// read at each check.
+// offerSettings reads the file settings the table uses.
 type offerSettings struct{ cfg ConfigSource }
 
 func (s offerSettings) resumeWindow() time.Duration {
@@ -130,12 +127,29 @@ func (s offerSettings) offerLifetime() time.Duration {
 	return v.Duration
 }
 
-// offerTable is protected by mu, which sits below Broker.mu.
+// finishedTransfer is one ended entry's run log line, recorded under the lock
+// and written after it is released.
+type finishedTransfer struct {
+	offerID  string
+	side     offerSide
+	sender   string
+	target   string
+	delivery string
+	size     uint64
+	bytes    uint64
+	outcome  string
+	reason   string
+	duration time.Duration
+}
+
+// offerTable is protected by mu, which sits below Broker.mu. The lock is held
+// only to read or change entries; no link, audit or logger call happens under it.
 type offerTable struct {
 	mu            sync.Mutex
 	entries       map[offerKey]*offerEntry
 	tombstones    map[offerKey]*offerTombstone
 	localIDs      map[AgentID]map[string]*offerRecord
+	bySide        map[offerSide]map[string][]*offerRecord
 	tombOrder     []*offerTombstone
 	tombBySide    map[offerSide]int
 	now           func() time.Time
@@ -160,6 +174,7 @@ func newOfferTable(now func() time.Time, resumeWindow, offerLifetime func() time
 		entries:       make(map[offerKey]*offerEntry),
 		tombstones:    make(map[offerKey]*offerTombstone),
 		localIDs:      make(map[AgentID]map[string]*offerRecord),
+		bySide:        make(map[offerSide]map[string][]*offerRecord),
 		tombBySide:    make(map[offerSide]int),
 		now:           now,
 		resumeWindow:  resumeWindow,
@@ -171,7 +186,7 @@ func newOfferTable(now func() time.Time, resumeWindow, offerLifetime func() time
 }
 
 // offeredUntil returns when a new offered entry expires: the offer's own
-// expires_in_ms, capped by this Broker's files.offer_lifetime (ruling 52a).
+// expires_in_ms, capped by this Broker's files.offer_lifetime.
 func (t *offerTable) offeredUntil(now time.Time, expiresMS uint64) time.Time {
 	d := durationFromMillis(expiresMS)
 	if life := t.offerLifetime(); life > 0 && d > life {
@@ -180,18 +195,27 @@ func (t *offerTable) offeredUntil(now time.Time, expiresMS uint64) time.Time {
 	return now.Add(d)
 }
 
-// admit adds an offered entry unless its id is already held as an entry or a
-// tombstone for the same key or by the entry's local agent, or, for a local
-// target, by that agent. #842 adds the caps here.
+// admit adds an offered entry unless its id is already held for the same peer
+// side, by the entry's local agent, or by a local target, with the local pair's
+// counterpart excepted.
 func (t *offerTable) admit(e offerEntry, now time.Time) error {
 	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.expireLocked(now)
+	var finished []finishedTransfer
+	t.expireLocked(now, &finished)
+	err := t.admitLocked(e, now)
+	t.mu.Unlock()
+	t.logAll(finished)
+	return err
+}
 
+func (t *offerTable) admitLocked(e offerEntry, now time.Time) error {
 	if _, ok := t.entries[e.key]; ok {
 		return errOfferConflict
 	}
 	if _, ok := t.tombstones[e.key]; ok {
+		return errOfferConflict
+	}
+	if t.sideConflictLocked(e) {
 		return errOfferConflict
 	}
 	if _, ok := t.heldByLocalLocked(e.local, e.key.offerID); ok {
@@ -211,65 +235,120 @@ func (t *offerTable) admit(e offerEntry, now time.Time) error {
 	}
 	entry := e
 	t.entries[entry.key] = &entry
-	t.linkLocalLocked(entry.local, entry.key.offerID, &offerRecord{entry: &entry})
+	rec := &offerRecord{entry: &entry}
+	t.linkLocalLocked(entry.local, entry.key.offerID, rec)
+	t.linkSideLocked(entry.key.side, entry.key.offerID, rec)
 	return nil
 }
 
-// apply looks up the entry the message addresses and applies it: an accept moves
-// an offered entry to accepted, inline content must match the entry's size, and a
-// decline or result ends it with a tombstone. The caller has already checked the
-// message's kind and its side (kindSideCheck). from is the direction of the
-// addressed entry. It returns the entry as it was before an ending.
+// resumable reports whether k holds an entry admitted under messageID, so a
+// resend after delivery_unknown goes out again without a second admission.
+func (t *offerTable) resumable(k offerKey, messageID string) bool {
+	t.mu.Lock()
+	var finished []finishedTransfer
+	t.expireLocked(t.now(), &finished)
+	entry, ok := t.entries[k]
+	res := ok && entry.messageID == messageID
+	t.mu.Unlock()
+	t.logAll(finished)
+	return res
+}
+
+// answerEntry validates an answer against the entry it addresses without
+// changing it, returning the entry as a snapshot. sourceIsLocal is true for a
+// local agent's Send. The failed member is "" when the answer may be applied.
+func (t *offerTable) answerEntry(local AgentID, offerID, other string, m *localpb.FileMessage, sourceIsLocal bool, now time.Time) (*offerEntry, string) {
+	t.mu.Lock()
+	var finished []finishedTransfer
+	t.expireLocked(now, &finished)
+	entry, ok := t.heldByLocalLocked(local, offerID)
+	var snap *offerEntry
+	failed := ""
+	switch {
+	case !ok || entry.entry == nil:
+		failed = "offer_id"
+	case entry.entry.other != other:
+		failed = "offer_id"
+	case !kindSideCheck(m, *entry.entry, sourceIsLocal):
+		failed = "kind"
+	default:
+		failed = validateAnswerLocked(m, entry.entry)
+		snap = snapshotEntry(entry.entry)
+	}
+	t.mu.Unlock()
+	t.logAll(finished)
+	return snap, failed
+}
+
+// apply changes the entry the message addresses: an accept moves an offered
+// entry to accepted, inline content must match the entry, and a decline or
+// result ends it with a tombstone. The caller has already checked the message's
+// side and may have sent it.
 func (t *offerTable) apply(k offerKey, m *localpb.FileMessage, from offerDir, now time.Time) (*offerEntry, error) {
 	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.expireLocked(now)
-
+	var finished []finishedTransfer
+	t.expireLocked(now, &finished)
 	entry, ok := t.entries[k]
 	if !ok || entry.key.dir != from {
+		t.mu.Unlock()
+		t.logAll(finished)
 		return nil, &offerRuleError{member: "offer_id"}
 	}
+	if member := validateAnswerLocked(m, entry); member != "" {
+		t.mu.Unlock()
+		t.logAll(finished)
+		return nil, &offerRuleError{member: member}
+	}
+	snap := snapshotEntry(entry)
 	switch kind := m.GetKind().(type) {
 	case *localpb.FileMessage_Accept:
-		if entry.state != offerStateOffered {
-			return nil, &offerRuleError{member: "offer"}
-		}
-		// Ruling 52d: an accept for a channel offer carries a 32-byte key and
-		// one for an inline offer carries none.
-		if entry.delivery == "channel" {
-			if len(kind.Accept.GetKey()) != 32 {
-				return nil, &offerRuleError{member: "key"}
-			}
-		} else if len(kind.Accept.GetKey()) != 0 {
-			return nil, &offerRuleError{member: "key"}
-		}
 		entry.state = offerStateAccepted
 		entry.acceptedAt = now
 		entry.lastToReceiver = now
 		t.mirrorAcceptedLocked(entry, now)
-		return snapshotEntry(entry), nil
+	case *localpb.FileMessage_Decline:
+		t.endLocked(entry, "declined", kind.Decline.GetReason(), 0, now, &finished)
+	case *localpb.FileMessage_Result:
+		t.endLocked(entry, kind.Result.GetOutcome(), kind.Result.GetReason(), kind.Result.GetBytes(), now, &finished)
+	}
+	t.mu.Unlock()
+	t.logAll(finished)
+	return snap, nil
+}
+
+// validateAnswerLocked checks an answer's state and members against the entry.
+func validateAnswerLocked(m *localpb.FileMessage, entry *offerEntry) string {
+	switch kind := m.GetKind().(type) {
+	case *localpb.FileMessage_Accept:
+		if entry.state != offerStateOffered {
+			return "offer"
+		}
+		if entry.delivery == "channel" {
+			if len(kind.Accept.GetKey()) != 32 {
+				return "key"
+			}
+		} else if len(kind.Accept.GetKey()) != 0 {
+			return "key"
+		}
+	case *localpb.FileMessage_Decline:
+		if entry.state != offerStateOffered {
+			return "offer"
+		}
 	case *localpb.FileMessage_Content:
 		if entry.state != offerStateAccepted {
-			return nil, &offerRuleError{member: "offer"}
+			return "offer"
 		}
-		// Ruling 52c: inline content's file part names the offer's name and
-		// media type, and its raw has exactly the offered size.
 		if member := contentMatchMember(m.GetContent(), entry); member != "" {
-			return nil, &offerRuleError{member: member}
+			return member
 		}
-		return snapshotEntry(entry), nil
-	case *localpb.FileMessage_Decline:
-		snap := snapshotEntry(entry)
-		outcome := "declined"
-		t.endLocked(entry, outcome, kind.Decline.GetReason(), 0, now)
-		return snap, nil
 	case *localpb.FileMessage_Result:
-		snap := snapshotEntry(entry)
-		t.endLocked(entry, kind.Result.GetOutcome(), kind.Result.GetReason(), kind.Result.GetBytes(), now)
-		return snap, nil
+		if entry.state != offerStateAccepted {
+			return "offer"
+		}
 	default:
-		return nil, &offerRuleError{member: "kind"}
+		return "kind"
 	}
+	return ""
 }
 
 // contentMatchMember names the member inline content differs from the offer on,
@@ -287,51 +366,94 @@ func contentMatchMember(c *localpb.FileContent, entry *offerEntry) string {
 	return ""
 }
 
+// sideConflictLocked reports whether the offer id is held for the same peer
+// side, except by the local pair's counterpart.
+func (t *offerTable) sideConflictLocked(e offerEntry) bool {
+	recs := t.bySide[e.key.side][e.key.offerID]
+	if len(recs) == 0 {
+		return false
+	}
+	if e.key.side == localOfferSide && e.pairedLocal != "" && len(recs) == 1 {
+		ent := recs[0].entry
+		if ent != nil && ent.local == e.pairedLocal && ent.pairedLocal == e.local && ent.key.dir != e.key.dir {
+			return false
+		}
+	}
+	return true
+}
+
 // entryFor returns local's open entry holding offerID.
 func (t *offerTable) entryFor(local AgentID, offerID string) (*offerEntry, bool) {
 	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.expireLocked(t.now())
+	var finished []finishedTransfer
+	t.expireLocked(t.now(), &finished)
 	rec, ok := t.heldByLocalLocked(local, offerID)
-	if !ok || rec.entry == nil {
-		return nil, false
+	var snap *offerEntry
+	if ok && rec.entry != nil {
+		snap = snapshotEntry(rec.entry)
 	}
-	return snapshotEntry(rec.entry), true
+	t.mu.Unlock()
+	t.logAll(finished)
+	return snap, snap != nil
 }
 
 // acceptedFor returns the accepted entry of local with other and offerID.
 func (t *offerTable) acceptedFor(local AgentID, other, offerID string) (*offerEntry, bool) {
 	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.expireLocked(t.now())
+	var finished []finishedTransfer
+	t.expireLocked(t.now(), &finished)
 	rec, ok := t.heldByLocalLocked(local, offerID)
-	if !ok || rec.entry == nil {
-		return nil, false
+	var snap *offerEntry
+	if ok && rec.entry != nil && rec.entry.state == offerStateAccepted && rec.entry.other == other {
+		snap = snapshotEntry(rec.entry)
 	}
-	if rec.entry.state != offerStateAccepted || rec.entry.other != other {
-		return nil, false
-	}
-	return snapshotEntry(rec.entry), true
+	t.mu.Unlock()
+	t.logAll(finished)
+	return snap, snap != nil
 }
 
 // passedToReceiver records that a record passed toward the receiving agent,
-// resetting the entry's resume clock.
+// resetting the resume clock of both entries of a local transfer.
 func (t *offerTable) passedToReceiver(k offerKey, now time.Time) {
 	t.mu.Lock()
-	defer t.mu.Unlock()
+	var finished []finishedTransfer
+	t.expireLocked(now, &finished)
 	if entry, ok := t.entries[k]; ok {
 		entry.lastToReceiver = now
+		if paired := t.pairedLocalLocked(entry); paired != nil {
+			paired.lastToReceiver = now
+		}
 	}
+	t.mu.Unlock()
+	t.logAll(finished)
 }
 
 // endAgent ends every entry of local, keeping a tombstone for each; a local
 // transfer's paired entry ends with it.
 func (t *offerTable) endAgent(local AgentID, now time.Time) {
 	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.expireLocked(now)
+	var finished []finishedTransfer
+	t.expireLocked(now, &finished)
 	for _, entry := range t.entriesOfLocalLocked(local) {
-		t.endLocked(entry, "cancelled", "cancelled", 0, now)
+		t.endLocked(entry, "cancelled", "cancelled", 0, now, &finished)
+	}
+	t.mu.Unlock()
+	t.logAll(finished)
+}
+
+// discard ends an entry and its local pair without a run log line: it undoes an
+// admitted offer whose delivery failed before it became a transfer.
+func (t *offerTable) discard(k offerKey, now time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	entry, ok := t.entries[k]
+	if !ok {
+		return
+	}
+	paired := t.pairedLocalLocked(entry)
+	t.endOneLocked(entry, now)
+	if paired != nil {
+		t.endOneLocked(paired, now)
 	}
 }
 
@@ -347,19 +469,17 @@ func (t *offerTable) entriesOfLocalLocked(local AgentID) []*offerEntry {
 }
 
 // expireLocked ends every entry past its deadline and drops expired tombstones.
-func (t *offerTable) expireLocked(now time.Time) {
+func (t *offerTable) expireLocked(now time.Time, finished *[]finishedTransfer) {
 	t.pruneTombstonesLocked(now)
 	for _, entry := range t.entries {
 		if now.Before(t.deadlineLocked(entry)) {
 			continue
 		}
-		t.endLocked(entry, "expired", "expired", 0, now)
+		t.endLocked(entry, "expired", "expired", 0, now, finished)
 	}
 }
 
-// deadlineLocked returns when entry ends by its own clocks: the offer's lifetime
-// while offered, and once accepted the first of the resume window with no record
-// toward the receiver and the entry's total lifetime.
+// deadlineLocked returns when entry ends by its own clocks.
 func (t *offerTable) deadlineLocked(entry *offerEntry) time.Time {
 	if entry.state == offerStateOffered {
 		return entry.offersUntil
@@ -372,8 +492,7 @@ func (t *offerTable) deadlineLocked(entry *offerEntry) time.Time {
 	return resume
 }
 
-// maxDuration is the largest time.Duration; derived durations saturate there
-// instead of wrapping (ruling 52b).
+// maxDuration is the largest time.Duration; derived durations saturate there.
 const maxDuration = time.Duration(1<<63 - 1)
 
 // durationFromMillis converts milliseconds, saturating at maxDuration.
@@ -414,8 +533,8 @@ func (t *offerTable) mirrorAcceptedLocked(entry *offerEntry, now time.Time) {
 }
 
 // endLocked ends entry with a tombstone, ends the paired entry of a local
-// transfer, and logs the finished transfer once.
-func (t *offerTable) endLocked(entry *offerEntry, outcome, reason string, bytes uint64, now time.Time) {
+// transfer, and records one run log line.
+func (t *offerTable) endLocked(entry *offerEntry, outcome, reason string, bytes uint64, now time.Time, finished *[]finishedTransfer) {
 	if _, ok := t.entries[entry.key]; !ok {
 		return
 	}
@@ -424,7 +543,7 @@ func (t *offerTable) endLocked(entry *offerEntry, outcome, reason string, bytes 
 	if paired != nil {
 		t.endOneLocked(paired, now)
 	}
-	t.logFinished(entry, outcome, reason, bytes, now)
+	*finished = append(*finished, t.finishRecord(entry, outcome, reason, bytes, now))
 }
 
 // endOneLocked removes one entry and records its tombstone.
@@ -434,6 +553,7 @@ func (t *offerTable) endOneLocked(entry *offerEntry, now time.Time) {
 	}
 	delete(t.entries, entry.key)
 	t.unlinkLocalLocked(entry.local, entry.key.offerID, entry)
+	t.unlinkSideLocked(entry.key.side, entry.key.offerID, entry)
 	t.addTombstoneLocked(entry, now)
 }
 
@@ -469,11 +589,14 @@ func (t *offerTable) addTombstoneLocked(entry *offerEntry, now time.Time) {
 	t.tombstones[tomb.key] = tomb
 	t.tombOrder = append(t.tombOrder, tomb)
 	t.tombBySide[entry.key.side]++
-	t.linkLocalLocked(entry.local, entry.key.offerID, &offerRecord{tomb: tomb})
+	rec := &offerRecord{tomb: tomb}
+	t.linkLocalLocked(entry.local, entry.key.offerID, rec)
+	t.linkSideLocked(entry.key.side, entry.key.offerID, rec)
 	t.pruneTombstonesLocked(now)
 }
 
-// pruneTombstonesLocked drops expired tombstones and the oldest ones over a cap.
+// pruneTombstonesLocked drops expired tombstones, then each side's oldest while
+// that side is over its cap, then the oldest overall while the total is over.
 func (t *offerTable) pruneTombstonesLocked(now time.Time) {
 	kept := t.tombOrder[:0]
 	for _, tomb := range t.tombOrder {
@@ -484,21 +607,27 @@ func (t *offerTable) pruneTombstonesLocked(now time.Time) {
 		kept = append(kept, tomb)
 	}
 	t.tombOrder = kept
-	for len(t.tombstones) > maxTombstones || t.anySideOverCapLocked() {
-		if len(t.tombOrder) == 0 {
-			break
+	for side, n := range t.tombBySide {
+		for n > maxTombstonesPerSide && t.dropOldestOfSideLocked(side) {
+			n--
 		}
+	}
+	for len(t.tombstones) > maxTombstones && len(t.tombOrder) > 0 {
 		oldest := t.tombOrder[0]
 		t.tombOrder = t.tombOrder[1:]
 		t.dropTombstoneLocked(oldest)
 	}
 }
 
-func (t *offerTable) anySideOverCapLocked() bool {
-	for _, n := range t.tombBySide {
-		if n > maxTombstonesPerSide {
-			return true
+// dropOldestOfSideLocked drops the oldest tombstone of one side.
+func (t *offerTable) dropOldestOfSideLocked(side offerSide) bool {
+	for i, tomb := range t.tombOrder {
+		if tomb.key.side != side {
+			continue
 		}
+		t.tombOrder = append(t.tombOrder[:i], t.tombOrder[i+1:]...)
+		t.dropTombstoneLocked(tomb)
+		return true
 	}
 	return false
 }
@@ -515,6 +644,7 @@ func (t *offerTable) dropTombstoneLocked(tomb *offerTombstone) {
 		delete(t.tombBySide, tomb.key.side)
 	}
 	t.unlinkLocalRecordLocked(tomb.local, tomb.key.offerID, tomb)
+	t.unlinkSideLocked(tomb.key.side, tomb.key.offerID, tomb)
 }
 
 // heldByLocalLocked returns the record holding offerID for local.
@@ -566,36 +696,97 @@ func (t *offerTable) unlinkLocalRecordLocked(local AgentID, offerID string, hold
 	}
 }
 
-// logFinished writes one run log line for an ended entry and never a file path,
-// name or content.
-func (t *offerTable) logFinished(entry *offerEntry, outcome, reason string, bytes uint64, now time.Time) {
-	logger := t.log
-	if logger == nil {
-		logger = slog.Default()
+func (t *offerTable) linkSideLocked(side offerSide, offerID string, rec *offerRecord) {
+	m := t.bySide[side]
+	if m == nil {
+		m = make(map[string][]*offerRecord)
+		t.bySide[side] = m
 	}
+	m[offerID] = append(m[offerID], rec)
+}
+
+func (t *offerTable) unlinkSideLocked(side offerSide, offerID string, holder any) {
+	m := t.bySide[side]
+	if m == nil {
+		return
+	}
+	recs := m[offerID]
+	for i, rec := range recs {
+		match := false
+		switch h := holder.(type) {
+		case *offerEntry:
+			match = rec.entry == h
+		case *offerTombstone:
+			match = rec.tomb == h
+		}
+		if !match {
+			continue
+		}
+		recs = append(recs[:i], recs[i+1:]...)
+		break
+	}
+	if len(recs) == 0 {
+		delete(m, offerID)
+	} else {
+		m[offerID] = recs
+	}
+	if len(m) == 0 {
+		delete(t.bySide, side)
+	}
+}
+
+// finishRecord captures one ended entry for the run log.
+func (t *offerTable) finishRecord(entry *offerEntry, outcome, reason string, bytes uint64, now time.Time) finishedTransfer {
 	sender, target := entry.other, entry.localAddress
 	if entry.key.dir == outgoing {
 		sender, target = entry.localAddress, entry.other
-	}
-	path := "local"
-	if entry.key.side != localOfferSide && t.pathOf != nil {
-		path = t.pathOf(entry.key.side)
 	}
 	duration := now.Sub(entry.offeredAt)
 	if duration < 0 {
 		duration = 0
 	}
+	return finishedTransfer{
+		offerID:  entry.key.offerID,
+		side:     entry.key.side,
+		sender:   sender,
+		target:   target,
+		delivery: entry.delivery,
+		size:     entry.size,
+		bytes:    bytes,
+		outcome:  outcome,
+		reason:   reason,
+		duration: duration,
+	}
+}
+
+// logAll writes the run log line of each finished transfer, outside the table's
+// lock.
+func (t *offerTable) logAll(finished []finishedTransfer) {
+	for _, f := range finished {
+		t.logFinished(f)
+	}
+}
+
+func (t *offerTable) logFinished(f finishedTransfer) {
+	logger := t.log
+	if logger == nil {
+		logger = slog.Default()
+	}
+	path := "local"
+	if f.side != localOfferSide && t.pathOf != nil {
+		path = t.pathOf(f.side)
+	}
 	logger.Info(EvFileTransferFinished,
-		"offer_id", entry.key.offerID,
-		"sender", sender,
-		"target", target,
-		"delivery", entry.delivery,
-		"size", entry.size,
+		"offer_id", f.offerID,
+		"sender", f.sender,
+		"target", f.target,
+		"delivery", f.delivery,
+		"size", f.size,
 		"path", path,
-		"outcome", outcome,
-		"reason", reason,
-		"bytes", bytes,
-		"duration_ms", duration.Milliseconds(),
+		"outcome", f.outcome,
+		"reason", f.reason,
+		"bytes", f.bytes,
+		"duration_ms", f.duration.Milliseconds(),
 	)
 }
 
@@ -605,27 +796,7 @@ func snapshotEntry(e *offerEntry) *offerEntry {
 	return &c
 }
 
-// discard ends an entry and its local pair without writing a run log line: it
-// undoes an admitted offer whose delivery failed before it became a transfer.
-func (t *offerTable) discard(k offerKey, now time.Time) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	entry, ok := t.entries[k]
-	if !ok {
-		return
-	}
-	paired := t.pairedLocalLocked(entry)
-	t.endOneLocked(entry, now)
-	if paired != nil {
-		t.endOneLocked(paired, now)
-	}
-}
-
-// kindSideCheck reports whether a non-offer message may be sent by its side: a
-// content comes from the offering side, an accept or decline from the receiving
-// side, and a result from the side its outcome and reason allow (the "Sent by"
-// table of design-broker.md). sourceIsLocal is true for a local agent's Send and
-// false for a peer's DeliverRequest.
+// kindSideCheck reports whether a non-offer message may be sent by its side.
 func kindSideCheck(m *localpb.FileMessage, entry offerEntry, sourceIsLocal bool) bool {
 	offeringLocal := entry.key.dir == outgoing
 	senderIsOffering := sourceIsLocal == offeringLocal
