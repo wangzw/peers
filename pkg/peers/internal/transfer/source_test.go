@@ -889,6 +889,15 @@ func TestSourceRefusalDetailValidUTF8(t *testing.T) {
 	if !utf8.ValidString(detail) {
 		t.Fatalf("detail = %q, want valid UTF-8", detail)
 	}
+	if got := strings.Count(detail, "\uFFFD"); got != 1 {
+		t.Fatalf("detail = %q, replacement count = %d, want 1", detail, got)
+	}
+	if !strings.HasSuffix(detail, "bad\uFFFDname") {
+		t.Fatalf("detail = %q, want it to end with %q", detail, "bad\uFFFDname")
+	}
+	if len(detail) > maxReportDetailBytes {
+		t.Fatalf("detail is %d bytes, want at most %d", len(detail), maxReportDetailBytes)
+	}
 }
 
 // TestSourceSizeLimit checks the largest offered size.
