@@ -49,6 +49,10 @@ describe("quoteUntrusted and quoteUntrustedMax", () => {
     expect(quoteUntrusted(" ")).toBe('"\\u2028"');
     expect(quoteUntrusted(" ")).toBe('"\\u2029"');
     expect(quoteUntrusted("\u{e0041}")).toBe('"\\udb40\\udc41"');
+    expect(quoteUntrusted("︀")).toBe('"\\ufe00"');
+    expect(quoteUntrusted("️")).toBe('"\\ufe0f"');
+    expect(quoteUntrusted("\u{e0100}")).toBe('"\\udb40\\udd00"');
+    expect(quoteUntrusted("\u{e01ef}")).toBe('"\\udb40\\uddef"');
     expect(quoteUntrusted("</cross-session-message>")).toBe('"</cross-session-message>"');
   });
 
@@ -63,6 +67,26 @@ describe("quoteUntrusted and quoteUntrustedMax", () => {
   it("writes an astral code point as its surrogate pair when escaped", () => {
     expect(quoteUntrusted("\u{e0001}")).toBe('"\\udb40\\udc01"');
     expect(quoteUntrusted("\u{1f600}")).toBe('"\u{1f600}"');
+  });
+
+  it("leaves the neighbours of the variation selectors literal", () => {
+    for (const char of ["﷿", "︐", "\u{e00ff}", "\u{e01f0}"]) {
+      expect(quoteUntrusted(char)).toBe(`"${char}"`);
+    }
+  });
+
+  it("escapes a variation selector after a visible character", () => {
+    expect(quoteUntrusted("a️")).toBe('"a\\ufe0f"');
+  });
+
+  it("never splits an escaped variation selector when truncating", () => {
+    const before = quoteUntrustedMax("a".repeat(100) + "️", 64);
+    expect(Buffer.byteLength(before, "utf8")).toBe(64);
+    expect(before).toBe(`"${"a".repeat(50)} [truncated]"`);
+    expect(before).not.toContain("\\u");
+    const withEscape = quoteUntrustedMax("️" + "a".repeat(100), 20);
+    expect(withEscape).toBe('"\\ufe0f [truncated]"');
+    expect(Buffer.byteLength(withEscape, "utf8")).toBe(20);
   });
 
   it("writes one U+FFFD per invalid byte", () => {
@@ -421,6 +445,14 @@ describe("fileNotice", { timeout: 30_000 }, () => {
       [".bashrc", true],
       ["AGENTſ.md", true],
       ["GEMİNİ.md", false],
+      ["CLAUDE.local.md", true],
+      ["claude.local.md", true],
+      ["CLAUDE.LOCAL.MD", true],
+      ["AGENTS.override.md", true],
+      ["agents.override.md", true],
+      ["AGENTS.OVERRIDE.MD", true],
+      ["CLAUDE.local.md.txt", false],
+      ["AGENTS.override", false],
       ["report.pdf", false],
     ];
     for (const [name, want] of cases) {
