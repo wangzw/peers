@@ -357,6 +357,9 @@ A Broker error becomes a `*Error` with its code, its message, the fingerprint of
 | `version_mismatch` | `ErrVersionMismatch` |
 | `quota_exceeded` | `ErrQuotaExceeded` |
 | `relay_failed` | `ErrRelayFailed` |
+| `connection_lost` | `ErrConnectionLost` |
+| `refused` | `ErrRefused` |
+| `busy` | `ErrBusy` |
 | `internal` | `ErrInternal` |
 
 A send that ends without the Broker's answer, whether because the connection was lost or the call's context ended after the request was written, returns `ErrDeliveryUnknown`, because the message may already have been delivered; a context that has already ended before the request is written returns the context's error and sends nothing. `Send`, `SendTopic`, `Join`, `JoinIf`, `Leave`, `LeaveJoined`, `ListAgents` and `ListTopics` return `ErrNotRegistered` without calling the Broker while the agent is not `Registered`; nothing is queued.
