@@ -676,6 +676,92 @@ func TestStatusRelaysWithoutReadAccess(t *testing.T) {
 	assertRelays(t, without.GetRelays(), states)
 }
 
+// TestStatusFileSecurityEventsReadAccess checks that a caller with read
+// permission gets every account's count and one without gets its own, with
+// all_accounts saying which.
+func TestStatusFileSecurityEventsReadAccess(t *testing.T) {
+	tb := newTestBroker(t)
+	tb.useFileSecurity()
+	tb.b.deps.Config.Audit(config.Event{Event: config.EventFileWriteRefused, Account: "alice"})
+	tb.b.deps.Config.Audit(config.Event{Event: config.EventFileTokenRejected, Target: &config.TargetRef{Address: "a", Account: "bob"}})
+	tb.b.deps.Config.Audit(config.Event{Event: config.EventFileTransferRefused, Detail: "invalid_argument"})
+
+	granted, err := tb.b.Status(withReadGranted(accessCallerContext(1000, "alice"), true), &localpb.StatusRequest{})
+	if err != nil {
+		t.Fatalf("Status with read access: %v", err)
+	}
+	events := granted.GetFileSecurityEvents()
+	if events == nil || events.GetCount() != 3 || !events.GetAllAccounts() {
+		t.Errorf("read-permitted caller = %+v, want count 3 over all accounts", events)
+	}
+	if want := tb.clock.Now(); events.GetSince().AsTime().After(want) {
+		t.Errorf("since = %v, want the Broker's start %v", events.GetSince().AsTime(), want)
+	}
+
+	alice, err := tb.b.Status(withReadGranted(accessCallerContext(1000, "alice"), false), &localpb.StatusRequest{})
+	if err != nil {
+		t.Fatalf("Status as alice: %v", err)
+	}
+	if got := alice.GetFileSecurityEvents(); got == nil || got.GetCount() != 1 || got.GetAllAccounts() {
+		t.Errorf("alice = %+v, want count 1 without all_accounts", got)
+	}
+
+	bob, err := tb.b.Status(withReadGranted(accessCallerContext(1001, "bob"), false), &localpb.StatusRequest{})
+	if err != nil {
+		t.Fatalf("Status as bob: %v", err)
+	}
+	if got := bob.GetFileSecurityEvents(); got == nil || got.GetCount() != 1 || got.GetAllAccounts() {
+		t.Errorf("bob = %+v, want count 1 without all_accounts", got)
+	}
+}
+
+// TestStatusFileSecurityEventsDropAfterADay checks that events older than 24
+// hours drop out and since moves to the start of the window.
+func TestStatusFileSecurityEventsDropAfterADay(t *testing.T) {
+	tb := newTestBroker(t)
+	tb.useFileSecurity()
+	tb.b.deps.Config.Audit(config.Event{Event: config.EventFileWriteRefused, Account: "alice"})
+
+	resp, err := tb.b.Status(withReadGranted(context.Background(), true), &localpb.StatusRequest{})
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if got := resp.GetFileSecurityEvents().GetCount(); got != 1 {
+		t.Fatalf("count = %d, want 1", got)
+	}
+
+	tb.clock.Advance(25 * time.Hour)
+	resp, err = tb.b.Status(withReadGranted(context.Background(), true), &localpb.StatusRequest{})
+	if err != nil {
+		t.Fatalf("Status after a day: %v", err)
+	}
+	events := resp.GetFileSecurityEvents()
+	if events.GetCount() != 0 {
+		t.Errorf("count after 25 hours = %d, want 0", events.GetCount())
+	}
+	if want := windowSince(tb.clock.Now()); !events.GetSince().AsTime().Equal(want) {
+		t.Errorf("since after 25 hours = %v, want the earliest kept minute %v", events.GetSince().AsTime(), want)
+	}
+}
+
+// TestStatusFileSecurityEventsAbsentInDiagnosticsOnly checks that a
+// diagnostics-only Status carries no file security count.
+func TestStatusFileSecurityEventsAbsentInDiagnosticsOnly(t *testing.T) {
+	tb := newTestBroker(t)
+	tb.useFileSecurity()
+	tb.b.setDegraded(&localpb.DegradedState{
+		Level:  localpb.DegradedLevel_DEGRADED_LEVEL_DIAGNOSTICS_ONLY,
+		Reason: "cannot read identity.key",
+	})
+	resp, err := tb.b.Status(withReadGranted(context.Background(), true), &localpb.StatusRequest{})
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if resp.GetFileSecurityEvents() != nil {
+		t.Errorf("diagnostics-only Status carries %+v, want no count", resp.GetFileSecurityEvents())
+	}
+}
+
 // TestStatusWithReadAccess checks that Status returns every account's agents
 // and the full header when the caller has read permission.
 func TestStatusWithReadAccess(t *testing.T) {
