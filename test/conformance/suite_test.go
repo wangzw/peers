@@ -37,10 +37,14 @@ type runtimeLine struct {
 type language struct {
 	name          string
 	driverCommand string
-	driverArgs    []string
-	pathEntries   []string
-	lines         func(mode string) ([]runtimeLine, error)
-	build         func(testing.TB, buildRequest) (string, error)
+	// driverOnPath makes driverCommand a command name the driver's search path
+	// resolves, such as node on a runtime line, rather than a path under the
+	// program directory.
+	driverOnPath bool
+	driverArgs   []string
+	pathEntries  []string
+	lines        func(mode string) ([]runtimeLine, error)
+	build        func(testing.TB, buildRequest) (string, error)
 
 	// state is shared by every copy of the entry, so the build and the line
 	// resolution each run once per run.
@@ -158,6 +162,7 @@ var registeredLanguages = []*language{
 		build:         buildGoDriver,
 	},
 	pythonLanguage,
+	typeScriptLanguage,
 }
 
 // buildGoDriver builds the Go driver without peers_testenv for the target
@@ -732,18 +737,27 @@ func pairRuns(sender, receiver *language, mode string) ([]pairRun, error) {
 
 // TestConformanceRunner checks the runner itself: the two variables, the
 // release-binary check, the runtime lines, a driver that writes a non-JSON
-// line, the image's TypeScript parts, and a smoke scenario in which two Go
-// drivers register and one sends to the other.
+// line, the image's TypeScript parts, the TypeScript language entry and its
+// build, and a smoke scenario in which two drivers register and one sends to
+// the other.
 func TestConformanceRunner(t *testing.T) {
 	t.Run("mode", testSelectMode)
 	t.Run("languages", testSelectLanguages)
 	t.Run("prebuilt wheel", testPrebuiltWheel)
 	t.Run("release binary", testCheckReleaseBinary)
+	t.Run("go build info", testGoBuildInfo)
 	t.Run("runtime lines", testRuntimeLines)
 	t.Run("non-JSON line", testNonJSONDriver)
 	t.Run("protocol rules", testDriverProtocolRules)
 	t.Run("cleanup violation", testCleanupViolation)
 	t.Run("typescript image", testTypeScriptImage)
+	t.Run("typescript entry", testTypeScriptEntry)
+	t.Run("typescript host node floor", testTypeScriptHostNodeFloor)
+	t.Run("typescript old host node", testTypeScriptOldHostNode)
+	t.Run("typescript tarball check", testTypeScriptTarballCheck)
+	t.Run("typescript non-JSON line", testTypeScriptNonJSON)
+	t.Run("typescript build failure", testTypeScriptBuildFailure)
+	t.Run("typescript tarball refused", testTypeScriptTarballRefused)
 	t.Run("smoke", testRunnerSmoke)
 }
 
@@ -790,7 +804,11 @@ func testSelectLanguages(t *testing.T) {
 	if err != nil || len(got) != 2 || got[0].name != "go" || got[1].name != "python" {
 		t.Errorf("selectLanguages(\"go,python\") = %v, %v; want go then python", got, err)
 	}
-	for _, value := range []string{"typescript", "go,", "go,go", "bogus"} {
+	got, err = selectLanguages("typescript", registeredLanguages)
+	if err != nil || len(got) != 1 || got[0].name != "typescript" {
+		t.Errorf("selectLanguages(\"typescript\") = %v, %v; want typescript alone", got, err)
+	}
+	for _, value := range []string{"go,", "go,go", "bogus"} {
 		if _, err := selectLanguages(value, registeredLanguages); err == nil {
 			t.Errorf("selectLanguages(%q) accepted the value, want an error", value)
 		}
@@ -1283,11 +1301,13 @@ func hasArgPair(args []string, name, value string) bool {
 }
 
 // testRuntimeLineHostNode checks the host mode's one line, named from the
-// node --version of the binary it is given.
+// node --version of the binary it is given, and in the host mode the line the
+// caller's search path resolves; the container mode never reads the host's
+// node.
 func testRuntimeLineHostNode(t *testing.T) {
 	dir := t.TempDir()
 	node := filepath.Join(dir, "node")
-	if err := os.WriteFile(node, []byte("#!/bin/sh\nprintf 'v22.24.0\\n'\n"), 0o755); err != nil {
+	if err := os.WriteFile(node, []byte("#!/bin/sh\nprintf 'v22.9.0\\n'\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	line, err := nodeLineAt(node)
@@ -1316,62 +1336,68 @@ func testRuntimeLineHostNode(t *testing.T) {
 		t.Errorf("nodeLineAt of a failing node = %v, want the command's output", err)
 	}
 
-	if _, err := exec.LookPath("node"); err == nil {
-		line, err := hostNodeLine()
-		if err != nil {
-			t.Errorf("hostNodeLine with node on the search path: %v", err)
-		} else if !strings.HasPrefix(line.name, "node") || len(line.pathEntries) != 1 {
-			t.Errorf("hostNodeLine = %+v, want a node<major> line with one search path entry", line)
+	if run.mode == modeHost {
+		if _, err := exec.LookPath("node"); err == nil {
+			line, err := hostNodeLine()
+			if err != nil {
+				t.Errorf("hostNodeLine with node on the search path: %v", err)
+			} else if !strings.HasPrefix(line.name, "node") || len(line.pathEntries) != 1 {
+				t.Errorf("hostNodeLine = %+v, want a node<major> line with one search path entry", line)
+			}
 		}
 	}
 }
 
+// testRunnerSmoke runs one smoke scenario per selected language and runtime
+// line: two drivers register, one sends to the other, and the other receives
+// the message.
 func testRunnerSmoke(t *testing.T) {
-	lang := findLanguage(registeredLanguages, "go")
-	s := newScenario(t, lang)
-	s.StartBroker(brokerOptions{})
+	forEachLanguage(t, "smoke", func(t *testing.T, lang *language) {
+		s := newScenario(t, lang)
+		s.StartBroker(brokerOptions{})
 
-	withSocket := s.mode == modeHost
-	alpha := s.StartDriver(lang, driverOptions{Socket: withSocket})
-	beta := s.StartDriver(lang, driverOptions{Socket: withSocket})
+		withSocket := s.mode == modeHost
+		alpha := s.StartDriver(lang, driverOptions{Socket: withSocket})
+		beta := s.StartDriver(lang, driverOptions{Socket: withSocket})
 
-	alpha.Do(lineproto.Command{Cmd: "register", ID: "a-register", Name: "alpha", StableID: "alpha-1", Handler: "accept"})
-	beta.Do(lineproto.Command{Cmd: "register", ID: "b-register", Name: "beta", StableID: "beta-1", Handler: "accept"})
-	alpha.Do(lineproto.Command{Cmd: "wait_registered", ID: "a-wait", TimeoutMS: 15000})
-	beta.Do(lineproto.Command{Cmd: "wait_registered", ID: "b-wait", TimeoutMS: 15000})
-	alpha.Do(lineproto.Command{Cmd: "join", ID: "a-join", Topic: "smoke", TimeoutMS: 10000})
-	beta.Do(lineproto.Command{Cmd: "join", ID: "b-join", Topic: "smoke", TimeoutMS: 10000})
+		alpha.Do(lineproto.Command{Cmd: "register", ID: "a-register", Name: "alpha", StableID: "alpha-1", Handler: "accept"})
+		beta.Do(lineproto.Command{Cmd: "register", ID: "b-register", Name: "beta", StableID: "beta-1", Handler: "accept"})
+		alpha.Do(lineproto.Command{Cmd: "wait_registered", ID: "a-wait", TimeoutMS: 15000})
+		beta.Do(lineproto.Command{Cmd: "wait_registered", ID: "b-wait", TimeoutMS: 15000})
+		alpha.Do(lineproto.Command{Cmd: "join", ID: "a-join", Topic: "smoke", TimeoutMS: 10000})
+		beta.Do(lineproto.Command{Cmd: "join", ID: "b-join", Topic: "smoke", TimeoutMS: 10000})
 
-	state := alpha.Do(lineproto.Command{Cmd: "state", ID: "a-state"})
-	if state.Phase != "registered" || state.Address == "" {
-		t.Fatalf("alpha's state = %+v, want registered with an address", state)
-	}
-	betaState := beta.Do(lineproto.Command{Cmd: "state", ID: "b-state"})
-	if betaState.Address == "" {
-		t.Fatalf("beta's state = %+v, want a registered address", betaState)
-	}
-	send := beta.Do(lineproto.Command{Cmd: "send", ID: "b-send", To: state.Address, Text: "hello", TimeoutMS: 30000})
-	if !send.OK {
-		t.Fatalf("beta's send to alpha = %+v, want ok", send)
-	}
-	message := alpha.Expect(func(ev lineproto.Event) bool {
-		return ev.Event == "message" && ev.Text == "hello"
-	}, 15*time.Second)
-	if !fromMatches(message.From, betaState.Address) {
-		t.Errorf("alpha's message came from %q, want %q with its Broker prefix", message.From, betaState.Address)
-	}
-	stateSeen := false
-	for _, ev := range alpha.Events() {
-		if ev.Event == "state" && ev.Phase == "registered" {
-			stateSeen = true
+		state := alpha.Do(lineproto.Command{Cmd: "state", ID: "a-state"})
+		if state.Phase != "registered" || state.Address == "" {
+			t.Fatalf("alpha's state = %+v, want registered with an address", state)
 		}
-	}
-	if !stateSeen {
-		t.Errorf("alpha reported no registered state")
-	}
+		betaState := beta.Do(lineproto.Command{Cmd: "state", ID: "b-state"})
+		if betaState.Address == "" {
+			t.Fatalf("beta's state = %+v, want a registered address", betaState)
+		}
+		send := beta.Do(lineproto.Command{Cmd: "send", ID: "b-send", To: state.Address, Text: "hello", TimeoutMS: 30000})
+		if !send.OK {
+			t.Fatalf("beta's send to alpha = %+v, want ok", send)
+		}
+		message := alpha.Expect(func(ev lineproto.Event) bool {
+			return ev.Event == "message" && ev.Text == "hello"
+		}, 15*time.Second)
+		if !fromMatches(message.From, betaState.Address) {
+			t.Errorf("alpha's message came from %q, want %q with its Broker prefix", message.From, betaState.Address)
+		}
+		stateSeen := false
+		for _, ev := range alpha.Events() {
+			if ev.Event == "state" && ev.Phase == "registered" {
+				stateSeen = true
+			}
+		}
+		if !stateSeen {
+			t.Errorf("alpha reported no registered state")
+		}
 
-	alpha.Exit()
-	beta.Exit()
+		alpha.Exit()
+		beta.Exit()
+	})
 }
 
 // close removes what the scenario started. Every driver and Broker has its own

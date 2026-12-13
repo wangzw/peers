@@ -35,11 +35,18 @@ func nodeLineAt(path string) (runtimeLine, error) {
 	if err != nil {
 		return runtimeLine{}, fmt.Errorf("%s --version printed %q: %w", path, version, err)
 	}
+	number, err := strconv.Atoi(major)
+	if err != nil {
+		return runtimeLine{}, fmt.Errorf("%s --version printed %q: %w", path, version, err)
+	}
+	if number < 22 {
+		return runtimeLine{}, fmt.Errorf("the host mode needs Node.js 22 or later, but %s --version printed %q", path, version)
+	}
 	return runtimeLine{name: "node" + major, pathEntries: []string{filepath.Dir(path)}}, nil
 }
 
 // nodeMajor returns the major version of a node --version output such as
-// v22.24.0.
+// v22.0.0.
 func nodeMajor(version string) (string, error) {
 	version = strings.TrimPrefix(version, "v")
 	major, _, _ := strings.Cut(version, ".")

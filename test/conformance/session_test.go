@@ -69,7 +69,13 @@ func (s *scenario) StartDriver(lang *language, opts driverOptions) *driverHandle
 	if err != nil {
 		s.t.Fatalf("preparing the %s driver: %v", lang.name, err)
 	}
-	argv := []string{filepath.Join(dir, lang.driverCommand)}
+	command := filepath.Join(dir, lang.driverCommand)
+	if lang.driverOnPath {
+		// The command is a name the driver's search path resolves, such as the
+		// node of the selection's runtime line.
+		command = lang.driverCommand
+	}
+	argv := []string{command}
 	for _, arg := range lang.driverArgs {
 		argv = append(argv, strings.ReplaceAll(arg, programPlaceholder, dir))
 	}
