@@ -394,7 +394,7 @@ func autoLoadedName(name string) bool {
 		return true
 	}
 	switch strings.ToUpper(name) {
-	case "CLAUDE.MD", "AGENTS.MD", "GEMINI.MD":
+	case "CLAUDE.MD", "CLAUDE.LOCAL.MD", "AGENTS.MD", "AGENTS.OVERRIDE.MD", "GEMINI.MD":
 		return true
 	}
 	return false
