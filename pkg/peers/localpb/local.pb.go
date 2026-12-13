@@ -2291,7 +2291,11 @@ type SendRequest struct {
 	Message   string `protobuf:"bytes,3,opt,name=message,proto3" json:"message,omitempty"`
 	// file is a file message, exclusive with message; the Broker refuses a
 	// request with both or neither set with invalid_argument.
-	File          *FileMessage `protobuf:"bytes,4,opt,name=file,proto3" json:"file,omitempty"`
+	File *FileMessage `protobuf:"bytes,4,opt,name=file,proto3" json:"file,omitempty"`
+	// message_id is an optional canonical UUID the sender chooses: set, the
+	// Broker uses it as the delivery's message id; empty, the Broker generates
+	// one. A set value that is not a canonical UUID is invalid_argument.
+	MessageId     string `protobuf:"bytes,5,opt,name=message_id,json=messageId,proto3" json:"message_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2352,6 +2356,13 @@ func (x *SendRequest) GetFile() *FileMessage {
 		return x.File
 	}
 	return nil
+}
+
+func (x *SendRequest) GetMessageId() string {
+	if x != nil {
+		return x.MessageId
+	}
+	return ""
 }
 
 type SendResponse struct {
@@ -7211,13 +7222,15 @@ const file_pkg_peers_localpb_local_proto_rawDesc = "" +
 	"\x06status\x18\x03 \x01(\x0e2$.internal.broker.localpb.AgentStatusR\x06status\x12#\n" +
 	"\rprevious_name\x18\x04 \x01(\tR\fpreviousName\x12\x18\n" +
 	"\aaccount\x18\x05 \x01(\tR\aaccount\x12%\n" +
-	"\x0eunique_address\x18\x06 \x01(\tR\runiqueAddress\"\x9b\x01\n" +
+	"\x0eunique_address\x18\x06 \x01(\tR\runiqueAddress\"\xba\x01\n" +
 	"\vSendRequest\x12\x19\n" +
 	"\bagent_id\x18\x01 \x01(\tR\aagentId\x12\x1d\n" +
 	"\n" +
 	"to_address\x18\x02 \x01(\tR\ttoAddress\x12\x18\n" +
 	"\amessage\x18\x03 \x01(\tR\amessage\x128\n" +
-	"\x04file\x18\x04 \x01(\v2$.internal.broker.localpb.FileMessageR\x04file\"\x0e\n" +
+	"\x04file\x18\x04 \x01(\v2$.internal.broker.localpb.FileMessageR\x04file\x12\x1d\n" +
+	"\n" +
+	"message_id\x18\x05 \x01(\tR\tmessageId\"\x0e\n" +
 	"\fSendResponse\"\x80\x01\n" +
 	"\x10JoinTopicRequest\x12\x19\n" +
 	"\bagent_id\x18\x01 \x01(\tR\aagentId\x12\x12\n" +

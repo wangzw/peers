@@ -328,6 +328,7 @@ func TestFileTransferDescriptor(t *testing.T) {
 				{"to_address", 2, protoreflect.StringKind, "", "", false},
 				{"message", 3, protoreflect.StringKind, "", "", false},
 				{"file", 4, protoreflect.MessageKind, "internal.broker.localpb.FileMessage", "", false},
+				{"message_id", 5, protoreflect.StringKind, "", "", false},
 			},
 		},
 		{

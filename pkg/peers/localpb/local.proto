@@ -232,6 +232,10 @@ message SendRequest {
   // file is a file message, exclusive with message; the Broker refuses a
   // request with both or neither set with invalid_argument.
   FileMessage file = 4;
+  // message_id is an optional canonical UUID the sender chooses: set, the
+  // Broker uses it as the delivery's message id; empty, the Broker generates
+  // one. A set value that is not a canonical UUID is invalid_argument.
+  string message_id = 5;
 }
 
 message SendResponse {}
