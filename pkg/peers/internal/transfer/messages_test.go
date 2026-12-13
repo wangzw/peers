@@ -319,3 +319,412 @@ func peerstestErrorStatus(code codes.Code, errCode localpb.ErrorCode, message st
 	}
 	return detailed.Err()
 }
+
+// makeOffer builds a valid offer message of size bytes with delivery.
+func makeOffer(offerID string, size int, delivery string) *localpb.FileMessage {
+	offer := &localpb.FileOffer{
+		Path:        "/home/alice/x.txt",
+		RealPath:    "/home/alice/x.txt",
+		Name:        "x.txt",
+		PathType:    "file",
+		Size:        uint64(size),
+		Sha256:      strings.Repeat("ab", 32),
+		Mode:        0o644,
+		Owner:       &localpb.FileOwner{Uid: 1000, Name: "alice"},
+		Modified:    "2026-12-14T00:00:00Z",
+		Delivery:    delivery,
+		ExpiresInMs: 1000,
+		MediaType:   "text/plain",
+	}
+	if delivery == deliveryChannel {
+		offer.Key = make([]byte, 32)
+	}
+	return &localpb.FileMessage{OfferId: offerID, Kind: &localpb.FileMessage_Offer{Offer: offer}}
+}
+
+func offerDelivery(fm *localpb.FileMessage, allowed bool) *localpb.Delivery {
+	return &localpb.Delivery{
+		File:                fm,
+		SenderUniqueAddress: "alice [3f2a1c]@" + testFingerprint,
+		SenderAllowed:       allowed,
+	}
+}
+
+// receivePolicy returns a policy that writes into dir.
+func receivePolicy(dir string) *localpb.FilePolicy {
+	p := testPolicy()
+	p.ReceiveDir = dir
+	return p
+}
+
+func newReceiveEngine(t *testing.T, local *fakeLocal, sink *reportSink, accept bool) *Engine {
+	return NewEngine(EngineConfig{
+		Local:        func() (localpb.LocalClient, string, bool) { return local, "agent-1", true },
+		AcceptOffers: accept,
+		OnEvent:      sink.onEvent,
+	})
+}
+
+func TestHandleOfferAdmits(t *testing.T) {
+	sink := newReportSink(1)
+	dir := filepath.Join(t.TempDir(), "inbox")
+	local := &fakeLocal{policyFn: func(*localpb.FilePolicyRequest) (*localpb.FilePolicy, error) {
+		return receivePolicy(dir), nil
+	}}
+	e := newReceiveEngine(t, local, sink, true)
+	defer e.Close()
+
+	offerID := "11111111-1111-4111-8111-111111111111"
+	if after := e.Dispatch(offerDelivery(makeOffer(offerID, 5, deliveryInline), true)); after != nil {
+		after()
+	}
+	select {
+	case <-sink.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("offered report did not arrive")
+	}
+	ev := sink.events()[0]
+	if ev.Kind != KindOffered || ev.Transfer.State != StateOffered || !ev.Transfer.Incoming {
+		t.Fatalf("report = %v/%v, want offered/offered incoming", ev.Kind, ev.Transfer.State)
+	}
+	if ev.Source == nil || ev.Source.Name != "x.txt" || ev.Source.SenderAddress != "alice [3f2a1c]@"+testFingerprint {
+		t.Errorf("source = %+v", ev.Source)
+	}
+	if ev.Local == nil || ev.Local.ReceiveDir != dir {
+		t.Errorf("local = %+v, want receiving dir %q", ev.Local, dir)
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("receiving directory exists before AcceptFile: %v", err)
+	}
+	list := e.Transfers()
+	if len(list.Incoming) != 1 || list.Incoming[0].State != StateOffered {
+		t.Fatalf("transfers = %+v", list)
+	}
+}
+
+func TestHandleOfferSenderNotAllowed(t *testing.T) {
+	sink := newReportSink(1)
+	dir := filepath.Join(t.TempDir(), "inbox")
+	local := &fakeLocal{policyFn: func(*localpb.FilePolicyRequest) (*localpb.FilePolicy, error) {
+		return receivePolicy(dir), nil
+	}}
+	e := newReceiveEngine(t, local, sink, true)
+	defer e.Close()
+
+	offerID := "22222222-2222-4222-8222-222222222222"
+	after := e.Dispatch(offerDelivery(makeOffer(offerID, 5, deliveryInline), false))
+	if after == nil {
+		t.Fatal("no decline returned")
+	}
+	after()
+	sends := local.recordedSends()
+	if len(sends) != 1 {
+		t.Fatalf("got %d sends, want one decline", len(sends))
+	}
+	if got := sends[0].GetFile().GetDecline().GetReason(); got != "sender_not_allowed" {
+		t.Errorf("decline reason = %q, want sender_not_allowed", got)
+	}
+	if len(sink.events()) != 0 {
+		t.Errorf("sender_not_allowed reported to the agent: %v", sink.events())
+	}
+	if n := len(e.Transfers().Incoming); n != 0 {
+		t.Errorf("sender_not_allowed listed %d transfers", n)
+	}
+}
+
+func TestHandleOfferPolicyUnavailable(t *testing.T) {
+	sink := newReportSink(1)
+	local := &fakeLocal{policyFn: func(*localpb.FilePolicyRequest) (*localpb.FilePolicy, error) {
+		return nil, errors.New("policy runner down")
+	}}
+	e := newReceiveEngine(t, local, sink, true)
+	defer e.Close()
+
+	offerID := "33333333-3333-4333-8333-333333333333"
+	after := e.Dispatch(offerDelivery(makeOffer(offerID, 5, deliveryInline), true))
+	if after == nil {
+		t.Fatal("no decline returned")
+	}
+	after()
+	select {
+	case <-sink.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("declined report did not arrive")
+	}
+	if got := local.recordedSends()[0].GetFile().GetDecline().GetReason(); got != "policy_unavailable" {
+		t.Errorf("decline reason = %q, want policy_unavailable", got)
+	}
+	ev := sink.events()[0]
+	if ev.Kind != KindDeclined || ev.Transfer.Reason != "policy_unavailable" {
+		t.Fatalf("report = %v/%q, want declined/policy_unavailable", ev.Kind, ev.Transfer.Reason)
+	}
+}
+
+func TestHandleOfferWriteRefused(t *testing.T) {
+	sink := newReportSink(1)
+	root := t.TempDir()
+	dir := filepath.Join(root, "inbox")
+	local := &fakeLocal{policyFn: func(*localpb.FilePolicyRequest) (*localpb.FilePolicy, error) {
+		p := receivePolicy(dir)
+		p.NoWriteDirs = []string{root}
+		return p, nil
+	}}
+	e := newReceiveEngine(t, local, sink, true)
+	defer e.Close()
+
+	offerID := "44444444-4444-4444-8444-444444444444"
+	after := e.Dispatch(offerDelivery(makeOffer(offerID, 5, deliveryInline), true))
+	if after == nil {
+		t.Fatal("no decline returned")
+	}
+	after()
+	select {
+	case <-sink.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("declined report did not arrive")
+	}
+	if got := local.recordedSends()[0].GetFile().GetDecline().GetReason(); got != "write_refused" {
+		t.Errorf("decline reason = %q, want write_refused", got)
+	}
+	if got := sink.events()[0]; got.Kind != KindDeclined || got.Transfer.Reason != "write_refused" {
+		t.Fatalf("report = %v/%q", got.Kind, got.Transfer.Reason)
+	}
+	if r := local.recordedReports(); len(r) != 1 || r[0].GetKind() != localpb.AuditEventKind_AUDIT_EVENT_KIND_FILE_WRITE_REFUSED {
+		t.Errorf("reports = %+v, want one file_write_refused", r)
+	}
+}
+
+func TestHandleOfferChannelNotSupported(t *testing.T) {
+	sink := newReportSink(1)
+	dir := filepath.Join(t.TempDir(), "inbox")
+	local := &fakeLocal{policyFn: func(*localpb.FilePolicyRequest) (*localpb.FilePolicy, error) {
+		return receivePolicy(dir), nil
+	}}
+	e := newReceiveEngine(t, local, sink, true)
+	defer e.Close()
+
+	offerID := "55555555-5555-4555-8555-555555555555"
+	after := e.Dispatch(offerDelivery(makeOffer(offerID, InlineMax+1, deliveryChannel), true))
+	if after == nil {
+		t.Fatal("no decline returned")
+	}
+	after()
+	if got := local.recordedSends()[0].GetFile().GetDecline().GetReason(); got != "not_supported" {
+		t.Errorf("decline reason = %q, want not_supported", got)
+	}
+	if len(sink.events()) != 0 {
+		t.Errorf("channel offer reported: %v", sink.events())
+	}
+	if n := len(e.Transfers().Incoming); n != 0 {
+		t.Errorf("channel offer listed %d transfers", n)
+	}
+}
+
+func TestHandleOfferWithoutHandlerNotSupported(t *testing.T) {
+	sink := newReportSink(1)
+	dir := filepath.Join(t.TempDir(), "inbox")
+	local := &fakeLocal{policyFn: func(*localpb.FilePolicyRequest) (*localpb.FilePolicy, error) {
+		return receivePolicy(dir), nil
+	}}
+	e := newReceiveEngine(t, local, sink, false)
+	defer e.Close()
+
+	offerID := "66666666-6666-4666-8666-666666666666"
+	after := e.Dispatch(offerDelivery(makeOffer(offerID, 5, deliveryInline), true))
+	if after == nil {
+		t.Fatal("no decline returned")
+	}
+	after()
+	if got := local.recordedSends()[0].GetFile().GetDecline().GetReason(); got != "not_supported" {
+		t.Errorf("decline reason = %q, want not_supported", got)
+	}
+	if n := len(e.Transfers().Incoming); n != 0 {
+		t.Errorf("offer declined not_supported listed %d transfers", n)
+	}
+}
+
+func TestAcceptFile(t *testing.T) {
+	sink := newReportSink(1)
+	dir := filepath.Join(t.TempDir(), "inbox")
+	local := &fakeLocal{policyFn: func(*localpb.FilePolicyRequest) (*localpb.FilePolicy, error) {
+		return receivePolicy(dir), nil
+	}}
+	e := newReceiveEngine(t, local, sink, true)
+	defer e.Close()
+
+	offerID := "77777777-7777-4777-8777-777777777777"
+	e.Dispatch(offerDelivery(makeOffer(offerID, 5, deliveryInline), true))
+	select {
+	case <-sink.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("offered report did not arrive")
+	}
+
+	gotDir, err := e.AcceptFile(context.Background(), offerID)
+	if err != nil {
+		t.Fatalf("AcceptFile: %v", err)
+	}
+	if gotDir != dir {
+		t.Errorf("directory = %q, want %q", gotDir, dir)
+	}
+	sends := local.recordedSends()
+	if len(sends) != 1 {
+		t.Fatalf("got %d sends, want one accept", len(sends))
+	}
+	accept := sends[0].GetFile().GetAccept()
+	if accept == nil || len(accept.GetToken()) != 32 {
+		t.Fatalf("accept = %+v, want a 32-byte token", accept)
+	}
+	if !ValidOfferID(sends[0].GetMessageId()) {
+		t.Errorf("accept message id %q is not canonical", sends[0].GetMessageId())
+	}
+	entries, rerr := os.ReadDir(dir)
+	if rerr != nil {
+		t.Fatalf("reading the receiving directory: %v", rerr)
+	}
+	if len(entries) != 1 || !strings.HasPrefix(entries[0].Name(), partPrefix) {
+		t.Fatalf("receiving directory holds %v, want one part file", entries)
+	}
+
+	if _, err := e.AcceptFile(context.Background(), offerID); err == nil {
+		t.Fatal("second AcceptFile succeeded")
+	} else {
+		var ee *Error
+		if !errors.As(err, &ee) || ee.Code != "invalid_argument" || !strings.Contains(ee.Text, "not waiting for a decision") {
+			t.Fatalf("second AcceptFile error = %v", err)
+		}
+	}
+}
+
+func TestAcceptFileUnknown(t *testing.T) {
+	sink := newReportSink(1)
+	local := &fakeLocal{}
+	e := newReceiveEngine(t, local, sink, true)
+	defer e.Close()
+
+	_, err := e.AcceptFile(context.Background(), "deadbeef-0000-4000-8000-000000000000")
+	var ee *Error
+	if !errors.As(err, &ee) || ee.Code != "not_found" || !strings.HasPrefix(ee.Text, "no transfer ") {
+		t.Fatalf("error = %v, want not_found", err)
+	}
+}
+
+func TestDeclineFile(t *testing.T) {
+	sink := newReportSink(1)
+	dir := filepath.Join(t.TempDir(), "inbox")
+	local := &fakeLocal{policyFn: func(*localpb.FilePolicyRequest) (*localpb.FilePolicy, error) {
+		return receivePolicy(dir), nil
+	}}
+	e := newReceiveEngine(t, local, sink, true)
+	defer e.Close()
+
+	offerID := "88888888-8888-4888-8888-888888888888"
+	e.Dispatch(offerDelivery(makeOffer(offerID, 5, deliveryInline), true))
+	select {
+	case <-sink.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("offered report did not arrive")
+	}
+	if err := e.DeclineFile(context.Background(), offerID, "not now"); err != nil {
+		t.Fatalf("DeclineFile: %v", err)
+	}
+	sends := local.recordedSends()
+	if len(sends) != 1 {
+		t.Fatalf("got %d sends, want one decline", len(sends))
+	}
+	decline := sends[0].GetFile().GetDecline()
+	if decline.GetReason() != "declined" || decline.GetNote() != "not now" {
+		t.Errorf("decline = %+v, want declined/not now", decline)
+	}
+	if got := e.Transfers().Incoming[0].State; got != StateDeclined {
+		t.Errorf("state = %v, want declined", got)
+	}
+}
+
+func TestHandleAcceptSenderSide(t *testing.T) {
+	sink := newReportSink(2)
+	local := &fakeLocal{}
+	e := newSendEngine(local, "agent-1", sink)
+	defer e.Close()
+
+	path := writeFile(t, 4)
+	offer, err := e.SendFile(context.Background(), "bob@hostB", path, Options{})
+	if err != nil {
+		t.Fatalf("SendFile: %v", err)
+	}
+	// Wait for the offer-sent report, then act on an accept.
+	if ev := sink.next(t); ev.Kind != KindOfferSent {
+		t.Fatalf("first report = %v, want offer_sent", ev.Kind)
+	}
+	accept := &localpb.FileMessage{OfferId: offer.OfferID, Kind: &localpb.FileMessage_Accept{Accept: &localpb.FileAccept{Token: make([]byte, 32)}}}
+	e.Dispatch(&localpb.Delivery{File: accept, SenderUniqueAddress: "bob@hostB"})
+	last := sink.next(t)
+	if last.Kind != KindAccepted {
+		t.Errorf("report = %v, want accepted", last.Kind)
+	}
+	if list := e.Transfers().Outgoing; len(list) != 1 || list[0].State != StateAccepted {
+		t.Fatalf("outgoing = %+v, want one accepted", list)
+	}
+}
+
+func TestHandleDeclineSenderSide(t *testing.T) {
+	sink := newReportSink(2)
+	local := &fakeLocal{}
+	e := newSendEngine(local, "agent-1", sink)
+	defer e.Close()
+
+	path := writeFile(t, 4)
+	offer, err := e.SendFile(context.Background(), "bob@hostB", path, Options{})
+	if err != nil {
+		t.Fatalf("SendFile: %v", err)
+	}
+	if ev := sink.next(t); ev.Kind != KindOfferSent {
+		t.Fatalf("first report = %v, want offer_sent", ev.Kind)
+	}
+	decline := &localpb.FileMessage{OfferId: offer.OfferID, Kind: &localpb.FileMessage_Decline{Decline: &localpb.FileDecline{Reason: "declined", Note: "nope"}}}
+	e.Dispatch(&localpb.Delivery{File: decline, SenderUniqueAddress: "bob@hostB"})
+	last := sink.next(t)
+	if last.Kind != KindDeclined || last.Source == nil || last.Source.DeclineNote != "nope" {
+		t.Errorf("last report = %+v, want declined with note nope", last)
+	}
+	if list := e.Transfers().Outgoing; len(list) != 1 || list[0].State != StateDeclined || list[0].Reason != "declined" {
+		t.Fatalf("outgoing = %+v, want one declined", list)
+	}
+}
+
+func TestOfferIDCollisionDeclined(t *testing.T) {
+	sink := newReportSink(1)
+	dir := filepath.Join(t.TempDir(), "inbox")
+	local := &fakeLocal{policyFn: func(*localpb.FilePolicyRequest) (*localpb.FilePolicy, error) {
+		return receivePolicy(dir), nil
+	}}
+	e := newReceiveEngine(t, local, sink, true)
+	defer e.Close()
+
+	offerID := "99999999-9999-4999-8999-999999999999"
+	e.Dispatch(offerDelivery(makeOffer(offerID, 5, deliveryInline), true))
+	select {
+	case <-sink.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("offered report did not arrive")
+	}
+
+	other := &localpb.Delivery{
+		File:                makeOffer(offerID, 6, deliveryInline),
+		SenderUniqueAddress: "carol [aa11bb]@" + testFingerprint,
+		SenderAllowed:       true,
+	}
+	after := e.Dispatch(other)
+	if after == nil {
+		t.Fatal("collision produced no decline")
+	}
+	after()
+	sends := local.recordedSends()
+	if len(sends) != 1 || sends[0].GetFile().GetDecline().GetReason() != "invalid_argument" {
+		t.Fatalf("sends = %+v, want one invalid_argument decline", sends)
+	}
+	// The first offer's id still names it.
+	if _, err := e.AcceptFile(context.Background(), offerID); err != nil {
+		t.Fatalf("AcceptFile after collision: %v", err)
+	}
+}

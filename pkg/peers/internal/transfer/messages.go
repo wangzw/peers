@@ -2,7 +2,10 @@ package transfer
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
+	"fmt"
+	"strings"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -233,5 +236,377 @@ func (e *Engine) cleanupSource(ent *entry) {
 	e.mu.Unlock()
 	if src != nil {
 		_ = src.Close()
+	}
+}
+
+// Dispatch acts on one file delivery and returns a function the caller runs
+// after reporting the delivery ACCEPTED, which sends any answer the delivery
+// calls for.
+func (e *Engine) Dispatch(ev *localpb.Delivery) func() {
+	if ev == nil || ev.File == nil {
+		return nil
+	}
+	fm := ev.File
+	switch {
+	case fm.GetOffer() != nil:
+		return e.handleOffer(ev)
+	case fm.GetAccept() != nil:
+		return e.handleAccept(ev)
+	case fm.GetDecline() != nil:
+		return e.handleDecline(ev)
+	}
+	return nil
+}
+
+// handleOffer runs the offer check, the id check and the policy filter on one
+// incoming offer.
+func (e *Engine) handleOffer(ev *localpb.Delivery) func() {
+	fm := ev.File
+	offerID := fm.GetOfferId()
+	peer := ev.GetSenderUniqueAddress()
+	if _, ok := CheckOffer(fm, fingerprintOf(peer)); !ok {
+		// A malformed offer is answered only when its id is one the Brokers
+		// would carry an answer for, and is neither reported nor listed.
+		if ValidOfferID(offerID) {
+			return e.declineFunc(peer, offerID, "invalid_argument", "")
+		}
+		return nil
+	}
+
+	e.mu.Lock()
+	_, taken := e.entries[offerID]
+	closed := e.closed
+	e.mu.Unlock()
+	if closed {
+		return nil
+	}
+	if taken {
+		return e.declineFunc(peer, offerID, "invalid_argument", "")
+	}
+
+	local, agentID, ok := e.local()
+	if !ok {
+		return nil
+	}
+	policy, err := e.fetchPolicy(context.Background(), local, agentID)
+	if err != nil {
+		e.emitPolicyDecline(fm.GetOffer(), peer, offerID, "policy_unavailable", time.Time{})
+		return e.declineFunc(peer, offerID, "policy_unavailable", "")
+	}
+	expires := incomingExpiry(fm.GetOffer(), policy)
+	if !ev.GetSenderAllowed() {
+		return e.declineFunc(peer, offerID, "sender_not_allowed", "")
+	}
+	offer := fm.GetOffer()
+	if offer.GetDelivery() != deliveryInline {
+		return e.declineFunc(peer, offerID, "not_supported", "")
+	}
+
+	dir, derr := OpenReceiveDir(policy, e.cfg.WorkDir, false,
+		func(kind localpb.AuditEventKind, detail string) { e.reportEvent(local, agentID, kind, "", detail) })
+	if derr != nil {
+		e.emitPolicyDecline(offer, peer, offerID, "write_refused", expires)
+		return e.declineFunc(peer, offerID, "write_refused", "")
+	}
+	dirPath := dir.Path()
+	res, rerr := dir.Reserve(offer.GetSize(), policy)
+	if rerr == nil {
+		res.Release()
+	}
+	_ = dir.Close()
+	if rerr != nil {
+		reason := "quota"
+		if errors.Is(rerr, ErrNoSpace) {
+			reason = "no_space"
+		}
+		e.emitPolicyDecline(offer, peer, offerID, reason, expires)
+		return e.declineFunc(peer, offerID, reason, "")
+	}
+
+	if !e.cfg.AcceptOffers {
+		return e.declineFunc(peer, offerID, "not_supported", "")
+	}
+
+	ent := &entry{
+		offerID:   offerID,
+		peer:      peer,
+		incoming:  true,
+		offer:     offer,
+		size:      int64(offer.GetSize()),
+		sha256:    offer.GetSha256(),
+		state:     StateOffered,
+		expires:   expires,
+		srcInfo:   sourceInfoFromOffer(offer, peer, expires),
+		localInfo: &LocalInfo{ReceiveDir: dirPath},
+	}
+	e.mu.Lock()
+	if e.closed {
+		e.mu.Unlock()
+		return nil
+	}
+	if _, taken := e.entries[offerID]; taken {
+		e.mu.Unlock()
+		return e.declineFunc(peer, offerID, "invalid_argument", "")
+	}
+	e.addLocked(ent)
+	e.transitionLocked(ent, StateOffered, KindOffered)
+	e.mu.Unlock()
+	return nil
+}
+
+// handleAccept acts on an accept for an outgoing offer.
+func (e *Engine) handleAccept(ev *localpb.Delivery) func() {
+	offerID := ev.File.GetOfferId()
+	e.mu.Lock()
+	ent := e.entries[offerID]
+	if ent == nil || ent.incoming || ent.state != StateOffered {
+		e.mu.Unlock()
+		return nil
+	}
+	ent.token = ev.File.GetAccept().GetToken()
+	e.transitionLocked(ent, StateAccepted, KindAccepted)
+	e.mu.Unlock()
+	return nil
+}
+
+// handleDecline acts on a decline for an outgoing offer.
+func (e *Engine) handleDecline(ev *localpb.Delivery) func() {
+	offerID := ev.File.GetOfferId()
+	decline := ev.File.GetDecline()
+	e.mu.Lock()
+	ent := e.entries[offerID]
+	if ent == nil || ent.incoming || ent.state != StateOffered {
+		e.mu.Unlock()
+		return nil
+	}
+	ent.reason = decline.GetReason()
+	ent.srcInfo = &SourceInfo{DeclineNote: decline.GetNote()}
+	e.transitionLocked(ent, StateDeclined, KindDeclined)
+	e.mu.Unlock()
+	return nil
+}
+
+// AcceptFile accepts one incoming offer and returns the receiving directory
+// once the first accept send was attempted.
+func (e *Engine) AcceptFile(ctx context.Context, offerID string) (string, error) {
+	e.mu.Lock()
+	ent := e.entries[offerID]
+	if ent == nil {
+		e.mu.Unlock()
+		return "", &Error{Code: "not_found", Text: "no transfer " + offerID}
+	}
+	if !ent.incoming || ent.state != StateOffered {
+		state := ent.state
+		e.mu.Unlock()
+		return "", &Error{Code: "invalid_argument", Text: fmt.Sprintf("transfer %s is %s, not waiting for a decision", offerID, state)}
+	}
+	offer := ent.offer
+	peer := ent.peer
+	e.mu.Unlock()
+
+	local, agentID, ok := e.local()
+	if !ok {
+		return "", errEngineClosed
+	}
+	policy, err := e.fetchPolicy(ctx, local, agentID)
+	if err != nil {
+		return "", err
+	}
+	dir, derr := OpenReceiveDir(policy, e.cfg.WorkDir, true,
+		func(kind localpb.AuditEventKind, detail string) { e.reportEvent(local, agentID, kind, "", detail) })
+	if derr != nil {
+		return "", &Error{Code: "invalid_argument", Text: derr.Error()}
+	}
+	dirPath := dir.Path()
+	res, rerr := dir.Reserve(offer.GetSize(), policy)
+	if rerr != nil {
+		_ = dir.Close()
+		var re *RoomError
+		if errors.As(rerr, &re) {
+			return "", &Error{Code: "quota_exceeded", Text: re.Error()}
+		}
+		return "", &Error{Code: "quota_exceeded", Text: rerr.Error()}
+	}
+	part, perr := dir.CreatePart(res)
+	if perr != nil {
+		_ = dir.Close()
+		return "", &Error{Code: "quota_exceeded", Text: perr.Error()}
+	}
+	token := make([]byte, 32)
+	if _, rndErr := rand.Read(token); rndErr != nil {
+		_ = part.Abort()
+		_ = dir.Close()
+		return "", &Error{Code: "invalid_argument", Text: "cannot issue receive token: " + rndErr.Error()}
+	}
+
+	e.mu.Lock()
+	if e.closed || ent.state != StateOffered {
+		state := ent.state
+		e.mu.Unlock()
+		_ = part.Abort()
+		_ = dir.Close()
+		if state != StateOffered {
+			return "", &Error{Code: "invalid_argument", Text: fmt.Sprintf("transfer %s is %s, not waiting for a decision", offerID, state)}
+		}
+		return "", errEngineClosed
+	}
+	ent.token = token
+	ent.part = part
+	ent.dir = dir
+	ent.acceptMsgID = randomUUID()
+	msgID := ent.acceptMsgID
+	e.transitionLocked(ent, StateAccepted, 0)
+	e.mu.Unlock()
+
+	fm := &localpb.FileMessage{OfferId: offerID, Kind: &localpb.FileMessage_Accept{Accept: &localpb.FileAccept{Token: token}}}
+	err = e.sendFileMessage(ctx, peer, fm, msgID)
+
+	e.mu.Lock()
+	if e.closed || ent.state != StateAccepted {
+		e.mu.Unlock()
+		return dirPath, nil
+	}
+	switch classifySend(err) {
+	case sendOK, sendRetryable:
+		// Success, or a retryable failure whose resend is #865's; the transfer
+		// stays accepted.
+		e.mu.Unlock()
+	default:
+		ent.reason = "expired"
+		e.transitionLocked(ent, StateExpired, KindExpired)
+		e.mu.Unlock()
+		e.abortPart(ent)
+	}
+	return dirPath, nil
+}
+
+// DeclineFile declines one incoming offer with a note.
+func (e *Engine) DeclineFile(ctx context.Context, offerID, note string) error {
+	e.mu.Lock()
+	ent := e.entries[offerID]
+	if ent == nil {
+		e.mu.Unlock()
+		return &Error{Code: "not_found", Text: "no transfer " + offerID}
+	}
+	if !ent.incoming || ent.state != StateOffered {
+		state := ent.state
+		e.mu.Unlock()
+		return &Error{Code: "invalid_argument", Text: fmt.Sprintf("transfer %s is %s, not waiting for a decision", offerID, state)}
+	}
+	peer := ent.peer
+	msgID := randomUUID()
+	ent.declineMsgID = msgID
+	e.mu.Unlock()
+
+	fm := &localpb.FileMessage{OfferId: offerID, Kind: &localpb.FileMessage_Decline{Decline: &localpb.FileDecline{Reason: "declined", Note: note}}}
+	err := e.sendFileMessage(ctx, peer, fm, msgID)
+
+	e.mu.Lock()
+	if e.closed || ent.state != StateOffered {
+		e.mu.Unlock()
+		return nil
+	}
+	switch classifySend(err) {
+	case sendOK, sendRetryable:
+		e.transitionLocked(ent, StateDeclined, 0)
+		e.mu.Unlock()
+	default:
+		ent.reason = "expired"
+		e.transitionLocked(ent, StateExpired, KindExpired)
+		e.mu.Unlock()
+	}
+	return nil
+}
+
+// declineFunc returns a closure that sends one decline.
+func (e *Engine) declineFunc(peer, offerID, reason, note string) func() {
+	return func() {
+		msgID := randomUUID()
+		fm := &localpb.FileMessage{OfferId: offerID, Kind: &localpb.FileMessage_Decline{Decline: &localpb.FileDecline{Reason: reason, Note: note}}}
+		if err := e.sendFileMessage(context.Background(), peer, fm, msgID); err != nil {
+			e.log.Warn("adapter: sending a file decline failed", "offer_id", offerID, "reason", reason, "error", err)
+		}
+	}
+}
+
+// emitPolicyDecline reports an offer the policy refused before the agent saw it.
+func (e *Engine) emitPolicyDecline(offer *localpb.FileOffer, peer, offerID, reason string, expires time.Time) {
+	if offer == nil || !e.cfg.AcceptOffers {
+		return
+	}
+	e.enqueueReport(Event{
+		Kind: KindDeclined,
+		Transfer: Transfer{
+			OfferID:  offerID,
+			Peer:     peer,
+			Name:     offer.GetName(),
+			Incoming: true,
+			Size:     int64(offer.GetSize()),
+			SHA256:   offer.GetSha256(),
+			Reason:   reason,
+			State:    StateDeclined,
+		},
+		Source: sourceInfoFromOffer(offer, peer, expires),
+	})
+}
+
+// fingerprintOf returns the full fingerprint after the last '@' of addr.
+func fingerprintOf(addr string) string {
+	if i := strings.LastIndexByte(addr, '@'); i >= 0 {
+		return addr[i+1:]
+	}
+	return ""
+}
+
+// sourceInfoFromOffer builds the other side's member set for a notice.
+func sourceInfoFromOffer(offer *localpb.FileOffer, sender string, expires time.Time) *SourceInfo {
+	si := &SourceInfo{
+		SenderAddress: sender,
+		GivenPath:     offer.GetPath(),
+		RealPath:      offer.GetRealPath(),
+		Name:          offer.GetName(),
+		PathType:      offer.GetPathType(),
+		Size:          int64(offer.GetSize()),
+		SHA256:        offer.GetSha256(),
+		Mode:          offer.GetMode(),
+		Modified:      offer.GetModified(),
+		MediaType:     offer.GetMediaType(),
+		Note:          offer.GetNote(),
+		Expires:       expires,
+	}
+	if owner := offer.GetOwner(); owner != nil {
+		si.OwnerUID = owner.GetUid()
+		si.OwnerName = owner.GetName()
+	}
+	return si
+}
+
+// incomingExpiry returns the earlier of the offer's own lifetime and the
+// receiver's files.offer_lifetime, counted from arrival.
+func incomingExpiry(offer *localpb.FileOffer, p Policy) time.Time {
+	now := time.Now()
+	exp := now.Add(p.OfferLifetime)
+	if ms := offer.GetExpiresInMs(); ms > 0 {
+		if remote := now.Add(time.Duration(ms) * time.Millisecond); remote.Before(exp) {
+			exp = remote
+		}
+	}
+	return exp
+}
+
+// abortPart deletes an entry's part file and closes its directory outside the
+// lock.
+func (e *Engine) abortPart(ent *entry) {
+	e.mu.Lock()
+	part := ent.part
+	dir := ent.dir
+	ent.part = nil
+	ent.dir = nil
+	e.mu.Unlock()
+	if part != nil {
+		_ = part.Abort()
+	}
+	if dir != nil {
+		_ = dir.Close()
 	}
 }
