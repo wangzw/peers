@@ -122,7 +122,7 @@ Rules the TypeScript API adds to the contract:
 
 - A call whose `signal` is already aborted when its request would be written rejects with a `PeersError` whose text is `the send was not made: <cause>` or `the listing was not made: <cause>` and whose `cause` is the signal's reason, sends nothing, and a `send` records `not_sent`.
 - A `send` whose `signal` is aborted, or whose `timeoutMs` passes, after its request was written rejects with `DeliveryUnknownError` with `brokerAnswered` false, whose `message` is the contract's delivery-unknown text with its cause and no code name, and records `unknown`.
-- `waitRegistered` rejects with the signal's reason when its signal aborts while the agent is still connecting.
+- `waitRegistered` rejects with the signal's reason when its signal aborts while the agent is still connecting, and with an error named `TimeoutError` when its own `timeoutMs` ends.
 - A handler that throws or rejects is reported `UNCERTAIN` with the detail `handler panicked`.
 - `onRegistered`'s `signal` aborts when its completion ends, at the next `registration_complete`, a `not_registered` or the end of the stream; the next `onRegistered` call is made only after the promise the previous call returned has settled, and not at all when its own completion ends first.
 - None of the callbacks may block; an exception they throw is logged at error and ignored.
@@ -138,17 +138,17 @@ The package is an ECMAScript module with type declarations, built with `tsc` int
 ```
 sdk/typescript/
 ├── package.json  package-lock.json  tsconfig.json
+├── binding.gyp                   # the addon build, at the package root with "gypfile": false
 ├── src/
 │   ├── index.ts                  # the public API above
 │   ├── client.ts  agent.ts  delivery.ts  topics.ts  store.ts
-│   ├── errors.ts  status.ts  names.ts  native.ts
+│   ├── errors.ts  status.ts  names.ts  native.ts  timeout.ts
 │   ├── unicodeTables.ts          # generated from Go's unicode and strconv, committed
 │   ├── testing.ts                # FakeBroker for programs' tests
 │   ├── localclient/              # selection, account check, gate, Hello, texts
-│   └── gen/local_pb.ts           # generated from local.proto, committed
+│   └── gen/pkg/peers/localpb/local_pb.ts  # generated from local.proto, committed
 ├── native/
-│   ├── peercred.c                # the addon, plain C over Node-API
-│   └── binding.gyp
+│   └── peercred.c                # the addon, plain C over Node-API
 └── test/                         # unit tests, with a fake Local server in Connect-ES
 ```
 
@@ -183,14 +183,15 @@ sequenceDiagram
 
 ## Core Data Structures
 
-The public types are those of the External Interface Contract. The addon exports two functions and nothing else:
+The public types are those of the External Interface Contract. The addon exports three functions and nothing else:
 
 | Function | Behaviour |
 |---|---|
-| `connectChecked(path, timeoutMs, callback)` | In a libuv worker thread: create an `AF_UNIX` stream socket with close-on-exec, set atomically by the creating call on Linux (`SOCK_CLOEXEC`, not `fcntl` afterwards) and by `fcntl` immediately after creation on macOS, whose `socket(2)` takes no such flag; connect it to `path` within `timeoutMs`, read the peer credentials (`SO_PEERCRED` on Linux, `LOCAL_PEERCRED` at level `SOL_LOCAL` on macOS), and call back with `{ fd, uid }`, or with an error whose `code` is the errno name (`ENOENT`, `ECONNREFUSED`, `ENOTSOCK`, `EACCES`, `EPERM`, `EAGAIN`, `ETIMEDOUT`) after closing the socket |
-| `accountLockHeld(path, euid)` | Synchronously: open `path` with `O_RDWR \| O_NOFOLLOW`, require that the caller's effective uid owns it, try `flock(LOCK_EX \| LOCK_NB)`, and return true exactly when that fails with `EWOULDBLOCK`; a lock it obtains it releases at once |
+| `connectChecked(path, timeoutMs, callback)` | In a libuv worker thread: create an `AF_UNIX` stream socket with close-on-exec, set atomically by the creating call on Linux (`SOCK_CLOEXEC`, not `fcntl` afterwards) and by `fcntl` immediately after creation on macOS, whose `socket(2)` takes no such flag; connect it to `path` within `timeoutMs`, read the peer credentials (`SO_PEERCRED` on Linux, `LOCAL_PEERCRED` at level `SOL_LOCAL` on macOS), and call back with `{ fd, uid }` on Linux or `{ fd, uid, version }` on macOS, `version` being the `cr_version` read, refusing with `EPROTO`, closing the socket, when it is not `XUCRED_VERSION`; or call back with an error whose `code` is the errno name (`ENOENT`, `ECONNREFUSED`, `ENOTSOCK`, `EACCES`, `EPERM`, `EAGAIN`, `ETIMEDOUT`, `EPROTO`) after closing the socket |
+| `accountLockHeld(path, euid)` | Synchronously: open `path` with `O_RDWR \| O_NOFOLLOW \| O_CLOEXEC`, require that the caller's effective uid owns it, try `flock(LOCK_EX \| LOCK_NB)`, and return true exactly when that fails with `EWOULDBLOCK`; a lock it obtains it releases at once |
+| `descriptorCloseOnExec(fd)` | Synchronously: report whether `fd` carries `FD_CLOEXEC` in its descriptor flags, read with `fcntl(fd, F_GETFD)`; a test uses it to assert that a descriptor the addon returned is not inherited by a child process |
 
-The selection reads the errno names the way [localclient](../design-localclient.md) reads Go's errors: `ECONNREFUSED` and `ENOTSOCK` on the system socket start its retries, `EACCES` and `EPERM` give the no-permission text, the others make the candidate unavailable. The caller's effective uid is `process.geteuid()`; on macOS the fallback runtime directory comes from `/usr/bin/getconf DARWIN_USER_TEMP_DIR`, run through `child_process.execFile` with a 5-second timeout and cached for the process after its first success.
+The selection reads the errno names the way [localclient](../design-localclient.md) reads Go's errors: `ECONNREFUSED` and `ENOTSOCK` on the system socket start its retries, `EACCES` and `EPERM` mark the candidate not permitted and the SDK reports no Broker with the no-Broker text, as localclient's `Connector` does, and the others make the candidate unavailable. The caller's effective uid is `process.geteuid()`; on macOS the fallback runtime directory comes from `/usr/bin/getconf DARWIN_USER_TEMP_DIR`, run through `child_process.execFile` with a 5-second timeout and cached for the process after its first success.
 
 ## Core Algorithms and Flows
 
@@ -206,7 +207,7 @@ Account `u` (uid 501) on macOS runs a Node.js program that registers `bot` with 
 | 4 | `Hello` with version 1 is answered with version 1; the SDK opens `RegisterAgent` and sends the registration | same | connecting |
 | 5 | `registration_complete` arrives | same | registered |
 | 6 | The program awaits `send("worker@hostB", "hello", { timeoutMs: 30000 })`; the request carries `grpc-timeout: 30000m`; the Broker answers success | same | registered |
-| 7 | The account's Broker is replaced by a process of uid 502 at the same path; the connection drops and its gate closes; on reconnection a new gate's `connectChecked` returns uid 502 | the gate is destroyed with `the Broker socket ... is served by uid 502, not this account (501) or root`; nothing was written | connecting, `err` a `BrokerUnavailableError` |
+| 7 | The account's Broker is replaced by a process of uid 502 at the same path; the connection drops and its gate closes; on reconnection a new gate's `connectChecked` returns uid 502 | the reconnection fails with `the user Broker socket ... is served by uid 502, not this account (501)`; nothing was written | connecting, `err` a `BrokerUnavailableError` |
 
 ### Opening and Checking a Connection
 
@@ -220,7 +221,7 @@ The SDK's unit tests run on Node.js 22 and 24 and check, through the gate, that 
 
 ### Deadlines and Abort Signals
 
-`timeoutMs` becomes Connect-ES's per-call `timeoutMs`, sent as the `grpc-timeout` header, so the Broker computes its send budget from it as from a Go context's deadline; `signal` becomes the call's `signal`. A call given neither sends no deadline. The SDK starts no timer for a call; it keeps only the bounds of [sdk](design-sdk.md) "Time Bounds".
+`timeoutMs` becomes one absolute deadline, computed when the call enters and covering the whole call: the wait for the per-agent topic queue and every RPC of it, each RPC sending the remaining time as the `grpc-timeout` header, floored to an integer, at least 1 while time remains, so the Broker computes its send budget from it as from a Go context's deadline; `signal` becomes the call's `signal`. A call given neither sends no deadline and starts no timer. Once the Broker has accepted a join or a leave, the SDK's remembering, saving and notification are not bounded by that deadline, so a save that outlasts it does not turn an accepted change into a failure. The SDK keeps only the bounds of [sdk](design-sdk.md) "Time Bounds".
 
 ### Dispatching Deliveries
 
@@ -256,19 +257,19 @@ Node runs the SDK on one thread; the addon's connect is the only work on another
 
 ### Testing Support
 
-`@wangzw/peers/testing` exports `FakeBroker`, whose static `start()` serves the local interface with Connect-ES's Node server adapter on an `http2` server listening on a Unix socket in a temporary directory short enough for a socket path, and whose `close()` stops it and removes the directory; a test passes its `socketPath` to `Client`. It answers `Hello` with the SDK's protocol version; `nextAgent()` resolves to each `RegisterAgent` stream in arrival order as a `FakeAgentConn`, on which the test reads upstream frames with `recv()` and answers with `complete`, `notRegistered`, `changed`, `deliver`, `refuse` and `end`; each unary call is answered by a handler the test sets, recorded in order in `calls`; `stop()` and `restart()` end every stream and serve again on the same path. It runs in the test's own process, so the account check accepts it. It is part of the package's unstable API and is not loaded by the package's entry point.
+`@wangzw/peers/testing` exports `FakeBroker`, whose static `start()` serves the local interface with Connect-ES's Node server adapter on an `http2` server listening on a Unix socket in a temporary directory short enough for a socket path, and whose `close()` stops it and removes the directory; a test passes its `socketPath` to `Client`. It answers `Hello` with the SDK's protocol version; `nextAgent()` resolves to each `RegisterAgent` stream in arrival order as a `FakeAgentConn`, on which the test reads upstream frames with `recv()` and answers with `complete`, `notRegistered`, `changed`, `deliver`, `refuse` and `end`; each unary call is answered by a handler the test sets, recorded in order in `calls`; `stop()` and `restart()` end every stream and serve again on the same path. It runs in the test's own process, so the account check accepts it. `ErrorStatus(code, message)` returns the refusal a handler throws, a `ConnectError` carrying the gRPC status Go's `Error.GRPCStatus` gives that code and one `ErrorDetail` with the code and message: invalid argument for `INVALID_ARGUMENT` and `TOO_LARGE`, not found for `NOT_FOUND`, failed precondition for `AMBIGUOUS`, `NOT_VISIBLE`, `NOT_REGISTERED`, `VERSION_MISMATCH`, `PAIRING_REJECTED`, `BROKER_OFFLINE` and `BROKER_DEGRADED`, permission denied for `PERMISSION_DENIED`, unavailable for `PEER_UNREACHABLE`, `INBOX_UNWRITABLE` and `RELAY_FAILED`, unknown for `DELIVERY_UNKNOWN`, resource exhausted for `QUOTA_EXCEEDED`, and internal for `INTERNAL` and every other code. The handlers include `audit`, which returns the `AuditEvent`s the test wants and ends the stream when the iterable ends. It is part of the package's unstable API and is not loaded by the package's entry point.
 
 ## Implementation Status
 
-| Capability | Status |
-|---|---|
-| Native addon and its prebuilds | Not implemented |
-| Selection, account check, gate and `Hello` | Not implemented |
-| Registration, re-registration and backoff | Not implemented |
-| Delivery dispatch and reports | Not implemented |
-| Topic memory and restoration | Not implemented |
-| Typed operations, errors and the store | Not implemented |
-| Name rule and its generated tables | Not implemented |
-| Generated code and `make gen-check` | Not implemented |
-| `@wangzw/peers/testing` | Not implemented |
-| Distribution and publishing | Not implemented |
+| Capability | Status | Code |
+|---|---|---|
+| Native addon and its prebuilds | Implemented | `sdk/typescript/native/peercred.c` `connectChecked`; `sdk/typescript/src/native.ts` `loadNative` |
+| Selection, account check, gate and `Hello` | Implemented | `sdk/typescript/src/localclient/select.ts` `select`; `sdk/typescript/src/localclient/check.ts` `checkConnectionAccount`; `sdk/typescript/src/localclient/connector.ts` `Connector.acquire` |
+| Registration, re-registration and backoff | Implemented | `sdk/typescript/src/client.ts` `Client.register`; `sdk/typescript/src/agent.ts` `Agent.run` |
+| Delivery dispatch and reports | Implemented | `sdk/typescript/src/delivery.ts` `Dispatcher` |
+| Topic memory and restoration | Implemented | `sdk/typescript/src/topics.ts` `TopicMemory.restore`; `sdk/typescript/src/store.ts` `StoreQueue` |
+| Typed operations, errors and the store | Implemented | `sdk/typescript/src/agent.ts` `Agent.send`; `sdk/typescript/src/errors.ts` `brokerErrorFrom`; `sdk/typescript/src/store.ts` `StoreQueue` |
+| Name rule and its generated tables | Implemented | `sdk/typescript/src/names.ts` `checkName`; `sdk/typescript/src/unicodeTables.ts` `unicodeVersion` |
+| Generated code and `make gen-check` | Implemented | `sdk/typescript/src/gen/pkg/peers/localpb/local_pb.ts`; `Makefile` `_gen` |
+| `@wangzw/peers/testing` | Implemented | `sdk/typescript/src/testing.ts` `FakeBroker` |
+| Distribution and publishing | Not implemented | |
