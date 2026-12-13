@@ -411,7 +411,7 @@ A file message whose send fails with `delivery_unknown`, `peer_unreachable` or `
 
 The Broker ends a `Transfer` stream with an `ErrorDetail`. `peer_unreachable`, `connection_lost` and `busy` count as a dropped connection and are retried; `refused`, which the Broker gives when it holds no accepted offer for this agent and peer, fails the transfer with `connection_lost`; `invalid_argument` fails it with `protocol_error`.
 
-When the agent closes or its process exits, the engine sends `receiver_gone` declines for the offers waiting for its decision and `cancelled` results for its active transfers, within the SDK's bound and without retrying. A transfer whose other side went silent ends by its own lifetimes. A failed `ReportFileEvent` is logged at Warn and changes no transfer.
+When the agent closes or its process exits, the engine sends `receiver_gone` declines for the offers waiting for its decision and `cancelled` results for its active transfers, within the SDK's bound and without retrying. A publication in progress is allowed to finish within that same bound, and its sender receives `completed` rather than `cancelled`; the record ends `completed` with its local path and end time. A publication the bound ends first sends nothing for its transfer, but the record still ends `completed` once the file is published, and no file event is reported after the close. A transfer whose other side went silent ends by its own lifetimes. A failed `ReportFileEvent` is logged at Warn and changes no transfer.
 
 ## Concurrency and Transaction Boundaries
 
