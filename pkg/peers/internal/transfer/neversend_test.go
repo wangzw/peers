@@ -339,3 +339,59 @@ func TestNeverSendEntryOrder(t *testing.T) {
 		t.Fatalf("entry = %q, ok = %v; want the earlier entry %q", entry, ok, "~/.ssh/id")
 	}
 }
+
+// TestOwnHome checks the home the `~/` expansion reads, with the account
+// database as the fallback.
+func TestOwnHome(t *testing.T) {
+	passwd := []byte("root:x:0:0:root:/root:/bin/sh\nu:x:1000:1000:u:/home/u:/bin/sh\n")
+	getenv := func(key string) string {
+		if key == "HOME" {
+			return "/home/abs"
+		}
+		return ""
+	}
+	if home, err := ownHome(1000, getenv, passwd); err != nil || home != "/home/abs" {
+		t.Fatalf("ownHome = %q, %v; want the absolute HOME", home, err)
+	}
+	for _, value := range []string{"", "relative/home"} {
+		env := func(string) string { return value }
+		if home, err := ownHome(1000, env, passwd); err != nil || home != "/home/u" {
+			t.Fatalf("ownHome with HOME %q = %q, %v; want the account database entry", value, home, err)
+		}
+	}
+	env := func(string) string { return "" }
+	if _, err := ownHome(4242, env, passwd); err == nil {
+		t.Fatal("an account with no entry reported a home")
+	}
+}
+
+// TestResolveDirsThroughKernel checks the two parent cases ruling 66b names.
+func TestResolveDirsThroughKernel(t *testing.T) {
+	base := t.TempDir()
+	realDir := filepath.Join(base, "real")
+	if err := os.Mkdir(realDir, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	linkDir := filepath.Join(base, "link")
+	if err := os.Symlink(realDir, linkDir); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	wantDir, err := filepath.EvalSymlinks(realDir)
+	if err != nil {
+		t.Fatalf("EvalSymlinks: %v", err)
+	}
+	if got, want := resolveDirs(linkDir+"/part"), wantDir+"/part"; got != want {
+		t.Fatalf("resolveDirs = %q, want %q for a parent reached through a link", got, want)
+	}
+	file := filepath.Join(base, "file")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatalf("write file: %v", err)
+	}
+	fileLink := filepath.Join(base, "filelink")
+	if err := os.Symlink(file, fileLink); err != nil {
+		t.Fatalf("symlink to a file: %v", err)
+	}
+	if got, want := resolveDirs(fileLink+"/x"), fileLink+"/x"; got != want {
+		t.Fatalf("resolveDirs = %q, want the written path %q for a parent that is not a directory", got, want)
+	}
+}
