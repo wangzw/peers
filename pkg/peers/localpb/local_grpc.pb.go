@@ -36,6 +36,9 @@ const (
 	Local_Status_FullMethodName           = "/internal.broker.localpb.Local/Status"
 	Local_UpdateStatus_FullMethodName     = "/internal.broker.localpb.Local/UpdateStatus"
 	Local_Audit_FullMethodName            = "/internal.broker.localpb.Local/Audit"
+	Local_Transfer_FullMethodName         = "/internal.broker.localpb.Local/Transfer"
+	Local_GetFilePolicy_FullMethodName    = "/internal.broker.localpb.Local/GetFilePolicy"
+	Local_ReportFileEvent_FullMethodName  = "/internal.broker.localpb.Local/ReportFileEvent"
 )
 
 // LocalClient is the client API for Local service.
@@ -60,6 +63,12 @@ type LocalClient interface {
 	Status(ctx context.Context, in *StatusRequest, opts ...grpc.CallOption) (*StatusResponse, error)
 	UpdateStatus(ctx context.Context, in *UpdateStatusRequest, opts ...grpc.CallOption) (*UpdateStatusResponse, error)
 	Audit(ctx context.Context, in *AuditRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[AuditEvent], error)
+	// buf:lint:ignore RPC_REQUEST_STANDARD_NAME
+	Transfer(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[TransferUp, TransferDown], error)
+	// buf:lint:ignore RPC_REQUEST_STANDARD_NAME
+	GetFilePolicy(ctx context.Context, in *FilePolicyRequest, opts ...grpc.CallOption) (*FilePolicy, error)
+	// buf:lint:ignore RPC_REQUEST_STANDARD_NAME
+	ReportFileEvent(ctx context.Context, in *FileEventRequest, opts ...grpc.CallOption) (*FileEventResponse, error)
 }
 
 type localClient struct {
@@ -255,6 +264,39 @@ func (c *localClient) Audit(ctx context.Context, in *AuditRequest, opts ...grpc.
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type Local_AuditClient = grpc.ServerStreamingClient[AuditEvent]
 
+func (c *localClient) Transfer(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[TransferUp, TransferDown], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &Local_ServiceDesc.Streams[3], Local_Transfer_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[TransferUp, TransferDown]{ClientStream: stream}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type Local_TransferClient = grpc.BidiStreamingClient[TransferUp, TransferDown]
+
+func (c *localClient) GetFilePolicy(ctx context.Context, in *FilePolicyRequest, opts ...grpc.CallOption) (*FilePolicy, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(FilePolicy)
+	err := c.cc.Invoke(ctx, Local_GetFilePolicy_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *localClient) ReportFileEvent(ctx context.Context, in *FileEventRequest, opts ...grpc.CallOption) (*FileEventResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(FileEventResponse)
+	err := c.cc.Invoke(ctx, Local_ReportFileEvent_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // LocalServer is the server API for Local service.
 // All implementations must embed UnimplementedLocalServer
 // for forward compatibility.
@@ -277,6 +319,12 @@ type LocalServer interface {
 	Status(context.Context, *StatusRequest) (*StatusResponse, error)
 	UpdateStatus(context.Context, *UpdateStatusRequest) (*UpdateStatusResponse, error)
 	Audit(*AuditRequest, grpc.ServerStreamingServer[AuditEvent]) error
+	// buf:lint:ignore RPC_REQUEST_STANDARD_NAME
+	Transfer(grpc.BidiStreamingServer[TransferUp, TransferDown]) error
+	// buf:lint:ignore RPC_REQUEST_STANDARD_NAME
+	GetFilePolicy(context.Context, *FilePolicyRequest) (*FilePolicy, error)
+	// buf:lint:ignore RPC_REQUEST_STANDARD_NAME
+	ReportFileEvent(context.Context, *FileEventRequest) (*FileEventResponse, error)
 	mustEmbedUnimplementedLocalServer()
 }
 
@@ -337,6 +385,15 @@ func (UnimplementedLocalServer) UpdateStatus(context.Context, *UpdateStatusReque
 }
 func (UnimplementedLocalServer) Audit(*AuditRequest, grpc.ServerStreamingServer[AuditEvent]) error {
 	return status.Error(codes.Unimplemented, "method Audit not implemented")
+}
+func (UnimplementedLocalServer) Transfer(grpc.BidiStreamingServer[TransferUp, TransferDown]) error {
+	return status.Error(codes.Unimplemented, "method Transfer not implemented")
+}
+func (UnimplementedLocalServer) GetFilePolicy(context.Context, *FilePolicyRequest) (*FilePolicy, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetFilePolicy not implemented")
+}
+func (UnimplementedLocalServer) ReportFileEvent(context.Context, *FileEventRequest) (*FileEventResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ReportFileEvent not implemented")
 }
 func (UnimplementedLocalServer) mustEmbedUnimplementedLocalServer() {}
 func (UnimplementedLocalServer) testEmbeddedByValue()               {}
@@ -636,6 +693,49 @@ func _Local_Audit_Handler(srv interface{}, stream grpc.ServerStream) error {
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type Local_AuditServer = grpc.ServerStreamingServer[AuditEvent]
 
+func _Local_Transfer_Handler(srv interface{}, stream grpc.ServerStream) error {
+	return srv.(LocalServer).Transfer(&grpc.GenericServerStream[TransferUp, TransferDown]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type Local_TransferServer = grpc.BidiStreamingServer[TransferUp, TransferDown]
+
+func _Local_GetFilePolicy_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(FilePolicyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(LocalServer).GetFilePolicy(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Local_GetFilePolicy_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(LocalServer).GetFilePolicy(ctx, req.(*FilePolicyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Local_ReportFileEvent_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(FileEventRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(LocalServer).ReportFileEvent(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Local_ReportFileEvent_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(LocalServer).ReportFileEvent(ctx, req.(*FileEventRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // Local_ServiceDesc is the grpc.ServiceDesc for Local service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -699,6 +799,14 @@ var Local_ServiceDesc = grpc.ServiceDesc{
 			MethodName: "UpdateStatus",
 			Handler:    _Local_UpdateStatus_Handler,
 		},
+		{
+			MethodName: "GetFilePolicy",
+			Handler:    _Local_GetFilePolicy_Handler,
+		},
+		{
+			MethodName: "ReportFileEvent",
+			Handler:    _Local_ReportFileEvent_Handler,
+		},
 	},
 	Streams: []grpc.StreamDesc{
 		{
@@ -717,6 +825,12 @@ var Local_ServiceDesc = grpc.ServiceDesc{
 			StreamName:    "Audit",
 			Handler:       _Local_Audit_Handler,
 			ServerStreams: true,
+		},
+		{
+			StreamName:    "Transfer",
+			Handler:       _Local_Transfer_Handler,
+			ServerStreams: true,
+			ClientStreams: true,
 		},
 	},
 	Metadata: "pkg/peers/localpb/local.proto",

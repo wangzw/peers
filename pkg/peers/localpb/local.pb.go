@@ -700,6 +700,20 @@ const (
 	AuditEventKind_AUDIT_EVENT_KIND_UPDATE_FAILED        AuditEventKind = 14
 	AuditEventKind_AUDIT_EVENT_KIND_ADDRESS_LIST_REFUSED AuditEventKind = 15
 	AuditEventKind_AUDIT_EVENT_KIND_CARD_INVALID         AuditEventKind = 16
+	// AUDIT_EVENT_KIND_FILE_TOKEN_REJECTED records a receive token the receiver
+	// rejected.
+	AuditEventKind_AUDIT_EVENT_KIND_FILE_TOKEN_REJECTED AuditEventKind = 17
+	// AUDIT_EVENT_KIND_FILE_CONTENT_MISMATCH records file content that differed
+	// from what its offer or token recorded.
+	AuditEventKind_AUDIT_EVENT_KIND_FILE_CONTENT_MISMATCH AuditEventKind = 18
+	// AUDIT_EVENT_KIND_FILE_SEND_REFUSED records a file an agent refused to send.
+	AuditEventKind_AUDIT_EVENT_KIND_FILE_SEND_REFUSED AuditEventKind = 19
+	// AUDIT_EVENT_KIND_FILE_WRITE_REFUSED records a received file an agent
+	// refused to write.
+	AuditEventKind_AUDIT_EVENT_KIND_FILE_WRITE_REFUSED AuditEventKind = 20
+	// AUDIT_EVENT_KIND_FILE_TRANSFER_REFUSED records a file message or
+	// file-transfer connection the Broker refused.
+	AuditEventKind_AUDIT_EVENT_KIND_FILE_TRANSFER_REFUSED AuditEventKind = 21
 )
 
 // Enum value maps for AuditEventKind.
@@ -722,25 +736,35 @@ var (
 		14: "AUDIT_EVENT_KIND_UPDATE_FAILED",
 		15: "AUDIT_EVENT_KIND_ADDRESS_LIST_REFUSED",
 		16: "AUDIT_EVENT_KIND_CARD_INVALID",
+		17: "AUDIT_EVENT_KIND_FILE_TOKEN_REJECTED",
+		18: "AUDIT_EVENT_KIND_FILE_CONTENT_MISMATCH",
+		19: "AUDIT_EVENT_KIND_FILE_SEND_REFUSED",
+		20: "AUDIT_EVENT_KIND_FILE_WRITE_REFUSED",
+		21: "AUDIT_EVENT_KIND_FILE_TRANSFER_REFUSED",
 	}
 	AuditEventKind_value = map[string]int32{
-		"AUDIT_EVENT_KIND_UNSPECIFIED":          0,
-		"AUDIT_EVENT_KIND_CONFIG_SET":           1,
-		"AUDIT_EVENT_KIND_CONFIG_FILE_CHANGED":  2,
-		"AUDIT_EVENT_KIND_PAIRING_KEY_CREATED":  3,
-		"AUDIT_EVENT_KIND_PAIRING_SUCCEEDED":    4,
-		"AUDIT_EVENT_KIND_PAIRING_FAILED":       5,
-		"AUDIT_EVENT_KIND_LINK_UP":              6,
-		"AUDIT_EVENT_KIND_LINK_DOWN":            7,
-		"AUDIT_EVENT_KIND_UNPAIRED":             8,
-		"AUDIT_EVENT_KIND_CONNECTION_REJECTED":  9,
-		"AUDIT_EVENT_KIND_REJECTED_BY_PEER":     10,
-		"AUDIT_EVENT_KIND_LOCAL_ALIAS_ASSIGNED": 11,
-		"AUDIT_EVENT_KIND_CONFIG_REJECTED":      12,
-		"AUDIT_EVENT_KIND_UPDATE_APPLIED":       13,
-		"AUDIT_EVENT_KIND_UPDATE_FAILED":        14,
-		"AUDIT_EVENT_KIND_ADDRESS_LIST_REFUSED": 15,
-		"AUDIT_EVENT_KIND_CARD_INVALID":         16,
+		"AUDIT_EVENT_KIND_UNSPECIFIED":           0,
+		"AUDIT_EVENT_KIND_CONFIG_SET":            1,
+		"AUDIT_EVENT_KIND_CONFIG_FILE_CHANGED":   2,
+		"AUDIT_EVENT_KIND_PAIRING_KEY_CREATED":   3,
+		"AUDIT_EVENT_KIND_PAIRING_SUCCEEDED":     4,
+		"AUDIT_EVENT_KIND_PAIRING_FAILED":        5,
+		"AUDIT_EVENT_KIND_LINK_UP":               6,
+		"AUDIT_EVENT_KIND_LINK_DOWN":             7,
+		"AUDIT_EVENT_KIND_UNPAIRED":              8,
+		"AUDIT_EVENT_KIND_CONNECTION_REJECTED":   9,
+		"AUDIT_EVENT_KIND_REJECTED_BY_PEER":      10,
+		"AUDIT_EVENT_KIND_LOCAL_ALIAS_ASSIGNED":  11,
+		"AUDIT_EVENT_KIND_CONFIG_REJECTED":       12,
+		"AUDIT_EVENT_KIND_UPDATE_APPLIED":        13,
+		"AUDIT_EVENT_KIND_UPDATE_FAILED":         14,
+		"AUDIT_EVENT_KIND_ADDRESS_LIST_REFUSED":  15,
+		"AUDIT_EVENT_KIND_CARD_INVALID":          16,
+		"AUDIT_EVENT_KIND_FILE_TOKEN_REJECTED":   17,
+		"AUDIT_EVENT_KIND_FILE_CONTENT_MISMATCH": 18,
+		"AUDIT_EVENT_KIND_FILE_SEND_REFUSED":     19,
+		"AUDIT_EVENT_KIND_FILE_WRITE_REFUSED":    20,
+		"AUDIT_EVENT_KIND_FILE_TRANSFER_REFUSED": 21,
 	}
 )
 
@@ -800,6 +824,16 @@ const (
 	// the relay, for the reason relay_reason names, or that named a relay this
 	// Broker has stopped using.
 	ErrorCode_ERROR_CODE_RELAY_FAILED ErrorCode = 20
+	// ERROR_CODE_CONNECTION_LOST answers a call whose file-transfer connection or
+	// other stream ended, or idled past its limit.
+	ErrorCode_ERROR_CODE_CONNECTION_LOST ErrorCode = 21
+	// ERROR_CODE_REFUSED answers a call the Broker or the other side refused for
+	// want of a matching offer, or a Reject with refused; the caller must not
+	// retry.
+	ErrorCode_ERROR_CODE_REFUSED ErrorCode = 22
+	// ERROR_CODE_BUSY answers a call refused because a file-transfer limit is
+	// reached; the caller may retry.
+	ErrorCode_ERROR_CODE_BUSY ErrorCode = 23
 )
 
 // Enum value maps for ErrorCode.
@@ -823,6 +857,9 @@ var (
 		18: "ERROR_CODE_BROKER_OFFLINE",
 		19: "ERROR_CODE_BROKER_DEGRADED",
 		20: "ERROR_CODE_RELAY_FAILED",
+		21: "ERROR_CODE_CONNECTION_LOST",
+		22: "ERROR_CODE_REFUSED",
+		23: "ERROR_CODE_BUSY",
 	}
 	ErrorCode_value = map[string]int32{
 		"ERROR_CODE_UNSPECIFIED":       0,
@@ -843,6 +880,9 @@ var (
 		"ERROR_CODE_BROKER_OFFLINE":    18,
 		"ERROR_CODE_BROKER_DEGRADED":   19,
 		"ERROR_CODE_RELAY_FAILED":      20,
+		"ERROR_CODE_CONNECTION_LOST":   21,
+		"ERROR_CODE_REFUSED":           22,
+		"ERROR_CODE_BUSY":              23,
 	}
 )
 
@@ -957,6 +997,63 @@ func (x RelayFailureReason) Number() protoreflect.EnumNumber {
 // Deprecated: Use RelayFailureReason.Descriptor instead.
 func (RelayFailureReason) EnumDescriptor() ([]byte, []int) {
 	return file_pkg_peers_localpb_local_proto_rawDescGZIP(), []int{14}
+}
+
+// TransferPath names how a file-transfer connection was established.
+type TransferPath int32
+
+const (
+	// The path is not stated.
+	TransferPath_TRANSFER_PATH_UNSPECIFIED TransferPath = 0
+	// The connection is direct between the two Brokers.
+	TransferPath_TRANSFER_PATH_DIRECT TransferPath = 1
+	// The connection goes through a relay.
+	TransferPath_TRANSFER_PATH_RELAYED TransferPath = 2
+	// Both agents are on this Broker, so no link is used.
+	TransferPath_TRANSFER_PATH_LOCAL TransferPath = 3
+)
+
+// Enum value maps for TransferPath.
+var (
+	TransferPath_name = map[int32]string{
+		0: "TRANSFER_PATH_UNSPECIFIED",
+		1: "TRANSFER_PATH_DIRECT",
+		2: "TRANSFER_PATH_RELAYED",
+		3: "TRANSFER_PATH_LOCAL",
+	}
+	TransferPath_value = map[string]int32{
+		"TRANSFER_PATH_UNSPECIFIED": 0,
+		"TRANSFER_PATH_DIRECT":      1,
+		"TRANSFER_PATH_RELAYED":     2,
+		"TRANSFER_PATH_LOCAL":       3,
+	}
+)
+
+func (x TransferPath) Enum() *TransferPath {
+	p := new(TransferPath)
+	*p = x
+	return p
+}
+
+func (x TransferPath) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (TransferPath) Descriptor() protoreflect.EnumDescriptor {
+	return file_pkg_peers_localpb_local_proto_enumTypes[15].Descriptor()
+}
+
+func (TransferPath) Type() protoreflect.EnumType {
+	return &file_pkg_peers_localpb_local_proto_enumTypes[15]
+}
+
+func (x TransferPath) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use TransferPath.Descriptor instead.
+func (TransferPath) EnumDescriptor() ([]byte, []int) {
+	return file_pkg_peers_localpb_local_proto_rawDescGZIP(), []int{15}
 }
 
 type HelloRequest struct {
@@ -1662,7 +1759,16 @@ type Delivery struct {
 	// text is the body as sent.
 	Text string `protobuf:"bytes,4,opt,name=text,proto3" json:"text,omitempty"`
 	// time_limit_ms is the time within which the report must arrive.
-	TimeLimitMs   uint32 `protobuf:"varint,5,opt,name=time_limit_ms,json=timeLimitMs,proto3" json:"time_limit_ms,omitempty"`
+	TimeLimitMs uint32 `protobuf:"varint,5,opt,name=time_limit_ms,json=timeLimitMs,proto3" json:"time_limit_ms,omitempty"`
+	// file is a file message, one of the offer, accept, decline, content and
+	// result kinds; text is then empty.
+	File *FileMessage `protobuf:"bytes,6,opt,name=file,proto3" json:"file,omitempty"`
+	// sender_unique_address is the sender's unique address, with its Broker's
+	// full 64-digit fingerprint; set on a file message.
+	SenderUniqueAddress string `protobuf:"bytes,7,opt,name=sender_unique_address,json=senderUniqueAddress,proto3" json:"sender_unique_address,omitempty"`
+	// sender_allowed is set on an offer: whether files.accept_from admits the
+	// sender.
+	SenderAllowed bool `protobuf:"varint,8,opt,name=sender_allowed,json=senderAllowed,proto3" json:"sender_allowed,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1730,6 +1836,27 @@ func (x *Delivery) GetTimeLimitMs() uint32 {
 		return x.TimeLimitMs
 	}
 	return 0
+}
+
+func (x *Delivery) GetFile() *FileMessage {
+	if x != nil {
+		return x.File
+	}
+	return nil
+}
+
+func (x *Delivery) GetSenderUniqueAddress() string {
+	if x != nil {
+		return x.SenderUniqueAddress
+	}
+	return ""
+}
+
+func (x *Delivery) GetSenderAllowed() bool {
+	if x != nil {
+		return x.SenderAllowed
+	}
+	return false
 }
 
 type RegistrationComplete struct {
@@ -2160,8 +2287,11 @@ type SendRequest struct {
 	AgentId string                 `protobuf:"bytes,1,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
 	// to_address is any agent address form: a display address name@alias, a
 	// unique address name [ref]@fingerprint, or a sender field name@alias#fingerprint.
-	ToAddress     string `protobuf:"bytes,2,opt,name=to_address,json=toAddress,proto3" json:"to_address,omitempty"`
-	Message       string `protobuf:"bytes,3,opt,name=message,proto3" json:"message,omitempty"`
+	ToAddress string `protobuf:"bytes,2,opt,name=to_address,json=toAddress,proto3" json:"to_address,omitempty"`
+	Message   string `protobuf:"bytes,3,opt,name=message,proto3" json:"message,omitempty"`
+	// file is a file message, exclusive with message; the Broker refuses a
+	// request with both or neither set with invalid_argument.
+	File          *FileMessage `protobuf:"bytes,4,opt,name=file,proto3" json:"file,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2215,6 +2345,13 @@ func (x *SendRequest) GetMessage() string {
 		return x.Message
 	}
 	return ""
+}
+
+func (x *SendRequest) GetFile() *FileMessage {
+	if x != nil {
+		return x.File
+	}
+	return nil
 }
 
 type SendResponse struct {
@@ -4244,8 +4381,11 @@ type StatusResponse struct {
 	// ignored because relay entries are read only from relays.yaml; empty when
 	// there is none.
 	IgnoredRelaysSection string `protobuf:"bytes,14,opt,name=ignored_relays_section,json=ignoredRelaysSection,proto3" json:"ignored_relays_section,omitempty"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
+	// file_security_events counts the file security events the Broker saw in the
+	// last 24 hours, over every account or over the caller's account only.
+	FileSecurityEvents *FileSecurityEvents `protobuf:"bytes,15,opt,name=file_security_events,json=fileSecurityEvents,proto3" json:"file_security_events,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *StatusResponse) Reset() {
@@ -4367,6 +4507,13 @@ func (x *StatusResponse) GetIgnoredRelaysSection() string {
 		return x.IgnoredRelaysSection
 	}
 	return ""
+}
+
+func (x *StatusResponse) GetFileSecurityEvents() *FileSecurityEvents {
+	if x != nil {
+		return x.FileSecurityEvents
+	}
+	return nil
 }
 
 // DegradedState describes why a Broker started with --allow-degraded is not
@@ -4680,17 +4827,19 @@ func (x *AuditRequest) GetLimit() uint32 {
 }
 
 type AuditEvent struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Time          *timestamppb.Timestamp `protobuf:"bytes,1,opt,name=time,proto3" json:"time,omitempty"`
-	Event         AuditEventKind         `protobuf:"varint,2,opt,name=event,proto3,enum=internal.broker.localpb.AuditEventKind" json:"event,omitempty"`
-	Actor         string                 `protobuf:"bytes,3,opt,name=actor,proto3" json:"actor,omitempty"`
-	Account       string                 `protobuf:"bytes,4,opt,name=account,proto3" json:"account,omitempty"`
-	Peer          *PeerRef               `protobuf:"bytes,5,opt,name=peer,proto3" json:"peer,omitempty"`
-	Key           string                 `protobuf:"bytes,6,opt,name=key,proto3" json:"key,omitempty"`
-	OldValue      *ConfigValue           `protobuf:"bytes,7,opt,name=old_value,json=oldValue,proto3" json:"old_value,omitempty"`
-	NewValue      *ConfigValue           `protobuf:"bytes,8,opt,name=new_value,json=newValue,proto3" json:"new_value,omitempty"`
-	Count         uint64                 `protobuf:"varint,9,opt,name=count,proto3" json:"count,omitempty"`
-	Detail        string                 `protobuf:"bytes,10,opt,name=detail,proto3" json:"detail,omitempty"`
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	Time     *timestamppb.Timestamp `protobuf:"bytes,1,opt,name=time,proto3" json:"time,omitempty"`
+	Event    AuditEventKind         `protobuf:"varint,2,opt,name=event,proto3,enum=internal.broker.localpb.AuditEventKind" json:"event,omitempty"`
+	Actor    string                 `protobuf:"bytes,3,opt,name=actor,proto3" json:"actor,omitempty"`
+	Account  string                 `protobuf:"bytes,4,opt,name=account,proto3" json:"account,omitempty"`
+	Peer     *PeerRef               `protobuf:"bytes,5,opt,name=peer,proto3" json:"peer,omitempty"`
+	Key      string                 `protobuf:"bytes,6,opt,name=key,proto3" json:"key,omitempty"`
+	OldValue *ConfigValue           `protobuf:"bytes,7,opt,name=old_value,json=oldValue,proto3" json:"old_value,omitempty"`
+	NewValue *ConfigValue           `protobuf:"bytes,8,opt,name=new_value,json=newValue,proto3" json:"new_value,omitempty"`
+	Count    uint64                 `protobuf:"varint,9,opt,name=count,proto3" json:"count,omitempty"`
+	Detail   string                 `protobuf:"bytes,10,opt,name=detail,proto3" json:"detail,omitempty"`
+	// target is the local agent a peer's file event named; unset when none.
+	Target        *TargetRef `protobuf:"bytes,11,opt,name=target,proto3" json:"target,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -4793,6 +4942,13 @@ func (x *AuditEvent) GetDetail() string {
 		return x.Detail
 	}
 	return ""
+}
+
+func (x *AuditEvent) GetTarget() *TargetRef {
+	if x != nil {
+		return x.Target
+	}
+	return nil
 }
 
 type PeerRef struct {
@@ -4970,6 +5126,2004 @@ func (x *AdvertisedAddress) GetAddr() string {
 	return ""
 }
 
+// FileMessage is one file-transfer message carried in an A2A data part; the
+// Broker maps its members one to one. offer_id is common to every kind.
+type FileMessage struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// offer_id is a random version 4 UUID in canonical lowercase form.
+	OfferId string `protobuf:"bytes,1,opt,name=offer_id,json=offerId,proto3" json:"offer_id,omitempty"`
+	// kind is the offer, accept, decline, content or result this message is.
+	//
+	// Types that are valid to be assigned to Kind:
+	//
+	//	*FileMessage_Offer
+	//	*FileMessage_Accept
+	//	*FileMessage_Decline
+	//	*FileMessage_Content
+	//	*FileMessage_Result
+	Kind          isFileMessage_Kind `protobuf_oneof:"kind"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *FileMessage) Reset() {
+	*x = FileMessage{}
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[58]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FileMessage) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FileMessage) ProtoMessage() {}
+
+func (x *FileMessage) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[58]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FileMessage.ProtoReflect.Descriptor instead.
+func (*FileMessage) Descriptor() ([]byte, []int) {
+	return file_pkg_peers_localpb_local_proto_rawDescGZIP(), []int{58}
+}
+
+func (x *FileMessage) GetOfferId() string {
+	if x != nil {
+		return x.OfferId
+	}
+	return ""
+}
+
+func (x *FileMessage) GetKind() isFileMessage_Kind {
+	if x != nil {
+		return x.Kind
+	}
+	return nil
+}
+
+func (x *FileMessage) GetOffer() *FileOffer {
+	if x != nil {
+		if x, ok := x.Kind.(*FileMessage_Offer); ok {
+			return x.Offer
+		}
+	}
+	return nil
+}
+
+func (x *FileMessage) GetAccept() *FileAccept {
+	if x != nil {
+		if x, ok := x.Kind.(*FileMessage_Accept); ok {
+			return x.Accept
+		}
+	}
+	return nil
+}
+
+func (x *FileMessage) GetDecline() *FileDecline {
+	if x != nil {
+		if x, ok := x.Kind.(*FileMessage_Decline); ok {
+			return x.Decline
+		}
+	}
+	return nil
+}
+
+func (x *FileMessage) GetContent() *FileContent {
+	if x != nil {
+		if x, ok := x.Kind.(*FileMessage_Content); ok {
+			return x.Content
+		}
+	}
+	return nil
+}
+
+func (x *FileMessage) GetResult() *FileResult {
+	if x != nil {
+		if x, ok := x.Kind.(*FileMessage_Result); ok {
+			return x.Result
+		}
+	}
+	return nil
+}
+
+type isFileMessage_Kind interface {
+	isFileMessage_Kind()
+}
+
+type FileMessage_Offer struct {
+	// offer is the sender's file description.
+	Offer *FileOffer `protobuf:"bytes,2,opt,name=offer,proto3,oneof"`
+}
+
+type FileMessage_Accept struct {
+	// accept is the receiver's acceptance.
+	Accept *FileAccept `protobuf:"bytes,3,opt,name=accept,proto3,oneof"`
+}
+
+type FileMessage_Decline struct {
+	// decline is the receiver's refusal.
+	Decline *FileDecline `protobuf:"bytes,4,opt,name=decline,proto3,oneof"`
+}
+
+type FileMessage_Content struct {
+	// content is an inline file's bytes.
+	Content *FileContent `protobuf:"bytes,5,opt,name=content,proto3,oneof"`
+}
+
+type FileMessage_Result struct {
+	// result is the outcome of the transfer.
+	Result *FileResult `protobuf:"bytes,6,opt,name=result,proto3,oneof"`
+}
+
+func (*FileMessage_Offer) isFileMessage_Kind() {}
+
+func (*FileMessage_Accept) isFileMessage_Kind() {}
+
+func (*FileMessage_Decline) isFileMessage_Kind() {}
+
+func (*FileMessage_Content) isFileMessage_Kind() {}
+
+func (*FileMessage_Result) isFileMessage_Kind() {}
+
+// FileOffer is the sender's description of the file it offers. It carries no
+// URL: the sending Broker builds peers-file://<fingerprint>/<offer_id>.
+type FileOffer struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// path is the given path made absolute, links not resolved, at most 4096
+	// bytes.
+	Path string `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
+	// path_bytes holds the exact bytes when path is not UTF-8.
+	PathBytes []byte `protobuf:"bytes,2,opt,name=path_bytes,json=pathBytes,proto3" json:"path_bytes,omitempty"`
+	// real_path is the path of the open descriptor, at most 4096 bytes.
+	RealPath string `protobuf:"bytes,3,opt,name=real_path,json=realPath,proto3" json:"real_path,omitempty"`
+	// real_path_bytes holds the exact bytes when real_path is not UTF-8.
+	RealPathBytes []byte `protobuf:"bytes,4,opt,name=real_path_bytes,json=realPathBytes,proto3" json:"real_path_bytes,omitempty"`
+	// name is one path component, at most 255 bytes, the base name of path.
+	Name string `protobuf:"bytes,5,opt,name=name,proto3" json:"name,omitempty"`
+	// name_bytes holds the exact bytes when name is not UTF-8.
+	NameBytes []byte `protobuf:"bytes,6,opt,name=name_bytes,json=nameBytes,proto3" json:"name_bytes,omitempty"`
+	// path_type is "file" or "symlink".
+	PathType string `protobuf:"bytes,7,opt,name=path_type,json=pathType,proto3" json:"path_type,omitempty"`
+	// size is 0 to 2^53-1.
+	Size uint64 `protobuf:"varint,8,opt,name=size,proto3" json:"size,omitempty"`
+	// sha256 is 64 lowercase hexadecimal digits.
+	Sha256 string `protobuf:"bytes,9,opt,name=sha256,proto3" json:"sha256,omitempty"`
+	// mode is 0 to 07777.
+	Mode uint32 `protobuf:"varint,10,opt,name=mode,proto3" json:"mode,omitempty"`
+	// owner is the file's owner.
+	Owner *FileOwner `protobuf:"bytes,11,opt,name=owner,proto3" json:"owner,omitempty"`
+	// modified is the modification time as an RFC 3339 string in UTC.
+	Modified string `protobuf:"bytes,12,opt,name=modified,proto3" json:"modified,omitempty"`
+	// delivery is "inline" exactly when size <= 750000, else "channel".
+	Delivery string `protobuf:"bytes,13,opt,name=delivery,proto3" json:"delivery,omitempty"`
+	// key is the sender's X25519 public key, 32 bytes, channel delivery only.
+	Key []byte `protobuf:"bytes,14,opt,name=key,proto3" json:"key,omitempty"`
+	// expires_in_ms is the sender's files.offer_lifetime in milliseconds.
+	ExpiresInMs uint64 `protobuf:"varint,15,opt,name=expires_in_ms,json=expiresInMs,proto3" json:"expires_in_ms,omitempty"`
+	// note is the sender's note, at most 4096 bytes, empty when none.
+	Note string `protobuf:"bytes,16,opt,name=note,proto3" json:"note,omitempty"`
+	// media_type is type/subtype, at most 127 bytes; the Broker puts it in the
+	// file part.
+	MediaType     string `protobuf:"bytes,17,opt,name=media_type,json=mediaType,proto3" json:"media_type,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *FileOffer) Reset() {
+	*x = FileOffer{}
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[59]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FileOffer) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FileOffer) ProtoMessage() {}
+
+func (x *FileOffer) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[59]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FileOffer.ProtoReflect.Descriptor instead.
+func (*FileOffer) Descriptor() ([]byte, []int) {
+	return file_pkg_peers_localpb_local_proto_rawDescGZIP(), []int{59}
+}
+
+func (x *FileOffer) GetPath() string {
+	if x != nil {
+		return x.Path
+	}
+	return ""
+}
+
+func (x *FileOffer) GetPathBytes() []byte {
+	if x != nil {
+		return x.PathBytes
+	}
+	return nil
+}
+
+func (x *FileOffer) GetRealPath() string {
+	if x != nil {
+		return x.RealPath
+	}
+	return ""
+}
+
+func (x *FileOffer) GetRealPathBytes() []byte {
+	if x != nil {
+		return x.RealPathBytes
+	}
+	return nil
+}
+
+func (x *FileOffer) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *FileOffer) GetNameBytes() []byte {
+	if x != nil {
+		return x.NameBytes
+	}
+	return nil
+}
+
+func (x *FileOffer) GetPathType() string {
+	if x != nil {
+		return x.PathType
+	}
+	return ""
+}
+
+func (x *FileOffer) GetSize() uint64 {
+	if x != nil {
+		return x.Size
+	}
+	return 0
+}
+
+func (x *FileOffer) GetSha256() string {
+	if x != nil {
+		return x.Sha256
+	}
+	return ""
+}
+
+func (x *FileOffer) GetMode() uint32 {
+	if x != nil {
+		return x.Mode
+	}
+	return 0
+}
+
+func (x *FileOffer) GetOwner() *FileOwner {
+	if x != nil {
+		return x.Owner
+	}
+	return nil
+}
+
+func (x *FileOffer) GetModified() string {
+	if x != nil {
+		return x.Modified
+	}
+	return ""
+}
+
+func (x *FileOffer) GetDelivery() string {
+	if x != nil {
+		return x.Delivery
+	}
+	return ""
+}
+
+func (x *FileOffer) GetKey() []byte {
+	if x != nil {
+		return x.Key
+	}
+	return nil
+}
+
+func (x *FileOffer) GetExpiresInMs() uint64 {
+	if x != nil {
+		return x.ExpiresInMs
+	}
+	return 0
+}
+
+func (x *FileOffer) GetNote() string {
+	if x != nil {
+		return x.Note
+	}
+	return ""
+}
+
+func (x *FileOffer) GetMediaType() string {
+	if x != nil {
+		return x.MediaType
+	}
+	return ""
+}
+
+// FileOwner is the owner of an offered file.
+type FileOwner struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// uid is the owner's numeric user id.
+	Uid uint32 `protobuf:"varint,1,opt,name=uid,proto3" json:"uid,omitempty"`
+	// name is the owner's account name, at most 256 bytes, empty when the lookup
+	// fails.
+	Name          string `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *FileOwner) Reset() {
+	*x = FileOwner{}
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[60]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FileOwner) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FileOwner) ProtoMessage() {}
+
+func (x *FileOwner) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[60]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FileOwner.ProtoReflect.Descriptor instead.
+func (*FileOwner) Descriptor() ([]byte, []int) {
+	return file_pkg_peers_localpb_local_proto_rawDescGZIP(), []int{60}
+}
+
+func (x *FileOwner) GetUid() uint32 {
+	if x != nil {
+		return x.Uid
+	}
+	return 0
+}
+
+func (x *FileOwner) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+// FileAccept is the receiver's acceptance of an offer.
+type FileAccept struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// token is 32 random bytes the receiver issues with the acceptance.
+	Token []byte `protobuf:"bytes,1,opt,name=token,proto3" json:"token,omitempty"`
+	// key is the receiver's X25519 public key, 32 bytes, channel delivery only.
+	Key           []byte `protobuf:"bytes,2,opt,name=key,proto3" json:"key,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *FileAccept) Reset() {
+	*x = FileAccept{}
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[61]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FileAccept) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FileAccept) ProtoMessage() {}
+
+func (x *FileAccept) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[61]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FileAccept.ProtoReflect.Descriptor instead.
+func (*FileAccept) Descriptor() ([]byte, []int) {
+	return file_pkg_peers_localpb_local_proto_rawDescGZIP(), []int{61}
+}
+
+func (x *FileAccept) GetToken() []byte {
+	if x != nil {
+		return x.Token
+	}
+	return nil
+}
+
+func (x *FileAccept) GetKey() []byte {
+	if x != nil {
+		return x.Key
+	}
+	return nil
+}
+
+// FileDecline is the receiver's refusal of an offer.
+type FileDecline struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// reason is one of declined, sender_not_allowed, quota, no_space, expired,
+	// receiver_gone, policy_unavailable, write_refused, invalid_argument,
+	// not_supported; a decline never carries busy.
+	Reason string `protobuf:"bytes,1,opt,name=reason,proto3" json:"reason,omitempty"`
+	// note is a free-text note, at most 4096 bytes.
+	Note          string `protobuf:"bytes,2,opt,name=note,proto3" json:"note,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *FileDecline) Reset() {
+	*x = FileDecline{}
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[62]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FileDecline) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FileDecline) ProtoMessage() {}
+
+func (x *FileDecline) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[62]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FileDecline.ProtoReflect.Descriptor instead.
+func (*FileDecline) Descriptor() ([]byte, []int) {
+	return file_pkg_peers_localpb_local_proto_rawDescGZIP(), []int{62}
+}
+
+func (x *FileDecline) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+func (x *FileDecline) GetNote() string {
+	if x != nil {
+		return x.Note
+	}
+	return ""
+}
+
+// FileContent is an inline delivery of a file's bytes.
+type FileContent struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// token is the receive token the offer's acceptance issued.
+	Token []byte `protobuf:"bytes,1,opt,name=token,proto3" json:"token,omitempty"`
+	// raw is exactly the offer's size, at most 750000 bytes.
+	Raw []byte `protobuf:"bytes,2,opt,name=raw,proto3" json:"raw,omitempty"`
+	// name is the offer's name, for the file part's filename.
+	Name string `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`
+	// media_type is the offer's media type, for the file part's media_type.
+	MediaType     string `protobuf:"bytes,4,opt,name=media_type,json=mediaType,proto3" json:"media_type,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *FileContent) Reset() {
+	*x = FileContent{}
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[63]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FileContent) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FileContent) ProtoMessage() {}
+
+func (x *FileContent) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[63]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FileContent.ProtoReflect.Descriptor instead.
+func (*FileContent) Descriptor() ([]byte, []int) {
+	return file_pkg_peers_localpb_local_proto_rawDescGZIP(), []int{63}
+}
+
+func (x *FileContent) GetToken() []byte {
+	if x != nil {
+		return x.Token
+	}
+	return nil
+}
+
+func (x *FileContent) GetRaw() []byte {
+	if x != nil {
+		return x.Raw
+	}
+	return nil
+}
+
+func (x *FileContent) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *FileContent) GetMediaType() string {
+	if x != nil {
+		return x.MediaType
+	}
+	return ""
+}
+
+// FileResult is the outcome of a transfer, sent by either side.
+type FileResult struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// outcome is one of completed, failed, cancelled, expired.
+	Outcome string `protobuf:"bytes,1,opt,name=outcome,proto3" json:"outcome,omitempty"`
+	// reason is one of the closed result reasons, absent on completed and
+	// "expired" exactly when outcome is expired.
+	Reason string `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
+	// bytes is the number of bytes transferred.
+	Bytes uint64 `protobuf:"varint,3,opt,name=bytes,proto3" json:"bytes,omitempty"`
+	// security_warning is set with token_rejected, size_mismatch or
+	// checksum_mismatch.
+	SecurityWarning bool `protobuf:"varint,4,opt,name=security_warning,json=securityWarning,proto3" json:"security_warning,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *FileResult) Reset() {
+	*x = FileResult{}
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[64]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FileResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FileResult) ProtoMessage() {}
+
+func (x *FileResult) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[64]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FileResult.ProtoReflect.Descriptor instead.
+func (*FileResult) Descriptor() ([]byte, []int) {
+	return file_pkg_peers_localpb_local_proto_rawDescGZIP(), []int{64}
+}
+
+func (x *FileResult) GetOutcome() string {
+	if x != nil {
+		return x.Outcome
+	}
+	return ""
+}
+
+func (x *FileResult) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+func (x *FileResult) GetBytes() uint64 {
+	if x != nil {
+		return x.Bytes
+	}
+	return 0
+}
+
+func (x *FileResult) GetSecurityWarning() bool {
+	if x != nil {
+		return x.SecurityWarning
+	}
+	return false
+}
+
+// TransferUp is one message an adapter sends on a Transfer stream.
+type TransferUp struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Types that are valid to be assigned to Msg:
+	//
+	//	*TransferUp_Open
+	//	*TransferUp_Record
+	Msg           isTransferUp_Msg `protobuf_oneof:"msg"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TransferUp) Reset() {
+	*x = TransferUp{}
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[65]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TransferUp) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TransferUp) ProtoMessage() {}
+
+func (x *TransferUp) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[65]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TransferUp.ProtoReflect.Descriptor instead.
+func (*TransferUp) Descriptor() ([]byte, []int) {
+	return file_pkg_peers_localpb_local_proto_rawDescGZIP(), []int{65}
+}
+
+func (x *TransferUp) GetMsg() isTransferUp_Msg {
+	if x != nil {
+		return x.Msg
+	}
+	return nil
+}
+
+func (x *TransferUp) GetOpen() *TransferOpen {
+	if x != nil {
+		if x, ok := x.Msg.(*TransferUp_Open); ok {
+			return x.Open
+		}
+	}
+	return nil
+}
+
+func (x *TransferUp) GetRecord() []byte {
+	if x != nil {
+		if x, ok := x.Msg.(*TransferUp_Record); ok {
+			return x.Record
+		}
+	}
+	return nil
+}
+
+type isTransferUp_Msg interface {
+	isTransferUp_Msg()
+}
+
+type TransferUp_Open struct {
+	// open is the first message, and only the first.
+	Open *TransferOpen `protobuf:"bytes,1,opt,name=open,proto3,oneof"`
+}
+
+type TransferUp_Record struct {
+	// record is one serialized TransferRecord, at most 65536 + 512 bytes.
+	Record []byte `protobuf:"bytes,2,opt,name=record,proto3,oneof"`
+}
+
+func (*TransferUp_Open) isTransferUp_Msg() {}
+
+func (*TransferUp_Record) isTransferUp_Msg() {}
+
+// TransferOpen is the first message of a Transfer stream.
+type TransferOpen struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// agent_id is the calling agent's ID.
+	AgentId string `protobuf:"bytes,1,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
+	// offer_id names the offer this stream carries.
+	OfferId string `protobuf:"bytes,2,opt,name=offer_id,json=offerId,proto3" json:"offer_id,omitempty"`
+	// peer_address is the other agent's unique address.
+	PeerAddress   string `protobuf:"bytes,3,opt,name=peer_address,json=peerAddress,proto3" json:"peer_address,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TransferOpen) Reset() {
+	*x = TransferOpen{}
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[66]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TransferOpen) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TransferOpen) ProtoMessage() {}
+
+func (x *TransferOpen) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[66]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TransferOpen.ProtoReflect.Descriptor instead.
+func (*TransferOpen) Descriptor() ([]byte, []int) {
+	return file_pkg_peers_localpb_local_proto_rawDescGZIP(), []int{66}
+}
+
+func (x *TransferOpen) GetAgentId() string {
+	if x != nil {
+		return x.AgentId
+	}
+	return ""
+}
+
+func (x *TransferOpen) GetOfferId() string {
+	if x != nil {
+		return x.OfferId
+	}
+	return ""
+}
+
+func (x *TransferOpen) GetPeerAddress() string {
+	if x != nil {
+		return x.PeerAddress
+	}
+	return ""
+}
+
+// TransferDown is one message the Broker sends on a Transfer stream.
+type TransferDown struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Types that are valid to be assigned to Msg:
+	//
+	//	*TransferDown_Opened
+	//	*TransferDown_Record
+	Msg           isTransferDown_Msg `protobuf_oneof:"msg"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TransferDown) Reset() {
+	*x = TransferDown{}
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[67]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TransferDown) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TransferDown) ProtoMessage() {}
+
+func (x *TransferDown) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[67]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TransferDown.ProtoReflect.Descriptor instead.
+func (*TransferDown) Descriptor() ([]byte, []int) {
+	return file_pkg_peers_localpb_local_proto_rawDescGZIP(), []int{67}
+}
+
+func (x *TransferDown) GetMsg() isTransferDown_Msg {
+	if x != nil {
+		return x.Msg
+	}
+	return nil
+}
+
+func (x *TransferDown) GetOpened() *TransferOpened {
+	if x != nil {
+		if x, ok := x.Msg.(*TransferDown_Opened); ok {
+			return x.Opened
+		}
+	}
+	return nil
+}
+
+func (x *TransferDown) GetRecord() []byte {
+	if x != nil {
+		if x, ok := x.Msg.(*TransferDown_Record); ok {
+			return x.Record
+		}
+	}
+	return nil
+}
+
+type isTransferDown_Msg interface {
+	isTransferDown_Msg()
+}
+
+type TransferDown_Opened struct {
+	// opened is the first message, once both ends are joined.
+	Opened *TransferOpened `protobuf:"bytes,1,opt,name=opened,proto3,oneof"`
+}
+
+type TransferDown_Record struct {
+	// record is one opaque transfer record from the other side.
+	Record []byte `protobuf:"bytes,2,opt,name=record,proto3,oneof"`
+}
+
+func (*TransferDown_Opened) isTransferDown_Msg() {}
+
+func (*TransferDown_Record) isTransferDown_Msg() {}
+
+// TransferOpened is the Broker's first message on a joined Transfer stream.
+type TransferOpened struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// path is how the file-transfer connection was established.
+	Path          TransferPath `protobuf:"varint,1,opt,name=path,proto3,enum=internal.broker.localpb.TransferPath" json:"path,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TransferOpened) Reset() {
+	*x = TransferOpened{}
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[68]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TransferOpened) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TransferOpened) ProtoMessage() {}
+
+func (x *TransferOpened) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[68]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TransferOpened.ProtoReflect.Descriptor instead.
+func (*TransferOpened) Descriptor() ([]byte, []int) {
+	return file_pkg_peers_localpb_local_proto_rawDescGZIP(), []int{68}
+}
+
+func (x *TransferOpened) GetPath() TransferPath {
+	if x != nil {
+		return x.Path
+	}
+	return TransferPath_TRANSFER_PATH_UNSPECIFIED
+}
+
+// TransferRecord is one record of a file transfer, sealed or in the clear.
+type TransferRecord struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Types that are valid to be assigned to Record:
+	//
+	//	*TransferRecord_Start
+	//	*TransferRecord_Ready
+	//	*TransferRecord_Sealed
+	//	*TransferRecord_Abort
+	Record        isTransferRecord_Record `protobuf_oneof:"record"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TransferRecord) Reset() {
+	*x = TransferRecord{}
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[69]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TransferRecord) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TransferRecord) ProtoMessage() {}
+
+func (x *TransferRecord) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[69]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TransferRecord.ProtoReflect.Descriptor instead.
+func (*TransferRecord) Descriptor() ([]byte, []int) {
+	return file_pkg_peers_localpb_local_proto_rawDescGZIP(), []int{69}
+}
+
+func (x *TransferRecord) GetRecord() isTransferRecord_Record {
+	if x != nil {
+		return x.Record
+	}
+	return nil
+}
+
+func (x *TransferRecord) GetStart() *TransferStart {
+	if x != nil {
+		if x, ok := x.Record.(*TransferRecord_Start); ok {
+			return x.Start
+		}
+	}
+	return nil
+}
+
+func (x *TransferRecord) GetReady() *TransferReady {
+	if x != nil {
+		if x, ok := x.Record.(*TransferRecord_Ready); ok {
+			return x.Ready
+		}
+	}
+	return nil
+}
+
+func (x *TransferRecord) GetSealed() []byte {
+	if x != nil {
+		if x, ok := x.Record.(*TransferRecord_Sealed); ok {
+			return x.Sealed
+		}
+	}
+	return nil
+}
+
+func (x *TransferRecord) GetAbort() *TransferAbort {
+	if x != nil {
+		if x, ok := x.Record.(*TransferRecord_Abort); ok {
+			return x.Abort
+		}
+	}
+	return nil
+}
+
+type isTransferRecord_Record interface {
+	isTransferRecord_Record()
+}
+
+type TransferRecord_Start struct {
+	// start is the sender's first record, in the clear.
+	Start *TransferStart `protobuf:"bytes,1,opt,name=start,proto3,oneof"`
+}
+
+type TransferRecord_Ready struct {
+	// ready is the receiver's answer, carrying its nonce and first sealed body.
+	Ready *TransferReady `protobuf:"bytes,2,opt,name=ready,proto3,oneof"`
+}
+
+type TransferRecord_Sealed struct {
+	// sealed is a ChaCha20-Poly1305 sealed SealedBody.
+	Sealed []byte `protobuf:"bytes,3,opt,name=sealed,proto3,oneof"`
+}
+
+type TransferRecord_Abort struct {
+	// abort is in the clear, only before the keys exist.
+	Abort *TransferAbort `protobuf:"bytes,4,opt,name=abort,proto3,oneof"`
+}
+
+func (*TransferRecord_Start) isTransferRecord_Record() {}
+
+func (*TransferRecord_Ready) isTransferRecord_Record() {}
+
+func (*TransferRecord_Sealed) isTransferRecord_Record() {}
+
+func (*TransferRecord_Abort) isTransferRecord_Record() {}
+
+// TransferStart is the sender's first record of every connection.
+type TransferStart struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// offer_id must equal the offer the stream was opened for.
+	OfferId string `protobuf:"bytes,1,opt,name=offer_id,json=offerId,proto3" json:"offer_id,omitempty"`
+	// token is the receive token, 32 bytes.
+	Token []byte `protobuf:"bytes,2,opt,name=token,proto3" json:"token,omitempty"`
+	// nonce is 16 random bytes.
+	Nonce         []byte `protobuf:"bytes,3,opt,name=nonce,proto3" json:"nonce,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TransferStart) Reset() {
+	*x = TransferStart{}
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[70]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TransferStart) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TransferStart) ProtoMessage() {}
+
+func (x *TransferStart) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[70]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TransferStart.ProtoReflect.Descriptor instead.
+func (*TransferStart) Descriptor() ([]byte, []int) {
+	return file_pkg_peers_localpb_local_proto_rawDescGZIP(), []int{70}
+}
+
+func (x *TransferStart) GetOfferId() string {
+	if x != nil {
+		return x.OfferId
+	}
+	return ""
+}
+
+func (x *TransferStart) GetToken() []byte {
+	if x != nil {
+		return x.Token
+	}
+	return nil
+}
+
+func (x *TransferStart) GetNonce() []byte {
+	if x != nil {
+		return x.Nonce
+	}
+	return nil
+}
+
+// TransferReady is the receiver's answer to TransferStart.
+type TransferReady struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// nonce is 16 random bytes, in the clear.
+	Nonce []byte `protobuf:"bytes,1,opt,name=nonce,proto3" json:"nonce,omitempty"`
+	// resume is the sealed SealedBody{resume}, the receiver's first sealed body.
+	Resume        []byte `protobuf:"bytes,2,opt,name=resume,proto3" json:"resume,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TransferReady) Reset() {
+	*x = TransferReady{}
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[71]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TransferReady) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TransferReady) ProtoMessage() {}
+
+func (x *TransferReady) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[71]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TransferReady.ProtoReflect.Descriptor instead.
+func (*TransferReady) Descriptor() ([]byte, []int) {
+	return file_pkg_peers_localpb_local_proto_rawDescGZIP(), []int{71}
+}
+
+func (x *TransferReady) GetNonce() []byte {
+	if x != nil {
+		return x.Nonce
+	}
+	return nil
+}
+
+func (x *TransferReady) GetResume() []byte {
+	if x != nil {
+		return x.Resume
+	}
+	return nil
+}
+
+// TransferAbort ends a transfer. It travels in the clear in TransferRecord,
+// only before the keys exist, and sealed in SealedBody after them.
+type TransferAbort struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// reason is the abort reason.
+	Reason string `protobuf:"bytes,1,opt,name=reason,proto3" json:"reason,omitempty"`
+	// detail is at most 256 bytes and is never shown to an agent.
+	Detail        string `protobuf:"bytes,2,opt,name=detail,proto3" json:"detail,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TransferAbort) Reset() {
+	*x = TransferAbort{}
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[72]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TransferAbort) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TransferAbort) ProtoMessage() {}
+
+func (x *TransferAbort) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[72]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TransferAbort.ProtoReflect.Descriptor instead.
+func (*TransferAbort) Descriptor() ([]byte, []int) {
+	return file_pkg_peers_localpb_local_proto_rawDescGZIP(), []int{72}
+}
+
+func (x *TransferAbort) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+func (x *TransferAbort) GetDetail() string {
+	if x != nil {
+		return x.Detail
+	}
+	return ""
+}
+
+// SealedBody is one sealed record body, serialized before sealing.
+type SealedBody struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Types that are valid to be assigned to Body:
+	//
+	//	*SealedBody_Data
+	//	*SealedBody_Ack
+	//	*SealedBody_End
+	//	*SealedBody_Done
+	//	*SealedBody_Abort
+	//	*SealedBody_Resume
+	Body          isSealedBody_Body `protobuf_oneof:"body"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SealedBody) Reset() {
+	*x = SealedBody{}
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[73]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SealedBody) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SealedBody) ProtoMessage() {}
+
+func (x *SealedBody) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[73]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SealedBody.ProtoReflect.Descriptor instead.
+func (*SealedBody) Descriptor() ([]byte, []int) {
+	return file_pkg_peers_localpb_local_proto_rawDescGZIP(), []int{73}
+}
+
+func (x *SealedBody) GetBody() isSealedBody_Body {
+	if x != nil {
+		return x.Body
+	}
+	return nil
+}
+
+func (x *SealedBody) GetData() *TransferData {
+	if x != nil {
+		if x, ok := x.Body.(*SealedBody_Data); ok {
+			return x.Data
+		}
+	}
+	return nil
+}
+
+func (x *SealedBody) GetAck() *TransferAck {
+	if x != nil {
+		if x, ok := x.Body.(*SealedBody_Ack); ok {
+			return x.Ack
+		}
+	}
+	return nil
+}
+
+func (x *SealedBody) GetEnd() *TransferEnd {
+	if x != nil {
+		if x, ok := x.Body.(*SealedBody_End); ok {
+			return x.End
+		}
+	}
+	return nil
+}
+
+func (x *SealedBody) GetDone() *TransferDone {
+	if x != nil {
+		if x, ok := x.Body.(*SealedBody_Done); ok {
+			return x.Done
+		}
+	}
+	return nil
+}
+
+func (x *SealedBody) GetAbort() *TransferAbort {
+	if x != nil {
+		if x, ok := x.Body.(*SealedBody_Abort); ok {
+			return x.Abort
+		}
+	}
+	return nil
+}
+
+func (x *SealedBody) GetResume() *TransferResume {
+	if x != nil {
+		if x, ok := x.Body.(*SealedBody_Resume); ok {
+			return x.Resume
+		}
+	}
+	return nil
+}
+
+type isSealedBody_Body interface {
+	isSealedBody_Body()
+}
+
+type SealedBody_Data struct {
+	// data is a block of the file's bytes.
+	Data *TransferData `protobuf:"bytes,1,opt,name=data,proto3,oneof"`
+}
+
+type SealedBody_Ack struct {
+	// ack acknowledges received bytes.
+	Ack *TransferAck `protobuf:"bytes,2,opt,name=ack,proto3,oneof"`
+}
+
+type SealedBody_End struct {
+	// end is the sender's notice that every byte has been sent.
+	End *TransferEnd `protobuf:"bytes,3,opt,name=end,proto3,oneof"`
+}
+
+type SealedBody_Done struct {
+	// done is the receiver's confirmation that the file is complete.
+	Done *TransferDone `protobuf:"bytes,4,opt,name=done,proto3,oneof"`
+}
+
+type SealedBody_Abort struct {
+	// abort ends the transfer with a reason.
+	Abort *TransferAbort `protobuf:"bytes,5,opt,name=abort,proto3,oneof"`
+}
+
+type SealedBody_Resume struct {
+	// resume asks the sender to resume from an offset.
+	Resume *TransferResume `protobuf:"bytes,6,opt,name=resume,proto3,oneof"`
+}
+
+func (*SealedBody_Data) isSealedBody_Body() {}
+
+func (*SealedBody_Ack) isSealedBody_Body() {}
+
+func (*SealedBody_End) isSealedBody_Body() {}
+
+func (*SealedBody_Done) isSealedBody_Body() {}
+
+func (*SealedBody_Abort) isSealedBody_Body() {}
+
+func (*SealedBody_Resume) isSealedBody_Body() {}
+
+// TransferData carries a block of a file's bytes.
+type TransferData struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// offset is the block's offset in the file.
+	Offset uint64 `protobuf:"varint,1,opt,name=offset,proto3" json:"offset,omitempty"`
+	// data is exactly 65536 bytes unless offset + len = size.
+	Data          []byte `protobuf:"bytes,2,opt,name=data,proto3" json:"data,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TransferData) Reset() {
+	*x = TransferData{}
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[74]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TransferData) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TransferData) ProtoMessage() {}
+
+func (x *TransferData) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[74]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TransferData.ProtoReflect.Descriptor instead.
+func (*TransferData) Descriptor() ([]byte, []int) {
+	return file_pkg_peers_localpb_local_proto_rawDescGZIP(), []int{74}
+}
+
+func (x *TransferData) GetOffset() uint64 {
+	if x != nil {
+		return x.Offset
+	}
+	return 0
+}
+
+func (x *TransferData) GetData() []byte {
+	if x != nil {
+		return x.Data
+	}
+	return nil
+}
+
+// TransferAck acknowledges received bytes.
+type TransferAck struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// offset is the number of bytes received so far.
+	Offset        uint64 `protobuf:"varint,1,opt,name=offset,proto3" json:"offset,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TransferAck) Reset() {
+	*x = TransferAck{}
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[75]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TransferAck) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TransferAck) ProtoMessage() {}
+
+func (x *TransferAck) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[75]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TransferAck.ProtoReflect.Descriptor instead.
+func (*TransferAck) Descriptor() ([]byte, []int) {
+	return file_pkg_peers_localpb_local_proto_rawDescGZIP(), []int{75}
+}
+
+func (x *TransferAck) GetOffset() uint64 {
+	if x != nil {
+		return x.Offset
+	}
+	return 0
+}
+
+// TransferEnd marks that the sender has sent every byte of the file.
+type TransferEnd struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TransferEnd) Reset() {
+	*x = TransferEnd{}
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[76]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TransferEnd) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TransferEnd) ProtoMessage() {}
+
+func (x *TransferEnd) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[76]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TransferEnd.ProtoReflect.Descriptor instead.
+func (*TransferEnd) Descriptor() ([]byte, []int) {
+	return file_pkg_peers_localpb_local_proto_rawDescGZIP(), []int{76}
+}
+
+// TransferDone marks the receiver's confirmation that the file is complete.
+type TransferDone struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TransferDone) Reset() {
+	*x = TransferDone{}
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[77]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TransferDone) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TransferDone) ProtoMessage() {}
+
+func (x *TransferDone) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[77]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TransferDone.ProtoReflect.Descriptor instead.
+func (*TransferDone) Descriptor() ([]byte, []int) {
+	return file_pkg_peers_localpb_local_proto_rawDescGZIP(), []int{77}
+}
+
+// TransferResume asks the sender to resume from an offset.
+type TransferResume struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// offset is a multiple of 65536 or equal to size.
+	Offset        uint64 `protobuf:"varint,1,opt,name=offset,proto3" json:"offset,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TransferResume) Reset() {
+	*x = TransferResume{}
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[78]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TransferResume) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TransferResume) ProtoMessage() {}
+
+func (x *TransferResume) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[78]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TransferResume.ProtoReflect.Descriptor instead.
+func (*TransferResume) Descriptor() ([]byte, []int) {
+	return file_pkg_peers_localpb_local_proto_rawDescGZIP(), []int{78}
+}
+
+func (x *TransferResume) GetOffset() uint64 {
+	if x != nil {
+		return x.Offset
+	}
+	return 0
+}
+
+// FilePolicyRequest asks for an agent's file policy.
+type FilePolicyRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// agent_id is the calling agent's ID.
+	AgentId       string `protobuf:"bytes,1,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *FilePolicyRequest) Reset() {
+	*x = FilePolicyRequest{}
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[79]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FilePolicyRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FilePolicyRequest) ProtoMessage() {}
+
+func (x *FilePolicyRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[79]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FilePolicyRequest.ProtoReflect.Descriptor instead.
+func (*FilePolicyRequest) Descriptor() ([]byte, []int) {
+	return file_pkg_peers_localpb_local_proto_rawDescGZIP(), []int{79}
+}
+
+func (x *FilePolicyRequest) GetAgentId() string {
+	if x != nil {
+		return x.AgentId
+	}
+	return ""
+}
+
+// FilePolicy is the files.* values an adapter enforces. It never carries
+// files.accept_from or files.bandwidth.
+type FilePolicy struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// receive_dir is the receiving directory; empty means .peers-received under
+	// the adapter's working directory.
+	ReceiveDir string `protobuf:"bytes,1,opt,name=receive_dir,json=receiveDir,proto3" json:"receive_dir,omitempty"`
+	// receive_quota_mib is the receiving area's total size limit, 1 to 1048576.
+	ReceiveQuotaMib uint64 `protobuf:"varint,2,opt,name=receive_quota_mib,json=receiveQuotaMib,proto3" json:"receive_quota_mib,omitempty"`
+	// min_free_mib is the free space kept on the receiving volume, 0 or more.
+	MinFreeMib uint64 `protobuf:"varint,3,opt,name=min_free_mib,json=minFreeMib,proto3" json:"min_free_mib,omitempty"`
+	// no_write_dirs are the directories files must not be written under,
+	// unexpanded: each is absolute, ~/…, or one path component without /. The
+	// adapter expands ~/.
+	NoWriteDirs []string `protobuf:"bytes,4,rep,name=no_write_dirs,json=noWriteDirs,proto3" json:"no_write_dirs,omitempty"`
+	// never_send are the paths files must not be sent from, unexpanded: each is
+	// absolute or ~/….
+	NeverSend []string `protobuf:"bytes,5,rep,name=never_send,json=neverSend,proto3" json:"never_send,omitempty"`
+	// offer_lifetime is how long an offer stays valid.
+	OfferLifetime *durationpb.Duration `protobuf:"bytes,6,opt,name=offer_lifetime,json=offerLifetime,proto3" json:"offer_lifetime,omitempty"`
+	// resume_window is how long a receiver keeps a partial transfer resumable.
+	ResumeWindow *durationpb.Duration `protobuf:"bytes,7,opt,name=resume_window,json=resumeWindow,proto3" json:"resume_window,omitempty"`
+	// stall_timeout is how long a transfer may make no progress.
+	StallTimeout  *durationpb.Duration `protobuf:"bytes,8,opt,name=stall_timeout,json=stallTimeout,proto3" json:"stall_timeout,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *FilePolicy) Reset() {
+	*x = FilePolicy{}
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[80]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FilePolicy) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FilePolicy) ProtoMessage() {}
+
+func (x *FilePolicy) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[80]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FilePolicy.ProtoReflect.Descriptor instead.
+func (*FilePolicy) Descriptor() ([]byte, []int) {
+	return file_pkg_peers_localpb_local_proto_rawDescGZIP(), []int{80}
+}
+
+func (x *FilePolicy) GetReceiveDir() string {
+	if x != nil {
+		return x.ReceiveDir
+	}
+	return ""
+}
+
+func (x *FilePolicy) GetReceiveQuotaMib() uint64 {
+	if x != nil {
+		return x.ReceiveQuotaMib
+	}
+	return 0
+}
+
+func (x *FilePolicy) GetMinFreeMib() uint64 {
+	if x != nil {
+		return x.MinFreeMib
+	}
+	return 0
+}
+
+func (x *FilePolicy) GetNoWriteDirs() []string {
+	if x != nil {
+		return x.NoWriteDirs
+	}
+	return nil
+}
+
+func (x *FilePolicy) GetNeverSend() []string {
+	if x != nil {
+		return x.NeverSend
+	}
+	return nil
+}
+
+func (x *FilePolicy) GetOfferLifetime() *durationpb.Duration {
+	if x != nil {
+		return x.OfferLifetime
+	}
+	return nil
+}
+
+func (x *FilePolicy) GetResumeWindow() *durationpb.Duration {
+	if x != nil {
+		return x.ResumeWindow
+	}
+	return nil
+}
+
+func (x *FilePolicy) GetStallTimeout() *durationpb.Duration {
+	if x != nil {
+		return x.StallTimeout
+	}
+	return nil
+}
+
+// FileEventRequest reports a file security event an adapter observed.
+type FileEventRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// agent_id is the calling agent's ID.
+	AgentId string `protobuf:"bytes,1,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
+	// kind is FILE_TOKEN_REJECTED, FILE_CONTENT_MISMATCH, FILE_SEND_REFUSED or
+	// FILE_WRITE_REFUSED.
+	Kind AuditEventKind `protobuf:"varint,2,opt,name=kind,proto3,enum=internal.broker.localpb.AuditEventKind" json:"kind,omitempty"`
+	// offer_id names the offer the event belongs to; empty for
+	// file_send_refused and file_write_refused.
+	OfferId string `protobuf:"bytes,3,opt,name=offer_id,json=offerId,proto3" json:"offer_id,omitempty"`
+	// detail is the resolved local path for send and write refusals, at most
+	// 1024 bytes.
+	Detail        string `protobuf:"bytes,4,opt,name=detail,proto3" json:"detail,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *FileEventRequest) Reset() {
+	*x = FileEventRequest{}
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[81]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FileEventRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FileEventRequest) ProtoMessage() {}
+
+func (x *FileEventRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[81]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FileEventRequest.ProtoReflect.Descriptor instead.
+func (*FileEventRequest) Descriptor() ([]byte, []int) {
+	return file_pkg_peers_localpb_local_proto_rawDescGZIP(), []int{81}
+}
+
+func (x *FileEventRequest) GetAgentId() string {
+	if x != nil {
+		return x.AgentId
+	}
+	return ""
+}
+
+func (x *FileEventRequest) GetKind() AuditEventKind {
+	if x != nil {
+		return x.Kind
+	}
+	return AuditEventKind_AUDIT_EVENT_KIND_UNSPECIFIED
+}
+
+func (x *FileEventRequest) GetOfferId() string {
+	if x != nil {
+		return x.OfferId
+	}
+	return ""
+}
+
+func (x *FileEventRequest) GetDetail() string {
+	if x != nil {
+		return x.Detail
+	}
+	return ""
+}
+
+// FileEventResponse is the empty answer to a file event report.
+type FileEventResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *FileEventResponse) Reset() {
+	*x = FileEventResponse{}
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[82]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FileEventResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FileEventResponse) ProtoMessage() {}
+
+func (x *FileEventResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[82]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FileEventResponse.ProtoReflect.Descriptor instead.
+func (*FileEventResponse) Descriptor() ([]byte, []int) {
+	return file_pkg_peers_localpb_local_proto_rawDescGZIP(), []int{82}
+}
+
+// FileSecurityEvents counts the file security events the Broker saw.
+type FileSecurityEvents struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// count is the number of file security events in the window.
+	Count uint64 `protobuf:"varint,1,opt,name=count,proto3" json:"count,omitempty"`
+	// since is the start of the last 24 hours, or the Broker's start if later.
+	Since *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=since,proto3" json:"since,omitempty"`
+	// all_accounts is true when the count covers every account, false when it
+	// covers the caller's account only.
+	AllAccounts   bool `protobuf:"varint,3,opt,name=all_accounts,json=allAccounts,proto3" json:"all_accounts,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *FileSecurityEvents) Reset() {
+	*x = FileSecurityEvents{}
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[83]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FileSecurityEvents) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FileSecurityEvents) ProtoMessage() {}
+
+func (x *FileSecurityEvents) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[83]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FileSecurityEvents.ProtoReflect.Descriptor instead.
+func (*FileSecurityEvents) Descriptor() ([]byte, []int) {
+	return file_pkg_peers_localpb_local_proto_rawDescGZIP(), []int{83}
+}
+
+func (x *FileSecurityEvents) GetCount() uint64 {
+	if x != nil {
+		return x.Count
+	}
+	return 0
+}
+
+func (x *FileSecurityEvents) GetSince() *timestamppb.Timestamp {
+	if x != nil {
+		return x.Since
+	}
+	return nil
+}
+
+func (x *FileSecurityEvents) GetAllAccounts() bool {
+	if x != nil {
+		return x.AllAccounts
+	}
+	return false
+}
+
+// TargetRef names the local agent a peer's action was aimed at.
+type TargetRef struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// address is the local agent's unique address.
+	Address string `protobuf:"bytes,1,opt,name=address,proto3" json:"address,omitempty"`
+	// account is the account that registered the local agent.
+	Account       string `protobuf:"bytes,2,opt,name=account,proto3" json:"account,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TargetRef) Reset() {
+	*x = TargetRef{}
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[84]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TargetRef) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TargetRef) ProtoMessage() {}
+
+func (x *TargetRef) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_peers_localpb_local_proto_msgTypes[84]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TargetRef.ProtoReflect.Descriptor instead.
+func (*TargetRef) Descriptor() ([]byte, []int) {
+	return file_pkg_peers_localpb_local_proto_rawDescGZIP(), []int{84}
+}
+
+func (x *TargetRef) GetAddress() string {
+	if x != nil {
+		return x.Address
+	}
+	return ""
+}
+
+func (x *TargetRef) GetAccount() string {
+	if x != nil {
+		return x.Account
+	}
+	return ""
+}
+
 var File_pkg_peers_localpb_local_proto protoreflect.FileDescriptor
 
 const file_pkg_peers_localpb_local_proto_rawDesc = "" +
@@ -5015,7 +7169,7 @@ const file_pkg_peers_localpb_local_proto_rawDesc = "" +
 	"\x0enot_registered\x18\x02 \x01(\v2,.internal.broker.localpb.RegistrationProblemH\x00R\rnotRegistered\x12Q\n" +
 	"\ragent_changed\x18\x03 \x01(\v2*.internal.broker.localpb.AgentChangedEventH\x00R\fagentChanged\x12?\n" +
 	"\bdelivery\x18\x04 \x01(\v2!.internal.broker.localpb.DeliveryH\x00R\bdeliveryB\a\n" +
-	"\x05event\"\x9a\x01\n" +
+	"\x05event\"\xaf\x02\n" +
 	"\bDelivery\x12\x1f\n" +
 	"\vdelivery_id\x18\x01 \x01(\x04R\n" +
 	"deliveryId\x12\x1d\n" +
@@ -5023,7 +7177,10 @@ const file_pkg_peers_localpb_local_proto_rawDesc = "" +
 	"message_id\x18\x02 \x01(\tR\tmessageId\x12\x16\n" +
 	"\x06sender\x18\x03 \x01(\tR\x06sender\x12\x12\n" +
 	"\x04text\x18\x04 \x01(\tR\x04text\x12\"\n" +
-	"\rtime_limit_ms\x18\x05 \x01(\rR\vtimeLimitMs\"\xa5\x01\n" +
+	"\rtime_limit_ms\x18\x05 \x01(\rR\vtimeLimitMs\x128\n" +
+	"\x04file\x18\x06 \x01(\v2$.internal.broker.localpb.FileMessageR\x04file\x122\n" +
+	"\x15sender_unique_address\x18\a \x01(\tR\x13senderUniqueAddress\x12%\n" +
+	"\x0esender_allowed\x18\b \x01(\bR\rsenderAllowed\"\xa5\x01\n" +
 	"\x14RegistrationComplete\x12\x19\n" +
 	"\bagent_id\x18\x01 \x01(\tR\aagentId\x12#\n" +
 	"\ragent_address\x18\x02 \x01(\tR\fagentAddress\x12\x1b\n" +
@@ -5054,12 +7211,13 @@ const file_pkg_peers_localpb_local_proto_rawDesc = "" +
 	"\x06status\x18\x03 \x01(\x0e2$.internal.broker.localpb.AgentStatusR\x06status\x12#\n" +
 	"\rprevious_name\x18\x04 \x01(\tR\fpreviousName\x12\x18\n" +
 	"\aaccount\x18\x05 \x01(\tR\aaccount\x12%\n" +
-	"\x0eunique_address\x18\x06 \x01(\tR\runiqueAddress\"a\n" +
+	"\x0eunique_address\x18\x06 \x01(\tR\runiqueAddress\"\x9b\x01\n" +
 	"\vSendRequest\x12\x19\n" +
 	"\bagent_id\x18\x01 \x01(\tR\aagentId\x12\x1d\n" +
 	"\n" +
 	"to_address\x18\x02 \x01(\tR\ttoAddress\x12\x18\n" +
-	"\amessage\x18\x03 \x01(\tR\amessage\"\x0e\n" +
+	"\amessage\x18\x03 \x01(\tR\amessage\x128\n" +
+	"\x04file\x18\x04 \x01(\v2$.internal.broker.localpb.FileMessageR\x04file\"\x0e\n" +
 	"\fSendResponse\"\x80\x01\n" +
 	"\x10JoinTopicRequest\x12\x19\n" +
 	"\bagent_id\x18\x01 \x01(\tR\aagentId\x12\x12\n" +
@@ -5200,7 +7358,7 @@ const file_pkg_peers_localpb_local_proto_rawDesc = "" +
 	"\x11SetConfigResponse\x12A\n" +
 	"\told_value\x18\x01 \x01(\v2$.internal.broker.localpb.ConfigValueR\boldValue\x12A\n" +
 	"\tnew_value\x18\x02 \x01(\v2$.internal.broker.localpb.ConfigValueR\bnewValue\"\x0f\n" +
-	"\rStatusRequest\"\x8c\x05\n" +
+	"\rStatusRequest\"\xeb\x05\n" +
 	"\x0eStatusResponse\x12A\n" +
 	"\x06agents\x18\x01 \x03(\v2).internal.broker.localpb.AgentStatusEntryR\x06agents\x12+\n" +
 	"\x11available_version\x18\x03 \x01(\tR\x10availableVersion\x12'\n" +
@@ -5215,7 +7373,8 @@ const file_pkg_peers_localpb_local_proto_rawDesc = "" +
 	"\robsolete_keys\x18\v \x03(\tR\fobsoleteKeys\x12#\n" +
 	"\rconfig_digest\x18\f \x01(\tR\fconfigDigest\x12#\n" +
 	"\rrelays_digest\x18\r \x01(\tR\frelaysDigest\x124\n" +
-	"\x16ignored_relays_section\x18\x0e \x01(\tR\x14ignoredRelaysSectionJ\x04\b\x02\x10\x03R\x05peers\"\x8b\x01\n" +
+	"\x16ignored_relays_section\x18\x0e \x01(\tR\x14ignoredRelaysSection\x12]\n" +
+	"\x14file_security_events\x18\x0f \x01(\v2+.internal.broker.localpb.FileSecurityEventsR\x12fileSecurityEventsJ\x04\b\x02\x10\x03R\x05peers\"\x8b\x01\n" +
 	"\rDegradedState\x12<\n" +
 	"\x05level\x18\x01 \x01(\x0e2&.internal.broker.localpb.DegradedLevelR\x05level\x12\x12\n" +
 	"\x04step\x18\x02 \x01(\tR\x04step\x12\x16\n" +
@@ -5236,7 +7395,7 @@ const file_pkg_peers_localpb_local_proto_rawDesc = "" +
 	"\rprevious_name\x18\x06 \x01(\tR\fpreviousName\"V\n" +
 	"\fAuditRequest\x120\n" +
 	"\x05since\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\x05since\x12\x14\n" +
-	"\x05limit\x18\x02 \x01(\rR\x05limit\"\xa7\x03\n" +
+	"\x05limit\x18\x02 \x01(\rR\x05limit\"\xe3\x03\n" +
 	"\n" +
 	"AuditEvent\x12.\n" +
 	"\x04time\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\x04time\x12=\n" +
@@ -5249,7 +7408,8 @@ const file_pkg_peers_localpb_local_proto_rawDesc = "" +
 	"\tnew_value\x18\b \x01(\v2$.internal.broker.localpb.ConfigValueR\bnewValue\x12\x14\n" +
 	"\x05count\x18\t \x01(\x04R\x05count\x12\x16\n" +
 	"\x06detail\x18\n" +
-	" \x01(\tR\x06detail\"A\n" +
+	" \x01(\tR\x06detail\x12:\n" +
+	"\x06target\x18\v \x01(\v2\".internal.broker.localpb.TargetRefR\x06target\"A\n" +
 	"\aPeerRef\x12 \n" +
 	"\vfingerprint\x18\x01 \x01(\fR\vfingerprint\x12\x14\n" +
 	"\x05alias\x18\x02 \x01(\tR\x05alias\"\xf5\x01\n" +
@@ -5260,7 +7420,136 @@ const file_pkg_peers_localpb_local_proto_rawDesc = "" +
 	"\frelay_reason\x18\x04 \x01(\x0e2+.internal.broker.localpb.RelayFailureReasonR\vrelayReason\";\n" +
 	"\x11AdvertisedAddress\x12\x12\n" +
 	"\x04kind\x18\x01 \x01(\tR\x04kind\x12\x12\n" +
-	"\x04addr\x18\x02 \x01(\tR\x04addr*{\n" +
+	"\x04addr\x18\x02 \x01(\tR\x04addr\"\xee\x02\n" +
+	"\vFileMessage\x12\x19\n" +
+	"\boffer_id\x18\x01 \x01(\tR\aofferId\x12:\n" +
+	"\x05offer\x18\x02 \x01(\v2\".internal.broker.localpb.FileOfferH\x00R\x05offer\x12=\n" +
+	"\x06accept\x18\x03 \x01(\v2#.internal.broker.localpb.FileAcceptH\x00R\x06accept\x12@\n" +
+	"\adecline\x18\x04 \x01(\v2$.internal.broker.localpb.FileDeclineH\x00R\adecline\x12@\n" +
+	"\acontent\x18\x05 \x01(\v2$.internal.broker.localpb.FileContentH\x00R\acontent\x12=\n" +
+	"\x06result\x18\x06 \x01(\v2#.internal.broker.localpb.FileResultH\x00R\x06resultB\x06\n" +
+	"\x04kind\"\xee\x03\n" +
+	"\tFileOffer\x12\x12\n" +
+	"\x04path\x18\x01 \x01(\tR\x04path\x12\x1d\n" +
+	"\n" +
+	"path_bytes\x18\x02 \x01(\fR\tpathBytes\x12\x1b\n" +
+	"\treal_path\x18\x03 \x01(\tR\brealPath\x12&\n" +
+	"\x0freal_path_bytes\x18\x04 \x01(\fR\rrealPathBytes\x12\x12\n" +
+	"\x04name\x18\x05 \x01(\tR\x04name\x12\x1d\n" +
+	"\n" +
+	"name_bytes\x18\x06 \x01(\fR\tnameBytes\x12\x1b\n" +
+	"\tpath_type\x18\a \x01(\tR\bpathType\x12\x12\n" +
+	"\x04size\x18\b \x01(\x04R\x04size\x12\x16\n" +
+	"\x06sha256\x18\t \x01(\tR\x06sha256\x12\x12\n" +
+	"\x04mode\x18\n" +
+	" \x01(\rR\x04mode\x128\n" +
+	"\x05owner\x18\v \x01(\v2\".internal.broker.localpb.FileOwnerR\x05owner\x12\x1a\n" +
+	"\bmodified\x18\f \x01(\tR\bmodified\x12\x1a\n" +
+	"\bdelivery\x18\r \x01(\tR\bdelivery\x12\x10\n" +
+	"\x03key\x18\x0e \x01(\fR\x03key\x12\"\n" +
+	"\rexpires_in_ms\x18\x0f \x01(\x04R\vexpiresInMs\x12\x12\n" +
+	"\x04note\x18\x10 \x01(\tR\x04note\x12\x1d\n" +
+	"\n" +
+	"media_type\x18\x11 \x01(\tR\tmediaType\"1\n" +
+	"\tFileOwner\x12\x10\n" +
+	"\x03uid\x18\x01 \x01(\rR\x03uid\x12\x12\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\"4\n" +
+	"\n" +
+	"FileAccept\x12\x14\n" +
+	"\x05token\x18\x01 \x01(\fR\x05token\x12\x10\n" +
+	"\x03key\x18\x02 \x01(\fR\x03key\"9\n" +
+	"\vFileDecline\x12\x16\n" +
+	"\x06reason\x18\x01 \x01(\tR\x06reason\x12\x12\n" +
+	"\x04note\x18\x02 \x01(\tR\x04note\"h\n" +
+	"\vFileContent\x12\x14\n" +
+	"\x05token\x18\x01 \x01(\fR\x05token\x12\x10\n" +
+	"\x03raw\x18\x02 \x01(\fR\x03raw\x12\x12\n" +
+	"\x04name\x18\x03 \x01(\tR\x04name\x12\x1d\n" +
+	"\n" +
+	"media_type\x18\x04 \x01(\tR\tmediaType\"\x7f\n" +
+	"\n" +
+	"FileResult\x12\x18\n" +
+	"\aoutcome\x18\x01 \x01(\tR\aoutcome\x12\x16\n" +
+	"\x06reason\x18\x02 \x01(\tR\x06reason\x12\x14\n" +
+	"\x05bytes\x18\x03 \x01(\x04R\x05bytes\x12)\n" +
+	"\x10security_warning\x18\x04 \x01(\bR\x0fsecurityWarning\"j\n" +
+	"\n" +
+	"TransferUp\x12;\n" +
+	"\x04open\x18\x01 \x01(\v2%.internal.broker.localpb.TransferOpenH\x00R\x04open\x12\x18\n" +
+	"\x06record\x18\x02 \x01(\fH\x00R\x06recordB\x05\n" +
+	"\x03msg\"g\n" +
+	"\fTransferOpen\x12\x19\n" +
+	"\bagent_id\x18\x01 \x01(\tR\aagentId\x12\x19\n" +
+	"\boffer_id\x18\x02 \x01(\tR\aofferId\x12!\n" +
+	"\fpeer_address\x18\x03 \x01(\tR\vpeerAddress\"r\n" +
+	"\fTransferDown\x12A\n" +
+	"\x06opened\x18\x01 \x01(\v2'.internal.broker.localpb.TransferOpenedH\x00R\x06opened\x12\x18\n" +
+	"\x06record\x18\x02 \x01(\fH\x00R\x06recordB\x05\n" +
+	"\x03msg\"K\n" +
+	"\x0eTransferOpened\x129\n" +
+	"\x04path\x18\x01 \x01(\x0e2%.internal.broker.localpb.TransferPathR\x04path\"\xf4\x01\n" +
+	"\x0eTransferRecord\x12>\n" +
+	"\x05start\x18\x01 \x01(\v2&.internal.broker.localpb.TransferStartH\x00R\x05start\x12>\n" +
+	"\x05ready\x18\x02 \x01(\v2&.internal.broker.localpb.TransferReadyH\x00R\x05ready\x12\x18\n" +
+	"\x06sealed\x18\x03 \x01(\fH\x00R\x06sealed\x12>\n" +
+	"\x05abort\x18\x04 \x01(\v2&.internal.broker.localpb.TransferAbortH\x00R\x05abortB\b\n" +
+	"\x06record\"V\n" +
+	"\rTransferStart\x12\x19\n" +
+	"\boffer_id\x18\x01 \x01(\tR\aofferId\x12\x14\n" +
+	"\x05token\x18\x02 \x01(\fR\x05token\x12\x14\n" +
+	"\x05nonce\x18\x03 \x01(\fR\x05nonce\"=\n" +
+	"\rTransferReady\x12\x14\n" +
+	"\x05nonce\x18\x01 \x01(\fR\x05nonce\x12\x16\n" +
+	"\x06resume\x18\x02 \x01(\fR\x06resume\"?\n" +
+	"\rTransferAbort\x12\x16\n" +
+	"\x06reason\x18\x01 \x01(\tR\x06reason\x12\x16\n" +
+	"\x06detail\x18\x02 \x01(\tR\x06detail\"\x85\x03\n" +
+	"\n" +
+	"SealedBody\x12;\n" +
+	"\x04data\x18\x01 \x01(\v2%.internal.broker.localpb.TransferDataH\x00R\x04data\x128\n" +
+	"\x03ack\x18\x02 \x01(\v2$.internal.broker.localpb.TransferAckH\x00R\x03ack\x128\n" +
+	"\x03end\x18\x03 \x01(\v2$.internal.broker.localpb.TransferEndH\x00R\x03end\x12;\n" +
+	"\x04done\x18\x04 \x01(\v2%.internal.broker.localpb.TransferDoneH\x00R\x04done\x12>\n" +
+	"\x05abort\x18\x05 \x01(\v2&.internal.broker.localpb.TransferAbortH\x00R\x05abort\x12A\n" +
+	"\x06resume\x18\x06 \x01(\v2'.internal.broker.localpb.TransferResumeH\x00R\x06resumeB\x06\n" +
+	"\x04body\":\n" +
+	"\fTransferData\x12\x16\n" +
+	"\x06offset\x18\x01 \x01(\x04R\x06offset\x12\x12\n" +
+	"\x04data\x18\x02 \x01(\fR\x04data\"%\n" +
+	"\vTransferAck\x12\x16\n" +
+	"\x06offset\x18\x01 \x01(\x04R\x06offset\"\r\n" +
+	"\vTransferEnd\"\x0e\n" +
+	"\fTransferDone\"(\n" +
+	"\x0eTransferResume\x12\x16\n" +
+	"\x06offset\x18\x01 \x01(\x04R\x06offset\".\n" +
+	"\x11FilePolicyRequest\x12\x19\n" +
+	"\bagent_id\x18\x01 \x01(\tR\aagentId\"\x80\x03\n" +
+	"\n" +
+	"FilePolicy\x12\x1f\n" +
+	"\vreceive_dir\x18\x01 \x01(\tR\n" +
+	"receiveDir\x12*\n" +
+	"\x11receive_quota_mib\x18\x02 \x01(\x04R\x0freceiveQuotaMib\x12 \n" +
+	"\fmin_free_mib\x18\x03 \x01(\x04R\n" +
+	"minFreeMib\x12\"\n" +
+	"\rno_write_dirs\x18\x04 \x03(\tR\vnoWriteDirs\x12\x1d\n" +
+	"\n" +
+	"never_send\x18\x05 \x03(\tR\tneverSend\x12@\n" +
+	"\x0eoffer_lifetime\x18\x06 \x01(\v2\x19.google.protobuf.DurationR\rofferLifetime\x12>\n" +
+	"\rresume_window\x18\a \x01(\v2\x19.google.protobuf.DurationR\fresumeWindow\x12>\n" +
+	"\rstall_timeout\x18\b \x01(\v2\x19.google.protobuf.DurationR\fstallTimeout\"\x9d\x01\n" +
+	"\x10FileEventRequest\x12\x19\n" +
+	"\bagent_id\x18\x01 \x01(\tR\aagentId\x12;\n" +
+	"\x04kind\x18\x02 \x01(\x0e2'.internal.broker.localpb.AuditEventKindR\x04kind\x12\x19\n" +
+	"\boffer_id\x18\x03 \x01(\tR\aofferId\x12\x16\n" +
+	"\x06detail\x18\x04 \x01(\tR\x06detail\"\x13\n" +
+	"\x11FileEventResponse\"\x7f\n" +
+	"\x12FileSecurityEvents\x12\x14\n" +
+	"\x05count\x18\x01 \x01(\x04R\x05count\x120\n" +
+	"\x05since\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\x05since\x12!\n" +
+	"\fall_accounts\x18\x03 \x01(\bR\vallAccounts\"?\n" +
+	"\tTargetRef\x12\x18\n" +
+	"\aaddress\x18\x01 \x01(\tR\aaddress\x12\x18\n" +
+	"\aaccount\x18\x02 \x01(\tR\aaccount*{\n" +
 	"\fServiceLevel\x12\x1d\n" +
 	"\x19SERVICE_LEVEL_UNSPECIFIED\x10\x00\x12\x16\n" +
 	"\x12SERVICE_LEVEL_USER\x10\x01\x12\x18\n" +
@@ -5326,7 +7615,7 @@ const file_pkg_peers_localpb_local_proto_rawDesc = "" +
 	"\rDegradedLevel\x12\x1e\n" +
 	"\x1aDEGRADED_LEVEL_UNSPECIFIED\x10\x00\x12\x1d\n" +
 	"\x19DEGRADED_LEVEL_LOCAL_ONLY\x10\x01\x12#\n" +
-	"\x1fDEGRADED_LEVEL_DIAGNOSTICS_ONLY\x10\x02*\x8a\x05\n" +
+	"\x1fDEGRADED_LEVEL_DIAGNOSTICS_ONLY\x10\x02*\xdd\x06\n" +
 	"\x0eAuditEventKind\x12 \n" +
 	"\x1cAUDIT_EVENT_KIND_UNSPECIFIED\x10\x00\x12\x1f\n" +
 	"\x1bAUDIT_EVENT_KIND_CONFIG_SET\x10\x01\x12(\n" +
@@ -5345,7 +7634,12 @@ const file_pkg_peers_localpb_local_proto_rawDesc = "" +
 	"\x1fAUDIT_EVENT_KIND_UPDATE_APPLIED\x10\r\x12\"\n" +
 	"\x1eAUDIT_EVENT_KIND_UPDATE_FAILED\x10\x0e\x12)\n" +
 	"%AUDIT_EVENT_KIND_ADDRESS_LIST_REFUSED\x10\x0f\x12!\n" +
-	"\x1dAUDIT_EVENT_KIND_CARD_INVALID\x10\x10*\xa1\x05\n" +
+	"\x1dAUDIT_EVENT_KIND_CARD_INVALID\x10\x10\x12(\n" +
+	"$AUDIT_EVENT_KIND_FILE_TOKEN_REJECTED\x10\x11\x12*\n" +
+	"&AUDIT_EVENT_KIND_FILE_CONTENT_MISMATCH\x10\x12\x12&\n" +
+	"\"AUDIT_EVENT_KIND_FILE_SEND_REFUSED\x10\x13\x12'\n" +
+	"#AUDIT_EVENT_KIND_FILE_WRITE_REFUSED\x10\x14\x12*\n" +
+	"&AUDIT_EVENT_KIND_FILE_TRANSFER_REFUSED\x10\x15*\xee\x05\n" +
 	"\tErrorCode\x12\x1a\n" +
 	"\x16ERROR_CODE_UNSPECIFIED\x10\x00\x12\x1f\n" +
 	"\x1bERROR_CODE_INVALID_ARGUMENT\x10\x01\x12\x18\n" +
@@ -5364,7 +7658,10 @@ const file_pkg_peers_localpb_local_proto_rawDesc = "" +
 	"\x13ERROR_CODE_INTERNAL\x10\x0f\x12\x1d\n" +
 	"\x19ERROR_CODE_BROKER_OFFLINE\x10\x12\x12\x1e\n" +
 	"\x1aERROR_CODE_BROKER_DEGRADED\x10\x13\x12\x1b\n" +
-	"\x17ERROR_CODE_RELAY_FAILED\x10\x14\"\x04\b\n" +
+	"\x17ERROR_CODE_RELAY_FAILED\x10\x14\x12\x1e\n" +
+	"\x1aERROR_CODE_CONNECTION_LOST\x10\x15\x12\x16\n" +
+	"\x12ERROR_CODE_REFUSED\x10\x16\x12\x13\n" +
+	"\x0fERROR_CODE_BUSY\x10\x17\"\x04\b\n" +
 	"\x10\n" +
 	"\"\x04\b\x10\x10\x10\"\x04\b\x11\x10\x11*\x1cERROR_CODE_NEEDS_LOCAL_ALIAS*$ERROR_CODE_NOT_UNDER_SERVICE_MANAGER*\x1dERROR_CODE_UPDATE_IN_PROGRESS*\xcc\x03\n" +
 	"\x12RelayFailureReason\x12$\n" +
@@ -5379,7 +7676,12 @@ const file_pkg_peers_localpb_local_proto_rawDesc = "" +
 	" RELAY_FAILURE_REASON_CANNOT_JOIN\x10\b\x12#\n" +
 	"\x1fRELAY_FAILURE_REASON_RELAY_FULL\x10\t\x12(\n" +
 	"$RELAY_FAILURE_REASON_QUOTA_EXHAUSTED\x10\n" +
-	"2\x9c\r\n" +
+	"*{\n" +
+	"\fTransferPath\x12\x1d\n" +
+	"\x19TRANSFER_PATH_UNSPECIFIED\x10\x00\x12\x18\n" +
+	"\x14TRANSFER_PATH_DIRECT\x10\x01\x12\x19\n" +
+	"\x15TRANSFER_PATH_RELAYED\x10\x02\x12\x17\n" +
+	"\x13TRANSFER_PATH_LOCAL\x10\x032\xc4\x0f\n" +
 	"\x05Local\x12V\n" +
 	"\x05Hello\x12%.internal.broker.localpb.HelloRequest\x1a&.internal.broker.localpb.HelloResponse\x12Y\n" +
 	"\rRegisterAgent\x12 .internal.broker.localpb.AgentUp\x1a\".internal.broker.localpb.AgentDown(\x010\x01\x12c\n" +
@@ -5401,7 +7703,10 @@ const file_pkg_peers_localpb_local_proto_rawDesc = "" +
 	"\tSetConfig\x12).internal.broker.localpb.SetConfigRequest\x1a*.internal.broker.localpb.SetConfigResponse\x12Y\n" +
 	"\x06Status\x12&.internal.broker.localpb.StatusRequest\x1a'.internal.broker.localpb.StatusResponse\x12k\n" +
 	"\fUpdateStatus\x12,.internal.broker.localpb.UpdateStatusRequest\x1a-.internal.broker.localpb.UpdateStatusResponse\x12U\n" +
-	"\x05Audit\x12%.internal.broker.localpb.AuditRequest\x1a#.internal.broker.localpb.AuditEvent0\x01B3Z1github.com/wangzw/peers/pkg/peers/localpb;localpbb\x06proto3"
+	"\x05Audit\x12%.internal.broker.localpb.AuditRequest\x1a#.internal.broker.localpb.AuditEvent0\x01\x12Z\n" +
+	"\bTransfer\x12#.internal.broker.localpb.TransferUp\x1a%.internal.broker.localpb.TransferDown(\x010\x01\x12`\n" +
+	"\rGetFilePolicy\x12*.internal.broker.localpb.FilePolicyRequest\x1a#.internal.broker.localpb.FilePolicy\x12h\n" +
+	"\x0fReportFileEvent\x12).internal.broker.localpb.FileEventRequest\x1a*.internal.broker.localpb.FileEventResponseB3Z1github.com/wangzw/peers/pkg/peers/localpb;localpbb\x06proto3"
 
 var (
 	file_pkg_peers_localpb_local_proto_rawDescOnce sync.Once
@@ -5415,8 +7720,8 @@ func file_pkg_peers_localpb_local_proto_rawDescGZIP() []byte {
 	return file_pkg_peers_localpb_local_proto_rawDescData
 }
 
-var file_pkg_peers_localpb_local_proto_enumTypes = make([]protoimpl.EnumInfo, 15)
-var file_pkg_peers_localpb_local_proto_msgTypes = make([]protoimpl.MessageInfo, 58)
+var file_pkg_peers_localpb_local_proto_enumTypes = make([]protoimpl.EnumInfo, 16)
+var file_pkg_peers_localpb_local_proto_msgTypes = make([]protoimpl.MessageInfo, 85)
 var file_pkg_peers_localpb_local_proto_goTypes = []any{
 	(ServiceLevel)(0),                // 0: internal.broker.localpb.ServiceLevel
 	(DeliveryOutcome)(0),             // 1: internal.broker.localpb.DeliveryOutcome
@@ -5433,172 +7738,233 @@ var file_pkg_peers_localpb_local_proto_goTypes = []any{
 	(AuditEventKind)(0),              // 12: internal.broker.localpb.AuditEventKind
 	(ErrorCode)(0),                   // 13: internal.broker.localpb.ErrorCode
 	(RelayFailureReason)(0),          // 14: internal.broker.localpb.RelayFailureReason
-	(*HelloRequest)(nil),             // 15: internal.broker.localpb.HelloRequest
-	(*HelloResponse)(nil),            // 16: internal.broker.localpb.HelloResponse
-	(*RegisterRequest)(nil),          // 17: internal.broker.localpb.RegisterRequest
-	(*RegisterResponse)(nil),         // 18: internal.broker.localpb.RegisterResponse
-	(*AgentUp)(nil),                  // 19: internal.broker.localpb.AgentUp
-	(*Registration)(nil),             // 20: internal.broker.localpb.Registration
-	(*NameReport)(nil),               // 21: internal.broker.localpb.NameReport
-	(*StatusReport)(nil),             // 22: internal.broker.localpb.StatusReport
-	(*DeliveryReport)(nil),           // 23: internal.broker.localpb.DeliveryReport
-	(*AgentDown)(nil),                // 24: internal.broker.localpb.AgentDown
-	(*Delivery)(nil),                 // 25: internal.broker.localpb.Delivery
-	(*RegistrationComplete)(nil),     // 26: internal.broker.localpb.RegistrationComplete
-	(*RegistrationProblem)(nil),      // 27: internal.broker.localpb.RegistrationProblem
-	(*AgentChangedEvent)(nil),        // 28: internal.broker.localpb.AgentChangedEvent
-	(*ListAgentsRequest)(nil),        // 29: internal.broker.localpb.ListAgentsRequest
-	(*ListAgentsResponse)(nil),       // 30: internal.broker.localpb.ListAgentsResponse
-	(*AgentEntry)(nil),               // 31: internal.broker.localpb.AgentEntry
-	(*SendRequest)(nil),              // 32: internal.broker.localpb.SendRequest
-	(*SendResponse)(nil),             // 33: internal.broker.localpb.SendResponse
-	(*JoinTopicRequest)(nil),         // 34: internal.broker.localpb.JoinTopicRequest
-	(*JoinTopicResponse)(nil),        // 35: internal.broker.localpb.JoinTopicResponse
-	(*LeaveTopicRequest)(nil),        // 36: internal.broker.localpb.LeaveTopicRequest
-	(*LeaveTopicResponse)(nil),       // 37: internal.broker.localpb.LeaveTopicResponse
-	(*ListTopicsRequest)(nil),        // 38: internal.broker.localpb.ListTopicsRequest
-	(*ListTopicsResponse)(nil),       // 39: internal.broker.localpb.ListTopicsResponse
-	(*PublicTopic)(nil),              // 40: internal.broker.localpb.PublicTopic
-	(*ListBrokersRequest)(nil),       // 41: internal.broker.localpb.ListBrokersRequest
-	(*ListBrokersResponse)(nil),      // 42: internal.broker.localpb.ListBrokersResponse
-	(*LocalBrokerState)(nil),         // 43: internal.broker.localpb.LocalBrokerState
-	(*BrokerInfo)(nil),               // 44: internal.broker.localpb.BrokerInfo
-	(*RelayInfo)(nil),                // 45: internal.broker.localpb.RelayInfo
-	(*RelayUser)(nil),                // 46: internal.broker.localpb.RelayUser
-	(*RelayLimits)(nil),              // 47: internal.broker.localpb.RelayLimits
-	(*RelayUsage)(nil),               // 48: internal.broker.localpb.RelayUsage
-	(*ConnectRequest)(nil),           // 49: internal.broker.localpb.ConnectRequest
-	(*ConnectResponse)(nil),          // 50: internal.broker.localpb.ConnectResponse
-	(*DisconnectRequest)(nil),        // 51: internal.broker.localpb.DisconnectRequest
-	(*DisconnectResponse)(nil),       // 52: internal.broker.localpb.DisconnectResponse
-	(*CreatePairingKeyRequest)(nil),  // 53: internal.broker.localpb.CreatePairingKeyRequest
-	(*CreatePairingKeyResponse)(nil), // 54: internal.broker.localpb.CreatePairingKeyResponse
-	(*GetConfigRequest)(nil),         // 55: internal.broker.localpb.GetConfigRequest
-	(*GetConfigResponse)(nil),        // 56: internal.broker.localpb.GetConfigResponse
-	(*ConfigEntry)(nil),              // 57: internal.broker.localpb.ConfigEntry
-	(*ConfigValue)(nil),              // 58: internal.broker.localpb.ConfigValue
-	(*StringList)(nil),               // 59: internal.broker.localpb.StringList
-	(*SetConfigRequest)(nil),         // 60: internal.broker.localpb.SetConfigRequest
-	(*SetConfigResponse)(nil),        // 61: internal.broker.localpb.SetConfigResponse
-	(*StatusRequest)(nil),            // 62: internal.broker.localpb.StatusRequest
-	(*StatusResponse)(nil),           // 63: internal.broker.localpb.StatusResponse
-	(*DegradedState)(nil),            // 64: internal.broker.localpb.DegradedState
-	(*UpdateStatusRequest)(nil),      // 65: internal.broker.localpb.UpdateStatusRequest
-	(*UpdateStatusResponse)(nil),     // 66: internal.broker.localpb.UpdateStatusResponse
-	(*AgentStatusEntry)(nil),         // 67: internal.broker.localpb.AgentStatusEntry
-	(*AuditRequest)(nil),             // 68: internal.broker.localpb.AuditRequest
-	(*AuditEvent)(nil),               // 69: internal.broker.localpb.AuditEvent
-	(*PeerRef)(nil),                  // 70: internal.broker.localpb.PeerRef
-	(*ErrorDetail)(nil),              // 71: internal.broker.localpb.ErrorDetail
-	(*AdvertisedAddress)(nil),        // 72: internal.broker.localpb.AdvertisedAddress
-	(*timestamppb.Timestamp)(nil),    // 73: google.protobuf.Timestamp
-	(*durationpb.Duration)(nil),      // 74: google.protobuf.Duration
+	(TransferPath)(0),                // 15: internal.broker.localpb.TransferPath
+	(*HelloRequest)(nil),             // 16: internal.broker.localpb.HelloRequest
+	(*HelloResponse)(nil),            // 17: internal.broker.localpb.HelloResponse
+	(*RegisterRequest)(nil),          // 18: internal.broker.localpb.RegisterRequest
+	(*RegisterResponse)(nil),         // 19: internal.broker.localpb.RegisterResponse
+	(*AgentUp)(nil),                  // 20: internal.broker.localpb.AgentUp
+	(*Registration)(nil),             // 21: internal.broker.localpb.Registration
+	(*NameReport)(nil),               // 22: internal.broker.localpb.NameReport
+	(*StatusReport)(nil),             // 23: internal.broker.localpb.StatusReport
+	(*DeliveryReport)(nil),           // 24: internal.broker.localpb.DeliveryReport
+	(*AgentDown)(nil),                // 25: internal.broker.localpb.AgentDown
+	(*Delivery)(nil),                 // 26: internal.broker.localpb.Delivery
+	(*RegistrationComplete)(nil),     // 27: internal.broker.localpb.RegistrationComplete
+	(*RegistrationProblem)(nil),      // 28: internal.broker.localpb.RegistrationProblem
+	(*AgentChangedEvent)(nil),        // 29: internal.broker.localpb.AgentChangedEvent
+	(*ListAgentsRequest)(nil),        // 30: internal.broker.localpb.ListAgentsRequest
+	(*ListAgentsResponse)(nil),       // 31: internal.broker.localpb.ListAgentsResponse
+	(*AgentEntry)(nil),               // 32: internal.broker.localpb.AgentEntry
+	(*SendRequest)(nil),              // 33: internal.broker.localpb.SendRequest
+	(*SendResponse)(nil),             // 34: internal.broker.localpb.SendResponse
+	(*JoinTopicRequest)(nil),         // 35: internal.broker.localpb.JoinTopicRequest
+	(*JoinTopicResponse)(nil),        // 36: internal.broker.localpb.JoinTopicResponse
+	(*LeaveTopicRequest)(nil),        // 37: internal.broker.localpb.LeaveTopicRequest
+	(*LeaveTopicResponse)(nil),       // 38: internal.broker.localpb.LeaveTopicResponse
+	(*ListTopicsRequest)(nil),        // 39: internal.broker.localpb.ListTopicsRequest
+	(*ListTopicsResponse)(nil),       // 40: internal.broker.localpb.ListTopicsResponse
+	(*PublicTopic)(nil),              // 41: internal.broker.localpb.PublicTopic
+	(*ListBrokersRequest)(nil),       // 42: internal.broker.localpb.ListBrokersRequest
+	(*ListBrokersResponse)(nil),      // 43: internal.broker.localpb.ListBrokersResponse
+	(*LocalBrokerState)(nil),         // 44: internal.broker.localpb.LocalBrokerState
+	(*BrokerInfo)(nil),               // 45: internal.broker.localpb.BrokerInfo
+	(*RelayInfo)(nil),                // 46: internal.broker.localpb.RelayInfo
+	(*RelayUser)(nil),                // 47: internal.broker.localpb.RelayUser
+	(*RelayLimits)(nil),              // 48: internal.broker.localpb.RelayLimits
+	(*RelayUsage)(nil),               // 49: internal.broker.localpb.RelayUsage
+	(*ConnectRequest)(nil),           // 50: internal.broker.localpb.ConnectRequest
+	(*ConnectResponse)(nil),          // 51: internal.broker.localpb.ConnectResponse
+	(*DisconnectRequest)(nil),        // 52: internal.broker.localpb.DisconnectRequest
+	(*DisconnectResponse)(nil),       // 53: internal.broker.localpb.DisconnectResponse
+	(*CreatePairingKeyRequest)(nil),  // 54: internal.broker.localpb.CreatePairingKeyRequest
+	(*CreatePairingKeyResponse)(nil), // 55: internal.broker.localpb.CreatePairingKeyResponse
+	(*GetConfigRequest)(nil),         // 56: internal.broker.localpb.GetConfigRequest
+	(*GetConfigResponse)(nil),        // 57: internal.broker.localpb.GetConfigResponse
+	(*ConfigEntry)(nil),              // 58: internal.broker.localpb.ConfigEntry
+	(*ConfigValue)(nil),              // 59: internal.broker.localpb.ConfigValue
+	(*StringList)(nil),               // 60: internal.broker.localpb.StringList
+	(*SetConfigRequest)(nil),         // 61: internal.broker.localpb.SetConfigRequest
+	(*SetConfigResponse)(nil),        // 62: internal.broker.localpb.SetConfigResponse
+	(*StatusRequest)(nil),            // 63: internal.broker.localpb.StatusRequest
+	(*StatusResponse)(nil),           // 64: internal.broker.localpb.StatusResponse
+	(*DegradedState)(nil),            // 65: internal.broker.localpb.DegradedState
+	(*UpdateStatusRequest)(nil),      // 66: internal.broker.localpb.UpdateStatusRequest
+	(*UpdateStatusResponse)(nil),     // 67: internal.broker.localpb.UpdateStatusResponse
+	(*AgentStatusEntry)(nil),         // 68: internal.broker.localpb.AgentStatusEntry
+	(*AuditRequest)(nil),             // 69: internal.broker.localpb.AuditRequest
+	(*AuditEvent)(nil),               // 70: internal.broker.localpb.AuditEvent
+	(*PeerRef)(nil),                  // 71: internal.broker.localpb.PeerRef
+	(*ErrorDetail)(nil),              // 72: internal.broker.localpb.ErrorDetail
+	(*AdvertisedAddress)(nil),        // 73: internal.broker.localpb.AdvertisedAddress
+	(*FileMessage)(nil),              // 74: internal.broker.localpb.FileMessage
+	(*FileOffer)(nil),                // 75: internal.broker.localpb.FileOffer
+	(*FileOwner)(nil),                // 76: internal.broker.localpb.FileOwner
+	(*FileAccept)(nil),               // 77: internal.broker.localpb.FileAccept
+	(*FileDecline)(nil),              // 78: internal.broker.localpb.FileDecline
+	(*FileContent)(nil),              // 79: internal.broker.localpb.FileContent
+	(*FileResult)(nil),               // 80: internal.broker.localpb.FileResult
+	(*TransferUp)(nil),               // 81: internal.broker.localpb.TransferUp
+	(*TransferOpen)(nil),             // 82: internal.broker.localpb.TransferOpen
+	(*TransferDown)(nil),             // 83: internal.broker.localpb.TransferDown
+	(*TransferOpened)(nil),           // 84: internal.broker.localpb.TransferOpened
+	(*TransferRecord)(nil),           // 85: internal.broker.localpb.TransferRecord
+	(*TransferStart)(nil),            // 86: internal.broker.localpb.TransferStart
+	(*TransferReady)(nil),            // 87: internal.broker.localpb.TransferReady
+	(*TransferAbort)(nil),            // 88: internal.broker.localpb.TransferAbort
+	(*SealedBody)(nil),               // 89: internal.broker.localpb.SealedBody
+	(*TransferData)(nil),             // 90: internal.broker.localpb.TransferData
+	(*TransferAck)(nil),              // 91: internal.broker.localpb.TransferAck
+	(*TransferEnd)(nil),              // 92: internal.broker.localpb.TransferEnd
+	(*TransferDone)(nil),             // 93: internal.broker.localpb.TransferDone
+	(*TransferResume)(nil),           // 94: internal.broker.localpb.TransferResume
+	(*FilePolicyRequest)(nil),        // 95: internal.broker.localpb.FilePolicyRequest
+	(*FilePolicy)(nil),               // 96: internal.broker.localpb.FilePolicy
+	(*FileEventRequest)(nil),         // 97: internal.broker.localpb.FileEventRequest
+	(*FileEventResponse)(nil),        // 98: internal.broker.localpb.FileEventResponse
+	(*FileSecurityEvents)(nil),       // 99: internal.broker.localpb.FileSecurityEvents
+	(*TargetRef)(nil),                // 100: internal.broker.localpb.TargetRef
+	(*timestamppb.Timestamp)(nil),    // 101: google.protobuf.Timestamp
+	(*durationpb.Duration)(nil),      // 102: google.protobuf.Duration
 }
 var file_pkg_peers_localpb_local_proto_depIdxs = []int32{
-	0,  // 0: internal.broker.localpb.HelloResponse.level:type_name -> internal.broker.localpb.ServiceLevel
-	26, // 1: internal.broker.localpb.RegisterResponse.registration_complete:type_name -> internal.broker.localpb.RegistrationComplete
-	27, // 2: internal.broker.localpb.RegisterResponse.not_registered:type_name -> internal.broker.localpb.RegistrationProblem
-	28, // 3: internal.broker.localpb.RegisterResponse.agent_changed:type_name -> internal.broker.localpb.AgentChangedEvent
-	20, // 4: internal.broker.localpb.AgentUp.registration:type_name -> internal.broker.localpb.Registration
-	21, // 5: internal.broker.localpb.AgentUp.name_report:type_name -> internal.broker.localpb.NameReport
-	22, // 6: internal.broker.localpb.AgentUp.status_report:type_name -> internal.broker.localpb.StatusReport
-	23, // 7: internal.broker.localpb.AgentUp.delivery_report:type_name -> internal.broker.localpb.DeliveryReport
-	3,  // 8: internal.broker.localpb.Registration.status:type_name -> internal.broker.localpb.AgentStatus
-	3,  // 9: internal.broker.localpb.StatusReport.status:type_name -> internal.broker.localpb.AgentStatus
-	1,  // 10: internal.broker.localpb.DeliveryReport.outcome:type_name -> internal.broker.localpb.DeliveryOutcome
-	26, // 11: internal.broker.localpb.AgentDown.registration_complete:type_name -> internal.broker.localpb.RegistrationComplete
-	27, // 12: internal.broker.localpb.AgentDown.not_registered:type_name -> internal.broker.localpb.RegistrationProblem
-	28, // 13: internal.broker.localpb.AgentDown.agent_changed:type_name -> internal.broker.localpb.AgentChangedEvent
-	25, // 14: internal.broker.localpb.AgentDown.delivery:type_name -> internal.broker.localpb.Delivery
-	2,  // 15: internal.broker.localpb.RegistrationProblem.reason:type_name -> internal.broker.localpb.NotRegisteredReason
-	3,  // 16: internal.broker.localpb.AgentChangedEvent.status:type_name -> internal.broker.localpb.AgentStatus
-	31, // 17: internal.broker.localpb.ListAgentsResponse.agents:type_name -> internal.broker.localpb.AgentEntry
-	3,  // 18: internal.broker.localpb.AgentEntry.status:type_name -> internal.broker.localpb.AgentStatus
-	40, // 19: internal.broker.localpb.ListTopicsResponse.public_topics:type_name -> internal.broker.localpb.PublicTopic
-	44, // 20: internal.broker.localpb.ListBrokersResponse.brokers:type_name -> internal.broker.localpb.BrokerInfo
-	43, // 21: internal.broker.localpb.ListBrokersResponse.local:type_name -> internal.broker.localpb.LocalBrokerState
-	45, // 22: internal.broker.localpb.ListBrokersResponse.relays:type_name -> internal.broker.localpb.RelayInfo
-	64, // 23: internal.broker.localpb.LocalBrokerState.degraded:type_name -> internal.broker.localpb.DegradedState
-	72, // 24: internal.broker.localpb.BrokerInfo.advertised_addresses:type_name -> internal.broker.localpb.AdvertisedAddress
-	7,  // 25: internal.broker.localpb.BrokerInfo.status:type_name -> internal.broker.localpb.BrokerStatus
-	8,  // 26: internal.broker.localpb.BrokerInfo.role:type_name -> internal.broker.localpb.PeerRole
-	9,  // 27: internal.broker.localpb.BrokerInfo.link_state:type_name -> internal.broker.localpb.LinkState
-	5,  // 28: internal.broker.localpb.BrokerInfo.link_path:type_name -> internal.broker.localpb.LinkPath
-	6,  // 29: internal.broker.localpb.BrokerInfo.reachability:type_name -> internal.broker.localpb.PeerReachability
-	73, // 30: internal.broker.localpb.BrokerInfo.reachability_since:type_name -> google.protobuf.Timestamp
-	4,  // 31: internal.broker.localpb.RelayInfo.state:type_name -> internal.broker.localpb.RelayState
-	73, // 32: internal.broker.localpb.RelayInfo.waiting_until:type_name -> google.protobuf.Timestamp
-	73, // 33: internal.broker.localpb.RelayInfo.relay_asked_until:type_name -> google.protobuf.Timestamp
-	73, // 34: internal.broker.localpb.RelayInfo.dial_waiting_until:type_name -> google.protobuf.Timestamp
-	46, // 35: internal.broker.localpb.RelayInfo.relay_user:type_name -> internal.broker.localpb.RelayUser
-	47, // 36: internal.broker.localpb.RelayUser.limits:type_name -> internal.broker.localpb.RelayLimits
-	48, // 37: internal.broker.localpb.RelayUser.usage:type_name -> internal.broker.localpb.RelayUsage
-	73, // 38: internal.broker.localpb.RelayUser.as_of:type_name -> google.protobuf.Timestamp
-	73, // 39: internal.broker.localpb.RelayUsage.quota_resets_at:type_name -> google.protobuf.Timestamp
-	10, // 40: internal.broker.localpb.ConnectResponse.link_outcome:type_name -> internal.broker.localpb.ConnectLinkOutcome
-	5,  // 41: internal.broker.localpb.ConnectResponse.link_path:type_name -> internal.broker.localpb.LinkPath
-	74, // 42: internal.broker.localpb.CreatePairingKeyRequest.lifetime:type_name -> google.protobuf.Duration
-	73, // 43: internal.broker.localpb.CreatePairingKeyResponse.expires_at:type_name -> google.protobuf.Timestamp
-	74, // 44: internal.broker.localpb.CreatePairingKeyResponse.lifetime:type_name -> google.protobuf.Duration
-	57, // 45: internal.broker.localpb.GetConfigResponse.entries:type_name -> internal.broker.localpb.ConfigEntry
-	58, // 46: internal.broker.localpb.ConfigEntry.value:type_name -> internal.broker.localpb.ConfigValue
-	74, // 47: internal.broker.localpb.ConfigValue.duration_value:type_name -> google.protobuf.Duration
-	59, // 48: internal.broker.localpb.ConfigValue.string_list_value:type_name -> internal.broker.localpb.StringList
-	58, // 49: internal.broker.localpb.SetConfigResponse.old_value:type_name -> internal.broker.localpb.ConfigValue
-	58, // 50: internal.broker.localpb.SetConfigResponse.new_value:type_name -> internal.broker.localpb.ConfigValue
-	67, // 51: internal.broker.localpb.StatusResponse.agents:type_name -> internal.broker.localpb.AgentStatusEntry
-	64, // 52: internal.broker.localpb.StatusResponse.degraded:type_name -> internal.broker.localpb.DegradedState
-	72, // 53: internal.broker.localpb.StatusResponse.advertised_addresses:type_name -> internal.broker.localpb.AdvertisedAddress
-	45, // 54: internal.broker.localpb.StatusResponse.relays:type_name -> internal.broker.localpb.RelayInfo
-	11, // 55: internal.broker.localpb.DegradedState.level:type_name -> internal.broker.localpb.DegradedLevel
-	3,  // 56: internal.broker.localpb.AgentStatusEntry.status:type_name -> internal.broker.localpb.AgentStatus
-	73, // 57: internal.broker.localpb.AuditRequest.since:type_name -> google.protobuf.Timestamp
-	73, // 58: internal.broker.localpb.AuditEvent.time:type_name -> google.protobuf.Timestamp
-	12, // 59: internal.broker.localpb.AuditEvent.event:type_name -> internal.broker.localpb.AuditEventKind
-	70, // 60: internal.broker.localpb.AuditEvent.peer:type_name -> internal.broker.localpb.PeerRef
-	58, // 61: internal.broker.localpb.AuditEvent.old_value:type_name -> internal.broker.localpb.ConfigValue
-	58, // 62: internal.broker.localpb.AuditEvent.new_value:type_name -> internal.broker.localpb.ConfigValue
-	13, // 63: internal.broker.localpb.ErrorDetail.code:type_name -> internal.broker.localpb.ErrorCode
-	14, // 64: internal.broker.localpb.ErrorDetail.relay_reason:type_name -> internal.broker.localpb.RelayFailureReason
-	15, // 65: internal.broker.localpb.Local.Hello:input_type -> internal.broker.localpb.HelloRequest
-	19, // 66: internal.broker.localpb.Local.RegisterAgent:input_type -> internal.broker.localpb.AgentUp
-	17, // 67: internal.broker.localpb.Local.Register:input_type -> internal.broker.localpb.RegisterRequest
-	29, // 68: internal.broker.localpb.Local.ListAgents:input_type -> internal.broker.localpb.ListAgentsRequest
-	32, // 69: internal.broker.localpb.Local.Send:input_type -> internal.broker.localpb.SendRequest
-	34, // 70: internal.broker.localpb.Local.JoinTopic:input_type -> internal.broker.localpb.JoinTopicRequest
-	36, // 71: internal.broker.localpb.Local.LeaveTopic:input_type -> internal.broker.localpb.LeaveTopicRequest
-	38, // 72: internal.broker.localpb.Local.ListTopics:input_type -> internal.broker.localpb.ListTopicsRequest
-	41, // 73: internal.broker.localpb.Local.ListBrokers:input_type -> internal.broker.localpb.ListBrokersRequest
-	49, // 74: internal.broker.localpb.Local.Connect:input_type -> internal.broker.localpb.ConnectRequest
-	51, // 75: internal.broker.localpb.Local.Disconnect:input_type -> internal.broker.localpb.DisconnectRequest
-	53, // 76: internal.broker.localpb.Local.CreatePairingKey:input_type -> internal.broker.localpb.CreatePairingKeyRequest
-	55, // 77: internal.broker.localpb.Local.GetConfig:input_type -> internal.broker.localpb.GetConfigRequest
-	60, // 78: internal.broker.localpb.Local.SetConfig:input_type -> internal.broker.localpb.SetConfigRequest
-	62, // 79: internal.broker.localpb.Local.Status:input_type -> internal.broker.localpb.StatusRequest
-	65, // 80: internal.broker.localpb.Local.UpdateStatus:input_type -> internal.broker.localpb.UpdateStatusRequest
-	68, // 81: internal.broker.localpb.Local.Audit:input_type -> internal.broker.localpb.AuditRequest
-	16, // 82: internal.broker.localpb.Local.Hello:output_type -> internal.broker.localpb.HelloResponse
-	24, // 83: internal.broker.localpb.Local.RegisterAgent:output_type -> internal.broker.localpb.AgentDown
-	18, // 84: internal.broker.localpb.Local.Register:output_type -> internal.broker.localpb.RegisterResponse
-	30, // 85: internal.broker.localpb.Local.ListAgents:output_type -> internal.broker.localpb.ListAgentsResponse
-	33, // 86: internal.broker.localpb.Local.Send:output_type -> internal.broker.localpb.SendResponse
-	35, // 87: internal.broker.localpb.Local.JoinTopic:output_type -> internal.broker.localpb.JoinTopicResponse
-	37, // 88: internal.broker.localpb.Local.LeaveTopic:output_type -> internal.broker.localpb.LeaveTopicResponse
-	39, // 89: internal.broker.localpb.Local.ListTopics:output_type -> internal.broker.localpb.ListTopicsResponse
-	42, // 90: internal.broker.localpb.Local.ListBrokers:output_type -> internal.broker.localpb.ListBrokersResponse
-	50, // 91: internal.broker.localpb.Local.Connect:output_type -> internal.broker.localpb.ConnectResponse
-	52, // 92: internal.broker.localpb.Local.Disconnect:output_type -> internal.broker.localpb.DisconnectResponse
-	54, // 93: internal.broker.localpb.Local.CreatePairingKey:output_type -> internal.broker.localpb.CreatePairingKeyResponse
-	56, // 94: internal.broker.localpb.Local.GetConfig:output_type -> internal.broker.localpb.GetConfigResponse
-	61, // 95: internal.broker.localpb.Local.SetConfig:output_type -> internal.broker.localpb.SetConfigResponse
-	63, // 96: internal.broker.localpb.Local.Status:output_type -> internal.broker.localpb.StatusResponse
-	66, // 97: internal.broker.localpb.Local.UpdateStatus:output_type -> internal.broker.localpb.UpdateStatusResponse
-	69, // 98: internal.broker.localpb.Local.Audit:output_type -> internal.broker.localpb.AuditEvent
-	82, // [82:99] is the sub-list for method output_type
-	65, // [65:82] is the sub-list for method input_type
-	65, // [65:65] is the sub-list for extension type_name
-	65, // [65:65] is the sub-list for extension extendee
-	0,  // [0:65] is the sub-list for field type_name
+	0,   // 0: internal.broker.localpb.HelloResponse.level:type_name -> internal.broker.localpb.ServiceLevel
+	27,  // 1: internal.broker.localpb.RegisterResponse.registration_complete:type_name -> internal.broker.localpb.RegistrationComplete
+	28,  // 2: internal.broker.localpb.RegisterResponse.not_registered:type_name -> internal.broker.localpb.RegistrationProblem
+	29,  // 3: internal.broker.localpb.RegisterResponse.agent_changed:type_name -> internal.broker.localpb.AgentChangedEvent
+	21,  // 4: internal.broker.localpb.AgentUp.registration:type_name -> internal.broker.localpb.Registration
+	22,  // 5: internal.broker.localpb.AgentUp.name_report:type_name -> internal.broker.localpb.NameReport
+	23,  // 6: internal.broker.localpb.AgentUp.status_report:type_name -> internal.broker.localpb.StatusReport
+	24,  // 7: internal.broker.localpb.AgentUp.delivery_report:type_name -> internal.broker.localpb.DeliveryReport
+	3,   // 8: internal.broker.localpb.Registration.status:type_name -> internal.broker.localpb.AgentStatus
+	3,   // 9: internal.broker.localpb.StatusReport.status:type_name -> internal.broker.localpb.AgentStatus
+	1,   // 10: internal.broker.localpb.DeliveryReport.outcome:type_name -> internal.broker.localpb.DeliveryOutcome
+	27,  // 11: internal.broker.localpb.AgentDown.registration_complete:type_name -> internal.broker.localpb.RegistrationComplete
+	28,  // 12: internal.broker.localpb.AgentDown.not_registered:type_name -> internal.broker.localpb.RegistrationProblem
+	29,  // 13: internal.broker.localpb.AgentDown.agent_changed:type_name -> internal.broker.localpb.AgentChangedEvent
+	26,  // 14: internal.broker.localpb.AgentDown.delivery:type_name -> internal.broker.localpb.Delivery
+	74,  // 15: internal.broker.localpb.Delivery.file:type_name -> internal.broker.localpb.FileMessage
+	2,   // 16: internal.broker.localpb.RegistrationProblem.reason:type_name -> internal.broker.localpb.NotRegisteredReason
+	3,   // 17: internal.broker.localpb.AgentChangedEvent.status:type_name -> internal.broker.localpb.AgentStatus
+	32,  // 18: internal.broker.localpb.ListAgentsResponse.agents:type_name -> internal.broker.localpb.AgentEntry
+	3,   // 19: internal.broker.localpb.AgentEntry.status:type_name -> internal.broker.localpb.AgentStatus
+	74,  // 20: internal.broker.localpb.SendRequest.file:type_name -> internal.broker.localpb.FileMessage
+	41,  // 21: internal.broker.localpb.ListTopicsResponse.public_topics:type_name -> internal.broker.localpb.PublicTopic
+	45,  // 22: internal.broker.localpb.ListBrokersResponse.brokers:type_name -> internal.broker.localpb.BrokerInfo
+	44,  // 23: internal.broker.localpb.ListBrokersResponse.local:type_name -> internal.broker.localpb.LocalBrokerState
+	46,  // 24: internal.broker.localpb.ListBrokersResponse.relays:type_name -> internal.broker.localpb.RelayInfo
+	65,  // 25: internal.broker.localpb.LocalBrokerState.degraded:type_name -> internal.broker.localpb.DegradedState
+	73,  // 26: internal.broker.localpb.BrokerInfo.advertised_addresses:type_name -> internal.broker.localpb.AdvertisedAddress
+	7,   // 27: internal.broker.localpb.BrokerInfo.status:type_name -> internal.broker.localpb.BrokerStatus
+	8,   // 28: internal.broker.localpb.BrokerInfo.role:type_name -> internal.broker.localpb.PeerRole
+	9,   // 29: internal.broker.localpb.BrokerInfo.link_state:type_name -> internal.broker.localpb.LinkState
+	5,   // 30: internal.broker.localpb.BrokerInfo.link_path:type_name -> internal.broker.localpb.LinkPath
+	6,   // 31: internal.broker.localpb.BrokerInfo.reachability:type_name -> internal.broker.localpb.PeerReachability
+	101, // 32: internal.broker.localpb.BrokerInfo.reachability_since:type_name -> google.protobuf.Timestamp
+	4,   // 33: internal.broker.localpb.RelayInfo.state:type_name -> internal.broker.localpb.RelayState
+	101, // 34: internal.broker.localpb.RelayInfo.waiting_until:type_name -> google.protobuf.Timestamp
+	101, // 35: internal.broker.localpb.RelayInfo.relay_asked_until:type_name -> google.protobuf.Timestamp
+	101, // 36: internal.broker.localpb.RelayInfo.dial_waiting_until:type_name -> google.protobuf.Timestamp
+	47,  // 37: internal.broker.localpb.RelayInfo.relay_user:type_name -> internal.broker.localpb.RelayUser
+	48,  // 38: internal.broker.localpb.RelayUser.limits:type_name -> internal.broker.localpb.RelayLimits
+	49,  // 39: internal.broker.localpb.RelayUser.usage:type_name -> internal.broker.localpb.RelayUsage
+	101, // 40: internal.broker.localpb.RelayUser.as_of:type_name -> google.protobuf.Timestamp
+	101, // 41: internal.broker.localpb.RelayUsage.quota_resets_at:type_name -> google.protobuf.Timestamp
+	10,  // 42: internal.broker.localpb.ConnectResponse.link_outcome:type_name -> internal.broker.localpb.ConnectLinkOutcome
+	5,   // 43: internal.broker.localpb.ConnectResponse.link_path:type_name -> internal.broker.localpb.LinkPath
+	102, // 44: internal.broker.localpb.CreatePairingKeyRequest.lifetime:type_name -> google.protobuf.Duration
+	101, // 45: internal.broker.localpb.CreatePairingKeyResponse.expires_at:type_name -> google.protobuf.Timestamp
+	102, // 46: internal.broker.localpb.CreatePairingKeyResponse.lifetime:type_name -> google.protobuf.Duration
+	58,  // 47: internal.broker.localpb.GetConfigResponse.entries:type_name -> internal.broker.localpb.ConfigEntry
+	59,  // 48: internal.broker.localpb.ConfigEntry.value:type_name -> internal.broker.localpb.ConfigValue
+	102, // 49: internal.broker.localpb.ConfigValue.duration_value:type_name -> google.protobuf.Duration
+	60,  // 50: internal.broker.localpb.ConfigValue.string_list_value:type_name -> internal.broker.localpb.StringList
+	59,  // 51: internal.broker.localpb.SetConfigResponse.old_value:type_name -> internal.broker.localpb.ConfigValue
+	59,  // 52: internal.broker.localpb.SetConfigResponse.new_value:type_name -> internal.broker.localpb.ConfigValue
+	68,  // 53: internal.broker.localpb.StatusResponse.agents:type_name -> internal.broker.localpb.AgentStatusEntry
+	65,  // 54: internal.broker.localpb.StatusResponse.degraded:type_name -> internal.broker.localpb.DegradedState
+	73,  // 55: internal.broker.localpb.StatusResponse.advertised_addresses:type_name -> internal.broker.localpb.AdvertisedAddress
+	46,  // 56: internal.broker.localpb.StatusResponse.relays:type_name -> internal.broker.localpb.RelayInfo
+	99,  // 57: internal.broker.localpb.StatusResponse.file_security_events:type_name -> internal.broker.localpb.FileSecurityEvents
+	11,  // 58: internal.broker.localpb.DegradedState.level:type_name -> internal.broker.localpb.DegradedLevel
+	3,   // 59: internal.broker.localpb.AgentStatusEntry.status:type_name -> internal.broker.localpb.AgentStatus
+	101, // 60: internal.broker.localpb.AuditRequest.since:type_name -> google.protobuf.Timestamp
+	101, // 61: internal.broker.localpb.AuditEvent.time:type_name -> google.protobuf.Timestamp
+	12,  // 62: internal.broker.localpb.AuditEvent.event:type_name -> internal.broker.localpb.AuditEventKind
+	71,  // 63: internal.broker.localpb.AuditEvent.peer:type_name -> internal.broker.localpb.PeerRef
+	59,  // 64: internal.broker.localpb.AuditEvent.old_value:type_name -> internal.broker.localpb.ConfigValue
+	59,  // 65: internal.broker.localpb.AuditEvent.new_value:type_name -> internal.broker.localpb.ConfigValue
+	100, // 66: internal.broker.localpb.AuditEvent.target:type_name -> internal.broker.localpb.TargetRef
+	13,  // 67: internal.broker.localpb.ErrorDetail.code:type_name -> internal.broker.localpb.ErrorCode
+	14,  // 68: internal.broker.localpb.ErrorDetail.relay_reason:type_name -> internal.broker.localpb.RelayFailureReason
+	75,  // 69: internal.broker.localpb.FileMessage.offer:type_name -> internal.broker.localpb.FileOffer
+	77,  // 70: internal.broker.localpb.FileMessage.accept:type_name -> internal.broker.localpb.FileAccept
+	78,  // 71: internal.broker.localpb.FileMessage.decline:type_name -> internal.broker.localpb.FileDecline
+	79,  // 72: internal.broker.localpb.FileMessage.content:type_name -> internal.broker.localpb.FileContent
+	80,  // 73: internal.broker.localpb.FileMessage.result:type_name -> internal.broker.localpb.FileResult
+	76,  // 74: internal.broker.localpb.FileOffer.owner:type_name -> internal.broker.localpb.FileOwner
+	82,  // 75: internal.broker.localpb.TransferUp.open:type_name -> internal.broker.localpb.TransferOpen
+	84,  // 76: internal.broker.localpb.TransferDown.opened:type_name -> internal.broker.localpb.TransferOpened
+	15,  // 77: internal.broker.localpb.TransferOpened.path:type_name -> internal.broker.localpb.TransferPath
+	86,  // 78: internal.broker.localpb.TransferRecord.start:type_name -> internal.broker.localpb.TransferStart
+	87,  // 79: internal.broker.localpb.TransferRecord.ready:type_name -> internal.broker.localpb.TransferReady
+	88,  // 80: internal.broker.localpb.TransferRecord.abort:type_name -> internal.broker.localpb.TransferAbort
+	90,  // 81: internal.broker.localpb.SealedBody.data:type_name -> internal.broker.localpb.TransferData
+	91,  // 82: internal.broker.localpb.SealedBody.ack:type_name -> internal.broker.localpb.TransferAck
+	92,  // 83: internal.broker.localpb.SealedBody.end:type_name -> internal.broker.localpb.TransferEnd
+	93,  // 84: internal.broker.localpb.SealedBody.done:type_name -> internal.broker.localpb.TransferDone
+	88,  // 85: internal.broker.localpb.SealedBody.abort:type_name -> internal.broker.localpb.TransferAbort
+	94,  // 86: internal.broker.localpb.SealedBody.resume:type_name -> internal.broker.localpb.TransferResume
+	102, // 87: internal.broker.localpb.FilePolicy.offer_lifetime:type_name -> google.protobuf.Duration
+	102, // 88: internal.broker.localpb.FilePolicy.resume_window:type_name -> google.protobuf.Duration
+	102, // 89: internal.broker.localpb.FilePolicy.stall_timeout:type_name -> google.protobuf.Duration
+	12,  // 90: internal.broker.localpb.FileEventRequest.kind:type_name -> internal.broker.localpb.AuditEventKind
+	101, // 91: internal.broker.localpb.FileSecurityEvents.since:type_name -> google.protobuf.Timestamp
+	16,  // 92: internal.broker.localpb.Local.Hello:input_type -> internal.broker.localpb.HelloRequest
+	20,  // 93: internal.broker.localpb.Local.RegisterAgent:input_type -> internal.broker.localpb.AgentUp
+	18,  // 94: internal.broker.localpb.Local.Register:input_type -> internal.broker.localpb.RegisterRequest
+	30,  // 95: internal.broker.localpb.Local.ListAgents:input_type -> internal.broker.localpb.ListAgentsRequest
+	33,  // 96: internal.broker.localpb.Local.Send:input_type -> internal.broker.localpb.SendRequest
+	35,  // 97: internal.broker.localpb.Local.JoinTopic:input_type -> internal.broker.localpb.JoinTopicRequest
+	37,  // 98: internal.broker.localpb.Local.LeaveTopic:input_type -> internal.broker.localpb.LeaveTopicRequest
+	39,  // 99: internal.broker.localpb.Local.ListTopics:input_type -> internal.broker.localpb.ListTopicsRequest
+	42,  // 100: internal.broker.localpb.Local.ListBrokers:input_type -> internal.broker.localpb.ListBrokersRequest
+	50,  // 101: internal.broker.localpb.Local.Connect:input_type -> internal.broker.localpb.ConnectRequest
+	52,  // 102: internal.broker.localpb.Local.Disconnect:input_type -> internal.broker.localpb.DisconnectRequest
+	54,  // 103: internal.broker.localpb.Local.CreatePairingKey:input_type -> internal.broker.localpb.CreatePairingKeyRequest
+	56,  // 104: internal.broker.localpb.Local.GetConfig:input_type -> internal.broker.localpb.GetConfigRequest
+	61,  // 105: internal.broker.localpb.Local.SetConfig:input_type -> internal.broker.localpb.SetConfigRequest
+	63,  // 106: internal.broker.localpb.Local.Status:input_type -> internal.broker.localpb.StatusRequest
+	66,  // 107: internal.broker.localpb.Local.UpdateStatus:input_type -> internal.broker.localpb.UpdateStatusRequest
+	69,  // 108: internal.broker.localpb.Local.Audit:input_type -> internal.broker.localpb.AuditRequest
+	81,  // 109: internal.broker.localpb.Local.Transfer:input_type -> internal.broker.localpb.TransferUp
+	95,  // 110: internal.broker.localpb.Local.GetFilePolicy:input_type -> internal.broker.localpb.FilePolicyRequest
+	97,  // 111: internal.broker.localpb.Local.ReportFileEvent:input_type -> internal.broker.localpb.FileEventRequest
+	17,  // 112: internal.broker.localpb.Local.Hello:output_type -> internal.broker.localpb.HelloResponse
+	25,  // 113: internal.broker.localpb.Local.RegisterAgent:output_type -> internal.broker.localpb.AgentDown
+	19,  // 114: internal.broker.localpb.Local.Register:output_type -> internal.broker.localpb.RegisterResponse
+	31,  // 115: internal.broker.localpb.Local.ListAgents:output_type -> internal.broker.localpb.ListAgentsResponse
+	34,  // 116: internal.broker.localpb.Local.Send:output_type -> internal.broker.localpb.SendResponse
+	36,  // 117: internal.broker.localpb.Local.JoinTopic:output_type -> internal.broker.localpb.JoinTopicResponse
+	38,  // 118: internal.broker.localpb.Local.LeaveTopic:output_type -> internal.broker.localpb.LeaveTopicResponse
+	40,  // 119: internal.broker.localpb.Local.ListTopics:output_type -> internal.broker.localpb.ListTopicsResponse
+	43,  // 120: internal.broker.localpb.Local.ListBrokers:output_type -> internal.broker.localpb.ListBrokersResponse
+	51,  // 121: internal.broker.localpb.Local.Connect:output_type -> internal.broker.localpb.ConnectResponse
+	53,  // 122: internal.broker.localpb.Local.Disconnect:output_type -> internal.broker.localpb.DisconnectResponse
+	55,  // 123: internal.broker.localpb.Local.CreatePairingKey:output_type -> internal.broker.localpb.CreatePairingKeyResponse
+	57,  // 124: internal.broker.localpb.Local.GetConfig:output_type -> internal.broker.localpb.GetConfigResponse
+	62,  // 125: internal.broker.localpb.Local.SetConfig:output_type -> internal.broker.localpb.SetConfigResponse
+	64,  // 126: internal.broker.localpb.Local.Status:output_type -> internal.broker.localpb.StatusResponse
+	67,  // 127: internal.broker.localpb.Local.UpdateStatus:output_type -> internal.broker.localpb.UpdateStatusResponse
+	70,  // 128: internal.broker.localpb.Local.Audit:output_type -> internal.broker.localpb.AuditEvent
+	83,  // 129: internal.broker.localpb.Local.Transfer:output_type -> internal.broker.localpb.TransferDown
+	96,  // 130: internal.broker.localpb.Local.GetFilePolicy:output_type -> internal.broker.localpb.FilePolicy
+	98,  // 131: internal.broker.localpb.Local.ReportFileEvent:output_type -> internal.broker.localpb.FileEventResponse
+	112, // [112:132] is the sub-list for method output_type
+	92,  // [92:112] is the sub-list for method input_type
+	92,  // [92:92] is the sub-list for extension type_name
+	92,  // [92:92] is the sub-list for extension extendee
+	0,   // [0:92] is the sub-list for field type_name
 }
 
 func init() { file_pkg_peers_localpb_local_proto_init() }
@@ -5632,13 +7998,42 @@ func file_pkg_peers_localpb_local_proto_init() {
 		(*ConfigValue_StringListValue)(nil),
 		(*ConfigValue_SecretIsSet)(nil),
 	}
+	file_pkg_peers_localpb_local_proto_msgTypes[58].OneofWrappers = []any{
+		(*FileMessage_Offer)(nil),
+		(*FileMessage_Accept)(nil),
+		(*FileMessage_Decline)(nil),
+		(*FileMessage_Content)(nil),
+		(*FileMessage_Result)(nil),
+	}
+	file_pkg_peers_localpb_local_proto_msgTypes[65].OneofWrappers = []any{
+		(*TransferUp_Open)(nil),
+		(*TransferUp_Record)(nil),
+	}
+	file_pkg_peers_localpb_local_proto_msgTypes[67].OneofWrappers = []any{
+		(*TransferDown_Opened)(nil),
+		(*TransferDown_Record)(nil),
+	}
+	file_pkg_peers_localpb_local_proto_msgTypes[69].OneofWrappers = []any{
+		(*TransferRecord_Start)(nil),
+		(*TransferRecord_Ready)(nil),
+		(*TransferRecord_Sealed)(nil),
+		(*TransferRecord_Abort)(nil),
+	}
+	file_pkg_peers_localpb_local_proto_msgTypes[73].OneofWrappers = []any{
+		(*SealedBody_Data)(nil),
+		(*SealedBody_Ack)(nil),
+		(*SealedBody_End)(nil),
+		(*SealedBody_Done)(nil),
+		(*SealedBody_Abort)(nil),
+		(*SealedBody_Resume)(nil),
+	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_pkg_peers_localpb_local_proto_rawDesc), len(file_pkg_peers_localpb_local_proto_rawDesc)),
-			NumEnums:      15,
-			NumMessages:   58,
+			NumEnums:      16,
+			NumMessages:   85,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

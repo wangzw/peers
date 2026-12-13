@@ -26,6 +26,12 @@ service Local {
   rpc Status(StatusRequest) returns (StatusResponse);
   rpc UpdateStatus(UpdateStatusRequest) returns (UpdateStatusResponse);
   rpc Audit(AuditRequest) returns (stream AuditEvent);
+  // buf:lint:ignore RPC_REQUEST_STANDARD_NAME
+  rpc Transfer(stream TransferUp) returns (stream TransferDown);
+  // buf:lint:ignore RPC_REQUEST_STANDARD_NAME
+  rpc GetFilePolicy(FilePolicyRequest) returns (FilePolicy);
+  // buf:lint:ignore RPC_REQUEST_STANDARD_NAME
+  rpc ReportFileEvent(FileEventRequest) returns (FileEventResponse);
 }
 
 message HelloRequest {
@@ -126,6 +132,15 @@ message Delivery {
   string text = 4;
   // time_limit_ms is the time within which the report must arrive.
   uint32 time_limit_ms = 5;
+  // file is a file message, one of the offer, accept, decline, content and
+  // result kinds; text is then empty.
+  FileMessage file = 6;
+  // sender_unique_address is the sender's unique address, with its Broker's
+  // full 64-digit fingerprint; set on a file message.
+  string sender_unique_address = 7;
+  // sender_allowed is set on an offer: whether files.accept_from admits the
+  // sender.
+  bool sender_allowed = 8;
 }
 
 message RegistrationComplete {
@@ -214,6 +229,9 @@ message SendRequest {
   // unique address name [ref]@fingerprint, or a sender field name@alias#fingerprint.
   string to_address = 2;
   string message = 3;
+  // file is a file message, exclusive with message; the Broker refuses a
+  // request with both or neither set with invalid_argument.
+  FileMessage file = 4;
 }
 
 message SendResponse {}
@@ -565,6 +583,9 @@ message StatusResponse {
   // ignored because relay entries are read only from relays.yaml; empty when
   // there is none.
   string ignored_relays_section = 14;
+  // file_security_events counts the file security events the Broker saw in the
+  // last 24 hours, over every account or over the caller's account only.
+  FileSecurityEvents file_security_events = 15;
 }
 
 // DegradedState describes why a Broker started with --allow-degraded is not
@@ -627,6 +648,8 @@ message AuditEvent {
   ConfigValue new_value = 8;
   uint64 count = 9;
   string detail = 10;
+  // target is the local agent a peer's file event named; unset when none.
+  TargetRef target = 11;
 }
 
 enum AuditEventKind {
@@ -649,6 +672,20 @@ enum AuditEventKind {
   AUDIT_EVENT_KIND_UPDATE_FAILED = 14;
   AUDIT_EVENT_KIND_ADDRESS_LIST_REFUSED = 15;
   AUDIT_EVENT_KIND_CARD_INVALID = 16;
+  // AUDIT_EVENT_KIND_FILE_TOKEN_REJECTED records a receive token the receiver
+  // rejected.
+  AUDIT_EVENT_KIND_FILE_TOKEN_REJECTED = 17;
+  // AUDIT_EVENT_KIND_FILE_CONTENT_MISMATCH records file content that differed
+  // from what its offer or token recorded.
+  AUDIT_EVENT_KIND_FILE_CONTENT_MISMATCH = 18;
+  // AUDIT_EVENT_KIND_FILE_SEND_REFUSED records a file an agent refused to send.
+  AUDIT_EVENT_KIND_FILE_SEND_REFUSED = 19;
+  // AUDIT_EVENT_KIND_FILE_WRITE_REFUSED records a received file an agent
+  // refused to write.
+  AUDIT_EVENT_KIND_FILE_WRITE_REFUSED = 20;
+  // AUDIT_EVENT_KIND_FILE_TRANSFER_REFUSED records a file message or
+  // file-transfer connection the Broker refused.
+  AUDIT_EVENT_KIND_FILE_TRANSFER_REFUSED = 21;
 }
 
 message PeerRef {
@@ -689,6 +726,16 @@ enum ErrorCode {
   // the relay, for the reason relay_reason names, or that named a relay this
   // Broker has stopped using.
   ERROR_CODE_RELAY_FAILED = 20;
+  // ERROR_CODE_CONNECTION_LOST answers a call whose file-transfer connection or
+  // other stream ended, or idled past its limit.
+  ERROR_CODE_CONNECTION_LOST = 21;
+  // ERROR_CODE_REFUSED answers a call the Broker or the other side refused for
+  // want of a matching offer, or a Reject with refused; the caller must not
+  // retry.
+  ERROR_CODE_REFUSED = 22;
+  // ERROR_CODE_BUSY answers a call refused because a file-transfer limit is
+  // reached; the caller may retry.
+  ERROR_CODE_BUSY = 23;
 }
 
 // RelayFailureReason names why a pairing through a relay failed at the relay.
@@ -729,4 +776,319 @@ message ErrorDetail {
 message AdvertisedAddress {
   string kind = 1;
   string addr = 2;
+}
+
+// FileMessage is one file-transfer message carried in an A2A data part; the
+// Broker maps its members one to one. offer_id is common to every kind.
+message FileMessage {
+  // offer_id is a random version 4 UUID in canonical lowercase form.
+  string offer_id = 1;
+  // kind is the offer, accept, decline, content or result this message is.
+  oneof kind {
+    // offer is the sender's file description.
+    FileOffer offer = 2;
+    // accept is the receiver's acceptance.
+    FileAccept accept = 3;
+    // decline is the receiver's refusal.
+    FileDecline decline = 4;
+    // content is an inline file's bytes.
+    FileContent content = 5;
+    // result is the outcome of the transfer.
+    FileResult result = 6;
+  }
+}
+
+// FileOffer is the sender's description of the file it offers. It carries no
+// URL: the sending Broker builds peers-file://<fingerprint>/<offer_id>.
+message FileOffer {
+  // path is the given path made absolute, links not resolved, at most 4096
+  // bytes.
+  string path = 1;
+  // path_bytes holds the exact bytes when path is not UTF-8.
+  bytes path_bytes = 2;
+  // real_path is the path of the open descriptor, at most 4096 bytes.
+  string real_path = 3;
+  // real_path_bytes holds the exact bytes when real_path is not UTF-8.
+  bytes real_path_bytes = 4;
+  // name is one path component, at most 255 bytes, the base name of path.
+  string name = 5;
+  // name_bytes holds the exact bytes when name is not UTF-8.
+  bytes name_bytes = 6;
+  // path_type is "file" or "symlink".
+  string path_type = 7;
+  // size is 0 to 2^53-1.
+  uint64 size = 8;
+  // sha256 is 64 lowercase hexadecimal digits.
+  string sha256 = 9;
+  // mode is 0 to 07777.
+  uint32 mode = 10;
+  // owner is the file's owner.
+  FileOwner owner = 11;
+  // modified is the modification time as an RFC 3339 string in UTC.
+  string modified = 12;
+  // delivery is "inline" exactly when size <= 750000, else "channel".
+  string delivery = 13;
+  // key is the sender's X25519 public key, 32 bytes, channel delivery only.
+  bytes key = 14;
+  // expires_in_ms is the sender's files.offer_lifetime in milliseconds.
+  uint64 expires_in_ms = 15;
+  // note is the sender's note, at most 4096 bytes, empty when none.
+  string note = 16;
+  // media_type is type/subtype, at most 127 bytes; the Broker puts it in the
+  // file part.
+  string media_type = 17;
+}
+
+// FileOwner is the owner of an offered file.
+message FileOwner {
+  // uid is the owner's numeric user id.
+  uint32 uid = 1;
+  // name is the owner's account name, at most 256 bytes, empty when the lookup
+  // fails.
+  string name = 2;
+}
+
+// FileAccept is the receiver's acceptance of an offer.
+message FileAccept {
+  // token is 32 random bytes the receiver issues with the acceptance.
+  bytes token = 1;
+  // key is the receiver's X25519 public key, 32 bytes, channel delivery only.
+  bytes key = 2;
+}
+
+// FileDecline is the receiver's refusal of an offer.
+message FileDecline {
+  // reason is one of declined, sender_not_allowed, quota, no_space, expired,
+  // receiver_gone, policy_unavailable, write_refused, invalid_argument,
+  // not_supported; a decline never carries busy.
+  string reason = 1;
+  // note is a free-text note, at most 4096 bytes.
+  string note = 2;
+}
+
+// FileContent is an inline delivery of a file's bytes.
+message FileContent {
+  // token is the receive token the offer's acceptance issued.
+  bytes token = 1;
+  // raw is exactly the offer's size, at most 750000 bytes.
+  bytes raw = 2;
+  // name is the offer's name, for the file part's filename.
+  string name = 3;
+  // media_type is the offer's media type, for the file part's media_type.
+  string media_type = 4;
+}
+
+// FileResult is the outcome of a transfer, sent by either side.
+message FileResult {
+  // outcome is one of completed, failed, cancelled, expired.
+  string outcome = 1;
+  // reason is one of the closed result reasons, absent on completed and
+  // "expired" exactly when outcome is expired.
+  string reason = 2;
+  // bytes is the number of bytes transferred.
+  uint64 bytes = 3;
+  // security_warning is set with token_rejected, size_mismatch or
+  // checksum_mismatch.
+  bool security_warning = 4;
+}
+
+// TransferUp is one message an adapter sends on a Transfer stream.
+message TransferUp {
+  oneof msg {
+    // open is the first message, and only the first.
+    TransferOpen open = 1;
+    // record is one serialized TransferRecord, at most 65536 + 512 bytes.
+    bytes record = 2;
+  }
+}
+
+// TransferOpen is the first message of a Transfer stream.
+message TransferOpen {
+  // agent_id is the calling agent's ID.
+  string agent_id = 1;
+  // offer_id names the offer this stream carries.
+  string offer_id = 2;
+  // peer_address is the other agent's unique address.
+  string peer_address = 3;
+}
+
+// TransferDown is one message the Broker sends on a Transfer stream.
+message TransferDown {
+  oneof msg {
+    // opened is the first message, once both ends are joined.
+    TransferOpened opened = 1;
+    // record is one opaque transfer record from the other side.
+    bytes record = 2;
+  }
+}
+
+// TransferOpened is the Broker's first message on a joined Transfer stream.
+message TransferOpened {
+  // path is how the file-transfer connection was established.
+  TransferPath path = 1;
+}
+
+// TransferPath names how a file-transfer connection was established.
+enum TransferPath {
+  // The path is not stated.
+  TRANSFER_PATH_UNSPECIFIED = 0;
+  // The connection is direct between the two Brokers.
+  TRANSFER_PATH_DIRECT = 1;
+  // The connection goes through a relay.
+  TRANSFER_PATH_RELAYED = 2;
+  // Both agents are on this Broker, so no link is used.
+  TRANSFER_PATH_LOCAL = 3;
+}
+
+// TransferRecord is one record of a file transfer, sealed or in the clear.
+message TransferRecord {
+  oneof record {
+    // start is the sender's first record, in the clear.
+    TransferStart start = 1;
+    // ready is the receiver's answer, carrying its nonce and first sealed body.
+    TransferReady ready = 2;
+    // sealed is a ChaCha20-Poly1305 sealed SealedBody.
+    bytes sealed = 3;
+    // abort is in the clear, only before the keys exist.
+    TransferAbort abort = 4;
+  }
+}
+
+// TransferStart is the sender's first record of every connection.
+message TransferStart {
+  // offer_id must equal the offer the stream was opened for.
+  string offer_id = 1;
+  // token is the receive token, 32 bytes.
+  bytes token = 2;
+  // nonce is 16 random bytes.
+  bytes nonce = 3;
+}
+
+// TransferReady is the receiver's answer to TransferStart.
+message TransferReady {
+  // nonce is 16 random bytes, in the clear.
+  bytes nonce = 1;
+  // resume is the sealed SealedBody{resume}, the receiver's first sealed body.
+  bytes resume = 2;
+}
+
+// TransferAbort ends a transfer. It travels in the clear in TransferRecord,
+// only before the keys exist, and sealed in SealedBody after them.
+message TransferAbort {
+  // reason is the abort reason.
+  string reason = 1;
+  // detail is at most 256 bytes and is never shown to an agent.
+  string detail = 2;
+}
+
+// SealedBody is one sealed record body, serialized before sealing.
+message SealedBody {
+  oneof body {
+    // data is a block of the file's bytes.
+    TransferData data = 1;
+    // ack acknowledges received bytes.
+    TransferAck ack = 2;
+    // end is the sender's notice that every byte has been sent.
+    TransferEnd end = 3;
+    // done is the receiver's confirmation that the file is complete.
+    TransferDone done = 4;
+    // abort ends the transfer with a reason.
+    TransferAbort abort = 5;
+    // resume asks the sender to resume from an offset.
+    TransferResume resume = 6;
+  }
+}
+
+// TransferData carries a block of a file's bytes.
+message TransferData {
+  // offset is the block's offset in the file.
+  uint64 offset = 1;
+  // data is exactly 65536 bytes unless offset + len = size.
+  bytes data = 2;
+}
+
+// TransferAck acknowledges received bytes.
+message TransferAck {
+  // offset is the number of bytes received so far.
+  uint64 offset = 1;
+}
+
+// TransferEnd marks that the sender has sent every byte of the file.
+message TransferEnd {}
+
+// TransferDone marks the receiver's confirmation that the file is complete.
+message TransferDone {}
+
+// TransferResume asks the sender to resume from an offset.
+message TransferResume {
+  // offset is a multiple of 65536 or equal to size.
+  uint64 offset = 1;
+}
+
+// FilePolicyRequest asks for an agent's file policy.
+message FilePolicyRequest {
+  // agent_id is the calling agent's ID.
+  string agent_id = 1;
+}
+
+// FilePolicy is the files.* values an adapter enforces. It never carries
+// files.accept_from or files.bandwidth.
+message FilePolicy {
+  // receive_dir is the receiving directory; empty means .peers-received under
+  // the adapter's working directory.
+  string receive_dir = 1;
+  // receive_quota_mib is the receiving area's total size limit, 1 to 1048576.
+  uint64 receive_quota_mib = 2;
+  // min_free_mib is the free space kept on the receiving volume, 0 or more.
+  uint64 min_free_mib = 3;
+  // no_write_dirs are the directories files must not be written under,
+  // unexpanded: each is absolute, ~/…, or one path component without /. The
+  // adapter expands ~/.
+  repeated string no_write_dirs = 4;
+  // never_send are the paths files must not be sent from, unexpanded: each is
+  // absolute or ~/….
+  repeated string never_send = 5;
+  // offer_lifetime is how long an offer stays valid.
+  google.protobuf.Duration offer_lifetime = 6;
+  // resume_window is how long a receiver keeps a partial transfer resumable.
+  google.protobuf.Duration resume_window = 7;
+  // stall_timeout is how long a transfer may make no progress.
+  google.protobuf.Duration stall_timeout = 8;
+}
+
+// FileEventRequest reports a file security event an adapter observed.
+message FileEventRequest {
+  // agent_id is the calling agent's ID.
+  string agent_id = 1;
+  // kind is FILE_TOKEN_REJECTED, FILE_CONTENT_MISMATCH, FILE_SEND_REFUSED or
+  // FILE_WRITE_REFUSED.
+  AuditEventKind kind = 2;
+  // offer_id names the offer the event belongs to; empty for
+  // file_send_refused and file_write_refused.
+  string offer_id = 3;
+  // detail is the resolved local path for send and write refusals, at most
+  // 1024 bytes.
+  string detail = 4;
+}
+
+// FileEventResponse is the empty answer to a file event report.
+message FileEventResponse {}
+
+// FileSecurityEvents counts the file security events the Broker saw.
+message FileSecurityEvents {
+  // count is the number of file security events in the window.
+  uint64 count = 1;
+  // since is the start of the last 24 hours, or the Broker's start if later.
+  google.protobuf.Timestamp since = 2;
+  // all_accounts is true when the count covers every account, false when it
+  // covers the caller's account only.
+  bool all_accounts = 3;
+}
+
+// TargetRef names the local agent a peer's action was aimed at.
+message TargetRef {
+  // address is the local agent's unique address.
+  string address = 1;
+  // account is the account that registered the local agent.
+  string account = 2;
 }

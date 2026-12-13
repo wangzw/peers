@@ -82,6 +82,9 @@ func TestRegistrationStreamDescriptor(t *testing.T) {
 					{"sender", 3, protoreflect.StringKind, "", "", false},
 					{"text", 4, protoreflect.StringKind, "", "", false},
 					{"time_limit_ms", 5, protoreflect.Uint32Kind, "", "", false},
+					{"file", 6, protoreflect.MessageKind, "internal.broker.localpb.FileMessage", "", false},
+					{"sender_unique_address", 7, protoreflect.StringKind, "", "", false},
+					{"sender_allowed", 8, protoreflect.BoolKind, "", "", false},
 				},
 			},
 		}
@@ -146,7 +149,9 @@ func TestRegistrationStreamDescriptor(t *testing.T) {
 						if oneof != nil {
 							t.Errorf("%s belongs to oneof %s, want none", want.name, oneof.Name())
 						}
-						if fd.HasPresence() {
+						// A message field has presence in proto3; scalars do not
+						// unless they are explicitly optional.
+						if fd.HasPresence() && want.kind != protoreflect.MessageKind {
 							t.Errorf("%s should not have presence", want.name)
 						}
 					}
@@ -293,6 +298,438 @@ func TestServiceLevelEmbeddedAndBrokerInfoEphemeral(t *testing.T) {
 		}
 		if after.GetEphemeral() {
 			t.Fatal("BrokerInfo without field 13 decoded with GetEphemeral() true")
+		}
+	})
+}
+
+// TestFileTransferDescriptor pins the file-transfer contract of the local
+// interface: the added RPCs, every added message's field numbers and types,
+// oneof membership, the added enum values, and that SendRequest.message stays
+// outside any oneof and ProtocolVersion stays 1.
+func TestFileTransferDescriptor(t *testing.T) {
+	file := File_pkg_peers_localpb_local_proto
+
+	type field struct {
+		name     protoreflect.Name
+		number   protoreflect.FieldNumber
+		kind     protoreflect.Kind
+		typeName protoreflect.FullName
+		oneof    protoreflect.Name
+		list     bool
+	}
+	messages := []struct {
+		message protoreflect.FullName
+		fields  []field
+	}{
+		{
+			"internal.broker.localpb.SendRequest",
+			[]field{
+				{"agent_id", 1, protoreflect.StringKind, "", "", false},
+				{"to_address", 2, protoreflect.StringKind, "", "", false},
+				{"message", 3, protoreflect.StringKind, "", "", false},
+				{"file", 4, protoreflect.MessageKind, "internal.broker.localpb.FileMessage", "", false},
+			},
+		},
+		{
+			"internal.broker.localpb.FileMessage",
+			[]field{
+				{"offer_id", 1, protoreflect.StringKind, "", "", false},
+				{"offer", 2, protoreflect.MessageKind, "internal.broker.localpb.FileOffer", "kind", false},
+				{"accept", 3, protoreflect.MessageKind, "internal.broker.localpb.FileAccept", "kind", false},
+				{"decline", 4, protoreflect.MessageKind, "internal.broker.localpb.FileDecline", "kind", false},
+				{"content", 5, protoreflect.MessageKind, "internal.broker.localpb.FileContent", "kind", false},
+				{"result", 6, protoreflect.MessageKind, "internal.broker.localpb.FileResult", "kind", false},
+			},
+		},
+		{
+			"internal.broker.localpb.FileOffer",
+			[]field{
+				{"path", 1, protoreflect.StringKind, "", "", false},
+				{"path_bytes", 2, protoreflect.BytesKind, "", "", false},
+				{"real_path", 3, protoreflect.StringKind, "", "", false},
+				{"real_path_bytes", 4, protoreflect.BytesKind, "", "", false},
+				{"name", 5, protoreflect.StringKind, "", "", false},
+				{"name_bytes", 6, protoreflect.BytesKind, "", "", false},
+				{"path_type", 7, protoreflect.StringKind, "", "", false},
+				{"size", 8, protoreflect.Uint64Kind, "", "", false},
+				{"sha256", 9, protoreflect.StringKind, "", "", false},
+				{"mode", 10, protoreflect.Uint32Kind, "", "", false},
+				{"owner", 11, protoreflect.MessageKind, "internal.broker.localpb.FileOwner", "", false},
+				{"modified", 12, protoreflect.StringKind, "", "", false},
+				{"delivery", 13, protoreflect.StringKind, "", "", false},
+				{"key", 14, protoreflect.BytesKind, "", "", false},
+				{"expires_in_ms", 15, protoreflect.Uint64Kind, "", "", false},
+				{"note", 16, protoreflect.StringKind, "", "", false},
+				{"media_type", 17, protoreflect.StringKind, "", "", false},
+			},
+		},
+		{
+			"internal.broker.localpb.FileOwner",
+			[]field{
+				{"uid", 1, protoreflect.Uint32Kind, "", "", false},
+				{"name", 2, protoreflect.StringKind, "", "", false},
+			},
+		},
+		{
+			"internal.broker.localpb.FileAccept",
+			[]field{
+				{"token", 1, protoreflect.BytesKind, "", "", false},
+				{"key", 2, protoreflect.BytesKind, "", "", false},
+			},
+		},
+		{
+			"internal.broker.localpb.FileDecline",
+			[]field{
+				{"reason", 1, protoreflect.StringKind, "", "", false},
+				{"note", 2, protoreflect.StringKind, "", "", false},
+			},
+		},
+		{
+			"internal.broker.localpb.FileContent",
+			[]field{
+				{"token", 1, protoreflect.BytesKind, "", "", false},
+				{"raw", 2, protoreflect.BytesKind, "", "", false},
+				{"name", 3, protoreflect.StringKind, "", "", false},
+				{"media_type", 4, protoreflect.StringKind, "", "", false},
+			},
+		},
+		{
+			"internal.broker.localpb.FileResult",
+			[]field{
+				{"outcome", 1, protoreflect.StringKind, "", "", false},
+				{"reason", 2, protoreflect.StringKind, "", "", false},
+				{"bytes", 3, protoreflect.Uint64Kind, "", "", false},
+				{"security_warning", 4, protoreflect.BoolKind, "", "", false},
+			},
+		},
+		{
+			"internal.broker.localpb.TransferUp",
+			[]field{
+				{"open", 1, protoreflect.MessageKind, "internal.broker.localpb.TransferOpen", "msg", false},
+				{"record", 2, protoreflect.BytesKind, "", "msg", false},
+			},
+		},
+		{
+			"internal.broker.localpb.TransferOpen",
+			[]field{
+				{"agent_id", 1, protoreflect.StringKind, "", "", false},
+				{"offer_id", 2, protoreflect.StringKind, "", "", false},
+				{"peer_address", 3, protoreflect.StringKind, "", "", false},
+			},
+		},
+		{
+			"internal.broker.localpb.TransferDown",
+			[]field{
+				{"opened", 1, protoreflect.MessageKind, "internal.broker.localpb.TransferOpened", "msg", false},
+				{"record", 2, protoreflect.BytesKind, "", "msg", false},
+			},
+		},
+		{
+			"internal.broker.localpb.TransferOpened",
+			[]field{
+				{"path", 1, protoreflect.EnumKind, "internal.broker.localpb.TransferPath", "", false},
+			},
+		},
+		{
+			"internal.broker.localpb.TransferRecord",
+			[]field{
+				{"start", 1, protoreflect.MessageKind, "internal.broker.localpb.TransferStart", "record", false},
+				{"ready", 2, protoreflect.MessageKind, "internal.broker.localpb.TransferReady", "record", false},
+				{"sealed", 3, protoreflect.BytesKind, "", "record", false},
+				{"abort", 4, protoreflect.MessageKind, "internal.broker.localpb.TransferAbort", "record", false},
+			},
+		},
+		{
+			"internal.broker.localpb.TransferStart",
+			[]field{
+				{"offer_id", 1, protoreflect.StringKind, "", "", false},
+				{"token", 2, protoreflect.BytesKind, "", "", false},
+				{"nonce", 3, protoreflect.BytesKind, "", "", false},
+			},
+		},
+		{
+			"internal.broker.localpb.TransferReady",
+			[]field{
+				{"nonce", 1, protoreflect.BytesKind, "", "", false},
+				{"resume", 2, protoreflect.BytesKind, "", "", false},
+			},
+		},
+		{
+			"internal.broker.localpb.TransferAbort",
+			[]field{
+				{"reason", 1, protoreflect.StringKind, "", "", false},
+				{"detail", 2, protoreflect.StringKind, "", "", false},
+			},
+		},
+		{
+			"internal.broker.localpb.SealedBody",
+			[]field{
+				{"data", 1, protoreflect.MessageKind, "internal.broker.localpb.TransferData", "body", false},
+				{"ack", 2, protoreflect.MessageKind, "internal.broker.localpb.TransferAck", "body", false},
+				{"end", 3, protoreflect.MessageKind, "internal.broker.localpb.TransferEnd", "body", false},
+				{"done", 4, protoreflect.MessageKind, "internal.broker.localpb.TransferDone", "body", false},
+				{"abort", 5, protoreflect.MessageKind, "internal.broker.localpb.TransferAbort", "body", false},
+				{"resume", 6, protoreflect.MessageKind, "internal.broker.localpb.TransferResume", "body", false},
+			},
+		},
+		{
+			"internal.broker.localpb.TransferData",
+			[]field{
+				{"offset", 1, protoreflect.Uint64Kind, "", "", false},
+				{"data", 2, protoreflect.BytesKind, "", "", false},
+			},
+		},
+		{
+			"internal.broker.localpb.TransferAck",
+			[]field{
+				{"offset", 1, protoreflect.Uint64Kind, "", "", false},
+			},
+		},
+		{
+			"internal.broker.localpb.TransferEnd",
+			nil,
+		},
+		{
+			"internal.broker.localpb.TransferDone",
+			nil,
+		},
+		{
+			"internal.broker.localpb.TransferResume",
+			[]field{
+				{"offset", 1, protoreflect.Uint64Kind, "", "", false},
+			},
+		},
+		{
+			"internal.broker.localpb.FilePolicyRequest",
+			[]field{
+				{"agent_id", 1, protoreflect.StringKind, "", "", false},
+			},
+		},
+		{
+			"internal.broker.localpb.FilePolicy",
+			[]field{
+				{"receive_dir", 1, protoreflect.StringKind, "", "", false},
+				{"receive_quota_mib", 2, protoreflect.Uint64Kind, "", "", false},
+				{"min_free_mib", 3, protoreflect.Uint64Kind, "", "", false},
+				{"no_write_dirs", 4, protoreflect.StringKind, "", "", true},
+				{"never_send", 5, protoreflect.StringKind, "", "", true},
+				{"offer_lifetime", 6, protoreflect.MessageKind, "google.protobuf.Duration", "", false},
+				{"resume_window", 7, protoreflect.MessageKind, "google.protobuf.Duration", "", false},
+				{"stall_timeout", 8, protoreflect.MessageKind, "google.protobuf.Duration", "", false},
+			},
+		},
+		{
+			"internal.broker.localpb.FileEventRequest",
+			[]field{
+				{"agent_id", 1, protoreflect.StringKind, "", "", false},
+				{"kind", 2, protoreflect.EnumKind, "internal.broker.localpb.AuditEventKind", "", false},
+				{"offer_id", 3, protoreflect.StringKind, "", "", false},
+				{"detail", 4, protoreflect.StringKind, "", "", false},
+			},
+		},
+		{
+			"internal.broker.localpb.FileEventResponse",
+			nil,
+		},
+		{
+			"internal.broker.localpb.FileSecurityEvents",
+			[]field{
+				{"count", 1, protoreflect.Uint64Kind, "", "", false},
+				{"since", 2, protoreflect.MessageKind, "google.protobuf.Timestamp", "", false},
+				{"all_accounts", 3, protoreflect.BoolKind, "", "", false},
+			},
+		},
+		{
+			"internal.broker.localpb.TargetRef",
+			[]field{
+				{"address", 1, protoreflect.StringKind, "", "", false},
+				{"account", 2, protoreflect.StringKind, "", "", false},
+			},
+		},
+	}
+
+	for _, tc := range messages {
+		t.Run(string(tc.message.Name()), func(t *testing.T) {
+			md := file.Messages().ByName(tc.message.Name())
+			if md == nil {
+				t.Fatalf("message %s not found", tc.message)
+			}
+			fields := md.Fields()
+			if got, want := fields.Len(), len(tc.fields); got != want {
+				t.Fatalf("field count = %d, want %d", got, want)
+			}
+			for _, want := range tc.fields {
+				fd := fields.ByName(want.name)
+				if fd == nil {
+					t.Errorf("field %s not found", want.name)
+					continue
+				}
+				if got := fd.Number(); got != want.number {
+					t.Errorf("%s number = %d, want %d", want.name, got, want.number)
+				}
+				if got := fd.Kind(); got != want.kind {
+					t.Errorf("%s kind = %s, want %s", want.name, got, want.kind)
+				}
+				if got := fd.IsList(); got != want.list {
+					t.Errorf("%s IsList = %v, want %v", want.name, got, want.list)
+				}
+				switch want.kind {
+				case protoreflect.MessageKind:
+					if got := fd.Message().FullName(); got != want.typeName {
+						t.Errorf("%s message type = %s, want %s", want.name, got, want.typeName)
+					}
+				case protoreflect.EnumKind:
+					if got := fd.Enum().FullName(); got != want.typeName {
+						t.Errorf("%s enum type = %s, want %s", want.name, got, want.typeName)
+					}
+				}
+				oneof := fd.ContainingOneof()
+				switch {
+				case want.oneof != "":
+					if oneof == nil || oneof.IsSynthetic() || oneof.Name() != want.oneof {
+						t.Errorf("%s oneof = %v, want %s", want.name, oneof, want.oneof)
+					}
+				default:
+					if oneof != nil {
+						t.Errorf("%s belongs to oneof %s, want none", want.name, oneof.Name())
+					}
+				}
+			}
+		})
+	}
+
+	t.Run("added_fields_on_existing_messages", func(t *testing.T) {
+		cases := []struct {
+			message  protoreflect.FullName
+			name     protoreflect.Name
+			number   protoreflect.FieldNumber
+			typeName protoreflect.FullName
+		}{
+			{"internal.broker.localpb.StatusResponse", "file_security_events", 15, "internal.broker.localpb.FileSecurityEvents"},
+			{"internal.broker.localpb.AuditEvent", "target", 11, "internal.broker.localpb.TargetRef"},
+		}
+		for _, c := range cases {
+			md := file.Messages().ByName(c.message.Name())
+			if md == nil {
+				t.Fatalf("message %s not found", c.message)
+			}
+			fd := md.Fields().ByName(c.name)
+			if fd == nil {
+				t.Errorf("%s.%s not found", c.message.Name(), c.name)
+				continue
+			}
+			if got := fd.Number(); got != c.number {
+				t.Errorf("%s.%s number = %d, want %d", c.message.Name(), c.name, got, c.number)
+			}
+			if got := fd.Kind(); got != protoreflect.MessageKind {
+				t.Errorf("%s.%s kind = %s, want message", c.message.Name(), c.name, got)
+			}
+			if got := fd.Message().FullName(); got != c.typeName {
+				t.Errorf("%s.%s type = %s, want %s", c.message.Name(), c.name, got, c.typeName)
+			}
+		}
+	})
+
+	t.Run("send_message_outside_oneof", func(t *testing.T) {
+		fd := (&SendRequest{}).ProtoReflect().Descriptor().Fields().ByName("message")
+		if fd == nil {
+			t.Fatal("SendRequest.message not found")
+		}
+		if oneof := fd.ContainingOneof(); oneof != nil {
+			t.Fatalf("SendRequest.message belongs to oneof %s, want none", oneof.Name())
+		}
+	})
+
+	enums := []struct {
+		name   protoreflect.Name
+		values map[protoreflect.Name]protoreflect.EnumNumber
+	}{
+		{
+			"AuditEventKind",
+			map[protoreflect.Name]protoreflect.EnumNumber{
+				"AUDIT_EVENT_KIND_FILE_TOKEN_REJECTED":   17,
+				"AUDIT_EVENT_KIND_FILE_CONTENT_MISMATCH": 18,
+				"AUDIT_EVENT_KIND_FILE_SEND_REFUSED":     19,
+				"AUDIT_EVENT_KIND_FILE_WRITE_REFUSED":    20,
+				"AUDIT_EVENT_KIND_FILE_TRANSFER_REFUSED": 21,
+			},
+		},
+		{
+			"ErrorCode",
+			map[protoreflect.Name]protoreflect.EnumNumber{
+				"ERROR_CODE_CONNECTION_LOST": 21,
+				"ERROR_CODE_REFUSED":         22,
+				"ERROR_CODE_BUSY":            23,
+			},
+		},
+		{
+			"TransferPath",
+			map[protoreflect.Name]protoreflect.EnumNumber{
+				"TRANSFER_PATH_UNSPECIFIED": 0,
+				"TRANSFER_PATH_DIRECT":      1,
+				"TRANSFER_PATH_RELAYED":     2,
+				"TRANSFER_PATH_LOCAL":       3,
+			},
+		},
+	}
+	for _, tc := range enums {
+		t.Run(string(tc.name), func(t *testing.T) {
+			ed := file.Enums().ByName(tc.name)
+			if ed == nil {
+				t.Fatalf("enum %s not found", tc.name)
+			}
+			for name, number := range tc.values {
+				vd := ed.Values().ByName(name)
+				if vd == nil {
+					t.Errorf("enum value %s not found", name)
+					continue
+				}
+				if got := vd.Number(); got != number {
+					t.Errorf("%s number = %d, want %d", name, got, number)
+				}
+			}
+		})
+	}
+
+	t.Run("methods", func(t *testing.T) {
+		svc := file.Services().ByName("Local")
+		if svc == nil {
+			t.Fatal("service Local not found")
+		}
+		cases := []struct {
+			method        protoreflect.Name
+			client        bool
+			server        bool
+			input, output protoreflect.FullName
+		}{
+			{"Transfer", true, true, "internal.broker.localpb.TransferUp", "internal.broker.localpb.TransferDown"},
+			{"GetFilePolicy", false, false, "internal.broker.localpb.FilePolicyRequest", "internal.broker.localpb.FilePolicy"},
+			{"ReportFileEvent", false, false, "internal.broker.localpb.FileEventRequest", "internal.broker.localpb.FileEventResponse"},
+		}
+		for _, c := range cases {
+			md := svc.Methods().ByName(c.method)
+			if md == nil {
+				t.Errorf("method %s not found", c.method)
+				continue
+			}
+			if got := md.IsStreamingClient(); got != c.client {
+				t.Errorf("%s IsStreamingClient = %v, want %v", c.method, got, c.client)
+			}
+			if got := md.IsStreamingServer(); got != c.server {
+				t.Errorf("%s IsStreamingServer = %v, want %v", c.method, got, c.server)
+			}
+			if got := md.Input().FullName(); got != c.input {
+				t.Errorf("%s input = %s, want %s", c.method, got, c.input)
+			}
+			if got := md.Output().FullName(); got != c.output {
+				t.Errorf("%s output = %s, want %s", c.method, got, c.output)
+			}
+		}
+	})
+
+	t.Run("protocol_version", func(t *testing.T) {
+		if ProtocolVersion != 1 {
+			t.Fatalf("ProtocolVersion = %d, want 1", ProtocolVersion)
 		}
 	})
 }

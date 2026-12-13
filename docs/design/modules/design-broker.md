@@ -157,7 +157,7 @@ The status and listing messages carry the following; field numbers continue the 
 | `TransferDown` | a `oneof` of `TransferOpened{TransferPath path}`, the first message, with `TransferPath` `direct`, `relayed` or `local`, and `bytes record` |
 | `FilePolicyRequest`, `FilePolicy` | `agent_id`; the values of `files.receive_dir`, `files.receive_quota_mib`, `files.min_free_mib`, `files.no_write_dirs`, `files.never_send`, `files.offer_lifetime`, `files.resume_window` and `files.stall_timeout`, lists unexpanded; never `files.accept_from`, which this Broker evaluates, or `files.bandwidth`, which it enforces |
 | `FileEventRequest` | `agent_id`, `kind` (one of `AuditEventKind`'s file kinds), `offer_id`, `detail` |
-| `StatusResponse` | adds `file_security_events{count, since}` for the last 24 hours |
+| `StatusResponse` | adds `file_security_events{count, since, all_accounts}` for the last 24 hours, `all_accounts` true when the count covers every account and false when it covers the caller's account only |
 | `AuditEventKind` | adds `FILE_TOKEN_REJECTED`, `FILE_CONTENT_MISMATCH`, `FILE_SEND_REFUSED`, `FILE_WRITE_REFUSED` and `FILE_TRANSFER_REFUSED`, numbered from 17 |
 
 `ErrorCode` also carries `broker_offline` and `broker_degraded`, both mapped to gRPC `FailedPrecondition`. `StatusResponse.degraded` gives the degree (`local_only` or `diagnostics_only`), step, reason and fix hint. `ListBrokersResponse` carries `local`, holding `offline` and `degraded` (the latter with level, step, reason and fix), from which `list_brokers` reports this Broker's offline and degraded state. A reply must carry `local`: its absence is a protocol-violating response, and `list_brokers` returns an error.
