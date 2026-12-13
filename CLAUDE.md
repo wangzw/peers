@@ -91,13 +91,14 @@ Supplements the `commit-convention` skill.
 
 ### Scopes
 
-- a module name, such as `broker`, `link` or `relayaddr`: the module's package, a Go package under `internal/` or `pkg/`, and its design document `docs/design/modules/design-<module>.md`, or `docs/design/modules/<module>/design-<module>.md` for a module whose documents sit in a subdirectory of their own. The module table in `docs/design/README.md` defines which modules exist. A module's name is its package's name, except `relayserver`, the relay engine `pkg/relay`, whose package name `relay` the module `relay` (`internal/relay`) already holds, and `sdk`, the Go SDK `pkg/peers`, whose package name `peers` no other module holds and whose design document is `docs/design/modules/sdk/design-sdk.md`. The Python and TypeScript SDKs are the `sdk-python` and `sdk-typescript` sub-modules of `sdk`, listed in `docs/design/modules/sdk/README.md`, and take the scopes `sdk-python` and `sdk-typescript` below.
+- a module name, such as `broker`, `link` or `relayaddr`: the module's package, a Go package under `internal/` or `pkg/`, and its design document `docs/design/modules/design-<module>.md`, or `docs/design/modules/<module>/design-<module>.md` for a module whose documents sit in a subdirectory of their own. The module table in `docs/design/README.md` defines which modules exist. A module's name is its package's name, except `relayserver`, the relay engine `pkg/relay`, whose package name `relay` the module `relay` (`internal/relay`) already holds, and `sdk`, the Go SDK `pkg/peers`, whose package name `peers` no other module holds and whose design document is `docs/design/modules/sdk/design-sdk.md`. The Python and TypeScript SDKs are the `sdk-python` and `sdk-typescript` sub-modules of `sdk`, and its file-transfer engine is the `sdk-transfer` sub-module; all three are listed in `docs/design/modules/sdk/README.md` and take the scopes of the same names below.
 - `cmd`: `cmd/peers`, the entry point and the command wiring that belongs to no module
 - `e2e`: `test/e2e/`, the end-to-end tests and their container topologies
 - `realsession`: `test/realsession/`, the probes that run real Claude Code sessions, and their workflow `.github/workflows/real-session.yml`
 - `realagent`: `test/realagent/`, the tests that run real agent programs against a stub model, and their workflow `.github/workflows/realagent.yml`
 - `sdk-python`: `sdk/python/`, the Python SDK, and its design document `docs/design/modules/sdk/design-sdk-python.md`
 - `sdk-typescript`: `sdk/typescript/`, the TypeScript SDK, and `docs/design/modules/sdk/design-sdk-typescript.md`
+- `sdk-transfer`: `pkg/peers/internal/transfer`, the Go SDK's file-transfer engine, and its design document `docs/design/modules/sdk/design-sdk-transfer.md`
 - `conformance`: `test/conformance/`, the conformance suite and its drivers, and `docs/design/modules/sdk/design-sdk-conformance.md`
 - `site`: `docs/site/`, the project website, and its workflow `.github/workflows/site.yml`
 - `deps`: vendored source under `third_party/` and dependency versions

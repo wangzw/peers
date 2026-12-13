@@ -10,6 +10,7 @@ The SDK is the adapter runtime a program outside this repository uses to become 
 | [sdk-python](design-sdk-python.md) | the Python SDK at `sdk/python` |
 | [sdk-typescript](design-sdk-typescript.md) | the TypeScript SDK for Node.js at `sdk/typescript`, with its native addon |
 | [sdk-conformance](design-sdk-conformance.md) | the conformance suite at `test/conformance`, its drivers (per-language programs that speak its line protocol) and that protocol |
+| [sdk-transfer](design-sdk-transfer.md) | the file-transfer engine at `pkg/peers/internal/transfer`, and the contract between two adapters that every language follows |
 
 ## Implementation Status
 
@@ -18,3 +19,4 @@ The SDK is the adapter runtime a program outside this repository uses to become 
 | [sdk-python](design-sdk-python.md) | Implemented |
 | [sdk-typescript](design-sdk-typescript.md) | Implemented |
 | [sdk-conformance](design-sdk-conformance.md) | Implemented |
+| [sdk-transfer](design-sdk-transfer.md) | Not implemented |

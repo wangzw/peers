@@ -14,8 +14,9 @@ On a first read, take State at a Glance under Core Data Structures, then the Wor
 - Stop registering at and dialing through a relay that rejects the relay API key on any request or on the registration stream, or that supersedes the registration the Broker currently uses, whatever the entry's registration setting; ignore a supersession notice on a stream the record no longer uses; resume when that relay's entry changes or the Broker restarts (`REQ-relay-034`, `REQ-relay-036`, `REQ-relay-050`, `REQ-relay-100`).
 - Report each configured relay's relay state, exactly one of `registered`, `registering`, `registration failed` and `registration off`, and its detail: the latest registration failure with the waiting text, the stop, or for a relay with registration off the latest dial failure and whether dialing has stopped (`REQ-broker-discovery-020` to `REQ-broker-discovery-025`).
 - Keep the latest dial to this Broker that a relay reports refusing at the relay user's limit as a notice naming the time and the limit, for one hour (`REQ-broker-config-137`).
-- Dial a rendezvous id through a configured relay and return the data connection, or a failure naming one of the reasons of `REQ-relay-016` that arise at the relay; fail without connecting when no entry names the relay, when the record is stopped, or while a wait the relay stated for a dial or a rendezvous id is running (`REQ-relay-016`, `REQ-relay-053`, `REQ-relay-056` to `REQ-relay-058`).
-- Accept each [dial notification](../../glossary.md) on the current registration stream within the budgets per [dialer tag](../../glossary.md) and per record, decline it `busy` or `unsupported_protocol` when a budget is full or no data-plane protocol is usable, and hand the opened data connection to `link` (`REQ-relay-005`, `REQ-relay-075`, `REQ-broker-pairing-043`).
+- Dial a rendezvous id through a configured relay with the [connection type](../../glossary.md) the caller names, `link` or `file`, and return the data connection, or a failure naming one of the reasons of `REQ-relay-016` that arise at the relay; fail without connecting when no entry names the relay, when the record is stopped, or while a wait the relay stated for a dial or a rendezvous id is running (`REQ-relay-016`, `REQ-relay-053`, `REQ-relay-056` to `REQ-relay-058`).
+- Accept each [dial notification](../../glossary.md) on the current registration stream within the budgets per [dialer tag](../../glossary.md) and per record, decline it `busy` or `unsupported_protocol` when a budget is full or no data-plane protocol is usable, and hand the opened data connection to `link` with the connection type the dial event carries (`REQ-relay-005`, `REQ-relay-075`, `REQ-broker-pairing-043`).
+- Count this Broker's relayed connections of connection type `file` per relay, dialed and accepted together across all peers, an accepted one only once `link` has authenticated the peer and admits it, and refuse a `file` dial, decline a `file` dial notification and refuse an admission beyond half of the relayed-connection limit the relay reports for this Broker's relay user, so that file transfers never take the relay slots a link needs to come back and unauthenticated dials cannot hold the cap (`REQ-file-transfer-041`, `REQ-relay-135`).
 - Check every value a relay sends against its fixed form before showing, logging or using it, name a value that fails and never its content, and never follow a redirect (`REQ-relay-107`).
 - Report a relay that names a canonical address other than the entry's at `GET /me` as still usable for dialing and stop registration at it until the entry changes (`REQ-relay-080`).
 - Report whether any relay registration is held, which decides whether a Broker that does not listen can create a pairing key (`REQ-broker-pairing-036`, `REQ-broker-pairing-041`).
@@ -45,7 +46,7 @@ func New(opts Options) (*Client, error)
 type Options struct {
     Identity     Identity             // broker adapts *pairing.Pairing to it
     Settings     Settings             // config's relay entries and link timings
-    OnAccepted   func(conn net.Conn)  // receives each accepted data connection; broker wires link.AcceptRelayed
+    OnAccepted   func(conn net.Conn, purpose Purpose) // receives each accepted data connection and its purpose; broker wires link.AcceptRelayed
     RootCAs      *x509.CertPool       // nil: the system roots
     Clock        Clock                // nil: the real clock
     Rand         *rand.Rand           // nil: seeded from the operating system; the source of wait offsets
@@ -83,9 +84,12 @@ The `Clock` is the time source of every wait and time limit of the client, excep
 ```go
 func (c *Client) Start()
 func (c *Client) Reconfigure(entries []config.RelayEntry)
-func (c *Client) Dial(ctx context.Context, relay, id string) (net.Conn, error)
+func (c *Client) Dial(ctx context.Context, relay, id string, purpose Purpose) (net.Conn, error)
 func (c *Client) Usable(relay string) bool
 func (c *Client) RegisteredSince(relay string) time.Time
+// AdmitFile counts c, an accepted connection of type file, toward its relay's cap on
+// file-transfer connections until c closes; it fails FileConnectionsFull at the cap.
+func (c *Client) AdmitFile(conn net.Conn) error
 func (c *Client) AnyRegistered() bool
 func (c *Client) States() []Status
 func (c *Client) Close()
@@ -111,6 +115,14 @@ type RelayFacts struct {
     Usage                  relayproto.MeUsage
     AsOf                   time.Time
 }
+
+// Purpose is a relayed connection's connection type; the relay applies its per-connection
+// bandwidth by it, and link checks it against the connection's first frame.
+type Purpose = relayproto.Purpose
+const (
+    PurposeLink = relayproto.PurposeLink // a link or a pairing handshake
+    PurposeFile = relayproto.PurposeFile // a file-transfer connection
+)
 
 type State uint8
 const (
@@ -150,6 +162,7 @@ const (
     CannotJoin
     RelayFull
     QuotaExhausted
+    FileConnectionsFull // this Broker's relayed file-transfer connections through the relay are at their cap
 )
 
 type StopCause uint8
@@ -181,7 +194,7 @@ A failed proxy step is an `Unreachable` error whose cause names the step; `Statu
 
 A connection that `Dial` returns or `OnAccepted` receives is a data connection handed out as a `net.Conn` whose bytes are the payload of the WebSocket binary messages. Its `RemoteAddr()` is an `Addr`: `Network()` is `relay`, and `String()` is `relay://<host:port>` for a dialed connection and `relay://<host:port>#<dialer tag>` for an accepted one (`REQ-broker-pairing-043`). The `#` keeps an accepted connection's remote address apart from a relay address, which never contains one. A close frame from the relay makes `Read` return a `*CloseError` with the code and, when it is the protocol's reason for that code, the reason string.
 
-`link` uses the client through its interface `link.RelayDialer`, which `*Client` satisfies with `Dial`, `Usable` and `RegisteredSince`; `link` reads `RegisteredSince` to tell whether it already held a registration at a relay when a relayed dial was interrupted. When a dial fails with a `UserLimit` error, `link` records the error's `LimitName()`, not `Limit`, so the peer status detail names the limit as `Error()` does. `pairing` uses `AnyRegistered` through a function `broker` installs. `broker` builds each relay's row of the Relays table and the `relays` item of `list_brokers` from `States`, maps an `*Error` from a pairing to its relay failure reason with the message of `Error()`, and wires `OnAccepted` to `link.AcceptRelayed` and `OnRegistered` to `link.KickRelay`.
+`link` uses the client through its interface `link.RelayDialer`, which `*Client` satisfies with `Dial`, `Usable`, `RegisteredSince` and `AdmitFile`; `link` dials a link or a pairing with `PurposeLink` and a file-transfer connection with `PurposeFile`, and admits an accepted file-transfer connection with `AdmitFile`; `link` reads `RegisteredSince` to tell whether it already held a registration at a relay when a relayed dial was interrupted. When a dial fails with a `UserLimit` error, `link` records the error's `LimitName()`, not `Limit`, so the peer status detail names the limit as `Error()` does. `pairing` uses `AnyRegistered` through a function `broker` installs. `broker` builds each relay's row of the Relays table and the `relays` item of `list_brokers` from `States`, maps an `*Error` from a pairing to its relay failure reason with the message of `Error()`, and wires `OnAccepted` to `link.AcceptRelayed` and `OnRegistered` to `link.KickRelay`.
 
 ## Dependencies
 
@@ -488,7 +501,7 @@ A record resumes only when its entry changes, any field of it, or the Broker res
 
 ### Dialing Through a Relay
 
-`Dial(ctx, relay, id)` finds the record whose entry address equals `relay`, after canonicalizing it. With none, it fails `NoKey` without connecting; when some entry's learned canonical address equals `relay`, the text names that entry and says the addresses must match. A stopped record fails with the stop, without connecting. A record that is shutting down fails `Dial` as a canceled request does, without connecting; a dial in flight when its record shuts down, its entry removed or replaced, or on `Close`, is cancelled and returns that failure. Before the record's dial wait, or the dial wait of this rendezvous id, ends, it fails with the reason that set it, the time left and the wait's end in `DialWaitUntil`, without connecting. Otherwise it sends `POST /v2/dials` with the rendezvous id in lowercase, with a limit of 15 seconds and never beyond `ctx`, validates the answer, chooses the first usable endpoint, and opens the data connection within 15 seconds of the 200, never beyond `ctx`. When no endpoint is usable it opens no data connection and fails as relay unreachable with "no supported data-plane protocol". It never retries; a cancelled context ends the request, which makes the relay drop the dial.
+`Dial(ctx, relay, id)` finds the record whose entry address equals `relay`, after canonicalizing it. With none, it fails `NoKey` without connecting; when some entry's learned canonical address equals `relay`, the text names that entry and says the addresses must match. A stopped record fails with the stop, without connecting. A record that is shutting down fails `Dial` as a canceled request does, without connecting; a dial in flight when its record shuts down, its entry removed or replaced, or on `Close`, is cancelled and returns that failure. Before the record's dial wait, or the dial wait of this rendezvous id, ends, it fails with the reason that set it, the time left and the wait's end in `DialWaitUntil`, without connecting. A `file` dial fails `FileConnectionsFull` without connecting while this Broker's relayed file-transfer connections through that relay are at their cap. Otherwise it sends `POST /v2/dials` with the rendezvous id in lowercase and the connection type in `purpose`, with a limit of 15 seconds and never beyond `ctx`, validates the answer, chooses the first usable endpoint, and opens the data connection within 15 seconds of the 200, never beyond `ctx`. When no endpoint is usable it opens no data connection and fails as relay unreachable with "no supported data-plane protocol". It never retries; a cancelled context ends the request, which makes the relay drop the dial.
 
 | Code | Reason | Record |
 |---|---|---|
@@ -510,6 +523,10 @@ For an entry with registration off, every failure becomes the latest dial failur
 ### Accepting Dial Notifications
 
 A valid `dial` event on the current stream of a `live` record is declined at once when a budget is full or no endpoint is usable, and accepted otherwise. The budgets are 4 accepts in flight per dialer tag and 16 per record, counted from the `dial` event until the data connection is handed to `link` or fails. When a budget is full the record declines `busy`; when no endpoint of the event is usable it declines `unsupported_protocol` with a run-log Warn line naming the cause, under the log limiter. An accepted dial sends `POST /v2/dials/{dial_id}/accept` within the smaller of `expires_in_ms` and 10 seconds, opens the data connection within 15 seconds of the answer, and passes it to `OnAccepted` outside every lock. A key refusal halts the record; `dial_not_found` and every other failure are written to the run log at Debug and change neither state nor detail. A `dial_cancelled` event cancels an accept that has not yet opened its data connection.
+
+A `dial` event carries the connection type the dialer named, `link` or `file`; an event without one, or with another value, is a protocol error. A `file` dial is declined `busy` while this Broker's relayed file-transfer connections through that relay are at their cap.
+
+The cap on relayed file-transfer connections through one relay is half of `MeLimits.RelayedConnections` from the record's latest `GET /v2/me` answer, rounded down and at least 1, and 1 while no answer has arrived. A dialed connection of type `file` counts from the dial until it closes. An accepted one counts from `AdmitFile`, which `link` calls after the TLS handshake authenticated a peer and just before it answers `KindDataAccept`, until it closes; before that it is bounded only by `link`'s quota on unauthenticated connections, so a relay user that dials with type `file` and stalls the handshake takes no file-transfer slot ([link](design-link.md)). Either counts whichever peer it serves; one of type `link` is not counted. The relay still enforces its own `relayed_connections` limit over both connection types.
 
 After the handoff the dialer tag goes on counting in `link` and `pairing`: `link` admits at most 8 unauthenticated connections per relay and tag, 16 per relay and 64 in all, and `pairing` counts unmatched pairing requests per minute with the per-source, per-relay and overall factors its own requirements give. The tag is computed by the relay, which is untrusted, so the per-relay limit is what bounds a relay that mints a new tag for every dial; the per-tag limit shares that allowance fairly among the dialer relay users of an honest relay.
 
@@ -590,6 +607,7 @@ Every `<host:port>`, `<canonical>` and `<entry address>` in these texts is writt
 | `dial_rate_limited` | `relay refused: this relay user exceeded a limit: relay <name> (<host:port>): dials to this target per minute (<value>); retry after <duration>`, the value left out when `GET /me` has not answered |
 | `quota_exhausted` | `relay refused: this relay user's traffic quota is used up: relay <name> (<host:port>): until <resets_at>` |
 | `relay_full` | `relay is full: relay <name> (<host:port>) carries as many connections as it allows` |
+| `FileConnectionsFull` | `relay busy for file transfers: relay <name> (<host:port>): this Broker holds <n> relayed file-transfer connections, half of its relayed connections limit` |
 | `target_unavailable` | `relay cannot join the connection at this time: relay <name> (<host:port>): the target <is at a limit of its relay user / did not answer / declined>` |
 | `token_expired`, `token_used`, `pair_timeout` | `relay cannot join the connection at this time: relay <name> (<host:port>): <the data connection started too late / the data connection was already taken / the other side did not connect>` |
 | stopped after a key refusal | `relay rejected the API key: relay <name> (<host:port>): <the refusal's sentence>; this relay is not used until its entry changes, with peers relay change <name> or in relays.yaml, or the Broker restarts` |
@@ -640,3 +658,4 @@ The client keeps one mutex for the record map, and each record keeps its own sta
 | Reporting a proxy failure and the proxy host and port | Implemented | `internal/relayclient/proxy.go` (`proxySentenceError`), `internal/relayclient/transport.go` (`transportError`), `internal/relayclient/relayclient.go` (`Status.Proxy`), `internal/relayclient/record.go` (`status`, `newRecord`) |
 | Verifying the relay's certificate | Implemented | `internal/relayclient/verify.go` |
 | Remedy texts for entries from startup options (`EntrySource`) | Implemented | `internal/relayclient/relayclient.go` `EntrySource`, `Error.text`, `internal/relayclient/values.go` `addressMismatchDetail`, `internal/relayclient/verify.go` `verifyRelayCertificate` |
+| The connection type on dials and accepts, the cap on relayed file-transfer connections and `AdmitFile` | Not implemented | — |

@@ -1,6 +1,6 @@
 # peers design documentation
 
-peers lets agents on different hosts, Claude Code sessions and people among them, discover each other and exchange text messages, also between hosts that can reach each other only through a relay.
+peers lets agents on different hosts, Claude Code sessions and people among them, discover each other and exchange text messages and files, also between hosts that can reach each other only through a relay.
 
 ## Index
 

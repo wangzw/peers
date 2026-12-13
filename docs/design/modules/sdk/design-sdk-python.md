@@ -21,14 +21,16 @@ A Go context carries a deadline and a cancellation. Here a call takes a `timeout
 - Ship the messages and the service client generated from `local.proto`, unchanged in proto package, with type information.
 - Reach the Broker with no `peers` command and no Go toolchain on the host (`REQ-sdk-019`).
 - Serve a fake Local server for programs' tests in `peers.testing`, with the capabilities of [sdk](design-sdk.md) "Testing Support".
+- Implement the file-transfer engine of [sdk](design-sdk.md) and [sdk-transfer](design-sdk-transfer.md) at parity with the Go SDK: the same offers, tokens, records, checks, publication, notices and outcomes, with descriptor-relative `os` calls (`dir_fd`, `follow_symlinks=False`, and `os.link` with `src_dir_fd` and `dst_dir_fd` for publication), `fcntl.F_GETPATH` on macOS and `/proc/self/fd` on Linux for a descriptor's path, `fcntl.flock` for the part file's lock, with the local-file-system semantics and the registered inodes of [sdk-transfer](design-sdk-transfer.md) "Quota and Cleanup", `os.ftruncate` for the part file's length, `os.posix_fallocate` for each allocated segment on Linux, `os.getxattr` of `system.posix_acl_access` for the receiving directory's ACL on Linux, `os.pread` for the sender's positioned reads, `pwd.getpwuid` for the owner's name, `hashlib` for SHA-256 and the block hashes, and the `cryptography` package ([REF-pyca-cryptography](../../../references.md)) for X25519, HKDF-SHA256 and ChaCha20-Poly1305. The calls the standard library lacks go to the C library through `ctypes`: `fstatfs` for the file system type on both systems (`f_type` on Linux, `f_fstypename` on macOS), `acl_get_fd_np` and the ACL entry functions for the receiving directory's ACL on macOS, and `renameat2` with `RENAME_NOREPLACE` on Linux and `renamex_np` with `RENAME_EXCL` on macOS for publication where hard links are unsupported; a segment's allocation on macOS is `fcntl.fcntl` with the `F_PREALLOCATE` command and a packed `fstore_t`. The engine therefore behaves as the Go SDK's on both systems (`REQ-file-transfer-076`).
 
 ### Non-Responsibilities
 
 - Offers no synchronous API; a synchronous program runs its use of the SDK inside `asyncio.run`.
 - Offers no embedded-Broker dialer and no injectable connector; the socket path option is the only way to name the Broker.
-- Writes no file, reads no environment variable, and contains no code that reads a `PEERS_TEST_` variable; `peers.testing` writes only the temporary directory of its socket, and only when a test starts it.
+- Writes no file other than the part files and received files of its agents' transfers, in their receiving directory; reads no environment variable, and contains no code that reads a `PEERS_TEST_` variable; `peers.testing` writes only the temporary directory of its socket, and only when a test starts it.
 - Does not wrap the local interface calls the Go SDK does not wrap; `Agent.local` gives the generated client for them.
 - Offers no counterpart of `AgentOptions.InboxSocketPath`.
+- Offers no counterpart of `ClientOptions.NeverSend`: a program in this language runs no embedded Broker, whose persistence directory is what the Go field carries for the MCP adapter, and adds its own paths to `files.never_send`.
 - Does not run on hosts other than Linux and macOS: importing the package elsewhere succeeds, and `Client.register` raises `PeersError` naming the platform.
 
 ## External Interface Contract
@@ -66,6 +68,12 @@ class Agent:
     def rename(self, name: str) -> None: ...         # InvalidNameError before sending
     def set_status(self, status: Status) -> None: ...
     def local(self) -> LocalStub | None: ...         # generated client on the agent's connection
+    async def send_file(self, to: str, path: str, *, note: str = "",
+                        timeout: float | None = None) -> FileOffer: ...
+    async def accept_file(self, offer_id: str, *, timeout: float | None = None) -> str: ...  # the receiving directory
+    async def decline_file(self, offer_id: str, *, note: str = "", timeout: float | None = None) -> None: ...
+    async def cancel_transfer(self, offer_id: str, *, timeout: float | None = None) -> None: ...
+    def transfers(self) -> TransferList: ...
     async def close(self) -> None: ...
 
 def check_name(name: str) -> None: ...                # InvalidNameError; envelope.CheckName
@@ -74,6 +82,9 @@ class Outcome(StrEnum): ACCEPTED, NOT_ACCEPTED, UNCERTAIN
 class Phase(StrEnum): CONNECTING, WAITING, REGISTERED, REFUSED, CLOSED
 class Status(StrEnum): UNSET, UNKNOWN, IDLE, BUSY, WAITING, SHELL
 class Direction(StrEnum): INCOMING, OUTGOING
+class FileEventKind(StrEnum): OFFERED, OFFER_SENT, ACCEPTED, DECLINED, RECEIVED, COMPLETED, FAILED, CANCELLED, EXPIRED
+class TransferState(StrEnum): HASHING, OFFERED, ACCEPTED, TRANSFERRING, COMPLETED, FAILED, DECLINED, CANCELLED, EXPIRED
+FileHandler = Callable[[FileEvent], None | Awaitable[None]]
 
 @dataclass(frozen=True)
 class Topic: name: str; public: bool = False; description: str = ""
@@ -91,6 +102,14 @@ class AgentList: self_address: str; self_unique: str; agents: list[AgentInfo]
 class PublicTopic: name: str; description: str; publisher_fingerprint: str; publisher_alias: str; declarers: int
 @dataclass(frozen=True)
 class TopicList: joined: list[str]; public: list[PublicTopic]
+@dataclass(frozen=True)
+class FileOffer: offer_id: str; delivery: str; size: int; state: TransferState
+@dataclass(frozen=True)
+class Transfer: offer_id: str; peer: str; name: str; sha256: str; incoming: bool; size: int; bytes: int; state: TransferState; reason: str; local_path: str; security_warning: bool
+@dataclass(frozen=True)
+class TransferList: incoming: list[Transfer]; outgoing: list[Transfer]
+@dataclass(frozen=True)
+class FileEvent: kind: FileEventKind; transfer: Transfer; notice: str
 @dataclass(frozen=True)
 class Record: dir: Direction; at: datetime; id: str; peer: str; text: str; result: str; err: BaseException | None
 
@@ -126,6 +145,8 @@ The contract's names map to Python names as follows; every name not listed maps 
 | `*localclient.Unavailable` in `State.Err` | `BrokerUnavailableError` |
 | `Record.At` in UTC | an aware `datetime` in UTC |
 | `envelope.CheckName` | `peers.check_name` |
+| a `Handler` that also implements `FileHandler` | the `file_handler` keyword argument of `Client.register`; without it every offer that passes the policy is declined `not_supported` |
+| `Agent.Transfers()` | `Agent.transfers()` |
 
 Rules the Python API adds to the contract:
 
@@ -141,7 +162,7 @@ The package is unstable: an incompatible change is allowed only in a minor relea
 
 ### Distribution
 
-The distribution is a pure-Python wheel (`py3-none-any`) and a source distribution, built with hatchling from `sdk/python`, declaring `Requires-Python >=3.11` and the operating systems Linux and macOS. Its runtime dependencies are grpclib at the exact version the SDK was tested with, the protobuf runtime ([REF-protobuf-python](../../../references.md)) within one major version, and `googleapis-common-protos` for the `google.rpc.Status` the error details arrive in. The version is the peers release's version: the source tree holds the placeholder `0.0.0.dev0` in `peers/_version.py`, and the release build writes the release's version there before building; `peers.__version__` reads it.
+The distribution is a pure-Python wheel (`py3-none-any`) and a source distribution, built with hatchling from `sdk/python`, declaring `Requires-Python >=3.11` and the operating systems Linux and macOS. Its runtime dependencies are `cryptography`, for the file-transfer engine's X25519, HKDF and ChaCha20-Poly1305, which the standard library lacks, grpclib at the exact version the SDK was tested with, the protobuf runtime ([REF-protobuf-python](../../../references.md)) within one major version, and `googleapis-common-protos` for the `google.rpc.Status` the error details arrive in. The version is the peers release's version: the source tree holds the placeholder `0.0.0.dev0` in `peers/_version.py`, and the release build writes the release's version there before building; `peers.__version__` reads it.
 
 ```
 sdk/python/
@@ -163,7 +184,7 @@ sdk/python/
 
 ## Dependencies
 
-The SDK depends on the Python standard library (`asyncio` with its subprocess support, `socket`, `fcntl`, `struct`, `logging`, `tempfile` for `peers.testing`), grpclib, the protobuf runtime and `googleapis-common-protos`. The name rule's Unicode tables are generated from the Go toolchain's `unicode` and `strconv` packages and committed in `_unicode_tables.py`; the SDK does not use Python's `unicodedata`. Its code in `_localpb` is generated by protoc through `grpcio-tools` ([REF-grpcio-tools](../../../references.md)) with the `python`, `pyi` and grpclib generators; `grpcio-tools` is a development dependency only. It references no Go package and no package under `internal/`; it shares `pkg/peers/localpb/local.proto` with the Go SDK and the Broker, and the contract with [sdk](design-sdk.md). No Go package references it.
+The SDK depends on the Python standard library (`asyncio` with its subprocess support, `socket`, `fcntl`, `struct`, `logging`, `os`, `hashlib`, `pwd`, `ctypes` for the C library calls of the file-transfer engine, `tempfile` for `peers.testing`), grpclib, the protobuf runtime, `googleapis-common-protos` and `cryptography` ([REF-x25519](../../../references.md), [REF-hkdf](../../../references.md), [REF-chacha20-poly1305](../../../references.md)). The name rule's Unicode tables are generated from the Go toolchain's `unicode` and `strconv` packages and committed in `_unicode_tables.py`; the SDK does not use Python's `unicodedata`. Its code in `_localpb` is generated by protoc through `grpcio-tools` ([REF-grpcio-tools](../../../references.md)) with the `python`, `pyi` and grpclib generators; `grpcio-tools` is a development dependency only. It references no Go package and no package under `internal/`; it shares `pkg/peers/localpb/local.proto` with the Go SDK and the Broker, and the contract with [sdk](design-sdk.md). No Go package references it.
 
 ## UML Diagrams
 
@@ -267,3 +288,4 @@ A client and its agents run on one event loop and are not thread-safe; a thread 
 | Generated code and `make gen-check` | Implemented | `sdk/python/src/peers/_localpb/`; `Makefile` `_gen-python` |
 | `peers.testing` | Implemented | `sdk/python/src/peers/testing.py` `FakeBroker` |
 | Distribution and publishing | Implemented | `sdk/python/pyproject.toml`; `.github/workflows/release.yml` `sdk-python-build`, `sdk-verify`, `publish-pypi`, `publish-release` |
+| File-transfer engine and API at parity with the Go SDK | Not implemented | — |

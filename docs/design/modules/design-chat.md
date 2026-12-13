@@ -26,6 +26,7 @@ The run lock makes the two halves line up: one session has at most one running p
 - Perform a person's operations through the Broker: send to an agent address, join and leave topics, list agents and topics, with the same results any agent gets (`REQ-human-channel-003` to `REQ-human-channel-005`).
 - Show each message that arrives for the session's agent with the sender's agent address, append it to the message record, and report to the Broker whether it was accepted (`REQ-human-channel-006`, `REQ-agent-messaging-066`).
 - Append every send, with its result, to the message record (`REQ-human-channel-021`).
+- Offer, accept, decline and cancel file transfers and list them through the SDK's transfer engine, as the MCP adapter's file tools do, writing every received file in `.peers-received` under the program's working directory, or in `files.receive_dir`, and show each offer and each outcome as a notice from `peers file transfer` with every string from the other side escaped ([sdk-transfer](sdk/design-sdk-transfer.md), `REQ-file-transfer-077`, `REQ-file-transfer-078`).
 - Select line mode when standard input is not a terminal or `--json` is given, and run the interactive interface otherwise (`REQ-human-channel-024`, `REQ-human-channel-025`).
 - List the caller's chat sessions with name, identifier and whether each is running; rename and delete a chat session that is not running, and refuse while it runs (`REQ-human-channel-014`, `REQ-human-channel-017` to `REQ-human-channel-019`).
 - Keep every chat session file readable only by the account that created it (`REQ-human-channel-022`).
@@ -99,6 +100,11 @@ The interactive interface puts the terminal in raw mode and edits the line itsel
 | `/leave [<topic>]` | Leaves the topic, or without a topic the stored default topic |
 | `/agents [--topic <t>] [--broker <b>] [--name <n>]` | Lists the visible agents with the same content and filters as `list_agents` |
 | `/topics` | Lists the joined topics and the known public topics |
+| `/sendfile <address> <path> [<note>]` | Offers the file at the path to the address, as `send_file` does; the note is the rest of the line |
+| `/accept <offer>` | Accepts the offer with that offer id into the receiving directory, as `accept_file` does; every offer waits for it |
+| `/decline <offer>` | Declines the offer, as `decline_file` does without a note |
+| `/cancel <offer>` | Cancels the transfer in either direction, as `cancel_transfer` does |
+| `/files` | Lists this session's incoming and outgoing transfers, as `list_transfers` does |
 | `/help` | Lists these inputs |
 | `/quit` | Ends the program |
 
@@ -110,6 +116,8 @@ Output lines:
 
 - An arriving message: `[HH:MM:SS] <sender field>: <text>`, local time; each further line of the text is indented by two spaces.
 - A send: `Sent to <address>`, or the error text beginning with `Not sent` or `Delivery unknown`.
+- A file-transfer notice: shown as an arriving message whose sender is `peers file transfer`, its fixed line and its JSON object escaped as every message text is; the JSON object already carries the other side's strings in the escaped and bounded form of [envelope](design-envelope.md)'s `QuoteUntrustedMax`, and the fixed line marks them as unverified data from the other agent.
+- A file command: the result of the matching tool, one line per transfer for `/files` with its offer id, other agent, name, size, state and, for a completed incoming transfer, its local path.
 - A join or leave: `Topics: <topic>, <topic>, ...` after the change.
 - A listing of agents: the caller's own address first, then one line per agent with its address, status and shared topics.
 - A change of registration state: `Registered as <address>`, or `Not registered: <reason>; retrying`, where `<reason>` is the last connection text of `localclient`, the Broker's refusal message, or, for a Broker running with diagnostics only, the detail of its `not_registered` event or `the Broker runs with diagnostics only` when it carries none. The first state of a run carries no reason yet and is not shown. After a refusal, the reopen's generic connecting state is not shown again; the refusal line stands until the reopen reaches another state or the registration succeeds.
@@ -136,6 +144,10 @@ Input operations, each an object with `op` and an optional string `id` that the 
 | `leave` | `name` (optional; absent or empty acts on the default topic) |
 | `list_agents` | `topic`, `broker`, `name` (each optional) |
 | `list_topics` | none |
+| `send_file` | `to`, `path`, `note` (optional) |
+| `accept_file`, `cancel_transfer` | `offer_id` |
+| `decline_file` | `offer_id`, `note` (optional) |
+| `list_transfers` | none |
 | `quit` | none |
 
 An input line is at most 8 MiB. A longer line, a line that is not a JSON object, or an unknown `op` yields a `result` with `ok` false and code `invalid_argument`, and the program continues with the next line. End of input acts as `quit`.
@@ -152,7 +164,7 @@ Output records, each an object with `type`:
 | `no_topic` | `default_topics` (the stored default topics, an empty array when there are none), `message` | When the session is in no topic, at the moments "Saying That the Session Is in No Topic" sets out. `message` is `In no topic: no other agent can see this session; join one with the join operation and a topic name`, ending instead in `join one with the join operation and a topic name, or the default topic with a join without a name` when `default_topics` is not empty |
 | `warning` | `message` | Per warning: the situations "Error and Failure Semantics" lists and, on resumption, before the first `record` when the message record has an unreadable line. `message` is the text the interactive interface shows after `Warning: `, without its escaping |
 
-`data` per operation: `send` gives `to`; `join` and `leave` give `topics`, the joined topics after the change; `list_agents` gives `self_address`, `self_unique_address` and `agents`, each with `address`, `unique_address`, `shared_topics`, `status`, `account` and `previous_name`; `list_topics` gives `joined_topics` and `public_topics`, each with `name` and `description`. These are the field names of the MCP adapter's structured content for the same operations. `error.code` is the Broker's error code name, or `invalid_argument` for a malformed line, or `not_registered` while the session holds no registration, or `broker_degraded` while the Broker runs with diagnostics only; `error.message` is the text the interactive interface would show. Within one `format` value, record types and fields are only added, never removed or renamed, and a reader skips a record whose `type` it does not know.
+`data` per operation: `send` gives `to`; `join` and `leave` give `topics`, the joined topics after the change; `list_agents` gives `self_address`, `self_unique_address` and `agents`, each with `address`, `unique_address`, `shared_topics`, `status`, `account` and `previous_name`; `list_topics` gives `joined_topics` and `public_topics`, each with `name` and `description`; the file operations give the members of the MCP adapter's file tools. These are the field names of the MCP adapter's structured content for the same operations. A file-transfer notice is a `message` record whose `from` is `peers file transfer`. `error.code` is the Broker's error code name, or `invalid_argument` for a malformed line, or `not_registered` while the session holds no registration, or `broker_degraded` while the Broker runs with diagnostics only; `error.message` is the text the interactive interface would show. Within one `format` value, record types and fields are only added, never removed or renamed, and a reader skips a record whose `type` it does not know.
 
 ## Dependencies
 
@@ -437,3 +449,4 @@ Resending a `send` after `Delivery unknown` may deliver twice, as for any agent.
 | Registration through the SDK | Implemented | `internal/chat/engine.go` (`Engine.openRegistration`), `internal/chat/sessionstore.go` (`sessionStore.LoadTopics`, `sessionStore.SaveTopics`) |
 | Session files as the Store for the topic memory | Implemented | `internal/chat/sessionstore.go` (`sessionStore`), `internal/chat/running.go` (`Running.SaveTopics`) |
 | `peers chat list --json` | Implemented | `internal/chat/manage.go` (`ListSessions`), `cmd/peers/chat_cmd.go` (`runChatList`, `writeChatListJSON`), `cmd/peers/wire.go` (`realDeps`) |
+| File-transfer commands and notices | Not implemented | — |
