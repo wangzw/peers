@@ -235,6 +235,63 @@ func TestRelayConnAddress(t *testing.T) {
 	}
 }
 
+// TestFakeRelaysRegisterPurpose checks that a purpose-aware registration
+// receives the connection type of the Dial and replaces an earlier
+// registration.
+func TestFakeRelaysRegisterPurpose(t *testing.T) {
+	relays := NewFakeRelays()
+	plain := make(chan net.Conn, 1)
+	relays.Register(fakeRelayOne, fakeRelayID, func(c net.Conn) { plain <- c })
+
+	got := make(chan relayclient.Purpose, 2)
+	relays.RegisterPurpose(fakeRelayOne, fakeRelayID, func(c net.Conn, p relayclient.Purpose) {
+		got <- p
+		_ = c.Close()
+	})
+
+	for _, purpose := range []relayclient.Purpose{relayclient.PurposeLink, relayclient.PurposeFile} {
+		conn, err := relays.Dial(context.Background(), fakeRelayOne, fakeRelayID, purpose)
+		if err != nil {
+			t.Fatalf("Dial(%v): %v", purpose, err)
+		}
+		_ = conn.Close()
+		select {
+		case p := <-got:
+			if p != purpose {
+				t.Fatalf("accept purpose = %v, want %v", p, purpose)
+			}
+		case <-time.After(eventTimeout):
+			t.Fatal("the purpose-aware accept function was not called")
+		}
+	}
+	select {
+	case <-plain:
+		t.Fatal("the plain registration was called after RegisterPurpose")
+	default:
+	}
+}
+
+// TestFakeRelaysAdmitFileCount checks that AdmitFileCalls counts calls and the
+// scripted error is returned.
+func TestFakeRelaysAdmitFileCount(t *testing.T) {
+	relays := NewFakeRelays()
+	conn, other := net.Pipe()
+	defer func() { _ = conn.Close() }()
+	defer func() { _ = other.Close() }()
+
+	if err := relays.AdmitFile(conn); err != nil {
+		t.Fatalf("AdmitFile: %v", err)
+	}
+	scripted := errors.New("at the cap")
+	relays.SetAdmitFileError(scripted)
+	if err := relays.AdmitFile(conn); !errors.Is(err, scripted) {
+		t.Fatalf("AdmitFile = %v, want the scripted error", err)
+	}
+	if got := relays.AdmitFileCalls(); got != 2 {
+		t.Fatalf("AdmitFileCalls() = %d, want 2", got)
+	}
+}
+
 // TestFakeRelaysConcurrentDial checks that concurrent Dials and Usable calls
 // stay consistent.
 func TestFakeRelaysConcurrentDial(t *testing.T) {
