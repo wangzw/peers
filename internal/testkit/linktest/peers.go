@@ -380,6 +380,26 @@ func Introduce(dialer, acceptor *FakePeers, dialerAlias, acceptorAlias string, a
 	acceptor.Add(dialer.Fingerprint(), pairing.RoleAcceptor, dialerAlias)
 }
 
+// RelayAddress returns the relay address of the Broker whose fingerprint is fp
+// at relay, in the form an advertised candidate list carries.
+func RelayAddress(relay string, fp [32]byte) string {
+	id, err := relayaddr.ID(relay, fp)
+	if err != nil {
+		return ""
+	}
+	return relayaddr.Format(relay, id)
+}
+
+// IntroduceRelayed pairs dialer with acceptor over relay: the dialer's only
+// candidate address for the acceptor is the acceptor's relay address there. It
+// returns that address.
+func IntroduceRelayed(dialer, acceptor *FakePeers, dialerAlias, acceptorAlias, relay string) string {
+	addr := RelayAddress(relay, [32]byte(acceptor.Fingerprint()))
+	dialer.Add(acceptor.Fingerprint(), pairing.RoleDialer, acceptorAlias, addr)
+	acceptor.Add(dialer.Fingerprint(), pairing.RoleAcceptor, dialerAlias)
+	return addr
+}
+
 // FakePairAccept returns a minimal acceptor-side pairing flow: it expects the
 // request, challenge, confirm and link Hello frames in order, unreads the
 // Hello, records the dialer in p and returns nil. Any unexpected frame or
