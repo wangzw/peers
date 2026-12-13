@@ -106,14 +106,14 @@ peers-relay user add alice --issue-key
 中继为每个中继用户、每条连接以及整台中继分别设上限。这些上限都在中继的配置文件里设置，`user_limits.<user>` 可以为某个中继用户覆盖对应的用户级上限。[中继配置]({{< relref "/docs/reference/relay-configuration" >}})列出全部键及其默认值。
 
 - 每个中继用户：中继注册（relay registration）数、中继连接（relayed connection）数、控制面连接数、每分钟注册与拨号尝试次数、每分钟对同一个会合标识的拨号次数，以及每秒发送的字节数。
-- 每条连接：握手时间、空闲时间和注册的保活时间。
+- 每条连接：握手时间、空闲时间、注册的保活时间，以及一条中继连接按其连接类型（链路或文件传输）的带宽。
 - 整台中继：打开的连接数、未认证连接数、中继连接数和带宽。
 
 已登记的 Broker 在中继上占两条连接：登记的事件流，以及一条用于保活与周期探测的请求连接。一条中继连接两端各占一条。`relay.max_connections` 按已登记的 Broker 数的两倍，加上中继连接数的两倍来定；中继连接数以 `relay.max_relayed_connections` 为上限。
 
 中继注册因超限被拒时，Broker 的中继状态（relay state）保持为 `registering`，详情形如 `relay refused: this relay user exceeded a limit: <limit> (<value>)`。拨号因拨号方中继用户的上限被拒时，以 `relay refused: this relay user exceeded a limit: relay <name> (<host:port>): <limit> (<value>)` 失败；上限名可以是 `registrations`、`relayed connections`、`attempts per minute`、`pending dials to one relay user`、某个中继用户中继连接的分得份额（不显示数值）、`control-plane connections` 或 `dials to this target per minute`。中继承载的中继连接已达到上限时，拨号以 `relay is full: relay <name> (<host:port>) carries as many connections as it allows` 失败。目标处于其中继用户的上限、目标没有应答或拒绝，或者数据连接来迟或没来时，拨号以 `relay cannot join the connection at this time: relay <name> (<host:port>): <cause>` 失败，不写出任何其他中继用户。
 
-每个载荷字节都记到发送方所属中继用户的带宽上限上。超过上限的一方，或者在整台中继上限处时的每一方，都会被放慢，连接保持打开。[通过中继让两台主机配对]({{< relref "pair-through-relay.md" >}})列出这些失败文本的完整表格。
+每个载荷字节都记到发送方所属中继用户的带宽上限上，每条中继连接还各自受其连接类型的上限约束，因此一条中继的文件传输不会挤占旁边的链路。超过上限的一方，或者在整台中继上限处时的每一方，都会被放慢，连接保持打开。[通过中继让两台主机配对]({{< relref "pair-through-relay.md" >}})列出这些失败文本的完整表格。
 
 流量配额（traffic quota）按中继用户分别计算，这一版只有设计、尚未实现。配置文件设置 `limits.quota` 或 `limits.quota_period`，或在 `user_limits.<user>` 下设置这两项时，中继会拒绝该文件，原因为 `the traffic quota is not implemented in this release`。
 
