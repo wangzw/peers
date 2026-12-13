@@ -41,6 +41,11 @@ peers chat new alice
 | `/leave [<topic>]` | 退出 topic；不带 topic 时退出存下的默认 topic。 |
 | `/agents [--topic <t>] [--broker <b>] [--name <n>]` | 按 `list_agents` 的同样内容和筛选条件列出可见的 Agent。 |
 | `/topics` | 列出已加入的 topic 和已知的公开 topic。 |
+| `/sendfile <address> <path> [<note>]` | 把该路径的文件提供给该地址，作用同 `send_file`；备注是这一行的其余部分。 |
+| `/accept <offer>` | 接收该 id 的提议，写入接收目录，作用同 `accept_file`；每个提议都要等它。 |
+| `/decline <offer>` | 拒绝提议，作用同不带备注的 `decline_file`。 |
+| `/cancel <offer>` | 取消任一方向的传输，作用同 `cancel_transfer`。 |
+| `/files` | 列出本会话收发的传输，作用同 `list_transfers`。 |
 | `/help` | 列出这些输入。 |
 | `/quit` | 结束程序。 |
 
@@ -48,9 +53,30 @@ peers chat new alice
 
 收到的消息显示为 `[HH:MM:SS] <sender address>: <text>`，时间是本地时间；正文的后续每一行缩进两个空格。发送成功显示 `Sent to <address>`，失败显示以 `Not sent` 或 `Delivery unknown` 开头的错误。加入或退出 topic 后显示 `Topics: <topic>, <topic>, ...`；登记状态变化时，程序显示 `Registered as <address>` 或 `Not registered: <reason>; retrying`。
 
+文件提议和传输的每次结果都显示为一条收到的消息，发送方是 `peers file transfer`：先一行固定文字，再是这次传输的 JSON 对象。两者都像普通消息正文那样转义，JSON 对象里对方的字符串已经加了引号，所以带换行或格式字符的文件名、备注仍在一行内，并标明这是来自对方、未经核实的数据。文件命令显示对应工具的结果；`/files` 每次传输一行，给出提议 id、对方 Agent、文件名、大小和状态，已完成的接收传输还给出本地路径。
+
+接收文件写入 `peers chat` 工作目录下的 `.peers-received`，设置了 `files.receive_dir` 时写入它。没有 `/accept` 就不会写入接收到的文件；每个发送方的每个提议都要等它。
+
 Broker 返回的失败显示为 `<leading phrase>: <explanation> (code: <code name>)`，前导短语是 `Not sent`、`Delivery unknown` 或 `<operation> failed`。程序会转义发送方地址、消息正文、topic 名、简介和 Broker 文字里的控制字符与格式字符，因此消息无法移动光标，也无法伪造界面中的一行。
 
 不中止程序的问题显示为 `Warning: <text>`：消息记录无法追加、成员关系的变化无法写进会话文件、第一次登记时默认 topic 无法加入、恢复时消息记录里有无法读取的行，以及登记后 Broker 拒绝重新加入的已存 topic；最后一种显示为 `chat session "<name>" left topic "<topic>" because the Broker refused to rejoin it: <explanation> (code: <code name>)`。
+
+## 发送和接收文件
+
+聊天会话用与 MCP 适配器的文件工具相同的引擎提供、接收、拒绝和取消文件传输，列出的方式也相同。
+
+```sh
+/sendfile bob@hostB report.pdf please review
+/sendfile bob@hostB /data/report.pdf
+/files
+/accept 7c1e5d3a-6f2b-4c1d-9a3e-5b8f0c2d4e6a
+/decline 7c1e5d3a-6f2b-4c1d-9a3e-5b8f0c2d4e6a
+/cancel 7c1e5d3a-6f2b-4c1d-9a3e-5b8f0c2d4e6a
+```
+
+地址和路径是前两个以空白分隔的词，备注是这一行的其余部分。路径里有空白时改用行模式发送，行模式把它当作 JSON 字符串。`/decline` 不带备注。`/cancel` 对两个方向都有效，既能取消本会话收到的提议，也能取消它发出的提议。
+
+提议不会自动接收。接收会把文件写进接收目录，即 `peers chat` 工作目录下的 `.peers-received`，设置了 `files.receive_dir` 时则是该目录；文件会换一个新名字、权限为 `0600`，会话会告诉你它落在哪里。`/files` 列出各个传输及其状态，对方的字符串按通知里的方式加引号，已完成的接收传输还给出本地路径。
 
 ## 结束与恢复
 
@@ -83,6 +109,10 @@ peers chat resume alice
 | `leave` | `name`（可选，缺省或为空时作用于默认 topic） |
 | `list_agents` | `topic`、`broker`、`name`（都可选） |
 | `list_topics` | 无 |
+| `send_file` | `to`、`path`、`note`（可选） |
+| `accept_file`、`cancel_transfer` | `offer_id` |
+| `decline_file` | `offer_id`、`note`（可选） |
+| `list_transfers` | 无 |
 | `quit` | 无 |
 
 没有默认 topic 的会话用 `{"op":"join","name":"<topic>"}` 加入一个 topic；此时不带 `name` 的 `join` 会以 `invalid_argument` 失败。在会话与另一个 Agent 同在一个 topic 之前，`list_agents` 不返回任何 Agent，按名字 `send` 会以 `not_found` 失败，其 `message` 说明 Agent 之间只有同在一个 topic 才能互相看见。
@@ -97,7 +127,7 @@ peers chat resume alice
 {"type":"message","from":"worker@hostB#6e604bee53a1","text":"hi","at":"2026-12-03T15:04:05Z"}
 ```
 
-第一条输出是 `session` 记录，含 `format`（1）、`name`、`id` 和 `created`。恢复时，存下的每条消息记录对应一条 `record`，按顺序排在第一条 `state` 之前；`state` 说明会话是否已登记，登记了带地址，否则带原因。每个操作得到一条 `result`，含 `id`、`op`、`ok`，成功时带 `data`，失败时带 `error`（`code` 和 `message`）。收到的消息是一条 `message` 记录，`from` 是发送方字段，即显示地址、`#` 和发送方 Broker 的 12 位指纹前缀，另有 `text` 和 UTC 的 `at`。每条警告是一条 `warning` 记录，`message` 是警告的文字，例如 `{"type":"warning","message":"cannot append to the message record of chat session \"alice\": <error>"}`。在 `format` 1 之内，记录类型和字段只会增加；遇到不认识的 `type` 就跳过。`data` 的内容：`send` 为 `to`，`join` 和 `leave` 为 `topics`，`list_agents` 为 `self_address`、`self_unique_address` 和 `agents`，`list_topics` 为 `joined_topics` 和 `public_topics`；`agents` 里每个 Agent 有 `address` 和 `unique_address`，还有 `shared_topics`，以及有值时的 `status`、`account` 和 `previous_name`。`error.code` 是 Broker 的错误码名；格式错误的输入为 `invalid_argument`；会话尚未登记时为 `not_registered`；Broker 只做诊断运行时，操作以 `broker_degraded` 失败。
+第一条输出是 `session` 记录，含 `format`（1）、`name`、`id` 和 `created`。恢复时，存下的每条消息记录对应一条 `record`，按顺序排在第一条 `state` 之前；`state` 说明会话是否已登记，登记了带地址，否则带原因。每个操作得到一条 `result`，含 `id`、`op`、`ok`，成功时带 `data`，失败时带 `error`（`code` 和 `message`）。收到的消息是一条 `message` 记录，`from` 是发送方字段，即显示地址、`#` 和发送方 Broker 的 12 位指纹前缀，另有 `text` 和 UTC 的 `at`。每条警告是一条 `warning` 记录，`message` 是警告的文字，例如 `{"type":"warning","message":"cannot append to the message record of chat session \"alice\": <error>"}`。在 `format` 1 之内，记录类型和字段只会增加；遇到不认识的 `type` 就跳过。`data` 的内容：`send` 为 `to`，`join` 和 `leave` 为 `topics`，`list_agents` 为 `self_address`、`self_unique_address` 和 `agents`，`list_topics` 为 `joined_topics` 和 `public_topics`；`agents` 里每个 Agent 有 `address` 和 `unique_address`，还有 `shared_topics`，以及有值时的 `status`、`account` 和 `previous_name`。文件操作给出 MCP 适配器文件工具的成员：`send_file` 为 `offer_id`、`delivery`、`size`、`state` 和 `result`；`accept_file` 为 `offer_id`、`directory` 和 `result`；`decline_file` 和 `cancel_transfer` 为 `result`；`list_transfers` 为 `incoming`、`outgoing` 和 `truncated`，每个传输含 `offer_id`、`peer`、`name`、`size`、`delivery`、`sha256`、`state`、`bytes`、`reason`，已完成的接收传输还有 `local_path`。列表里对方的每个字符串都像通知里那样加引号，所以文件名或备注无法伪造一条记录。文件传输通知是一条 `message` 记录，`from` 为 `peers file transfer`。`error.code` 是 Broker 的错误码名；格式错误的输入为 `invalid_argument`；会话尚未登记时为 `not_registered`；Broker 只做诊断运行时，操作以 `broker_degraded` 失败。
 
 ## 列出、改名和删除会话
 

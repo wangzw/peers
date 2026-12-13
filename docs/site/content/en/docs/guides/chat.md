@@ -41,6 +41,11 @@ The prompt shows the current recipient, if one is set. Each entered line is one 
 | `/leave [<topic>]` | Leaves the topic, or without a topic the stored default topics. |
 | `/agents [--topic <t>] [--broker <b>] [--name <n>]` | Lists the visible agents with the same content and filters as `list_agents`. |
 | `/topics` | Lists the joined topics and the known public topics. |
+| `/sendfile <address> <path> [<note>]` | Offers the file at the path to the address, as `send_file` does; the note is the rest of the line. |
+| `/accept <offer>` | Accepts the offer with that id into the receiving directory, as `accept_file` does; every offer waits for it. |
+| `/decline <offer>` | Declines the offer, as `decline_file` does without a note. |
+| `/cancel <offer>` | Cancels the transfer in either direction, as `cancel_transfer` does. |
+| `/files` | Lists this session's incoming and outgoing transfers, as `list_transfers` does. |
 | `/help` | Lists these inputs. |
 | `/quit` | Ends the program. |
 
@@ -48,9 +53,30 @@ Ctrl-D on an empty line and Ctrl-C end the program as `/quit` does; in raw mode 
 
 An arriving message appears as `[HH:MM:SS] <sender address>: <text>` in local time, and each further line of the text is indented by two spaces. A send appears as `Sent to <address>`, or as an error text beginning with `Not sent` or `Delivery unknown`. A join or leave shows `Topics: <topic>, <topic>, ...` after the change, and the program announces `Registered as <address>` or `Not registered: <reason>; retrying` when the registration state changes.
 
+A file offer and each outcome of a transfer appear as an arriving message whose sender is `peers file transfer`: a fixed line, then the transfer's JSON object. Both are escaped as every message text is, and the object already carries the other side's strings quoted, so a name or a note with a line break or a format character stays on one line and is marked as unverified data from the other agent. A file command shows the result of the matching tool; `/files` shows one line per transfer with its offer id, the other agent, the name, the size and the state, and a completed incoming transfer's local path.
+
+Accepting a file writes it in `.peers-received` under the working directory of `peers chat`, or in `files.receive_dir` when that is set. Nothing writes a received file without `/accept`; every offer, from every sender, waits for it.
+
 A failure from the Broker is shown as `<leading phrase>: <explanation> (code: <code name>)`, with `Not sent`, `Delivery unknown` or `<operation> failed` as the leading phrase. The program escapes control and format characters in every sender address, message text, topic name, description and Broker text, so a message cannot move the cursor or forge a line of the interface.
 
 A problem that does not stop the program is shown as `Warning: <text>`: a message record that cannot be appended, a session file that cannot store a change of membership, a default topic that cannot be joined on the first registration, a message record with an unreadable line on resumption, and a stored topic the Broker refuses to rejoin after a registration, shown as `chat session "<name>" left topic "<topic>" because the Broker refused to rejoin it: <explanation> (code: <code name>)`.
+
+## Send and receive files
+
+A chat session offers, accepts, declines and cancels file transfers with the same engine the MCP adapter's file tools use, and lists them the same way.
+
+```sh
+/sendfile bob@hostB report.pdf please review
+/sendfile bob@hostB /data/report.pdf
+/files
+/accept 7c1e5d3a-6f2b-4c1d-9a3e-5b8f0c2d4e6a
+/decline 7c1e5d3a-6f2b-4c1d-9a3e-5b8f0c2d4e6a
+/cancel 7c1e5d3a-6f2b-4c1d-9a3e-5b8f0c2d4e6a
+```
+
+The address and the path are the first two whitespace-separated words, and the note is the rest of the line. A path that contains whitespace is sent through line mode, which takes it as a JSON string. `/decline` sends no note. `/cancel` works in either direction, on an offer this session received or one it sent.
+
+An offer is not accepted automatically. Accepting writes the file in the receiving directory, `.peers-received` under the working directory of `peers chat`, or `files.receive_dir` when it is set; the file gets a new name and mode `0600`, and the session tells you where it landed. `/files` shows the transfers with their state, the other agent's strings quoted as a notice quotes them, and the local path of a completed incoming transfer.
 
 ## End and resume
 
@@ -83,6 +109,10 @@ Input operations:
 | `leave` | `name` (optional; absent or empty acts on the default topics) |
 | `list_agents` | `topic`, `broker`, `name` (each optional) |
 | `list_topics` | none |
+| `send_file` | `to`, `path`, `note` (optional) |
+| `accept_file`, `cancel_transfer` | `offer_id` |
+| `decline_file` | `offer_id`, `note` (optional) |
+| `list_transfers` | none |
 | `quit` | none |
 
 A session without a default topic joins one with `{"op":"join","name":"<topic>"}`, and a `join` without `name` then fails with `invalid_argument`. Until the session shares a topic with another agent, `list_agents` returns no agents and a `send` by name fails with `not_found`, whose `message` says that agents are visible only to agents they share a topic with.
@@ -97,7 +127,7 @@ Each input may carry an `id`, which the result echoes. An exchange can look like
 {"type":"message","from":"worker@hostB#6e604bee53a1","text":"hi","at":"2026-12-03T15:04:05Z"}
 ```
 
-The first output line is a `session` record with `format` (1), `name`, `id` and `created`. On resumption, one `record` per stored message record line follows, in order, before the first `state`; `state` says whether the session is registered, with its address or the reason. Each operation gets one `result` with its `id`, `op`, `ok` and either `data` or an `error` with `code` and `message`. An arriving message is a `message` record whose `from` is the sender field, the display address followed by `#` and the sending Broker's 12-digit fingerprint prefix, with `text` and `at` in UTC. Each warning is a `warning` record whose `message` is the warning's text, for example `{"type":"warning","message":"cannot append to the message record of chat session \"alice\": <error>"}`. Within `format` 1, record types and fields are only added; skip a record whose `type` you do not know. `data` holds `to` for `send`, `topics` for `join` and `leave`, `self_address`, `self_unique_address` and `agents` for `list_agents`, and `joined_topics` and `public_topics` for `list_topics`; each agent in `agents` has an `address` and a `unique_address`, plus `shared_topics` and, when present, `status`, `account` and `previous_name`. `error.code` is the Broker's error code name, `invalid_argument` for a malformed line, or `not_registered` while the session holds no registration; while the Broker runs with diagnostics only, operations fail with `broker_degraded`.
+The first output line is a `session` record with `format` (1), `name`, `id` and `created`. On resumption, one `record` per stored message record line follows, in order, before the first `state`; `state` says whether the session is registered, with its address or the reason. Each operation gets one `result` with its `id`, `op`, `ok` and either `data` or an `error` with `code` and `message`. An arriving message is a `message` record whose `from` is the sender field, the display address followed by `#` and the sending Broker's 12-digit fingerprint prefix, with `text` and `at` in UTC. Each warning is a `warning` record whose `message` is the warning's text, for example `{"type":"warning","message":"cannot append to the message record of chat session \"alice\": <error>"}`. Within `format` 1, record types and fields are only added; skip a record whose `type` you do not know. `data` holds `to` for `send`, `topics` for `join` and `leave`, `self_address`, `self_unique_address` and `agents` for `list_agents`, and `joined_topics` and `public_topics` for `list_topics`; each agent in `agents` has an `address` and a `unique_address`, plus `shared_topics` and, when present, `status`, `account` and `previous_name`. The file operations give the members of the MCP adapter's file tools: `offer_id`, `delivery`, `size`, `state` and `result` for `send_file`; `offer_id`, `directory` and `result` for `accept_file`; `result` for `decline_file` and `cancel_transfer`; and `incoming`, `outgoing` and `truncated` for `list_transfers`, each transfer with `offer_id`, `peer`, `name`, `size`, `delivery`, `sha256`, `state`, `bytes`, `reason` and, for a completed incoming transfer, `local_path`. Every string from the other side in a listing is quoted as in a notice, so a name or note cannot forge a record. A file-transfer notice is a `message` record whose `from` is `peers file transfer`. `error.code` is the Broker's error code name, `invalid_argument` for a malformed line, or `not_registered` while the session holds no registration; while the Broker runs with diagnostics only, operations fail with `broker_degraded`.
 
 ## List, rename and delete sessions
 
