@@ -74,6 +74,13 @@ type entry struct {
 	// token is the receive token: issued on the incoming side, received in the
 	// accept on the outgoing side.
 	token []byte
+	// The message ids of the file messages this transfer sent, kept so that a
+	// resend keeps the same id. A message not yet sent has an empty id.
+	offerMsgID   string
+	acceptMsgID  string
+	declineMsgID string
+	contentMsgID string
+	resultMsgID  string
 
 	size   int64
 	bytes  int64
