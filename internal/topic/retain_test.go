@@ -28,6 +28,9 @@ func retainRosterMsg(t *testing.T, d [32]byte, members ...Member) *topicpb.Roste
 	t.Helper()
 	wire := make([]*topicpb.Member, 0, len(members))
 	for _, m := range members {
+		if m.ID == "" {
+			m.ID = string(testAgentID(m.Ref))
+		}
 		wire = append(wire, memberToWire(m))
 	}
 	return &topicpb.Roster{Digest: d[:], Members: wire}
@@ -42,7 +45,8 @@ func retainRef(p link.Fingerprint, ref string) AgentRef {
 func retainMemberListFrom(base, n int) []Member {
 	out := make([]Member, n)
 	for i := range out {
-		out[i] = Member{Name: fmt.Sprintf("m%d", base+i), Ref: fmt.Sprintf("%06x", base+i)}
+		ref := fmt.Sprintf("%06x", base+i)
+		out[i] = Member{Name: fmt.Sprintf("m%d", base+i), Ref: ref, ID: string(testAgentID(ref))}
 	}
 	return out
 }
@@ -64,6 +68,11 @@ func retainMustNotVisible(t *testing.T, r *Registry, local AgentID, ref AgentRef
 
 func retainMustRemoteMembers(t *testing.T, r *Registry, p link.Fingerprint, want ...Member) {
 	t.Helper()
+	for i := range want {
+		if want[i].ID == "" {
+			want[i].ID = string(testAgentID(want[i].Ref))
+		}
+	}
 	got := r.RemoteMembers(p)
 	if len(got) == 0 && len(want) == 0 {
 		return
@@ -384,8 +393,8 @@ func TestDiscardRetained(t *testing.T) {
 	// While the link is up, t1 reads from it and t2 still reads from the
 	// retained roster; VisibleAgents includes both.
 	wantAgents := []VisibleAgent{
-		{Agent: AgentRef{Peer: p, Ref: "bbbbbb"}, Member: Member{Name: "two", Ref: "bbbbbb"}, Shared: []string{"t2"}},
-		{Agent: AgentRef{Peer: p, Ref: "cccccc"}, Member: Member{Name: "one", Ref: "cccccc"}, Shared: []string{"t1"}},
+		{Agent: AgentRef{Peer: p, Ref: "bbbbbb"}, Member: Member{Name: "two", Ref: "bbbbbb", ID: string(testAgentID("bbbbbb"))}, Shared: []string{"t2"}},
+		{Agent: AgentRef{Peer: p, Ref: "cccccc"}, Member: Member{Name: "one", Ref: "cccccc", ID: string(testAgentID("cccccc"))}, Shared: []string{"t1"}},
 	}
 	if got := r.VisibleAgents("a"); !reflect.DeepEqual(got, wantAgents) {
 		t.Fatalf("VisibleAgents with the link up = %+v, want %+v", got, wantAgents)
@@ -720,7 +729,7 @@ func TestRetainSameAgentPrefersLinkEntry(t *testing.T) {
 
 			wantAgent := VisibleAgent{
 				Agent:  AgentRef{Peer: p, Ref: "bbbbbb"},
-				Member: Member{Name: "after", Ref: "bbbbbb", Status: "busy"},
+				Member: Member{Name: "after", Ref: "bbbbbb", Status: "busy", ID: string(testAgentID("bbbbbb"))},
 				Shared: []string{"t1", "t2"},
 			}
 			agents := r.VisibleAgents("a")
@@ -757,7 +766,7 @@ func TestRetainDeltaBeforeRosterUsesLinkEntries(t *testing.T) {
 	d1b := digest(s2, p, "t1")
 	d2b := digest(s2, p, "t2")
 	fl.inject(p, topicpb.KindTopicDigests, digestsMsg([][32]byte{d1b, d2b}))
-	fl.inject(p, topicpb.KindRosterDelta, deltaMsg(d1b, []Member{{Name: "early", Ref: "cccccc"}}, nil, nil))
+	fl.inject(p, topicpb.KindRosterDelta, deltaMsg(d1b, []Member{{Name: "early", Ref: "cccccc", ID: string(testAgentID("cccccc"))}}, nil, nil))
 	flushAll(t, fl)
 
 	retainMustVisible(t, r, "a", retainRef(p, "cccccc"), "t1")

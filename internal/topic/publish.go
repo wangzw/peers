@@ -142,13 +142,15 @@ func (r *Registry) LeaveAll(agent AgentID) {
 }
 
 // AgentChanged stores the agent's new information, introducing an agent not seen
-// before. It pushes a RosterDelta to the peers sharing each of the agent's topics;
-// when nothing differs it sends no frame.
+// before. It ignores the ID of m: the stored entry's ID is always the agent's own
+// AgentID. It pushes a RosterDelta to the peers sharing each of the agent's
+// topics; when nothing differs it sends no frame.
 func (r *Registry) AgentChanged(agent AgentID, m Member) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	m.Status = statusFromWire(statusToWire(m.Status))
+	m.ID = string(agent)
 	old, existed := r.local.setInfo(agent, m)
 	if !existed {
 		return

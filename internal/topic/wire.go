@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"errors"
 	"slices"
+	"strings"
 	"unicode"
 
 	"github.com/wangzw/peers/internal/topic/topicpb"
@@ -49,6 +50,7 @@ func memberToWire(m Member) *topicpb.Member {
 		PreviousName: m.PrevName,
 		Account:      m.Account,
 		RefRequired:  m.RefRequired,
+		Id:           m.ID,
 	}
 }
 
@@ -64,6 +66,7 @@ func memberFromWire(p *topicpb.Member) Member {
 		PrevName:    p.PreviousName,
 		Account:     p.Account,
 		RefRequired: p.RefRequired,
+		ID:          p.Id,
 	}
 }
 
@@ -82,11 +85,32 @@ func validMemberEntry(m Member) bool {
 			return false
 		}
 	}
+	if !validMemberID(m.ID, m.Ref) {
+		return false
+	}
 	if !validMemberName(m.Name) {
 		return false
 	}
 	if m.PrevName != "" && !validMemberName(m.PrevName) {
 		return false
+	}
+	return true
+}
+
+// validMemberID reports whether id may appear on the wire: empty for an entry
+// from an earlier Broker, otherwise the agent's full ID, 64 lowercase hex digits
+// beginning with ref.
+func validMemberID(id, ref string) bool {
+	if id == "" {
+		return true
+	}
+	if len(id) != 64 || !strings.HasPrefix(id, ref) {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		if c := id[i]; (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
 	}
 	return true
 }

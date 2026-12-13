@@ -166,7 +166,7 @@ func TestJoinFrameOrder(t *testing.T) {
 		t.Fatalf("peer p received %d frames, want 2", len(pf))
 	}
 	pubCheckDigests(t, pf[0], pubDigestSet(r.self, salt, "t9"))
-	pubCheckRoster(t, pf[1], digest(salt, r.self, "t9"), []Member{{Name: "api-worker", Ref: "aaaaaa"}})
+	pubCheckRoster(t, pf[1], digest(salt, r.self, "t9"), []Member{{Name: "api-worker", Ref: "aaaaaa", ID: "a"}})
 
 	qf := fl.sentFrames(q)
 	if len(qf) != 1 {
@@ -185,7 +185,7 @@ func TestJoinFrameOrder(t *testing.T) {
 	if len(pf) != 1 {
 		t.Fatalf("peer p received %d frames for the second join, want 1", len(pf))
 	}
-	pubCheckDelta(t, pf[0], digest(salt, r.self, "t9"), []Member{{Name: "frontend", Ref: "bbbbbb"}}, nil, nil)
+	pubCheckDelta(t, pf[0], digest(salt, r.self, "t9"), []Member{{Name: "frontend", Ref: "bbbbbb", ID: "b"}}, nil, nil)
 	if qf := fl.sentFrames(q); len(qf) != 0 {
 		t.Errorf("peer q received %d frames for a topic it does not share, want 0", len(qf))
 	}
@@ -314,6 +314,37 @@ func TestIdempotentAndInvalid(t *testing.T) {
 	}
 }
 
+// TestAgentChangedIgnoresCallerID checks that a local member's ID is always the
+// AgentID it is keyed by, whatever ID the caller passes, in both frame kinds.
+func TestAgentChangedIgnoresCallerID(t *testing.T) {
+	fl := newFakeLink(t, fakeLinkFingerprint(100))
+	r, _ := pubNewRegistry(t, fl)
+	a := testAgentID("a10007")
+	salt := []byte("salt-1")
+	p := fakeLinkFingerprint(1)
+	pubLinkPeer(t, r, fl, p, salt, "t1")
+
+	foreign := string(testAgentID("c10007"))
+	r.AgentChanged(a, Member{Name: "api-worker", Ref: "a10007", ID: foreign})
+	if err := r.Join(a, "t1"); err != nil {
+		t.Fatalf("Join: %v", err)
+	}
+	pf := fl.sentFrames(p)
+	if len(pf) != 2 {
+		t.Fatalf("Join produced %d frames, want TopicDigests and Roster", len(pf))
+	}
+	pubCheckRoster(t, pf[1], digest(salt, r.self, "t1"), []Member{{Name: "api-worker", Ref: "a10007", ID: string(a)}})
+
+	fl.clearSent(p)
+	r.AgentChanged(a, Member{Name: "api-worker", Ref: "a10007", Status: "busy", ID: foreign})
+	pf = fl.sentFrames(p)
+	if len(pf) != 1 {
+		t.Fatalf("a status change produced %d frames, want 1", len(pf))
+	}
+	pubCheckDelta(t, pf[0], digest(salt, r.self, "t1"), nil, nil,
+		[]Member{{Name: "api-worker", Ref: "a10007", Status: "busy", ID: string(a)}})
+}
+
 // TestAgentChangedFrames checks how a change of name, previous name, Ref and
 // status is encoded.
 func TestAgentChangedFrames(t *testing.T) {
@@ -337,7 +368,7 @@ func TestAgentChangedFrames(t *testing.T) {
 		t.Fatalf("rename produced %d frames, want 1", len(pf))
 	}
 	pubCheckDelta(t, pf[0], d,
-		[]Member{{Name: "api-v2", Ref: "aaaaaa", Status: "busy", PrevName: "api-worker"}},
+		[]Member{{Name: "api-v2", Ref: "aaaaaa", Status: "busy", PrevName: "api-worker", ID: "a"}},
 		[]memberKey{{Name: "api-worker", Ref: "aaaaaa"}}, nil)
 
 	fl.clearSent(p)
@@ -347,7 +378,7 @@ func TestAgentChangedFrames(t *testing.T) {
 		t.Fatalf("clearing the previous name produced %d frames, want 1", len(pf))
 	}
 	pubCheckDelta(t, pf[0], d, nil, nil,
-		[]Member{{Name: "api-v2", Ref: "aaaaaa", Status: "busy"}})
+		[]Member{{Name: "api-v2", Ref: "aaaaaa", Status: "busy", ID: "a"}})
 
 	fl.clearSent(p)
 	r.AgentChanged(a, Member{Name: "api-v2", Ref: "aaaaaa", Status: "idle"})
@@ -356,7 +387,7 @@ func TestAgentChangedFrames(t *testing.T) {
 		t.Fatalf("a status change produced %d frames, want 1", len(pf))
 	}
 	pubCheckDelta(t, pf[0], d, nil, nil,
-		[]Member{{Name: "api-v2", Ref: "aaaaaa", Status: "idle"}})
+		[]Member{{Name: "api-v2", Ref: "aaaaaa", Status: "idle", ID: "a"}})
 
 	fl.clearSent(p)
 	r.AgentChanged(a, Member{Name: "api-v2", Ref: "aaaaaaa", Status: "waiting"})
@@ -365,7 +396,7 @@ func TestAgentChangedFrames(t *testing.T) {
 		t.Fatalf("a Ref change produced %d frames, want 1", len(pf))
 	}
 	pubCheckDelta(t, pf[0], d,
-		[]Member{{Name: "api-v2", Ref: "aaaaaaa", Status: "waiting"}},
+		[]Member{{Name: "api-v2", Ref: "aaaaaaa", Status: "waiting", ID: "a"}},
 		[]memberKey{{Name: "api-v2", Ref: "aaaaaa"}}, nil)
 
 	fl.clearSent(p)
@@ -528,7 +559,8 @@ func TestPrivateTopicNameNeverSent(t *testing.T) {
 	ra, _ := newLinkRegistry(t, la)
 	rb, bufB := newLinkRegistry(t, lb)
 
-	const aID, cID = AgentID("agent-a"), AgentID("agent-c")
+	aID := testAgentID("a10004")
+	cID := testAgentID("c10004")
 	if err := ra.Join(aID, secret); err != ErrUnknownAgent {
 		t.Fatalf("Join before AgentChanged: err = %v, want %v", err, ErrUnknownAgent)
 	}
@@ -617,7 +649,8 @@ func TestRosterOnlyToPeersWithMembers(t *testing.T) {
 	ra, _ := newLinkRegistry(t, la)
 	rb, bufB := newLinkRegistry(t, lb)
 
-	const aID, cID = AgentID("agent-a"), AgentID("agent-c")
+	aID := testAgentID("a10004")
+	cID := testAgentID("c10004")
 	ra.AgentChanged(aID, Member{Name: member, Ref: "a10004", Status: "idle"})
 	if err := ra.Join(aID, shared); err != nil {
 		t.Fatalf("Join %q: %v", shared, err)
@@ -672,7 +705,7 @@ func TestLogsCarryNoNames(t *testing.T) {
 		"secret-alpha", "shared-beta",
 		"api-worker", "frontend-controller", "api-v2",
 		"api-legacy",
-		"a10005", "a10006", "b10005",
+		"a10005", "a1000500", "b10005",
 	}
 
 	la := newFakeLink(t, fakeLinkFingerprint(0xA5))
@@ -680,7 +713,8 @@ func TestLogsCarryNoNames(t *testing.T) {
 	ra, bufA := newLinkRegistry(t, la)
 	rb, bufB := newLinkRegistry(t, lb)
 
-	const aID, cID = AgentID("agent-a"), AgentID("agent-c")
+	aID := testAgentID("a10005")
+	cID := testAgentID("b10005")
 	ra.AgentChanged(aID, Member{Name: "api-worker", Ref: "a10005", Status: "idle"})
 	if err := ra.Join(aID, "secret-alpha"); err != nil {
 		t.Fatalf("Join secret-alpha: %v", err)
@@ -696,8 +730,8 @@ func TestLogsCarryNoNames(t *testing.T) {
 	connect(la, lb, []byte("salt-1"))
 	flushAll(t, la, lb)
 
-	ra.AgentChanged(aID, Member{Name: "api-v2", Ref: "a10006", Status: "busy", PrevName: "api-legacy"})
-	ra.AgentChanged(aID, Member{Name: "api-v2", Ref: "a10006", Status: "waiting", PrevName: "api-legacy"})
+	ra.AgentChanged(aID, Member{Name: "api-v2", Ref: "a1000500", Status: "busy", PrevName: "api-legacy"})
+	ra.AgentChanged(aID, Member{Name: "api-v2", Ref: "a1000500", Status: "waiting", PrevName: "api-legacy"})
 	if err := ra.Leave(aID, "shared-beta"); err != nil {
 		t.Fatalf("Leave shared-beta: %v", err)
 	}

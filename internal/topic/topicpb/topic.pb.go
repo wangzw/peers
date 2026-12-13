@@ -252,7 +252,10 @@ type Member struct {
 	Account string `protobuf:"bytes,5,opt,name=account,proto3" json:"account,omitempty"`
 	// ref_required says the publisher requires this member to be addressed by
 	// its disambiguator, so a bare name must not select it.
-	RefRequired   bool `protobuf:"varint,6,opt,name=ref_required,json=refRequired,proto3" json:"ref_required,omitempty"`
+	RefRequired bool `protobuf:"varint,6,opt,name=ref_required,json=refRequired,proto3" json:"ref_required,omitempty"`
+	// id is the agent's full ID: the AgentID of the publishing Broker, 64
+	// lowercase hex digits beginning with ref. It never changes for one agent.
+	Id            string `protobuf:"bytes,7,opt,name=id,proto3" json:"id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -329,6 +332,13 @@ func (x *Member) GetRefRequired() bool {
 	return false
 }
 
+func (x *Member) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
 type MemberKey struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
@@ -395,14 +405,15 @@ const file_internal_topic_topicpb_topic_proto_rawDesc = "" +
 	"\x06digest\x18\x01 \x01(\fR\x06digest\x124\n" +
 	"\x05added\x18\x02 \x03(\v2\x1e.internal.topic.topicpb.MemberR\x05added\x12;\n" +
 	"\aremoved\x18\x03 \x03(\v2!.internal.topic.topicpb.MemberKeyR\aremoved\x128\n" +
-	"\achanged\x18\x04 \x03(\v2\x1e.internal.topic.topicpb.MemberR\achanged\"\xcd\x01\n" +
+	"\achanged\x18\x04 \x03(\v2\x1e.internal.topic.topicpb.MemberR\achanged\"\xdd\x01\n" +
 	"\x06Member\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x10\n" +
 	"\x03ref\x18\x02 \x01(\tR\x03ref\x12;\n" +
 	"\x06status\x18\x03 \x01(\x0e2#.internal.topic.topicpb.AgentStatusR\x06status\x12#\n" +
 	"\rprevious_name\x18\x04 \x01(\tR\fpreviousName\x12\x18\n" +
 	"\aaccount\x18\x05 \x01(\tR\aaccount\x12!\n" +
-	"\fref_required\x18\x06 \x01(\bR\vrefRequired\"1\n" +
+	"\fref_required\x18\x06 \x01(\bR\vrefRequired\x12\x0e\n" +
+	"\x02id\x18\a \x01(\tR\x02id\"1\n" +
 	"\tMemberKey\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x10\n" +
 	"\x03ref\x18\x02 \x01(\tR\x03ref*\x8b\x01\n" +

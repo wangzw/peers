@@ -36,6 +36,10 @@ type Member struct {
 	// RefRequired means the publisher requires this member to be addressed by
 	// its disambiguator; a bare name must not select it.
 	RefRequired bool
+	// ID is the agent's full ID, the AgentID of the publishing Broker; it begins
+	// with Ref and never changes for one agent. It is empty for an entry from a
+	// Broker of an earlier release, which publishes none.
+	ID string
 }
 
 // VisibleAgent is one agent visible to a local agent, with the topics they share.

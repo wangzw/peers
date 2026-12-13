@@ -231,7 +231,7 @@ func TestRosterThenVisible(t *testing.T) {
 	fl.inject(p, topicpb.KindTopicDigests, digestsMsg([][32]byte{d1}))
 	fl.inject(p, topicpb.KindRoster, &topicpb.Roster{
 		Digest:  d1[:],
-		Members: []*topicpb.Member{{Name: "frontend", Ref: "bbbbbb", Status: topicpb.AgentStatus_AGENT_STATUS_BUSY}},
+		Members: []*topicpb.Member{{Name: "frontend", Ref: "bbbbbb", Id: wireID("bbbbbb"), Status: topicpb.AgentStatus_AGENT_STATUS_BUSY}},
 	})
 	flushAll(t, fl)
 
@@ -267,7 +267,7 @@ func TestReconnectStartsOver(t *testing.T) {
 	fl.inject(p, topicpb.KindTopicDigests, digestsMsg([][32]byte{d1}))
 	fl.inject(p, topicpb.KindRoster, &topicpb.Roster{
 		Digest:  d1[:],
-		Members: []*topicpb.Member{{Name: "frontend", Ref: "bbbbbb"}},
+		Members: []*topicpb.Member{{Name: "frontend", Ref: "bbbbbb", Id: wireID("bbbbbb")}},
 	})
 	flushAll(t, fl)
 	if _, ok := r.Visible("a", AgentRef{Peer: p, Ref: "bbbbbb"}); !ok {
@@ -295,7 +295,7 @@ func TestReconnectStartsOver(t *testing.T) {
 	fl.inject(p, topicpb.KindTopicDigests, digestsMsg([][32]byte{d2}))
 	fl.inject(p, topicpb.KindRoster, &topicpb.Roster{
 		Digest:  d1[:],
-		Members: []*topicpb.Member{{Name: "frontend", Ref: "bbbbbb"}},
+		Members: []*topicpb.Member{{Name: "frontend", Ref: "bbbbbb", Id: wireID("bbbbbb")}},
 	})
 	flushAll(t, fl)
 
@@ -317,7 +317,7 @@ func TestFramesWithoutLinkIgnored(t *testing.T) {
 	fl.inject(p, topicpb.KindTopicDigests, digestsMsg([][32]byte{d1}))
 	fl.inject(p, topicpb.KindRoster, &topicpb.Roster{
 		Digest:  d1[:],
-		Members: []*topicpb.Member{{Name: "frontend", Ref: "bbbbbb"}},
+		Members: []*topicpb.Member{{Name: "frontend", Ref: "bbbbbb", Id: wireID("bbbbbb")}},
 	})
 	fl.inject(p, topicpb.KindRosterDelta, deltaMsg(d1, []Member{{Name: "frontend", Ref: "bbbbbb"}}, nil, nil))
 	flushAll(t, fl)
@@ -348,7 +348,7 @@ func TestMalformedFramesDropped(t *testing.T) {
 	fl.inject(p, topicpb.KindTopicDigests, digestsMsg([][32]byte{d1}))
 	fl.inject(p, topicpb.KindRoster, &topicpb.Roster{
 		Digest:  d1[:],
-		Members: []*topicpb.Member{{Name: "frontend", Ref: "bbbbbb"}},
+		Members: []*topicpb.Member{{Name: "frontend", Ref: "bbbbbb", Id: wireID("bbbbbb")}},
 	})
 	flushAll(t, fl)
 	if _, ok := r.Visible("a", AgentRef{Peer: p, Ref: "bbbbbb"}); !ok {
@@ -387,7 +387,7 @@ func TestQueriesReturnCopies(t *testing.T) {
 	fl.inject(p, topicpb.KindTopicDigests, digestsMsg([][32]byte{d1}))
 	fl.inject(p, topicpb.KindRoster, &topicpb.Roster{
 		Digest:  d1[:],
-		Members: []*topicpb.Member{{Name: "frontend", Ref: "bbbbbb"}},
+		Members: []*topicpb.Member{{Name: "frontend", Ref: "bbbbbb", Id: wireID("bbbbbb")}},
 	})
 	flushAll(t, fl)
 
@@ -412,6 +412,76 @@ func TestQueriesReturnCopies(t *testing.T) {
 	}
 }
 
+// TestQueriesCarryID checks that RemoteMembers (current and retained roster) and
+// VisibleAgents (local and remote agents) return the member's full ID.
+func TestQueriesCarryID(t *testing.T) {
+	p := fakeLinkFingerprint(2)
+	salt := []byte("salt")
+	fl := newFakeLink(t, fakeLinkFingerprint(1))
+	r := newReadyRegistry(t, fl, true)
+
+	seeker := testAgentID("111111")
+	localID := testAgentID("aaaaaa")
+	r.AgentChanged(seeker, Member{Name: "seeker", Ref: "111111", Status: "idle"})
+	r.AgentChanged(localID, Member{Name: "local", Ref: "aaaaaa", Status: "idle"})
+	for _, id := range []AgentID{seeker, localID} {
+		if err := r.Join(id, "t1"); err != nil {
+			t.Fatalf("Join t1 for %q: %v", id, err)
+		}
+	}
+
+	fl.up(p, salt)
+	flushAll(t, fl)
+	d1 := digest(salt, p, "t1")
+	remoteID := string(testAgentID("bbbbbb"))
+	fl.inject(p, topicpb.KindTopicDigests, digestsMsg([][32]byte{d1}))
+	fl.inject(p, topicpb.KindRoster, &topicpb.Roster{Digest: d1[:], Members: []*topicpb.Member{
+		{Name: "remote", Ref: "bbbbbb", Id: remoteID},
+	}})
+	flushAll(t, fl)
+
+	checkVisibleIDs := func(what string) {
+		t.Helper()
+		var gotLocal, gotRemote bool
+		for _, va := range r.VisibleAgents(seeker) {
+			switch {
+			case va.Agent.Peer.IsZero():
+				if va.Agent.ID == localID {
+					gotLocal = true
+					if va.Member.ID != string(localID) {
+						t.Fatalf("%s: local VisibleAgent ID = %q, want %q", what, va.Member.ID, localID)
+					}
+				}
+			default:
+				if va.Member.Ref == "bbbbbb" {
+					gotRemote = true
+					if va.Member.ID != remoteID {
+						t.Fatalf("%s: remote VisibleAgent ID = %q, want %q", what, va.Member.ID, remoteID)
+					}
+				}
+			}
+		}
+		if !gotLocal || !gotRemote {
+			t.Fatalf("%s: VisibleAgents did not include both a local (got %v) and a remote (got %v) agent", what, gotLocal, gotRemote)
+		}
+	}
+
+	checkVisibleIDs("current roster")
+	checkRemote := func(what string) {
+		t.Helper()
+		got := r.RemoteMembers(p)
+		if len(got) != 1 || got[0].Ref != "bbbbbb" || got[0].ID != remoteID {
+			t.Fatalf("%s: RemoteMembers = %+v, want the remote agent with ID %q", what, got, remoteID)
+		}
+	}
+	checkRemote("current roster")
+
+	fl.down(p)
+	flushAll(t, fl)
+	checkRemote("retained roster")
+	checkVisibleIDs("retained roster")
+}
+
 func testDigestList(n int) [][32]byte {
 	out := make([][32]byte, n)
 	for i := range out {
@@ -423,7 +493,8 @@ func testDigestList(n int) [][32]byte {
 func testMemberWire(n int) []*topicpb.Member {
 	out := make([]*topicpb.Member, n)
 	for i := range out {
-		out[i] = &topicpb.Member{Name: fmt.Sprintf("member%d", i), Ref: fmt.Sprintf("%06x", i)}
+		ref := fmt.Sprintf("%06x", i)
+		out[i] = &topicpb.Member{Name: fmt.Sprintf("member%d", i), Ref: ref, Id: wireID(ref)}
 	}
 	return out
 }
@@ -451,7 +522,7 @@ func TestReenteringIntersectionDropsOldRoster(t *testing.T) {
 	fl.inject(p, topicpb.KindTopicDigests, digestsMsg([][32]byte{d1}))
 	fl.inject(p, topicpb.KindRoster, &topicpb.Roster{
 		Digest:  d1[:],
-		Members: []*topicpb.Member{{Name: "gone", Ref: "bbbbbb"}},
+		Members: []*topicpb.Member{{Name: "gone", Ref: "bbbbbb", Id: wireID("bbbbbb")}},
 	})
 	flushAll(t, fl)
 	if _, ok := r.Visible("a", AgentRef{Peer: p, Ref: "bbbbbb"}); !ok {
@@ -539,7 +610,7 @@ func TestDeltaBadDigestLengthDropped(t *testing.T) {
 
 	fl.inject(p, topicpb.KindRosterDelta, &topicpb.RosterDelta{
 		Digest: make([]byte, 31),
-		Added:  []*topicpb.Member{{Name: "short-digest", Ref: "bbbbbb"}},
+		Added:  []*topicpb.Member{{Name: "short-digest", Ref: "bbbbbb", Id: wireID("bbbbbb")}},
 	})
 	flushAll(t, fl)
 
@@ -567,7 +638,7 @@ func TestDownDiscardsLinkState(t *testing.T) {
 	fl.inject(p, topicpb.KindTopicDigests, digestsMsg([][32]byte{d1}))
 	fl.inject(p, topicpb.KindRoster, &topicpb.Roster{
 		Digest:  d1[:],
-		Members: []*topicpb.Member{{Name: "gone", Ref: "bbbbbb"}},
+		Members: []*topicpb.Member{{Name: "gone", Ref: "bbbbbb", Id: wireID("bbbbbb")}},
 	})
 	flushAll(t, fl)
 	if _, ok := r.Visible("a", AgentRef{Peer: p, Ref: "bbbbbb"}); !ok {
@@ -588,7 +659,7 @@ func TestDownDiscardsLinkState(t *testing.T) {
 	fl.inject(p, topicpb.KindTopicDigests, digestsMsg([][32]byte{d1}))
 	fl.inject(p, topicpb.KindRoster, &topicpb.Roster{
 		Digest:  d1[:],
-		Members: []*topicpb.Member{{Name: "late", Ref: "cccccc"}},
+		Members: []*topicpb.Member{{Name: "late", Ref: "cccccc", Id: wireID("cccccc")}},
 	})
 	flushAll(t, fl)
 
@@ -628,7 +699,7 @@ func TestSecondOnUpStartsWithNewSalt(t *testing.T) {
 	fl.inject(p, topicpb.KindTopicDigests, digestsMsg([][32]byte{d1}))
 	fl.inject(p, topicpb.KindRoster, &topicpb.Roster{
 		Digest:  d1[:],
-		Members: []*topicpb.Member{{Name: "gone", Ref: "bbbbbb"}},
+		Members: []*topicpb.Member{{Name: "gone", Ref: "bbbbbb", Id: wireID("bbbbbb")}},
 	})
 	flushAll(t, fl)
 	if _, ok := r.Visible("a", AgentRef{Peer: p, Ref: "bbbbbb"}); !ok {
@@ -678,18 +749,18 @@ func TestInboundMemberEntriesValidated(t *testing.T) {
 		"with space", "with@at", "with*star", "with\nnewline",
 	}
 	members := []*topicpb.Member{
-		{Name: "valid", Ref: "abcdef"},
-		{Name: "名字", Ref: "0123456789ab"},
+		{Name: "valid", Ref: "abcdef", Id: wireID("abcdef")},
+		{Name: "名字", Ref: "0123456789ab", Id: wireID("0123456789ab")},
 		{Name: "uppercase-ref", Ref: "ABCDEF"},
 		{Name: "short-ref", Ref: "abcde"},
 		{Name: "long-ref", Ref: "abcdefabcdef0"},
 		{Name: "nonhex-ref", Ref: "zzzzzz"},
 		{Name: "empty-ref"},
-		{Ref: "aaaaaa"},
-		{Name: "with space", Ref: "bbbbbb"},
-		{Name: "with@at", Ref: "cccccc"},
-		{Name: "with*star", Ref: "dddddd"},
-		{Name: "with\nnewline", Ref: "eeeeee"},
+		{Ref: "aaaaaa", Id: wireID("aaaaaa")},
+		{Name: "with space", Ref: "bbbbbb", Id: wireID("bbbbbb")},
+		{Name: "with@at", Ref: "cccccc", Id: wireID("cccccc")},
+		{Name: "with*star", Ref: "dddddd", Id: wireID("dddddd")},
+		{Name: "with\nnewline", Ref: "eeeeee", Id: wireID("eeeeee")},
 	}
 	fl.inject(p, topicpb.KindRoster, &topicpb.Roster{Digest: d1[:], Members: members})
 	flushAll(t, fl)
@@ -717,8 +788,8 @@ func TestInboundMemberEntriesValidated(t *testing.T) {
 }
 
 // TestMemberDropLogsOncePerFrame checks that all invalid entries of one frame
-// produce a single topic.member_dropped line carrying the number dropped, and
-// that the line names no member field.
+// produce a single topic.member_dropped line carrying the number dropped, that
+// an entry without an ID is kept, and that the line names no member field.
 func TestMemberDropLogsOncePerFrame(t *testing.T) {
 	p := fakeLinkFingerprint(2)
 	salt := []byte("salt")
@@ -733,14 +804,18 @@ func TestMemberDropLogsOncePerFrame(t *testing.T) {
 	flushAll(t, fl)
 
 	fl.inject(p, topicpb.KindRoster, &topicpb.Roster{Digest: d1[:], Members: []*topicpb.Member{
-		{Name: "kept", Ref: "bbbbbb"},
-		{Name: "bad one", Ref: "cccccc"},
-		{Name: "bad two", Ref: "dddddd"},
+		{Name: "kept", Ref: "bbbbbb", Id: wireID("bbbbbb")},
+		{Name: "kept-missing", Ref: "abcdef"},
+		{Name: "bad one", Ref: "cccccc", Id: "cccccc"},
+		{Name: "bad two", Ref: "dddddd", Id: "dddddd" + strings.Repeat("A", 58)},
 	}})
 	fl.inject(p, topicpb.KindRosterDelta, deltaMsg(d1,
-		[]Member{{Name: "bad three", Ref: "eeeeee"}},
+		[]Member{
+			{Name: "bad three", Ref: "eeeeee", ID: "eeeeee" + strings.Repeat("g", 58)},
+			{Name: "bad four", Ref: "111111", ID: string(testAgentID("222222"))},
+		},
 		nil,
-		[]Member{{Name: "bad four", Ref: "ABCDEF"}},
+		nil,
 	))
 	flushAll(t, fl)
 
@@ -755,8 +830,10 @@ func TestMemberDropLogsOncePerFrame(t *testing.T) {
 			t.Errorf("log leaks the rejected member name %q: %s", name, buf.String())
 		}
 	}
-	if got := memberNames(r.RemoteMembers(p)); !slices.Equal(got, []string{"kept"}) {
-		t.Fatalf("RemoteMembers names = %v, want [kept]", got)
+	got := memberNames(r.RemoteMembers(p))
+	slices.Sort(got)
+	if !slices.Equal(got, []string{"kept", "kept-missing"}) {
+		t.Fatalf("RemoteMembers names = %v, want [kept kept-missing]", got)
 	}
 }
 
@@ -778,12 +855,12 @@ func TestPrevNameValidated(t *testing.T) {
 
 	badPrevNames := []string{"old name", "old@at", "old*star", "old\nname"}
 	members := []*topicpb.Member{
-		{Name: "good", Ref: "bbbbbb", PreviousName: "old-good"},
-		{Name: "empty-prev", Ref: "cccccc"},
-		{Name: "bad-prev-space", Ref: "dddddd", PreviousName: badPrevNames[0]},
-		{Name: "bad-prev-at", Ref: "eeeeee", PreviousName: badPrevNames[1]},
-		{Name: "bad-prev-star", Ref: "ffffff", PreviousName: badPrevNames[2]},
-		{Name: "bad-prev-control", Ref: "111111", PreviousName: badPrevNames[3]},
+		{Name: "good", Ref: "bbbbbb", Id: wireID("bbbbbb"), PreviousName: "old-good"},
+		{Name: "empty-prev", Ref: "cccccc", Id: wireID("cccccc")},
+		{Name: "bad-prev-space", Ref: "dddddd", Id: wireID("dddddd"), PreviousName: badPrevNames[0]},
+		{Name: "bad-prev-at", Ref: "eeeeee", Id: wireID("eeeeee"), PreviousName: badPrevNames[1]},
+		{Name: "bad-prev-star", Ref: "ffffff", Id: wireID("ffffff"), PreviousName: badPrevNames[2]},
+		{Name: "bad-prev-control", Ref: "111111", Id: wireID("111111"), PreviousName: badPrevNames[3]},
 	}
 	fl.inject(p, topicpb.KindRoster, &topicpb.Roster{Digest: d1[:], Members: members})
 	flushAll(t, fl)
@@ -824,7 +901,7 @@ func TestDeltaChangedEntryValidated(t *testing.T) {
 	flushAll(t, fl)
 
 	fl.inject(p, topicpb.KindRosterDelta, deltaMsg(d1, nil, nil, []Member{
-		{Name: "renamed", Ref: "bbbbbb"},
+		{Name: "renamed", Ref: "bbbbbb", ID: wireID("bbbbbb")},
 		{Name: "bad-changed", Ref: "ABCDEF"},
 	}))
 	flushAll(t, fl)
@@ -905,7 +982,7 @@ func TestRosterOutsideIntersectionNotStored(t *testing.T) {
 
 	fl.inject(p, topicpb.KindRoster, &topicpb.Roster{
 		Digest:  d2[:],
-		Members: []*topicpb.Member{{Name: "outside", Ref: "bbbbbb"}},
+		Members: []*topicpb.Member{{Name: "outside", Ref: "bbbbbb", Id: wireID("bbbbbb")}},
 	})
 	flushAll(t, fl)
 
@@ -950,7 +1027,7 @@ func TestInboundFrameLimits(t *testing.T) {
 		fl.inject(p, topicpb.KindTopicDigests, digestsMsg([][32]byte{d1}))
 		fl.inject(p, topicpb.KindRoster, &topicpb.Roster{
 			Digest:  d1[:],
-			Members: []*topicpb.Member{{Name: "anchor", Ref: "bbbbbb"}},
+			Members: []*topicpb.Member{{Name: "anchor", Ref: "bbbbbb", Id: wireID("bbbbbb")}},
 		})
 		flushAll(t, fl)
 		if got := memberNames(r.RemoteMembers(p)); !slices.Equal(got, []string{"anchor"}) {
@@ -1058,7 +1135,8 @@ func TestInboundFrameLimits(t *testing.T) {
 		// The anchor entry from the setup counts toward the digest limit.
 		changed := make([]Member, limit-1)
 		for i := range changed {
-			changed[i] = Member{Name: fmt.Sprintf("member%d", i), Ref: fmt.Sprintf("%06x", i)}
+			ref := fmt.Sprintf("%06x", i)
+			changed[i] = Member{Name: fmt.Sprintf("member%d", i), Ref: ref, ID: wireID(ref)}
 		}
 		fl.inject(p, topicpb.KindRosterDelta, deltaMsg(d1, nil, nil, changed))
 		flushAll(t, fl)
@@ -1093,6 +1171,117 @@ func TestInboundFrameLimits(t *testing.T) {
 	})
 }
 
+// TestInboundMemberIDValidated checks that a Roster and a RosterDelta keep an
+// entry whose full ID is missing (an entry from an earlier Broker) with an
+// empty ID, drop exactly the entries whose present ID is of the wrong length,
+// uppercase or non-hex, or does not begin with the entry's Ref, keep a
+// conforming entry with its ID, and log one topic.member_dropped per frame with
+// its count.
+func TestInboundMemberIDValidated(t *testing.T) {
+	p := fakeLinkFingerprint(2)
+	salt := []byte("salt")
+	fl := newFakeLink(t, fakeLinkFingerprint(1))
+	r, buf := newLinkRegistry(t, fl)
+	seedLocal(t, r, "a", Member{Name: "api", Ref: "aaaaaa"}, "t1")
+
+	fl.up(p, salt)
+	flushAll(t, fl)
+	d1 := digest(salt, p, "t1")
+	fl.inject(p, topicpb.KindTopicDigests, digestsMsg([][32]byte{d1}))
+	flushAll(t, fl)
+
+	good := string(testAgentID("bbbbbb"))
+	fl.inject(p, topicpb.KindRoster, &topicpb.Roster{Digest: d1[:], Members: []*topicpb.Member{
+		{Name: "good", Ref: "bbbbbb", Id: good},
+		{Name: "missing-id", Ref: "cccccc"},
+		{Name: "short-id", Ref: "dddddd", Id: "dddddd"},
+		{Name: "uppercase-id", Ref: "eeeeee", Id: "eeeeee" + strings.Repeat("A", 58)},
+		{Name: "nonhex-id", Ref: "ffffff", Id: "ffffff" + strings.Repeat("g", 58)},
+		{Name: "wrong-ref-id", Ref: "111111", Id: string(testAgentID("222222"))},
+	}})
+	flushAll(t, fl)
+
+	got := r.RemoteMembers(p)
+	names := memberNames(got)
+	slices.Sort(names)
+	if !slices.Equal(names, []string{"good", "missing-id"}) {
+		t.Fatalf("RemoteMembers names = %v, want [good missing-id]", names)
+	}
+	for _, m := range got {
+		switch m.Name {
+		case "good":
+			if m.ID != good {
+				t.Fatalf("good.ID = %q, want %q", m.ID, good)
+			}
+		case "missing-id":
+			if m.ID != "" {
+				t.Fatalf("missing-id.ID = %q, want empty", m.ID)
+			}
+		}
+	}
+	var sawMissing bool
+	for _, va := range r.VisibleAgents(AgentID("a")) {
+		if va.Member.Name == "missing-id" {
+			sawMissing = true
+			if va.Member.ID != "" {
+				t.Fatalf("the visible missing-id entry has ID %q, want empty", va.Member.ID)
+			}
+		}
+	}
+	if !sawMissing {
+		t.Fatalf("the missing-ID entry is not visible: %+v", r.VisibleAgents(AgentID("a")))
+	}
+	logs := buf.String()
+	if c := strings.Count(logs, "topic.member_dropped"); c != 1 {
+		t.Fatalf("got %d topic.member_dropped lines for one Roster, want 1: %s", c, logs)
+	}
+	if !strings.Contains(logs, `"count":4`) {
+		t.Fatalf("the Roster's drop count is not 4: %s", logs)
+	}
+	for _, name := range []string{"short-id", "uppercase-id", "nonhex-id", "wrong-ref-id"} {
+		if strings.Contains(logs, name) {
+			t.Errorf("log leaks the rejected member name %q: %s", name, logs)
+		}
+	}
+
+	fl.clearSent(p)
+	goodDelta := string(testAgentID("123456"))
+	fl.inject(p, topicpb.KindRosterDelta, deltaMsg(d1,
+		[]Member{
+			{Name: "delta-good", Ref: "123456", ID: goodDelta},
+			{Name: "delta-missing", Ref: "abcdef"},
+		},
+		nil,
+		[]Member{{Name: "delta-bad", Ref: "654321", ID: "654321"}},
+	))
+	flushAll(t, fl)
+
+	got = r.RemoteMembers(p)
+	names = memberNames(got)
+	slices.Sort(names)
+	if !slices.Equal(names, []string{"delta-good", "delta-missing", "good", "missing-id"}) {
+		t.Fatalf("RemoteMembers after the Delta = %v, want [delta-good delta-missing good missing-id]", names)
+	}
+	for _, m := range got {
+		if m.Name == "delta-good" && m.ID != goodDelta {
+			t.Fatalf("delta-good.ID = %q, want %q", m.ID, goodDelta)
+		}
+		if m.Name == "delta-missing" && m.ID != "" {
+			t.Fatalf("delta-missing.ID = %q, want empty", m.ID)
+		}
+	}
+	logs = buf.String()
+	if c := strings.Count(logs, "topic.member_dropped"); c != 2 {
+		t.Fatalf("got %d topic.member_dropped lines, want one per frame (2): %s", c, logs)
+	}
+	if !strings.Contains(logs, `"count":1`) {
+		t.Fatalf("the Delta's drop count is not 1: %s", logs)
+	}
+	if strings.Contains(logs, "delta-bad") {
+		t.Errorf("log leaks the rejected member name: %s", logs)
+	}
+}
+
 // TestSendHappensUnderLock checks that every frame is handed to the transport
 // while the registry lock is held.
 func TestSendHappensUnderLock(t *testing.T) {
@@ -1101,12 +1290,12 @@ func TestSendHappensUnderLock(t *testing.T) {
 	ra, _ := newLinkRegistry(t, la)
 	rb, _ := newLinkRegistry(t, lb)
 
-	a := AgentID("a")
+	a := testAgentID("a10003")
 	ra.AgentChanged(a, Member{Name: "api", Ref: "a10003", Status: "idle"})
 	if err := ra.Join(a, "t1"); err != nil {
 		t.Fatalf("join t1 for a: %v", err)
 	}
-	b := AgentID("b")
+	b := testAgentID("b10003")
 	rb.AgentChanged(b, Member{Name: "web", Ref: "b10003", Status: "idle"})
 	if err := rb.Join(b, "t1"); err != nil {
 		t.Fatalf("join t1 for b: %v", err)
@@ -1436,9 +1625,10 @@ func concSeedSide(t *testing.T, r *Registry, prefix string) []concAgent {
 	t.Helper()
 	agents := make([]concAgent, 6)
 	for i := range agents {
+		ref := fmt.Sprintf("%s%05x", prefix, i)
 		agents[i] = concAgent{
-			id:   AgentID(fmt.Sprintf("%s%d", prefix, i)),
-			ref:  fmt.Sprintf("%s%05x", prefix, i),
+			id:   testAgentID(ref),
+			ref:  ref,
 			base: fmt.Sprintf("%s-name%d", prefix, i),
 		}
 		r.AgentChanged(agents[i].id, Member{Name: agents[i].base, Ref: agents[i].ref, Status: "idle"})
@@ -1708,7 +1898,7 @@ func TestEchoedDigestsRevealNothing(t *testing.T) {
 
 	fl.inject(peer, topicpb.KindRoster, &topicpb.Roster{
 		Digest:  echo.Digests[0],
-		Members: []*topicpb.Member{{Name: "intruder", Ref: "bbbbbb"}},
+		Members: []*topicpb.Member{{Name: "intruder", Ref: "bbbbbb", Id: wireID("bbbbbb")}},
 	})
 	flushAll(t, fl)
 	if got := r.RemoteMembers(peer); len(got) != 0 {
@@ -2210,6 +2400,17 @@ func fakeLinkFingerprint(b byte) link.Fingerprint {
 	return fp
 }
 
+// testAgentID returns a conforming full agent ID: 64 lowercase hex digits
+// beginning with ref.
+func testAgentID(ref string) AgentID {
+	return AgentID(ref + strings.Repeat("0", 64-len(ref)))
+}
+
+// wireID returns a conforming wire member ID beginning with ref.
+func wireID(ref string) string {
+	return string(testAgentID(ref))
+}
+
 func decodeDigests(t *testing.T, f fakeFrame) *topicpb.TopicDigests {
 	t.Helper()
 	m := &topicpb.TopicDigests{}
@@ -2461,7 +2662,8 @@ func linkedRosterTest(t *testing.T, topics ...string) (*fakeLink, *Registry, *sy
 func rosterMembersOf(n int) []*topicpb.Member {
 	out := make([]*topicpb.Member, n)
 	for i := range out {
-		out[i] = &topicpb.Member{Name: fmt.Sprintf("m%d", i), Ref: fmt.Sprintf("%06x", i)}
+		ref := fmt.Sprintf("%06x", i)
+		out[i] = &topicpb.Member{Name: fmt.Sprintf("m%d", i), Ref: ref, Id: wireID(ref)}
 	}
 	return out
 }
@@ -2481,7 +2683,9 @@ func TestRosterDeltaCumulativeLimit(t *testing.T) {
 
 	second := rosterMembersOf(limit)
 	for i := range second {
-		second[i].Ref = fmt.Sprintf("%06x", limit+i)
+		ref := fmt.Sprintf("%06x", limit+i)
+		second[i].Ref = ref
+		second[i].Id = wireID(ref)
 	}
 	fl.inject(p, topicpb.KindRosterDelta, deltaMsg(d, memberList(second), nil, nil))
 	flushAll(t, fl)
@@ -2503,8 +2707,8 @@ func TestRosterMemberNameLength(t *testing.T) {
 	at := strings.Repeat("a", MaxMemberNameBytes)
 	over := strings.Repeat("b", MaxMemberNameBytes+1)
 	fl.inject(p, topicpb.KindRoster, &topicpb.Roster{Digest: d[:], Members: []*topicpb.Member{
-		{Name: at, Ref: "aaaaaa"},
-		{Name: over, Ref: "bbbbbb"},
+		{Name: at, Ref: "aaaaaa", Id: wireID("aaaaaa")},
+		{Name: over, Ref: "bbbbbb", Id: wireID("bbbbbb")},
 	}})
 	flushAll(t, fl)
 
@@ -2570,7 +2774,9 @@ func TestRosterResendSameDigestCountsReplacement(t *testing.T) {
 	// list too would wrongly drop it.
 	replacement := rosterMembersOf(perDigest)
 	for i := range replacement {
-		replacement[i].Ref = fmt.Sprintf("%06x", perDigest+i)
+		ref := fmt.Sprintf("%06x", perDigest+i)
+		replacement[i].Ref = ref
+		replacement[i].Id = wireID(ref)
 	}
 	marker := fmt.Sprintf("%06x", 2*perDigest-1)
 	d0 := digest(salt, p, topics[0])
@@ -3199,8 +3405,8 @@ func (e *wlEndpoint) join(t *testing.T, id AgentID, name string) {
 	}
 }
 
-func wlMember(name, ref string) Member {
-	return Member{Name: name, Ref: ref, Status: "idle"}
+func wlMember(id, name, ref string) Member {
+	return Member{Name: name, Ref: ref, Status: "idle", ID: id}
 }
 
 func wlCheckMembers(t *testing.T, what string, got, want []Member) {
@@ -3262,9 +3468,9 @@ func TestWalkthrough(t *testing.T) {
 	a := wlNewEndpoint(t, fakeLinkFingerprint(1))
 	b := wlNewEndpoint(t, fakeLinkFingerprint(2))
 
-	apiWorker := AgentID("api-worker")
-	frontend := AgentID("frontend")
-	dbWorker := AgentID("db-worker")
+	apiWorker := testAgentID("aa0001")
+	frontend := testAgentID("ff0001")
+	dbWorker := testAgentID("dd0001")
 
 	a.introduce(t, apiWorker, "api-worker", "aa0001")
 	a.join(t, apiWorker, repo)
@@ -3278,11 +3484,11 @@ func TestWalkthrough(t *testing.T) {
 	node := AgentRef{Peer: b.l.self, Ref: "ff0001"}
 	wlCheckVisibleAgents(t, "A.VisibleAgents(api-worker)", a.r.VisibleAgents(apiWorker), []VisibleAgent{{
 		Agent:  node,
-		Member: wlMember("frontend", "ff0001"),
+		Member: wlMember(string(frontend), "frontend", "ff0001"),
 		Shared: []string{repo},
 	}})
 	wlCheckMembers(t, "B.RemoteMembers(A)", b.r.RemoteMembers(a.l.self), []Member{
-		wlMember("api-worker", "aa0001"),
+		wlMember(string(apiWorker), "api-worker", "aa0001"),
 	})
 
 	wlCheckNoSecretRoster(t, a.l.sentFrames(b.l.self), digest(salt, a.l.self, secret))
@@ -3297,12 +3503,12 @@ func TestWalkthrough(t *testing.T) {
 	flushAll(t, a.l, b.l)
 
 	wlCheckMembers(t, "A.RemoteMembers(B)", a.r.RemoteMembers(b.l.self), []Member{
-		wlMember("db-worker", "dd0001"),
-		wlMember("frontend", "ff0001"),
+		wlMember(string(dbWorker), "db-worker", "dd0001"),
+		wlMember(string(frontend), "frontend", "ff0001"),
 	})
 	wlCheckVisibleAgents(t, "B.VisibleAgents(db-worker)", b.r.VisibleAgents(dbWorker), []VisibleAgent{{
 		Agent:  AgentRef{Peer: a.l.self, Ref: "aa0001"},
-		Member: wlMember("api-worker", "aa0001"),
+		Member: wlMember(string(apiWorker), "api-worker", "aa0001"),
 		Shared: []string{secret},
 	}})
 
@@ -3325,9 +3531,9 @@ func TestJoinNewNameNoApproval(t *testing.T) {
 	connect(a.l, b.l, []byte("salt"))
 	flushAll(t, a.l, b.l)
 
-	alpha := AgentID("alpha")
-	bravo := AgentID("bravo")
-	charlie := AgentID("charlie")
+	alpha := testAgentID("a10002")
+	bravo := testAgentID("b10002")
+	charlie := testAgentID("c10002")
 
 	a.introduce(t, alpha, "alpha", "a10002")
 	if err := a.r.Join(alpha, name); err != nil {
@@ -3361,9 +3567,9 @@ func TestLeaveAcrossBrokers(t *testing.T) {
 	a := wlNewEndpoint(t, fakeLinkFingerprint(1))
 	b := wlNewEndpoint(t, fakeLinkFingerprint(2))
 
-	alpha := AgentID("alpha")
-	bravo := AgentID("bravo")
-	charlie := AgentID("charlie")
+	alpha := testAgentID("a10002")
+	bravo := testAgentID("b10002")
+	charlie := testAgentID("c10002")
 
 	a.introduce(t, alpha, "alpha", "a10002")
 	a.join(t, alpha, name)
@@ -3384,7 +3590,7 @@ func TestLeaveAcrossBrokers(t *testing.T) {
 		t.Fatal("alpha still sees bravo after leaving the only shared topic")
 	}
 	wlCheckMembers(t, "B.RemoteMembers(A) after alpha left", b.r.RemoteMembers(a.l.self), []Member{
-		wlMember("bravo", "b10002"),
+		wlMember(string(bravo), "bravo", "b10002"),
 	})
 
 	if err := a.r.Leave(bravo, name); err != nil {
@@ -3407,9 +3613,9 @@ func TestLeaveAllAcrossBrokers(t *testing.T) {
 	a := wlNewEndpoint(t, fakeLinkFingerprint(1))
 	b := wlNewEndpoint(t, fakeLinkFingerprint(2))
 
-	alpha := AgentID("alpha")
-	bravo := AgentID("bravo")
-	charlie := AgentID("charlie")
+	alpha := testAgentID("a10002")
+	bravo := testAgentID("b10002")
+	charlie := testAgentID("c10002")
 
 	a.introduce(t, alpha, "alpha", "a10002")
 	a.join(t, alpha, t1)
@@ -3431,7 +3637,7 @@ func TestLeaveAllAcrossBrokers(t *testing.T) {
 		t.Fatalf("B still sees alpha after LeaveAll: %+v", got)
 	}
 	wlCheckMembers(t, "B.RemoteMembers(A) after LeaveAll(alpha)", got, []Member{
-		wlMember("bravo", "b10002"),
+		wlMember(string(bravo), "bravo", "b10002"),
 	})
 	if topics := a.r.TopicsOf(alpha); topics != nil {
 		t.Fatalf("A.TopicsOf(alpha) = %v after LeaveAll, want nil", topics)
@@ -3446,8 +3652,8 @@ func TestAgentChangedAcrossBrokers(t *testing.T) {
 	a := wlNewEndpoint(t, fakeLinkFingerprint(1))
 	b := wlNewEndpoint(t, fakeLinkFingerprint(2))
 
-	alpha := AgentID("alpha")
-	charlie := AgentID("charlie")
+	alpha := testAgentID("aa0001")
+	charlie := testAgentID("c10002")
 
 	a.introduce(t, alpha, "api-worker", "aa0001")
 	a.join(t, alpha, name)
@@ -3465,6 +3671,7 @@ func TestAgentChangedAcrossBrokers(t *testing.T) {
 		Ref:      "aa0001",
 		Status:   "busy",
 		PrevName: "api-worker",
+		ID:       string(alpha),
 	}})
 
 	a.r.AgentChanged(alpha, Member{Name: "api-v2", Ref: "aa0001", Status: "busy"})
@@ -3474,6 +3681,7 @@ func TestAgentChangedAcrossBrokers(t *testing.T) {
 		Name:   "api-v2",
 		Ref:    "aa0001",
 		Status: "busy",
+		ID:     string(alpha),
 	}})
 }
 
@@ -3484,10 +3692,10 @@ func TestDeltaOnlyToSharingPeersAcrossBrokers(t *testing.T) {
 	b := wlNewEndpoint(t, fakeLinkFingerprint(2))
 	c := wlNewEndpoint(t, fakeLinkFingerprint(3))
 
-	alpha := AgentID("alpha")
-	bravo := AgentID("bravo")
-	charlie := AgentID("charlie")
-	delta := AgentID("delta")
+	alpha := testAgentID("a10002")
+	bravo := testAgentID("b10002")
+	charlie := testAgentID("c10002")
+	delta := testAgentID("d10002")
 
 	a.introduce(t, alpha, "alpha", "a10002")
 	a.join(t, alpha, "t1")
@@ -3495,7 +3703,7 @@ func TestDeltaOnlyToSharingPeersAcrossBrokers(t *testing.T) {
 	a.join(t, bravo, "t1")
 	b.introduce(t, charlie, "charlie", "c10002")
 	b.join(t, charlie, "t1")
-	c.introduce(t, delta, "delta", "ref-delta")
+	c.introduce(t, delta, "delta", "d10002")
 	c.join(t, delta, "t2")
 
 	connect(a.l, b.l, []byte("salt-ab"))
