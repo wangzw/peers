@@ -514,7 +514,7 @@ The receiving side MUST decline with `quota` an offer whose size, added to the a
 
 The receiving side MUST decline with `no_space` an offer whose size plus `files.min_free_mib`, plus the part of the size of each accepted, unfinished transfer into the receiving directory that the volume does not yet hold, exceeds the space available to an ordinary account on the receiving directory's volume, checked on arrival and on accept.
 
-- **Acceptance**: On a test volume of 64 MiB with `files.min_free_mib` at 16, an offer of 50 MiB is declined with `no_space`, and an offer of 40 MiB is accepted. On a test volume of 256 MiB with `files.min_free_mib` at 16, after an offer of 200 MiB is accepted from a test sending adapter that sends nothing, an offer of 50 MiB is declined with `no_space`.
+- **Acceptance**: Through the `peers_testenv` injection point, the space available on B's receiving directory's volume is set to 64 MiB, with `files.min_free_mib` at 16: an offer of 50 MiB is declined with `no_space`, and an offer of 40 MiB is accepted. With it set to 256 MiB and `files.min_free_mib` at 16, after an offer of 200 MiB is accepted from a test sending adapter that sends nothing, an offer of 50 MiB is declined with `no_space`.
 - **Status**: Not implemented
 - **E2E test**: Not implemented
 
@@ -698,7 +698,7 @@ The user MUST be able to change `files.no_write_dirs` and to empty it.
 
 The receiving side MUST count an accepted file's size against the receiving directory's quota and free space from the accept (`REQ-file-transfer-060`, `REQ-file-transfer-061`), and MUST allocate space on the volume for it only as verified content arrives, at most 64 MiB beyond the verified content.
 
-- **Acceptance**: On a test volume of 512 MiB with `files.min_free_mib` at 16, an offer of 400 MiB accepted from a test sending adapter that sends nothing reduces the volume's free space by at most 64 MiB, and a second offer of 100 MiB, which fits the free space but not the free space less the first offer's unwritten size, is declined with `no_space`. After the test sending adapter sends 100 MiB, the free space is reduced by at most 164 MiB.
+- **Acceptance**: Through the `peers_testenv` injection point, the space available on B's receiving directory's volume is set to 512 MiB, with `files.min_free_mib` at 16: an offer of 400 MiB accepted from a test sending adapter that sends nothing leaves a part file whose allocated size is at most 64 MiB, and a second offer of 100 MiB, which fits the available space but not the available space less the first offer's unwritten size, is declined with `no_space`. After the test sending adapter sends 100 MiB, the part file's allocated size is at most 164 MiB.
 - **Status**: Not implemented
 - **E2E test**: Not implemented
 
