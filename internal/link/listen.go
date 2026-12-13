@@ -97,6 +97,22 @@ func (l *Link) Close() {
 	if relayLis != nil {
 		_ = relayLis.Close()
 	}
+	// Established and pending file-transfer connections end with the Link; the
+	// link record's own teardown leaves them, but Close closes all. Marking the
+	// collection under dataMu refuses a connection that arrives meanwhile, and
+	// closing them before the server stops lets their handlers return.
+	l.dataMu.Lock()
+	l.dataClosed = true
+	var dataConns []*dataConn
+	for _, dp := range l.dataPeers {
+		for dc := range dp.conns {
+			dataConns = append(dataConns, dc)
+		}
+	}
+	l.dataMu.Unlock()
+	for _, dc := range dataConns {
+		_ = dc.Close()
+	}
 	if server != nil {
 		server.Stop()
 	}

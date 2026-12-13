@@ -9,6 +9,7 @@ import (
 	"github.com/wangzw/peers/internal/link/linkpb"
 	"github.com/wangzw/peers/internal/pairing"
 	"github.com/wangzw/peers/internal/pairing/pairingpb"
+	"github.com/wangzw/peers/internal/relayclient"
 )
 
 func (l *Link) nonce() ([]byte, error) {
@@ -185,8 +186,15 @@ func (l *Link) serveInbound(c *conn, t *trackedConn) (<-chan struct{}, bool) {
 		t.firstFrameSeen()
 	}
 
+	// A relayed connection carries the type the dialer gave the relay: a file
+	// connection begins with KindDataOpen, and a link connection never does. A
+	// file connection never carries a pairing handshake.
+	fileConn := t != nil && t.purpose == relayclient.PurposeFile
+	linkConn := t != nil && t.purpose == relayclient.PurposeLink
+
 	// Pairing pushes the following Hello back, so the normal path below sees it.
-	if f.GetKind() == pairingpb.KindPairRequest && classify(f) == classState {
+	paired := false
+	if !fileConn && f.GetKind() == pairingpb.KindPairRequest && classify(f) == classState {
 		c.unread(f)
 		if err := l.peers.Accept(newPairConn(c, l.protocolVersion, l.lingerAfterSend)); err != nil {
 			// A pairing rejection starts its own linger and owns the close; a
@@ -205,10 +213,40 @@ func (l *Link) serveInbound(c *conn, t *trackedConn) (<-chan struct{}, bool) {
 			return nil, false
 		}
 		f = next
+		paired = true
+	}
+
+	// Take the drop generation before the role lookup: a Drop during the lookup
+	// must invalidate this connection's install, and a Drop between the lookup
+	// and the handler must refuse a file-transfer connection.
+	gen := l.dropGeneration(fp)
+	role := l.peers.Role(fp)
+
+	if !paired {
+		// The refusal of an unknown fingerprint comes first, whatever the
+		// connection type or frame: a stranger is recorded as connection_rejected
+		// and never produces file_transfer_refused.
+		if role == pairing.RoleUnknown {
+			l.rejectUnknown(c, fp)
+			return nil, false
+		}
+
+		// Only a known peer's type mismatch is a file_transfer_refused record.
+		if (linkConn && f.GetKind() == linkpb.KindDataOpen) ||
+			(fileConn && f.GetKind() != linkpb.KindDataOpen) {
+			l.auditFileTransferRefused(fp, detailConnectionTypeMismatch)
+			c.closeAsync(FailProtocol)
+			return nil, false
+		}
+
+		if f.GetKind() == linkpb.KindDataOpen {
+			l.serveDataOpen(c, t, f, role, gen)
+			return nil, false
+		}
 	}
 
 	if f.GetKind() != linkpb.KindHello {
-		if l.peers.Role(fp) == pairing.RoleUnknown {
+		if role == pairing.RoleUnknown {
 			l.rejectUnknown(c, fp)
 			return nil, false
 		}
@@ -220,7 +258,7 @@ func (l *Link) serveInbound(c *conn, t *trackedConn) (<-chan struct{}, bool) {
 	// An unknown fingerprint is refused before its Hello is decoded: a stranger
 	// that sends a malformed Hello must still get the "not a peer" Reject and
 	// leave the connection_rejected audit record.
-	if l.peers.Role(fp) == pairing.RoleUnknown {
+	if role == pairing.RoleUnknown {
 		l.rejectUnknown(c, fp)
 		return nil, false
 	}
@@ -231,8 +269,6 @@ func (l *Link) serveInbound(c *conn, t *trackedConn) (<-chan struct{}, bool) {
 		return nil, false
 	}
 
-	gen := l.dropGeneration(fp)
-	role := l.peers.Role(fp)
 	switch role {
 	case pairing.RoleUnknown:
 		l.rejectUnknown(c, fp)

@@ -16,6 +16,10 @@ type frameStream interface {
 	Recv() (*linkpb.Frame, error)
 }
 
+// frameValidator reports whether a received frame is acceptable on this
+// connection; it runs in the reader goroutine.
+type frameValidator func(*linkpb.Frame) bool
+
 type peerIdentity struct {
 	fp     Fingerprint
 	pub    []byte
@@ -67,6 +71,10 @@ type conn struct {
 	closed    chan struct{}
 	closeOnce sync.Once
 	failure   atomic.Uint32
+	// validator, when set, judges every frame the reader takes; a false result
+	// closes the connection. A file-transfer connection sets it once accepted,
+	// so a frame other than KindData ends it.
+	validator atomic.Pointer[frameValidator]
 	// lingering is set by rejectAndLinger, which then owns the close after the
 	// linger; a failed handshake must not close the connection out from under
 	// a Reject still in the transport's write buffer.
@@ -146,6 +154,10 @@ func (c *conn) readLoop() {
 			c.closeAsync(FailConnectionLost)
 			return
 		}
+		if v := c.validator.Load(); v != nil && !(*v)(f) {
+			c.closeAsync(FailProtocol)
+			return
+		}
 		select {
 		case c.in <- f:
 		case <-c.closed:
@@ -187,6 +199,19 @@ func (c *conn) releaseReadPermit() {
 
 func (c *conn) allowReadAhead() {
 	c.authOnce.Do(func() { close(c.authed) })
+}
+
+// startReader opens the read gate for a connection that carries no generic
+// frames and so runs no writer, such as an accepted file-transfer connection
+// whose Send writes directly to the transport.
+func (c *conn) startReader() {
+	c.allowReadAhead()
+}
+
+// setValidator installs v as the judge of every later received frame; a frame
+// v rejects closes the connection.
+func (c *conn) setValidator(v frameValidator) {
+	c.validator.Store(&v)
 }
 
 // recv returns the next frame, preferring frames pushed back with unread. It

@@ -36,7 +36,12 @@ type record struct {
 	salt []byte
 	// relay is the canonical host:port of the relay the current connection was
 	// established through; empty when direct or with no connection.
-	relay            string
+	relay string
+	// address is the remote address of the current connection: the peer's
+	// address for a direct connection, or the relay's address form for a
+	// relayed one. OpenData dials it to open a file-transfer connection over the
+	// same path.
+	address          string
 	lastRelayFailure RelayFailure
 
 	// kick signals the dial loop to end a backoff early; its capacity one keeps
@@ -129,6 +134,10 @@ func (l *Link) Drop(peer Fingerprint) {
 	delete(l.records, peer)
 	l.dropGen[peer]++
 	l.forgetSlotsLocked(peer)
+	// A dropped peer loses its file-transfer connections too, whichever side
+	// dialed them, and any handshake in flight is abandoned.
+	l.markDataDropped(peer)
+	l.closeDataConns(peer)
 	if rec == nil {
 		l.mu.Unlock()
 		return
@@ -358,6 +367,7 @@ func (l *Link) install(peer Fingerprint, role pairing.Role, c *conn, salt []byte
 		rec.conn = c
 		rec.salt = append([]byte(nil), salt...)
 		rec.relay = connectionRelay(c.id.remote)
+		rec.address = c.id.remote
 		rec.phase = PhaseEstablished
 		// Discard a Kick kept from the round that succeeded, so it cannot end a
 		// later wait.
