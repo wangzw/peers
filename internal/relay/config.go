@@ -69,12 +69,14 @@ type Config struct {
 // in an override means the limit was not set. controlConnections is zero when
 // the file sets none, which the engine reads as four times registrations.
 type limitSet struct {
-	registrations      int
-	relayedConnections int
-	controlConnections int
-	attemptsPerMinute  int
-	dialsPerTarget     int
-	bandwidth          int64
+	registrations           int
+	relayedConnections      int
+	controlConnections      int
+	attemptsPerMinute       int
+	dialsPerTarget          int
+	bandwidth               int64
+	linkConnectionBandwidth int64
+	fileConnectionBandwidth int64
 }
 
 type configKeyFormat int
@@ -158,12 +160,16 @@ var configKeyTable = []configKey{
 	{name: "limits.attempts_per_minute", format: formatInt, doc: "Registration and dial attempts each relay user may make per minute.", def: strconv.Itoa(relayserver.DefaultLimits().AttemptsPerMinute), minInt: 1},
 	{name: "limits.dials_per_target_per_minute", format: formatInt, doc: "Dials each relay user may make to one rendezvous id per minute.", def: strconv.Itoa(relayserver.DefaultLimits().DialsPerTargetPerMinute), minInt: 1},
 	{name: "limits.bandwidth", format: formatInt, doc: "Bytes per second each relay user may send.", def: strconv.FormatInt(relayserver.DefaultLimits().Bandwidth, 10), minInt: 1},
+	{name: "limits.link_connection_bandwidth", format: formatInt, doc: "Bytes per second each relay user may send over one relayed connection whose connection type is link.", def: strconv.FormatInt(relayserver.DefaultLimits().LinkConnectionBandwidth, 10), minInt: 1},
+	{name: "limits.file_connection_bandwidth", format: formatInt, doc: "Bytes per second each relay user may send over one relayed connection whose connection type is file.", def: strconv.FormatInt(relayserver.DefaultLimits().FileConnectionBandwidth, 10), minInt: 1},
 	{name: "user_limits.<user>.registrations", format: formatInt, doc: "Override of limits.registrations for one relay user; unset, the limits value applies.", derived: true, minInt: 1},
 	{name: "user_limits.<user>.relayed_connections", format: formatInt, doc: "Override of limits.relayed_connections for one relay user; unset, the limits value applies.", derived: true, minInt: 1},
 	{name: "user_limits.<user>.control_connections", format: formatInt, doc: "Override of limits.control_connections for one relay user; unset, the limits value applies.", derived: true, minInt: 1},
 	{name: "user_limits.<user>.attempts_per_minute", format: formatInt, doc: "Override of limits.attempts_per_minute for one relay user; unset, the limits value applies.", derived: true, minInt: 1},
 	{name: "user_limits.<user>.dials_per_target_per_minute", format: formatInt, doc: "Override of limits.dials_per_target_per_minute for one relay user; unset, the limits value applies.", derived: true, minInt: 1},
 	{name: "user_limits.<user>.bandwidth", format: formatInt, doc: "Override of limits.bandwidth for one relay user; unset, the limits value applies.", derived: true, minInt: 1},
+	{name: "user_limits.<user>.link_connection_bandwidth", format: formatInt, doc: "Override of limits.link_connection_bandwidth for one relay user; unset, the limits value applies.", derived: true, minInt: 1},
+	{name: "user_limits.<user>.file_connection_bandwidth", format: formatInt, doc: "Override of limits.file_connection_bandwidth for one relay user; unset, the limits value applies.", derived: true, minInt: 1},
 	{name: "log.level", format: formatLogLevel, doc: "Log level: debug, info, warn or error.", def: "info"},
 	{name: "update.check", format: formatBool, doc: "Whether to check GitHub for a newer release.", def: "true"},
 	{name: "update.check_interval", format: formatDuration, doc: "Interval between the checks, at least 1h.", def: "24h", minDur: time.Hour},
@@ -200,11 +206,13 @@ func defaultConfig() Config {
 		idle:          dc.IdleTimeout,
 		usageLog:      dc.UsageLogInterval,
 		limits: limitSet{
-			registrations:      dl.Registrations,
-			relayedConnections: dl.RelayedConnections,
-			attemptsPerMinute:  dl.AttemptsPerMinute,
-			dialsPerTarget:     dl.DialsPerTargetPerMinute,
-			bandwidth:          dl.Bandwidth,
+			registrations:           dl.Registrations,
+			relayedConnections:      dl.RelayedConnections,
+			attemptsPerMinute:       dl.AttemptsPerMinute,
+			dialsPerTarget:          dl.DialsPerTargetPerMinute,
+			bandwidth:               dl.Bandwidth,
+			linkConnectionBandwidth: dl.LinkConnectionBandwidth,
+			fileConnectionBandwidth: dl.FileConnectionBandwidth,
 		},
 		userLimits:        make(map[string]limitSet),
 		logLevel:          "info",
@@ -533,6 +541,12 @@ func (l *limitSet) override(o limitSet) {
 	if o.bandwidth != 0 {
 		l.bandwidth = o.bandwidth
 	}
+	if o.linkConnectionBandwidth != 0 {
+		l.linkConnectionBandwidth = o.linkConnectionBandwidth
+	}
+	if o.fileConnectionBandwidth != 0 {
+		l.fileConnectionBandwidth = o.fileConnectionBandwidth
+	}
 }
 
 // relayLimits returns the engine limits in force for one relay user.
@@ -545,6 +559,8 @@ func (c Config) relayLimits(user string) relayserver.Limits {
 		AttemptsPerMinute:       l.attemptsPerMinute,
 		DialsPerTargetPerMinute: l.dialsPerTarget,
 		Bandwidth:               l.bandwidth,
+		LinkConnectionBandwidth: l.linkConnectionBandwidth,
+		FileConnectionBandwidth: l.fileConnectionBandwidth,
 	}
 }
 
@@ -781,6 +797,10 @@ func setUserLimit(limits *limitSet, leaf string, value int) {
 		limits.dialsPerTarget = value
 	case "bandwidth":
 		limits.bandwidth = int64(value)
+	case "link_connection_bandwidth":
+		limits.linkConnectionBandwidth = int64(value)
+	case "file_connection_bandwidth":
+		limits.fileConnectionBandwidth = int64(value)
 	}
 }
 
@@ -814,6 +834,10 @@ func (c *Config) setKey(spec *configKey, line int, node *yaml.Node) error {
 			c.limits.dialsPerTarget = value
 		case "limits.bandwidth":
 			c.limits.bandwidth = int64(value)
+		case "limits.link_connection_bandwidth":
+			c.limits.linkConnectionBandwidth = int64(value)
+		case "limits.file_connection_bandwidth":
+			c.limits.fileConnectionBandwidth = int64(value)
 		default:
 			panic("relay: unhandled integer key " + spec.name)
 		}
@@ -1219,6 +1243,12 @@ limits:
   dials_per_target_per_minute: 120
   # Bytes per second each relay user may send.
   bandwidth: 1048576
+  # Bytes per second each relay user may send over one relayed connection whose
+  # connection type is link.
+  link_connection_bandwidth: 1048576
+  # Bytes per second each relay user may send over one relayed connection whose
+  # connection type is file.
+  file_connection_bandwidth: 524288
 
 # Per-user overrides of the limits above; an unset limit uses its limits value.
 # An entry for a user not in the users and keys file has no effect.
@@ -1230,6 +1260,8 @@ limits:
 #     attempts_per_minute: 600
 #     dials_per_target_per_minute: 120
 #     bandwidth: 1048576
+#     link_connection_bandwidth: 1048576
+#     file_connection_bandwidth: 524288
 
 log:
   # Log level: debug, info, warn or error.

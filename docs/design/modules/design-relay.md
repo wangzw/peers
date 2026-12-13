@@ -596,4 +596,4 @@ An adoption calls the engine's `SetUsers` outside the program's own locks and th
 | `peers-relay config list`, `get` and `set` | Implemented | `internal/relay/configedit.go` `ListConfigValues`, `GetConfigValue`, `SetConfigValue`; `cmd/peers/relay_config_cmd.go`; `cmd/peers/wire.go` `relayPathsForLevel` |
 | `--json` for `peers-relay user list` and `peers-relay key list` | Implemented | `cmd/peers/relay_cmd.go` `newRelayUserListDocument`, `newRelayKeyListDocument` |
 | Traffic quota (REQ-relay-099) | Not implemented | — |
-| The per-connection bandwidth keys `limits.link_connection_bandwidth` and `limits.file_connection_bandwidth` | Not implemented | — |
+| The per-connection bandwidth keys `limits.link_connection_bandwidth` and `limits.file_connection_bandwidth` | Implemented | `internal/relay/config.go` |

@@ -72,6 +72,10 @@ func configValueText(t *testing.T, c Config, name string) string {
 		return strconv.Itoa(c.limits.dialsPerTarget)
 	case "limits.bandwidth":
 		return strconv.FormatInt(c.limits.bandwidth, 10)
+	case "limits.link_connection_bandwidth":
+		return strconv.FormatInt(c.limits.linkConnectionBandwidth, 10)
+	case "limits.file_connection_bandwidth":
+		return strconv.FormatInt(c.limits.fileConnectionBandwidth, 10)
 	case "log.level":
 		return c.logLevel
 	case "update.check":
@@ -276,6 +280,10 @@ func TestConfigValueRules(t *testing.T) {
 		{"zero control connections", "limits:\n  control_connections: 0\n", "limits.control_connections", "must be greater than 0"},
 		{"zero dials", "limits:\n  dials_per_target_per_minute: 0\n", "limits.dials_per_target_per_minute", "must be greater than 0"},
 		{"zero limits bandwidth", "limits:\n  bandwidth: -1\n", "limits.bandwidth", "must be greater than 0"},
+		{"zero link connection bandwidth", "limits:\n  link_connection_bandwidth: 0\n", "limits.link_connection_bandwidth", "must be greater than 0"},
+		{"negative file connection bandwidth", "limits:\n  file_connection_bandwidth: -1\n", "limits.file_connection_bandwidth", "must be greater than 0"},
+		{"zero user link connection bandwidth", "user_limits:\n  alice:\n    link_connection_bandwidth: 0\n", "user_limits.<user>.link_connection_bandwidth", "must be greater than 0"},
+		{"zero user file connection bandwidth", "user_limits:\n  alice:\n    file_connection_bandwidth: -1\n", "user_limits.<user>.file_connection_bandwidth", "must be greater than 0"},
 		{"zero handshake", "relay:\n  handshake_timeout: 0s\n", "relay.handshake_timeout", "must be greater than 0"},
 		{"short heartbeat", "relay:\n  heartbeat_interval: 4s\n", "relay.heartbeat_interval", "must be at least 5s"},
 		{"long heartbeat", "relay:\n  heartbeat_interval: 61s\n", "relay.heartbeat_interval", "must be at most 1m"},
@@ -516,18 +524,27 @@ func TestConfigUserLimits(t *testing.T) {
   attempts_per_minute: 600
   dials_per_target_per_minute: 120
   bandwidth: 1048576
+  link_connection_bandwidth: 2097152
+  file_connection_bandwidth: 262144
 user_limits:
   alice:
     registrations: 5
   bob:
     bandwidth: 8192
+    file_connection_bandwidth: 4096
   empty: {}
 `)
-	if got, want := cfg.limitsFor("alice"), (limitSet{registrations: 5, relayedConnections: 32, attemptsPerMinute: 600, dialsPerTarget: 120, bandwidth: 1048576}); got != want {
+	if got, want := cfg.limitsFor("alice"), (limitSet{registrations: 5, relayedConnections: 32, attemptsPerMinute: 600, dialsPerTarget: 120, bandwidth: 1048576, linkConnectionBandwidth: 2097152, fileConnectionBandwidth: 262144}); got != want {
 		t.Errorf("limitsFor(alice) = %+v, want %+v", got, want)
 	}
-	if got, want := cfg.limitsFor("bob"), (limitSet{registrations: 64, relayedConnections: 32, attemptsPerMinute: 600, dialsPerTarget: 120, bandwidth: 8192}); got != want {
+	if got, want := cfg.limitsFor("bob"), (limitSet{registrations: 64, relayedConnections: 32, attemptsPerMinute: 600, dialsPerTarget: 120, bandwidth: 8192, linkConnectionBandwidth: 2097152, fileConnectionBandwidth: 4096}); got != want {
 		t.Errorf("limitsFor(bob) = %+v, want %+v", got, want)
+	}
+	if got := cfg.relayLimits("bob"); got.FileConnectionBandwidth != 4096 || got.LinkConnectionBandwidth != 2097152 {
+		t.Errorf("relayLimits(bob) connection bandwidth = %d, %d; want 2097152, 4096", got.LinkConnectionBandwidth, got.FileConnectionBandwidth)
+	}
+	if got := cfg.relayLimits("carol"); got.LinkConnectionBandwidth != 2097152 || got.FileConnectionBandwidth != 262144 {
+		t.Errorf("relayLimits(carol) connection bandwidth = %d, %d; want the limits block's 2097152, 262144", got.LinkConnectionBandwidth, got.FileConnectionBandwidth)
 	}
 	if got := cfg.limitsFor("empty"); got != cfg.limits {
 		t.Errorf("limitsFor(empty) = %+v, want the limits block %+v", got, cfg.limits)

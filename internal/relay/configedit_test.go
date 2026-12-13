@@ -98,6 +98,8 @@ func TestListConfigValues(t *testing.T) {
 		checkConfigEntry(t, byKey, "relay.heartbeat_interval", "15s")
 		checkConfigEntry(t, byKey, "limits.registrations", int64(64))
 		checkConfigEntry(t, byKey, "limits.control_connections", int64(256))
+		checkConfigEntry(t, byKey, "limits.link_connection_bandwidth", int64(1048576))
+		checkConfigEntry(t, byKey, "limits.file_connection_bandwidth", int64(524288))
 		checkConfigEntry(t, byKey, "log.level", "info")
 		checkConfigEntry(t, byKey, "update.check", true)
 		checkConfigEntry(t, byKey, "update.check_interval", "24h0m0s")
@@ -201,10 +203,12 @@ func TestConfigKeyNames(t *testing.T) {
 func TestGetConfigValue(t *testing.T) {
 	path := writeRelayConfig(t, string(ConfigTemplate()))
 	for key, want := range map[string]any{
-		"relay.address":        "",
-		"relay.listen":         ":443",
-		"relay.data_dir":       "/srv/level-data",
-		"limits.registrations": int64(64),
+		"relay.address":                    "",
+		"relay.listen":                     ":443",
+		"relay.data_dir":                   "/srv/level-data",
+		"limits.registrations":             int64(64),
+		"limits.link_connection_bandwidth": int64(1048576),
+		"limits.file_connection_bandwidth": int64(524288),
 	} {
 		entry, err := GetConfigValue(path, "/srv/level-data", key)
 		if err != nil {
@@ -286,10 +290,14 @@ func TestSetConfigValueKinds(t *testing.T) {
 		{"limits.attempts_per_minute", "1200", int64(1200)},
 		{"limits.dials_per_target_per_minute", "240", int64(240)},
 		{"limits.bandwidth", "2097152", int64(2097152)},
+		{"limits.link_connection_bandwidth", "4194304", int64(4194304)},
+		{"limits.file_connection_bandwidth", "131072", int64(131072)},
 		{"log.level", "debug", "debug"},
 		{"update.check", "false", false},
 		{"update.check_interval", "12h", "12h0m0s"},
 		{"user_limits.alice.registrations", "128", int64(128)},
+		{"user_limits.alice.link_connection_bandwidth", "3145728", int64(3145728)},
+		{"user_limits.alice.file_connection_bandwidth", "262144", int64(262144)},
 	}
 	for _, tc := range cases {
 		t.Run(strings.ReplaceAll(tc.key, ".", "_"), func(t *testing.T) {
@@ -576,6 +584,7 @@ func TestSetConfigValueValidation(t *testing.T) {
 		{"duration range", "relay.heartbeat_interval", "1s", []string{"relay.heartbeat_interval", "must be at least 5s"}},
 		{"malformed list", "relay.trusted_gateways", "[not-an-ip]", []string{"relay.trusted_gateways", "is not an IP address or prefix"}},
 		{"wrong type", "relay.max_connections", "many", []string{"relay.max_connections", "must be a YAML integer"}},
+		{"below one", "limits.file_connection_bandwidth", "0", []string{"limits.file_connection_bandwidth", "must be greater than 0"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
