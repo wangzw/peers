@@ -658,4 +658,4 @@ The client keeps one mutex for the record map, and each record keeps its own sta
 | Reporting a proxy failure and the proxy host and port | Implemented | `internal/relayclient/proxy.go` (`proxySentenceError`), `internal/relayclient/transport.go` (`transportError`), `internal/relayclient/relayclient.go` (`Status.Proxy`), `internal/relayclient/record.go` (`status`, `newRecord`) |
 | Verifying the relay's certificate | Implemented | `internal/relayclient/verify.go` |
 | Remedy texts for entries from startup options (`EntrySource`) | Implemented | `internal/relayclient/relayclient.go` `EntrySource`, `Error.text`, `internal/relayclient/values.go` `addressMismatchDetail`, `internal/relayclient/verify.go` `verifyRelayCertificate` |
-| The connection type on dials and accepts, the cap on relayed file-transfer connections and `AdmitFile` | Not implemented | — |
+| The connection type on dials and accepts, the cap on relayed file-transfer connections and `AdmitFile` | Implemented | `internal/relayclient/dial.go`, `accept.go`, `record.go` |

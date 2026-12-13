@@ -85,6 +85,7 @@ func ValidToken(string) bool
 func ValidNonce(string) bool
 func ValidCodeForm(string) bool
 func ValidAPIKey(string) bool
+func ValidPurpose(Purpose) bool
 
 func DecodeInfo([]byte) (InfoResponse, error)
 func DecodeMe([]byte) (MeResponse, error)
@@ -220,4 +221,4 @@ The form checks return a boolean. `CheckPublicKey` returns nil only for an accep
 | Registration statement and fingerprint | Implemented | `pkg/relay/relayproto/statement.go` `RegistrationStatement`, `Fingerprint` |
 | Public-key check | Implemented | `pkg/relay/relayproto/statement.go` `CheckPublicKey` |
 | Decoding of answers and events | Implemented | `pkg/relay/relayproto/decode.go` `DecodeInfo`, `DecodeMe`, `DecodeNonce`, `DecodeDialResponse`, `DecodeAcceptResponse`, `DecodeErrorBody`, `DecodeEvent` |
-| The connection type in the dial request and the `dial` event | Not implemented | — |
+| The connection type in the dial request and the `dial` event | Implemented | `pkg/relay/relayproto/bodies.go`, `events.go`, `decode.go`, `forms.go` |
