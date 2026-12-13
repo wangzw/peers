@@ -77,6 +77,16 @@ var cteKeys = []cteKey{
 	{"log.audit_keep", "int"},
 	{"update.check", "bool"},
 	{"update.check_interval", "duration"},
+	{"files.receive_dir", "string"},
+	{"files.receive_quota_mib", "int"},
+	{"files.min_free_mib", "int"},
+	{"files.no_write_dirs", "list"},
+	{"files.never_send", "list"},
+	{"files.accept_from", "list"},
+	{"files.offer_lifetime", "duration"},
+	{"files.resume_window", "duration"},
+	{"files.stall_timeout", "duration"},
+	{"files.bandwidth", "int"},
 }
 
 var cteCommentedKeys = map[string]bool{
