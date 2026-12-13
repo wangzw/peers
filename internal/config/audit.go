@@ -671,6 +671,16 @@ func auditRunLogAttrs(e Event) []slog.Attr {
 		}
 		attrs = append(attrs, slog.Group("peer", peer...))
 	}
+	if e.Target != nil && (e.Target.Address != "" || e.Target.Account != "") {
+		var target []any
+		if e.Target.Address != "" {
+			target = append(target, slog.String("address", e.Target.Address))
+		}
+		if e.Target.Account != "" {
+			target = append(target, slog.String("account", e.Target.Account))
+		}
+		attrs = append(attrs, slog.Group("target", target...))
+	}
 	if e.Key != "" {
 		attrs = append(attrs, slog.String("key", e.Key))
 	}
@@ -1017,21 +1027,27 @@ func validEventKind(kind EventKind) bool {
 }
 
 type wireEvent struct {
-	Time    string     `json:"time"`
-	Event   EventKind  `json:"event"`
-	Actor   string     `json:"actor,omitempty"`
-	Account string     `json:"account,omitempty"`
-	Peer    *wirePeer  `json:"peer,omitempty"`
-	Key     string     `json:"key,omitempty"`
-	Old     *wireValue `json:"old,omitempty"`
-	New     *wireValue `json:"new,omitempty"`
-	Count   uint64     `json:"count,omitempty"`
-	Detail  string     `json:"detail,omitempty"`
+	Time    string      `json:"time"`
+	Event   EventKind   `json:"event"`
+	Actor   string      `json:"actor,omitempty"`
+	Account string      `json:"account,omitempty"`
+	Peer    *wirePeer   `json:"peer,omitempty"`
+	Target  *wireTarget `json:"target,omitempty"`
+	Key     string      `json:"key,omitempty"`
+	Old     *wireValue  `json:"old,omitempty"`
+	New     *wireValue  `json:"new,omitempty"`
+	Count   uint64      `json:"count,omitempty"`
+	Detail  string      `json:"detail,omitempty"`
 }
 
 type wirePeer struct {
 	Fingerprint string `json:"fingerprint"`
 	Alias       string `json:"alias,omitempty"`
+}
+
+type wireTarget struct {
+	Address string `json:"address"`
+	Account string `json:"account"`
 }
 
 type wireValue struct {
@@ -1054,6 +1070,9 @@ func encodeEvent(e Event) ([]byte, error) {
 			Fingerprint: hex.EncodeToString(e.Peer.Fingerprint[:]),
 			Alias:       e.Peer.Alias,
 		}
+	}
+	if e.Target != nil && (e.Target.Address != "" || e.Target.Account != "") {
+		wire.Target = &wireTarget{Address: e.Target.Address, Account: e.Target.Account}
 	}
 	if e.Old != nil {
 		value, err := encodeValue(*e.Old)
@@ -1144,6 +1163,9 @@ func decodeEvent(line []byte) (Event, error) {
 		peer := PeerRef{Alias: wire.Peer.Alias}
 		copy(peer.Fingerprint[:], fingerprint)
 		event.Peer = &peer
+	}
+	if wire.Target != nil {
+		event.Target = &TargetRef{Address: wire.Target.Address, Account: wire.Target.Account}
 	}
 	if wire.Old != nil {
 		value, err := decodeValue(*wire.Old)

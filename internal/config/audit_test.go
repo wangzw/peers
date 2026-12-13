@@ -4174,3 +4174,140 @@ func TestAppendAuditDoesNotRotate(t *testing.T) {
 		t.Fatalf("AppendAudit left %v, want only %v", got, want)
 	}
 }
+
+// TestREQFileTransfer094_FileEventsCarryTarget checks that each file event is
+// written and read back with its target agent, and that the target is a member
+// of its own rather than part of the actor or account.
+func TestREQFileTransfer094_FileEventsCarryTarget(t *testing.T) {
+	log, path, _ := newAuditTestLog(t, 0o700)
+	base := auditTestClock(t)
+	target := &TargetRef{Address: "hostA.bob/bob-1", Account: "bob"}
+	peer := &PeerRef{Fingerprint: testFingerprint(0x31)}
+	kinds := []EventKind{
+		EventFileTokenRejected,
+		EventFileContentMismatch,
+		EventFileSendRefused,
+		EventFileWriteRefused,
+		EventFileTransferRefused,
+	}
+	for index, kind := range kinds {
+		event := Event{
+			Time:   base.Add(time.Duration(index) * time.Minute),
+			Event:  kind,
+			Target: target,
+			Detail: "reason",
+		}
+		switch kind {
+		case EventFileTokenRejected, EventFileContentMismatch, EventFileTransferRefused:
+			event.Peer = peer
+		default:
+			event.Account = "bob"
+		}
+		if err := log.append(event); err != nil {
+			t.Fatalf("append %s: %v", kind, err)
+		}
+	}
+	log.flush()
+
+	events, err := log.read(time.Time{}, 0)
+	if err != nil {
+		t.Fatalf("read audit log: %v", err)
+	}
+	if len(events) != len(kinds) {
+		t.Fatalf("got %d records, want one per file event kind", len(events))
+	}
+	seen := make(map[EventKind]bool, len(events))
+	for _, event := range events {
+		seen[event.Event] = true
+		if event.Target == nil || *event.Target != *target {
+			t.Errorf("%s target = %+v, want %+v", event.Event, event.Target, target)
+		}
+	}
+	for _, kind := range kinds {
+		if !seen[kind] {
+			t.Errorf("no %s record was read back", kind)
+		}
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read file: %v", err)
+	}
+	if !bytes.Contains(data, []byte(`"target":{"address":"hostA.bob/bob-1","account":"bob"}`)) {
+		t.Errorf("the audit file does not carry the target: %s", data)
+	}
+}
+
+// TestConfigAuditTargetOmittedWhenEmpty checks that a record without a target,
+// or with an empty one, writes no target member.
+func TestConfigAuditTargetOmittedWhenEmpty(t *testing.T) {
+	log, path, _ := newAuditTestLog(t, 0o700)
+	base := auditTestClock(t)
+	for index, target := range []*TargetRef{nil, &TargetRef{}} {
+		if err := log.append(Event{
+			Time:   base.Add(time.Duration(index) * time.Minute),
+			Event:  EventLinkUp,
+			Target: target,
+		}); err != nil {
+			t.Fatalf("append: %v", err)
+		}
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read file: %v", err)
+	}
+	if bytes.Contains(data, []byte(`"target"`)) {
+		t.Fatalf("a record without a target wrote one: %s", data)
+	}
+}
+
+// TestConfigAuditReadsRecordWithoutTarget checks that an audit file written
+// before the target member existed still reads.
+func TestConfigAuditReadsRecordWithoutTarget(t *testing.T) {
+	event, err := decodeEvent([]byte(`{"time":"` + auditTestClockText + `","event":"link_up"}`))
+	if err != nil {
+		t.Fatalf("decodeEvent: %v", err)
+	}
+	if event.Event != EventLinkUp {
+		t.Errorf("event = %q, want %q", event.Event, EventLinkUp)
+	}
+	if event.Target != nil {
+		t.Errorf("target = %+v, want nil", event.Target)
+	}
+}
+
+// TestEmbeddedAuditRunLogCarriesTarget checks that an embedded Broker's audit
+// run log line carries the target group and uses no key runlog reserves.
+func TestEmbeddedAuditRunLogCarriesTarget(t *testing.T) {
+	log, rec, _, _ := newMemoryAuditTest(t)
+	base := auditTestClock(t)
+	if err := log.append(Event{
+		Time:   base,
+		Event:  EventFileTransferRefused,
+		Peer:   &PeerRef{Fingerprint: testFingerprint(0x32)},
+		Target: &TargetRef{Address: "hostA.bob/bob-1", Account: "bob"},
+		Detail: "invalid offer",
+	}); err != nil {
+		t.Fatalf("append file_transfer_refused: %v", err)
+	}
+	log.flush()
+
+	records := auditRunLogRecords(rec.snapshot())
+	if len(records) != 1 {
+		t.Fatalf("run log holds %d audit events, want 1", len(records))
+	}
+	record := records[0]
+	group, ok := recordGroupAttr(record, "target")
+	if !ok {
+		t.Fatalf("the audit record has no target group: %+v", record)
+	}
+	if address, _ := groupField(group, "address"); address.String() != "hostA.bob/bob-1" {
+		t.Errorf("target address = %v", address)
+	}
+	if account, _ := groupField(group, "account"); account.String() != "bob" {
+		t.Errorf("target account = %v", account)
+	}
+	if reserved := reservedRunLogAttrs(record); len(reserved) != 0 {
+		t.Errorf("record fields use runlog's reserved keys: %v", reserved)
+	}
+}
