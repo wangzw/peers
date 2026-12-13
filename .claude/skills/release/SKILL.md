@@ -1,11 +1,17 @@
 ---
 name: release
-description: "How a peers release is made (the release change, make release-check, the annotated vX.Y.Z tag, and the Release and Site workflows). Use before preparing a release change, running make release-check, or creating or pushing a release tag."
+description: "How a peers release is made (the release change, make release-check, the annotated vX.Y.Z tag, the Release and Site workflows, and the PyPI and npm publishes). Use before preparing a release change, running make release-check, or creating or pushing a release tag."
 ---
 
 # Releases
 
+## Setup before the first release that publishes an SDK
+
 Before the first release that publishes the Python SDK, the repository owner sets up the PyPI pending publisher (project `peers-sdk`, owner `wangzw`, repository `peers`, workflow `release.yml`, environment `pypi`) and the `pypi` environment with its required reviewers.
+
+Before the first release that publishes the TypeScript SDK, the repository owner publishes the package's placeholder version `0.0.0-dev` to npm by hand, because the first trusted publish cannot create the package, then, within the window npm allows before that first trusted publish, adds the trusted publisher for owner `wangzw`, repository `peers`, workflow `release.yml` and environment `npm`, and creates that `npm` environment with its required reviewer. The Release workflow then publishes `@wangzw/peers` to the npm registry under the tag's version.
+
+## The release run
 
 A release is an annotated tag `vX.Y.Z` on a commit of main. It is made in this order:
 
@@ -13,12 +19,12 @@ A release is an annotated tag `vX.Y.Z` on a commit of main. It is made in this o
 2. Merge that change into main and push it.
 3. Fetch `origin`, check out the commit to tag with a clean working tree, and run `make release-check VERSION=vX.Y.Z`. It needs Hugo at `HUGO_VERSION`, lychee, and the full history with every tag.
 4. Create the annotated tag `vX.Y.Z` on that commit and push the tag.
-5. The Release workflow runs on the pushed tag. On a release tag it runs `release-check`, then `sdk-python-build`, then `sdk-verify` on Linux and macOS, then `goreleaser`, which creates the GitHub release as a draft, then `publish-pypi`, which waits for approval in the `pypi` environment, and last `publish-release`, which turns the draft into a published release. A failure stops the run at that job before anything later in the order runs, and the draft is published only after every upload job succeeded.
-6. If `publish-pypi` fails, rerun the run's failed jobs with "Re-run failed jobs". The upload skips a version that is already on the index, so a rerun is safe, and because the release stays a draft, the website keeps the previous release as its default until the whole run succeeds.
+5. The Release workflow runs on the pushed tag. On a release tag it runs `release-check`, then `sdk-python-build`, `sdk-addon` and `sdk-node-pack`, then `sdk-verify` on Linux and macOS, then `goreleaser`, which creates the GitHub release as a draft, then the registry publishes `publish-pypi` and `publish-npm`, each waiting for the approval of its environment (`pypi` and `npm`), and last `publish-release`, which turns the draft into a published release once every registry upload job of the run has succeeded, PyPI and npm alike. A failure stops the run at that job before anything later in the order runs.
+6. If `publish-pypi` or `publish-npm` fails, rerun the run's failed jobs with "Re-run failed jobs". Each upload skips a version that is already on its registry, so a rerun is safe, and because the release stays a draft, the website keeps the previous release as its default until the whole run succeeds.
 7. After the Release workflow succeeds, the Site workflow deploys the website with the new release as its default.
 
-A prerelease tag `vX.Y.Z-<suffix>` skips `make release-check` and `publish-pypi`, builds no SDK, and runs `goreleaser` and `publish-release`: its GitHub release is created as a draft and published as a prerelease with no registry upload. It never appears on the website.
+A prerelease tag `vX.Y.Z-<suffix>` skips `make release-check`, `publish-pypi` and `publish-npm`, builds and publishes no SDK, and runs `goreleaser` and `publish-release`: its GitHub release is created as a draft and published as a prerelease with no registry upload. It never appears on the website.
 
 ## make release-check
 
-`make release-check VERSION=vX.Y.Z` checks that the commit at HEAD can be tagged as release `VERSION`: the version has that form and is higher than every `vX.Y.Z` tag, the commit is on `origin/main` and the working tree is clean, `CHANGELOG.md` has a dated section for the version that `scripts/release-notes` extracts, the Makefile's `RELEASE_NOTES_VERSION` names it, every SDK version file holds its placeholder (`sdk/python/src/peers/_version.py` holds `0.0.0.dev0`), the reference-page tests pass, and `make site-check SITE_AS_RELEASE=$(VERSION)` passes. It reads `origin/main` as it is and does not fetch. It is not part of `make check`; the Releases section says when to run it, and the Release workflow runs it again before publishing.
+`make release-check VERSION=vX.Y.Z` checks that the commit at HEAD can be tagged as release `VERSION`: the version has that form and is higher than every `vX.Y.Z` tag, the commit is on `origin/main` and the working tree is clean, `CHANGELOG.md` has a dated section for the version that `scripts/release-notes` extracts, the Makefile's `RELEASE_NOTES_VERSION` names it, every SDK version file holds its placeholder (`sdk/python/src/peers/_version.py` holds `0.0.0.dev0` and `sdk/typescript/package.json` holds `0.0.0-dev`), the reference-page tests pass, and `make site-check SITE_AS_RELEASE=$(VERSION)` passes. It reads `origin/main` as it is and does not fetch. It is not part of `make check`; the Releases section says when to run it, and the Release workflow runs it again before publishing.
