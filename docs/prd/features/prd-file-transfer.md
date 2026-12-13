@@ -339,7 +339,7 @@ A Broker or a relay MUST NOT be able to read the content a file-transfer connect
 A Broker MUST close a relayed connection whose dial declared it a file-transfer connection when it does not begin as one, and one declared as carrying a link when it begins as a file-transfer connection, and MUST record `file_transfer_refused`.
 
 - **Acceptance**: A test dialer through a relay declares a file-transfer connection and sends a link handshake, then declares a link and opens a file-transfer connection: the target Broker closes each, and its audit log gains `file_transfer_refused`.
-- **Status**: Not implemented
+- **Status**: Implemented
 - **E2E test**: Not implemented
 
 ### REQ-file-transfer-040
