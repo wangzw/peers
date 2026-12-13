@@ -6,86 +6,121 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
+	"os/user"
 	"testing"
 
-	"golang.org/x/sys/unix"
+	"github.com/wangzw/peers/pkg/macacl"
 )
 
-// permsStubSecurityACL replaces the security attribute reader for a test.
-func permsStubSecurityACL(t *testing.T, size int, err error) {
+// chmodACL adds an access control list entry to path.
+func chmodACL(t *testing.T, spec, path string) {
 	t.Helper()
-	old := readSecurityACL
-	readSecurityACL = func(f *os.File) (int, error) { return size, err }
-	t.Cleanup(func() { readSecurityACL = old })
+	if out, err := exec.Command("/bin/chmod", "+a", spec, path).CombinedOutput(); err != nil {
+		t.Fatalf("chmod +a %q: %v: %s", spec, err, out)
+	}
 }
 
-// TestCheckFileSecurityACL checks that any security attribute fails, that none
-// passes and that a read error gives its text.
-func TestCheckFileSecurityACL(t *testing.T) {
-	dir := t.TempDir()
-	rule := permsUserRule()
-	path := permsFile(t, dir, "file", 0o600)
-
-	permsStubSecurityACL(t, 24, nil)
-	_, err := openAndCheck(path, rule)
-	want := fmt.Sprintf("%s has an access control list that grants more than its mode; the user-level relay needs owner tester, group testers and mode 0600 and no access control list: run chmod -N %s", path, path)
-	if err == nil || err.Error() != want {
-		t.Fatalf("error is %v, want %q", err, want)
+// accountName returns the test account's login name.
+func accountName(t *testing.T) string {
+	t.Helper()
+	if u, err := user.Current(); err == nil && u.Username != "" {
+		return u.Username
 	}
-
-	permsStubSecurityACL(t, 0, nil)
-	f, err := openAndCheck(path, rule)
+	out, err := exec.Command("/usr/bin/id", "-un").Output()
 	if err != nil {
-		t.Fatalf("a file without a security attribute was refused: %v", err)
+		t.Fatalf("cannot name the test account: %v", err)
 	}
-	if err := f.Close(); err != nil {
-		t.Fatalf("close %s: %v", path, err)
-	}
+	return string(out[:len(out)-1])
+}
 
-	permsStubSecurityACL(t, 0, unix.ENOATTR)
-	if _, err := openAndCheck(path, rule); err != nil {
-		t.Fatalf("a missing attribute was refused: %v", err)
+// TestCheckFileACLRefusesOtherWrite checks the real ACLs /bin/chmod writes: an
+// entry of another principal that grants write refuses the file, and the
+// owner's own entry, a deny entry and no ACL are accepted.
+func TestCheckFileACLRefusesOtherWrite(t *testing.T) {
+	rule := permsUserRule()
+	refused := []string{
+		"everyone allow write",
+		"everyone allow read",
+		"staff allow write",
 	}
-
-	permsStubSecurityACL(t, 0, errors.New("boom"))
-	_, err = openAndCheck(path, rule)
-	want = fmt.Sprintf("cannot read the access control list of %s: boom", path)
-	if err == nil || err.Error() != want {
-		t.Fatalf("error is %v, want %q", err, want)
+	for _, spec := range refused {
+		t.Run(spec, func(t *testing.T) {
+			path := permsFile(t, t.TempDir(), "file", 0o600)
+			chmodACL(t, spec, path)
+			_, err := openAndCheck(path, rule)
+			want := fmt.Sprintf("%s has an access control list that grants more than its mode; the user-level relay needs owner tester, group testers and mode 0600 and no access control list: run chmod -N %s", path, path)
+			if err == nil || err.Error() != want {
+				t.Fatalf("an ACL %q gave %v, want %q", spec, err, want)
+			}
+		})
+	}
+	allowed := []string{
+		"everyone deny write",
+		accountName(t) + " allow write",
+		"",
+	}
+	for _, spec := range allowed {
+		t.Run("allowed "+spec, func(t *testing.T) {
+			path := permsFile(t, t.TempDir(), "file", 0o600)
+			if spec != "" {
+				chmodACL(t, spec, path)
+			}
+			f, err := openAndCheck(path, rule)
+			if err != nil {
+				t.Fatalf("an ACL %q was refused: %v", spec, err)
+			}
+			if err := f.Close(); err != nil {
+				t.Fatalf("close %s: %v", path, err)
+			}
+		})
 	}
 }
 
-// TestCheckFileSecurityACLWith checks the macOS rule without running as root:
-// a non-root read the system refuses passes, a root read refused with EPERM is
-// an error, and a non-zero attribute fails at either level.
-func TestCheckFileSecurityACLWith(t *testing.T) {
-	dir := t.TempDir()
-	path := permsFile(t, dir, "file", 0o600)
+// TestCheckFileACL checks the wiring: the file's owner and the relay's
+// refusing rights are passed, a grant refuses with the ACL text, and a read
+// failure refuses with the system error.
+func TestCheckFileACL(t *testing.T) {
+	path := permsFile(t, t.TempDir(), "file", 0o600)
 	f, err := os.Open(path)
 	if err != nil {
 		t.Fatalf("open %s: %v", path, err)
 	}
 	defer func() { _ = f.Close() }()
 	rule := permsUserRule()
+	// A uid that differs from the running account's tells an owner the check
+	// receives from one it derives itself.
+	rule.UID = rule.UID + 1
 
-	refused := func(err error) func(*os.File) (int, error) {
-		return func(*os.File) (int, error) { return 0, err }
+	old := macaclOthersMayWrite
+	t.Cleanup(func() { macaclOthersMayWrite = old })
+	var gotUID uint32
+	var gotRights macacl.Rights
+	macaclOthersMayWrite = func(_ *os.File, uid uint32, rights macacl.Rights) (bool, error) {
+		gotUID, gotRights = uid, rights
+		return false, nil
 	}
-	if err := checkFileACLWith(f, rule, refused(unix.EPERM), 1000); err != nil {
-		t.Fatalf("a non-root EPERM failed the check: %v", err)
+	if err := checkFileACL(f, rule); err != nil {
+		t.Fatalf("a file whose ACL grants nothing was refused: %v", err)
 	}
-	if err := checkFileACLWith(f, rule, refused(unix.EACCES), 1000); err != nil {
-		t.Fatalf("a non-root EACCES failed the check: %v", err)
+	if gotUID != rule.UID {
+		t.Fatalf("owner uid = %d, want %d", gotUID, rule.UID)
 	}
-	want := fmt.Sprintf("cannot read the access control list of %s: operation not permitted", path)
-	if err := checkFileACLWith(f, rule, refused(unix.EPERM), 0); err == nil || err.Error() != want {
-		t.Fatalf("a root EPERM gave %v, want %q", err, want)
+	if gotRights != relayRefusingRights {
+		t.Fatalf("refusing rights = %#x, want %#x", gotRights, relayRefusingRights)
 	}
-	present := func(*os.File) (int, error) { return 24, nil }
-	aclWant := fmt.Sprintf("%s has an access control list that grants more than its mode; the user-level relay needs owner tester, group testers and mode 0600 and no access control list: run chmod -N %s", path, path)
-	for _, euid := range []int{1000, 0} {
-		if err := checkFileACLWith(f, rule, present, euid); err == nil || err.Error() != aclWant {
-			t.Fatalf("a non-zero attribute at euid %d gave %v, want %q", euid, err, aclWant)
-		}
+
+	macaclOthersMayWrite = func(*os.File, uint32, macacl.Rights) (bool, error) { return true, nil }
+	want := fmt.Sprintf("%s has an access control list that grants more than its mode; the user-level relay needs owner tester, group testers and mode 0600 and no access control list: run chmod -N %s", path, path)
+	if err := checkFileACL(f, rule); err == nil || err.Error() != want {
+		t.Fatalf("a grant gave %v, want %q", err, want)
+	}
+
+	macaclOthersMayWrite = func(*os.File, uint32, macacl.Rights) (bool, error) {
+		return false, errors.New("boom")
+	}
+	want = fmt.Sprintf("cannot read the access control list of %s: boom", path)
+	if err := checkFileACL(f, rule); err == nil || err.Error() != want {
+		t.Fatalf("a read failure gave %v, want %q", err, want)
 	}
 }
