@@ -8,8 +8,16 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/wangzw/peers/pkg/macacl"
 	"github.com/wangzw/peers/pkg/peers/localpb"
 )
+
+// receiveDirRefusingRights is the macOS refusing set of the receiving
+// directory: the rights that let another principal create, delete, write or
+// take ownership of entries, and the generic all and write rights.
+const receiveDirRefusingRights = macacl.WriteData | macacl.Delete | macacl.AppendData |
+	macacl.DeleteChild | macacl.WriteSecurity | macacl.TakeOwnership |
+	macacl.GenericAll | macacl.GenericWrite
 
 // defaultReceiveDir is the receiving directory under the working directory when
 // files.receive_dir is empty.

@@ -18,6 +18,7 @@ peers lets agents on different hosts, Claude Code sessions and people among them
 | `sdk` | [sdk](modules/sdk/README.md) |
 | `localclient` | [localclient](modules/design-localclient.md) |
 | `envelope` | [envelope](modules/design-envelope.md) |
+| `macacl` | [macacl](modules/design-macacl.md) |
 | `mcpserver` | [mcpserver](modules/design-mcpserver.md) |
 | `inbox` | [inbox](modules/design-inbox.md) |
 | `chat` | [chat](modules/design-chat.md) |

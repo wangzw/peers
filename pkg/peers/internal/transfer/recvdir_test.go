@@ -9,8 +9,44 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/wangzw/peers/pkg/macacl"
 	"github.com/wangzw/peers/pkg/peers/localpb"
 )
+
+// TestReceiveDirRefusingRights states the receiving directory's macOS refusing
+// set literally against design-sdk-transfer.md check 2: the rights that let
+// another principal create, delete, write or take ownership of entries.
+func TestReceiveDirRefusingRights(t *testing.T) {
+	want := macacl.WriteData | macacl.Delete | macacl.AppendData | macacl.DeleteChild |
+		macacl.WriteSecurity | macacl.TakeOwnership | macacl.GenericAll | macacl.GenericWrite
+	if receiveDirRefusingRights != want {
+		t.Fatalf("receiveDirRefusingRights = %#x, want %#x", receiveDirRefusingRights, want)
+	}
+
+	owner := [16]byte{0x6e, 0x07, 0xbe, 0x5c, 0x36, 0x09, 0x45, 0xf1, 0x8c, 0x49, 0x4b, 0x27, 0x5c, 0x42, 0x0f, 0x5b}
+	other := [16]byte{0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xf0, 0x01}
+	for _, right := range []struct {
+		name  string
+		right macacl.Rights
+	}{
+		{"write data", macacl.WriteData},
+		{"delete", macacl.Delete},
+		{"append", macacl.AppendData},
+		{"delete child", macacl.DeleteChild},
+		{"write security", macacl.WriteSecurity},
+		{"change owner", macacl.TakeOwnership},
+		{"generic all", macacl.GenericAll},
+		{"generic write", macacl.GenericWrite},
+	} {
+		if !macacl.EntryRefuses(true, other, owner, right.right, receiveDirRefusingRights) {
+			t.Errorf("a %s entry for another account was accepted, want refused", right.name)
+		}
+	}
+	// 1<<1 is KAUTH_VNODE_READ_DATA: a read-only entry is not in this set.
+	if macacl.EntryRefuses(true, other, owner, macacl.Rights(1<<1), receiveDirRefusingRights) {
+		t.Error("a read entry for another account was refused, want accepted")
+	}
+}
 
 // dirCause returns a *DirError's cause and checks its full text.
 func dirCause(t *testing.T, err error) string {

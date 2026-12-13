@@ -40,6 +40,7 @@ func TestNodeOf(t *testing.T) {
 		{"peerstest is its own node at its pkg path", project("pkg/peers/peerstest"), "peerstest", true},
 		{"the transfer engine belongs to sdk", project("pkg/peers/internal/transfer"), "sdk", true},
 		{"localclient is its own node at its pkg path", project("pkg/peers/localclient"), "localclient", true},
+		{"macacl is its own node at its pkg path", project("pkg/macacl"), "macacl", true},
 		{"a pkg package matching no node is outside the graph", project("pkg/other"), "", false},
 		{"a top-level package is outside the graph", modulePath + "/relayaddr", "", false},
 		{"another top-level package is outside the graph", modulePath + "/config", "", false},
@@ -360,6 +361,20 @@ func TestCheckEdge(t *testing.T) {
 		{
 			name: "relayserver may import relayws",
 			from: project("pkg/relay"), to: project("pkg/relay/relayws"),
+		},
+		{
+			name:    "macacl is a leaf",
+			from:    project("pkg/macacl"),
+			to:      project("pkg/peers/localpb"),
+			wantErr: true,
+		},
+		{
+			name: "config may import macacl",
+			from: project("internal/config"), to: project("pkg/macacl"),
+		},
+		{
+			name: "relay may import macacl",
+			from: project("internal/relay"), to: project("pkg/macacl"),
 		},
 		{
 			name:    "relayproto may not import relayws",
@@ -766,6 +781,10 @@ func TestCheckTransferEngineImports(t *testing.T) {
 		{
 			name: "the engine may import envelope",
 			pkg:  packageInfo{ImportPath: transfer, Imports: []string{project("pkg/peers/envelope")}},
+		},
+		{
+			name: "the engine may import macacl",
+			pkg:  packageInfo{ImportPath: transfer, Imports: []string{project("pkg/macacl")}},
 		},
 		{
 			name:    "the engine may not import localclient",
