@@ -74,6 +74,40 @@ async def exchange(agent: Agent) -> None:
 
 Every call takes a `timeout` in seconds, which the SDK passes to the Broker as the call's gRPC deadline, and cancelling the calling task cancels the call; the SDK adds no timeout of its own. Give `send` at least 30 seconds, because the Broker's `send.request_timeout` is 20 seconds by default. `send_topic` returns an error only when the topic name is empty or the listing fails, and sends nothing then; a topic you have not joined gives an empty result and no error. A per-recipient failure appears in that recipient's `SendResult`. While the agent is not registered, `send`, `send_topic`, `join`, `join_if`, `leave`, `leave_joined`, `list_agents` and `list_topics` raise `NotRegisteredError`, and nothing is queued. `rename` and `set_status` still work then and take effect at the next registration; `rename` refuses a non-compliant name locally. `join`, `join_if` and `leave` refuse an empty topic name locally with `InvalidArgumentError`, because the agent has no default topic.
 
+## Send and receive files
+
+`send_file` offers one regular file to another agent and returns a `FileOffer` with the offer's id, its `delivery` (`inline` or `channel`), its size and its state (`HASHING` when it returns); hashing and sending the offer continue in the background. The offer tells the receiver the full path the sender gave, the path the open file really had, the owner, the permission bits, the media type, the modification time and the note: all of them are the sender's unverified claims, for reference only.
+
+A program learns of every transfer through the `file_handler` keyword of `register`, a function or coroutine that receives a `FileEvent` with the event's `kind`, the transfer and a `notice` whose strings from the other side are quoted. Without a `file_handler`, every offer that passes the file policy is declined `not_supported`.
+
+Every offer needs your program's `accept_file`, which returns the receiving directory. The file is written there under a random name with mode 0600, and the notice names it by that local path. `decline_file` refuses an offer with an optional note, `cancel_transfer` ends an active transfer, and `transfers()` returns the active and recent incoming and outgoing transfers.
+
+```python
+from peers import Agent, FileEvent
+
+
+async def send_report(agent: Agent) -> None:
+    offer = await agent.send_file(
+        "alice@workstation", "report.pdf", note="the quarterly report", timeout=30
+    )
+    print(offer.offer_id, offer.delivery, offer.size)
+
+
+async def on_file(agent: Agent, event: FileEvent) -> None:
+    # The receiving side decides; the sending program never calls accept_file on
+    # its own offer, which names no transfer that program has.
+    if event.kind == "offered":
+        print(event.notice)
+        directory = await agent.accept_file(event.transfer.offer_id, timeout=30)
+        print(directory)
+
+
+# On the receiving agent:
+#   await client.register(..., file_handler=lambda event: on_file(agent, event))
+```
+
+The file policy — the receiving directory, its quota and free-space floor, the never-send and no-write lists and the lifetimes — comes from the Broker's `files.*` configuration, which the SDK reads through `GetFilePolicy` each time it uses it; it never falls back to empty lists, and a send whose policy cannot be obtained fails with `file policy unavailable: <cause>`.
+
 ## Errors
 
 A Broker refusal arrives as the `BrokerError` subclass of its code, carrying the code in `code`, the Broker's message in `message` and, for an error another Broker produced, that Broker's fingerprint in `broker`. Match it with `isinstance` against the class of its code:
@@ -96,9 +130,14 @@ A Broker refusal arrives as the `BrokerError` subclass of its code, carrying the
 | `version_mismatch` | `VersionMismatchError` | The local interface version is incompatible. |
 | `quota_exceeded` | `QuotaExceededError` | A limit on topics, agents or inbound messages is full. |
 | `relay_failed` | `RelayFailedError` | A pairing through a relay failed; `relay_reason` names the reason. |
+| `connection_lost` | `ConnectionLostError` | A file-transfer connection was lost. |
+| `refused` | `RefusedError` | The Broker refused a file-transfer connection. |
+| `busy` | `BusyError` | A file-transfer resource is at its limit. |
 | `internal` | `InternalError` | An internal error not of the kinds above. |
 
 A send that ends after the request was written but without the Broker's answer raises `DeliveryUnknownError` with `broker_answered` false, because the message may already have been delivered; do not resend it blindly. A send whose task is cancelled after its request was written records `unknown` and re-raises `CancelledError`. A call whose `timeout` has already run out when its request would be written raises `TimeoutError` with the text `the send was not made: <cause>` or `the listing was not made: <cause>` and sends nothing.
+
+The file-transfer methods raise the engine's own texts where they differ: `no transfer <offer_id>` with `NotFoundError`, `transfer <offer_id> is <state>, not waiting for a decision` with `InvalidArgumentError`, `the receiving directory <dir> cannot be used: <cause>` with `InvalidArgumentError`, `not enough room: <n> bytes needed, <m> available under <limit>` with `QuotaExceededError`, and `file policy unavailable: <cause>` with `InvalidArgumentError`.
 
 When no Broker answers for the account, the agent stays `CONNECTING`, and `agent.state.err` is a `BrokerUnavailableError` whose text says what is wrong and how to start a Broker: `peers-broker install` starts a user Broker, or run `peers-broker run` in a terminal. A local interface version mismatch leaves the agent `CONNECTING` with `agent.state.err` a `VersionMismatchError`, and the program keeps running. `Client(program=...)` names your program in the texts that name the caller.
 
@@ -129,6 +168,8 @@ The SDK assumes no file layout. `peers chat` keeps its own files, and its layout
 ## Testing your program
 
 `peers.testing.FakeBroker` is the public fake of the Broker's local interface. It is an async context manager that serves the local interface on a Unix socket in a temporary directory short enough for a socket path; pass its `socket_path` to `Client`. `next_agent()` returns each registration stream a test starts, on which the test reads the frames the SDK sent and answers with `complete`, `not_registered` and the other events, and a `Handlers` value answers the unary calls a test chooses. It runs in the test's own process, so the account check accepts it, and it is part of the package's unstable API.
+
+To test a program's file transfer, `Handlers` answers `get_file_policy` and `report_file_event`; `default_file_policy()` returns the Broker's defaults, `file_policy_answer(policy)` builds a policy answer, and `route_file_messages(broker, sender_allowed=True)` returns a `send` handler that delivers a file message to the registered agent its address names.
 
 ```python
 from peers import Client, Message, Outcome, Phase
