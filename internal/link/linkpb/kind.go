@@ -10,4 +10,12 @@ const (
 	KindPeerInfo    uint32 = 2
 	KindReject      uint32 = 3
 	KindUnsupported uint32 = 4
+	// KindDataOpen is the first frame of a file-transfer connection; its
+	// payload is a DataOpen carrying the offer id.
+	KindDataOpen uint32 = 5
+	// KindDataAccept answers KindDataOpen; the payload is empty.
+	KindDataAccept uint32 = 6
+	// KindData carries one opaque transfer record; it is the only frame either
+	// side sends on a file-transfer connection after KindDataAccept.
+	KindData uint32 = 7
 )
