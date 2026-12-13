@@ -1015,15 +1015,15 @@ site:
 
 # Check the website in every version it has. The en and zh trees of the
 # working tree must match, and no page may write a bare release number that
-# names a valid tag. scripts/site-versions then builds every vX.Y.Z tag from
-# the oldest docs/site/versions.yaml names, each from its own content and the
-# working tree's site files, plus the working tree as /dev/, checks every
-# version strictly (Markdown renditions and page metadata), checks the working
-# tree's build for an internal page link that omits the page URL's trailing
-# slash, assembles $(SITE_DIR)/public as the site is deployed and checks the
-# internal links of the assembled tree. The checkouts go to the git-ignored
-# .site-build and keep their full history, so the repository needs its history
-# and tags.
+# names a valid tag, or SITE_AS_RELEASE when it is set. scripts/site-versions
+# then builds every vX.Y.Z tag from the oldest docs/site/versions.yaml names,
+# each from its own content and the working tree's site files, plus the working
+# tree as /dev/, checks every version strictly (Markdown renditions and page
+# metadata), checks the working tree's build for an internal page link that
+# omits the page URL's trailing slash, assembles $(SITE_DIR)/public as the site
+# is deployed and checks the internal links of the assembled tree. The
+# checkouts go to the git-ignored .site-build and keep their full history, so
+# the repository needs its history and tags.
 # SITE_AS_RELEASE builds the working tree as that release, which must be higher
 # than every other version; SITE_RELEASES takes the version set from a GitHub
 # releases JSON file instead of the tags, keeping only the published releases.
@@ -1046,7 +1046,8 @@ _site-check:
 		*) echo "site-check: Hugo $(HUGO_VERSION) required, found '$$have'" >&2; exit 1 ;; \
 	esac
 	go run -p $(JOBS) ./scripts/site-parity -en $(SITE_DIR)/content/en -zh $(SITE_DIR)/content/zh
-	go run -p $(JOBS) ./scripts/site-release-number -content $(SITE_DIR)/content -repo $(CURDIR)
+	go run -p $(JOBS) ./scripts/site-release-number -content $(SITE_DIR)/content -repo $(CURDIR) \
+		$(if $(SITE_AS_RELEASE),-as-release $(SITE_AS_RELEASE))
 	go run -p $(JOBS) ./scripts/site-versions \
 		-repo $(CURDIR) -site $(SITE_DIR) -work $(CURDIR)/.site-build \
 		-public $(SITE_DIR)/public -jobs $(JOBS) \

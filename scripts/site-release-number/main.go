@@ -5,6 +5,10 @@
 // release shortcode instead of writing it, and a release named as history keeps
 // its v prefix. Every regular file under the en and zh content trees is read,
 // front matter included. The check reads the working tree only.
+//
+// -as-release vX.Y.Z counts that version as a tag, so a page that names the
+// release being prepared is rejected before its tag is pushed. It is optional;
+// a value of any other form is a usage error.
 package main
 
 import (
@@ -32,6 +36,7 @@ func run(args []string, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	contentDir := fs.String("content", "", "content root holding the en and zh trees")
 	repoDir := fs.String("repo", "", "repository root whose tags the numbers are compared with")
+	asRelease := fs.String("as-release", "", "vX.Y.Z release to count as a tag before it is pushed")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -43,8 +48,18 @@ func run(args []string, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, "site-release-number: -content and -repo are required")
 		return 2
 	}
+	given := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "as-release" {
+			given = true
+		}
+	})
+	if given && !releaseTag.MatchString(*asRelease) {
+		_, _ = fmt.Fprintf(stderr, "site-release-number: -as-release %q is not of the form vX.Y.Z\n", *asRelease)
+		return 2
+	}
 
-	hits, err := check(*contentDir, *repoDir)
+	hits, err := check(*contentDir, *repoDir, *asRelease)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "site-release-number: %v\n", err)
 		return 2
@@ -83,12 +98,15 @@ var releaseTag = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
 var numberRun = regexp.MustCompile(`[0-9.]+`)
 
 // check returns every bare release number in the en and zh trees below
-// contentDir that equals a tag of the repository, with paths relative to
-// contentDir.
-func check(contentDir, repoDir string) ([]hit, error) {
+// contentDir that equals a tag of the repository or asRelease, with paths
+// relative to contentDir.
+func check(contentDir, repoDir, asRelease string) ([]hit, error) {
 	tags, err := releaseTags(repoDir)
 	if err != nil {
 		return nil, err
+	}
+	if asRelease != "" {
+		tags[strings.TrimPrefix(asRelease, "v")] = true
 	}
 	if len(tags) == 0 {
 		return nil, fmt.Errorf("no vX.Y.Z tag in %s", repoDir)
