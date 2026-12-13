@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/link"
@@ -236,6 +237,33 @@ func TestPeerAssemblerPassesProtocolVersion(t *testing.T) {
 				t.Error("link Logger is not the assembler's logger")
 			}
 		})
+	}
+}
+
+// TestPeerAssemblerCountsLinkFileEvents checks that a file event link audits is
+// counted and still forwarded to the configuration's audit log.
+func TestPeerAssemblerCountsLinkFileEvents(t *testing.T) {
+	at := newAssembleTest(t)
+	now := time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
+	state := newFileSecurityState(func() time.Time { return now })
+	cfg := countingConfigSource{ConfigSource: at.cfg, state: state}
+	var settings link.Settings
+	at.onNewLink = func(opts link.Options) { settings = opts.Settings }
+
+	if _, err := at.a.Assemble(context.Background(), cfg, at.deps, at.asm); err != nil {
+		t.Fatalf("Assemble: %v", err)
+	}
+	if settings == nil {
+		t.Fatal("link Settings is nil")
+	}
+	settings.Audit(config.Event{Event: config.EventFileTransferRefused, Peer: &config.PeerRef{Fingerprint: fp(1)}})
+
+	if count, _ := state.counter.count(true, ""); count != 1 {
+		t.Errorf("count = %d, want 1", count)
+	}
+	events := auditEventsOf(at.cfg)
+	if len(events) != 1 || events[0].Event != config.EventFileTransferRefused {
+		t.Errorf("audit events = %v, want the forwarded link event", events)
 	}
 }
 

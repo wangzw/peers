@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"time"
 
 	"github.com/wangzw/peers/internal/directory"
 	"github.com/wangzw/peers/internal/pairing"
@@ -52,6 +53,16 @@ var staleTempSweeps = []staleTempSweep{
 // assemblers fill. The assemblers may replace fields of deps through the
 // pointer assemble hands them.
 func newBrokerLifecycle(cfg ConfigSource, deps Deps, asm *Assembly) *brokerLifecycle {
+	// Wrap the configuration before the assemblers run, so the peer assembler
+	// can count the file events link audits and every file event the Broker
+	// records through its own ConfigSource is counted too.
+	var now = time.Now
+	if deps.Clock != nil {
+		now = deps.Clock.Now
+	}
+	wrapped := countingConfigSource{ConfigSource: cfg, state: newFileSecurityState(now)}
+	cfg = wrapped
+	deps.Config = wrapped
 	return &brokerLifecycle{cfg: cfg, deps: deps, asm: asm}
 }
 

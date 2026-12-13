@@ -162,3 +162,32 @@ func (packageConfig) ConfigDigest() string { return config.ConfigDigest() }
 func (packageConfig) RelaysDigest() string { return config.RelaysDigest() }
 
 func (packageConfig) IgnoredRelaysSection() string { return config.IgnoredRelaysSection() }
+
+// countingConfigSource counts every file event before it forwards the audit
+// call to the wrapped source, so each file event the Broker records is also
+// counted in Status. It carries the state Status and ReportFileEvent share.
+type countingConfigSource struct {
+	ConfigSource
+	state *fileSecurityState
+}
+
+func (c countingConfigSource) Audit(e config.Event) {
+	c.state.record(e)
+	c.ConfigSource.Audit(e)
+}
+
+func (c countingConfigSource) fileSecurity() *fileSecurityState { return c.state }
+
+// fileSecurityStateOf returns the file security state a counting ConfigSource
+// carries, or false when cfg is not one.
+func fileSecurityStateOf(cfg ConfigSource) (*fileSecurityState, bool) {
+	carrier, ok := cfg.(interface{ fileSecurity() *fileSecurityState })
+	if !ok {
+		return nil, false
+	}
+	state := carrier.fileSecurity()
+	if state == nil {
+		return nil, false
+	}
+	return state, true
+}
