@@ -732,8 +732,8 @@ func pairRuns(sender, receiver *language, mode string) ([]pairRun, error) {
 
 // TestConformanceRunner checks the runner itself: the two variables, the
 // release-binary check, the runtime lines, a driver that writes a non-JSON
-// line, and a smoke scenario in which two Go drivers register and one sends to
-// the other.
+// line, the image's TypeScript parts, and a smoke scenario in which two Go
+// drivers register and one sends to the other.
 func TestConformanceRunner(t *testing.T) {
 	t.Run("mode", testSelectMode)
 	t.Run("languages", testSelectLanguages)
@@ -743,6 +743,7 @@ func TestConformanceRunner(t *testing.T) {
 	t.Run("non-JSON line", testNonJSONDriver)
 	t.Run("protocol rules", testDriverProtocolRules)
 	t.Run("cleanup violation", testCleanupViolation)
+	t.Run("typescript image", testTypeScriptImage)
 	t.Run("smoke", testRunnerSmoke)
 }
 

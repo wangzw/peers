@@ -6,10 +6,13 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -47,10 +50,18 @@ func dockerfilePath() string {
 // to build the same content tag.
 var conformanceImageLock sync.Mutex
 
+// conformanceContextFiles are the lock files the build context carries, from
+// which the image fills its Python wheelhouse and its npm cache. The Go driver
+// needs no context.
+var conformanceContextFiles = []string{
+	"sdk/python/requirements-dev.txt",
+	"sdk/typescript/package.json",
+	"sdk/typescript/package-lock.json",
+}
+
 // conformanceImage builds the scenario image through the content-tagged entry,
-// once per Docker daemon. The context holds the Python SDK's lock file, from
-// which the image fills its wheelhouse, so a changed lock file changes the
-// tag; the Go driver needs no context.
+// once per Docker daemon. The context holds the SDKs' lock files, so a changed
+// lock file changes the tag.
 func conformanceImage(tb testing.TB) string {
 	tb.Helper()
 	conformanceImageLock.Lock()
@@ -60,12 +71,15 @@ func conformanceImage(tb testing.TB) string {
 		tb.Fatalf("locating the module root: %v", err)
 	}
 	contextDir := tb.TempDir()
-	lock, err := os.ReadFile(filepath.Join(root, "sdk/python/requirements-dev.txt"))
-	if err != nil {
-		tb.Fatalf("reading the Python SDK's lock file: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(contextDir, "requirements-dev.txt"), lock, 0o644); err != nil {
-		tb.Fatalf("writing the build context's lock file: %v", err)
+	for _, rel := range conformanceContextFiles {
+		data, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil {
+			tb.Fatalf("reading %s for the build context: %v", rel, err)
+		}
+		name := filepath.Base(rel)
+		if err := os.WriteFile(filepath.Join(contextDir, name), data, 0o644); err != nil {
+			tb.Fatalf("writing the build context's %s: %v", name, err)
+		}
 	}
 	return driver.BuildImageContext(tb, dockerfilePath(), contextDir, "peers-conformance")
 }
@@ -347,4 +361,154 @@ func (s *scenario) waitForContainerSocket(path string, timeout time.Duration) er
 // shellQuote quotes s for a POSIX shell.
 func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// testTypeScriptImage checks the image's TypeScript parts in a container of it:
+// both Node.js release lines report their pinned versions, the Node.js 22
+// headers node-gyp builds the addon against are present, and npm ci of the
+// SDK's lock file from the image's cache succeeds with the network off.
+func testTypeScriptImage(t *testing.T) {
+	if run.mode != modeContainer {
+		t.Skip("the image's Node.js lines are checked in the container mode, whose image this test builds")
+	}
+	if findLanguage(run.languages, "typescript") == nil {
+		t.Skip("CONFORMANCE_LANGUAGES does not include typescript, so this check is skipped")
+	}
+	if err := driver.DockerAvailable(); err != nil {
+		t.Skipf("the image is checked when a Docker daemon is reachable: %v", err)
+	}
+	image := conformanceImage(t)
+	seconds := int64(600)
+	if deadline, ok := t.Deadline(); ok {
+		seconds = int64(time.Until(deadline).Seconds()) + 60
+		if seconds < 60 {
+			seconds = 60
+		}
+	}
+	name := "peers-conformance-ts-image-" + runID() + "-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	startCtx, cancelStart := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancelStart()
+	out, err := exec.CommandContext(startCtx, "docker", containerRunArgs(image, name, "", seconds)...).Output()
+	if err != nil {
+		t.Fatalf("starting the TypeScript image container: %v\n%s", err, out)
+	}
+	id := strings.TrimSpace(string(out))
+	t.Cleanup(func() {
+		rmCtx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		if out, err := exec.CommandContext(rmCtx, "docker", "rm", "-f", id).CombinedOutput(); err != nil {
+			t.Logf("removing container %s: %v\n%s", id, err, out)
+		}
+	})
+
+	execAs := func(argv ...string) (string, error) {
+		cmd := exec.Command("docker", append([]string{"exec", "-u", "conformance", id}, argv...)...)
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	versions := nodeVersionsFromImage(t)
+	dirs := make([]string, 0, len(versions))
+	for dir := range versions {
+		dirs = append(dirs, dir)
+	}
+	sort.Strings(dirs)
+	if len(dirs) == 0 {
+		t.Fatal("conformance.Dockerfile names no Node.js version")
+	}
+	for _, dir := range dirs {
+		out, err := execAs(dir+"/bin/node", "--version")
+		if err != nil {
+			t.Fatalf("%s/bin/node --version: %v\n%s", dir, err, out)
+		}
+		if got := strings.TrimSpace(out); got != versions[dir] {
+			t.Errorf("%s/bin/node --version = %q, want %q from conformance.Dockerfile", dir, got, versions[dir])
+		}
+	}
+	if out, err := execAs("test", "-f", "/opt/node22/include/node/node_api.h"); err != nil {
+		t.Errorf("/opt/node22/include/node/node_api.h is missing: %v\n%s", err, out)
+	}
+
+	root, err := moduleRoot()
+	if err != nil {
+		t.Fatalf("locating the module root: %v", err)
+	}
+	if err := copyTypeScriptSources(t, id, filepath.Join(root, "sdk/typescript"), programRoot+"/typescript-src"); err != nil {
+		t.Fatalf("copying the TypeScript SDK's sources into the container: %v", err)
+	}
+	cmd := exec.Command("docker", "exec", "-u", "conformance",
+		"-e", "PATH=/opt/node22/bin:/usr/local/bin:/usr/bin:/bin",
+		"-w", programRoot+"/typescript-src",
+		id, "/opt/node22/bin/npm", "ci", "--offline", "--ignore-scripts")
+	out, err = cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("npm ci --offline --ignore-scripts from the image's cache: %v\n%s", err, out)
+	}
+}
+
+// nodeVersionsFromImage returns the Node.js versions conformance.Dockerfile
+// pins, keyed by the /opt directory the image unpacks each into, so the check
+// reads them from the image's definition rather than from Go constants.
+func nodeVersionsFromImage(t testing.TB) map[string]string {
+	t.Helper()
+	root, err := moduleRoot()
+	if err != nil {
+		t.Fatalf("locating the module root: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(root, "test/conformance/conformance.Dockerfile"))
+	if err != nil {
+		t.Fatalf("reading conformance.Dockerfile: %v", err)
+	}
+	re := regexp.MustCompile(`"(\d+\.\d+\.\d+)": \{`)
+	versions := map[string]string{}
+	for _, match := range re.FindAllStringSubmatch(string(data), -1) {
+		major, _, _ := strings.Cut(match[1], ".")
+		versions["/opt/node"+major] = "v" + match[1]
+	}
+	return versions
+}
+
+// copyTypeScriptSources copies source's regular files into dest in the
+// container as the conformance account, leaving out the installed and build
+// directories npm ci recreates.
+func copyTypeScriptSources(t *testing.T, containerID, source, dest string) error {
+	t.Helper()
+	return filepath.WalkDir(source, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			if path != source && typeScriptSourceSkipDir(entry.Name()) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !entry.Type().IsRegular() {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(source, path)
+		if err != nil {
+			return err
+		}
+		cmd := exec.Command("docker", "exec", "-i", "-u", "conformance", containerID,
+			"sh", "-c", `mkdir -p "$(dirname "$1")" && cat > "$1"`, "sh", dest+"/"+filepath.ToSlash(rel))
+		cmd.Stdin = bytes.NewReader(data)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("writing %s: %w: %s", rel, err, strings.TrimSpace(string(out)))
+		}
+		return nil
+	})
+}
+
+// typeScriptSourceSkipDir reports whether a directory holds only what npm ci
+// fills.
+func typeScriptSourceSkipDir(name string) bool {
+	switch name {
+	case "node_modules", "dist", "prebuilds", "build", "coverage":
+		return true
+	}
+	return false
 }
