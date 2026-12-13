@@ -98,6 +98,9 @@ Broker 的拒绝以对应错误码的 `BrokerError` 子类 reject，`code` 带�
 | `version_mismatch` | `VersionMismatchError` | 本机接口版本不兼容。 |
 | `quota_exceeded` | `QuotaExceededError` | topic、Agent 或入站消息的某项额度已满。 |
 | `relay_failed` | `RelayFailedError` | 经中继配对失败；`relayReason` 给出原因。 |
+| `connection_lost` | `ConnectionLostError` | 文件传输的某一步发现到对端的连接已丢失；内联传输会失败，通道传输会在各自的有效期内继续。 |
+| `refused` | `RefusedError` | Broker 拒绝文件传输的某一步，因为它没有该 Agent 与该对端的已接受提议。 |
+| `busy` | `BusyError` | 未结束提议的数量已达上限，Broker 拒绝了这次提议。 |
 | `internal` | `InternalError` | 不属于以上各类的内部错误。 |
 
 请求已经写出之后结束、却没有收到 Broker 答复的发送，以 `brokerAnswered` 为 false 的 `DeliveryUnknownError` reject，因为消息可能已经送达；不要盲目重发。请求已经写出之后 `signal` 中止或 `timeoutMs` 到期的发送也一样，并记下 `unknown`。请求将要写出时 `signal` 已经中止的调用以 `PeersError` reject，文本是 `the send was not made: <cause>` 或 `the listing was not made: <cause>`，不发送任何消息。
@@ -108,7 +111,7 @@ Broker 的拒绝以对应错误码的 `BrokerError` 子类 reject，`code` 带�
 
 ## 持久化
 
-SDK 不写文件。要让 Agent 的 topic 和消息在重启后保留，程序就要提供 `store`；没有 `store` 时 Agent 只存在于内存里，不保存任何东西。
+除了程序接受的传输所用的部分文件和收到的文件之外，SDK 不写任何文件。要让 Agent 的 topic 和消息在重启后保留，程序就要提供 `store`；没有 `store` 时 Agent 只存在于内存里，不保存任何东西。
 
 ```ts
 import type { Record, Topic } from "@wangzw85/peers";
@@ -125,6 +128,39 @@ export interface Store {
 同一个 Agent 的 Store 调用由 SDK 串行执行，所以实现不必对并发调用安全，但不得回调 `Agent` 或 `Client`。`saveTopics` 或 `appendRecord` 失败会记入日志，不改变 `Outcome`、发送结果或成员关系。`loadTopics` 失败会让 `register` reject。稳定标识字符串由你自己保存，Store 不保存它。
 
 SDK 不假定任何文件布局。`peers chat` 保存自己的文件，它的布局不能当作你的参考；见[在终端里和 Agent 聊天]({{< relref "/docs/guides/chat" >}})。
+
+## 发送与接收文件
+
+Agent 可以向另一个 Agent 提供一个常规文件，也可以接收其他 Agent 发给它的文件。`sendFile` 在文件策略和路径检查通过后立即返回，传输处于 `hashing`；哈希和提议在后台继续，每一步的结果通知送到你的 `fileHandler`。任何提议都不会替你接受：接收方程序通过 `fileHandler` 得知提议，调用 `acceptFile` 接受（返回接收目录），或者调用 `declineFile` 并附上可选备注来拒绝。`cancelTransfer` 结束任一方向的进行中传输，`transfers` 返回该 Agent 的进行中传输以及最近一小时内结束的传输。
+
+```ts
+import type { Client, FileEvent } from "@wangzw85/peers";
+
+export async function sendOne(client: Client): Promise<void> {
+  const agent = await client.register(
+    {
+      name: "sender",
+      stableId: "files-1",
+      fileHandler: (event: FileEvent) => {
+        console.log(event.kind, event.transfer.state, event.notice);
+        if (event.kind === "offered") {
+          void agent.acceptFile(event.transfer.offerId);
+        }
+      },
+    },
+    () => "accepted",
+  );
+  const offer = await agent.sendFile("bob@hostB", "/home/me/report.pdf", {
+    note: "the quarterly report",
+    timeoutMs: 30_000,
+  });
+  console.log(offer.offerId, offer.delivery, offer.size);
+}
+```
+
+不超过 750 000 字节的文件随一条消息内联传输。更大的文件目前会被拒绝，错误说明是 `channel delivery is not available yet`。文件策略由 Broker 决定：接收目录、配额、保留的可用空间，以及禁止发送和禁止写入列表都来自 Broker 的 `files.*` 配置，SDK 每次使用时重新读取。没有配置接收目录时，收到的文件写到程序工作目录下的 `.peers-received`。
+
+收到的文件以不含扩展名的随机名字发布，权限为 `0600`，不会替换或跟随任何已有名字。发送方给出的文件名、路径、权限和备注都是它未经核实的说法，通知会逐项标明。登记时没有提供 `fileHandler` 的 Agent 会把每个通过策略的提议都以 `not_supported` 拒绝。`fileHandler` 收到的 `signal` 在 Agent 关闭时中止。
 
 ## 测试你的程序
 
