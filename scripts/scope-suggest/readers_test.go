@@ -42,6 +42,7 @@ func TestReaderRowsGiveTheirEntries(t *testing.T) {
 		{"docs/site/content/*/docs/reference/configuration.md", []string{"unit ./internal/config TestReferencePageConfiguration"}},
 		{"docs/site/content/*/docs/reference/relay-configuration.md", []string{"unit ./internal/relay TestReferencePageRelayConfiguration"}},
 		{"docs/site/content/en/docs/reference/files.md", []string{"unit ./cmd/peers TestRelayStatusJSONRecordMembersMatchStatusRecordPage"}},
+		{"test/conformance/testdata/notice-quoting.json", []string{"unit ./pkg/peers/envelope TestNoticeQuotingVectors"}},
 		{"docs/prd/features/**", []string{"unit ./scripts/check-requirement-tests #", "unit ./test/e2e/syscontainer TestRootGuardTree"}},
 		{"docs/site/content/*/docs/guides/run-relay.md", []string{"e2e ./test/e2e/relayreg TestREQRelay095_PerConnectionMemory", "e2e ./test/e2e/system TestREQRelay104_RemovedKeysInServiceStatus"}},
 		{"scripts/install.sh", []string{"unit ./scripts/installscript #", "unit ./scripts/remoteinstall #", "e2e ./test/e2e/system TestREQBrokerConfig041_UserInstallScript"}},

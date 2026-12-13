@@ -4,6 +4,7 @@ package conformance
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -26,12 +27,40 @@ type stableIDVector struct {
 	OK       bool   `json:"ok"`
 }
 
+type noticeVector struct {
+	Name      string `json:"name"`
+	InputHex  string `json:"input_hex"`
+	Max       int    `json:"max"`
+	OutputHex string `json:"output_hex"`
+}
+
 // TestConformanceVectors checks the shared vectors against the Go rules: every
-// name against envelope.CheckName's text and every stable identifier against
-// Register's local refusal, so the vectors and the Go rule cannot disagree.
+// name against envelope.CheckName's text, every stable identifier against
+// Register's local refusal, and every notice case against
+// envelope.QuoteUntrustedMax, so the vectors and the Go rule cannot disagree.
 func TestConformanceVectors(t *testing.T) {
 	t.Run("names", testNameVectors)
 	t.Run("stable_ids", testStableIDVectors)
+	t.Run("notice_quoting", testNoticeQuotingVectors)
+}
+
+func testNoticeQuotingVectors(t *testing.T) {
+	vectors := readVectors[noticeVector](t, "testdata/notice-quoting.json")
+	for _, v := range vectors {
+		in, err := hex.DecodeString(v.InputHex)
+		if err != nil {
+			t.Errorf("%s: input_hex %q: %v", v.Name, v.InputHex, err)
+			continue
+		}
+		want, err := hex.DecodeString(v.OutputHex)
+		if err != nil {
+			t.Errorf("%s: output_hex %q: %v", v.Name, v.OutputHex, err)
+			continue
+		}
+		if got := envelope.QuoteUntrustedMax(string(in), v.Max); got != string(want) {
+			t.Errorf("QuoteUntrustedMax(%s, %d) = %x, want %x", v.InputHex, v.Max, []byte(got), want)
+		}
+	}
 }
 
 func testNameVectors(t *testing.T) {

@@ -67,6 +67,12 @@ var readerRules = []readerRule{
 		},
 	},
 	{
+		pattern: "test/conformance/testdata/notice-quoting.json",
+		specs: []readerSpec{
+			{round: UnitRound, pkg: "./pkg/peers/envelope", test: "TestNoticeQuotingVectors"},
+		},
+	},
+	{
 		pattern: "docs/prd/features/**",
 		specs: []readerSpec{
 			{round: UnitRound, pkg: "./scripts/check-requirement-tests"},
