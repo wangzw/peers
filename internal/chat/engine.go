@@ -33,6 +33,16 @@ const (
 	OpListAgents
 	// OpListTopics lists the joined and public topics.
 	OpListTopics
+	// OpSendFile offers a file to one recipient.
+	OpSendFile
+	// OpAcceptFile accepts one incoming file offer.
+	OpAcceptFile
+	// OpDeclineFile declines one incoming file offer.
+	OpDeclineFile
+	// OpCancelTransfer cancels one transfer in either direction.
+	OpCancelTransfer
+	// OpListTransfers lists this session's transfers.
+	OpListTransfers
 )
 
 // String returns the operation kind's wire name.
@@ -48,12 +58,23 @@ func (k OpKind) String() string {
 		return "list_agents"
 	case OpListTopics:
 		return "list_topics"
+	case OpSendFile:
+		return "send_file"
+	case OpAcceptFile:
+		return "accept_file"
+	case OpDeclineFile:
+		return "decline_file"
+	case OpCancelTransfer:
+		return "cancel_transfer"
+	case OpListTransfers:
+		return "list_transfers"
 	}
 	return ""
 }
 
 func opKindOf(name string) OpKind {
-	for _, kind := range []OpKind{OpSend, OpJoin, OpLeave, OpListAgents, OpListTopics} {
+	for _, kind := range []OpKind{OpSend, OpJoin, OpLeave, OpListAgents, OpListTopics,
+		OpSendFile, OpAcceptFile, OpDeclineFile, OpCancelTransfer, OpListTransfers} {
 		if kind.String() == name {
 			return kind
 		}
@@ -78,6 +99,12 @@ type Op struct {
 	FilterTopic  string
 	FilterBroker string
 	FilterName   string
+
+	// Path and Note are a file offer's path and free-text note; OfferID names
+	// the transfer a file operation acts on.
+	Path    string
+	Note    string
+	OfferID string
 }
 
 // AgentInfo is one agent a listing returned.
@@ -102,6 +129,29 @@ type PublicTopic struct {
 	Description string
 }
 
+// TransferInfo is one file transfer a listing returned. Peer, Name and Reason
+// are the other side's strings; a front end quotes them before showing them.
+type TransferInfo struct {
+	// OfferID names the transfer and Peer is the other agent's address.
+	OfferID string
+	Peer    string
+	// Name is the sender's claim of the file name; Size and Bytes are its size
+	// and the bytes transferred so far.
+	Name  string
+	Size  int64
+	Bytes int64
+	// Delivery is "inline" or "channel"; SHA256 is the file's hexadecimal
+	// SHA-256.
+	Delivery string
+	SHA256   string
+	// State is where the transfer stands, as its lowercase word.
+	State string
+	// Reason is the failure, decline or cancel reason.
+	Reason string
+	// LocalPath is the written path of a completed incoming transfer.
+	LocalPath string
+}
+
 // Result is one operation's result.
 type Result struct {
 	// ID and Kind identify the operation the result belongs to.
@@ -122,6 +172,18 @@ type Result struct {
 	Agents []AgentInfo
 	Joined []string
 	Public []PublicTopic
+	// OfferID, Delivery, Size and State describe a file offer's result, and
+	// Directory is an accepted offer's receiving directory.
+	OfferID   string
+	Delivery  string
+	Size      int64
+	State     string
+	Directory string
+	// Incoming and Outgoing carry a transfer listing's entries; Truncated is
+	// true when entries were left out.
+	Incoming  []TransferInfo
+	Outgoing  []TransferInfo
+	Truncated bool
 	// Message is the text the interface shows for the result.
 	Message string
 }
