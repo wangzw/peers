@@ -206,6 +206,26 @@ func badDeliverRequest(format string, args ...any) *Error {
 	return notSent(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, format, args...)
 }
 
+// fileFailureOf returns the file member a malformed delivery request broke and
+// the offer id it named, or empty values when the request is not a file shape.
+func fileFailureOf(f link.Frame) (member, offerID string) {
+	if f.Kind != link.FrameKind(deliverpb.KindDeliver) {
+		return "", ""
+	}
+	msg := new(deliverpb.DeliverRequest)
+	if err := proto.Unmarshal(f.Payload, msg); err != nil {
+		return "", ""
+	}
+	body := msg.GetBody()
+	parts := body.GetParts()
+	if len(parts) == 0 || parts[0].GetData() == nil {
+		return "", ""
+	}
+	offerID = fileOfferID(body)
+	_, failed, _ := decodeFileBody(body)
+	return failed, offerID
+}
+
 // encodeDeliverResult builds a kind-401 frame; a nil e reports success, and the
 // error branch carries only the code and message, never the origin fingerprint.
 func encodeDeliverResult(e *Error) link.Frame {

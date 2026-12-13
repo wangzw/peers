@@ -31,6 +31,10 @@ func (d *delivery) handleDeliver(ctx context.Context, peer peerID, f link.Frame)
 
 	req, decodeErr := decodeDeliverRequest(f)
 	if decodeErr != nil {
+		// A refusal at the decoding stage is a file event too.
+		if member, offerID := fileFailureOf(f); member != "" {
+			d.auditFileRefused(nil, &peer, nil, offerID, member)
+		}
 		d.logDeliver(peer, deliverRequest{}, resultLabel(errorRecord(decodeErr)), start)
 		return encodeDeliverResult(decodeErr)
 	}
@@ -282,7 +286,7 @@ func (d *delivery) processFileDeliver(ctx context.Context, peer peerID, req deli
 			target.Name, secs, unit))
 	}
 
-	cleanup, ferr := d.applyIncomingFile(peer, req, target, now)
+	abort, commit, ferr := d.prepareIncomingFile(peer, req, target, now)
 	if ferr != nil {
 		d.auditFileRefused(nil, &peer, &target, file.GetOfferId(), ferr.Member)
 		return errorRecord(ferr.err)
@@ -297,17 +301,20 @@ func (d *delivery) processFileDeliver(ctx context.Context, peer peerID, req deli
 	}
 	switch d.writeFileInbox(ctx, deadline, target, msg) {
 	case written:
+		if commit != nil {
+			commit()
+		}
 		return deliveredRecord()
 	case uncertain:
 		return errorRecord(unknownResult("%s did not confirm the message; it may have been delivered", name))
 	case gone:
-		if cleanup != nil {
-			cleanup()
+		if abort != nil {
+			abort()
 		}
 		return errorRecord(notSent(localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE, "%s is no longer registered", name))
 	default:
-		if cleanup != nil {
-			cleanup()
+		if abort != nil {
+			abort()
 		}
 		return errorRecord(notSent(localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE, "%s did not accept the message", name))
 	}
@@ -323,9 +330,13 @@ type fileApplyError struct {
 // applyIncomingFile runs the offer table work for a peer's file message. An
 // offer is admitted and its cleanup discards the entry when the hand-off fails;
 // any other kind is applied to the entry it addresses.
-func (d *delivery) applyIncomingFile(peer peerID, req deliverRequest, target agentView, now time.Time) (cleanup func(), ferr *fileApplyError) {
+// prepareIncomingFile runs the offer table work for a peer's file message. An
+// offer is admitted and its abort discards the entry when the hand-off fails
+// definitely; any other kind is checked and its commit applies it once the
+// hand-off succeeded.
+func (d *delivery) prepareIncomingFile(peer peerID, req deliverRequest, target agentView, now time.Time) (abort, commit func(), ferr *fileApplyError) {
 	if d.deps.Offers == nil {
-		return nil, &fileApplyError{Member: "offer", err: notSent(localpb.ErrorCode_ERROR_CODE_INTERNAL, "the offer table is not wired")}
+		return nil, nil, &fileApplyError{Member: "offer", err: notSent(localpb.ErrorCode_ERROR_CODE_INTERNAL, "the offer table is not wired")}
 	}
 	file := req.File
 	if offer := file.GetOffer(); offer != nil {
@@ -351,25 +362,19 @@ func (d *delivery) applyIncomingFile(peer peerID, req deliverRequest, target age
 			messageID:    req.MessageID,
 		}
 		if aerr := d.deps.Offers.admit(entry, now); aerr != nil {
-			return nil, &fileApplyError{Member: "offer_id", err: notSent(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "offer id %s is already held", file.GetOfferId())}
+			return nil, nil, &fileApplyError{Member: "offer_id", err: notSent(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "offer id %s is already held", file.GetOfferId())}
 		}
-		return func() { d.deps.Offers.discard(key, d.now()) }, nil
+		return func() { d.deps.Offers.discard(key, d.now()) }, nil, nil
 	}
 
-	entry, ok := d.deps.Offers.entryFor(AgentID(target.ID), file.GetOfferId())
-	if !ok {
-		return nil, &fileApplyError{Member: "offer_id", err: notSent(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "no open offer %s", file.GetOfferId())}
+	other := FormatUnique(req.SenderName, req.SenderRef, [32]byte(peer))
+	entry, member := d.deps.Offers.answerEntry(AgentID(target.ID), file.GetOfferId(), other, file, false, now)
+	if member != "" {
+		return nil, nil, &fileApplyError{Member: member, err: notSent(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "offer %s does not accept this message", file.GetOfferId())}
 	}
-	if entry.other != FormatUnique(req.SenderName, req.SenderRef, [32]byte(peer)) {
-		return nil, &fileApplyError{Member: "offer_id", err: notSent(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "offer %s is not between these agents", file.GetOfferId())}
-	}
-	if !kindSideCheck(file, *entry, false) {
-		return nil, &fileApplyError{Member: "kind", err: notSent(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "a %s may not be sent by this side of offer %s", fileKindType(file), file.GetOfferId())}
-	}
-	if _, aerr := d.deps.Offers.apply(entry.key, file, entry.key.dir, now); aerr != nil {
-		return nil, &fileApplyError{Member: offerRuleMember(aerr), err: notSent(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "offer %s is not in the state this message answers", file.GetOfferId())}
-	}
-	return nil, nil
+	return nil, func() {
+		_, _ = d.deps.Offers.apply(entry.key, file, entry.key.dir, d.now())
+	}, nil
 }
 
 // peerSenderIdentity keys an incoming offer by the peer agent's name and the

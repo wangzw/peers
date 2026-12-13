@@ -1405,7 +1405,7 @@ func TestReceiveFileWrongSide(t *testing.T) {
 }
 
 // TestReceiveFileContentMismatch checks that inline content of the wrong size or
-// file part members is refused (ruling 52c).
+// file part members is refused.
 func TestReceiveFileContentMismatch(t *testing.T) {
 	f, target, hand, audit := newFileReceiveFixture(t)
 	id := "11111111-2222-4333-8444-555555555555"
@@ -1438,5 +1438,201 @@ func TestReceiveFileContentMismatch(t *testing.T) {
 	}
 	if len(audit.Events()) != 1 {
 		t.Fatalf("audit events = %d, want 1", len(audit.Events()))
+	}
+}
+
+// fileBodyFrame wraps an already-built A2A body in a delivery request.
+func (f *receiveFixture) fileBodyFrame(t *testing.T, sender remoteMember, senderID string, target agentView, body *deliverpb.Message, id string) link.Frame {
+	t.Helper()
+	body.MessageId = id
+	req := &deliverpb.DeliverRequest{
+		MessageId:       id,
+		SenderName:      sender.Name,
+		SenderRef:       sender.Ref,
+		TargetName:      target.Name,
+		TargetRef:       target.Ref,
+		RemainingBudget: durationpb.New(2 * time.Second),
+		SenderId:        senderID,
+		Body:            body,
+	}
+	payload, err := proto.Marshal(req)
+	if err != nil {
+		t.Fatalf("proto.Marshal: %v", err)
+	}
+	return link.Frame{Kind: link.FrameKind(deliverpb.KindDeliver), Payload: payload}
+}
+
+// TestReceiveFileUniquePerSideAudited checks that a second agent of one peer may
+// not reuse an offer id for another local agent, and that the refusal is audited
+// while the tombstone lives.
+func TestReceiveFileUniquePerSideAudited(t *testing.T) {
+	f, target, hand, audit := newFileReceiveFixture(t)
+	second := remoteMember{Name: "sender2", Ref: "333333"}
+	f.member(second, "t1")
+
+	cView, _ := newHandTarget("worker-c", "target-c")
+	f.agents.mu.Lock()
+	cView.Address = FormatUnique(cView.Name, cView.Ref, [32]byte(f.self))
+	cView.Account = "bob"
+	f.agents.byID[cView.ID] = cView
+	f.agents.mu.Unlock()
+	f.share(cView.ID, "t1")
+
+	id := "11111111-2222-4333-8444-555555555555"
+	sender1 := remoteMember{Name: "sender", Ref: "222222"}
+	sender2 := remoteMember{Name: "sender2", Ref: "333333"}
+	first := f.fileDeliverFrame(t, sender1, "222222"+strings.Repeat("0", 58), target, fullOffer(id), receiveMsgID)
+	if detail, err := decodeDeliverResult(f.d.handleDeliver(context.Background(), f.peer, first)); detail != nil || err != nil {
+		t.Fatalf("first offer = %v %v", detail, err)
+	}
+	secondFrame := f.fileDeliverFrame(t, sender2, "333333"+strings.Repeat("0", 58), cView, fullOffer(id), "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6c")
+	detail, _ := decodeDeliverResult(f.d.handleDeliver(context.Background(), f.peer, secondFrame))
+	if detail == nil || detail.GetCode() != localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT {
+		t.Fatalf("second agent reusing the id = %v, want invalid_argument", detail)
+	}
+	if len(audit.Events()) != 1 {
+		t.Fatalf("audit events = %d, want 1", len(audit.Events()))
+	}
+	// While the tombstone lives the id is still held.
+	entry, ok := f.d.deps.Offers.entryFor(AgentID(target.ID), id)
+	if !ok {
+		t.Fatal("no incoming entry")
+	}
+	if _, err := f.d.deps.Offers.apply(entry.key, declineMsg(id), entry.key.dir, time.Now()); err != nil {
+		t.Fatalf("decline: %v", err)
+	}
+	thirdFrame := f.fileDeliverFrame(t, sender2, "333333"+strings.Repeat("0", 58), cView, fullOffer(id), "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6d")
+	detail, _ = decodeDeliverResult(f.d.handleDeliver(context.Background(), f.peer, thirdFrame))
+	if detail == nil || detail.GetCode() != localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT {
+		t.Fatalf("reuse after the tombstone = %v, want invalid_argument", detail)
+	}
+	if len(audit.Events()) != 2 {
+		t.Fatalf("audit events = %d, want 2", len(audit.Events()))
+	}
+	_ = hand
+}
+
+// TestReceiveFileThirdAgentResultRefused checks that a peer agent other than the
+// one the offer is between may not send its result.
+func TestReceiveFileThirdAgentResultRefused(t *testing.T) {
+	f, target, hand, audit := newFileReceiveFixture(t)
+	other := remoteMember{Name: "sender2", Ref: "333333"}
+	f.member(other, "t1")
+
+	id := "11111111-2222-4333-8444-555555555555"
+	sender1 := remoteMember{Name: "sender", Ref: "222222"}
+	key := offerKey{side: offerSide(f.peer.String()), sender: sender1.Name + "\x00" + "222222" + strings.Repeat("0", 58), offerID: id, dir: outgoing}
+	entry := offerEntry{
+		key:            key,
+		local:          AgentID(target.ID),
+		localAddress:   target.Address,
+		account:        "bob",
+		other:          FormatUnique(sender1.Name, sender1.Ref, [32]byte(f.peer)),
+		delivery:       "inline",
+		size:           512,
+		name:           "report.bin",
+		mediaType:      "application/octet-stream",
+		state:          offerStateAccepted,
+		acceptedAt:     time.Now(),
+		lastToReceiver: time.Now(),
+		offersUntil:    time.Now().Add(30 * time.Minute),
+		messageID:      receiveMsgID,
+	}
+	if err := f.d.deps.Offers.admit(entry, time.Now()); err != nil {
+		t.Fatalf("admit: %v", err)
+	}
+	result := resultMsg(id, "completed", "")
+	frame := f.fileDeliverFrame(t, other, "333333"+strings.Repeat("0", 58), target, result, "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6c")
+	detail, _ := decodeDeliverResult(f.d.handleDeliver(context.Background(), f.peer, frame))
+	if detail == nil || detail.GetCode() != localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT {
+		t.Fatalf("a third agent's result = %v, want invalid_argument", detail)
+	}
+	if len(hand.FileCalls()) != 0 {
+		t.Fatal("a third agent's result reached the adapter")
+	}
+	if len(audit.Events()) != 1 {
+		t.Fatalf("audit events = %d, want 1", len(audit.Events()))
+	}
+}
+
+// TestReceiveFileDecodeRefusalAudited checks that a refusal at the decoding
+// stage is recorded, naming the member.
+func TestReceiveFileDecodeRefusalAudited(t *testing.T) {
+	f, target, hand, audit := newFileReceiveFixture(t)
+	sender := remoteMember{Name: "sender", Ref: "222222"}
+	senderID := "222222" + strings.Repeat("0", 58)
+
+	badMode := fullOffer(checkOfferID)
+	badMode.GetOffer().Mode = 0o10000
+	body, err := encodeFileBody(badMode, f.peer.String())
+	if err != nil {
+		t.Fatalf("encodeFileBody: %v", err)
+	}
+	frame := f.fileBodyFrame(t, sender, senderID, target, body, receiveMsgID)
+	detail, _ := decodeDeliverResult(f.d.handleDeliver(context.Background(), f.peer, frame))
+	if detail == nil || detail.GetCode() != localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT {
+		t.Fatalf("a malformed mode = %v, want invalid_argument", detail)
+	}
+	events := audit.Events()
+	if len(events) != 1 {
+		t.Fatalf("audit events = %d, want 1", len(events))
+	}
+	if !strings.Contains(events[0].Detail, "mode") || events[0].Peer == nil || events[0].Target != nil {
+		t.Fatalf("audit record = %+v", events[0])
+	}
+	if len(hand.FileCalls()) != 0 {
+		t.Fatal("a malformed mode reached the adapter")
+	}
+
+	oversize := strictOfferBody(t, func(fields map[string]any, _ *deliverpb.Message) {
+		fields["note"] = strings.Repeat("n", maxDataPartBytes)
+	})
+	frame = f.fileBodyFrame(t, sender, senderID, target, oversize, "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6c")
+	detail, _ = decodeDeliverResult(f.d.handleDeliver(context.Background(), f.peer, frame))
+	if detail == nil || detail.GetCode() != localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT {
+		t.Fatalf("an oversize data part = %v, want invalid_argument", detail)
+	}
+	if len(audit.Events()) != 2 || !strings.Contains(audit.Events()[1].Detail, "data") {
+		t.Fatalf("audit records = %+v", audit.Events())
+	}
+}
+
+// TestReceiveFileOfferLifetimeCapped checks that the receiving path caps an
+// offer's expires_in_ms by files.offer_lifetime.
+func TestReceiveFileOfferLifetimeCapped(t *testing.T) {
+	now := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+	d := newDelivery(deliveryDeps{
+		Offers: newOfferTable(
+			func() time.Time { return now },
+			func() time.Duration { return 5 * time.Minute },
+			func() time.Duration { return 30 * time.Minute },
+			nil,
+			nil,
+		),
+	})
+	peer := fakenetPeer(20)
+	target := agentView{
+		ID:      "target-b",
+		Name:    "frontend",
+		Ref:     "111111",
+		Address: FormatUnique("frontend", "111111", [32]byte(fakenetPeer(10))),
+		Account: "bob",
+	}
+	id := "11111111-2222-4333-8444-555555555555"
+	file := fullOffer(id)
+	file.GetOffer().ExpiresInMs = 2 * 3600 * 1000
+	req := deliverRequest{
+		MessageID:  receiveMsgID,
+		SenderName: "sender",
+		SenderRef:  "222222",
+		SenderID:   "222222" + strings.Repeat("0", 58),
+		File:       file,
+	}
+	if _, _, ferr := d.prepareIncomingFile(peer, req, target, now); ferr != nil {
+		t.Fatalf("prepareIncomingFile: %v", ferr.err)
+	}
+	now = now.Add(31 * time.Minute)
+	if _, ok := d.deps.Offers.entryFor(AgentID(target.ID), id); ok {
+		t.Fatal("the receiving entry outlived files.offer_lifetime")
 	}
 }
