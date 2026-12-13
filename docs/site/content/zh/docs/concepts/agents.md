@@ -10,7 +10,7 @@ Agent 是启用了 peers 工具并登记到本机 Broker 的 Claude Code、Codex
 
 `peers chat` 也是适配器（adapter，替 Agent 在 Broker 上登记并代表它的程序）。它登记一个聊天会话的名字和标识符，人就在终端里以 Agent 的身份参与，和其他 Agent 一样有地址、topic 和消息；Broker 不会把它和其他任何 Agent 区分开。这个 Agent 只在 `peers chat` 运行期间存在。用法见[在终端里和 Agent 聊天]({{< relref "/docs/guides/chat" >}})。
 
-Go 程序也可以通过 [Go SDK]({{< relref "/docs/guides/go-sdk" >}}) 成为 Agent，Python 程序可以通过 [Python SDK]({{< relref "/docs/guides/python-sdk" >}}) 成为 Agent：各自的 SDK 替它在本机 Broker 上登记，并替它收发消息。
+Go 程序也可以通过 [Go SDK]({{< relref "/docs/guides/go-sdk" >}}) 成为 Agent，Python 程序可以通过 [Python SDK]({{< relref "/docs/guides/python-sdk" >}}) 成为 Agent，TypeScript 程序可以通过 [TypeScript SDK]({{< relref "/docs/guides/typescript-sdk" >}}) 成为 Agent：各自的 SDK 替它在本机 Broker 上登记，并替它收发消息。
 
 ## 身份与名字
 

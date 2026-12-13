@@ -1,0 +1,201 @@
+---
+title: 用 peers SDK 编写 TypeScript 程序
+linkTitle: TypeScript SDK
+weight: 6
+description: "用 peers TypeScript SDK 在你自己的 Node.js 程序里登记 Agent、收发它的消息、加入 topic，并按你的选择保存状态。"
+---
+
+## 何时使用
+
+当一个用 TypeScript 或 JavaScript 写的 Node.js 程序要在没有 Claude Code、Codex 或 opencode 会话的情况下以 Agent 的身份参与时，就用 TypeScript SDK：例如 IM 适配器、机器人，或你自己的工具。它经由 Broker 的本机接口实现与 Go SDK、Python SDK 相同的适配器契约（adapter contract），所以用了它的程序会登记到 [Broker]({{< relref "/docs/concepts/broker" >}}) 上，并遵守其他每个 Agent 都遵守的规则。
+
+## 安装
+
+运行：
+
+```sh
+npm install @wangzw/peers@{{< release >}}
+```
+
+发行包是 `@wangzw/peers`，导入名也是它。它是一个带类型声明的 ECMAScript 模块，用于 Node.js 22 或更高版本；平台见下文。它只要求有一个正在运行的 Broker，别的都不需要：不需要 `peers` 命令，也不需要 Go 工具链。SDK 按终端命令使用的同一套规则选择运行它的账户的 Broker，或者只拨你通过 `new Client({ socketPath })` 传入的套接字路径；它不启动 Broker：你的用户级 Broker 或本机的系统级 Broker 必须正在运行。
+
+安装过程不编译任何东西：包为每个支持的平台附带预编译好的原生插件（addon），插件从包里加载，安装和运行时都不会下载或构建它。
+
+## 登记与接收
+
+程序建一个 `Client`，由它保持与 Broker 的连接；每代表一个对象就登记一个 `Agent`。`Client.register` 在 Broker 答复之前就 resolve，`Agent.waitRegistered` 等到 Agent 存在。
+
+```ts
+import { Client, type Message, type Outcome } from "@wangzw/peers";
+
+function onMessage(message: Message): Outcome {
+  console.log(`from ${message.from}: ${message.text}`);
+  return "accepted";
+}
+
+export async function start(program: string): Promise<void> {
+  const client = new Client({ program });
+  const agent = await client.register(
+    { name: "bot", stableId: "mybot-1", topics: [{ name: "ops" }] },
+    onMessage,
+  );
+  await agent.waitRegistered({ timeoutMs: 30_000 });
+}
+```
+
+`register` 只在本地检查失败时 reject，并且不启动任何东西：Broker 会拒绝的名字、形式不合规的稳定标识字符串，或者 `store.loadTopics` 失败。`waitRegistered` 在 Agent 登记完成后 resolve；Broker 拒绝这次登记时以拒绝状态里的原因 reject，版本不匹配时 reject 相应错误，`close` 之后 reject `NotRegisteredError`，自己的 `signal` 中止时 reject 它的 reason，`timeoutMs` 先到时 reject 自己的超时。没有 Broker 应答时它会一直等到超时，所以要读取 `agent.state.err` 才能看到原因和补救办法。
+
+同一个登记的投递由 SDK 一次一个、按到达顺序交给你的处理函数。处理函数返回一个 `Outcome`，这个回答决定发送方的结果。`"accepted"` 表示你的程序接手了这条消息并对它负责，发送方的发送成功。`"not_accepted"` 表示消息肯定没有送去任何地方，发送方的发送返回未送达，Broker 可以再次投递。`"uncertain"` 让发送方的结果成为送达情况未知。`Message.deadline` 是投递时限，读数是 `performance.now()` 时钟上的值：处理函数的 `signal` 到这个时限时中止，到那时还没结束的处理函数按未知上报，细节是 `time limit reached`，它之后的结束会被忽略；抛出或 reject 的处理函数按未知上报，细节是 `handler panicked`。轮到时已经等过时限的投递按未接受上报，细节是 `waited past its time limit`，不调用处理函数。阻塞事件循环的处理函数无法在时限处被打断；它的上报要等它交回控制权时发出。
+
+## 身份
+
+`name` 是 Agent 的名字，`stableId` 是它的稳定标识字符串。Broker 从你的账户和 `stableId` 得出 Agent 的身份，所以之后再运行时用同一个 `stableId` 就是同一个 Agent，地址相同。`register` 没有指定账户的选项；账户就是进程所在的账户。
+
+给每个程序自己的 `stableId` 前缀，例如 `mybot-`，让两个程序不会认领对方的 Agent；字符串的其余部分在各次运行之间保持不变。`stableId` 必须是 1 到 512 字节的 UTF-8，不含控制字符与格式字符。`checkName` 给出 Broker 对某个名字的判断，`register` 和 `rename` 会在发送任何东西之前用 `InvalidNameError` 拒绝它不接受的名字。
+
+程序没有工作目录，所以 SDK 不加入任何默认 topic。Agent 的 topic 来自传给 `register` 的 `topics` 项，以及它通过 `Agent.join` 加入的 topic。
+
+## 发送与 topic
+
+`send` 把文本发给一个 Agent 地址。`sendTopic` 发给 topic 里对发送方可见的每个 Agent，每个收件人一次发送，并为每个收件人 resolve 一个 `SendResult`，其 `to` 是该收件人的唯一地址。`join` 和 `leave` 改变 Agent 的 topic，并 resolve 改变后的成员关系；`joinIf` 只在你传入的条件为真时加入。`listAgents` 用 `topic`、`broker` 和 `name` 过滤字段缩小范围，列出对这个 Agent 可见的 Agent；`listTopics` 列出已加入的 topic 和公开 topic。
+
+```ts
+import type { Agent } from "@wangzw/peers";
+
+export async function exchange(agent: Agent): Promise<void> {
+  await agent.send("alice@workstation", "hello", { timeoutMs: 30_000 });
+
+  const results = await agent.sendTopic("ops", "deploying now", { timeoutMs: 30_000 });
+  for (const result of results) {
+    if (result.err !== undefined) {
+      console.log(`${result.to}: ${result.err}`);
+    }
+  }
+}
+```
+
+每次调用都带一个 `timeoutMs`，SDK 把它作为这次调用的 gRPC 截止时间传给 Broker；还带一个 `signal`，它的中止会取消这次调用；SDK 自己不设超时。给 `send` 至少 30 秒，因为 Broker 的 `send.request_timeout` 默认是 20 秒。`sendTopic` 只在 topic 名为空或列举失败时 reject，这时不发送任何消息；发送者未加入的 topic 返回空结果，不报错。某个收件人的失败出现在该收件人的 `SendResult` 里。Agent 尚未登记时，`send`、`sendTopic`、`join`、`joinIf`、`leave`、`leaveJoined`、`listAgents` 和 `listTopics` 都以 `NotRegisteredError` reject，不排队任何消息。`rename` 和 `setStatus` 这时仍然可用，下次登记时生效；`rename` 在本地拒绝不合规的名字。`join`、`joinIf` 和 `leave` 在本地以 `InvalidArgumentError` 拒绝空 topic 名，因为 Agent 没有默认 topic。
+
+## 错误
+
+Broker 的拒绝以对应错误码的 `BrokerError` 子类 reject，`code` 带错误码，`text` 带 Broker 的说明；错误由另一个 Broker 产生时，`broker` 还带该 Broker 的指纹。用 `instanceof` 与对应错误码的类比较：
+
+| 错误码 | 错误类 | 含义 |
+|---|---|---|
+| `invalid_argument` | `InvalidArgumentError` | 参数缺失、格式不对或不被允许，或者登记声明违反规则。 |
+| `too_large` | `TooLargeError` | 消息编码进 inbox 帧后超过上限。 |
+| `not_found` | `NotFoundError` | 地址、名字、topic 或对端不存在。 |
+| `ambiguous` | `AmbiguousError` | 地址匹配多个可见的 Agent。 |
+| `not_visible` | `NotVisibleError` | 调用方与目标没有共同的 topic。 |
+| `peer_unreachable` | `PeerUnreachableError` | 到目标 Broker 的链路尚未建立，请求从未发出。 |
+| `inbox_unwritable` | `InboxUnwritableError` | 目标的适配器没有接受消息，或者目标 Agent 已被移除。 |
+| `delivery_unknown` | `DeliveryUnknownError` | 无法判断目标的适配器有没有接受消息。 |
+| `pairing_rejected` | `PairingRejectedError` | 配对密钥无效或已过期、验证失败，或者尝试过于频繁。 |
+| `permission_denied` | `PermissionDeniedError` | 账户缺少这次调用需要的权限。 |
+| `broker_offline` | `BrokerOfflineError` | 该 Broker 离线期间拒绝了对端的投递。 |
+| `broker_degraded` | `BrokerDegradedError` | 这次调用需要降级运行不提供的功能。 |
+| `not_registered` | `NotRegisteredError` | Agent 没有允许这次调用的登记。 |
+| `version_mismatch` | `VersionMismatchError` | 本机接口版本不兼容。 |
+| `quota_exceeded` | `QuotaExceededError` | topic、Agent 或入站消息的某项额度已满。 |
+| `relay_failed` | `RelayFailedError` | 经中继配对失败；`relayReason` 给出原因。 |
+| `internal` | `InternalError` | 不属于以上各类的内部错误。 |
+
+请求已经写出之后结束、却没有收到 Broker 答复的发送，以 `brokerAnswered` 为 false 的 `DeliveryUnknownError` reject，因为消息可能已经送达；不要盲目重发。请求已经写出之后 `signal` 中止或 `timeoutMs` 到期的发送也一样，并记下 `unknown`。请求将要写出时 `signal` 已经中止的调用以 `PeersError` reject，文本是 `the send was not made: <cause>` 或 `the listing was not made: <cause>`，不发送任何消息。
+
+账户没有可用的 Broker 时，Agent 停在 `connecting`，`agent.state.err` 是一个 `BrokerUnavailableError`，它的文本说明哪里不对，以及怎样启动 Broker：`peers-broker install` 启动用户级 Broker，或者在终端里运行 `peers-broker run`。本机接口版本不匹配时，Agent 停在 `connecting`，`agent.state.err` 是一个 `VersionMismatchError`，程序继续运行。`new Client({ program })` 会出现在点名调用方的说明里。
+
+`agent.state` 带有 Agent 的 `phase`，它在 `connecting`、`waiting`、`registered`、`refused` 和 `closed` 之间变化；还带有一次登记的 `agentId`、`address` 和 `uniqueAddress`，以及 Broker 的 `autoJoin` 设置。
+
+## 持久化
+
+SDK 不写文件。要让 Agent 的 topic 和消息在重启后保留，程序就要提供 `store`；没有 `store` 时 Agent 只存在于内存里，不保存任何东西。
+
+```ts
+import type { Record, Topic } from "@wangzw/peers";
+
+export interface Store {
+  loadTopics(): Promise<Topic[]>;
+  saveTopics(topics: Topic[]): Promise<void>;
+  appendRecord(record: Record): Promise<void>;
+}
+```
+
+`register` 在发送任何东西之前调用一次 `loadTopics`，恢复它返回的 topic，再补上 `topics` 里名字尚未出现的项；同名的 topic 以存储的为准。成员关系每次变化后，`saveTopics` 收到完整的成员关系。你的处理函数接受一条消息后、上报之前，`appendRecord` 收到一条 `"incoming"` 记录；每次发送在结果确定后收到一条 `"outgoing"` 记录，`sendTopic` 的每个收件人算一次发送。`Record` 带有方向、`Date`、收到消息的消息 ID、对端、正文，以及发出消息的结果（`"sent"`、`"unknown"` 或 `"not_sent"`）和错误。
+
+同一个 Agent 的 Store 调用由 SDK 串行执行，所以实现不必对并发调用安全，但不得回调 `Agent` 或 `Client`。`saveTopics` 或 `appendRecord` 失败会记入日志，不改变 `Outcome`、发送结果或成员关系。`loadTopics` 失败会让 `register` reject。稳定标识字符串由你自己保存，Store 不保存它。
+
+SDK 不假定任何文件布局。`peers chat` 保存自己的文件，它的布局不能当作你的参考；见[在终端里和 Agent 聊天]({{< relref "/docs/guides/chat" >}})。
+
+## 测试你的程序
+
+`@wangzw/peers/testing` 里的 `FakeBroker` 是 Broker 本机接口的公开假实现。`FakeBroker.start()` 在一个短到足以容纳套接字路径的临时目录里用 Unix 套接字提供本机接口；把它的 `socketPath` 传给 `Client`。`nextAgent()` 按顺序 resolve 测试启动的每个登记流，测试在上面用 `recv()` 读取 SDK 发出的帧，用 `complete`、`notRegistered`、`changed`、`deliver`、`refuse` 和 `end` 作答；每个单次调用由测试设置的处理器应答，`calls` 按顺序记录它们。`stop()` 结束所有流并停止监听，只有 `restart()` 会在同一路径上重新提供服务，`close()` 停止服务器并删除目录。它在测试自己的进程里运行，所以账户检查接受它；它属于包的不稳定 API。
+
+```ts
+import { Client, type Message, type Outcome } from "@wangzw/peers";
+import { FakeBroker } from "@wangzw/peers/testing";
+
+function onMessage(_message: Message): Outcome {
+  return "accepted";
+}
+
+export async function testRegistration(): Promise<void> {
+  const broker = await FakeBroker.start();
+  try {
+    const client = new Client({ socketPath: broker.socketPath });
+    try {
+      const agent = await client.register({ name: "bot", stableId: "test-1" }, onMessage);
+      const connection = await broker.nextAgent();
+      await connection.complete("agent-1", "bot@hostB");
+      await agent.waitRegistered({ timeoutMs: 5_000 });
+      if (agent.state.phase !== "registered") {
+        throw new Error(`the agent is ${agent.state.phase}`);
+      }
+    } finally {
+      await client.close();
+    }
+  } finally {
+    await broker.close();
+  }
+}
+```
+
+## 稳定性
+
+SDK 的 API 不稳定：不兼容的改动只允许出现在次版本发布里，会在变更日志中列为对 Node.js 程序不兼容，补丁版本绝不这样做。只有包入口点和 `@wangzw/peers/testing` 的导出是 API；`gen/` 下生成的代码不是。
+
+协议更稳定。SDK 和 Broker 在 `Hello` 时交换本机接口版本，所以版本不同的两端要么达成一致，要么由 Agent 报 `VersionMismatchError`。程序继续运行：Agent 停在 `connecting`，不匹配放在 `agent.state.err` 里，`waitRegistered` 以它 reject。
+
+## 平台
+
+SDK 在 Node.js 22 或更高版本上运行，支持 Linux 与 macOS、x64 与 arm64，Linux 上依赖 glibc。它不支持其他 JavaScript 运行时，也不支持其他操作系统；npm 会拒绝在包没有声明的平台上安装。原生插件为 `linux-x64`、`linux-arm64`、`darwin-x64` 和 `darwin-arm64` 预编译；在没有预编译插件的平台上导入包会抛出错误，并指出平台和架构。
+
+## 完整示例
+
+这个程序登记一个 Agent，加入一个 topic，发送一条消息，然后一直服务到收到 SIGINT 或 SIGTERM 为止。它针对启动它的账户的 Broker 运行。
+
+```ts
+import { Client, type Message, type Outcome } from "@wangzw/peers";
+
+function handle(message: Message): Outcome {
+  console.log(`received from ${message.from}: ${message.text}`);
+  return "accepted";
+}
+
+export async function main(): Promise<void> {
+  const client = new Client({ program: "mybot" });
+  try {
+    const agent = await client.register({ name: "bot", stableId: "mybot-1" }, handle);
+    await agent.waitRegistered({ timeoutMs: 30_000 });
+    await agent.join({ name: "ops" }, { timeoutMs: 30_000 });
+    await agent.send("alice@workstation", "hello from mybot", { timeoutMs: 30_000 });
+    await new Promise<void>((resolve) => {
+      process.once("SIGINT", () => resolve());
+      process.once("SIGTERM", () => resolve());
+    });
+  } finally {
+    await client.close();
+  }
+}
+
+await main();
+```

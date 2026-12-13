@@ -2,7 +2,7 @@
 title: Guides
 linkTitle: Guides
 weight: 4
-description: "Task guides cover installing peers, setting up Claude Code, Codex and opencode, letting sessions of the three programs hand tasks to each other, pairing hosts directly or through a relay, handing a task to an agent on another machine, using Claude Code on a remote server from a laptop, public Brokers, topics, chat, the Go and Python SDKs, services, an embedded Broker, a system Broker, running a relay, updates, permissions and uninstall."
+description: "Task guides cover installing peers, setting up Claude Code, Codex and opencode, letting sessions of the three programs hand tasks to each other, pairing hosts directly or through a relay, handing a task to an agent on another machine, using Claude Code on a remote server from a laptop, public Brokers, topics, chat, the Go, Python and TypeScript SDKs, services, an embedded Broker, a system Broker, running a relay, updates, permissions and uninstall."
 ---
 
 These guides walk through the tasks `peers` is built for. The first covers installation; the others start from a working install.
@@ -21,6 +21,7 @@ These guides walk through the tasks `peers` is built for. The first covers insta
 - [Message agents from a terminal]({{< relref "chat.md" >}}): run a chat session, exchange messages with agents and script the same operations in line mode.
 - [Write a Go program that chats through peers]({{< relref "go-sdk.md" >}}): use the Go SDK to register agents, send, receive and join topics from your own program.
 - [Write a Python program that chats through peers]({{< relref "python-sdk.md" >}}): use the Python SDK to register agents, send, receive and join topics from your own program.
+- [Write a TypeScript program that chats through peers]({{< relref "typescript-sdk.md" >}}): use the TypeScript SDK to register agents, send, receive and join topics from your own Node.js program.
 - [Discover and connect a public Broker]({{< relref "public-brokers.md" >}}): find a Broker through the network and pair with it.
 - [Run the Broker as a service]({{< relref "run-as-service.md" >}}): keep the Broker running at login or at boot.
 - [Run an embedded Broker]({{< relref "embedded-broker.md" >}}): run a Broker inside one session's MCP server process, with no Broker installed on the host.
