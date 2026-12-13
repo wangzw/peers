@@ -114,7 +114,7 @@ func aclGrantsOtherWritePath(path string) (bool, error) {
 		return false, err
 	}
 	defer func() { _ = f.Close() }()
-	return aclGrantsOtherWrite(f)
+	return aclGrantsOtherWrite(f, uint32(os.Geteuid()))
 }
 
 // TestReceiveDirNoACL checks that a directory without an access control list
@@ -141,7 +141,7 @@ func TestACLUnreadable(t *testing.T) {
 	if err := f.Close(); err != nil {
 		t.Fatalf("close: %v", err)
 	}
-	if _, err := aclGrantsOtherWrite(f); err == nil {
+	if _, err := aclGrantsOtherWrite(f, uint32(os.Geteuid())); err == nil {
 		t.Fatal("a closed descriptor read no error")
 	}
 }

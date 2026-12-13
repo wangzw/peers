@@ -56,7 +56,7 @@ func OpenReceiveDir(p Policy, workDir string, create bool, report func(kind loca
 type dirEnv struct {
 	euid   int
 	fsType func(*os.File) (string, error)
-	acl    func(*os.File) (bool, error)
+	acl    func(*os.File, uint32) (bool, error)
 }
 
 // defaultDirEnv returns the checks' production environment.
@@ -235,7 +235,7 @@ func (e *dirEnv) checkDirectory(f *os.File) error {
 	if st.mode&0o022 != 0 {
 		return errors.New("it is writable by group or others")
 	}
-	grants, err := e.acl(f)
+	grants, err := e.acl(f, st.uid)
 	if err != nil {
 		return err
 	}

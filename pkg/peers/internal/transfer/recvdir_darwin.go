@@ -210,8 +210,9 @@ var errAttrBuffer = errors.New("the extended security information is malformed")
 // aclGrantsOtherWrite reports whether the directory's access control list
 // grants another principal write, add or delete rights. It reads the list with
 // fgetattrlist from the open directory's descriptor, so the check sees the
-// object it opened and nothing reached by name.
-func aclGrantsOtherWrite(f *os.File) (bool, error) {
+// object it opened and nothing reached by name. ownerUID is the owner the
+// ownership check stat'ed.
+func aclGrantsOtherWrite(f *os.File, ownerUID uint32) (bool, error) {
 	buf, err := dirAttrBuffer(f)
 	if err != nil {
 		return false, err
@@ -223,11 +224,7 @@ func aclGrantsOtherWrite(f *os.File) (bool, error) {
 	if !present {
 		return false, nil
 	}
-	st, err := statRecvFd(int(f.Fd()))
-	if err != nil {
-		return false, err
-	}
-	owner, err := ownerUUIDOf(st.uid)
+	owner, err := ownerUUIDOf(ownerUID)
 	if err != nil {
 		return false, err
 	}
