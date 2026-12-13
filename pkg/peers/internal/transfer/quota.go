@@ -193,10 +193,13 @@ func (d *ReceiveDir) Reserve(size uint64, p Policy) (*Reservation, error) {
 // roomLocked reports whether size fits the account, whose lock the caller
 // holds, and computes the room each limit leaves.
 func (d *ReceiveDir) roomLocked(a *dirAccount, size uint64, p Policy) error {
-	_, accounts, _, held := snapshotLocked(a)
+	registered, accounts, _, held := snapshotLocked(a)
 	var used uint64
 	var pending uint64
 	if d.dir != nil {
+		if err := cleanupParts(d.dirFD(), registered); err != nil {
+			return d.systemError(err)
+		}
 		names, err := readDirNames(d.dirFD())
 		if err != nil {
 			return d.systemError(err)
