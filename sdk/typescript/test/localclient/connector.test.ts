@@ -101,6 +101,27 @@ describe("the connector", () => {
       await broker.close();
     }
   });
+
+  it("gives Hello an integer grpc-timeout for a fractional timeout", async () => {
+    const broker = await FakeBroker.start();
+    const connector = new Connector({
+      path: broker.socketPath,
+      callerEuid: EUID,
+      helloTimeoutMs: 500.9,
+    });
+    try {
+      const connection = await connector.acquire();
+      const call = broker.calls.find((entry) => entry.method === "Hello");
+      const timeout = call!.timeoutMs!;
+      expect(Number.isInteger(timeout)).toBe(true);
+      expect(timeout).toBeGreaterThan(0);
+      expect(timeout).toBeLessThanOrEqual(500);
+      connection.release();
+    } finally {
+      connector.close();
+      await broker.close();
+    }
+  });
 });
 
 describe("the connector's reconnections", () => {
@@ -144,6 +165,12 @@ describe("the version mismatch from Hello", () => {
       const mismatch = first as VersionMismatchError;
       expect(mismatch.unavailable).toBeInstanceOf(BrokerUnavailableError);
       expect(mismatch.unavailable?.phase).toBe("version_mismatch");
+      expect(mismatch.message).toBe(
+        "the running Broker speaks local protocol version 2; this program speaks version 1. " +
+          "To fix it, restart the Broker of this account with the same peers version as this " +
+          "program, either with `peers-broker install` or by running `peers-broker run` in a " +
+          "terminal; this program reconnects by itself",
+      );
 
       const second = await connector.acquire().catch((error: unknown) => error);
       expect(second).toBeInstanceOf(VersionMismatchError);

@@ -1,5 +1,21 @@
 import { createRequire } from "node:module";
 
+export { Client } from "./client.js";
+export type { ClientOptions } from "./client.js";
+export { Agent } from "./agent.js";
+export type {
+  AgentFilter,
+  AgentInfo,
+  AgentList,
+  AgentOptions,
+  PublicTopic,
+  SendResult,
+  State,
+  TopicList,
+} from "./agent.js";
+export type { Handler, Message } from "./delivery.js";
+export type { CallOptions, Logger, Topic } from "./topics.js";
+export type { Record, Store } from "./store.js";
 export { Code } from "./status.js";
 export type { Direction, Outcome, Phase, Status } from "./status.js";
 export {

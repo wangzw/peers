@@ -721,12 +721,19 @@ describe("the fake Local server", () => {
       const client = clientFor(path);
       const upstream = channel<AgentUpInit>();
       const responses = client.registerAgent(upstream.frames)[Symbol.asyncIterator]();
+      // The bidi call starts its transport request eagerly, so this read must
+      // observe the session's loss; a read left unclaimed until after stop()
+      // lets the canceled request reject unhandled.
+      const firstRead = responses.next().then(
+        () => undefined,
+        (error: unknown) => error,
+      );
 
       upstream.send(registration());
       await fake.nextAgent();
 
       await fake.stop();
-      await expect(responses.next()).rejects.toBeInstanceOf(ConnectError);
+      await expect(withTimeout(firstRead, 3000)).resolves.toBeInstanceOf(ConnectError);
       upstream.end();
 
       await fake.restart();

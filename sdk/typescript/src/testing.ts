@@ -123,6 +123,8 @@ export interface Call {
   readonly method: string;
   /** The request message as received, or the first frame of a RegisterAgent stream. */
   readonly request: Message;
+  /** The request's remaining deadline in milliseconds; absent when it carried none. */
+  readonly timeoutMs?: number;
 }
 
 type Handler<Request, ResponseSchema extends DescMessage> = (
@@ -330,8 +332,8 @@ export class FakeBroker {
     conn.finish();
   }
 
-  private record(method: string, request: Message): void {
-    this.recorded.push({ method, request });
+  private record(method: string, request: Message, timeoutMs?: number): void {
+    this.recorded.push({ method, request, ...(timeoutMs === undefined ? {} : { timeoutMs }) });
   }
 
   private async serve(): Promise<void> {
@@ -361,44 +363,48 @@ export class FakeBroker {
 
   private implementation(): ServiceImpl<typeof Local> {
     return {
-      hello: (request) =>
-        this.answer<typeof HelloResponseSchema>("Hello", "hello", request),
-      listAgents: (request) =>
-        this.answer<typeof ListAgentsResponseSchema>("ListAgents", "listAgents", request),
-      send: (request) => this.answer<typeof SendResponseSchema>("Send", "send", request),
-      joinTopic: (request) =>
-        this.answer<typeof JoinTopicResponseSchema>("JoinTopic", "joinTopic", request),
-      leaveTopic: (request) =>
-        this.answer<typeof LeaveTopicResponseSchema>("LeaveTopic", "leaveTopic", request),
-      listTopics: (request) =>
-        this.answer<typeof ListTopicsResponseSchema>("ListTopics", "listTopics", request),
-      listBrokers: (request) =>
+      hello: (request, context) =>
+        this.answer<typeof HelloResponseSchema>("Hello", "hello", request, context),
+      listAgents: (request, context) =>
+        this.answer<typeof ListAgentsResponseSchema>("ListAgents", "listAgents", request, context),
+      send: (request, context) =>
+        this.answer<typeof SendResponseSchema>("Send", "send", request, context),
+      joinTopic: (request, context) =>
+        this.answer<typeof JoinTopicResponseSchema>("JoinTopic", "joinTopic", request, context),
+      leaveTopic: (request, context) =>
+        this.answer<typeof LeaveTopicResponseSchema>("LeaveTopic", "leaveTopic", request, context),
+      listTopics: (request, context) =>
+        this.answer<typeof ListTopicsResponseSchema>("ListTopics", "listTopics", request, context),
+      listBrokers: (request, context) =>
         this.answer<typeof ListBrokersResponseSchema>(
           "ListBrokers",
           "listBrokers",
           request,
+          context,
         ),
-      connect: (request) =>
-        this.answer<typeof ConnectResponseSchema>("Connect", "connect", request),
-      disconnect: (request) =>
-        this.answer<typeof DisconnectResponseSchema>("Disconnect", "disconnect", request),
-      createPairingKey: (request) =>
+      connect: (request, context) =>
+        this.answer<typeof ConnectResponseSchema>("Connect", "connect", request, context),
+      disconnect: (request, context) =>
+        this.answer<typeof DisconnectResponseSchema>("Disconnect", "disconnect", request, context),
+      createPairingKey: (request, context) =>
         this.answer<typeof CreatePairingKeyResponseSchema>(
           "CreatePairingKey",
           "createPairingKey",
           request,
+          context,
         ),
-      getConfig: (request) =>
-        this.answer<typeof GetConfigResponseSchema>("GetConfig", "getConfig", request),
-      setConfig: (request) =>
-        this.answer<typeof SetConfigResponseSchema>("SetConfig", "setConfig", request),
-      status: (request) =>
-        this.answer<typeof StatusResponseSchema>("Status", "status", request),
-      updateStatus: (request) =>
+      getConfig: (request, context) =>
+        this.answer<typeof GetConfigResponseSchema>("GetConfig", "getConfig", request, context),
+      setConfig: (request, context) =>
+        this.answer<typeof SetConfigResponseSchema>("SetConfig", "setConfig", request, context),
+      status: (request, context) =>
+        this.answer<typeof StatusResponseSchema>("Status", "status", request, context),
+      updateStatus: (request, context) =>
         this.answer<typeof UpdateStatusResponseSchema>(
           "UpdateStatus",
           "updateStatus",
           request,
+          context,
         ),
       registerAgent: (requests, context) => this.registerAgent(requests, context),
       register: () => {
@@ -412,8 +418,9 @@ export class FakeBroker {
     method: string,
     key: keyof Handlers,
     request: Message,
+    context?: HandlerContext,
   ): Promise<MessageInitShape<ResponseSchema>> {
-    this.record(method, request);
+    this.record(method, request, context?.timeoutMs());
     const handler: unknown = this.handlers[key];
     if (handler === undefined) {
       if (key === "hello") {

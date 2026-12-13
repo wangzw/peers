@@ -22,6 +22,7 @@ import {
 } from "../gen/pkg/peers/localpb/local_pb.js";
 import { connectChecked } from "../native.js";
 import { Code } from "../status.js";
+import { rpcTimeoutMs } from "../timeout.js";
 import { probePath, type Connect, type Kind, type ProbeInfo } from "./check.js";
 import { createGate } from "./gate.js";
 import {
@@ -249,7 +250,7 @@ export class Connector {
     try {
       hello = await client.hello(
         { protocolVersion: this.protocolVersion },
-        { timeoutMs: this.helloTimeoutMs, signal },
+        { timeoutMs: rpcTimeoutMs(this.helloTimeoutMs), signal },
       );
     } catch (error) {
       const mismatch = this.errorMismatch(error);
