@@ -449,4 +449,4 @@ Resending a `send` after `Delivery unknown` may deliver twice, as for any agent.
 | Registration through the SDK | Implemented | `internal/chat/engine.go` (`Engine.openRegistration`), `internal/chat/sessionstore.go` (`sessionStore.LoadTopics`, `sessionStore.SaveTopics`) |
 | Session files as the Store for the topic memory | Implemented | `internal/chat/sessionstore.go` (`sessionStore`), `internal/chat/running.go` (`Running.SaveTopics`) |
 | `peers chat list --json` | Implemented | `internal/chat/manage.go` (`ListSessions`), `cmd/peers/chat_cmd.go` (`runChatList`, `writeChatListJSON`), `cmd/peers/wire.go` (`realDeps`) |
-| File-transfer commands and notices | Not implemented | — |
+| File-transfer commands and notices | Implemented | `internal/chat/engine.go` (`Engine.HandleFile`), `internal/chat/operations.go` (`Engine.sendFile`, `Engine.acceptFile`, `Engine.declineFile`, `Engine.cancelTransfer`, `Engine.listTransfers`), `internal/chat/terminal/interactive.go` (`fileLines`), `internal/chat/linemode/linemode.go` (`lineTransfers`) |
