@@ -38,6 +38,7 @@ func TestNodeOf(t *testing.T) {
 		{"a deeper directory belongs to its subpackage", project("pkg/relay/relayproto/sub"), "relayproto", true},
 		{"envelope is its own node at its pkg path", project("pkg/peers/envelope"), "envelope", true},
 		{"peerstest is its own node at its pkg path", project("pkg/peers/peerstest"), "peerstest", true},
+		{"the transfer engine belongs to sdk", project("pkg/peers/internal/transfer"), "sdk", true},
 		{"localclient is its own node at its pkg path", project("pkg/peers/localclient"), "localclient", true},
 		{"a pkg package matching no node is outside the graph", project("pkg/other"), "", false},
 		{"a top-level package is outside the graph", modulePath + "/relayaddr", "", false},
@@ -723,4 +724,78 @@ func TestParsePackages(t *testing.T) {
 			t.Fatalf("XTestImports = %v", got.XTestImports)
 		}
 	})
+}
+
+// TestCheckTransferEngineImports checks the transfer-engine rules: only
+// pkg/peers may import the engine, and the engine imports only itself and
+// localpb (and peerstest from its test files).
+func TestCheckTransferEngineImports(t *testing.T) {
+	transfer := project("pkg/peers/internal/transfer")
+	cases := []struct {
+		name    string
+		pkg     packageInfo
+		wantErr bool
+	}{
+		{
+			name: "pkg/peers may import the engine",
+			pkg:  packageInfo{ImportPath: project("pkg/peers"), Imports: []string{transfer}},
+		},
+		{
+			name: "pkg/peers test files may import the engine",
+			pkg:  packageInfo{ImportPath: project("pkg/peers"), TestImports: []string{transfer}},
+		},
+		{
+			name:    "peerstest may not import the engine",
+			pkg:     packageInfo{ImportPath: project("pkg/peers/peerstest"), Imports: []string{transfer}},
+			wantErr: true,
+		},
+		{
+			name:    "localclient may not import the engine",
+			pkg:     packageInfo{ImportPath: project("pkg/peers/localclient"), Imports: []string{transfer}},
+			wantErr: true,
+		},
+		{
+			name:    "envelope may not import the engine",
+			pkg:     packageInfo{ImportPath: project("pkg/peers/envelope"), Imports: []string{transfer}},
+			wantErr: true,
+		},
+		{
+			name: "the engine may import localpb",
+			pkg:  packageInfo{ImportPath: transfer, Imports: []string{project("pkg/peers/localpb")}},
+		},
+		{
+			name:    "the engine may not import envelope",
+			pkg:     packageInfo{ImportPath: transfer, Imports: []string{project("pkg/peers/envelope")}},
+			wantErr: true,
+		},
+		{
+			name:    "the engine may not import localclient",
+			pkg:     packageInfo{ImportPath: transfer, Imports: []string{project("pkg/peers/localclient")}},
+			wantErr: true,
+		},
+		{
+			name:    "the engine may not import peerstest outside tests",
+			pkg:     packageInfo{ImportPath: transfer, Imports: []string{project("pkg/peers/peerstest")}},
+			wantErr: true,
+		},
+		{
+			name: "the engine's tests may import peerstest",
+			pkg:  packageInfo{ImportPath: transfer, TestImports: []string{project("pkg/peers/peerstest")}},
+		},
+		{
+			name: "the engine's external tests may import the engine",
+			pkg:  packageInfo{ImportPath: transfer, XTestImports: []string{transfer}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			violations := checkPackage(tc.pkg)
+			if tc.wantErr && len(violations) == 0 {
+				t.Fatal("checkPackage() reported no violation, want one")
+			}
+			if !tc.wantErr && len(violations) != 0 {
+				t.Fatalf("checkPackage() reported %v, want none", violations)
+			}
+		})
+	}
 }

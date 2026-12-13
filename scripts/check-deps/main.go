@@ -24,6 +24,13 @@
 // local interface's proto package, localpb, is reusable and sits under pkg/ at
 // pkg/peers/localpb as the node localpb; mcpserver and other callers reach it
 // there without importing the broker package.
+//
+// The file-transfer engine, pkg/peers/internal/transfer, is part of the sdk
+// node. Only pkg/peers itself imports it: Go's internal-directory rule would
+// also let pkg/peers/peerstest, pkg/peers/localclient and pkg/peers/envelope
+// import it, and this check forbids them. The engine imports no project
+// package other than pkg/peers/localpb, its test files keeping the general
+// permission to import pkg/peers/peerstest.
 package main
 
 import (
@@ -48,6 +55,14 @@ const testkitNode = "testkit"
 // against the graph. The testkit is itself imported only by test files, so its
 // own files may import peerstest.
 const peerstestNode = "peerstest"
+
+// The project packages the transfer-engine rules below name by path.
+const (
+	sdkPkg       = modulePath + "/pkg/peers"
+	localpbPkg   = modulePath + "/pkg/peers/localpb"
+	peerstestPkg = modulePath + "/pkg/peers/peerstest"
+	transferPkg  = modulePath + "/pkg/peers/internal/transfer"
+)
 
 // allowed maps each package in the module graph to the project packages it may
 // import. A package absent from this map may import no project package at all.
@@ -96,6 +111,7 @@ var pkgNodes = []struct {
 	{"relay/relayproto", "relayproto"},
 	{"relay/relayws", "relayws"},
 	{"peers", "sdk"},
+	{"peers/internal/transfer", "sdk"},
 	{"peers/localpb", "localpb"},
 	{"peers/envelope", "envelope"},
 	{"peers/peerstest", "peerstest"},
@@ -289,6 +305,14 @@ func checkImport(importer, from string, pkgImport bool, imported string, isTest 
 			"%s imports %s (package under pkg/): a package under pkg/ may import nothing under internal/",
 			importer, imported)}
 	}
+	if imported == transferPkg && importer != transferPkg && importer != sdkPkg {
+		return []string{fmt.Sprintf(
+			"%s imports %s: only %s may import the file-transfer engine",
+			importer, imported, sdkPkg)}
+	}
+	if importer == transferPkg {
+		return checkTransferImport(imported, isTest)
+	}
 	to, ok := nodeOf(imported)
 	if !ok {
 		return nil
@@ -298,6 +322,24 @@ func checkImport(importer, from string, pkgImport bool, imported string, isTest 
 			"%s imports %s (%s -> %s): %v", importer, imported, from, to, err)}
 	}
 	return nil
+}
+
+// checkTransferImport reports whether the transfer engine may import imported:
+// among project packages only itself and localpb, and peerstest from its test
+// files.
+func checkTransferImport(imported string, isTest bool) []string {
+	if imported == transferPkg || imported == localpbPkg {
+		return nil
+	}
+	if isTest && imported == peerstestPkg {
+		return nil
+	}
+	if _, ok := nodeOf(imported); !ok {
+		return nil
+	}
+	return []string{fmt.Sprintf(
+		"%s imports %s: the file-transfer engine imports no project package other than %s, and peerstest from its tests",
+		transferPkg, imported, localpbPkg)}
 }
 
 // checkEdge reports whether from may import to. A package may always import
