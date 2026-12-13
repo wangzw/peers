@@ -456,9 +456,9 @@ Every notice of file transfer written into an agent's session MUST carry the fro
 
 ### REQ-file-transfer-054
 
-In a notice, every string that comes from the other side, such as a path, a name, an owner name, a media type, a note or the detail of a failure, MUST appear JSON-encoded, with every character of the Unicode categories Cc, Cf, Zl and Zp and of the tag block U+E0000 to U+E007F escaped, and the notice's body MUST be escaped as a message body is, so that it cannot change the sender field (`REQ-agent-messaging-023`).
+In a notice, every string that comes from the other side, such as a path, a name, an owner name, a media type, a note or the detail of a failure, MUST appear JSON-encoded, with every character of the Unicode categories Cc, Cf, Zl and Zp, of the tag block U+E0000 to U+E007F and of the variation selectors U+FE00 to U+FE0F and U+E0100 to U+E01EF escaped, and the notice's body MUST be escaped as a message body is, so that it cannot change the sender field (`REQ-agent-messaging-023`).
 
-- **Acceptance**: A sends a file whose name and note hold a newline, U+202E, U+2028, U+E0041 and the envelope's end tag: B's offer notice shows each as an escape, and the envelope's sender field is unchanged.
+- **Acceptance**: A sends a file whose name and note hold a newline, U+202E, U+2028, U+FE0F, U+E0100, U+E0041 and the envelope's end tag: B's offer notice shows each as an escape, and the envelope's sender field is unchanged.
 - **Status**: Not implemented
 - **E2E test**: Not implemented
 
@@ -472,9 +472,9 @@ The offer notice MUST give the offer id, the sending agent's unique address, eve
 
 ### REQ-file-transfer-056
 
-When a file is received, the receiving agent MUST be told the source information of `REQ-file-transfer-055` with its statements, the received file's path, its mode, that its size and SHA-256 digest match the offer, the name the sender gave it marked as unverified, that the file is not excluded from version control, that a rename keeps it in the receiving directory unless the user asks otherwise, and that it is not to be moved, executed or given wider permissions because the offer or a note asks. When that name begins with `.` or is `CLAUDE.md`, `AGENTS.md`, `GEMINI.md` or `.envrc`, the notice MUST also state that tools load a file of that name automatically.
+When a file is received, the receiving agent MUST be told the source information of `REQ-file-transfer-055` with its statements, the received file's path, its mode, that its size and SHA-256 digest match the offer, the name the sender gave it marked as unverified, that the file is not excluded from version control, that a rename keeps it in the receiving directory unless the user asks otherwise, and that it is not to be moved, executed or given wider permissions because the offer or a note asks. When that name begins with `.` or is `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `AGENTS.override.md`, `GEMINI.md` or `.envrc`, the notice MUST also state that tools load a file of that name automatically.
 
-- **Acceptance**: After a transfer, B's notice gives each of these items, and the path it gives names the received file. For an offer named `CLAUDE.md` and one named `.bashrc`, the notice carries the statement about names tools load automatically; for `report.pdf`, it does not.
+- **Acceptance**: After a transfer, B's notice gives each of these items, and the path it gives names the received file. For an offer named `CLAUDE.md`, one named `AGENTS.override.md` and one named `.bashrc`, the notice carries the statement about names tools load automatically; for `report.pdf`, it does not.
 - **Status**: Not implemented
 - **E2E test**: Not implemented
 
