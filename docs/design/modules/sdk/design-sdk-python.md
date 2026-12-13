@@ -105,7 +105,7 @@ class TopicList: joined: list[str]; public: list[PublicTopic]
 @dataclass(frozen=True)
 class FileOffer: offer_id: str; delivery: str; size: int; state: TransferState
 @dataclass(frozen=True)
-class Transfer: offer_id: str; peer: str; name: str; sha256: str; incoming: bool; size: int; bytes: int; state: TransferState; reason: str; local_path: str; security_warning: bool
+class Transfer: offer_id: str; peer: str; name: str; sha256: str; incoming: bool; size: int; bytes: int; state: TransferState; reason: str; local_path: str; security_warning: bool; delivery: str; ended: datetime | None
 @dataclass(frozen=True)
 class TransferList: incoming: list[Transfer]; outgoing: list[Transfer]
 @dataclass(frozen=True)
@@ -290,4 +290,5 @@ A client and its agents run on one event loop and are not thread-safe; a thread 
 | `peers.testing` | Implemented | `sdk/python/src/peers/testing.py` `FakeBroker` |
 | Distribution and publishing | Implemented | `sdk/python/pyproject.toml`; `.github/workflows/release.yml` `sdk-python-build`, `sdk-verify`, `publish-pypi`, `publish-release` |
 | File-transfer file-system layer: sending checks, hashing, never-send list, offer check, receiving directory, quota, part files and publication | Implemented | `sdk/python/src/peers/_transfer/_source.py` `open_source`; `_offercheck.py` `check_offer`; `_recvdir.py` `open_receive_dir`; `_quota.py`; `_part.py` `Part` |
+| File-transfer API, inline delivery, lifetimes, notices and the file support of `peers.testing` | Implemented | `sdk/python/src/peers/_agent.py` `Agent.send_file`, `accept_file`, `decline_file`, `cancel_transfer`, `transfers`; `sdk/python/src/peers/_transfer/_engine.py`; `sdk/python/src/peers/_transfer/_notice.py`; `sdk/python/src/peers/testing.py` `route_file_messages` |
 | File-transfer engine and API at parity with the Go SDK | Not implemented | — |
