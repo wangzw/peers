@@ -270,6 +270,7 @@ type finishedTransfer struct {
 	target   string
 	delivery string
 	size     uint64
+	path     string // how a channel transfer's last connection ran
 	bytes    uint64
 	outcome  string
 	reason   string
@@ -1437,6 +1438,7 @@ func (t *offerTable) finishRecord(entry *offerEntry, outcome, reason string, byt
 		target:   target,
 		delivery: entry.delivery,
 		size:     entry.size,
+		path:     entry.path,
 		bytes:    bytes,
 		outcome:  outcome,
 		reason:   reason,
@@ -1457,9 +1459,12 @@ func (t *offerTable) logFinished(f finishedTransfer) {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	path := "local"
-	if f.side != localOfferSide && t.pathOf != nil {
-		path = t.pathOf(f.side)
+	path := f.path
+	if path == "" {
+		path = "local"
+		if f.side != localOfferSide && t.pathOf != nil {
+			path = t.pathOf(f.side)
+		}
 	}
 	logger.Info(EvFileTransferFinished,
 		"offer_id", f.offerID,

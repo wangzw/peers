@@ -945,6 +945,78 @@ func TestOfferTableRunLogLine(t *testing.T) {
 	}
 }
 
+// TestOfferTableRunLogChannelPath checks that a channel transfer's line carries
+// the path of its last connection and never the offered name.
+func TestOfferTableRunLogChannelPath(t *testing.T) {
+	f := newOfferTableFixture(t)
+	sender := "peer [cccccc]@ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+	done := f.peerEntry("11111111-2222-4333-8444-555555555561", sender)
+	done.delivery = "channel"
+	done.name = "channel-secret.bin"
+	if err := f.table.admit(done, f.now); err != nil {
+		t.Fatalf("admit: %v", err)
+	}
+	accept := acceptMsg(done.key.offerID)
+	accept.GetAccept().Key = make([]byte, 32)
+	if _, err := f.table.apply(done.key, accept, incoming, f.now); err != nil {
+		t.Fatalf("accept: %v", err)
+	}
+	f.table.setPath(done.key, "relayed")
+	completed := resultMsg(done.key.offerID, "completed", "")
+	completed.GetResult().Bytes = 4096
+	if _, err := f.table.apply(done.key, completed, incoming, f.now); err != nil {
+		t.Fatalf("completed result: %v", err)
+	}
+
+	failed := f.peerEntry("11111111-2222-4333-8444-555555555562", sender)
+	failed.delivery = "channel"
+	failed.name = "channel-other.bin"
+	if err := f.table.admit(failed, f.now); err != nil {
+		t.Fatalf("admit failed: %v", err)
+	}
+	accept = acceptMsg(failed.key.offerID)
+	accept.GetAccept().Key = make([]byte, 32)
+	if _, err := f.table.apply(failed.key, accept, incoming, f.now); err != nil {
+		t.Fatalf("accept failed: %v", err)
+	}
+	// The path the side alone would give differs from the connection's, so the
+	// line shows which one was used.
+	f.table.pathOf = func(offerSide) string { return "relayed" }
+	f.table.setPath(failed.key, "direct")
+	if _, err := f.table.apply(failed.key, resultMsg(failed.key.offerID, "failed", "connection_lost"), incoming, f.now); err != nil {
+		t.Fatalf("failed result: %v", err)
+	}
+
+	lines := strings.Split(strings.TrimSpace(f.logs.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("run log lines = %d, want 2:\n%s", len(lines), f.logs.String())
+	}
+	parse := func(line string) map[string]any {
+		var rec map[string]any
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatalf("run log line is not JSON: %v\n%s", err, line)
+		}
+		return rec
+	}
+	first := parse(lines[0])
+	for _, field := range []string{"offer_id", "sender", "target", "delivery", "size", "path", "outcome", "reason", "bytes", "duration_ms"} {
+		if _, ok := first[field]; !ok {
+			t.Fatalf("completed line has no %s: %v", field, first)
+		}
+	}
+	if first["delivery"] != "channel" || first["path"] != "relayed" {
+		t.Fatalf("completed channel line = %v", first)
+	}
+	second := parse(lines[1])
+	if second["delivery"] != "channel" || second["path"] != "direct" ||
+		second["outcome"] != "failed" || second["reason"] != "connection_lost" {
+		t.Fatalf("failed channel line = %v", second)
+	}
+	if strings.Contains(f.logs.String(), "channel-secret.bin") || strings.Contains(f.logs.String(), "channel-other.bin") {
+		t.Fatalf("the run log holds an offered name:\n%s", f.logs.String())
+	}
+}
+
 // wantCancelledOnce checks that a transfer ended as cancelled wrote exactly one
 // run log line.
 func wantCancelledOnce(t *testing.T, logs *bytes.Buffer, what string) {
