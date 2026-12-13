@@ -17,8 +17,9 @@ the only one in the demo that uses the network.
 ## What it needs
 
 - Docker with Compose v2.
-- Network access on the first build: the host image installs Claude Code, and
-  the narrator image installs its pinned client.
+- Network access on the first build: the host image installs Claude Code, the
+  narrator image installs its pinned client, and the renderer image installs
+  its pinned ffmpeg and fonts.
 - No Anthropic credential, no account and no network during the recording. The
   sessions talk to a stub model on loopback inside each container.
 
@@ -77,7 +78,6 @@ that reads one passes `-guess_layout_max 0` rather than letting ffmpeg guess a
 layout. The narration target decodes the Edge client's MP3 to WAV with mpg123,
 which does not estimate a duration from the bitrate. The recording and rendering
 logs therefore print no warning.
-
 
 ## Files
 
@@ -140,3 +140,10 @@ badge names the speed the stretch plays at relative to real time after the
 slowdown (the video's speed divided by `gif_slowdown`, one decimal, such as
 `fast-forward 1.3x`), and a stretch at or below 1x carries none; the MP4 keeps
 its plain badge and timing.
+
+The approved film is committed to the repository:
+`docs/assets/demo-<lang>.mp4` and `docs/assets/demo-<lang>.gif`, and
+`docs/site/static/images/demo-poster-<lang>.jpg`. The site mounts `docs/assets`
+as `/demo`, so its home page plays the MP4s and shows the posters as their
+stills, while the README shows the English GIF. `make demo` reproduces all six
+from the storyboard and the committed narration.
