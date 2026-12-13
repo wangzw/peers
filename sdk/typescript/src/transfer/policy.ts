@@ -9,7 +9,7 @@ import { isAbsolute } from "node:path";
 import type { Duration } from "@bufbuild/protobuf/wkt";
 
 import type { AuditEventKind, FilePolicy } from "../gen/pkg/peers/localpb/local_pb.js";
-import { quoteUntrusted } from "./bytes.js";
+import { quoteUntrusted } from "./notice.js";
 
 /** The longest file, in bytes, that travels inline in the A2A message. */
 export const INLINE_MAX = 750_000;
