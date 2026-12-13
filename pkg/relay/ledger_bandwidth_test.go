@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	"github.com/wangzw/peers/pkg/relay/relayproto"
 )
 
 type ledgerTakeResult struct {
@@ -11,18 +13,30 @@ type ledgerTakeResult struct {
 	err    error
 }
 
-func ledgerTakeAsync(l *ledger, ctx context.Context, user string, cost int) <-chan ledgerTakeResult {
+// ledgerTakeConnAsync charges cost to a specific direction's bucket at purpose,
+// so a test can control the per-connection bucket and its type.
+func ledgerTakeConnAsync(l *ledger, ctx context.Context, user string, purpose relayproto.Purpose, conn *bucket, cost int) <-chan ledgerTakeResult {
 	ch := make(chan ledgerTakeResult, 1)
 	go func() {
-		waited, err := l.takeBandwidth(ctx, user, cost)
+		waited, err := l.takeBandwidth(ctx, user, purpose, conn, cost)
 		ch <- ledgerTakeResult{waited: waited, err: err}
 	}()
 	return ch
 }
 
-func ledgerTake(l *ledger, user string, cost int) ledgerTakeResult {
-	waited, err := l.takeBandwidth(context.Background(), user, cost)
+func ledgerTakeConn(l *ledger, user string, purpose relayproto.Purpose, conn *bucket, cost int) ledgerTakeResult {
+	waited, err := l.takeBandwidth(context.Background(), user, purpose, conn, cost)
 	return ledgerTakeResult{waited: waited, err: err}
+}
+
+// ledgerTakeAsync and ledgerTake charge with a fresh link bucket, for the tests
+// whose subject is the user and relay-wide buckets.
+func ledgerTakeAsync(l *ledger, ctx context.Context, user string, cost int) <-chan ledgerTakeResult {
+	return ledgerTakeConnAsync(l, ctx, user, relayproto.PurposeLink, &bucket{}, cost)
+}
+
+func ledgerTake(l *ledger, user string, cost int) ledgerTakeResult {
+	return ledgerTakeConn(l, user, relayproto.PurposeLink, &bucket{}, cost)
 }
 
 func ledgerBandwidthNew(userRate, relayRate int64) (*ledger, *fakeClock) {
@@ -207,6 +221,27 @@ func TestLedgerBandwidthCounts(t *testing.T) {
 			t.Fatalf("message failed: %v", got.err)
 		}
 	})
+	t.Run("direction bucket", func(t *testing.T) {
+		src := &ledgerSource{limits: map[string]Limits{
+			"alice": {Bandwidth: 1 << 30, LinkConnectionBandwidth: 1000},
+		}}
+		l, c := ledgerConnNew(src)
+		conn := &bucket{}
+		if got := ledgerTakeConn(l, "alice", relayproto.PurposeLink, conn, 1000); got.waited != 0 || got.err != nil {
+			t.Fatalf("draining message = %+v, want no wait", got)
+		}
+		ch := ledgerTakeConnAsync(l, context.Background(), "alice", relayproto.PurposeLink, conn, 1000)
+		c.WaitArmed(t)
+		// A wait on the direction's own bucket is not a wait for the relay-wide
+		// bucket.
+		if got := ledgerCountsNow(l); got.bandwidthWaits != 1 || got.relayBandwidthWaits != 0 {
+			t.Fatalf("counts on the direction bucket = %+v, want one wait and none relay-wide", got)
+		}
+		c.Advance(time.Second)
+		if got := <-ch; got.err != nil {
+			t.Fatalf("message failed: %v", got.err)
+		}
+	})
 }
 
 // TestLedgerBandwidthMutexNotHeld checks that a dial completes while a sender
@@ -259,7 +294,7 @@ func TestLedgerBandwidthContextEnd(t *testing.T) {
 
 	ended, cancelEnded := context.WithCancel(context.Background())
 	cancelEnded()
-	if waited, err := l.takeBandwidth(ended, "alice", 1000); err != context.Canceled || waited != 0 {
+	if waited, err := l.takeBandwidth(ended, "alice", relayproto.PurposeLink, &bucket{}, 1000); err != context.Canceled || waited != 0 {
 		t.Fatalf("already ended context = %v, %v; want 0, %v", waited, err, context.Canceled)
 	}
 	after := ledgerTakeAsync(l, context.Background(), "alice", 1000)
@@ -419,6 +454,123 @@ func TestLedgerBandwidthRelayCancel(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("the next sender still waits after the returned part, want a 400ms wait")
+	}
+}
+
+// ledgerConnNew returns a ledger with per-type connection rates and a huge
+// relay-wide bucket, so the connection bucket's rate is what a test sees.
+func ledgerConnNew(src *ledgerSource) (*ledger, *fakeClock) {
+	c := newFakeClock(time.Unix(0, 0))
+	l := newLedger(c)
+	l.setLimits(src)
+	l.setRelayLimits(512, 1<<30)
+	return l, c
+}
+
+// TestLedgerConnectionBandwidthPerType checks that a direction's own bucket is
+// charged first and refills at its connection type's rate, while the user's
+// bucket has room.
+func TestLedgerConnectionBandwidthPerType(t *testing.T) {
+	src := &ledgerSource{limits: map[string]Limits{
+		"alice": {Bandwidth: 1 << 30, LinkConnectionBandwidth: 2000, FileConnectionBandwidth: 1000},
+	}}
+	l, c := ledgerConnNew(src)
+
+	link := &bucket{}
+	if got := ledgerTakeConn(l, "alice", relayproto.PurposeLink, link, 2000); got.waited != 0 || got.err != nil {
+		t.Fatalf("first link message = %+v, want no wait", got)
+	}
+	ch := ledgerTakeConnAsync(l, context.Background(), "alice", relayproto.PurposeLink, link, 2000)
+	c.WaitArmed(t)
+	c.Advance(time.Second)
+	if got := <-ch; got.waited != time.Second || got.err != nil {
+		t.Fatalf("second link message = %+v, want a 1s wait at 2000 B/s", got)
+	}
+
+	file := &bucket{}
+	if got := ledgerTakeConn(l, "alice", relayproto.PurposeFile, file, 1000); got.waited != 0 || got.err != nil {
+		t.Fatalf("first file message = %+v, want no wait", got)
+	}
+	ch = ledgerTakeConnAsync(l, context.Background(), "alice", relayproto.PurposeFile, file, 1000)
+	c.WaitArmed(t)
+	c.Advance(time.Second)
+	if got := <-ch; got.waited != time.Second || got.err != nil {
+		t.Fatalf("second file message = %+v, want a 1s wait at 1000 B/s", got)
+	}
+}
+
+// TestLedgerConnectionBandwidthTwoConnectionsShareUser checks that two
+// connections of one user are held together to the user's bucket, even though
+// each direction's own bucket is full.
+func TestLedgerConnectionBandwidthTwoConnectionsShareUser(t *testing.T) {
+	src := &ledgerSource{limits: map[string]Limits{
+		"alice": {Bandwidth: 1000, LinkConnectionBandwidth: 1 << 30},
+	}}
+	l, c := ledgerConnNew(src)
+	first := &bucket{}
+	second := &bucket{}
+	if got := ledgerTakeConn(l, "alice", relayproto.PurposeLink, first, 1000); got.waited != 0 || got.err != nil {
+		t.Fatalf("first connection's message = %+v, want no wait", got)
+	}
+	ch := ledgerTakeConnAsync(l, context.Background(), "alice", relayproto.PurposeLink, second, 1000)
+	c.WaitArmed(t)
+	c.Advance(time.Second)
+	if got := <-ch; got.waited != time.Second || got.err != nil {
+		t.Fatalf("second connection's message = %+v, want a 1s wait on the shared user bucket", got)
+	}
+}
+
+// TestLedgerConnectionBandwidthPerUserSendingSide checks that a per-user
+// override applies to that user's sending side only.
+func TestLedgerConnectionBandwidthPerUserSendingSide(t *testing.T) {
+	src := &ledgerSource{limits: map[string]Limits{
+		"alice": {Bandwidth: 1 << 30, FileConnectionBandwidth: 1000},
+		"bob":   {Bandwidth: 1 << 30, FileConnectionBandwidth: 2000},
+	}}
+	l, c := ledgerConnNew(src)
+
+	aliceConn := &bucket{}
+	if got := ledgerTakeConn(l, "alice", relayproto.PurposeFile, aliceConn, 1000); got.waited != 0 || got.err != nil {
+		t.Fatalf("alice's first message = %+v, want no wait", got)
+	}
+	ch := ledgerTakeConnAsync(l, context.Background(), "alice", relayproto.PurposeFile, aliceConn, 1000)
+	c.WaitArmed(t)
+	c.Advance(time.Second)
+	if got := <-ch; got.waited != time.Second || got.err != nil {
+		t.Fatalf("alice's second message = %+v, want a 1s wait at 1000 B/s", got)
+	}
+
+	bobConn := &bucket{}
+	if got := ledgerTakeConn(l, "bob", relayproto.PurposeFile, bobConn, 2000); got.waited != 0 || got.err != nil {
+		t.Fatalf("bob's first message = %+v, want no wait", got)
+	}
+	ch = ledgerTakeConnAsync(l, context.Background(), "bob", relayproto.PurposeFile, bobConn, 2000)
+	c.WaitArmed(t)
+	c.Advance(time.Second)
+	if got := <-ch; got.waited != time.Second || got.err != nil {
+		t.Fatalf("bob's second message = %+v, want a 1s wait at 2000 B/s", got)
+	}
+}
+
+// TestLedgerConnectionBandwidthRateChange checks that a changed per-connection
+// rate applies at the next refill.
+func TestLedgerConnectionBandwidthRateChange(t *testing.T) {
+	src := &ledgerSource{limits: map[string]Limits{
+		"alice": {Bandwidth: 1 << 30, LinkConnectionBandwidth: 1000},
+	}}
+	l, c := ledgerConnNew(src)
+	conn := &bucket{}
+	if got := ledgerTakeConn(l, "alice", relayproto.PurposeLink, conn, 1000); got.waited != 0 || got.err != nil {
+		t.Fatalf("draining message = %+v, want no wait", got)
+	}
+	src.limits["alice"] = Limits{Bandwidth: 1 << 30, LinkConnectionBandwidth: 500}
+	ch := ledgerTakeConnAsync(l, context.Background(), "alice", relayproto.PurposeLink, conn, 1000)
+	c.WaitArmed(t)
+	c.Advance(time.Second)
+	c.WaitArmed(t)
+	c.Advance(time.Second)
+	if got := <-ch; got.waited != 2*time.Second || got.err != nil {
+		t.Fatalf("message after lowering the connection rate = %+v, want a 2s wait", got)
 	}
 }
 

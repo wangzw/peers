@@ -40,14 +40,21 @@ func openDataConn(ctx context.Context, ts *httptest.Server, token string) dataRe
 	return dataResult{conn: conn}
 }
 
-// acceptedDial completes a dial and returns both tokens.
+// acceptedDial completes a link dial and returns both tokens.
 func acceptedDial(t *testing.T, srv *Server, ts *httptest.Server, seed byte) (string, string, string, func()) {
+	t.Helper()
+	return acceptedDialWithPurpose(t, srv, ts, seed, relayproto.PurposeLink)
+}
+
+// acceptedDialWithPurpose completes a dial of the given connection type and
+// returns both tokens.
+func acceptedDialWithPurpose(t *testing.T, srv *Server, ts *httptest.Server, seed byte, purpose relayproto.Purpose) (string, string, string, func()) {
 	t.Helper()
 	cfg := srv.config()
 	target := newRegFixture(t, cfg.Address, seed)
 	resp, reader := openTargetRegistration(t, srv, ts, bobKey, target)
 	readSSEEvent(t, reader, relayproto.EventRegistered)
-	dialCh := startDialPerforming(context.Background(), ts, routingKey, target.rid)
+	dialCh := startDialWithPurpose(context.Background(), ts, routingKey, target.rid, purpose)
 	dialData := readSSEEvent(t, reader, relayproto.EventDial)
 	event, err := relayproto.DecodeEvent(relayproto.EventDial, dialData)
 	if err != nil {
@@ -284,5 +291,63 @@ func TestConnectNotUpgrade(t *testing.T) {
 	srv.ledger.mu.Unlock()
 	if taken {
 		t.Fatal("a non-upgrade request took the token's slot")
+	}
+}
+
+// TestSplicedConnectionBandwidthByPurpose checks that the forwarder of a splice
+// charges a direction at the rate of the connection type the dialer sent.
+func TestSplicedConnectionBandwidthByPurpose(t *testing.T) {
+	tests := []struct {
+		name         string
+		purpose      relayproto.Purpose
+		freeMessages int
+		wait         time.Duration
+	}{
+		{"link at 1 KiB/s", relayproto.PurposeLink, 1, time.Second},
+		{"file at 2 KiB/s", relayproto.PurposeFile, 2, 500 * time.Millisecond},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			srv, ts, _, clock, _ := newDialServer(t)
+			defer ts.Close()
+			limits := newUserLimits()
+			for _, user := range []string{"alice", "bob"} {
+				limits.set(user, Limits{Bandwidth: 1 << 30, LinkConnectionBandwidth: 1024, FileConnectionBandwidth: 2048})
+			}
+			srv.ledger.setLimits(limits)
+
+			dialerToken, targetToken, _, cleanup := acceptedDialWithPurpose(t, srv, ts, 34, test.purpose)
+			defer cleanup()
+
+			results := make(chan dataResult, 2)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			go func() { results <- openDataConn(ctx, ts, dialerToken) }()
+			go func() { results <- openDataConn(ctx, ts, targetToken) }()
+			first, second := <-results, <-results
+			if first.err != nil || second.err != nil {
+				t.Fatalf("data connections: %v, %v", first.err, second.err)
+			}
+			defer func() { _ = first.conn.Close() }()
+			defer func() { _ = second.conn.Close() }()
+
+			payload := make([]byte, 1024)
+			for i := 0; i < test.freeMessages; i++ {
+				if err := first.conn.WriteBinary(payload); err != nil {
+					t.Fatalf("write message %d: %v", i, err)
+				}
+				if got := readBinaryFrame(t, second.conn); len(got) != len(payload) {
+					t.Fatalf("message %d = %d bytes, want %d", i, len(got), len(payload))
+				}
+			}
+			if err := first.conn.WriteBinary(payload); err != nil {
+				t.Fatalf("write waiting message: %v", err)
+			}
+			clock.WaitArmedFor(t, test.wait)
+			clock.Advance(test.wait)
+			if got := readBinaryFrame(t, second.conn); len(got) != len(payload) {
+				t.Fatalf("waiting message = %d bytes, want %d", len(got), len(payload))
+			}
+		})
 	}
 }

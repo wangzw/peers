@@ -3,6 +3,8 @@ package relay
 import (
 	"context"
 	"time"
+
+	"github.com/wangzw/peers/pkg/relay/relayproto"
 )
 
 // bucket is a token bucket that refills continuously at a rate and holds at
@@ -58,12 +60,14 @@ func (b *bucket) refund(n int) {
 	b.tokens += float64(n)
 }
 
-// takeBandwidth charges cost, at least the minimum message cost, to user's
-// bucket and then to the relay-wide bucket, and returns the time spent waiting
-// for both. Each bucket is charged in parts of at most one second's worth. A
-// context that ends during a wait returns its error, the time waited so far and
-// the part being waited for.
-func (l *ledger) takeBandwidth(ctx context.Context, user string, cost int) (time.Duration, error) {
+// takeBandwidth charges cost, at least the minimum message cost, to the
+// direction's own bucket, then to the user's bucket and then to the relay-wide
+// bucket, and returns the time spent waiting for all three. The direction's
+// bucket refills at the rate user sends over one connection of purpose. Each
+// bucket is charged in parts of at most one second's worth. A context that ends
+// during a wait returns its error, the time waited so far and the part being
+// waited for.
+func (l *ledger) takeBandwidth(ctx context.Context, user string, purpose relayproto.Purpose, conn *bucket, cost int) (time.Duration, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
@@ -76,7 +80,12 @@ func (l *ledger) takeBandwidth(ctx context.Context, user string, cost int) (time
 	st.charging++
 	l.mu.Unlock()
 
-	waited, err := l.takeParts(ctx, &st.bucket, false, func() int64 { return l.limitsFor(user).Bandwidth }, cost)
+	waited, err := l.takeParts(ctx, conn, false, func() int64 { return l.connectionRate(user, purpose) }, cost)
+	if err == nil {
+		var userWaited time.Duration
+		userWaited, err = l.takeParts(ctx, &st.bucket, false, func() int64 { return l.limitsFor(user).Bandwidth }, cost)
+		waited += userWaited
+	}
 	if err == nil {
 		var relayWaited time.Duration
 		relayWaited, err = l.takeParts(ctx, &l.relayBucket, true, func() int64 { return l.relayBandwidth }, cost)
@@ -90,6 +99,16 @@ func (l *ledger) takeBandwidth(ctx context.Context, user string, cost int) (time
 	l.sweep(now)
 	l.mu.Unlock()
 	return waited, err
+}
+
+// connectionRate returns the rate at which one relayed connection of purpose
+// charges the sending side of user: the user's per-type per-connection limit.
+func (l *ledger) connectionRate(user string, purpose relayproto.Purpose) int64 {
+	lim := l.limitsFor(user)
+	if purpose == relayproto.PurposeFile {
+		return lim.FileConnectionBandwidth
+	}
+	return lim.LinkConnectionBandwidth
 }
 
 // takeParts reserves cost from b in parts of at most one second's worth at the

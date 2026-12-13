@@ -62,10 +62,10 @@ func TestLedgerLimitsForReadingRule(t *testing.T) {
 		user string
 		want Limits
 	}{
-		{"defaults", Limits{64, 32, 256, 600, 120, 1048576, 0, QuotaPeriodMonth}},
-		{"partial", Limits{10, 32, 40, 600, 120, 1048576, 0, QuotaPeriodMonth}},
-		{"negative", Limits{64, 32, 256, 600, 120, 1048576, 0, QuotaPeriodMonth}},
-		{"explicit", Limits{5, 3, 9, 7, 2, 100, 1000, QuotaPeriodWeek}},
+		{"defaults", Limits{64, 32, 256, 600, 120, 1048576, 1048576, 524288, 0, QuotaPeriodMonth}},
+		{"partial", Limits{10, 32, 40, 600, 120, 1048576, 1048576, 524288, 0, QuotaPeriodMonth}},
+		{"negative", Limits{64, 32, 256, 600, 120, 1048576, 1048576, 524288, 0, QuotaPeriodMonth}},
+		{"explicit", Limits{5, 3, 9, 7, 2, 100, 1048576, 524288, 1000, QuotaPeriodWeek}},
 	}
 	for _, tt := range tests {
 		if got := l.limitsFor(tt.user); got != tt.want {
