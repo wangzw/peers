@@ -19,7 +19,9 @@ import (
 
 	"github.com/wangzw/peers/internal/adapter"
 	"github.com/wangzw/peers/internal/testkit/scriptedbroker"
+	"github.com/wangzw/peers/internal/testkit/systemtmp"
 	"github.com/wangzw/peers/pkg/peers"
+	"github.com/wangzw/peers/pkg/peers/envelope"
 	"github.com/wangzw/peers/pkg/peers/localclient"
 	"github.com/wangzw/peers/pkg/peers/localpb"
 	"github.com/wangzw/peers/pkg/peers/peerstest"
@@ -2275,5 +2277,266 @@ func TestRecordDeliveryAppendWarningOrder(t *testing.T) {
 	warnings := ts.front.snapshotWarnings()
 	if len(warnings) != 1 || !strings.Contains(warnings[0], "cannot append to the message record of chat session") {
 		t.Fatalf("warnings = %v", warnings)
+	}
+}
+
+// fileTestFingerprint is the full fingerprint the file-transfer test agents put
+// after "@", so the offer check accepts their unique addresses.
+const fileTestFingerprint = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+// fileSession is a running chat session and a second agent on the same test
+// server, with a FileRoute carrying file messages between them.
+type fileSession struct {
+	*testSession
+	sender     *peers.Agent
+	workDir    string
+	chatAddr   string
+	senderAddr string
+}
+
+// setupFileSession starts a chat session and a sender agent that share one test
+// server, in a directory of its own so the receiving directory is isolated.
+func setupFileSession(t *testing.T) *fileSession {
+	t.Helper()
+	workDir := systemtmp.Dir(t)
+	t.Chdir(workDir)
+
+	store := openTestStore(t)
+	running := mustCreate(t, store, "alice", nil)
+	route := peerstest.NewFileRoute()
+	policy := peerstest.DefaultFilePolicy()
+	policy.MinFreeMib = 0
+	server := peerstest.Start(t, peerstest.SocketPath(t), peerstest.Handlers{
+		Send: func(ctx context.Context, req *localpb.SendRequest) (*localpb.SendResponse, error) {
+			resp, err := route.Send(ctx, req)
+			if err != nil {
+				t.Logf("file route: agent=%q to=%q: %v", req.GetAgentId(), req.GetToAddress(), err)
+			}
+			return resp, err
+		},
+		GetFilePolicy:   peerstest.FilePolicyAnswer(policy),
+		ReportFileEvent: peerstest.FileEventAnswer(),
+	})
+	newClient := func() *peers.Client {
+		return peers.NewClient(peers.ClientOptions{Connector: localclient.NewConnectorWith(localclient.ConnectorOptions{
+			Target: &localclient.Target{Path: server.Path(), Kind: localclient.KindUser},
+		})})
+	}
+
+	front := &fakeEvents{}
+	chatAddr := "alice@" + fileTestFingerprint
+	chatClient := newClient()
+	t.Cleanup(func() { _ = chatClient.Close() })
+	s := NewEngine(running, chatClient, front, true, adapter.DefaultTopicsResult{})
+	ctx, cancel := context.WithCancel(context.Background())
+	if err := s.Start(ctx); err != nil {
+		cancel()
+		t.Fatalf("start: %v", err)
+	}
+	t.Cleanup(cancel)
+	t.Cleanup(s.Stop)
+	chatConn := nextAgentConn(t, server)
+	if err := chatConn.Complete("chat-1", chatAddr, false); err != nil {
+		t.Fatalf("complete the chat registration: %v", err)
+	}
+	route.Attach(chatConn, "chat-1", chatAddr)
+	waitForSession(t, "the chat registration", func() bool { return front.lastState().Registered })
+
+	senderClient := newClient()
+	senderAddr := "bob@" + fileTestFingerprint
+	sender, err := senderClient.Register(peers.AgentOptions{Name: "bob", StableID: "sender-1"},
+		peers.HandlerFunc(func(context.Context, peers.Message) peers.Outcome { return peers.Accepted }))
+	if err != nil {
+		t.Fatalf("register the sender: %v", err)
+	}
+	t.Cleanup(func() {
+		sender.Close()
+		_ = senderClient.Close()
+	})
+	senderConn := nextAgentConn(t, server)
+	if err := senderConn.Complete("sender-1", senderAddr, false); err != nil {
+		t.Fatalf("complete the sender registration: %v", err)
+	}
+	route.Attach(senderConn, "sender-1", senderAddr)
+	waitForSession(t, "the sender registration", func() bool { return sender.State().Phase == peers.Registered })
+
+	return &fileSession{
+		testSession: &testSession{store: store, running: running, server: server, front: front, s: s},
+		sender:      sender,
+		workDir:     workDir,
+		chatAddr:    chatAddr,
+		senderAddr:  senderAddr,
+	}
+}
+
+// writeSourceFile writes content to a new file named name under dir and returns
+// its path.
+func writeSourceFile(t *testing.T, dir, name string, content []byte) string {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, content, 0o600); err != nil {
+		t.Fatalf("write source file: %v", err)
+	}
+	return path
+}
+
+// waitForNotice waits until a notice whose text holds want has been shown, and
+// returns it. File work runs on the SDK's goroutines, so the wait allows twice
+// the session timeout.
+func waitForNotice(t *testing.T, front *fakeEvents, want string) shownMessage {
+	t.Helper()
+	deadline := time.Now().Add(2 * sessionTestTimeout)
+	for time.Now().Before(deadline) {
+		for _, m := range front.snapshotMessages() {
+			if m.from == envelope.FileNoticeSender && strings.Contains(m.text, want) {
+				return m
+			}
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	var seen []string
+	for _, m := range front.snapshotMessages() {
+		if m.from == envelope.FileNoticeSender {
+			parts := strings.SplitN(m.text, "\n", 2)
+			seen = append(seen, parts[len(parts)-1])
+		}
+	}
+	t.Fatalf("timed out waiting for a notice holding %s; saw %d notices: %v", want, len(seen), seen)
+	return shownMessage{}
+}
+
+// TestHandleFileShowsAndRecordsNotice checks that a file event's notice is
+// shown as an arriving message from the fixed sender and appended as an
+// incoming record with that sender.
+func TestHandleFileShowsAndRecordsNotice(t *testing.T) {
+	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedbroker.Broker{})
+	registerSession(t, ts)
+
+	const notice = "file transfer: the transfer completed; the JSON object below gives its size and SHA-256.\n" +
+		`{"event":"completed","peer":"bob@hostB","name":"report.txt"}`
+	ts.s.HandleFile(context.Background(), peers.FileEvent{Kind: peers.FileCompleted, Notice: notice})
+
+	messages := ts.front.snapshotMessages()
+	if len(messages) != 1 || messages[0].from != envelope.FileNoticeSender || messages[0].text != notice {
+		t.Fatalf("messages = %+v, want one notice from %q", messages, envelope.FileNoticeSender)
+	}
+	records, _, err := ts.running.Records()
+	if err != nil {
+		t.Fatalf("Records: %v", err)
+	}
+	if len(records) != 1 {
+		t.Fatalf("records = %+v, want one", records)
+	}
+	got := records[0]
+	if got.Dir != DirIn || got.Peer != envelope.FileNoticeSender || got.Text != notice || got.Result != "" {
+		t.Fatalf("record = %+v, want an incoming notice from %q", got, envelope.FileNoticeSender)
+	}
+}
+
+// TestHandleFileAppendFailureWarns checks that a notice whose record append
+// fails is still shown and writes the warning line.
+func TestHandleFileAppendFailureWarns(t *testing.T) {
+	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedbroker.Broker{})
+	registerSession(t, ts)
+	sessionDir := filepath.Join(ts.store.dir, ts.running.Session().ID)
+	if err := os.Mkdir(filepath.Join(sessionDir, "messages.jsonl"), 0o700); err != nil {
+		t.Fatalf("blocking the message record: %v", err)
+	}
+
+	ts.s.HandleFile(context.Background(), peers.FileEvent{Kind: peers.FileCompleted, Notice: "notice"})
+	if messages := ts.front.snapshotMessages(); len(messages) != 1 {
+		t.Fatalf("messages = %+v, want one", messages)
+	}
+	warnings := ts.front.snapshotWarnings()
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "cannot append to the message record of chat session") {
+		t.Fatalf("warnings = %v", warnings)
+	}
+}
+
+// TestFileOfferNoticeArrives checks that an offer delivered to the chat agent
+// brings a notice from the fixed sender, with the sender's note quoted.
+func TestFileOfferNoticeArrives(t *testing.T) {
+	fs := setupFileSession(t)
+	path := writeSourceFile(t, fs.workDir, "report.txt", []byte("hello"))
+	note := "first line\nsecond line" + string(rune(0x202E))
+	if _, err := fs.sender.SendFile(context.Background(), fs.chatAddr, path,
+		peers.FileOptions{Note: note}); err != nil {
+		t.Fatalf("SendFile: %v", err)
+	}
+
+	notice := waitForNotice(t, fs.front, "offers a file")
+	if !strings.Contains(notice.text, "/accept and /decline") {
+		t.Fatalf("notice %q does not carry this program's answering commands", notice.text)
+	}
+	if !strings.Contains(notice.text, "u000a") || !strings.Contains(notice.text, "u202e") {
+		t.Fatalf("notice %q does not quote the note's newline and U+202E", notice.text)
+	}
+	if strings.ContainsRune(notice.text, 0x202E) {
+		t.Fatalf("notice %q carries a raw U+202E", notice.text)
+	}
+	rec := waitForNoticeRecord(t, fs.running, notice.text)
+	if rec.Dir != DirIn || rec.Peer != envelope.FileNoticeSender || rec.Result != "" {
+		t.Fatalf("record = %+v, want the offer notice recorded as incoming", rec)
+	}
+}
+
+// waitForNoticeRecord waits until the session's record holds an incoming notice
+// with text, and returns it.
+func waitForNoticeRecord(t *testing.T, running *Running, text string) Record {
+	t.Helper()
+	deadline := time.Now().Add(2 * sessionTestTimeout)
+	for time.Now().Before(deadline) {
+		records, _, err := running.Records()
+		if err != nil {
+			t.Fatalf("Records: %v", err)
+		}
+		for _, rec := range records {
+			if rec.Dir == DirIn && rec.Peer == envelope.FileNoticeSender && rec.Text == text {
+				return rec
+			}
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	t.Fatalf("the notice was not appended to the message record")
+	return Record{}
+}
+
+// TestFileReceivedNoticeCarriesLocalPath checks that accepting an offer writes
+// the file in the receiving directory and that the received notice names its
+// local path.
+func TestFileReceivedNoticeCarriesLocalPath(t *testing.T) {
+	fs := setupFileSession(t)
+	path := writeSourceFile(t, fs.workDir, "report.txt", []byte("hello"))
+	offer, err := fs.sender.SendFile(context.Background(), fs.chatAddr, path, peers.FileOptions{})
+	if err != nil {
+		t.Fatalf("SendFile: %v", err)
+	}
+	waitForNotice(t, fs.front, "offers a file")
+
+	dir, err := fs.s.registration().AcceptFile(context.Background(), offer.OfferID)
+	if err != nil {
+		t.Fatalf("AcceptFile: %v", err)
+	}
+	waitForNotice(t, fs.front, "file arrived")
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir %s: %v", dir, err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("receiving directory holds %d entries, want 1", len(entries))
+	}
+	name := entries[0].Name()
+	localPath := filepath.Join(dir, name)
+	content, err := os.ReadFile(localPath)
+	if err != nil {
+		t.Fatalf("read the received file: %v", err)
+	}
+	if string(content) != "hello" {
+		t.Fatalf("received content = %q, want %q", content, "hello")
+	}
+	notice := waitForNotice(t, fs.front, localPath)
+	if !strings.Contains(notice.text, "file arrived") {
+		t.Fatalf("notice %q is not the received notice", notice.text)
 	}
 }
