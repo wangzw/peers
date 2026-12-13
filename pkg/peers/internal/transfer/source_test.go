@@ -1032,7 +1032,8 @@ func TestSourceLogHardLinkIncomplete(t *testing.T) {
 	}
 }
 
-// TestCauseText checks the exact cause text for the errors ruling 67 names.
+// TestCauseText checks the exact cause text of the errors Texts the Engine
+// Produces names.
 func TestCauseText(t *testing.T) {
 	cases := []struct {
 		err  error

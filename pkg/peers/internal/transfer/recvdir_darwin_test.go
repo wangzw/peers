@@ -213,6 +213,26 @@ func TestErrnoFromReturn(t *testing.T) {
 	}
 }
 
+// TestAccountUUIDUsesReturnValue checks that a non-zero return from
+// mbr_uid_to_uuid becomes the error even though the call sets no errno. The
+// return is injected after the symbol is registered, so an implementation that
+// read errno instead would report whatever errno held.
+func TestAccountUUIDUsesReturnValue(t *testing.T) {
+	if _, err := accountUUID(uint32(os.Geteuid())); err != nil {
+		t.Fatalf("accountUUID: %v", err)
+	}
+	old := accountUUIDFn
+	accountUUIDFn = func(uint32, *byte) int32 { return int32(syscall.EIO) }
+	t.Cleanup(func() { accountUUIDFn = old })
+	_, err := accountUUID(uint32(os.Geteuid()))
+	if err == nil {
+		t.Fatal("a nonzero return was accepted")
+	}
+	if got := err.Error(); got != "input/output error" {
+		t.Fatalf("error = %q, want the return value's errno text", got)
+	}
+}
+
 // TestReceiveDirACLUUIDFailureRefuses checks that a directory whose owner UUID
 // cannot be mapped is refused with the system error, never accepted. The
 // failure is injected through ownerUUIDOf; an unused uid is not a failure,
@@ -263,7 +283,7 @@ func TestDarwinDirChecks(t *testing.T) {
 	if _, err := dirAvailableBytes(f); err != nil {
 		t.Fatalf("dirAvailableBytes: %v", err)
 	}
-	if grants, err := aclGrantsOtherWrite(f); err != nil || grants {
+	if grants, err := aclGrantsOtherWrite(f, uint32(os.Geteuid())); err != nil || grants {
 		t.Fatalf("aclGrantsOtherWrite = %v, %v; want false, nil", grants, err)
 	}
 }

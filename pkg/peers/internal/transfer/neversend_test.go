@@ -365,7 +365,9 @@ func TestOwnHome(t *testing.T) {
 	}
 }
 
-// TestResolveDirsThroughKernel checks the two parent cases ruling 66b names.
+// TestResolveDirsThroughKernel checks the two parent cases the never-send
+// resolution names: a parent the kernel opens as a directory, and one it
+// cannot.
 func TestResolveDirsThroughKernel(t *testing.T) {
 	base := t.TempDir()
 	realDir := filepath.Join(base, "real")
