@@ -11,6 +11,7 @@ import (
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	durationpb "google.golang.org/protobuf/types/known/durationpb"
+	structpb "google.golang.org/protobuf/types/known/structpb"
 	reflect "reflect"
 	sync "sync"
 	unsafe "unsafe"
@@ -81,8 +82,10 @@ type DeliverRequest struct {
 	TargetRef       string                 `protobuf:"bytes,5,opt,name=target_ref,json=targetRef,proto3" json:"target_ref,omitempty"`
 	RemainingBudget *durationpb.Duration   `protobuf:"bytes,6,opt,name=remaining_budget,json=remainingBudget,proto3" json:"remaining_budget,omitempty"`
 	Body            *Message               `protobuf:"bytes,7,opt,name=body,proto3" json:"body,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// sender_id is the sending agent's full 64-digit ID; set only on an offer.
+	SenderId      string `protobuf:"bytes,8,opt,name=sender_id,json=senderId,proto3" json:"sender_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *DeliverRequest) Reset() {
@@ -162,6 +165,13 @@ func (x *DeliverRequest) GetBody() *Message {
 		return x.Body
 	}
 	return nil
+}
+
+func (x *DeliverRequest) GetSenderId() string {
+	if x != nil {
+		return x.SenderId
+	}
+	return ""
 }
 
 type DeliverResult struct {
@@ -344,13 +354,19 @@ func (x *Message) GetParts() []*Part {
 	return nil
 }
 
-// A2A 1.0.0 Part subset: only the text branch of the content oneof.
+// A2A 1.0.0 Part: the content oneof (text, raw, url or data) and the file
+// part's filename and media type. The numbers are A2A's.
 type Part struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Types that are valid to be assigned to Content:
 	//
 	//	*Part_Text
+	//	*Part_Raw
+	//	*Part_Url
+	//	*Part_Data
 	Content       isPart_Content `protobuf_oneof:"content"`
+	Filename      string         `protobuf:"bytes,6,opt,name=filename,proto3" json:"filename,omitempty"`
+	MediaType     string         `protobuf:"bytes,7,opt,name=media_type,json=mediaType,proto3" json:"media_type,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -401,6 +417,47 @@ func (x *Part) GetText() string {
 	return ""
 }
 
+func (x *Part) GetRaw() []byte {
+	if x != nil {
+		if x, ok := x.Content.(*Part_Raw); ok {
+			return x.Raw
+		}
+	}
+	return nil
+}
+
+func (x *Part) GetUrl() string {
+	if x != nil {
+		if x, ok := x.Content.(*Part_Url); ok {
+			return x.Url
+		}
+	}
+	return ""
+}
+
+func (x *Part) GetData() *structpb.Value {
+	if x != nil {
+		if x, ok := x.Content.(*Part_Data); ok {
+			return x.Data
+		}
+	}
+	return nil
+}
+
+func (x *Part) GetFilename() string {
+	if x != nil {
+		return x.Filename
+	}
+	return ""
+}
+
+func (x *Part) GetMediaType() string {
+	if x != nil {
+		return x.MediaType
+	}
+	return ""
+}
+
 type isPart_Content interface {
 	isPart_Content()
 }
@@ -409,13 +466,31 @@ type Part_Text struct {
 	Text string `protobuf:"bytes,1,opt,name=text,proto3,oneof"`
 }
 
+type Part_Raw struct {
+	Raw []byte `protobuf:"bytes,2,opt,name=raw,proto3,oneof"`
+}
+
+type Part_Url struct {
+	Url string `protobuf:"bytes,3,opt,name=url,proto3,oneof"`
+}
+
+type Part_Data struct {
+	Data *structpb.Value `protobuf:"bytes,4,opt,name=data,proto3,oneof"`
+}
+
 func (*Part_Text) isPart_Content() {}
+
+func (*Part_Raw) isPart_Content() {}
+
+func (*Part_Url) isPart_Content() {}
+
+func (*Part_Data) isPart_Content() {}
 
 var File_internal_broker_deliverpb_deliver_proto protoreflect.FileDescriptor
 
 const file_internal_broker_deliverpb_deliver_proto_rawDesc = "" +
 	"\n" +
-	"'internal/broker/deliverpb/deliver.proto\x12\x19internal.broker.deliverpb\x1a\x1egoogle/protobuf/duration.proto\x1a\x1dpkg/peers/localpb/local.proto\"\xad\x02\n" +
+	"'internal/broker/deliverpb/deliver.proto\x12\x19internal.broker.deliverpb\x1a\x1egoogle/protobuf/duration.proto\x1a\x1cgoogle/protobuf/struct.proto\x1a\x1dpkg/peers/localpb/local.proto\"\xca\x02\n" +
 	"\x0eDeliverRequest\x12\x1d\n" +
 	"\n" +
 	"message_id\x18\x01 \x01(\tR\tmessageId\x12\x1f\n" +
@@ -428,7 +503,8 @@ const file_internal_broker_deliverpb_deliver_proto_rawDesc = "" +
 	"\n" +
 	"target_ref\x18\x05 \x01(\tR\ttargetRef\x12D\n" +
 	"\x10remaining_budget\x18\x06 \x01(\v2\x19.google.protobuf.DurationR\x0fremainingBudget\x126\n" +
-	"\x04body\x18\a \x01(\v2\".internal.broker.deliverpb.MessageR\x04body\"\x9d\x01\n" +
+	"\x04body\x18\a \x01(\v2\".internal.broker.deliverpb.MessageR\x04body\x12\x1b\n" +
+	"\tsender_id\x18\b \x01(\tR\bsenderId\"\x9d\x01\n" +
 	"\rDeliverResult\x12D\n" +
 	"\tdelivered\x18\x01 \x01(\v2$.internal.broker.deliverpb.DeliveredH\x00R\tdelivered\x12<\n" +
 	"\x05error\x18\x02 \x01(\v2$.internal.broker.localpb.ErrorDetailH\x00R\x05errorB\b\n" +
@@ -438,10 +514,16 @@ const file_internal_broker_deliverpb_deliver_proto_rawDesc = "" +
 	"\n" +
 	"message_id\x18\x01 \x01(\tR\tmessageId\x123\n" +
 	"\x04role\x18\x04 \x01(\x0e2\x1f.internal.broker.deliverpb.RoleR\x04role\x125\n" +
-	"\x05parts\x18\x05 \x03(\v2\x1f.internal.broker.deliverpb.PartR\x05parts\"'\n" +
+	"\x05parts\x18\x05 \x03(\v2\x1f.internal.broker.deliverpb.PartR\x05parts\"\xbe\x01\n" +
 	"\x04Part\x12\x14\n" +
-	"\x04text\x18\x01 \x01(\tH\x00R\x04textB\t\n" +
-	"\acontent*;\n" +
+	"\x04text\x18\x01 \x01(\tH\x00R\x04text\x12\x12\n" +
+	"\x03raw\x18\x02 \x01(\fH\x00R\x03raw\x12\x12\n" +
+	"\x03url\x18\x03 \x01(\tH\x00R\x03url\x12,\n" +
+	"\x04data\x18\x04 \x01(\v2\x16.google.protobuf.ValueH\x00R\x04data\x12\x1a\n" +
+	"\bfilename\x18\x06 \x01(\tR\bfilename\x12\x1d\n" +
+	"\n" +
+	"media_type\x18\a \x01(\tR\tmediaTypeB\t\n" +
+	"\acontentJ\x04\b\x05\x10\x06*;\n" +
 	"\x04Role\x12\x14\n" +
 	"\x10ROLE_UNSPECIFIED\x10\x00\x12\r\n" +
 	"\tROLE_USER\x10\x01\x12\x0e\n" +
@@ -471,6 +553,7 @@ var file_internal_broker_deliverpb_deliver_proto_goTypes = []any{
 	(*Part)(nil),                // 5: internal.broker.deliverpb.Part
 	(*durationpb.Duration)(nil), // 6: google.protobuf.Duration
 	(*localpb.ErrorDetail)(nil), // 7: internal.broker.localpb.ErrorDetail
+	(*structpb.Value)(nil),      // 8: google.protobuf.Value
 }
 var file_internal_broker_deliverpb_deliver_proto_depIdxs = []int32{
 	6, // 0: internal.broker.deliverpb.DeliverRequest.remaining_budget:type_name -> google.protobuf.Duration
@@ -479,11 +562,12 @@ var file_internal_broker_deliverpb_deliver_proto_depIdxs = []int32{
 	7, // 3: internal.broker.deliverpb.DeliverResult.error:type_name -> internal.broker.localpb.ErrorDetail
 	0, // 4: internal.broker.deliverpb.Message.role:type_name -> internal.broker.deliverpb.Role
 	5, // 5: internal.broker.deliverpb.Message.parts:type_name -> internal.broker.deliverpb.Part
-	6, // [6:6] is the sub-list for method output_type
-	6, // [6:6] is the sub-list for method input_type
-	6, // [6:6] is the sub-list for extension type_name
-	6, // [6:6] is the sub-list for extension extendee
-	0, // [0:6] is the sub-list for field type_name
+	8, // 6: internal.broker.deliverpb.Part.data:type_name -> google.protobuf.Value
+	7, // [7:7] is the sub-list for method output_type
+	7, // [7:7] is the sub-list for method input_type
+	7, // [7:7] is the sub-list for extension type_name
+	7, // [7:7] is the sub-list for extension extendee
+	0, // [0:7] is the sub-list for field type_name
 }
 
 func init() { file_internal_broker_deliverpb_deliver_proto_init() }
@@ -497,6 +581,9 @@ func file_internal_broker_deliverpb_deliver_proto_init() {
 	}
 	file_internal_broker_deliverpb_deliver_proto_msgTypes[4].OneofWrappers = []any{
 		(*Part_Text)(nil),
+		(*Part_Raw)(nil),
+		(*Part_Url)(nil),
+		(*Part_Data)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{

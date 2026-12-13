@@ -5,6 +5,7 @@ package internal.broker.deliverpb;
 option go_package = "github.com/wangzw/peers/internal/broker/deliverpb;deliverpb";
 
 import "google/protobuf/duration.proto";
+import "google/protobuf/struct.proto";
 import "pkg/peers/localpb/local.proto";
 
 message DeliverRequest {
@@ -15,6 +16,8 @@ message DeliverRequest {
   string target_ref = 5;
   google.protobuf.Duration remaining_budget = 6;
   Message body = 7;
+  // sender_id is the sending agent's full 64-digit ID; set only on an offer.
+  string sender_id = 8;
 }
 
 message DeliverResult {
@@ -40,9 +43,16 @@ enum Role {
   ROLE_AGENT = 2;
 }
 
-// A2A 1.0.0 Part subset: only the text branch of the content oneof.
+// A2A 1.0.0 Part: the content oneof (text, raw, url or data) and the file
+// part's filename and media type. The numbers are A2A's.
 message Part {
   oneof content {
     string text = 1;
+    bytes raw = 2;
+    string url = 3;
+    google.protobuf.Value data = 4;
   }
+  reserved 5; // A2A metadata, never assigned
+  string filename = 6;
+  string media_type = 7;
 }
