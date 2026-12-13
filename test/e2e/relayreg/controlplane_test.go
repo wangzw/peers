@@ -153,7 +153,7 @@ func TestREQRelay071_BrowserRequestsRefused(t *testing.T) {
 		{"GET /v2/info", harness.RelayClientRequest{Method: "GET", Path: "/v2/info"}},
 		{"GET /v2/me", harness.RelayClientRequest{Method: "GET", Path: "/v2/me", Header: map[string]string{"Authorization": auth}}},
 		{"POST /v2/nonces", harness.RelayClientRequest{Method: "POST", Path: "/v2/nonces", Header: map[string]string{"Authorization": auth}}},
-		{"POST /v2/dials", harness.RelayClientRequest{Method: "POST", Path: "/v2/dials", Header: map[string]string{"Authorization": auth, "Content-Type": "application/json"}, Body: []byte(`{"rendezvous_id":"00000000000000000000000000000000"}`)}},
+		{"POST /v2/dials", harness.RelayClientRequest{Method: "POST", Path: "/v2/dials", Header: map[string]string{"Authorization": auth, "Content-Type": "application/json"}, Body: []byte(`{"rendezvous_id":"00000000000000000000000000000000","purpose":"link"}`)}},
 		{"GET /v2/nope", harness.RelayClientRequest{Method: "GET", Path: "/v2/nope", Header: map[string]string{"Authorization": auth}}},
 	} {
 		leg := rc.c.RelayClientOpen(t, "hostA", harness.RelayClientLegSpec{

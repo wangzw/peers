@@ -1347,7 +1347,7 @@ func (l *relayClientLeg) serveDial(ctx context.Context) {
 		dialID    string
 	)
 	if l.spec.Kind == "dial" {
-		payload, merr := json.Marshal(relayproto.DialRequest{RendezvousID: l.spec.DialID})
+		payload, merr := json.Marshal(relayproto.DialRequest{RendezvousID: l.spec.DialID, Purpose: relayproto.PurposeLink})
 		if merr != nil {
 			l.deliver(RelayClientAnswer{Kind: "answered", At: time.Now()})
 			l.finish()

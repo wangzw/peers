@@ -312,7 +312,7 @@ func newLoadClient(idx int, entry config.RelayEntry) (*loadClient, error) {
 	client, err := relayclient.New(relayclient.Options{
 		Identity:      id,
 		Settings:      clientSettings{entry: entry},
-		OnAccepted:    func(conn net.Conn) { _ = conn.Close() },
+		OnAccepted:    func(conn net.Conn, purpose relayclient.Purpose) { _ = conn.Close() },
 		Clock:         clock,
 		Version:       "relay-load",
 		OnAttemptWait: clock.recordAttempt,

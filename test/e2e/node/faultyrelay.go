@@ -955,7 +955,7 @@ func (f *FaultyRelay) serveDials(w http.ResponseWriter, r *http.Request, leg *fa
 	f.mu.Unlock()
 
 	stated := f.statedDialID(dial.id)
-	event := relayproto.Dial{DialID: stated, DialerTag: dial.tag, ExpiresInMS: int64(faultyAcceptTimeout / time.Millisecond), Endpoints: dial.endpoints}
+	event := relayproto.Dial{DialID: stated, DialerTag: dial.tag, ExpiresInMS: int64(faultyAcceptTimeout / time.Millisecond), Endpoints: dial.endpoints, Purpose: req.Purpose}
 	if err := target.writeEvent(relayproto.EventDial, event); err != nil {
 		dial.mu.Lock()
 		dial.finished = true

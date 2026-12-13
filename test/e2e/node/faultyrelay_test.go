@@ -266,7 +266,7 @@ type faultyDialResult struct {
 func (ft *faultyRelayTest) startDial(key, id string) <-chan faultyDialResult {
 	ch := make(chan faultyDialResult, 1)
 	go func() {
-		resp, body, err := ft.request("POST", relayproto.PathDials, key, relayproto.DialRequest{RendezvousID: id})
+		resp, body, err := ft.request("POST", relayproto.PathDials, key, relayproto.DialRequest{RendezvousID: id, Purpose: relayproto.PurposeLink})
 		ch <- faultyDialResult{resp: resp, body: body, err: err}
 	}()
 	return ch
@@ -735,7 +735,7 @@ func TestFaultyRelayDialAcceptJoin(t *testing.T) {
 // TestFaultyRelayDialTargetNotRegistered checks a dial of an unregistered id.
 func TestFaultyRelayDialTargetNotRegistered(t *testing.T) {
 	ft := startFaultyRelayCA(t)
-	resp, body := ft.must("POST", relayproto.PathDials, faultyKeyB, relayproto.DialRequest{RendezvousID: faultyIDOther})
+	resp, body := ft.must("POST", relayproto.PathDials, faultyKeyB, relayproto.DialRequest{RendezvousID: faultyIDOther, Purpose: relayproto.PurposeLink})
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("node: dial answered %d %s", resp.StatusCode, body)
 	}
@@ -848,7 +848,7 @@ func TestFaultyRelayJoinTo(t *testing.T) {
 	}
 
 	ft.relay.JoinTo(faultyIDAlias, "")
-	resp, body := ft.must("POST", relayproto.PathDials, faultyKeyB, relayproto.DialRequest{RendezvousID: faultyIDAlias})
+	resp, body := ft.must("POST", relayproto.PathDials, faultyKeyB, relayproto.DialRequest{RendezvousID: faultyIDAlias, Purpose: relayproto.PurposeLink})
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("node: dial after removing the rule answered %d %s", resp.StatusCode, body)
 	}
@@ -960,7 +960,7 @@ func TestFaultyRelayRefuse(t *testing.T) {
 		if err := ft.relay.Refuse("dials", FaultyRefusal{Code: "user_limit", Limit: "attempts_per_minute", RetryAfter: 24 * time.Hour}); err != nil {
 			t.Fatalf("node: Refuse(dials): %v", err)
 		}
-		resp, body := ft.must("POST", relayproto.PathDials, faultyKeyB, relayproto.DialRequest{RendezvousID: faultyID})
+		resp, body := ft.must("POST", relayproto.PathDials, faultyKeyB, relayproto.DialRequest{RendezvousID: faultyID, Purpose: relayproto.PurposeLink})
 		if resp.StatusCode != http.StatusTooManyRequests {
 			t.Fatalf("node: dial answered %d %s", resp.StatusCode, body)
 		}
@@ -1436,7 +1436,7 @@ func TestFaultyRelayConnectionCloseAfterAnswer(t *testing.T) {
 	ft := startFaultyRelayPlain(t)
 
 	// A 404 closes the connection.
-	resp, body := ft.must("POST", relayproto.PathDials, faultyKeyB, relayproto.DialRequest{RendezvousID: faultyIDOther})
+	resp, body := ft.must("POST", relayproto.PathDials, faultyKeyB, relayproto.DialRequest{RendezvousID: faultyIDOther, Purpose: relayproto.PurposeLink})
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("node: dial answered %d %s", resp.StatusCode, body)
 	}
@@ -1744,7 +1744,7 @@ func TestFaultyRelayAnswerDials(t *testing.T) {
 	ft.relay.Endpoints([]FaultyEndpoint{{Protocol: "websocket", URL: "wss://answered.invalid/v2/connect"}})
 	ft.relay.AnswerDials(true)
 	defer ft.relay.AnswerDials(false)
-	resp, body := ft.must("POST", relayproto.PathDials, faultyKeyB, relayproto.DialRequest{RendezvousID: faultyID})
+	resp, body := ft.must("POST", relayproto.PathDials, faultyKeyB, relayproto.DialRequest{RendezvousID: faultyID, Purpose: relayproto.PurposeLink})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("node: the answered dial returned %d %s", resp.StatusCode, body)
 	}
@@ -1770,7 +1770,7 @@ func TestFaultyRelayRefusedDialRecordsRendezvousID(t *testing.T) {
 	if err := ft.relay.Refuse("dials", FaultyRefusal{Code: "user_limit", Limit: string(relayproto.LimitRelayedConnections)}); err != nil {
 		t.Fatalf("node: Refuse(dials): %v", err)
 	}
-	resp, body := ft.must("POST", relayproto.PathDials, faultyKeyB, relayproto.DialRequest{RendezvousID: faultyID})
+	resp, body := ft.must("POST", relayproto.PathDials, faultyKeyB, relayproto.DialRequest{RendezvousID: faultyID, Purpose: relayproto.PurposeLink})
 	if resp.StatusCode == http.StatusOK {
 		t.Fatalf("node: the refused dial returned 200 %s", body)
 	}

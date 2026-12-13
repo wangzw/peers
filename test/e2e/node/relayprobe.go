@@ -310,7 +310,7 @@ func relayProbeAsk(ctx context.Context, conn *tls.Conn, spec RelayProbeSpec, res
 	default:
 		method = http.MethodPost
 		path = relayproto.PathDials
-		encoded, err := json.Marshal(relayproto.DialRequest{RendezvousID: spec.DialID})
+		encoded, err := json.Marshal(relayproto.DialRequest{RendezvousID: spec.DialID, Purpose: relayproto.PurposeLink})
 		if err != nil {
 			return fmt.Errorf("node: relay probe: encoding the dial request: %w", err)
 		}

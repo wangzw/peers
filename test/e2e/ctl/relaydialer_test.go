@@ -39,7 +39,7 @@ func startCtlRelayTarget(t *testing.T, relay *relaytest.Relay) (string, <-chan n
 	client, err := relayclient.New(relayclient.Options{
 		Identity:   identity,
 		Settings:   ctlRelaySettings{entry: entry},
-		OnAccepted: func(conn net.Conn) { accepted <- conn },
+		OnAccepted: func(conn net.Conn, purpose relayclient.Purpose) { accepted <- conn },
 		RootCAs:    relay.RootCAs(),
 	})
 	if err != nil {

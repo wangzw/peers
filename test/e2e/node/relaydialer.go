@@ -226,7 +226,7 @@ func (a *Agent) newRelayDialer(spec RelayDialerSpec) *relayDialer {
 	client, err := relayclient.New(relayclient.Options{
 		Identity:   identity,
 		Settings:   relayDialerSettings{entry: entry},
-		OnAccepted: func(conn net.Conn) { _ = conn.Close() },
+		OnAccepted: func(conn net.Conn, purpose relayclient.Purpose) { _ = conn.Close() },
 		RootCAs:    a.relayRootCAs(),
 		Version:    "e2e",
 	})
@@ -329,7 +329,7 @@ func (d *relayDialer) holdLoop(index int, origin time.Time) {
 	}
 	for d.ctx.Err() == nil {
 		dialStartedAt := time.Now()
-		conn, err := d.client.Dial(d.ctx, d.spec.Relay, d.spec.ID)
+		conn, err := d.client.Dial(d.ctx, d.spec.Relay, d.spec.ID, relayclient.PurposeLink)
 		if err != nil {
 			if d.ctx.Err() != nil {
 				return
@@ -371,7 +371,7 @@ func (d *relayDialer) runHello() {
 	ctx, cancel := context.WithTimeout(d.ctx, timeout)
 	defer cancel()
 
-	conn, err := d.client.Dial(ctx, d.spec.Relay, d.spec.ID)
+	conn, err := d.client.Dial(ctx, d.spec.Relay, d.spec.ID, relayclient.PurposeLink)
 	if err != nil {
 		d.finish("", "", err.Error())
 		return

@@ -264,7 +264,7 @@ func (r *ctlRelay) join(dialKey, targetKey, id string) (*relayws.Conn, *relayws.
 	}
 	ch := make(chan dialResult, 1)
 	go func() {
-		resp, body := r.request("POST", relayproto.PathDials, dialKey, relayproto.DialRequest{RendezvousID: id})
+		resp, body := r.request("POST", relayproto.PathDials, dialKey, relayproto.DialRequest{RendezvousID: id, Purpose: relayproto.PurposeLink})
 		ch <- dialResult{resp: resp, body: body}
 	}()
 	dialEvent := stream.next(r.t, relayproto.EventDial).(relayproto.Dial)
