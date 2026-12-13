@@ -239,6 +239,32 @@ func TestPythonSDKPathSuggestions(t *testing.T) {
 	}
 }
 
+// TestTypeScriptSDKPathSuggestions checks that a changed path under
+// sdk/typescript/ asks for the SDK's checks and the TypeScript conformance leg,
+// and that a path elsewhere keeps its own line.
+func TestTypeScriptSDKPathSuggestions(t *testing.T) {
+	dir, base := fixtureRepo(t)
+	writeFile(t, dir, "sdk/typescript/src/thing.ts", "export const value = 1;\n")
+	writeFile(t, dir, "sdk/typescript/test/thing.test.ts", "test('thing', () => {});\n")
+	writeFile(t, dir, "README.md", "# fixture changed\n")
+	head := commit(t, dir, "typescript sdk")
+	text, err := suggest(dir, base, head)
+	if err != nil {
+		t.Fatalf("suggest: %v", err)
+	}
+	for _, want := range []string{
+		"make sdk-check",
+		"make test-conformance CONFORMANCE_LANGUAGES=typescript",
+		"sdk/typescript/src/thing.ts",
+		"sdk/typescript/test/thing.test.ts",
+		"no rule maps README.md",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the suggestion does not name %q:\n%s", want, text)
+		}
+	}
+}
+
 // TestAssemblyDeterministic checks that two runs over the same diff give
 // identical output.
 func TestAssemblyDeterministic(t *testing.T) {

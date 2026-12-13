@@ -679,9 +679,10 @@ jobs:
     # caches leave it far below 40 minutes. The Python SDK checks took 31 s and
     # the credential test check under 1 s in the passing run 49019454412, and
     # the conformance suite in the host mode took 64 s in the passing run
-    # 49031486398; the TypeScript SDK checks took 25 s of checks and 3 s of
-    # dependencies in the passing run 49063533490, and the steps are bounded by
-    # the same job limit.
+    # 49031486398 and 86 s with the TypeScript driver in the passing run
+    # 49065254312; the TypeScript SDK checks took 25 s of checks and 3 s of
+    # dependencies in the passing run 49063533490; the steps are bounded by the
+    # same job limit.
     timeout-minutes: ${{ fromJSON(needs.runners.outputs.macos_service_timeout) }}
     steps:
       # The version 1 relay update test builds release 0.8.0 from its tag, so
@@ -865,14 +866,14 @@ jobs:
         run: |
           mkdir -p "$E2E_ARTIFACTS"
           make e2e JOBS="$(nproc)" COVER_DIR="${{ runner.temp }}/cover" 2>&1 | tee "$E2E_ARTIFACTS/test.log"
-      # The conformance suite runs beside the end-to-end tests in the shard with
-      # the most headroom. Of the ten latest CI runs (48938576206, 48938608578,
-      # 48940697622, 48942160661, 48955437772, 48958142542, 48966614835,
-      # 48967712371, 48968795653, 48999545198), 48940697622 and 48968795653
-      # started no e2e job because they changed documentation only; of the rest,
-      # top-relay's slowest job took 187 s, less than any other shard's. The
-      # suite took 242 s with a cold image and 197 s on a warm one, so the
-      # 45-minute job timeout stays far from tight. The step writes its log
+      # The conformance suite runs beside the end-to-end tests in the top-relay
+      # shard. The slowest of its jobs in the ten latest CI runs (49052072188,
+      # 49051712971, 49046379865, 49046168711, 49045326065, 49043472123,
+      # 49042172956, 49039180764, 49034948247, 49034539201) took 317 s; in the
+      # passing run 49065254312 the end-to-end step took 147 s and the suite
+      # took 215 s with the Go, Python and TypeScript drivers on both Node.js
+      # lines, so even the slowest job plus the suite, 532 s, leaves 2168 s of
+      # the 45-minute limit free, more than its quarter. The step writes its log
       # beside the end-to-end log, where the scan and upload steps below already
       # look.
       - name: Run the conformance suite

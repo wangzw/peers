@@ -153,8 +153,8 @@ A Python program on Linux or macOS MUST be able to do through the Python SDK wha
 A TypeScript or JavaScript program on Node.js on Linux or macOS MUST be able to do through the TypeScript SDK what `REQ-sdk-001` to `REQ-sdk-014` require of the Go SDK.
 
 - **Acceptance**: On Linux and on macOS, a Node.js program that depends only on the TypeScript SDK exchanges messages with a Go SDK program and with a Python SDK program. For each acceptance of `REQ-sdk-002` to `REQ-sdk-014`, a Node.js program that takes the same steps observes the same outcome as the Go program; on macOS this holds for every one of them except the choice between a user Broker and the system Broker in `REQ-sdk-002`.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/conformance/local_checks_test.go` `TestConformanceLocalChecks`; `test/conformance/selection_test.go` `TestConformanceSelection`; `test/conformance/reconnect_test.go` `TestConformanceReconnect`; `test/conformance/messaging_test.go` `TestConformanceMessaging`; `test/conformance/version_mismatch_test.go` `TestConformanceVersionMismatch`; `test/conformance/store_test.go` `TestConformanceStore`; `test/conformance/interop_test.go` `TestConformanceInterop`
 
 ### REQ-sdk-017
 
@@ -177,7 +177,7 @@ Each release of peers MUST publish the TypeScript SDK to the npm registry under 
 The Python and TypeScript SDKs MUST reach the Broker over its local interface themselves, needing neither the `peers` command nor the Go SDK on the program's host.
 
 - **Acceptance**: With no `peers` command on the program's search path and no Go toolchain on the host, a program built on each of the Python and TypeScript SDKs registers an agent with a running Broker and exchanges messages, and neither installed package contains an executable or library built from Go.
-- **Status**: Not implemented
+- **Status**: Implemented
 - **E2E test**: `test/conformance/interop_test.go` `TestConformanceInterop`
 
 ### REQ-sdk-020
@@ -185,8 +185,8 @@ The Python and TypeScript SDKs MUST reach the Broker over its local interface th
 For the same calls against the same Broker, the SDKs of all languages MUST give the program the same results: the same agent states, the same error codes, the same texts the SDK itself produces, the same results of a send for each outcome the receiving handler reaches, and the same store calls.
 
 - **Acceptance**: The same sequence of calls against the same running Broker, made through the Go, the Python and the TypeScript SDK, gives the program at each step the same agent state, the same error code, the same text the SDK itself produces, the same result of a send for each outcome the receiving handler reaches, and the same store calls in the same order. On Linux this holds for every step; on macOS for every step except the choice between a user Broker and the system Broker.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/conformance/local_checks_test.go` `TestConformanceLocalChecks`; `test/conformance/selection_test.go` `TestConformanceSelection`; `test/conformance/reconnect_test.go` `TestConformanceReconnect`; `test/conformance/messaging_test.go` `TestConformanceMessaging`; `test/conformance/quota_test.go` `TestConformanceQuota`; `test/conformance/many_agents_test.go` `TestConformanceManyAgents`; `test/conformance/degraded_test.go` `TestConformanceDegraded`; `test/conformance/version_mismatch_test.go` `TestConformanceVersionMismatch`; `test/conformance/store_test.go` `TestConformanceStore`; `test/conformance/interop_test.go` `TestConformanceInterop`
 
 ## External Interface Requirements
 

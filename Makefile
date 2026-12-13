@@ -696,9 +696,10 @@ _gen-python:
 
 # Run the cross-language conformance suite. CONFORMANCE_MODE,
 # CONFORMANCE_LANGUAGES and CONFORMANCE_PYTHON_WHEEL pass through unchanged
-# from the caller's environment or command line. The measured container-mode
-# run took 242 s with a cold image and 197 s on a warm one, with the Go and
-# Python drivers, so the timeout leaves room for a cold image build; -count=1
+# from the caller's environment or command line. A local container-mode run of
+# 2026-12-13 with a warm image took 363.6 s with the Go, Python and TypeScript
+# drivers, the TypeScript ones on both Node.js lines, leaving 236 s of the
+# 10-minute timeout free, more than a third, so the timeout stays; -count=1
 # forces a full run, and -v writes every scenario to the test log.
 test-conformance:
 	+$(MAKE) --no-print-directory tmpdir-check
