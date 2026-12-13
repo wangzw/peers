@@ -85,7 +85,13 @@ func (d *delivery) sendWithin(ctx context.Context, caller agentView, to, text st
 // sendFileDeduped runs one file send, answering a resend under the same message
 // id with the first outcome and not delivering it again.
 func (d *delivery) sendFileDeduped(ctx context.Context, caller agentView, to string, file *localpb.FileMessage, msgID string, budget sendBudget) (err error) {
-	key := localDedupeKey{account: caller.Account, agent: caller.ID, messageID: msgID}
+	accountKey, keyErr := accountKeyFor(caller.UID)
+	if keyErr != nil {
+		// A failed account lookup shares the unknown-account bucket, never a
+		// bucket of its own.
+		accountKey = unknownAccountKey
+	}
+	key := localDedupeKey{account: accountKey, agent: caller.ID, messageID: msgID}
 	entry, owner := d.localDedupe.acquire(key)
 	if !owner {
 		res, ok := entry.wait(ctx)

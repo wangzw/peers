@@ -477,3 +477,28 @@ func TestDedupePerSourceQuotaReleasesExpired(t *testing.T) {
 		t.Fatal("acquire refused a source whose entries had all expired")
 	}
 }
+
+// TestLocalDedupeDiscardOwnership checks that discarding an entry that is no
+// longer the store's entry for its key leaves the current one alone.
+func TestLocalDedupeDiscardOwnership(t *testing.T) {
+	d := newLocalDedupe(func() time.Time { return time.Unix(0, 0) }, func() time.Duration { return time.Minute })
+	k := localDedupeKey{account: 1, agent: "a", messageID: "m"}
+	first, owner := d.acquire(k)
+	if !owner {
+		t.Fatal("the first acquire was not owned")
+	}
+	// Expire the first entry without completing it, so a second acquire replaces
+	// it while the first is still open.
+	d.mu.Lock()
+	first.expires = d.now().Add(-time.Second)
+	d.mu.Unlock()
+	second, owner := d.acquire(k)
+	if !owner {
+		t.Fatal("the second acquire was not owned")
+	}
+	d.discard(first, k, deliveredRecord())
+	if _, owner := d.acquire(k); owner {
+		t.Fatal("a stale discard removed the current entry")
+	}
+	_ = second
+}

@@ -241,19 +241,19 @@ func (t *dedupeTable) len() int {
 // localDedupeKey identifies one file message a local agent sent, so a resend
 // under the same message id gets the stored outcome.
 type localDedupeKey struct {
-	account   string
+	account   uint32
 	agent     string
 	messageID string
 }
 
 // localDedupe stores the outcome of each file message a local agent sent within
-// send.dedupe_window. It is shared fairly: each account evicts its own oldest
-// entry to stay within its share, and a full share never refuses a send.
+// send.dedupe_window. It is shared fairly: each account key evicts its own
+// oldest entry to stay within its share, and a full share never refuses a send.
 type localDedupe struct {
 	mu         sync.Mutex
 	entries    map[localDedupeKey]*dedupeEntry
 	order      []localDedupeKey
-	perAccount map[string]int
+	perAccount map[uint32]int
 	now        func() time.Time
 	window     func() time.Duration
 }
@@ -261,7 +261,7 @@ type localDedupe struct {
 func newLocalDedupe(now func() time.Time, window func() time.Duration) *localDedupe {
 	return &localDedupe{
 		entries:    make(map[localDedupeKey]*dedupeEntry),
-		perAccount: make(map[string]int),
+		perAccount: make(map[uint32]int),
 		now:        now,
 		window:     window,
 	}
@@ -280,13 +280,10 @@ func (t *localDedupe) acquire(k localDedupeKey) (e *dedupeEntry, owner bool) {
 		t.deleteLocked(k)
 	}
 	t.sweepLocked(now)
+	// The share is per account: an account over its cap evicts its own oldest
+	// entry, and no global cap evicts another account's.
 	for t.perAccount[k.account] >= maxDedupeEntriesPerSource {
 		if !t.evictOldestLocked(func(other localDedupeKey) bool { return other.account == k.account }) {
-			break
-		}
-	}
-	for len(t.entries) >= maxDedupeEntries {
-		if !t.evictOldestLocked(func(localDedupeKey) bool { return true }) {
 			break
 		}
 	}
@@ -309,11 +306,13 @@ func (t *localDedupe) complete(e *dedupeEntry, r *deliverpb.DeliverResult) {
 }
 
 // discard answers e's waiters with r and forgets it, so a resend under the same
-// message id is processed again.
+// message id is processed again. Only the entry the caller owns is removed.
 func (t *localDedupe) discard(e *dedupeEntry, k localDedupeKey, r *deliverpb.DeliverResult) {
 	t.mu.Lock()
 	e.result = r
-	t.deleteLocked(k)
+	if t.entries[k] == e {
+		t.deleteLocked(k)
+	}
 	t.mu.Unlock()
 	close(e.done)
 }
