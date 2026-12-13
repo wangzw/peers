@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"github.com/wangzw/peers/internal/pairing"
+	"github.com/wangzw/peers/internal/relayclient"
 	"github.com/wangzw/peers/pkg/relay/relayaddr"
 )
 
@@ -67,7 +68,7 @@ func (l *Link) PairDial(ctx context.Context, address string, expect []pairing.Fi
 			}
 			return check == nil || check(presented)
 		}
-		tc, id, err = l.dialRelayTLS(ctx, relay, rendezvous, relayCheck)
+		tc, id, err = l.dialRelayTLS(ctx, relay, rendezvous, relayclient.PurposeLink, relayCheck)
 		target = relay
 	} else {
 		tc, id, err = l.dialTLS(ctx, address, check)

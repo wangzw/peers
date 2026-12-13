@@ -27,6 +27,7 @@ type TestKnobs struct {
 	AfterHelloSent        func()
 	OnUnauthenticatedRead func(total int64)
 	BeforeProbeInstall    func()
+	AfterDataAccept       func(*dataConn)
 }
 
 // SetTestKnobs applies k to l; zero fields keep the current value. Tests call it
@@ -84,5 +85,8 @@ func SetTestKnobs(l *Link, k TestKnobs) {
 	}
 	if k.BeforeProbeInstall != nil {
 		l.beforeProbeInstall = k.BeforeProbeInstall
+	}
+	if k.AfterDataAccept != nil {
+		l.afterDataAccept = k.AfterDataAccept
 	}
 }

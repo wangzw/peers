@@ -159,7 +159,7 @@ func TestDialRelayTLSHandshake(t *testing.T) {
 		l.relays = dialer
 		const relay = "r.example:17444"
 
-		tc, id, err := l.dialRelayTLS(context.Background(), relay, "rendezvous", func(presented Fingerprint) bool {
+		tc, id, err := l.dialRelayTLS(context.Background(), relay, "rendezvous", relayclient.PurposeLink, func(presented Fingerprint) bool {
 			return presented == serverID.Fingerprint
 		})
 		if err != nil {
@@ -185,7 +185,7 @@ func TestDialRelayTLSHandshake(t *testing.T) {
 		l := newTransportTestLink(t)
 		l.relays = dialer
 
-		_, _, err := l.dialRelayTLS(context.Background(), "r.example:17444", "rendezvous", func(Fingerprint) bool {
+		_, _, err := l.dialRelayTLS(context.Background(), "r.example:17444", "rendezvous", relayclient.PurposeLink, func(Fingerprint) bool {
 			return false
 		})
 		var mismatch *identityMismatchError
@@ -210,7 +210,7 @@ func TestDialRelayTLSReturnsDialError(t *testing.T) {
 	l := newTransportTestLink(t)
 	l.relays = dialer
 
-	_, _, err := l.dialRelayTLS(context.Background(), "r.example:17444", "rendezvous", nil)
+	_, _, err := l.dialRelayTLS(context.Background(), "r.example:17444", "rendezvous", relayclient.PurposeLink, nil)
 	var relayErr *relayclient.Error
 	if !errors.As(err, &relayErr) {
 		t.Fatalf("dialRelayTLS error = %v, want *relayclient.Error", err)
@@ -232,7 +232,7 @@ func TestDialRelayTLSHonorsDialTimeout(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		_, _, err := l.dialRelayTLS(context.Background(), "r.example:17444", "rendezvous", nil)
+		_, _, err := l.dialRelayTLS(context.Background(), "r.example:17444", "rendezvous", relayclient.PurposeLink, nil)
 		done <- err
 	}()
 

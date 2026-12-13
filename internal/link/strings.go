@@ -22,6 +22,19 @@ func (p Phase) String() string {
 	}
 }
 
+// String returns the lowercase reason of a refused KindDataOpen, used in logs
+// and error text.
+func (r DataRefusal) String() string {
+	switch r {
+	case DataRefused:
+		return "refused"
+	case DataBusy:
+		return "busy"
+	default:
+		return "unknown"
+	}
+}
+
 // String returns the lowercase failure-reason name used in logs and audit
 // details.
 func (r FailReason) String() string {
