@@ -35,6 +35,9 @@ const (
 	CodeBrokerOffline    Code = Code(localpb.ErrorCode_ERROR_CODE_BROKER_OFFLINE)
 	CodeBrokerDegraded   Code = Code(localpb.ErrorCode_ERROR_CODE_BROKER_DEGRADED)
 	CodeRelayFailed      Code = Code(localpb.ErrorCode_ERROR_CODE_RELAY_FAILED)
+	CodeConnectionLost   Code = Code(localpb.ErrorCode_ERROR_CODE_CONNECTION_LOST)
+	CodeRefused          Code = Code(localpb.ErrorCode_ERROR_CODE_REFUSED)
+	CodeBusy             Code = Code(localpb.ErrorCode_ERROR_CODE_BUSY)
 )
 
 // String returns the code's name as the local interface spells it after
@@ -77,6 +80,12 @@ func (c Code) String() string {
 		return "broker_degraded"
 	case CodeRelayFailed:
 		return "relay_failed"
+	case CodeConnectionLost:
+		return "connection_lost"
+	case CodeRefused:
+		return "refused"
+	case CodeBusy:
+		return "busy"
 	}
 	return fmt.Sprintf("%d", int(c))
 }
@@ -170,6 +179,12 @@ var (
 	ErrBrokerDegraded error = &sentinel{CodeBrokerDegraded}
 	// ErrRelayFailed matches an error of code relay_failed.
 	ErrRelayFailed error = &sentinel{CodeRelayFailed}
+	// ErrConnectionLost matches an error of code connection_lost.
+	ErrConnectionLost error = &sentinel{CodeConnectionLost}
+	// ErrRefused matches an error of code refused.
+	ErrRefused error = &sentinel{CodeRefused}
+	// ErrBusy matches an error of code busy.
+	ErrBusy error = &sentinel{CodeBusy}
 	// ErrInternal matches an error of code internal.
 	ErrInternal error = &sentinel{CodeInternal}
 	// ErrPairingRejected matches an error of code pairing_rejected.
@@ -228,12 +243,14 @@ func grpcCode(code Code) codes.Code {
 		return codes.FailedPrecondition
 	case CodePermissionDenied:
 		return codes.PermissionDenied
-	case CodePeerUnreachable, CodeInboxUnwritable, CodeRelayFailed:
+	case CodePeerUnreachable, CodeInboxUnwritable, CodeRelayFailed, CodeConnectionLost:
 		return codes.Unavailable
 	case CodeDeliveryUnknown:
 		return codes.Unknown
-	case CodeQuotaExceeded:
+	case CodeQuotaExceeded, CodeBusy:
 		return codes.ResourceExhausted
+	case CodeRefused:
+		return codes.FailedPrecondition
 	default:
 		return codes.Internal
 	}

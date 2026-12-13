@@ -38,6 +38,9 @@ func sentinelOfCode() []struct {
 		{localpb.ErrorCode_ERROR_CODE_BROKER_OFFLINE, ErrBrokerOffline},
 		{localpb.ErrorCode_ERROR_CODE_BROKER_DEGRADED, ErrBrokerDegraded},
 		{localpb.ErrorCode_ERROR_CODE_RELAY_FAILED, ErrRelayFailed},
+		{localpb.ErrorCode_ERROR_CODE_CONNECTION_LOST, ErrConnectionLost},
+		{localpb.ErrorCode_ERROR_CODE_REFUSED, ErrRefused},
+		{localpb.ErrorCode_ERROR_CODE_BUSY, ErrBusy},
 	}
 }
 
@@ -162,5 +165,26 @@ func TestErrorGRPCStatus(t *testing.T) {
 	}
 	if found == nil || found.GetCode() != localpb.ErrorCode_ERROR_CODE_QUOTA_EXCEEDED || found.GetMessage() != "too many" {
 		t.Fatalf("built status details = %+v", got.Details())
+	}
+}
+
+// TestFileTransferErrorCodesGRPCStatus checks that each file-transfer code's
+// error gives back the gRPC code the Broker maps it to.
+func TestFileTransferErrorCodesGRPCStatus(t *testing.T) {
+	cases := []struct {
+		code Code
+		want codes.Code
+	}{
+		{CodeConnectionLost, codes.Unavailable},
+		{CodeRefused, codes.FailedPrecondition},
+		{CodeBusy, codes.ResourceExhausted},
+	}
+	for _, tc := range cases {
+		t.Run(tc.code.String(), func(t *testing.T) {
+			e := &Error{Code: tc.code, Message: "m"}
+			if got := e.GRPCStatus().Code(); got != tc.want {
+				t.Errorf("GRPCStatus().Code() = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
