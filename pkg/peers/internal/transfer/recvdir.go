@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"strings"
+	"sync"
 
 	"golang.org/x/sys/unix"
 
@@ -32,10 +33,11 @@ func (e *DirError) Error() string {
 // ReceiveDir is an opened receiving directory. Every later file operation of a
 // transfer is relative to its descriptor.
 type ReceiveDir struct {
-	path   string
-	key    dirKey
-	parent *os.File
-	dir    *os.File
+	path      string
+	key       dirKey
+	parent    *os.File
+	dir       *os.File
+	closeOnce sync.Once
 }
 
 // OpenReceiveDir opens the receiving directory the policy names and runs its
@@ -72,7 +74,7 @@ func openReceiveDir(p Policy, workDir string, create bool, report func(kind loca
 
 	pfd, err := unix.Openat(unix.AT_FDCWD, parentPath, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return nil, &DirError{Dir: path, Cause: err.Error()}
+		return nil, &DirError{Dir: path, Cause: causeText(err)}
 	}
 	parent := os.NewFile(uintptr(pfd), parentPath)
 	fd, openErr := openLastComponent(pfd, base, create)
@@ -84,13 +86,13 @@ func openReceiveDir(p Policy, workDir string, create bool, report func(kind loca
 	if fd < 0 {
 		if err := env.checkFilesystem(parent); err != nil {
 			_ = parent.Close()
-			return nil, &DirError{Dir: path, Cause: err.Error()}
+			return nil, &DirError{Dir: path, Cause: causeText(err)}
 		}
 		candidate := resolveDirs(path)
 		entry, hit, err := noWriteHit(p.NoWriteDirs, candidate, int(parent.Fd()))
 		if err != nil {
 			_ = parent.Close()
-			return nil, &DirError{Dir: path, Cause: err.Error()}
+			return nil, &DirError{Dir: path, Cause: causeText(err)}
 		}
 		if hit {
 			reportNoWrite(report, candidate)
@@ -100,28 +102,30 @@ func openReceiveDir(p Policy, workDir string, create bool, report func(kind loca
 		st, err := statRecvFd(pfd)
 		if err != nil {
 			_ = parent.Close()
-			return nil, &DirError{Dir: path, Cause: err.Error()}
+			return nil, &DirError{Dir: path, Cause: causeText(err)}
 		}
-		return &ReceiveDir{path: path, key: dirKey{dev: st.dev, ino: st.ino, absent: base}, parent: parent}, nil
+		key := dirKey{dev: st.dev, ino: st.ino, absent: base}
+		dirAccountRef(key, true)
+		return &ReceiveDir{path: path, key: key, parent: parent}, nil
 	}
 
 	dir := os.NewFile(uintptr(fd), path)
 	if err := env.checkDirectory(dir); err != nil {
 		_ = dir.Close()
 		_ = parent.Close()
-		return nil, &DirError{Dir: path, Cause: err.Error()}
+		return nil, &DirError{Dir: path, Cause: causeText(err)}
 	}
 	canonical, err := dirCanonicalPath(dir)
 	if err != nil {
 		_ = dir.Close()
 		_ = parent.Close()
-		return nil, &DirError{Dir: path, Cause: err.Error()}
+		return nil, &DirError{Dir: path, Cause: causeText(err)}
 	}
 	entry, hit, err := noWriteHit(p.NoWriteDirs, canonical, fd)
 	if err != nil {
 		_ = dir.Close()
 		_ = parent.Close()
-		return nil, &DirError{Dir: path, Cause: err.Error()}
+		return nil, &DirError{Dir: path, Cause: causeText(err)}
 	}
 	if hit {
 		reportNoWrite(report, canonical)
@@ -133,10 +137,17 @@ func openReceiveDir(p Policy, workDir string, create bool, report func(kind loca
 	if err != nil {
 		_ = dir.Close()
 		_ = parent.Close()
-		return nil, &DirError{Dir: path, Cause: err.Error()}
+		return nil, &DirError{Dir: path, Cause: causeText(err)}
 	}
 	_ = parent.Close()
-	return &ReceiveDir{path: path, key: dirKey{dev: st.dev, ino: st.ino}, dir: dir}, nil
+	key := dirKey{dev: st.dev, ino: st.ino}
+	dirAccountRef(key, true)
+	d := &ReceiveDir{path: path, key: key, dir: dir}
+	if err := d.cleanup(); err != nil {
+		_ = d.Close()
+		return nil, &DirError{Dir: path, Cause: causeText(err)}
+	}
+	return d, nil
 }
 
 // noWriteHit reports the files.no_write_dirs entry the candidate lies under.
@@ -150,6 +161,12 @@ func noWriteHit(entries []string, candidate string, fd int) (string, bool, error
 	}
 	entry, hit := newEntryMatcher(entries, h, volumeCaseInsensitive(fd)).match(candidate)
 	return entry, hit, nil
+}
+
+// causeText returns a system error's cause text for a receiving-directory
+// refusal.
+func causeText(err error) string {
+	return causeOf(err).Error()
 }
 
 // noWriteCause returns the receiving-directory cause of a no-write hit.
@@ -194,7 +211,7 @@ func openLastComponent(parentFD int, base string, create bool) (int, error) {
 // reports a symbolic link opened with O_DIRECTORY|O_NOFOLLOW as ENOTDIR, so the
 // component is stat'ed to tell a link from a regular file.
 func dirOpenError(path string, parentFD int, base string, err error) *DirError {
-	cause := err.Error()
+	cause := causeText(err)
 	if errors.Is(err, unix.ELOOP) {
 		cause = "it is a symbolic link"
 	} else if errors.Is(err, unix.ENOTDIR) {
@@ -284,8 +301,10 @@ func (d *ReceiveDir) dirFD() int {
 	return int(d.parent.Fd())
 }
 
-// Close closes the directory's descriptors.
+// Close closes the directory's descriptors and its account. Only the first
+// call returns its account reference.
 func (d *ReceiveDir) Close() error {
+	d.closeOnce.Do(func() { dirAccountUnref(d.key) })
 	var first error
 	if d.dir != nil {
 		if err := d.dir.Close(); err != nil {
