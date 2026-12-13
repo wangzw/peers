@@ -384,6 +384,9 @@ static napi_value descriptor_close_on_exec(napi_env env, napi_callback_info info
   return result;
 }
 
+/* transfer_files_init defines the addon's file functions, which native/files.c holds. */
+napi_value transfer_files_init(napi_env env, napi_value exports);
+
 static napi_value init(napi_env env, napi_value exports) {
   napi_property_descriptor properties[] = {
       {"connectChecked", NULL, connect_checked, NULL, NULL, NULL, napi_default, NULL},
@@ -391,6 +394,7 @@ static napi_value init(napi_env env, napi_value exports) {
       {"descriptorCloseOnExec", NULL, descriptor_close_on_exec, NULL, NULL, NULL, napi_default, NULL},
   };
   napi_define_properties(env, exports, sizeof(properties) / sizeof(properties[0]), properties);
+  transfer_files_init(env, exports);
   return exports;
 }
 
