@@ -34,6 +34,14 @@ export const cf: readonly number[] = [
 	0x0E0020, 0x0E007F,
 ];
 
+export const zl: readonly number[] = [
+	0x002028, 0x002028,
+];
+
+export const zp: readonly number[] = [
+	0x002029, 0x002029,
+];
+
 export const space: readonly number[] = [
 	0x000009, 0x00000D,
 	0x000020, 0x000020,

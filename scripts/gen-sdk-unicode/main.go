@@ -32,11 +32,14 @@ type table struct {
 	ranges []cpRange
 }
 
-// tables returns the five sets the name rule needs, in output order.
+// tables returns the sets the name rule and the file-transfer notices need, in
+// output order.
 func tables() []*table {
 	return []*table{
 		{name: "CONTROL", tsName: "cc", pred: unicode.IsControl},
 		{name: "FORMAT", tsName: "cf", pred: func(r rune) bool { return unicode.Is(unicode.Cf, r) }},
+		{name: "LINE_SEPARATOR", tsName: "zl", pred: func(r rune) bool { return unicode.Is(unicode.Zl, r) }},
+		{name: "PARAGRAPH_SEPARATOR", tsName: "zp", pred: func(r rune) bool { return unicode.Is(unicode.Zp, r) }},
 		{name: "SPACE", tsName: "space", pred: unicode.IsSpace},
 		{name: "LOWERCASE_CHANGES", tsName: "lowerChanges", pred: func(r rune) bool { return unicode.ToLower(r) != r }},
 		{name: "PRINTABLE", tsName: "print", pred: strconv.IsPrint},

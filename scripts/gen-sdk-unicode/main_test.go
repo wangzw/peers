@@ -214,3 +214,56 @@ func TestTypeScriptHeaderNamesUnicodeVersionAndCommand(t *testing.T) {
 		}
 	}
 }
+
+// TestLineAndParagraphSeparatorTables checks that the Zl and Zp tables hold
+// exactly U+2028 and U+2029, and that both files render them.
+func TestLineAndParagraphSeparatorTables(t *testing.T) {
+	want := map[string]cpRange{
+		"LINE_SEPARATOR":      {lo: 0x2028, hi: 0x2028},
+		"PARAGRAPH_SEPARATOR": {lo: 0x2029, hi: 0x2029},
+	}
+	ts := tables()
+	build(ts)
+	seen := map[string]bool{}
+	for _, tab := range ts {
+		r, ok := want[tab.name]
+		if !ok {
+			continue
+		}
+		seen[tab.name] = true
+		if len(tab.ranges) != 1 || tab.ranges[0] != r {
+			t.Errorf("%s ranges = %v, want [%+v]", tab.name, tab.ranges, r)
+		}
+	}
+	for name := range want {
+		if !seen[name] {
+			t.Errorf("no %s table", name)
+		}
+	}
+
+	// The TypeScript module's arrays hold the same ranges.
+	generated := typescriptTables(t)
+	for tsName, r := range map[string]cpRange{"zl": want["LINE_SEPARATOR"], "zp": want["PARAGRAPH_SEPARATOR"]} {
+		ranges, ok := generated[tsName]
+		if !ok {
+			t.Fatalf("generated module has no %s array", tsName)
+		}
+		if len(ranges) != 1 || ranges[0] != r {
+			t.Errorf("%s ranges = %v, want [%+v]", tsName, ranges, r)
+		}
+	}
+
+	// The Python module renders both tables.
+	out, err := render(ts, renderPython)
+	if err != nil {
+		t.Fatalf("renderPython: %v", err)
+	}
+	for _, fragment := range []string{
+		"LINE_SEPARATOR = (", "(0x002028, 0x002028)",
+		"PARAGRAPH_SEPARATOR = (", "(0x002029, 0x002029)",
+	} {
+		if !strings.Contains(out, fragment) {
+			t.Errorf("Python output lacks %q", fragment)
+		}
+	}
+}
