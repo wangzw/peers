@@ -230,6 +230,7 @@ type Engine struct {
 }
 
 var _ peers.Handler = (*Engine)(nil)
+var _ peers.FileHandler = (*Engine)(nil)
 
 // NewEngine returns an engine that will run running with client. first reports
 // that this run created the session; defaults is the creation-time default-topic
@@ -445,16 +446,38 @@ func (s *Engine) Deliver(_ context.Context, m peers.Message) peers.Outcome {
 	return peers.Accepted
 }
 
+// HandleFile shows one file-transfer notice as an arriving message from the
+// fixed notice sender and appends its incoming record under the output lock, as
+// a delivered message is shown and recorded.
+func (s *Engine) HandleFile(_ context.Context, e peers.FileEvent) {
+	at := time.Now().UTC().Truncate(time.Millisecond)
+	s.outputMu.Lock()
+	if _, err := s.events.Message(envelope.FileNoticeSender, e.Notice, at); err != nil {
+		s.outputMu.Unlock()
+		s.fail(err)
+		return
+	}
+	if appendErr := s.running.Append(Record{At: at, Dir: DirIn, Peer: envelope.FileNoticeSender, Text: e.Notice}); appendErr != nil {
+		if warnErr := s.events.Warning(appendErr.Error()); warnErr != nil {
+			s.outputMu.Unlock()
+			s.fail(warnErr)
+			return
+		}
+	}
+	s.outputMu.Unlock()
+}
+
 // openRegistration opens a registration handle and makes it the current one.
 func (s *Engine) openRegistration() *peers.Agent {
 	reg, err := s.client.Register(peers.AgentOptions{
-		Name:         s.stored.Name,
-		StableID:     s.stored.ID,
-		Store:        s.store,
-		OnState:      s.onState,
-		OnRegistered: s.onComplete,
-		OnMembership: s.onMembership,
-		OnDropped:    s.onDropped,
+		Name:            s.stored.Name,
+		StableID:        s.stored.ID,
+		FileNoticeTools: "/accept and /decline",
+		Store:           s.store,
+		OnState:         s.onState,
+		OnRegistered:    s.onComplete,
+		OnMembership:    s.onMembership,
+		OnDropped:       s.onDropped,
 	}, s)
 	if err != nil {
 		var nameErr *envelope.NameError
