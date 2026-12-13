@@ -144,3 +144,6 @@ func volumeCaseInsensitive(int) bool { return false }
 
 // volumeCaseInsensitiveDir reports false: Linux volumes are case-sensitive.
 func volumeCaseInsensitiveDir(string) bool { return false }
+
+// resolveDirFlags opens a parent directory whose links the kernel resolves.
+const resolveDirFlags = unix.O_PATH | unix.O_DIRECTORY | unix.O_CLOEXEC
