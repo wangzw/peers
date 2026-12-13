@@ -386,14 +386,16 @@ func TestSyntheticWriterOutcomes(t *testing.T) {
 			var notices []string
 			writer.setNotice(func(text string) { notices = append(notices, text) })
 
-			// A definite outcome is reached on the first attempt and only needs a
-			// generous limit; an uncertain one retries to the deadline, so a short
-			// limit keeps the test quick.
-			limit := 3 * time.Second
-			if tc.want == peers.Uncertain {
-				limit = 400 * time.Millisecond
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), limit)
+			// Every outcome is decided by the first answer. An uncertain answer
+			// would otherwise be retried to the deadline, so the retry wait is
+			// replaced by one that refuses: the delivery ends at the first answer,
+			// and the limit below is only a watchdog against a stuck writer. A
+			// short limit instead keeps the test quick but lets a loaded runner
+			// expire before the first attempt opens its connection, where the
+			// writer correctly reports not accepted for a request it never sent.
+			writer.attemptTimeout = syntheticTestNoAttemptTimeout
+			writer.waitBackoff = func(context.Context, time.Duration) bool { return false }
+			ctx, cancel := context.WithTimeout(context.Background(), syntheticTestDeliveryLimit)
 			defer cancel()
 			if got := writer.Write(ctx, opencodeTestDelivery("hello")); got != tc.want {
 				t.Fatalf("outcome = %v, want %v", got, tc.want)
