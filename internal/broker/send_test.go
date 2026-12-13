@@ -2143,7 +2143,7 @@ func TestSendFileAcceptUnreachableStaysOffered(t *testing.T) {
 		key:          key,
 		local:        AgentID(caller.ID),
 		localAddress: caller.Address,
-		account:      "bob",
+		accountKey:   2,
 		other:        FormatUnique("sender", "aaaaaa", [32]byte(f.peer)),
 		delivery:     "inline",
 		size:         512,
@@ -2437,7 +2437,7 @@ func TestSendFileAcceptAndContentRaceLink(t *testing.T) {
 		key:          key,
 		local:        AgentID(target.ID),
 		localAddress: target.Address,
-		account:      "bob",
+		accountKey:   2,
 		other:        FormatUnique("sender", "aaaaaa", [32]byte(f.peer)),
 		delivery:     "inline",
 		size:         512,
@@ -2538,7 +2538,7 @@ func TestSendFileAcceptFailuresLink(t *testing.T) {
 				key:          key,
 				local:        AgentID(target.ID),
 				localAddress: target.Address,
-				account:      "bob",
+				accountKey:   2,
 				other:        FormatUnique("sender", "aaaaaa", [32]byte(f.peer)),
 				delivery:     "inline",
 				size:         512,
@@ -2598,7 +2598,7 @@ func TestSendFileAnswerResendAfterDeliveryUnknown(t *testing.T) {
 		key:          key,
 		local:        AgentID(target.ID),
 		localAddress: target.Address,
-		account:      "bob",
+		accountKey:   2,
 		other:        FormatUnique("sender", "aaaaaa", [32]byte(f.peer)),
 		delivery:     "inline",
 		size:         512,
@@ -2757,7 +2757,7 @@ func TestSendFileAcceptContentThenResend(t *testing.T) {
 		key:          key,
 		local:        AgentID(target.ID),
 		localAddress: target.Address,
-		account:      "bob",
+		accountKey:   2,
 		other:        FormatUnique("sender", "aaaaaa", [32]byte(f.peer)),
 		delivery:     "inline",
 		size:         512,
@@ -3050,7 +3050,7 @@ func TestSendFileDeclineLogsOnceLink(t *testing.T) {
 		key:          key,
 		local:        AgentID(target.ID),
 		localAddress: target.Address,
-		account:      "bob",
+		accountKey:   2,
 		other:        FormatUnique("sender", "aaaaaa", [32]byte(f.peer)),
 		delivery:     "inline",
 		size:         512,
@@ -3093,5 +3093,276 @@ func TestSendFileDeclineLogsOnceLink(t *testing.T) {
 	}
 	if got := bytes.Count(logs.Bytes(), []byte(EvFileTransferFinished)); got != 1 {
 		t.Fatalf("run log lines after the resend = %d, want 1", got)
+	}
+}
+
+// fillOutgoingEntries admits n offering entries for agent, spread over sides and
+// accounts so no cap other than the one under test is reached.
+func fillOutgoingEntries(t *testing.T, table *offerTable, now time.Time, agent AgentID, accountKey uint32, n int) {
+	t.Helper()
+	const perSide, perAgent = 4, 16
+	for i := 0; i < n; i++ {
+		e := offerEntry{
+			key:          offerKey{side: capPeerSide(i / (perSide * perAgent)), sender: string(agent), offerID: capOfferID(i), dir: outgoing},
+			local:        agent,
+			localAddress: string(agent) + " [000000]@f",
+			accountKey:   accountKey,
+			other:        "other [111111]@f",
+			delivery:     "inline",
+			size:         10,
+			state:        offerStateOffered,
+			offeredAt:    now,
+			offersUntil:  now.Add(30 * time.Minute),
+		}
+		if err := table.admit(e, now); err != nil {
+			t.Fatalf("fill outgoing %d: %v", i, err)
+		}
+	}
+}
+
+// wantBusy checks that err is the busy code with the given message.
+func wantBusy(t *testing.T, err error, want string) {
+	t.Helper()
+	e, ok := err.(*Error)
+	if !ok {
+		t.Fatalf("error = %T %v, want *broker.Error", err, err)
+	}
+	if e.Code != localpb.ErrorCode_ERROR_CODE_BUSY {
+		t.Fatalf("code = %v, want busy", e.Code)
+	}
+	if e.Message != want {
+		t.Fatalf("message = %q, want %q", e.Message, want)
+	}
+}
+
+// TestCapAnswers checks the sending and receiving descriptions of every cap.
+func TestCapAnswers(t *testing.T) {
+	sending := []struct {
+		cap  offerCap
+		want string
+	}{
+		{capAgentOutgoing, "Not sent: api-worker has too many open file offers"},
+		{capPeerOutgoing, "Not sent: too many open file offers to Broker hostB"},
+		{capAccount, "Not sent: your account has too many open file offers"},
+		{capTotal, "Not sent: this Broker has too many open file offers"},
+	}
+	for _, tc := range sending {
+		if got := sendingCapError(tc.cap, "api-worker", "hostB").Message; got != tc.want {
+			t.Errorf("sendingCapError(%v) = %q, want %q", tc.cap, got, tc.want)
+		}
+	}
+	receiving := []struct {
+		cap  offerCap
+		want string
+	}{
+		{capAgentIncoming, "Not sent: frontend has too many open file offers"},
+		{capSendingBrokerPerAgent, "Not sent: frontend has too many open file offers from your Broker"},
+		{capPeerIncoming, "Not sent: this Broker has too many open file offers from your Broker"},
+		{capAccount, "Not sent: the receiving account has too many open file offers"},
+		{capTotal, "Not sent: this Broker has too many open file offers"},
+	}
+	for _, tc := range receiving {
+		if got := receivingCapError(tc.cap, "frontend").Message; got != tc.want {
+			t.Errorf("receivingCapError(%v) = %q, want %q", tc.cap, got, tc.want)
+		}
+	}
+}
+
+// TestSendFileLocalAgentCap checks REQ-file-transfer-027: a 65th outgoing offer
+// is refused busy with the sending agent's own description.
+func TestSendFileLocalAgentCap(t *testing.T) {
+	f, audit := newFileSendFixture(t)
+	sender := f.addHandTarget("api-worker", newScriptedHandoff())
+	hand := newScriptedHandoff()
+	target := f.addHandTarget("frontend", hand)
+	f.share(sender.ID, "t1")
+	f.share(target.ID, "t1")
+	fillOutgoingEntries(t, f.delivery.deps.Offers, time.Now(), AgentID(sender.ID), f.delivery.accountKey(sender.UID), maxOffersPerAgentDir)
+
+	err := f.sendFile(sender, "frontend@hostA", fullOffer("22222222-2222-4333-8444-555555555555"), fileSendMsgID)
+	wantBusy(t, err, "Not sent: "+sender.Name+" has too many open file offers")
+	if len(hand.FileCalls()) != 0 {
+		t.Fatal("a refused offer reached the target")
+	}
+	if len(audit.Events()) != 0 {
+		t.Fatalf("a busy refusal wrote %d audit records", len(audit.Events()))
+	}
+}
+
+// TestSendFileLocalReceiverIncomingCap checks that the receiving side's 64
+// incoming cap refuses a local offer and releases the sender's outgoing entry.
+func TestSendFileLocalReceiverIncomingCap(t *testing.T) {
+	f, audit := newFileSendFixture(t)
+	sender := f.addHandTarget("api-worker", newScriptedHandoff())
+	hand := newScriptedHandoff()
+	target := f.addHandTarget("frontend", hand)
+	f.share(sender.ID, "t1")
+	f.share(target.ID, "t1")
+
+	now := time.Now()
+	for i := 0; i < maxOffersPerAgentDir; i++ {
+		e := offerEntry{
+			key:          offerKey{side: localOfferSide, sender: sender.ID, offerID: capOfferID(i), dir: incoming},
+			local:        AgentID(target.ID),
+			localAddress: target.Address,
+			accountKey:   f.delivery.accountKey(target.UID),
+			other:        sender.Address,
+			delivery:     "inline",
+			size:         10,
+			state:        offerStateOffered,
+			offeredAt:    now,
+			offersUntil:  now.Add(30 * time.Minute),
+			pairedLocal:  AgentID(sender.ID),
+		}
+		if err := f.delivery.deps.Offers.admit(e, now); err != nil {
+			t.Fatalf("fill incoming %d: %v", i, err)
+		}
+	}
+
+	id := "22222222-2222-4333-8444-555555555555"
+	err := f.sendFile(sender, "frontend@hostA", fullOffer(id), fileSendMsgID)
+	wantBusy(t, err, "Not sent: "+target.Name+" has too many open file offers")
+	if len(hand.FileCalls()) != 0 {
+		t.Fatal("a refused offer reached the target")
+	}
+	if _, ok := f.delivery.deps.Offers.entryFor(AgentID(sender.ID), id); ok {
+		t.Fatal("the sender's outgoing entry survived the receiver's refusal")
+	}
+	if len(audit.Events()) != 0 {
+		t.Fatalf("a busy refusal wrote %d audit records", len(audit.Events()))
+	}
+}
+
+// newPeerFileOfferFixture sends one file offer to a peer whose reply the test
+// supplies.
+func newPeerFileOfferFixture(t *testing.T, reply func(context.Context, peerID, link.Frame) link.Frame) (*sendPeerFixture, agentView, *int) {
+	t.Helper()
+	f := newSendPeerFixture(t, pairing.RoleDialer)
+	f.net.setUp(f.self, f.peer, true)
+	f.delivery.deps.Offers = newOfferTable(
+		func() time.Time { return time.Now() },
+		func() time.Duration { return 5 * time.Minute },
+		func() time.Duration { return 30 * time.Minute },
+		nil,
+		func(offerSide) string { return "direct" },
+	)
+	caller := f.caller("api-worker", "aaaaaa")
+	caller.Address = FormatUnique(caller.Name, caller.Ref, [32]byte(f.self))
+	f.share(caller.ID, "t1")
+	f.member(remoteMember{Name: "frontend", Ref: "bbbbbb"}, "t1")
+	calls := 0
+	f.handle(func(ctx context.Context, p peerID, fr link.Frame) link.Frame {
+		calls++
+		return reply(ctx, p, fr)
+	})
+	return f, caller, &calls
+}
+
+func (f *sendPeerFixture) sendFileOffer(caller agentView, id string) error {
+	now := time.Now()
+	return f.delivery.sendToPeer(context.Background(), peerSend{
+		Caller:    caller,
+		Peer:      f.peer,
+		Addr:      parsedAddress{Name: "frontend", Alias: "hostB"},
+		MessageID: sendPeerMsgID,
+		File:      fullOffer(id),
+		Budget:    sendBudget{Start: now, Deadline: now.Add(f.settings.Send().RequestTimeout)},
+	})
+}
+
+// TestSendFilePeerOutgoingCap checks REQ-file-transfer-112: the sending Broker
+// refuses its agent's 257th offer to one peer, before any request leaves.
+func TestSendFilePeerOutgoingCap(t *testing.T) {
+	f, caller, calls := newPeerFileOfferFixture(t, func(context.Context, peerID, link.Frame) link.Frame {
+		return encodeDeliverResult(nil)
+	})
+	now := time.Now()
+	for i := 0; i < maxOutgoingPerPeerBroker; i++ {
+		e := offerEntry{
+			key:          offerKey{side: offerSide(f.peer.String()), sender: string(capAgentID(i / maxOffersPerAgentDir)), offerID: capOfferID(i), dir: outgoing},
+			local:        capAgentID(i / maxOffersPerAgentDir),
+			localAddress: "other [000000]@f",
+			accountKey:   2,
+			other:        "frontend [bbbbbb]@f",
+			delivery:     "inline",
+			size:         10,
+			state:        offerStateOffered,
+			offeredAt:    now,
+			offersUntil:  now.Add(30 * time.Minute),
+		}
+		if err := f.delivery.deps.Offers.admit(e, now); err != nil {
+			t.Fatalf("fill %d: %v", i, err)
+		}
+	}
+	err := f.sendFileOffer(caller, "22222222-2222-4333-8444-555555555555")
+	wantBusy(t, err, "Not sent: too many open file offers to Broker hostB")
+	if *calls != 0 {
+		t.Fatalf("the peer received %d requests, want 0", *calls)
+	}
+}
+
+// TestSendFileAccountCap checks REQ-file-transfer-113 on the sending Broker: an
+// offer charged to an account at its share is refused.
+func TestSendFileAccountCap(t *testing.T) {
+	f, caller, calls := newPeerFileOfferFixture(t, func(context.Context, peerID, link.Frame) link.Frame {
+		return encodeDeliverResult(nil)
+	})
+	now := time.Now()
+	// 256 offers charged to the caller's empty account, on sides other than the
+	// peer under test.
+	const perSide, perAgent = 4, 16
+	for i := 0; i < maxOffersPerAccount; i++ {
+		e := offerEntry{
+			key:          offerKey{side: capPeerSide(i / (perSide * perAgent)), sender: string(capAgentID(i / perAgent)), offerID: capOfferID(i), dir: outgoing},
+			local:        capAgentID(i / perAgent),
+			localAddress: "other [000000]@f",
+			accountKey:   f.delivery.accountKey(caller.UID),
+			other:        "other [111111]@f",
+			delivery:     "inline",
+			size:         10,
+			state:        offerStateOffered,
+			offeredAt:    now,
+			offersUntil:  now.Add(30 * time.Minute),
+		}
+		if err := f.delivery.deps.Offers.admit(e, now); err != nil {
+			t.Fatalf("fill %d: %v", i, err)
+		}
+	}
+	err := f.sendFileOffer(caller, "22222222-2222-4333-8444-555555555555")
+	wantBusy(t, err, "Not sent: your account has too many open file offers")
+	if *calls != 0 {
+		t.Fatalf("the peer received %d requests, want 0", *calls)
+	}
+}
+
+// TestSendFileCapOrderPeerBeforeAccount checks that an offer meeting both the
+// outgoing cap toward a peer and its account's share is named by the peer.
+func TestSendFileCapOrderPeerBeforeAccount(t *testing.T) {
+	f, caller, calls := newPeerFileOfferFixture(t, func(context.Context, peerID, link.Frame) link.Frame {
+		return encodeDeliverResult(nil)
+	})
+	now := time.Now()
+	key := f.delivery.accountKey(caller.UID)
+	for i := 0; i < maxOutgoingPerPeerBroker; i++ {
+		e := offerEntry{
+			key:          offerKey{side: offerSide(f.peer.String()), sender: string(capAgentID(i / maxOffersPerAgentDir)), offerID: capOfferID(i), dir: outgoing},
+			local:        capAgentID(i / maxOffersPerAgentDir),
+			localAddress: "other [000000]@f",
+			accountKey:   key,
+			other:        "frontend [bbbbbb]@f",
+			delivery:     "inline",
+			size:         10,
+			state:        offerStateOffered,
+			offeredAt:    now,
+			offersUntil:  now.Add(30 * time.Minute),
+		}
+		if err := f.delivery.deps.Offers.admit(e, now); err != nil {
+			t.Fatalf("fill %d: %v", i, err)
+		}
+	}
+	err := f.sendFileOffer(caller, "22222222-2222-4333-8444-555555555555")
+	wantBusy(t, err, "Not sent: too many open file offers to Broker hostB")
+	if *calls != 0 {
+		t.Fatalf("the peer received %d requests, want 0", *calls)
 	}
 }

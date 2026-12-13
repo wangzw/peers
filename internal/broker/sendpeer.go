@@ -115,7 +115,7 @@ func (d *delivery) sendToPeer(ctx context.Context, r peerSend) (err error) {
 				var ferr *fileApplyError
 				// A send to a peer has no local target to lose, so a definite
 				// refusal restores the entry rather than cancelling the transfer.
-				abort, _, finish, ferr = d.prepareFileSend(r.Caller, r.File, r.MessageID, other, offerSide(r.Peer.String()), nil)
+				abort, _, finish, ferr = d.prepareFileSend(r.Caller, r.File, r.MessageID, other, offerSide(r.Peer.String()), nil, alias)
 				if ferr != nil {
 					return ferr.err
 				}
@@ -157,7 +157,7 @@ func (d *delivery) sendToPeer(ctx context.Context, r peerSend) (err error) {
 			if detail == nil {
 				return nil
 			}
-			return d.peerError(r.Peer, alias, detail)
+			return d.peerError(r.Peer, alias, detail, r.File != nil && r.File.GetOffer() != nil)
 		case sent && errors.Is(reqErr, link.ErrLinkDown):
 			everSent = true
 			continue

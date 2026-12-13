@@ -1527,7 +1527,7 @@ func TestReceiveFileThirdAgentResultRefused(t *testing.T) {
 		key:            key,
 		local:          AgentID(target.ID),
 		localAddress:   target.Address,
-		account:        "bob",
+		accountKey:     2,
 		other:          FormatUnique(sender1.Name, sender1.Ref, [32]byte(f.peer)),
 		delivery:       "inline",
 		size:           512,
@@ -1661,7 +1661,7 @@ func TestReceiveFileAcceptFailures(t *testing.T) {
 				key:          key,
 				local:        AgentID(target.ID),
 				localAddress: target.Address,
-				account:      "bob",
+				accountKey:   2,
 				other:        FormatUnique(sender.Name, sender.Ref, [32]byte(f.peer)),
 				delivery:     "inline",
 				size:         512,
@@ -1720,7 +1720,7 @@ func TestReceiveFileDeclineLogsOnce(t *testing.T) {
 				key:          key,
 				local:        AgentID(target.ID),
 				localAddress: target.Address,
-				account:      "bob",
+				accountKey:   2,
 				other:        FormatUnique(sender.Name, sender.Ref, [32]byte(f.peer)),
 				delivery:     "inline",
 				size:         512,
@@ -1851,7 +1851,7 @@ func receivePeerEntry(target agentView, peer peerID, sender remoteMember, id, st
 		key:          offerKey{side: offerSide(peer.String()), sender: target.ID, offerID: id, dir: outgoing},
 		local:        AgentID(target.ID),
 		localAddress: target.Address,
-		account:      "bob",
+		accountKey:   2,
 		other:        FormatUnique(sender.Name, sender.Ref, [32]byte(peer)),
 		delivery:     "inline",
 		size:         512,
@@ -1867,4 +1867,182 @@ func receivePeerEntry(target agentView, peer peerID, sender remoteMember, id, st
 		e.lastToReceiver = now
 	}
 	return e
+}
+
+// admitIncomingOffer admits an incoming entry from side to local for cap tests.
+func admitIncomingOffer(t *testing.T, table *offerTable, now time.Time, side offerSide, local AgentID, accountKey uint32, id string) {
+	t.Helper()
+	e := offerEntry{
+		key:          offerKey{side: side, sender: "sender\x00222222", offerID: id, dir: incoming},
+		local:        local,
+		localAddress: string(local) + " [000000]@f",
+		accountKey:   accountKey,
+		other:        "sender [222222]@f",
+		delivery:     "inline",
+		size:         10,
+		state:        offerStateOffered,
+		offeredAt:    now,
+		offersUntil:  now.Add(30 * time.Minute),
+	}
+	if err := table.admit(e, now); err != nil {
+		t.Fatalf("admit incoming %s: %v", id, err)
+	}
+}
+
+// wantReceiveBusy checks that a delivery reply is the busy code with the given
+// message and that the adapter took nothing.
+func wantReceiveBusy(t *testing.T, reply link.Frame, hand *scriptedHandoff, want string) {
+	t.Helper()
+	detail, err := decodeDeliverResult(reply)
+	if err != nil || detail == nil || detail.GetCode() != localpb.ErrorCode_ERROR_CODE_BUSY {
+		t.Fatalf("reply = %v %v, want busy", detail, err)
+	}
+	if detail.GetMessage() != want {
+		t.Fatalf("message = %q, want %q", detail.GetMessage(), want)
+	}
+	if len(hand.FileCalls()) != 0 {
+		t.Fatal("a refused offer reached the adapter")
+	}
+}
+
+// TestReceiveFileSendingBrokerCap checks REQ-file-transfer-090: the 9th offer
+// from one sending Broker is refused busy, naming the target.
+func TestReceiveFileSendingBrokerCap(t *testing.T) {
+	f, target, hand, audit := newFileReceiveFixture(t)
+	now := time.Now()
+	side := offerSide(f.peer.String())
+	for i := 0; i < maxIncomingPerSendingBroker; i++ {
+		admitIncomingOffer(t, f.d.deps.Offers, now, side, AgentID(target.ID), f.d.accountKey(target.UID), capOfferID(i))
+	}
+	sender := remoteMember{Name: "sender", Ref: "222222"}
+	senderID := "222222" + strings.Repeat("0", 58)
+	offer := fullOffer("22222222-2222-4333-8444-555555555555")
+	frame := f.fileDeliverFrame(t, sender, senderID, target, offer, receiveMsgID)
+	wantReceiveBusy(t, f.d.handleDeliver(context.Background(), f.peer, frame), hand, "Not sent: "+target.Name+" has too many open file offers from your Broker")
+	if len(audit.Events()) != 0 {
+		t.Fatalf("a busy refusal wrote %d audit records", len(audit.Events()))
+	}
+}
+
+// TestReceiveFileAgentIncomingCap checks REQ-file-transfer-027 on the receiving
+// side: an agent's 65th incoming offer is refused busy.
+func TestReceiveFileAgentIncomingCap(t *testing.T) {
+	f, target, hand, audit := newFileReceiveFixture(t)
+	now := time.Now()
+	for i := 0; i < maxOffersPerAgentDir; i++ {
+		admitIncomingOffer(t, f.d.deps.Offers, now, capPeerSide(i/maxIncomingPerSendingBroker), AgentID(target.ID), f.d.accountKey(target.UID), capOfferID(i))
+	}
+	sender := remoteMember{Name: "sender", Ref: "222222"}
+	senderID := "222222" + strings.Repeat("0", 58)
+	offer := fullOffer("22222222-2222-4333-8444-555555555555")
+	frame := f.fileDeliverFrame(t, sender, senderID, target, offer, receiveMsgID)
+	wantReceiveBusy(t, f.d.handleDeliver(context.Background(), f.peer, frame), hand, "Not sent: "+target.Name+" has too many open file offers")
+	if len(audit.Events()) != 0 {
+		t.Fatalf("a busy refusal wrote %d audit records", len(audit.Events()))
+	}
+}
+
+// TestReceiveFileAccountCap checks REQ-file-transfer-113 on the receiving side:
+// an offer charged to an account at its share is refused busy.
+func TestReceiveFileAccountCap(t *testing.T) {
+	f, target, hand, audit := newFileReceiveFixture(t)
+	now := time.Now()
+	agents := []AgentID{AgentID(target.ID)}
+	for i := 0; i < maxIncomingPerSendingBroker-1; i++ {
+		agents = append(agents, capAgentID(i))
+	}
+	sides := maxOffersPerAccount / (len(agents) * maxIncomingPerSendingBroker)
+	n := 0
+	for s := 0; s < sides; s++ {
+		for _, agent := range agents {
+			for i := 0; i < maxIncomingPerSendingBroker; i++ {
+				admitIncomingOffer(t, f.d.deps.Offers, now, capPeerSide(s), agent, f.d.accountKey(target.UID), capOfferID(n))
+				n++
+			}
+		}
+	}
+	if n != maxOffersPerAccount {
+		t.Fatalf("the arrangement admitted %d offers, want %d", n, maxOffersPerAccount)
+	}
+	sender := remoteMember{Name: "sender", Ref: "222222"}
+	senderID := "222222" + strings.Repeat("0", 58)
+	offer := fullOffer("22222222-2222-4333-8444-555555555555")
+	frame := f.fileDeliverFrame(t, sender, senderID, target, offer, receiveMsgID)
+	wantReceiveBusy(t, f.d.handleDeliver(context.Background(), f.peer, frame), hand, "Not sent: the receiving account has too many open file offers")
+	if len(audit.Events()) != 0 {
+		t.Fatalf("a busy refusal wrote %d audit records", len(audit.Events()))
+	}
+}
+
+// fillTotalOutgoing fills the table's total with outgoing offers spread so only
+// the total cap is reached.
+func fillTotalOutgoing(t *testing.T, table *offerTable, now time.Time) {
+	t.Helper()
+	const sides, perSideAgents, perAgent = 16, 4, maxOffersPerAgentDir
+	n := 0
+	for s := 0; s < sides; s++ {
+		for a := 0; a < perSideAgents; a++ {
+			agent := capAgentID(s*perSideAgents + a)
+			accountKey := uint32(s*perSideAgents + a + 1)
+			for i := 0; i < perAgent; i++ {
+				e := offerEntry{
+					key:          offerKey{side: capPeerSide(s), sender: string(agent), offerID: capOfferID(n), dir: outgoing},
+					local:        agent,
+					localAddress: string(agent) + " [000000]@f",
+					accountKey:   accountKey,
+					other:        "other [111111]@f",
+					delivery:     "inline",
+					size:         10,
+					state:        offerStateOffered,
+					offeredAt:    now,
+					offersUntil:  now.Add(30 * time.Minute),
+				}
+				if err := table.admit(e, now); err != nil {
+					t.Fatalf("fill %d: %v", n, err)
+				}
+				n++
+			}
+		}
+	}
+}
+
+// TestReceiveFileTotalCap checks REQ-file-transfer-092 on the receiving side: an
+// offer arriving at a full Broker is refused busy by the receiving path.
+func TestReceiveFileTotalCap(t *testing.T) {
+	f, target, hand, audit := newFileReceiveFixture(t)
+	fillTotalOutgoing(t, f.d.deps.Offers, time.Now())
+	sender := remoteMember{Name: "sender", Ref: "222222"}
+	senderID := "222222" + strings.Repeat("0", 58)
+	offer := fullOffer("22222222-2222-4333-8444-555555555555")
+	frame := f.fileDeliverFrame(t, sender, senderID, target, offer, receiveMsgID)
+	wantReceiveBusy(t, f.d.handleDeliver(context.Background(), f.peer, frame), hand, "Not sent: this Broker has too many open file offers")
+	if len(audit.Events()) != 0 {
+		t.Fatalf("a busy refusal wrote %d audit records", len(audit.Events()))
+	}
+}
+
+// TestReceiveFileCapOrderAgentBeforeSendingBroker checks that an offer meeting
+// both an agent's incoming cap and a sending Broker's cap is named by the agent.
+func TestReceiveFileCapOrderAgentBeforeSendingBroker(t *testing.T) {
+	f, target, hand, _ := newFileReceiveFixture(t)
+	now := time.Now()
+	key := f.d.accountKey(target.UID)
+	n := 0
+	// Seven other sending Brokers fill 56 of the agent's 64 incoming offers.
+	for s := 0; s < maxOffersPerAgentDir/maxIncomingPerSendingBroker-1; s++ {
+		for i := 0; i < maxIncomingPerSendingBroker; i++ {
+			admitIncomingOffer(t, f.d.deps.Offers, now, capPeerSide(s), AgentID(target.ID), key, capOfferID(n))
+			n++
+		}
+	}
+	// The peer under test fills the rest and meets its own 8 cap.
+	for i := 0; i < maxIncomingPerSendingBroker; i++ {
+		admitIncomingOffer(t, f.d.deps.Offers, now, offerSide(f.peer.String()), AgentID(target.ID), key, capOfferID(n))
+		n++
+	}
+	sender := remoteMember{Name: "sender", Ref: "222222"}
+	senderID := "222222" + strings.Repeat("0", 58)
+	offer := fullOffer("22222222-2222-4333-8444-555555555555")
+	frame := f.fileDeliverFrame(t, sender, senderID, target, offer, receiveMsgID)
+	wantReceiveBusy(t, f.d.handleDeliver(context.Background(), f.peer, frame), hand, "Not sent: "+target.Name+" has too many open file offers")
 }

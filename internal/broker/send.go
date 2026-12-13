@@ -410,7 +410,7 @@ func (d *delivery) sendFileLocal(ctx context.Context, caller, target agentView, 
 			"%s is receiving too many messages from your Broker; try again in %d %s", name, secs, unit)
 	}
 
-	abort, cancel, finish, ferr := d.prepareFileSend(caller, file, msgID, target.Address, localOfferSide, &target)
+	abort, cancel, finish, ferr := d.prepareFileSend(caller, file, msgID, target.Address, localOfferSide, &target, "")
 	if ferr != nil {
 		return ferr.err
 	}
@@ -487,8 +487,9 @@ func (d *delivery) checkFileSend(caller agentView, file *localpb.FileMessage) *E
 // prepareFileSend runs the offer table work before a file message leaves: an
 // offer is admitted, and any other kind is moved against the entry it addresses.
 // abort undoes the change when the send fails definitely, and cancel ends the
-// transfer as cancelled when the target is gone.
-func (d *delivery) prepareFileSend(caller agentView, file *localpb.FileMessage, msgID, otherUnique string, otherSide offerSide, localTarget *agentView) (abort, cancel, finish func(), ferr *fileApplyError) {
+// transfer as cancelled when the target is gone. alias names the peer Broker for
+// a send to a peer, and is empty for a local send.
+func (d *delivery) prepareFileSend(caller agentView, file *localpb.FileMessage, msgID, otherUnique string, otherSide offerSide, localTarget *agentView, alias string) (abort, cancel, finish func(), ferr *fileApplyError) {
 	if d.deps.Offers == nil {
 		return nil, nil, nil, &fileApplyError{Member: "offer", err: notSent(localpb.ErrorCode_ERROR_CODE_INTERNAL, "the offer table is not wired")}
 	}
@@ -517,7 +518,7 @@ func (d *delivery) prepareFileSend(caller agentView, file *localpb.FileMessage, 
 			key:          key,
 			local:        AgentID(caller.ID),
 			localAddress: caller.Address,
-			account:      caller.Account,
+			accountKey:   d.accountKey(caller.UID),
 			other:        otherUnique,
 			delivery:     offer.GetDelivery(),
 			size:         offer.GetSize(),
@@ -530,16 +531,13 @@ func (d *delivery) prepareFileSend(caller agentView, file *localpb.FileMessage, 
 			pairedLocal:  targetID,
 			messageID:    msgID,
 		}
-		if aerr := d.deps.Offers.admit(entry, now); aerr != nil {
-			d.auditFileRefused(&caller, nil, localTarget, file.GetOfferId(), "offer_id")
-			return nil, nil, nil, &fileApplyError{Member: "offer_id", err: notSent(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "offer id %s is already held", file.GetOfferId())}
-		}
+		var incoming *offerEntry
 		if localTarget != nil {
-			incoming := offerEntry{
+			ie := offerEntry{
 				key:          inKey,
 				local:        targetID,
 				localAddress: localTarget.Address,
-				account:      localTarget.Account,
+				accountKey:   d.accountKey(localTarget.UID),
 				other:        caller.Address,
 				delivery:     offer.GetDelivery(),
 				size:         offer.GetSize(),
@@ -551,11 +549,23 @@ func (d *delivery) prepareFileSend(caller agentView, file *localpb.FileMessage, 
 				pairedLocal:  AgentID(caller.ID),
 				messageID:    msgID,
 			}
-			if aerr := d.deps.Offers.admit(incoming, now); aerr != nil {
-				d.deps.Offers.discard(key, now)
-				d.auditFileRefused(&caller, nil, localTarget, file.GetOfferId(), "offer_id")
-				return nil, nil, nil, &fileApplyError{Member: "offer_id", err: notSent(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "offer id %s is already held", file.GetOfferId())}
+			incoming = &ie
+		}
+		var aerr error
+		if incoming != nil {
+			aerr = d.deps.Offers.admitPair(entry, *incoming, now)
+		} else {
+			aerr = d.deps.Offers.admit(entry, now)
+		}
+		if aerr != nil {
+			if ce := offerCapOf(aerr); ce != nil {
+				if localTarget != nil && ce.cap.incomingOnly() {
+					return nil, nil, nil, &fileApplyError{err: receivingCapError(ce.cap, localTarget.Name)}
+				}
+				return nil, nil, nil, &fileApplyError{err: sendingCapError(ce.cap, caller.Name, alias)}
 			}
+			d.auditFileRefused(&caller, nil, localTarget, file.GetOfferId(), "offer_id")
+			return nil, nil, nil, &fileApplyError{Member: "offer_id", err: notSent(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "offer id %s is already held", file.GetOfferId())}
 		}
 		return discardEntries, discardEntries, nil, nil
 	}
@@ -581,9 +591,61 @@ func (d *delivery) prepareFileSend(caller agentView, file *localpb.FileMessage, 
 	}
 	if finishRec != nil {
 		f := *finishRec
-		finish = func() { d.deps.Offers.logFinished(f) }
+		finish = func() {
+			d.deps.Offers.completeEnd(pre, paired)
+			d.deps.Offers.logFinished(f)
+		}
 	}
 	return abort, cancel, finish, nil
+}
+
+func offerCapOf(err error) *offerCapError {
+	var ce *offerCapError
+	if errors.As(err, &ce) {
+		return ce
+	}
+	return nil
+}
+
+// accountKey returns the key an offer is charged to, sharing one bucket for
+// accounts with no entry; a failed lookup is charged to that bucket too.
+func (d *delivery) accountKey(uid uint32) uint32 {
+	key, err := accountKeyFor(uid)
+	if err != nil {
+		return unknownAccountKey
+	}
+	return key
+}
+
+// sendingCapError builds the busy answer for a Send refused by a cap, naming
+// only the agent or Broker at its own limit.
+func sendingCapError(cap offerCap, agentName, alias string) *Error {
+	switch cap {
+	case capAgentOutgoing:
+		return notSent(localpb.ErrorCode_ERROR_CODE_BUSY, "%s has too many open file offers", agentName)
+	case capPeerOutgoing:
+		return notSent(localpb.ErrorCode_ERROR_CODE_BUSY, "too many open file offers to Broker %s", alias)
+	case capAccount:
+		return notSent(localpb.ErrorCode_ERROR_CODE_BUSY, "your account has too many open file offers")
+	default:
+		return notSent(localpb.ErrorCode_ERROR_CODE_BUSY, "this Broker has too many open file offers")
+	}
+}
+
+// receivingCapError builds the busy answer for a DeliverRequest refused by a cap.
+func receivingCapError(cap offerCap, targetName string) *Error {
+	switch cap {
+	case capAgentIncoming:
+		return notSent(localpb.ErrorCode_ERROR_CODE_BUSY, "%s has too many open file offers", targetName)
+	case capSendingBrokerPerAgent:
+		return notSent(localpb.ErrorCode_ERROR_CODE_BUSY, "%s has too many open file offers from your Broker", targetName)
+	case capPeerIncoming:
+		return notSent(localpb.ErrorCode_ERROR_CODE_BUSY, "this Broker has too many open file offers from your Broker")
+	case capAccount:
+		return notSent(localpb.ErrorCode_ERROR_CODE_BUSY, "the receiving account has too many open file offers")
+	default:
+		return notSent(localpb.ErrorCode_ERROR_CODE_BUSY, "this Broker has too many open file offers")
+	}
 }
 
 // isDeliveryUnknown reports whether err says the message's fate is unknown.

@@ -919,3 +919,77 @@ func TestSendPeerRefRequiredBareNameNamesTheBroker(t *testing.T) {
 		t.Fatalf("message = %q, want the refusal naming Broker hostB", e.Message)
 	}
 }
+
+// TestSendFilePeerBusyIsKept checks that a busy from the receiving Broker is kept
+// for a file offer and quoted like the other peer errors.
+func TestSendFilePeerBusyIsKept(t *testing.T) {
+	f, caller, calls := newPeerFileOfferFixture(t, func(context.Context, peerID, link.Frame) link.Frame {
+		return encodeDeliverResult(&Error{
+			Code:    localpb.ErrorCode_ERROR_CODE_BUSY,
+			Message: "Not sent: frontend has too many open file offers from your Broker",
+		})
+	})
+	id := "22222222-2222-4333-8444-555555555555"
+	err := f.sendFileOffer(caller, id)
+	wantBusy(t, err, `Not sent: Broker hostB said: "frontend has too many open file offers from your Broker"`)
+	if *calls != 1 {
+		t.Fatalf("the peer received %d requests, want 1", *calls)
+	}
+	if _, ok := f.delivery.deps.Offers.entryFor(AgentID(caller.ID), id); ok {
+		t.Fatal("the outgoing entry survived the receiver's busy refusal")
+	}
+}
+
+// TestSendPeerBusyOnTextIsDeliveryUnknown checks that busy on a non-offer is
+// outside the receiver's set and becomes delivery_unknown.
+func TestSendPeerBusyOnTextIsDeliveryUnknown(t *testing.T) {
+	f := newPeerErrorFixture(t, localpb.ErrorCode_ERROR_CODE_BUSY, "busy text")
+	err := f.send(f.caller("api-worker", "1a2b3c"), "frontend@hostB", "hello")
+	e := requireSendPeerError(t, err)
+	if e.Code != localpb.ErrorCode_ERROR_CODE_DELIVERY_UNKNOWN {
+		t.Fatalf("code = %v, want delivery_unknown", e.Code)
+	}
+}
+
+// TestSendFileAcceptPeerBusyIsDeliveryUnknown checks that busy on an accept, a
+// file message that is not an offer, becomes delivery_unknown.
+func TestSendFileAcceptPeerBusyIsDeliveryUnknown(t *testing.T) {
+	f, caller, calls := newPeerFileOfferFixture(t, func(context.Context, peerID, link.Frame) link.Frame {
+		return encodeDeliverResult(&Error{
+			Code:    localpb.ErrorCode_ERROR_CODE_BUSY,
+			Message: "Not sent: frontend has too many open file offers",
+		})
+	})
+	id := "22222222-2222-4333-8444-555555555555"
+	now := time.Now()
+	entry := offerEntry{
+		key:          offerKey{side: offerSide(f.peer.String()), sender: "sender\x00222222", offerID: id, dir: incoming},
+		local:        AgentID(caller.ID),
+		localAddress: caller.Address,
+		accountKey:   f.delivery.accountKey(caller.UID),
+		other:        FormatUnique("frontend", "bbbbbb", [32]byte(f.peer)),
+		delivery:     "inline",
+		size:         10,
+		state:        offerStateOffered,
+		offeredAt:    now,
+		offersUntil:  now.Add(30 * time.Minute),
+	}
+	if err := f.delivery.deps.Offers.admit(entry, now); err != nil {
+		t.Fatalf("admit the offer: %v", err)
+	}
+	err := f.delivery.sendToPeer(context.Background(), peerSend{
+		Caller:    caller,
+		Peer:      f.peer,
+		Addr:      parsedAddress{Name: "frontend", Alias: "hostB"},
+		MessageID: sendPeerMsgID,
+		File:      acceptMsg(id),
+		Budget:    sendBudget{Start: now, Deadline: now.Add(f.settings.Send().RequestTimeout)},
+	})
+	e := requireSendPeerError(t, err)
+	if e.Code != localpb.ErrorCode_ERROR_CODE_DELIVERY_UNKNOWN {
+		t.Fatalf("code = %v, want delivery_unknown", e.Code)
+	}
+	if *calls != 1 {
+		t.Fatalf("the peer received %d requests, want 1", *calls)
+	}
+}

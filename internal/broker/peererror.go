@@ -11,7 +11,8 @@ import (
 
 // peerDeliveryErrorCodes is the set of error codes a receiving Broker returns
 // from its delivery handler; a code outside it becomes delivery_unknown, so a
-// code the receiver adds must be added here.
+// code the receiver adds must be added here. busy is outside it because only a
+// file offer may be refused for it, which peerError checks separately.
 var peerDeliveryErrorCodes = map[localpb.ErrorCode]bool{
 	localpb.ErrorCode_ERROR_CODE_NOT_FOUND:        true,
 	localpb.ErrorCode_ERROR_CODE_AMBIGUOUS:        true,
@@ -27,11 +28,15 @@ var peerDeliveryErrorCodes = map[localpb.ErrorCode]bool{
 // peerMessageMaxBytes bounds the peer message this Broker quotes so a faulty peer cannot make the error unbounded.
 const peerMessageMaxBytes = 512
 
-func (d *delivery) peerError(peer peerID, alias string, detail *localpb.ErrorDetail) *Error {
+// peerError converts a peer's error result, keeping its code only when the
+// receiver may return it; fileOffer says whether the request that got it carried
+// a file offer, the one case in which busy is kept.
+func (d *delivery) peerError(peer peerID, alias string, detail *localpb.ErrorDetail, fileOffer bool) *Error {
 	origin := peerFingerprintBytes(peer)
 	code := detail.GetCode()
 
-	if !peerDeliveryErrorCodes[code] {
+	recognized := peerDeliveryErrorCodes[code] || (fileOffer && code == localpb.ErrorCode_ERROR_CODE_BUSY)
+	if !recognized {
 		d.logPeerDeliveryErrorUnrecognized(peer, code)
 		return &Error{
 			Code:    localpb.ErrorCode_ERROR_CODE_DELIVERY_UNKNOWN,

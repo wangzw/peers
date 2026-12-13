@@ -288,7 +288,9 @@ func (d *delivery) processFileDeliver(ctx context.Context, peer peerID, req deli
 
 	abort, cancel, finish, ferr := d.prepareIncomingFile(peer, req, target, now)
 	if ferr != nil {
-		d.auditFileRefused(nil, &peer, &target, file.GetOfferId(), ferr.Member)
+		if ferr.err == nil || ferr.err.Code != localpb.ErrorCode_ERROR_CODE_BUSY {
+			d.auditFileRefused(nil, &peer, &target, file.GetOfferId(), ferr.Member)
+		}
 		return errorRecord(ferr.err)
 	}
 
@@ -351,7 +353,7 @@ func (d *delivery) prepareIncomingFile(peer peerID, req deliverRequest, target a
 			key:          key,
 			local:        AgentID(target.ID),
 			localAddress: target.Address,
-			account:      target.Account,
+			accountKey:   d.accountKey(target.UID),
 			other:        FormatUnique(req.SenderName, req.SenderRef, [32]byte(peer)),
 			delivery:     offer.GetDelivery(),
 			size:         offer.GetSize(),
@@ -363,6 +365,9 @@ func (d *delivery) prepareIncomingFile(peer peerID, req deliverRequest, target a
 			messageID:    req.MessageID,
 		}
 		if aerr := d.deps.Offers.admit(entry, now); aerr != nil {
+			if ce := offerCapOf(aerr); ce != nil {
+				return nil, nil, nil, &fileApplyError{err: receivingCapError(ce.cap, target.Name)}
+			}
 			return nil, nil, nil, &fileApplyError{Member: "offer_id", err: notSent(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "offer id %s is already held", file.GetOfferId())}
 		}
 		discard := func() { d.deps.Offers.discard(key, d.now()) }
@@ -388,7 +393,10 @@ func (d *delivery) prepareIncomingFile(peer peerID, req deliverRequest, target a
 	}
 	if finishRec != nil {
 		f := *finishRec
-		finish = func() { d.deps.Offers.logFinished(f) }
+		finish = func() {
+			d.deps.Offers.completeEnd(pre, paired)
+			d.deps.Offers.logFinished(f)
+		}
 	}
 	return abort, cancel, finish, nil
 }
