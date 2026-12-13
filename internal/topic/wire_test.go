@@ -42,14 +42,40 @@ func TestStatusMapping(t *testing.T) {
 func TestMemberNameLengthLimit(t *testing.T) {
 	at := strings.Repeat("a", MaxMemberNameBytes)
 	over := strings.Repeat("a", MaxMemberNameBytes+1)
-	if !validMemberEntry(Member{Name: at, Ref: "abcdef"}) {
+	if !validMemberEntry(Member{Name: at, Ref: "abcdef", ID: wireID("abcdef")}) {
 		t.Errorf("a %d-byte name was rejected", MaxMemberNameBytes)
 	}
-	if validMemberEntry(Member{Name: over, Ref: "abcdef"}) {
+	if validMemberEntry(Member{Name: over, Ref: "abcdef", ID: wireID("abcdef")}) {
 		t.Errorf("a %d-byte name was kept", MaxMemberNameBytes+1)
 	}
-	if validMemberEntry(Member{Name: "ok", Ref: "abcdef", PrevName: over}) {
+	if validMemberEntry(Member{Name: "ok", Ref: "abcdef", ID: wireID("abcdef"), PrevName: over}) {
 		t.Errorf("a %d-byte previous name was kept", MaxMemberNameBytes+1)
+	}
+}
+
+// TestValidMemberID checks the full-ID rule: 64 lowercase hex digits beginning
+// with the entry's disambiguator.
+func TestValidMemberID(t *testing.T) {
+	const ref = "abcdef"
+	good := string(testAgentID(ref))
+	cases := []struct {
+		name string
+		id   string
+		ok   bool
+	}{
+		{"conforming", good, true},
+		{"missing", "", false},
+		{"short", ref, false},
+		{"long", good + "0", false},
+		{"uppercase-prefix", strings.ToUpper(good), false},
+		{"uppercase-tail", ref + strings.Repeat("A", 58), false},
+		{"nonhex", ref + strings.Repeat("g", 58), false},
+		{"other-ref", string(testAgentID("123456")), false},
+	}
+	for _, c := range cases {
+		if got := validMemberID(c.id, ref); got != c.ok {
+			t.Errorf("%s: validMemberID(%q, %q) = %v, want %v", c.name, c.id, ref, got, c.ok)
+		}
 	}
 }
 
@@ -57,8 +83,8 @@ func TestMemberNameLengthLimit(t *testing.T) {
 // wire form unchanged.
 func TestMemberRoundTrip(t *testing.T) {
 	members := []Member{
-		{Name: "api-worker", Ref: "abc123", Status: "busy", PrevName: "api-v1", Account: "bob", RefRequired: true},
-		{Name: "frontend", Ref: "def456", Status: "idle"},
+		{Name: "api-worker", Ref: "abc123", Status: "busy", PrevName: "api-v1", Account: "bob", RefRequired: true, ID: "abc123def456"},
+		{Name: "frontend", Ref: "def456", Status: "idle", ID: "def456abc123"},
 	}
 	for _, m := range members {
 		if got := memberFromWire(memberToWire(m)); got != m {
@@ -208,8 +234,8 @@ func TestMemberAccountAndRefRequiredAcrossBrokers(t *testing.T) {
 	a := wlNewEndpoint(t, fakeLinkFingerprint(1))
 	b := wlNewEndpoint(t, fakeLinkFingerprint(2))
 
-	alpha := AgentID("alpha")
-	charlie := AgentID("charlie")
+	alpha := testAgentID("aa0001")
+	charlie := testAgentID("c10002")
 
 	a.r.AgentChanged(alpha, Member{
 		Name:        "worker",
@@ -231,6 +257,7 @@ func TestMemberAccountAndRefRequiredAcrossBrokers(t *testing.T) {
 		Status:      "idle",
 		Account:     "bob",
 		RefRequired: true,
+		ID:          string(alpha),
 	}})
 
 	a.l.clearSent(b.l.self)
@@ -251,6 +278,7 @@ func TestMemberAccountAndRefRequiredAcrossBrokers(t *testing.T) {
 		Ref:     "aa0001",
 		Status:  "idle",
 		Account: "bob",
+		ID:      string(alpha),
 	}})
 }
 
@@ -272,13 +300,13 @@ func TestAccountValidated(t *testing.T) {
 	atLimit := strings.Repeat("b", MaxMemberNameBytes)
 	tooLong := strings.Repeat("a", MaxMemberNameBytes+1)
 	fl.inject(p, topicpb.KindRoster, &topicpb.Roster{Digest: d1[:], Members: []*topicpb.Member{
-		{Name: "with-account", Ref: "bbbbbb", Account: "bob"},
-		{Name: "at-limit", Ref: "cccccc", Account: atLimit},
-		{Name: "empty-account", Ref: "dddddd"},
-		{Name: "too-long", Ref: "eeeeee", Account: tooLong},
-		{Name: "with-control", Ref: "ffffff", Account: "bo\nb"},
-		{Name: "with-space", Ref: "111111", Account: "bo b"},
-		{Name: "with-at", Ref: "222222", Account: "a@b"},
+		{Name: "with-account", Ref: "bbbbbb", Id: wireID("bbbbbb"), Account: "bob"},
+		{Name: "at-limit", Ref: "cccccc", Id: wireID("cccccc"), Account: atLimit},
+		{Name: "empty-account", Ref: "dddddd", Id: wireID("dddddd")},
+		{Name: "too-long", Ref: "eeeeee", Id: wireID("eeeeee"), Account: tooLong},
+		{Name: "with-control", Ref: "ffffff", Id: wireID("ffffff"), Account: "bo\nb"},
+		{Name: "with-space", Ref: "111111", Id: wireID("111111"), Account: "bo b"},
+		{Name: "with-at", Ref: "222222", Id: wireID("222222"), Account: "a@b"},
 	}})
 	flushAll(t, fl)
 

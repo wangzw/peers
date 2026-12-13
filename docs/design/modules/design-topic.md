@@ -44,7 +44,8 @@ func (r *Registry) TopicsOf(agent AgentID) []string
 
 // AgentChanged is called by broker when a local agent's name, previous name,
 // disambiguator, status, account name or "must carry the disambiguator" changes; an
-// empty previous name means none, or the retention period has passed.
+// empty previous name means none, or the retention period has passed. m.ID is
+// ignored: the stored entry's ID is always agent's own AgentID.
 func (r *Registry) AgentChanged(agent AgentID, m Member)
 
 // Visible decides whether a local agent and another agent are visible, and returns the
@@ -89,7 +90,7 @@ type Transport interface {
 
 `ErrTopicLimit` means `Join` would make the topics with local members exceed 512, or the topic's local members exceed 4096; an agent already in the topic joining again is still an idempotent success. The cap of 512 makes the local `TopicDigests` far smaller than the 4096 items a peer accepts, and the frames one membership change fans out to one link are bounded; the member cap uses the same constant as the receive side's `maxInboundMembers`. A system Broker subdivides the budget of these 512 topics by account, at most 128 per account, see [design-broker.md](design-broker.md). `broker` maps `ErrTopicLimit` to `quota_exceeded`.
 
-`AgentChanged` also introduces an agent: broker calls it once after an agent registers and before its first `Join`. For an agent not introduced, `Join` returns `ErrUnknownAgent`, `Leave` returns success, and `LeaveAll` does nothing; `LeaveAll` also deletes that agent's information.
+`AgentChanged` also introduces an agent: broker calls it once after an agent registers and before its first `Join`. For an agent not introduced, `Join` returns `ErrUnknownAgent`, `Leave` returns success, and `LeaveAll` does nothing; `LeaveAll` also deletes that agent's information. The `Member.ID` a caller passes is ignored: the stored entry's `ID` is always the `AgentID` the agent is keyed by, so no caller can publish another agent's ID.
 
 `Visible` decides whether a local agent and another agent are visible. When `other` is a local agent it is decided by the literal roster conditions, and `other.ID` equal to `local` is allowed; whether sending to oneself is allowed is decided by broker. `VisibleAgents` excludes the caller itself, local agents first in ascending identifier order and then remote agents in ascending order of peer fingerprint and then disambiguator; the same remote agent appearing in several shared topics is merged into one entry, with `Shared` giving every shared topic.
 
@@ -204,6 +205,8 @@ An inbound frame is dropped in the following situations, and logged:
 - After applying a `RosterDelta` frame, the entries under that digest exceed 4096: the whole frame is dropped, the previous state unchanged, recording `topic.frame_dropped` with reason `roster_full`.
 - After applying a `Roster` or `RosterDelta` frame, the peer's entries under all shared digests together exceed 16384: the whole frame is dropped, the previous state unchanged, recording `topic.frame_dropped` with reason `peer_roster_full`.
 
+Requiring the full ID in a member entry keeps `linkpb.ProtocolVersion` unchanged. Adding a field is a compatible change, so a link between this release and an earlier one is still established; what differs is what each side keeps. An earlier Broker ignores the added field and accepts this release's entries, so it lists this release's agents, while this release drops the earlier Broker's entries, which carry no ID, under the rule above, so it lists none of the earlier Broker's agents and a send to one fails as `not_found`. A message the earlier Broker sends to an agent of this release is refused with `not_visible` by this release's Broker, which holds no entry for the sender. The version therefore stays the same although each end's entries are unusable at the other: this is a deliberate exception to [architecture](../architecture.md)'s rule that only a change of meaning of an existing field raises the version, and it is why both Brokers of a pair must be upgraded together.
+
 The 16384-per-link cumulative cap is a known limitation of fail-closed: once a frame would push the peer above the cap and is dropped, the members in that frame do not appear before the link is rebuilt, and unsubscribing and re-entering the intersection does not restore them; the link itself stays connected, the peer's other rosters and delivery are unaffected, and after rebuilding it restarts from `TopicDigests` and a new `Roster`.
 
 Whether to modify is decided after computing the resulting count, so a dropped frame leaves no change. When `SendLatest` or `SendLatestKey` fails, the state is not changed and it is not retried: `ErrFrameTooLarge` records Warn `topic.frame_too_large` with fields the peer fingerprint, the kind and the frame size; another failure records debug. The link then receives a teardown notification, and after rebuilding it starts over from `TopicDigests`.
@@ -248,4 +251,4 @@ The source of the peer roster is an extension point, reserved for interoperation
 | Member name limit taken from `envelope.MaxNameBytes` | Implemented | `internal/topic/wire.go` (`MaxMemberNameBytes`) |
 | Retained roster of a reconnecting peer | Implemented | `internal/topic/retain.go` (`retainedRoster`, `retainLocked`, `enforceRetainedCapLocked`, `reconcileRetainedLocked`), `internal/topic/registry.go` (`Registry.onUp`, `Registry.onDown`, `Registry.DiscardRetained`) |
 | Roster readiness on a link | Implemented | `internal/topic/state.go` (`peerState.ready`), `internal/topic/peer.go` (`peerState.checkRosterReady`), `internal/topic/registry.go` (`Registry.RosterReady`) |
-| The agent's full ID in member entries and its check | Not implemented | — |
+| The agent's full ID in member entries and its check | Implemented | `internal/topic/wire.go` (`memberToWire`, `memberFromWire`, `validMemberEntry`), `internal/topic/local.go` (`localTable.setInfo`), `internal/topic/publish.go` (`Registry.AgentChanged`) |

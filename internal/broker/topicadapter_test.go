@@ -267,7 +267,7 @@ func TestTopicTableForwardsRosterReadyAndDiscard(t *testing.T) {
 	tr.inject(peer, topicpb.KindTopicDigests, &topicpb.TopicDigests{Digests: [][]byte{d1[:]}})
 	tr.inject(peer, topicpb.KindRoster, &topicpb.Roster{
 		Digest:  d1[:],
-		Members: []*topicpb.Member{{Name: "frontend", Ref: "bbbbbb", Status: 1}},
+		Members: []*topicpb.Member{{Name: "frontend", Ref: "bbbbbb", Status: 1, Id: "bbbbbb" + strings.Repeat("0", 58)}},
 	})
 	tr.down(peer)
 

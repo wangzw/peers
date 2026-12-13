@@ -148,12 +148,14 @@ func TestTopicAssemblerRetainsRosterOnDown(t *testing.T) {
 	}
 	remoteReg := topic.New(remote, topic.Options{Logger: quietLogger(), Self: remotePeers.Fingerprint()})
 
-	deps.Topics.AgentChanged("ours-agent", Member{Name: "ours-agent", Ref: "1a2b3c", Status: "idle"})
-	if err := deps.Topics.Join("ours-agent", "t1"); err != nil {
+	ourID := AgentID("1a2b3c" + strings.Repeat("0", 58))
+	remoteID := topic.AgentID("2b3c4d" + strings.Repeat("0", 58))
+	deps.Topics.AgentChanged(ourID, Member{Name: "ours-agent", Ref: "1a2b3c", Status: "idle"})
+	if err := deps.Topics.Join(ourID, "t1"); err != nil {
 		t.Fatalf("Join(ours-agent, t1): %v", err)
 	}
-	remoteReg.AgentChanged(topic.AgentID("remote-agent"), topic.Member{Name: "remote-agent", Ref: "2b3c4d", Status: "idle"})
-	if err := remoteReg.Join(topic.AgentID("remote-agent"), "t1"); err != nil {
+	remoteReg.AgentChanged(remoteID, topic.Member{Name: "remote-agent", Ref: "2b3c4d", Status: "idle"})
+	if err := remoteReg.Join(remoteID, "t1"); err != nil {
 		t.Fatalf("remote Join: %v", err)
 	}
 

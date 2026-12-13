@@ -66,6 +66,7 @@ type fakePeerWireMember struct {
 	Name   string `json:"name"`
 	Ref    string `json:"ref"`
 	Status string `json:"status"`
+	ID     string `json:"id,omitempty"`
 }
 
 type fakePeerEvent struct {

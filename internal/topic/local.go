@@ -8,6 +8,9 @@ const (
 )
 
 func (lt *localTable) setInfo(id AgentID, m Member) (old Member, existed bool) {
+	// The ID is the key the member is stored under, whatever the caller passed,
+	// so no caller can publish another agent's ID.
+	m.ID = string(id)
 	a := lt.agents[id]
 	if a == nil {
 		lt.agents[id] = &localAgent{info: m, topics: map[string]struct{}{}}

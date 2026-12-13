@@ -152,8 +152,8 @@ func TestMembersReflectInfo(t *testing.T) {
 
 	got := lt.members("t1")
 	want := []Member{
-		{Name: "frontend", Ref: "ra"},
-		{Name: "api-worker", Ref: "rb"},
+		{Name: "frontend", Ref: "ra", ID: "b"},
+		{Name: "api-worker", Ref: "rb", ID: "a"},
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("members(t1) = %+v, want %+v (ascending by Ref)", got, want)
@@ -169,8 +169,8 @@ func TestMembersReflectInfo(t *testing.T) {
 
 	got = lt.members("t1")
 	want = []Member{
-		{Name: "frontend", Ref: "ra"},
-		{Name: "api-v2", Ref: "rb", Status: "busy", PrevName: "api-worker"},
+		{Name: "frontend", Ref: "ra", ID: "b"},
+		{Name: "api-v2", Ref: "rb", Status: "busy", PrevName: "api-worker", ID: "a"},
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("members(t1) after setInfo = %+v, want %+v", got, want)

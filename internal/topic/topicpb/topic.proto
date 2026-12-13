@@ -31,6 +31,9 @@ message Member {
   // ref_required says the publisher requires this member to be addressed by
   // its disambiguator, so a bare name must not select it.
   bool ref_required = 6;
+  // id is the agent's full ID: the AgentID of the publishing Broker, 64
+  // lowercase hex digits beginning with ref. It never changes for one agent.
+  string id = 7;
 }
 
 message MemberKey {

@@ -19,6 +19,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -382,7 +383,7 @@ func (t *topicFrames) sendRoster(l *link.Link, digest string, members []wireMemb
 	}
 	msg := &topicpb.Roster{Digest: d, Members: make([]*topicpb.Member, len(members))}
 	for i, m := range members {
-		msg.Members[i] = &topicpb.Member{Name: m.Name, Ref: m.Ref, Status: statusFromName(m.Status)}
+		msg.Members[i] = &topicpb.Member{Name: m.Name, Ref: m.Ref, Status: statusFromName(m.Status), Id: m.wireID()}
 	}
 	payload, err := proto.Marshal(msg)
 	if err != nil {
@@ -416,10 +417,10 @@ func (t *topicFrames) sendRosterDelta(l *link.Link, self pairing.Fingerprint, cm
 	added := make([]*topicpb.Member, 0, cmd.Count+len(cmd.Extra))
 	for i := 0; i < cmd.Count; i++ {
 		ref := fmt.Sprintf("%06x", cmd.RefBase+i)
-		added = append(added, &topicpb.Member{Name: cmd.NamePrefix + ref, Ref: ref})
+		added = append(added, &topicpb.Member{Name: cmd.NamePrefix + ref, Ref: ref, Id: memberID(ref)})
 	}
 	for _, m := range cmd.Extra {
-		added = append(added, &topicpb.Member{Name: m.Name, Ref: m.Ref, Status: statusFromName(m.Status)})
+		added = append(added, &topicpb.Member{Name: m.Name, Ref: m.Ref, Status: statusFromName(m.Status), Id: m.wireID()})
 	}
 	msg := &topicpb.RosterDelta{Digest: d[:], Added: added}
 	payload, err := proto.Marshal(msg)
@@ -483,6 +484,25 @@ type wireMember struct {
 	Name   string `json:"name"`
 	Ref    string `json:"ref"`
 	Status string `json:"status"`
+	ID     string `json:"id,omitempty"`
+}
+
+// memberID returns a conforming full agent ID for ref: 64 lowercase hex digits
+// beginning with ref. A test that wants a non-conforming entry sets id itself.
+func memberID(ref string) string {
+	if len(ref) >= 64 {
+		return ref[:64]
+	}
+	return ref + strings.Repeat("0", 64-len(ref))
+}
+
+// wireID returns m's ID when it set one, otherwise a conforming ID derived from
+// m.Ref.
+func (m wireMember) wireID() string {
+	if m.ID != "" {
+		return m.ID
+	}
+	return memberID(m.Ref)
 }
 
 func main() {
