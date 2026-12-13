@@ -242,3 +242,128 @@ func TestListenServesWithoutTesting(t *testing.T) {
 		t.Fatalf("joined topics = %v, want [t1]", resp.GetJoinedTopics())
 	}
 }
+
+// TestFileTransferHandlersAnswer checks that the file-transfer unary handlers
+// answer when set and are recorded, and that the Transfer handler serves the
+// stream the client opened.
+func TestFileTransferHandlersAnswer(t *testing.T) {
+	t.Parallel()
+	path := SocketPath(t)
+	seen := make(chan *localpb.TransferUp, 1)
+	s := Start(t, path, Handlers{
+		GetFilePolicy: func(context.Context, *localpb.FilePolicyRequest) (*localpb.FilePolicy, error) {
+			return &localpb.FilePolicy{ReceiveQuotaMib: 7}, nil
+		},
+		ReportFileEvent: func(context.Context, *localpb.FileEventRequest) (*localpb.FileEventResponse, error) {
+			return &localpb.FileEventResponse{}, nil
+		},
+		Transfer: func(stream localpb.Local_TransferServer) error {
+			up, err := stream.Recv()
+			if err != nil {
+				return err
+			}
+			seen <- up
+			if err := stream.Send(&localpb.TransferDown{Msg: &localpb.TransferDown_Opened{
+				Opened: &localpb.TransferOpened{Path: localpb.TransferPath_TRANSFER_PATH_DIRECT},
+			}}); err != nil {
+				return err
+			}
+			return stream.Send(&localpb.TransferDown{Msg: &localpb.TransferDown_Record{Record: []byte("hi")}})
+		},
+	})
+	client := localpb.NewLocalClient(dial(t, path))
+	ctx, cancel := waitContext(t)
+	defer cancel()
+
+	policy, err := client.GetFilePolicy(ctx, &localpb.FilePolicyRequest{AgentId: "a"})
+	if err != nil {
+		t.Fatalf("GetFilePolicy: %v", err)
+	}
+	if policy.GetReceiveQuotaMib() != 7 {
+		t.Fatalf("policy quota = %d, want 7", policy.GetReceiveQuotaMib())
+	}
+	if _, err := client.ReportFileEvent(ctx, &localpb.FileEventRequest{AgentId: "a"}); err != nil {
+		t.Fatalf("ReportFileEvent: %v", err)
+	}
+
+	stream, err := client.Transfer(ctx)
+	if err != nil {
+		t.Fatalf("Transfer: %v", err)
+	}
+	if err := stream.Send(&localpb.TransferUp{Msg: &localpb.TransferUp_Open{
+		Open: &localpb.TransferOpen{AgentId: "a", OfferId: "o", PeerAddress: "p"},
+	}}); err != nil {
+		t.Fatalf("Transfer Send: %v", err)
+	}
+	down, err := stream.Recv()
+	if err != nil {
+		t.Fatalf("Transfer Recv opened: %v", err)
+	}
+	if got := down.GetOpened().GetPath(); got != localpb.TransferPath_TRANSFER_PATH_DIRECT {
+		t.Fatalf("opened path = %v, want DIRECT", got)
+	}
+	rec, err := stream.Recv()
+	if err != nil {
+		t.Fatalf("Transfer Recv record: %v", err)
+	}
+	if got := string(rec.GetRecord()); got != "hi" {
+		t.Fatalf("record = %q, want %q", got, "hi")
+	}
+	if up := <-seen; up.GetOpen().GetOfferId() != "o" {
+		t.Fatalf("handler saw %v, want the offer o", up)
+	}
+
+	var methods []string
+	for _, call := range s.Calls() {
+		methods = append(methods, call.Method)
+	}
+	for _, want := range []string{"GetFilePolicy", "ReportFileEvent"} {
+		found := false
+		for _, m := range methods {
+			if m == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("Calls = %v, want a %s entry", methods, want)
+		}
+	}
+}
+
+// TestUnsetFileTransferCallsAnswerUnimplemented checks that the three calls
+// answer peerstest's unimplemented error when their handler is nil.
+func TestUnsetFileTransferCallsAnswerUnimplemented(t *testing.T) {
+	t.Parallel()
+	path := SocketPath(t)
+	Start(t, path, Handlers{})
+	client := localpb.NewLocalClient(dial(t, path))
+	ctx, cancel := waitContext(t)
+	defer cancel()
+
+	if _, err := client.GetFilePolicy(ctx, &localpb.FilePolicyRequest{AgentId: "a"}); !isUnimplemented(err, "GetFilePolicy") {
+		t.Errorf("GetFilePolicy: %v", err)
+	}
+	if _, err := client.ReportFileEvent(ctx, &localpb.FileEventRequest{AgentId: "a"}); !isUnimplemented(err, "ReportFileEvent") {
+		t.Errorf("ReportFileEvent: %v", err)
+	}
+
+	stream, err := client.Transfer(ctx)
+	if err != nil {
+		t.Fatalf("Transfer: %v", err)
+	}
+	_ = stream.Send(&localpb.TransferUp{Msg: &localpb.TransferUp_Open{
+		Open: &localpb.TransferOpen{AgentId: "a", OfferId: "o"},
+	}})
+	if _, err := stream.Recv(); !isUnimplemented(err, "Transfer") {
+		t.Errorf("Transfer: %v", err)
+	}
+}
+
+// isUnimplemented reports whether err is Unimplemented carrying the method.
+func isUnimplemented(err error, method string) bool {
+	st, ok := status.FromError(err)
+	if !ok || st.Code() != codes.Unimplemented {
+		return false
+	}
+	return st.Message() == "peerstest: "+method+" not implemented"
+}

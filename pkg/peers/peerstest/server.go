@@ -49,6 +49,12 @@ type Handlers struct {
 	UpdateStatus func(context.Context, *localpb.UpdateStatusRequest) (*localpb.UpdateStatusResponse, error)
 	// Audit serves Audit.
 	Audit func(*localpb.AuditRequest, localpb.Local_AuditServer) error
+	// Transfer serves Transfer.
+	Transfer func(localpb.Local_TransferServer) error
+	// GetFilePolicy answers GetFilePolicy.
+	GetFilePolicy func(context.Context, *localpb.FilePolicyRequest) (*localpb.FilePolicy, error)
+	// ReportFileEvent answers ReportFileEvent.
+	ReportFileEvent func(context.Context, *localpb.FileEventRequest) (*localpb.FileEventResponse, error)
 }
 
 // AdminHandlers returns handlers for the six Broker administration RPCs, each
@@ -376,4 +382,27 @@ func (svc *service) Audit(req *localpb.AuditRequest, stream localpb.Local_AuditS
 		return h(req, stream)
 	}
 	return unimplemented("Audit")
+}
+
+func (svc *service) Transfer(stream localpb.Local_TransferServer) error {
+	if h := svc.s.handlers.Transfer; h != nil {
+		return h(stream)
+	}
+	return unimplemented("Transfer")
+}
+
+func (svc *service) GetFilePolicy(ctx context.Context, req *localpb.FilePolicyRequest) (*localpb.FilePolicy, error) {
+	svc.s.record("GetFilePolicy", req)
+	if h := svc.s.handlers.GetFilePolicy; h != nil {
+		return h(ctx, req)
+	}
+	return nil, unimplemented("GetFilePolicy")
+}
+
+func (svc *service) ReportFileEvent(ctx context.Context, req *localpb.FileEventRequest) (*localpb.FileEventResponse, error) {
+	svc.s.record("ReportFileEvent", req)
+	if h := svc.s.handlers.ReportFileEvent; h != nil {
+		return h(ctx, req)
+	}
+	return nil, unimplemented("ReportFileEvent")
 }
