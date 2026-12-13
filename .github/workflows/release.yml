@@ -8,9 +8,9 @@ on:
 # The goreleaser job creates the GitHub release as a draft, and publish-release
 # turns it into a published release only after every registry upload job
 # succeeded, so those two jobs need contents: write. publish-pypi uploads to the
-# Python Package Index with trusted publishing, so it needs id-token: write and
-# only contents: read. Every other job, and the workflow default, gets read
-# only.
+# Python Package Index and publish-npm to the npm registry, both with trusted
+# publishing, so each needs id-token: write and only contents: read. Every other
+# job, and the workflow default, gets read only.
 permissions:
   contents: read
 
@@ -115,11 +115,240 @@ jobs:
           path: ${{ runner.temp }}/dist/*
           if-no-files-found: error
 
+  # Build the addon on a native runner for each supported platform and hand each
+  # prebuild to sdk-node-pack as one artifact. The addon is built once against
+  # the Node.js 22 headers, so it loads on every supported Node.js release.
+  sdk-addon:
+    runs-on: ${{ matrix.os }}
+    needs: release-check
+    if: needs.release-check.outputs.release == 'true'
+    permissions:
+      contents: read
+    strategy:
+      # One platform's build must not hide the other platforms' results.
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            platform: linux
+            arch: x64
+          - os: ubuntu-22.04-arm
+            platform: linux
+            arch: arm64
+          - os: macos-15
+            platform: darwin
+            arch: arm64
+          - os: macos-15-intel
+            platform: darwin
+            arch: x64
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          # The exact Node.js 22 patch the conformance image pins for the build.
+          node-version: "22.24.0"
+          # setup-node enables an automatic package-manager cache; the release
+          # restores none.
+          package-manager-cache: false
+      - name: Install the SDK's development dependencies
+        working-directory: sdk/typescript
+        run: npm ci --ignore-scripts
+      - name: Build the addon against the Node.js headers
+        working-directory: sdk/typescript
+        run: |
+          set -euo pipefail
+          nodedir="$(node -p "require('node:path').resolve(process.execPath,'../../')")"
+          npm_config_nodedir="$nodedir" npm run build:addon
+      - name: Check the Linux addon needs no glibc newer than 2.35
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          addon="sdk/typescript/prebuilds/${{ matrix.platform }}-${{ matrix.arch }}/peers.node"
+          if [ ! -f "$addon" ]; then
+            echo "::error::no $addon was built" >&2
+            exit 1
+          fi
+          highest="$(objdump -T "$addon" | { grep -o 'GLIBC_[0-9][0-9.]*' || true; } | sed 's/^GLIBC_//' | sort -Vu | tail -n1)"
+          if [ -n "$highest" ] && [ "$(printf '%s\n' 2.35 "$highest" | sort -Vu | tail -n1)" != "2.35" ]; then
+            echo "::error::$addon requires GLIBC_$highest, newer than the 2.35 the supported Linux distributions carry" >&2
+            exit 1
+          fi
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: sdk-addon-${{ matrix.platform }}-${{ matrix.arch }}
+          path: sdk/typescript/prebuilds/${{ matrix.platform }}-${{ matrix.arch }}/peers.node
+          if-no-files-found: error
+
+  # Assemble the four prebuilds into one tarball carrying the release's version,
+  # check the tarball, and hand it to sdk-verify and publish-npm.
+  sdk-node-pack:
+    runs-on: ubuntu-24.04
+    needs: [release-check, sdk-addon]
+    if: needs.release-check.outputs.release == 'true'
+    permissions:
+      contents: read
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          # The exact Node.js 22 patch the conformance image pins for the build.
+          node-version: "22.24.0"
+          package-manager-cache: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: "1.27.5"
+          # make sdk-version and check-sdk-artifacts run from source; the release
+          # restores no cache.
+          cache: false
+      - name: Download the Linux x64 prebuild
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sdk-addon-linux-x64
+          path: sdk/typescript/prebuilds/linux-x64
+      - name: Download the Linux arm64 prebuild
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sdk-addon-linux-arm64
+          path: sdk/typescript/prebuilds/linux-arm64
+      - name: Download the macOS arm64 prebuild
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sdk-addon-darwin-arm64
+          path: sdk/typescript/prebuilds/darwin-arm64
+      - name: Download the macOS x64 prebuild
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sdk-addon-darwin-x64
+          path: sdk/typescript/prebuilds/darwin-x64
+      - name: Install the SDK's development dependencies
+        working-directory: sdk/typescript
+        env:
+          # This job's own cache, filled here and reused by the offline install
+          # below; no cache is restored from another run.
+          npm_config_cache: ${{ runner.temp }}/npm-cache
+        run: npm ci --ignore-scripts
+      - name: Build the package
+        working-directory: sdk/typescript
+        run: npm run build
+      - name: Write the release version into the SDK version files
+        run: make sdk-version VERSION="$GITHUB_REF_NAME"
+      - name: Pack the tarball
+        working-directory: sdk/typescript
+        run: npm pack
+      - name: Check the tarball's prebuilds and version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          tarball="sdk/typescript/wangzw-peers-$version.tgz"
+          if [ ! -f "$tarball" ]; then
+            echo "::error::npm pack wrote no $tarball; it wrote:" >&2
+            ls -l sdk/typescript/*.tgz >&2 || true
+            exit 1
+          fi
+          want=$'darwin-arm64/peers.node\ndarwin-x64/peers.node\nlinux-arm64/peers.node\nlinux-x64/peers.node'
+          got="$(tar -tzf "$tarball" | sed -n 's#^package/prebuilds/##p' | sort)"
+          if [ "$got" != "$want" ]; then
+            echo "::error::$tarball must hold exactly the four prebuilds, but holds these prebuild entries:" >&2
+            printf '%s\n' "$got" >&2
+            exit 1
+          fi
+          got_version="$(tar -xzOf "$tarball" package/package.json | node -p 'JSON.parse(require("fs").readFileSync(0,"utf8")).version')"
+          if [ "$got_version" != "$version" ]; then
+            echo "::error::$tarball's package.json version is $got_version, want $version" >&2
+            exit 1
+          fi
+      # npm publish --provenance is rejected when the packed manifest's
+      # repository.url does not name this source repository, and the tarball is
+      # packed from the tag, so catching it here saves a release tag.
+      - name: Check the tarball's repository field
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          tarball="sdk/typescript/wangzw-peers-$version.tgz"
+          manifest="$RUNNER_TEMP/ts-package.json"
+          tar -xzOf "$tarball" package/package.json > "$manifest"
+          got="$(node -e '
+          const pkg = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+          const field = pkg.repository;
+          const raw = typeof field === "string" ? field : field && field.url;
+          if (!raw) {
+            console.error("package/package.json carries no repository.url");
+            process.exit(1);
+          }
+          let url = raw.trim().replace(/^git\+/, "");
+          if (url.startsWith("git://")) url = "https://" + url.slice("git://".length);
+          process.stdout.write(url.replace(/\.git$/, "").replace(/\/+$/, ""));
+          ' "$manifest")"
+          if [ "$got" != "https://github.com/wangzw/peers" ]; then
+            echo "::error::$tarball's package.json repository.url normalises to $got, want https://github.com/wangzw/peers" >&2
+            exit 1
+          fi
+      - name: Check the tarball for test hooks
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          go run ./scripts/check-sdk-artifacts "sdk/typescript/wangzw-peers-$version.tgz"
+      - name: Install the tarball offline and load its prebuild
+        shell: bash
+        env:
+          # The cache npm ci filled holds the locked tarballs but no
+          # packuments, so npm cannot resolve the tarball's dependencies in an
+          # empty directory. Start from the development tree's node_modules,
+          # as the conformance build does, and let npm prune it to the
+          # tarball's runtime dependencies offline.
+          npm_config_cache: ${{ runner.temp }}/npm-cache
+          npm_config_offline: "true"
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          tarball="$PWD/sdk/typescript/wangzw-peers-$version.tgz"
+          dir="$RUNNER_TEMP/ts-install-check"
+          mkdir -p "$dir"
+          printf '{"name":"ts-install-check","private":true}\n' > "$dir/package.json"
+          cp -a sdk/typescript/node_modules "$dir/node_modules"
+          npm install --prefix "$dir" --ignore-scripts --no-audit --no-fund "$tarball"
+          node -e '
+          const path = require("node:path");
+          const fs = require("node:fs");
+          const req = require("node:module").createRequire(path.join(process.argv[1], "node_modules", "@wangzw", "peers", "package.json"));
+          const gypBuild = req("node-gyp-build");
+          const pkg = path.join(process.argv[1], "node_modules", "@wangzw", "peers");
+          gypBuild(pkg);
+          const got = gypBuild.path(pkg);
+          const want = path.join(pkg, "prebuilds", process.platform + "-" + process.arch, "peers.node");
+          if (got !== want) {
+            console.error("the installed package loaded its addon from " + got + ", want the prebuild " + want);
+            process.exit(1);
+          }
+          if (fs.existsSync(path.join(pkg, "build"))) {
+            console.error("the installed package holds a build directory beside the prebuild");
+            process.exit(1);
+          }
+          console.log("loaded the prebuild " + path.relative(pkg, got));
+          ' "$dir"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: sdk-node
+          path: sdk/typescript/wangzw-peers-*.tgz
+          if-no-files-found: error
+
   # Install the built wheel on every supported platform and run the conformance
-  # suite against a Broker built from the tagged checkout.
+  # suite against a Broker built from the tagged checkout, then install the
+  # TypeScript tarball and run its scenarios on every supported platform and
+  # Node.js line.
   sdk-verify:
     runs-on: ${{ matrix.os }}
-    needs: [release-check, sdk-python-build]
+    needs: [release-check, sdk-python-build, sdk-node-pack]
     if: needs.release-check.outputs.release == 'true'
     permissions:
       contents: read
@@ -128,11 +357,13 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-22.04, ubuntu-22.04-arm, macos-15, macos-15-intel]
-    # The container-mode suite, the slowest part, took 242 s with a cold image
-    # and 197 s on a warm one (Makefile, test-conformance). Setup, the
-    # wheelhouse download and the version check add about 150 s, and one
-    # stalled action download is 282 s as measured; 20 minutes leaves room.
-    timeout-minutes: 20
+    # The container-mode suite, the slowest part, took 363.6 s with a warm
+    # image in a local run of 2026-12-13 (Makefile, test-conformance) with the
+    # Go, Python and TypeScript entries. Setup, the wheelhouse and version checks add
+    # about 150 s, one stalled action download is 282 s as measured, and the
+    # TypeScript entries add a driver build and their scenarios on two Node.js
+    # lines, plus a second host-mode run on macOS; 45 minutes leaves room.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -149,11 +380,23 @@ jobs:
           # than 3.11.9, so the macOS runners take that prebuilt patch instead
           # of compiling CPython from source.
           python-version: ${{ startsWith(matrix.os, 'macos') && '3.11.9' || '3.11.18' }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          # The exact Node.js 22 patch the conformance image pins. The container
+          # mode runs its own Node.js 22 and 24 inside the image; this one
+          # checks the tarball's exported version and runs the macOS host mode.
+          node-version: "22.24.0"
+          package-manager-cache: false
       - name: Download the built packages
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: sdk-python
           path: ${{ runner.temp }}/sdk-python
+      - name: Download the TypeScript tarball
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sdk-node
+          path: ${{ runner.temp }}/sdk-node
       # The wheel's own version is what a program reads, so install it from a
       # wheelhouse filled from the lock file: the same pinned set the suite's
       # host mode uses, and a resolution that cannot drift with PyPI.
@@ -179,14 +422,43 @@ jobs:
             echo "::error::the installed wheel reports peers.__version__ $got, want $version" >&2
             exit 1
           fi
-      - name: Run the conformance suite with the built wheel
+      - name: Install the TypeScript tarball and check its exported version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          tarball="$RUNNER_TEMP/sdk-node/wangzw-peers-$version.tgz"
+          dir="$RUNNER_TEMP/ts-version-check"
+          mkdir -p "$dir"
+          printf '{"name":"ts-version-check","private":true}\n' > "$dir/package.json"
+          npm install --prefix "$dir" --ignore-scripts --no-audit --no-fund "$tarball"
+          got="$(node --input-type=module -e '
+          const { pathToFileURL } = await import("node:url");
+          const mod = await import(pathToFileURL(process.argv[1]).href);
+          process.stdout.write(mod.version);
+          ' "$dir/node_modules/@wangzw/peers/dist/index.js")"
+          if [ "$got" != "$version" ]; then
+            echo "::error::the installed package reports version $got, want $version" >&2
+            exit 1
+          fi
+      # The host mode installs the TypeScript SDK's locked packages with
+      # npm ci --offline, so its cache must be filled first.
+      - name: Fill the npm cache for the macOS host mode
+        if: runner.os == 'macOS'
+        shell: bash
+        run: make sdk-deps
+      - name: Run the conformance suite with the built packages
         shell: bash
         run: |
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
           wheel="$RUNNER_TEMP/sdk-python/peers_sdk-$version-py3-none-any.whl"
+          tarball="$RUNNER_TEMP/sdk-node/wangzw-peers-$version.tgz"
           # The Linux runners run the suite in its container mode, macOS in the
           # host mode; the suite builds the Broker from this checkout either way.
+          # The container mode runs the TypeScript scenarios on its own Node.js
+          # 22 and 24; the macOS first run uses Node.js 22 and the second adds
+          # Node.js 24.
           if [ "$(uname -s)" = Darwin ]; then
             mode=host
           else
@@ -194,8 +466,27 @@ jobs:
           fi
           make test-conformance \
             CONFORMANCE_MODE="$mode" \
-            CONFORMANCE_LANGUAGES=go,python \
-            CONFORMANCE_PYTHON_WHEEL="$wheel"
+            CONFORMANCE_LANGUAGES=go,python,typescript \
+            CONFORMANCE_PYTHON_WHEEL="$wheel" \
+            CONFORMANCE_TYPESCRIPT_TARBALL="$tarball"
+      - name: Switch to Node.js 24 for the second TypeScript run
+        if: runner.os == 'macOS'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          # The exact Node.js 24 patch the conformance image pins.
+          node-version: "24.24.0"
+          package-manager-cache: false
+      - name: Run the TypeScript conformance suite on Node.js 24
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          tarball="$RUNNER_TEMP/sdk-node/wangzw-peers-$version.tgz"
+          make test-conformance \
+            CONFORMANCE_MODE=host \
+            CONFORMANCE_LANGUAGES=typescript \
+            CONFORMANCE_TYPESCRIPT_TARBALL="$tarball"
 
   goreleaser:
     runs-on: ubuntu-24.04
@@ -270,19 +561,85 @@ jobs:
           packages-dir: dist/
           skip-existing: true
 
+  # Publish the checked tarball to the npm registry through trusted publishing
+  # with provenance, only after the GitHub release exists as a draft. The source
+  # tree keeps the placeholder version; this job's artifact holds the build with
+  # the tag's version. A version the registry already has is not published
+  # again, so a rerun is safe.
+  publish-npm:
+    runs-on: ubuntu-24.04
+    needs: [release-check, goreleaser, sdk-node-pack]
+    if: ${{ !cancelled() && needs.release-check.result == 'success' && needs.release-check.outputs.release == 'true' && needs.goreleaser.result == 'success' && needs.sdk-node-pack.result == 'success' }}
+    environment: npm
+    permissions:
+      # Trusted publishing exchanges this job's OIDC token for a publish token;
+      # the job reads only the tarball artifact, so it makes no checkout.
+      id-token: write
+      contents: read
+    timeout-minutes: 15
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          # The exact Node.js 24 patch the conformance image pins; its npm is
+          # the one that publishes.
+          node-version: "24.24.0"
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - name: Check npm supports trusted publishing
+        shell: bash
+        run: |
+          set -euo pipefail
+          got="$(npm --version)"
+          if [ "$(printf '%s\n' 11.5.1 "$got" | sort -V | head -n1)" != "11.5.1" ]; then
+            echo "::error::npm $got is older than 11.5.1, the first release with trusted publishing" >&2
+            exit 1
+          fi
+      - name: Download the checked tarball
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sdk-node
+          path: dist
+      - name: Publish the tarball unless the version exists
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          tarball="$PWD/dist/wangzw-peers-$version.tgz"
+          if [ ! -f "$tarball" ]; then
+            echo "::error::the sdk-node artifact holds no wangzw-peers-$version.tgz; it holds:" >&2
+            ls -l dist >&2 || true
+            exit 1
+          fi
+          # Only the registry's E404 says the version is absent; every other
+          # lookup failure stops the job instead of publishing blind.
+          set +e
+          output="$(npm view "@wangzw/peers@$version" version --json --registry=https://registry.npmjs.org 2>&1)"
+          status=$?
+          set -e
+          if [ "$status" -eq 0 ]; then
+            echo "@wangzw/peers@$version is already published; nothing to do"
+            exit 0
+          fi
+          if ! printf '%s\n' "$output" | grep -q 'E404'; then
+            echo "::error::the registry lookup for @wangzw/peers@$version failed with status $status and no E404:" >&2
+            printf '%s\n' "$output" >&2
+            exit 1
+          fi
+          npm publish "$tarball" --provenance --access public --registry=https://registry.npmjs.org
+
   # Publish the draft the goreleaser job created, as the last job of the run.
-  # Every registry upload job of the run must succeed first: publish-pypi, now
-  # and any job later added beside it. On a prerelease tag those jobs do not
-  # run, and the draft is published the same way with no upload. A failed
-  # upload leaves the draft in place, so the release is never public before the
-  # registries have the packages and the website keeps the previous release as
-  # its default; rerunning the failed jobs finishes the run.
+  # Every registry upload job of the run must succeed first: publish-pypi and
+  # publish-npm, now and any job later added beside them. On a prerelease tag
+  # those jobs do not run, and the draft is published the same way with no
+  # upload. A failed upload leaves the draft in place, so the release is never
+  # public before the registries have the packages and the website keeps the
+  # previous release as its default; rerunning the failed jobs finishes the run.
   publish-release:
     runs-on: ubuntu-24.04
-    needs: [release-check, goreleaser, publish-pypi]
+    needs: [release-check, goreleaser, publish-pypi, publish-npm]
     permissions:
       contents: write
-    if: ${{ !cancelled() && needs.release-check.result == 'success' && needs.goreleaser.result == 'success' && (needs.publish-pypi.result == 'success' || (needs.release-check.outputs.release != 'true' && needs.publish-pypi.result == 'skipped')) }}
+    if: ${{ !cancelled() && needs.release-check.result == 'success' && needs.goreleaser.result == 'success' && (needs.publish-pypi.result == 'success' || (needs.release-check.outputs.release != 'true' && needs.publish-pypi.result == 'skipped')) && (needs.publish-npm.result == 'success' || (needs.release-check.outputs.release != 'true' && needs.publish-npm.result == 'skipped')) }}
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       # The job makes no checkout, so gh cannot read the repository from a git

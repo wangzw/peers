@@ -241,7 +241,11 @@ Each agent has one promise queue for its store calls, which run one at a time. A
 
 ### Building and Publishing
 
-A release builds the addon on a native runner for each supported platform, packs one tarball from the tagged commit with the prebuilds and the release's version, checks that no file in it contains the string `PEERS_TEST_`, installs the tarball on each platform and runs the conformance suite's scenarios against a Broker built from the same commit, and only after the GitHub release exists publishes it to the npm registry through trusted publishing with provenance ([REF-npm-trusted-publishing](../../../references.md)). A version that already exists in the registry is not published again, so the publishing job can run again. A prerelease tag builds and publishes no TypeScript SDK.
+A release builds the addon on a native runner for each supported platform, `linux-x64`, `linux-arm64`, `darwin-x64` and `darwin-arm64`; each Linux build must require no glibc newer than 2.35. The four prebuilds go into one tarball packed from the tagged commit after `make sdk-version` writes the release's version into `package.json`; packing fails unless the tarball holds exactly the four `prebuilds/<platform>-<arch>/peers.node` files, its `package.json` version is the release's `X.Y.Z`, and no file contains the string `PEERS_TEST_`. An install of the packed tarball must load its addon from `prebuilds/<platform>-<arch>/peers.node` through `node-gyp-build` and hold no `build/`, so the packed package is the prebuilt one and not a local build.
+
+The release installs the tarball on each of the four platforms and runs the conformance suite's scenarios against a Broker built from the same commit: the Linux platforms in the suite's container mode, which runs every TypeScript scenario on Node.js 22 and 24, the macOS platforms in its host mode, first on Node.js 22 and again on Node.js 24 for the TypeScript scenarios. Each platform also installs the tarball and requires the package's exported `version` to be the release's `X.Y.Z`.
+
+Only after the goreleaser job has created the GitHub release as a draft does the release publish the tarball to the npm registry through trusted publishing with provenance ([REF-npm-trusted-publishing](../../../references.md)). A version that already exists in the registry is not published again, so the publishing job can run again. The draft is published only after every registry upload job of the run has succeeded, PyPI and npm alike, so the website and the latest-release lookups see a release only when its packages are on the registries; a failed upload leaves the draft in place and rerunning the failed jobs finishes the run. A prerelease tag builds and publishes no TypeScript SDK.
 
 ## Error and Failure Semantics
 
@@ -272,4 +276,4 @@ Node runs the SDK on one thread; the addon's connect is the only work on another
 | Name rule and its generated tables | Implemented | `sdk/typescript/src/names.ts` `checkName`; `sdk/typescript/src/unicodeTables.ts` `unicodeVersion` |
 | Generated code and `make gen-check` | Implemented | `sdk/typescript/src/gen/pkg/peers/localpb/local_pb.ts`; `Makefile` `_gen` |
 | `@wangzw/peers/testing` | Implemented | `sdk/typescript/src/testing.ts` `FakeBroker` |
-| Distribution and publishing | Not implemented | |
+| Distribution and publishing | Implemented | `sdk/typescript/package.json`; `.github/workflows/release.yml` `sdk-addon`, `sdk-node-pack`, `sdk-verify`, `publish-npm`, `publish-release` |

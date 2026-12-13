@@ -16,5 +16,5 @@ The SDK is the adapter runtime a program outside this repository uses to become 
 | Sub-module | Status |
 |---|---|
 | [sdk-python](design-sdk-python.md) | Implemented |
-| [sdk-typescript](design-sdk-typescript.md) | Partially implemented |
+| [sdk-typescript](design-sdk-typescript.md) | Implemented |
 | [sdk-conformance](design-sdk-conformance.md) | Not implemented |
