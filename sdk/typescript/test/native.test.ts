@@ -2,14 +2,20 @@ import { execFileSync, spawn } from "node:child_process";
 import {
   chmodSync,
   closeSync,
+  constants,
+  fstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
+  readFileSync,
+  realpathSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createServer, type Server } from "node:net";
-import { tmpdir } from "node:os";
+import { constants as osConstants, tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 
@@ -17,7 +23,10 @@ import {
   accountLockHeld,
   connectChecked,
   descriptorCloseOnExec,
+  fileFunctions,
   loadNative,
+  nativeFileFunctions,
+  type FileFunctions,
   type NativeAddon,
 } from "../src/native.js";
 
@@ -217,6 +226,13 @@ it("never reports the account lock held for a symbolic link", () => {
   expect(accountLockHeld(link, effectiveUid())).toBe(false);
 });
 
+function files(): FileFunctions {
+  if (nativeFileFunctions === undefined) {
+    throw new Error("the loaded addon has no file functions");
+  }
+  return nativeFileFunctions;
+}
+
 const addon: NativeAddon = {
   connectChecked() {},
   accountLockHeld() {
@@ -263,4 +279,352 @@ it("reports a missing addon with the platform and architecture", () => {
       },
     }),
   ).toThrow(/linux-arm64/);
+});
+
+function openDir(dir: string): number {
+  return openSync(dir, constants.O_RDONLY | constants.O_DIRECTORY);
+}
+
+function errnoOf(call: () => unknown): string {
+  try {
+    call();
+  } catch (error) {
+    return (error as { code?: string }).code ?? "";
+  }
+  return "";
+}
+
+it("creates a file exclusively with mode 0600 and a close-on-exec descriptor", () => {
+  const dir = workDir();
+  const dirFd = openDir(dir);
+  let fd = -1;
+  try {
+    fd = files().openatCreate(dirFd, "new");
+    expect(fstatSync(fd).mode & 0o777).toBe(0o600);
+    expect(descriptorCloseOnExec(fd)).toBe(true);
+    expect(errnoOf(() => files().openatCreate(dirFd, "new"))).toBe("EEXIST");
+    symlinkSync(join(dir, "new"), join(dir, "link"));
+    expect(errnoOf(() => files().openatCreate(dirFd, "link"))).toBe("EEXIST");
+  } finally {
+    if (fd >= 0) {
+      closeSync(fd);
+    }
+    closeSync(dirFd);
+  }
+});
+
+it("opens a directory without following a link, creating it with mode 0700 only when asked", () => {
+  const dir = workDir();
+  const dirFd = openDir(dir);
+  const opened: number[] = [];
+  try {
+    expect(errnoOf(() => files().openDirNoFollow(dirFd, "child", false))).toBe("ENOENT");
+    opened.push(files().openDirNoFollow(dirFd, "child", true));
+    expect(statSync(join(dir, "child")).mode & 0o777).toBe(0o700);
+    expect(descriptorCloseOnExec(opened[0] ?? -1)).toBe(true);
+    opened.push(files().openDirNoFollow(dirFd, "child", true));
+    symlinkSync(join(dir, "child"), join(dir, "child-link"));
+    // Linux reports ENOTDIR and macOS ELOOP for a link under O_NOFOLLOW|O_DIRECTORY.
+    expect(["ELOOP", "ENOTDIR"]).toContain(
+      errnoOf(() => files().openDirNoFollow(dirFd, "child-link", false)),
+    );
+  } finally {
+    for (const fd of opened) {
+      closeSync(fd);
+    }
+    closeSync(dirFd);
+  }
+});
+
+it("returns the real path of a descriptor", () => {
+  const dir = workDir();
+  const file = join(dir, "target");
+  writeFileSync(file, "x");
+  const link = join(dir, "target-link");
+  symlinkSync(file, link);
+  const fd = openSync(link, constants.O_RDONLY);
+  try {
+    expect(files().descriptorPath(fd)).toEqual(Buffer.from(realpathSync(file)));
+  } finally {
+    closeSync(fd);
+  }
+});
+
+it("links and renames without replacing an existing name, and unlinks", () => {
+  const dir = workDir();
+  const dirFd = openDir(dir);
+  try {
+    writeFileSync(join(dir, "a"), "content");
+    expect(() => files().linkatNoReplace(dirFd, "a", "b")).not.toThrow();
+    expect(readFileSync(join(dir, "b"), "utf8")).toBe("content");
+    expect(errnoOf(() => files().linkatNoReplace(dirFd, "a", "b"))).toBe("EEXIST");
+    expect(errnoOf(() => files().renameNoReplace(dirFd, "a", "b"))).toBe("EEXIST");
+    expect(() => files().renameNoReplace(dirFd, "a", "c")).not.toThrow();
+    expect(readFileSync(join(dir, "c"), "utf8")).toBe("content");
+    expect(() => files().unlinkat(dirFd, "c")).not.toThrow();
+    expect(errnoOf(() => statSync(join(dir, "c")))).toBe("ENOENT");
+  } finally {
+    closeSync(dirFd);
+  }
+});
+
+it("reports the file system type as a number on Linux and a string on macOS", () => {
+  const dir = workDir();
+  const fd = openDir(dir);
+  try {
+    const type = files().fstatfsType(fd);
+    if (process.platform === "darwin") {
+      expect(typeof type).toBe("string");
+    } else {
+      expect(typeof type).toBe("number");
+    }
+  } finally {
+    closeSync(fd);
+  }
+});
+
+it("allocates disk blocks for a file", () => {
+  const dir = workDir();
+  const dirFd = openDir(dir);
+  const fd = files().openatCreate(dirFd, "alloc");
+  try {
+    expect(() => files().fallocate(fd, 0, 1 << 20)).not.toThrow();
+    if (process.platform === "linux") {
+      expect(fstatSync(fd).blocks * 512).toBeGreaterThanOrEqual(1 << 20);
+    }
+  } finally {
+    closeSync(fd);
+    closeSync(dirFd);
+  }
+});
+
+it("reports a non-blocking lock held by another descriptor as false", () => {
+  const dir = workDir();
+  const file = join(dir, "lock");
+  writeFileSync(file, "");
+  const first = openSync(file, constants.O_RDWR);
+  const second = openSync(file, constants.O_RDWR);
+  try {
+    expect(files().flock(first, true, true)).toBe(true);
+    expect(files().flock(second, true, true)).toBe(false);
+    closeSync(first);
+    expect(files().flock(second, true, true)).toBe(true);
+  } finally {
+    closeSync(second);
+  }
+});
+
+function grantOtherAccountWrite(dir: string): boolean {
+  try {
+    if (process.platform === "darwin") {
+      execFileSync("chmod", ["+a", "daemon allow write,add_file,add_subdirectory,delete_child", dir], {
+        stdio: "ignore",
+      });
+    } else {
+      execFileSync("setfacl", ["-m", "u:1:rwx", dir], { stdio: "ignore" });
+    }
+    return true;
+  } catch (error) {
+    if ((error as { code?: string }).code === "ENOENT") {
+      return false;
+    }
+    throw error;
+  }
+}
+
+it("reports whether an ACL lets another account write to a directory", (ctx) => {
+  const dir = workDir();
+  const fd = openDir(dir);
+  try {
+    expect(files().aclGrantsOthersWrite(fd)).toBe(false);
+    if (!grantOtherAccountWrite(dir)) {
+      ctx.skip("setfacl (Linux) or chmod +a (macOS) is not available");
+      return;
+    }
+    expect(files().aclGrantsOthersWrite(fd)).toBe(true);
+  } finally {
+    closeSync(fd);
+  }
+});
+
+it("refuses a negative, fractional or unsafe byte range and a name with NUL", () => {
+  const dir = workDir();
+  const dirFd = openDir(dir);
+  const fd = files().openatCreate(dirFd, "range");
+  try {
+    expect(() => files().fallocate(fd, -1, 10)).toThrow();
+    expect(() => files().fallocate(fd, 0, 1.5)).toThrow();
+    expect(() => files().fallocate(fd, 0, 2 ** 53)).toThrow();
+    expect(() => files().fallocate(fd, Number.NaN, 1)).toThrow();
+    expect(() => files().fallocate(fd, 0, 0)).not.toThrow();
+    expect(() => files().openatCreate(dirFd, "a\u0000b")).toThrow(/NUL/);
+  } finally {
+    closeSync(fd);
+    closeSync(dirFd);
+  }
+});
+
+it.skipIf(process.platform !== "darwin")(
+  "judges an extended ACL's allow entries by the owner and the permissions",
+  () => {
+    const cases: [string, boolean][] = [
+      ["everyone allow add_file", true],
+      ["everyone allow add_subdirectory", true],
+      ["everyone allow delete_child", true],
+      ["everyone allow writesecurity", true],
+      ["everyone allow write,file_inherit,only_inherit", true],
+      ["everyone deny add_file", false],
+      [`${userInfo().username} allow add_file`, false],
+    ];
+    for (const [entry, refused] of cases) {
+      const dir = workDir();
+      execFileSync("chmod", ["+a", entry, dir], { stdio: "ignore" });
+      const fd = openDir(dir);
+      try {
+        expect(files().aclGrantsOthersWrite(fd)).toBe(refused);
+      } finally {
+        closeSync(fd);
+      }
+    }
+    const dir = workDir();
+    const fd = openDir(dir);
+    try {
+      expect(files().aclGrantsOthersWrite(fd)).toBe(false);
+    } finally {
+      closeSync(fd);
+    }
+  },
+);
+
+it("returns the account name of a uid and an empty string for an unused uid", () => {
+  expect(files().getpwuidName(effectiveUid())).toEqual(Buffer.from(userInfo().username));
+  // macOS's nobody is 0xfffffffe, so choose a uid neither platform assigns.
+  expect(files().getpwuidName(4_000_000_000)).toEqual(Buffer.alloc(0));
+  expect(() => files().getpwuidName(Number.NaN)).toThrow();
+});
+
+it("stats a name in a directory without following a link", () => {
+  const dir = workDir();
+  const content = Buffer.from("data");
+  writeFileSync(join(dir, "file"), content);
+  symlinkSync(join(dir, "file"), join(dir, "link"));
+  const dirFd = openDir(dir);
+  try {
+    const named = files().fstatatNoFollow(dirFd, "file");
+    const fd = openSync(join(dir, "file"), constants.O_RDONLY);
+    try {
+      const status = fstatSync(fd, { bigint: true });
+      expect(named.dev).toBe(status.dev);
+      expect(named.ino).toBe(status.ino);
+    } finally {
+      closeSync(fd);
+    }
+    expect(named.mode & 0o170000).toBe(0o100000);
+    expect(files().fstatatNoFollow(dirFd, "link").mode & 0o170000).toBe(0o120000);
+    expect(errnoOf(() => files().fstatatNoFollow(dirFd, "missing"))).toBe("ENOENT");
+  } finally {
+    closeSync(dirFd);
+  }
+});
+
+it("opens and lists a directory's entries through its descriptor", () => {
+  const dir = workDir();
+  writeFileSync(join(dir, "file"), "data");
+  symlinkSync(join(dir, "file"), join(dir, "link"));
+  const dirFd = openDir(dir);
+  try {
+    const entries = files().listDir(dirFd);
+    const names = entries.map((entry) => entry.name.toString("utf8"));
+    expect(names).toEqual(expect.arrayContaining(["file", "link"]));
+    const listed = new Map(entries.map((entry) => [entry.name.toString("utf8"), entry]));
+    expect(listed.get("file")?.size).toBe(4n);
+    expect((listed.get("link")?.mode ?? 0) & 0o170000).toBe(0o120000);
+
+    const fd = files().openatRead(dirFd, "file");
+    expect(descriptorCloseOnExec(fd)).toBe(true);
+    closeSync(fd);
+    expect(errnoOf(() => files().openatRead(dirFd, "missing"))).toBe("ENOENT");
+  } finally {
+    closeSync(dirFd);
+  }
+});
+
+it("attaches the numeric errno to an addon error", () => {
+  const dir = workDir();
+  const dirFd = openDir(dir);
+  try {
+    const fd = files().openatCreate(dirFd, "x");
+    closeSync(fd);
+    let error: unknown;
+    try {
+      files().openatCreate(dirFd, "x");
+    } catch (caught) {
+      error = caught;
+    }
+    expect((error as { errno?: number }).errno).toBe(-osConstants.errno.EEXIST);
+  } finally {
+    closeSync(dirFd);
+  }
+});
+
+it("returns the C library's text for an errno", () => {
+  expect(files().strerror(osConstants.errno.ELOOP)).toBe("Too many levels of symbolic links");
+  expect(files().strerror(osConstants.errno.ENOENT)).toBe("No such file or directory");
+  expect(files().strerror(osConstants.errno.EWOULDBLOCK)).toBe(
+    "Resource temporarily unavailable",
+  );
+});
+
+it("reports the bytes available on the descriptor's volume", () => {
+  const dir = workDir();
+  const dirFd = openDir(dir);
+  try {
+    expect(files().statfsAvailable(dirFd)).toBeGreaterThan(0);
+  } finally {
+    closeSync(dirFd);
+  }
+});
+
+it("reports whether the directory's volume is case-sensitive", () => {
+  const dir = workDir();
+  const dirFd = openDir(dir);
+  try {
+    const sensitive = files().isCaseSensitive(dirFd);
+    expect(typeof sensitive).toBe("boolean");
+    if (process.platform === "linux") {
+      expect(sensitive).toBe(true);
+    }
+  } finally {
+    closeSync(dirFd);
+  }
+});
+
+it("returns the file functions of a complete addon and undefined for an incomplete one", () => {
+  const complete = files();
+  expect(fileFunctions(complete)).toBe(complete);
+  const all = (): Partial<FileFunctions> => ({
+    openatCreate: complete.openatCreate,
+    openDirNoFollow: complete.openDirNoFollow,
+    descriptorPath: complete.descriptorPath,
+    linkatNoReplace: complete.linkatNoReplace,
+    unlinkat: complete.unlinkat,
+    renameNoReplace: complete.renameNoReplace,
+    fstatfsType: complete.fstatfsType,
+    fallocate: complete.fallocate,
+    flock: complete.flock,
+    aclGrantsOthersWrite: complete.aclGrantsOthersWrite,
+    getpwuidName: complete.getpwuidName,
+    fstatatNoFollow: complete.fstatatNoFollow,
+    isCaseSensitive: complete.isCaseSensitive,
+    openatRead: complete.openatRead,
+    listDir: complete.listDir,
+    statfsAvailable: complete.statfsAvailable,
+    strerror: complete.strerror,
+  });
+  for (const key of Object.keys(all())) {
+    const partial = all();
+    delete partial[key as keyof FileFunctions];
+    expect(fileFunctions(partial)).toBeUndefined();
+  }
+  expect(fileFunctions({})).toBeUndefined();
 });
