@@ -6,6 +6,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/wangzw/peers/pkg/relay/relayproto"
 )
 
 const (
@@ -130,6 +132,7 @@ func (c closeCause) Error() string { return c.String() }
 type sideInfo struct {
 	dialerUser   string
 	targetUser   string
+	purpose      relayproto.Purpose
 	idleTimeout  func() time.Duration
 	pingInterval time.Duration
 	frameTimeout time.Duration

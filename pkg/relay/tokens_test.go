@@ -31,8 +31,8 @@ func TestTokenRoundTrip(t *testing.T) {
 	if parsed.dialID != dialID {
 		t.Fatalf("dial id = %q, want %q", parsed.dialID, dialID)
 	}
-	if parsed.purpose != tokenDialer {
-		t.Fatalf("purpose = %d, want dialer", parsed.purpose)
+	if parsed.side != tokenDialer {
+		t.Fatalf("side = %d, want dialer", parsed.side)
 	}
 	if !parsed.expiry.Equal(expiry) {
 		t.Fatalf("expiry = %v, want %v", parsed.expiry, expiry)

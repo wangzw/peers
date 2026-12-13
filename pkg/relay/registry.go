@@ -494,6 +494,7 @@ type dialResult struct {
 type dial struct {
 	id            string
 	rendezvousID  string
+	purpose       relayproto.Purpose
 	dialerUser    string
 	dialerKeyID   string
 	dialerKeyHash [32]byte
@@ -556,10 +557,19 @@ func (c *reqContext) handleDials() {
 		c.refuse(relayproto.CodeBadRendezvousID, relayproto.ErrorObject{Message: "the body could not be read"})
 		return
 	}
-	var req relayproto.DialRequest
+	var req struct {
+		RendezvousID string          `json:"rendezvous_id"`
+		Purpose      json.RawMessage `json:"purpose"`
+	}
 	if err := json.Unmarshal(body, &req); err != nil || !relayproto.ValidRendezvousID(req.RendezvousID) {
 		c.noteRefusal(relayproto.CodeBadRendezvousID, "", "", "")
 		c.refuse(relayproto.CodeBadRendezvousID, relayproto.ErrorObject{Message: "the rendezvous id is missing or of the wrong form"})
+		return
+	}
+	var purpose relayproto.Purpose
+	if len(req.Purpose) == 0 || json.Unmarshal(req.Purpose, &purpose) != nil || !relayproto.ValidPurpose(purpose) {
+		c.noteRefusal(relayproto.CodeBadRequest, "", "", "")
+		c.refuse(relayproto.CodeBadRequest, relayproto.ErrorObject{Message: "the purpose is missing or is not link or file"})
 		return
 	}
 	cfg := c.s.config()
@@ -587,6 +597,7 @@ func (c *reqContext) handleDials() {
 	d := &dial{
 		id:            id,
 		rendezvousID:  req.RendezvousID,
+		purpose:       purpose,
 		dialerUser:    c.user,
 		dialerKeyID:   c.keyID,
 		dialerKeyHash: c.keyHash,
@@ -616,6 +627,7 @@ func (c *reqContext) handleDials() {
 		DialerTag:   d.dialerTag,
 		ExpiresInMS: cfg.AcceptTimeout.Milliseconds(),
 		Endpoints:   endpoints,
+		Purpose:     d.purpose,
 	}, dial: d}
 	if !reg.send(ev) {
 		var ended bool

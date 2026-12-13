@@ -59,7 +59,7 @@ func (c *reqContext) handleConnect() {
 	user, keyID := "", ""
 	used := false
 	if d != nil {
-		switch parsed.purpose {
+		switch parsed.side {
 		case tokenDialer:
 			user, keyID = d.dialerUser, d.dialerKeyID
 			used = d.dialerConn != nil
@@ -108,7 +108,7 @@ func (c *reqContext) handleConnect() {
 	c.runDataConnection(conn, parsed)
 }
 
-// runDataConnection takes the dial's slot for the token's purpose and waits for
+// runDataConnection takes the dial's slot for the token's side and waits for
 // its pair.
 func (c *reqContext) runDataConnection(conn *relayws.Conn, parsed parsedToken) {
 	s := c.s
@@ -126,7 +126,7 @@ func (c *reqContext) runDataConnection(conn *relayws.Conn, parsed parsedToken) {
 		refuseConn(conn, relayproto.CodeTokenInvalid, relayproto.ErrorObject{Message: "the dial has ended"})
 		return
 	}
-	if parsed.purpose == tokenDialer {
+	if parsed.side == tokenDialer {
 		if d.dialerConn != nil {
 			s.ledger.mu.Unlock()
 			c.noteRefusal(relayproto.CodeTokenUsed, "", "", "")
@@ -278,6 +278,7 @@ func (s *Server) forwardPair(d *dial, ctx context.Context, dialerConn, targetCon
 	sides := sideInfo{
 		dialerUser:  d.dialerUser,
 		targetUser:  d.targetUser,
+		purpose:     d.purpose,
 		idleTimeout: func() time.Duration { return s.config().IdleTimeout },
 		timeScale:   s.timeScale,
 	}

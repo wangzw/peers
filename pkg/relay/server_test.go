@@ -2086,11 +2086,18 @@ func newDialServer(t *testing.T) (*Server, *httptest.Server, *memUsers, *fakeClo
 	return srv, httptest.NewServer(srv.Handler()), users, clock, sink
 }
 
-// startDialPerforming starts a dial request and returns its result channel.
+// startDialPerforming starts a link dial request and returns its result
+// channel.
 func startDialPerforming(ctx context.Context, ts *httptest.Server, key, rid string) <-chan dialCall {
+	return startDialWithPurpose(ctx, ts, key, rid, relayproto.PurposeLink)
+}
+
+// startDialWithPurpose starts a dial request with the given connection type and
+// returns its result channel.
+func startDialWithPurpose(ctx context.Context, ts *httptest.Server, key, rid string, purpose relayproto.Purpose) <-chan dialCall {
 	ch := make(chan dialCall, 1)
 	go func() {
-		body := `{"rendezvous_id":"` + rid + `"}`
+		body := `{"rendezvous_id":"` + rid + `","purpose":"` + string(purpose) + `"}`
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+relayproto.PathDials, strings.NewReader(body))
 		if err != nil {
 			ch <- dialCall{err: err}
@@ -2335,6 +2342,68 @@ func TestDialBadRendezvousID(t *testing.T) {
 	rec := doRequest(srv.Handler(), http.MethodPost, relayproto.PathDials, routingKey, `{"rendezvous_id":"short"}`, nil)
 	if body := decodeError(t, rec); rec.Code != 400 || body.Error.Code != relayproto.CodeBadRendezvousID {
 		t.Fatalf("status %d code %q", rec.Code, body.Error.Code)
+	}
+}
+
+// TestDialRequiresPurpose checks that a dial without a defined connection type
+// is refused bad_request before the ledger, leaving no dial or notification,
+// and that a link and a file dial reach the stream with the value they sent.
+func TestDialRequiresPurpose(t *testing.T) {
+	srv, ts, _, _, _ := newDialServer(t)
+	defer ts.Close()
+	cfg := srv.config()
+	target := newRegFixture(t, cfg.Address, 24)
+	resp, reader := openTargetRegistration(t, srv, ts, bobKey, target)
+	defer func() { _ = resp.Body.Close() }()
+	readSSEEvent(t, reader, relayproto.EventRegistered)
+
+	for _, body := range []string{
+		`{"rendezvous_id":"` + target.rid + `"}`,
+		`{"rendezvous_id":"` + target.rid + `","purpose":""}`,
+		`{"rendezvous_id":"` + target.rid + `","purpose":"other"}`,
+	} {
+		rec := doRequest(srv.Handler(), http.MethodPost, relayproto.PathDials, routingKey, body, nil)
+		eb := decodeError(t, rec)
+		if rec.Code != http.StatusBadRequest || eb.Error.Code != relayproto.CodeBadRequest {
+			t.Fatalf("dial %s: status %d code %q", body, rec.Code, eb.Error.Code)
+		}
+		if !strings.Contains(eb.Error.Message, "purpose") {
+			t.Fatalf("dial %s: refusal message %q does not name purpose", body, eb.Error.Message)
+		}
+	}
+	srv.ledger.mu.Lock()
+	dials := len(srv.dials)
+	reg := srv.regsByRendezvous[target.rid]
+	notified := 0
+	if reg != nil {
+		notified = reg.dialsNotified
+	}
+	attempts, perTarget := 0, 0
+	if st := srv.ledger.users["alice"]; st != nil {
+		attempts = len(st.attempts)
+		perTarget = len(st.perTarget)
+	}
+	srv.ledger.mu.Unlock()
+	if dials != 0 || notified != 0 || attempts != 0 || perTarget != 0 {
+		t.Fatalf("a refused dial reached the ledger: %d dials, %d notified, %d attempts, %d per-target windows",
+			dials, notified, attempts, perTarget)
+	}
+
+	for _, purpose := range []relayproto.Purpose{relayproto.PurposeLink, relayproto.PurposeFile} {
+		ch := startDialWithPurpose(context.Background(), ts, routingKey, target.rid, purpose)
+		event, err := relayproto.DecodeEvent(relayproto.EventDial, readSSEEvent(t, reader, relayproto.EventDial))
+		if err != nil {
+			t.Fatalf("decode dial: %v", err)
+		}
+		dial := event.(relayproto.Dial)
+		if dial.Purpose != purpose {
+			t.Fatalf("dial purpose = %q, want %q", dial.Purpose, purpose)
+		}
+		rec := doRequest(srv.Handler(), http.MethodPost, relayproto.PathDials+"/"+dial.DialID+"/decline", bobKey, `{"reason":"busy"}`, nil)
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("decline status = %d", rec.Code)
+		}
+		_ = awaitDialCall(t, ch)
 	}
 }
 
@@ -2603,7 +2672,7 @@ func startDialAtAddr(ctx context.Context, addr, key, rid string) <-chan dialCall
 	ch := make(chan dialCall, 1)
 	go func() {
 		client := &http.Client{}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+addr+relayproto.PathDials, strings.NewReader(`{"rendezvous_id":"`+rid+`"}`))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+addr+relayproto.PathDials, strings.NewReader(`{"rendezvous_id":"`+rid+`","purpose":"link"}`))
 		if err != nil {
 			ch <- dialCall{err: err}
 			return
@@ -2945,7 +3014,7 @@ func TestShutdownBeforeRegistrationStreamStartsSendsClosing(t *testing.T) {
 func startDialAt(ctx context.Context, client *http.Client, addr, key, rid string) <-chan dialCall {
 	ch := make(chan dialCall, 1)
 	go func() {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+addr+relayproto.PathDials, strings.NewReader(`{"rendezvous_id":"`+rid+`"}`))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+addr+relayproto.PathDials, strings.NewReader(`{"rendezvous_id":"`+rid+`","purpose":"link"}`))
 		if err != nil {
 			ch <- dialCall{err: err}
 			return
@@ -3901,7 +3970,7 @@ func (e *serveDialEnv) dialAccept(t *testing.T, reader *bufio.Reader, rid string
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+e.addr+relayproto.PathDials, strings.NewReader(`{"rendezvous_id":"`+rid+`"}`))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+e.addr+relayproto.PathDials, strings.NewReader(`{"rendezvous_id":"`+rid+`","purpose":"link"}`))
 		if err != nil {
 			dialCh <- dialCall{err: err}
 			return

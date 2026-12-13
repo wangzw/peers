@@ -1226,7 +1226,7 @@ func forwardThroughRelay(t *testing.T, client *v2Client, listen, dialerKey, targ
 	}
 	dialCh := make(chan dialAnswer, 1)
 	go func() {
-		req, err := http.NewRequest(http.MethodPost, client.base+relayproto.PathDials, strings.NewReader(`{"rendezvous_id":"`+rid+`"}`))
+		req, err := http.NewRequest(http.MethodPost, client.base+relayproto.PathDials, strings.NewReader(`{"rendezvous_id":"`+rid+`","purpose":"link"}`))
 		if err != nil {
 			dialCh <- dialAnswer{err: err}
 			return

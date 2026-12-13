@@ -19,7 +19,7 @@ const (
 	tokenLabel = "peers relay token v2"
 	// dialerTagLabel starts the dialer tag's HMAC input.
 	dialerTagLabel = "peers relay dialer tag"
-	// tokenPayloadLen is the fixed part of a token body: version, purpose, dial
+	// tokenPayloadLen is the fixed part of a token body: version, side, dial
 	// id and expiry.
 	tokenPayloadLen = 1 + 1 + 16 + 8
 	// tokenMACLen is the length of the HMAC-SHA256 over the payload, the relay
@@ -31,14 +31,14 @@ const (
 	dialerTagLen = 16
 )
 
-// tokenPurpose tells the two tokens of one dial apart.
-type tokenPurpose byte
+// tokenSide tells the two tokens of one dial apart.
+type tokenSide byte
 
 const (
 	// tokenDialer is the dialer's data-connection token.
-	tokenDialer tokenPurpose = 1
+	tokenDialer tokenSide = 1
 	// tokenTarget is the target's data-connection token.
-	tokenTarget tokenPurpose = 2
+	tokenTarget tokenSide = 2
 )
 
 // token errors, reported as the protocol codes of /v2/connect.
@@ -49,10 +49,10 @@ var (
 // parsedToken is a token whose form is valid and whose MAC the caller has still
 // to check against the dial record it names.
 type parsedToken struct {
-	dialID  string
-	purpose tokenPurpose
-	expiry  time.Time
-	mac     []byte
+	dialID string
+	side   tokenSide
+	expiry time.Time
+	mac    []byte
 }
 
 // newMACKey reads the one 32-byte key the server signs tokens with.
@@ -64,15 +64,15 @@ func newMACKey(r io.Reader) ([32]byte, error) {
 	return key, nil
 }
 
-// issueToken returns a token binding a purpose, dial id, expiry, relay user and
+// issueToken returns a token binding a side, dial id, expiry, relay user and
 // key id under key.
-func issueToken(key [32]byte, purpose tokenPurpose, dialID string, expiry time.Time, user, keyID string) string {
+func issueToken(key [32]byte, side tokenSide, dialID string, expiry time.Time, user, keyID string) string {
 	raw, ok := decodeID(dialID)
 	if !ok {
 		return ""
 	}
 	payload := make([]byte, 0, tokenPayloadLen)
-	payload = append(payload, tokenVersion, byte(purpose))
+	payload = append(payload, tokenVersion, byte(side))
 	payload = append(payload, raw...)
 	var when [8]byte
 	binary.BigEndian.PutUint64(when[:], uint64(expiry.UnixMilli()))
@@ -96,8 +96,8 @@ func parseToken(token string) (parsedToken, error) {
 	if body[0] != tokenVersion {
 		return parsedToken{}, errTokenInvalid
 	}
-	purpose := tokenPurpose(body[1])
-	if purpose != tokenDialer && purpose != tokenTarget {
+	side := tokenSide(body[1])
+	if side != tokenDialer && side != tokenTarget {
 		return parsedToken{}, errTokenInvalid
 	}
 	dialID := base64.RawURLEncoding.EncodeToString(body[2:18])
@@ -107,7 +107,7 @@ func parseToken(token string) (parsedToken, error) {
 	expiry := time.UnixMilli(int64(binary.BigEndian.Uint64(body[18:26])))
 	mac := make([]byte, tokenMACLen)
 	copy(mac, body[tokenPayloadLen:])
-	return parsedToken{dialID: dialID, purpose: purpose, expiry: expiry, mac: mac}, nil
+	return parsedToken{dialID: dialID, side: side, expiry: expiry, mac: mac}, nil
 }
 
 // verify reports whether the token's MAC was computed under key for user and
@@ -118,7 +118,7 @@ func (t parsedToken) verify(key [32]byte, user, keyID string) bool {
 		return false
 	}
 	payload := make([]byte, 0, tokenPayloadLen)
-	payload = append(payload, tokenVersion, byte(t.purpose))
+	payload = append(payload, tokenVersion, byte(t.side))
 	payload = append(payload, raw...)
 	var when [8]byte
 	binary.BigEndian.PutUint64(when[:], uint64(t.expiry.UnixMilli()))
