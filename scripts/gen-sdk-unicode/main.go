@@ -46,6 +46,24 @@ func tables() []*table {
 	}
 }
 
+// lowerPair is one code point and its simple lowercase, from unicode.ToLower.
+type lowerPair struct {
+	from rune
+	to   rune
+}
+
+// lowercasePairs returns every code point whose simple lowercase differs, in
+// ascending order.
+func lowercasePairs() []lowerPair {
+	var out []lowerPair
+	for r := rune(0); r <= utf8.MaxRune; r++ {
+		if to := unicode.ToLower(r); to != r {
+			out = append(out, lowerPair{from: r, to: to})
+		}
+	}
+	return out
+}
+
 // build fills each table's ranges with the merged inclusive ranges of the code
 // points its predicate accepts.
 func build(ts []*table) {
@@ -121,6 +139,17 @@ func renderPython(w io.Writer, ts []*table) error {
 			return err
 		}
 	}
+	if _, err := fmt.Fprint(w, "\nLOWERCASE = (\n"); err != nil {
+		return err
+	}
+	for _, p := range lowercasePairs() {
+		if _, err := fmt.Fprintf(w, "    (0x%06X, 0x%06X),\n", p.from, p.to); err != nil {
+			return err
+		}
+	}
+	if _, err := fmt.Fprintln(w, ")"); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -153,6 +182,17 @@ func renderTypeScript(w io.Writer, ts []*table) error {
 		if _, err := fmt.Fprintln(w, "];"); err != nil {
 			return err
 		}
+	}
+	if _, err := fmt.Fprint(w, "\nexport const lower: readonly number[] = [\n"); err != nil {
+		return err
+	}
+	for _, p := range lowercasePairs() {
+		if _, err := fmt.Fprintf(w, "\t0x%06X, 0x%06X,\n", p.from, p.to); err != nil {
+			return err
+		}
+	}
+	if _, err := fmt.Fprintln(w, "];"); err != nil {
+		return err
 	}
 	return nil
 }
