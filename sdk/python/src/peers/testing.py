@@ -344,8 +344,10 @@ class FakeAgentConn:
     ) -> None:
         """Refuse like :meth:`refuse`, then abort the stream.
 
-        A Go gRPC server refuses a request it has not read by sending the
-        trailers-only status and aborting the stream. grpclib's
+        A Go gRPC server aborts a refused stream in one of two shapes: a
+        trailers-only status followed by a reset when it refuses before reading
+        the request body, or, after :meth:`open_downstream`, the status in
+        trailers followed by ``RST_STREAM(NO_ERROR)``. grpclib's
         ``send_trailing_metadata`` resets first, which hides the status.
         """
         self.refuse(status, detail)
