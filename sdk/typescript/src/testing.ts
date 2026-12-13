@@ -10,6 +10,7 @@
  * entry point.
  */
 
+import { createHash, randomUUID } from "node:crypto";
 import { chmod, mkdtemp, rm, unlink } from "node:fs/promises";
 import {
   createServer,
@@ -19,7 +20,8 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-import type { DescMessage, Message, MessageInitShape } from "@bufbuild/protobuf";
+import { create, type DescMessage, type Message, type MessageInitShape } from "@bufbuild/protobuf";
+import { DurationSchema } from "@bufbuild/protobuf/wkt";
 import {
   Code,
   ConnectError,
@@ -58,6 +60,7 @@ import {
   type CreatePairingKeyRequest,
   type DisconnectRequest,
   type FileEventRequest,
+  type FilePolicy,
   type FilePolicyRequest,
   type GetConfigRequest,
   type HelloRequest,
@@ -216,6 +219,12 @@ export class FakeBroker {
   private readonly agents = new Set<FakeAgentConn>();
   private readonly ready: FakeAgentConn[] = [];
   private readonly waiters: AgentWaiter[] = [];
+  private deliverySeq = 0;
+  private readonly handledFileMessages = new Set<string>();
+  private readonly relayedOffers = new Map<
+    string,
+    { from: string; to: string; state: "offered" | "accepted" | "declined" }
+  >();
 
   /** The handlers this server answers with; a test may replace one after start. */
   readonly handlers: Handlers;
@@ -317,6 +326,90 @@ export class FakeBroker {
     this.directory = undefined;
     await rm(directory, { recursive: true, force: true });
   }
+
+  /**
+   * Installs a `send` handler that delivers a file message to the attached
+   * agent whose address the request names, with the sender's unique address
+   * and `sender_allowed` set, and answers `not_found` when no agent has it.
+   * A text send is answered by the previous handler, or with success.
+   */
+  relayFiles(): void {
+    const previous = this.handlers.send;
+    this.handlers.send = async (request) => {
+      if (request.file === undefined) {
+        return previous === undefined ? {} : previous(request);
+      }
+      const key = `${request.agentId}\u0000${request.messageId}`;
+      // A repeated message id is answered with its stored outcome before the
+      // target is looked up, as the Broker does.
+      if (request.messageId !== "" && this.handledFileMessages.has(key)) {
+        return {};
+      }
+      const kind = request.file.kind.case;
+      const offerId = request.file.offerId;
+      const sender = [...this.agents].find((conn) => conn.agentId === request.agentId);
+      const senderAddress = sender?.uniqueAddress ?? sender?.displayAddress ?? "";
+      if (kind !== "offer") {
+        const offer = this.relayedOffers.get(offerId);
+        // An accept or decline comes from the receiver to the sender; content
+        // comes from the sender to the receiver; a result comes from either
+        // side to the other, so its destination follows its sender.
+        let expected: string | undefined;
+        if (kind === "accept" || kind === "decline") {
+          expected = offer?.from;
+        } else if (kind === "content") {
+          expected = offer?.to;
+        } else {
+          expected = senderAddress === offer?.from ? offer?.to : offer?.from;
+        }
+        if (offer === undefined || request.toAddress !== expected) {
+          throw ErrorStatus(
+            ErrorCode.INVALID_ARGUMENT,
+            `no offer ${offerId} for ${request.toAddress}`,
+          );
+        }
+        if (kind === "accept" || kind === "decline") {
+          if (offer.state !== "offered") {
+            throw ErrorStatus(ErrorCode.INVALID_ARGUMENT, `offer ${offerId} is ${offer.state}`);
+          }
+          // The entry moves when its answer starts being handed on.
+          offer.state = kind === "accept" ? "accepted" : "declined";
+        }
+      }
+      const target = [...this.agents].find((conn) => conn.hasAddress(request.toAddress));
+      if (target === undefined) {
+        throw ErrorStatus(ErrorCode.NOT_FOUND, `no such agent ${request.toAddress}`);
+      }
+      if (request.messageId !== "") {
+        this.handledFileMessages.add(key);
+      }
+      if (kind === "offer") {
+        // The offer is recorded before it is sent, so an answer that arrives
+        // while the send is in flight finds it.
+        this.relayedOffers.set(offerId, {
+          from: senderAddress,
+          to: request.toAddress,
+          state: "offered",
+        });
+      }
+      this.deliverySeq += 1;
+      const deliveryId = BigInt(this.deliverySeq);
+      await target.deliver({
+        deliveryId,
+        messageId: request.messageId === "" ? randomUUID() : request.messageId,
+        sender: sender?.displayAddress ?? "",
+        text: "",
+        timeLimitMs: 30_000,
+        file: request.file,
+        senderUniqueAddress: senderAddress,
+        senderAllowed: kind === "offer",
+      });
+      // The send is answered only after the target reported the delivery.
+      await target.waitDeliveryReport(deliveryId);
+      return {};
+    };
+  }
+
 
   /** @internal */
   agentStarted(conn: FakeAgentConn): void {
@@ -512,7 +605,16 @@ export class FakeBroker {
 export class FakeAgentConn {
   /** The first frame the client sent, as received. */
   readonly first: AgentUp;
+  /** The agent id the test completed the registration with, empty until then. */
+  agentId = "";
+  /** The display address the test gave the registration, empty until then. */
+  displayAddress = "";
+  /** The unique address the test gave the registration, empty until then. */
+  uniqueAddress = "";
 
+  private readonly addresses = new Set<string>();
+  private readonly reportedDeliveries = new Set<string>();
+  private readonly reportWaiters = new Map<string, (() => void)[]>();
   private downItems: DownItem[] = [];
   private downWaiters: ((item: DownItem) => void)[] = [];
   private upItems: AgentUp[] = [];
@@ -541,14 +643,36 @@ export class FakeAgentConn {
     return new Promise((resolveFrame) => this.upWaiters.push(resolveFrame));
   }
 
-  /** Sends a registration_complete event. */
-  complete(agentId: string, address: string, autoJoin = false): Promise<void> {
+  /**
+   * Sends a registration_complete event. `uniqueAddress` is optional; a test
+   * that relays file messages gives it so the other side can address this
+   * agent.
+   */
+  complete(
+    agentId: string,
+    address: string,
+    autoJoin = false,
+    uniqueAddress = "",
+  ): Promise<void> {
+    const digest = createHash("sha256").update(agentId).digest("hex");
+    const name = address.split("@")[0] ?? address;
+    const unique = uniqueAddress !== "" ? uniqueAddress : `${name} [${digest.slice(0, 6)}]@${digest}`;
+    this.agentId = agentId;
+    this.displayAddress = address;
+    this.uniqueAddress = unique;
+    this.addAddress(address);
+    this.addAddress(unique);
     return this.write({
       event: {
         case: "registrationComplete",
-        value: { agentId, agentAddress: address, autoJoin },
+        value: { agentId, agentAddress: address, agentUniqueAddress: unique, autoJoin },
       },
     });
+  }
+
+  /** Reports whether this agent answers to the address. */
+  hasAddress(address: string): boolean {
+    return this.addresses.has(address);
   }
 
   /** Sends a not_registered event. */
@@ -560,6 +684,17 @@ export class FakeAgentConn {
 
   /** Sends an agent_changed event. */
   changed(event: MessageInitShape<typeof AgentChangedEventSchema>): Promise<void> {
+    if (event.agentId !== undefined && event.agentId !== "") {
+      this.agentId = event.agentId;
+    }
+    this.addAddress(event.agentAddress ?? "");
+    this.addAddress(event.agentUniqueAddress ?? "");
+    if (event.agentAddress !== undefined && event.agentAddress !== "") {
+      this.displayAddress = event.agentAddress;
+    }
+    if (event.agentUniqueAddress !== undefined && event.agentUniqueAddress !== "") {
+      this.uniqueAddress = event.agentUniqueAddress;
+    }
     return this.write({ event: { case: "agentChanged", value: event } });
   }
 
@@ -613,7 +748,11 @@ export class FakeAgentConn {
             this.pushUpstream(null);
             return;
           }
-          this.pushUpstream(next.value);
+          const frame = next.value;
+          if (frame.event.case === "deliveryReport") {
+            this.noteDeliveryReport(frame.event.value.deliveryId);
+          }
+          this.pushUpstream(frame);
         }
       } catch {
         this.pushUpstream(null);
@@ -634,6 +773,34 @@ export class FakeAgentConn {
   finish(): void {
     this.finished = true;
     this.pushUpstream(null);
+  }
+
+  /** Resolves once the client reported the delivery's outcome. */
+  waitDeliveryReport(deliveryId: bigint): Promise<void> {
+    const key = deliveryId.toString();
+    if (this.reportedDeliveries.has(key)) {
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => {
+      const waiters = this.reportWaiters.get(key) ?? [];
+      waiters.push(resolve);
+      this.reportWaiters.set(key, waiters);
+    });
+  }
+
+  private noteDeliveryReport(deliveryId: bigint): void {
+    const key = deliveryId.toString();
+    this.reportedDeliveries.add(key);
+    for (const resolve of this.reportWaiters.get(key) ?? []) {
+      resolve();
+    }
+    this.reportWaiters.delete(key);
+  }
+
+  private addAddress(value: string): void {
+    if (value !== "") {
+      this.addresses.add(value);
+    }
   }
 
   private write(frame: MessageInitShape<typeof AgentDownSchema>): Promise<void> {
@@ -716,6 +883,91 @@ export function ErrorStatus(code: number, message: string): ConnectError {
     undefined,
     [{ desc: ErrorDetailSchema, value: { code: code as ErrorCode, message } }],
   );
+}
+
+/** The default `files.no_write_dirs` of design-config.md. */
+export const DEFAULT_NO_WRITE_DIRS: readonly string[] = [
+  "/etc",
+  "/usr",
+  "/bin",
+  "/sbin",
+  "/lib",
+  "/lib32",
+  "/lib64",
+  "/boot",
+  "/System",
+  "/Library",
+  "/private/etc",
+  "~/.ssh",
+  "~/.gnupg",
+  "~/.aws",
+  "~/.config",
+  "~/.local",
+  "~/.bashrc.d",
+  "~/.zshrc.d",
+  "~/.ipython",
+  "~/.mozilla",
+  "~/.vscode",
+  "~/.cursor",
+  "~/.peers",
+  "~/.claude",
+  "~/.codex",
+  "~/Library/LaunchAgents",
+  ".git",
+  ".claude",
+  ".github",
+  "site-packages",
+];
+
+/** The default `files.never_send` of design-config.md. */
+export const DEFAULT_NEVER_SEND: readonly string[] = [
+  "/proc",
+  "/sys",
+  "/dev",
+  "~/.ssh",
+  "~/.gnupg",
+  "~/.aws",
+  "~/.azure",
+  "~/.kube",
+  "~/.docker/config.json",
+  "~/.config/gcloud",
+  "~/.config/gh",
+  "~/.config/op",
+  "~/.netrc",
+  "~/.git-credentials",
+  "~/.npmrc",
+  "~/.pypirc",
+  "~/.cargo/credentials.toml",
+  "~/.password-store",
+  "~/.local/share/keyrings",
+  "~/.peers",
+  "~/.claude/.credentials.json",
+  "~/.codex/auth.json",
+  "/etc/peers",
+  "/var/lib/peers",
+  "/etc/shadow",
+  "/etc/ssh",
+];
+
+/** Returns the default file policy of design-config.md's `files.*` keys. */
+export function defaultFilePolicy(): FilePolicy {
+  return create(FilePolicySchema, {
+    receiveDir: "",
+    receiveQuotaMib: 10240n,
+    minFreeMib: 1024n,
+    noWriteDirs: [...DEFAULT_NO_WRITE_DIRS],
+    neverSend: [...DEFAULT_NEVER_SEND],
+    offerLifetime: create(DurationSchema, { seconds: 1800n, nanos: 0 }),
+    resumeWindow: create(DurationSchema, { seconds: 300n, nanos: 0 }),
+    stallTimeout: create(DurationSchema, { seconds: 120n, nanos: 0 }),
+  });
+}
+
+/** Returns a `getFilePolicy` handler that answers `policy`. */
+export function filePolicyAnswer(
+  policy: FilePolicy,
+): Handler<FilePolicyRequest, typeof FilePolicySchema> {
+  return () => policy;
 }
 
 function unimplemented(method: string): ConnectError {

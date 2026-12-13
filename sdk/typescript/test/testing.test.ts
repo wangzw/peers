@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -14,13 +14,18 @@ import {
 import { createGrpcTransport } from "@connectrpc/connect-node";
 import { describe, expect, it } from "vitest";
 
+import { create } from "@bufbuild/protobuf";
 import {
+  AgentDownSchema,
   AgentStatus,
   AgentUpSchema,
+  FileMessageSchema,
+  FileOfferSchema,
   AuditEventKind,
   ErrorCode,
   ErrorDetailSchema,
   Local,
+  DeliveryOutcome,
   NotRegisteredReason,
   RegisterRequestSchema,
   TransferUpSchema,
@@ -30,12 +35,21 @@ import {
   Code as BrokerCode,
   DeliveryUnknownError,
   NotFoundError,
+  type FileEvent,
   type Outcome,
   type Record as StoredRecord,
   type Store,
   type Topic,
 } from "../src/index.js";
-import { ErrorStatus, FakeBroker, socketDir } from "../src/testing.js";
+import {
+  DEFAULT_NEVER_SEND,
+  DEFAULT_NO_WRITE_DIRS,
+  ErrorStatus,
+  FakeBroker,
+  defaultFilePolicy,
+  filePolicyAnswer,
+  socketDir,
+} from "../src/testing.js";
 
 type AgentUpInit = MessageInitShape<typeof AgentUpSchema>;
 
@@ -807,6 +821,305 @@ describe("the fake Local server", () => {
       }
     } finally {
       await rm(base, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("the fake file policy", () => {
+  it("returns the defaults of design-config.md", () => {
+    const policy = defaultFilePolicy();
+    expect(policy.receiveDir).toBe("");
+    expect(policy.receiveQuotaMib).toBe(10240n);
+    expect(policy.minFreeMib).toBe(1024n);
+    expect(policy.offerLifetime?.seconds).toBe(1800n);
+    expect(policy.resumeWindow?.seconds).toBe(300n);
+    expect(policy.stallTimeout?.seconds).toBe(120n);
+    expect([...policy.noWriteDirs]).toEqual([...DEFAULT_NO_WRITE_DIRS]);
+    expect([...policy.neverSend]).toEqual([...DEFAULT_NEVER_SEND]);
+    expect(policy.noWriteDirs).toContain(".git");
+    expect(policy.neverSend).toContain("/proc");
+  });
+
+  it("hands a fresh copy of the list defaults", () => {
+    const first = defaultFilePolicy();
+    const second = defaultFilePolicy();
+    expect(first.noWriteDirs).not.toBe(second.noWriteDirs);
+  });
+
+  it("answers GetFilePolicy with the policy", async () => {
+    const policy = defaultFilePolicy();
+    policy.receiveQuotaMib = 7n;
+    const fake = await FakeBroker.start({ getFilePolicy: filePolicyAnswer(policy) });
+    try {
+      const client = clientFor(fake.socketPath);
+      const answer = await client.getFilePolicy({ agentId: "a" });
+      expect(answer.receiveQuotaMib).toBe(7n);
+      expect(fake.calls.at(-1)?.method).toBe("GetFilePolicy");
+    } finally {
+      await fake.close();
+    }
+  });
+});
+
+describe("the fake Broker's file relay", () => {
+  function offer(offerId: string) {
+    return create(FileMessageSchema, {
+      offerId,
+      kind: {
+        case: "offer",
+        value: create(FileOfferSchema, {
+          path: "/home/a/f.txt",
+          realPath: "/home/a/f.txt",
+          name: "f.txt",
+          pathType: "file",
+          size: 3n,
+          sha256: "ab".repeat(32),
+          mode: 0o644,
+          owner: { uid: 1000, name: "a" },
+          modified: "2026-12-14T01:02:03Z",
+          delivery: "inline",
+          mediaType: "text/plain",
+          expiresInMs: 1_800_000n,
+        }),
+      },
+    });
+  }
+
+  async function attach(
+    fake: FakeBroker,
+    agentId: string,
+    address: string,
+  ): Promise<{
+    client: Client<typeof Local>;
+    conn: Awaited<ReturnType<FakeBroker["nextAgent"]>>;
+    responses: AsyncIterator<MessageInitShape<typeof AgentDownSchema>>;
+    upstream: Channel<AgentUpInit>;
+  }> {
+    const client = clientFor(fake.socketPath);
+    const upstream = channel<AgentUpInit>();
+    const responses = client.registerAgent(upstream.frames)[Symbol.asyncIterator]();
+    upstream.send(registration());
+    const conn = await fake.nextAgent();
+    await conn.complete(agentId, address);
+    await responses.next();
+    return { client, conn, responses, upstream };
+  }
+
+  function report(
+    upstream: Channel<AgentUpInit>,
+    deliveryId: bigint,
+  ): void {
+    upstream.send({
+      event: {
+        case: "deliveryReport",
+        value: { deliveryId, outcome: DeliveryOutcome.ACCEPTED, detail: "" },
+      },
+    });
+  }
+
+  it("relays a file message with the sender's unique address and sender_allowed", async () => {
+    const fake = await FakeBroker.start();
+    fake.relayFiles();
+    try {
+      const a = await attach(fake, "agent-a", "alice@hostA");
+      const b = await attach(fake, "agent-b", "bob@hostB");
+      expect(b.conn.uniqueAddress).toMatch(/^bob \[[0-9a-f]{6}\]@[0-9a-f]{64}$/);
+      const file = offer("11111111-1111-4111-8111-111111111111");
+      const sending = a.client.send({
+        agentId: "agent-a",
+        toAddress: b.conn.uniqueAddress,
+        message: "",
+        file,
+        messageId: "00000000-0000-4000-8000-000000000001",
+      });
+      const delivered = await b.responses.next();
+      expect(delivered.value?.event.case).toBe("delivery");
+      if (delivered.value?.event.case !== "delivery") {
+        throw new Error("no delivery");
+      }
+      const value = delivered.value.event.value;
+      expect(value.file?.offerId).toBe(file.offerId);
+      expect(value.senderUniqueAddress).toBe(a.conn.uniqueAddress);
+      expect(value.senderAllowed).toBe(true);
+      report(b.upstream, value.deliveryId);
+      await sending;
+      a.upstream.end();
+      b.upstream.end();
+    } finally {
+      await fake.close();
+    }
+  });
+
+  it("answers a repeated message id with the stored outcome and delivers once", async () => {
+    const fake = await FakeBroker.start();
+    fake.relayFiles();
+    try {
+      const a = await attach(fake, "agent-a", "alice@hostA");
+      const b = await attach(fake, "agent-b", "bob@hostB");
+      const first = offer("22222222-2222-4222-8222-222222222222");
+      const second = offer("33333333-3333-4333-8333-333333333333");
+      const base = {
+        agentId: "agent-a",
+        toAddress: b.conn.uniqueAddress,
+        message: "",
+      };
+      const sendingFirst = a.client.send({
+        ...base,
+        file: first,
+        messageId: "00000000-0000-4000-8000-000000000002",
+      });
+      const firstDelivery = await b.responses.next();
+      if (firstDelivery.value?.event.case !== "delivery") {
+        throw new Error("no delivery");
+      }
+      report(b.upstream, firstDelivery.value.event.value.deliveryId);
+      await sendingFirst;
+      await a.client.send({ ...base, file: first, messageId: "00000000-0000-4000-8000-000000000002" });
+      const sendingSecond = a.client.send({
+        ...base,
+        file: second,
+        messageId: "00000000-0000-4000-8000-000000000003",
+      });
+      const delivered = await b.responses.next();
+      if (delivered.value?.event.case !== "delivery") {
+        throw new Error("no delivery");
+      }
+      expect(delivered.value.event.value.file?.offerId).toBe(second.offerId);
+      report(b.upstream, delivered.value.event.value.deliveryId);
+      await sendingSecond;
+      a.upstream.end();
+      b.upstream.end();
+    } finally {
+      await fake.close();
+    }
+  });
+
+  it("answers a send to an unknown address with not_found", async () => {
+    const fake = await FakeBroker.start();
+    fake.relayFiles();
+    try {
+      const a = await attach(fake, "agent-a", "alice@hostA");
+      const failure = await a.client
+        .send({
+          agentId: "agent-a",
+          toAddress: "nobody@nowhere",
+          message: "",
+          file: offer("44444444-4444-4444-8444-444444444444"),
+          messageId: "00000000-0000-4000-8000-000000000004",
+        })
+        .catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(ConnectError);
+      expect((failure as ConnectError).code).toBe(ConnectCode.NotFound);
+      const [detail] = (failure as ConnectError).findDetails(ErrorDetailSchema);
+      expect(detail?.code).toBe(ErrorCode.NOT_FOUND);
+      a.upstream.end();
+    } finally {
+      await fake.close();
+    }
+  });
+
+  it("answers a text send without delivering", async () => {
+    const fake = await FakeBroker.start();
+    fake.relayFiles();
+    try {
+      const a = await attach(fake, "agent-a", "alice@hostA");
+      const b = await attach(fake, "agent-b", "bob@hostB");
+      await a.client.send({
+        agentId: "agent-a",
+        toAddress: b.conn.uniqueAddress,
+        message: "hi",
+      });
+      expect(fake.calls.filter((call) => call.method === "Send")).toHaveLength(1);
+      a.upstream.end();
+      b.upstream.end();
+    } finally {
+      await fake.close();
+    }
+  });
+
+  it("relays an inline file between two real agents", { timeout: 15_000 }, async () => {
+    const work = await mkdtemp(join(tmpdir(), "peers-transfer-e2e-"));
+    const receiveDir = join(work, "received");
+    const policy = defaultFilePolicy();
+    policy.minFreeMib = 0n;
+    policy.receiveDir = receiveDir;
+    const fake = await FakeBroker.start({ getFilePolicy: filePolicyAnswer(policy) });
+    fake.relayFiles();
+    const client = new PeersClient({ socketPath: fake.socketPath });
+    try {
+      const path = join(work, "report.txt");
+      await writeFile(path, "hello file");
+      const received: FileEvent[] = [];
+      const sent: FileEvent[] = [];
+      let textCalls = 0;
+      const agentA = await client.register(
+        {
+          name: "alice",
+          stableId: "a-1",
+          fileHandler: (event: FileEvent) => {
+            sent.push(event);
+          },
+        },
+        () => {
+          textCalls += 1;
+          return "accepted";
+        },
+      );
+      const connA = await fake.nextAgent();
+      await connA.complete("agent-a", "alice@hostA");
+      await agentA.waitRegistered();
+      const agentB = await client.register(
+        {
+          name: "bob",
+          stableId: "b-1",
+          fileHandler: (event: FileEvent) => {
+            received.push(event);
+            if (event.kind === "offered") {
+              void agentB.acceptFile(event.transfer.offerId);
+            }
+          },
+        },
+        () => {
+          textCalls += 1;
+          return "accepted";
+        },
+      );
+      const connB = await fake.nextAgent();
+      await connB.complete("agent-b", "bob@hostB");
+      await agentB.waitRegistered();
+
+      await agentA.sendFile(connB.uniqueAddress, path, { note: "the report" });
+      const deadline = performance.now() + 8000;
+      while (
+        !received.some(
+          (event) => event.kind === "received" && event.transfer.localPath !== "",
+        )
+      ) {
+        if (performance.now() > deadline) {
+          throw new Error("the file did not arrive");
+        }
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      const delivered = received.find((event) => event.kind === "received");
+      expect(delivered?.transfer.state).toBe("completed");
+      expect(await readFile(delivered!.transfer.localPath, "utf8")).toBe("hello file");
+      const senderDeadline = performance.now() + 5000;
+      while (!sent.some((event) => event.kind === "completed")) {
+        if (performance.now() > senderDeadline) {
+          throw new Error("the sender did not complete");
+        }
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      expect(sent.find((event) => event.kind === "completed")?.transfer.state).toBe(
+        "completed",
+      );
+      expect(textCalls).toBe(0);
+      await agentA.close();
+      await agentB.close();
+    } finally {
+      await client.close();
+      await fake.close();
+      await rm(work, { recursive: true, force: true });
     }
   });
 });
