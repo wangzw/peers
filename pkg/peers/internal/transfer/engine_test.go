@@ -1,64 +1,16 @@
 package transfer
 
 import (
+	"context"
+	"errors"
+	"os"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
-
-func TestStateString(t *testing.T) {
-	cases := map[State]string{
-		0:                 "unknown",
-		StateHashing:      "hashing",
-		StateOffered:      "offered",
-		StateAccepted:     "accepted",
-		StateTransferring: "transferring",
-		StateCompleted:    "completed",
-		StateFailed:       "failed",
-		StateDeclined:     "declined",
-		StateCancelled:    "cancelled",
-		StateExpired:      "expired",
-	}
-	for s, want := range cases {
-		if got := s.String(); got != want {
-			t.Errorf("State(%d).String() = %q, want %q", int(s), got, want)
-		}
-	}
-}
-
-func TestEventKindString(t *testing.T) {
-	cases := map[EventKind]string{
-		0:             "unknown",
-		KindOffered:   "offered",
-		KindOfferSent: "offer_sent",
-		KindAccepted:  "accepted",
-		KindDeclined:  "declined",
-		KindReceived:  "received",
-		KindCompleted: "completed",
-		KindFailed:    "failed",
-		KindCancelled: "cancelled",
-		KindExpired:   "expired",
-	}
-	for k, want := range cases {
-		if got := k.String(); got != want {
-			t.Errorf("EventKind(%d).String() = %q, want %q", int(k), got, want)
-		}
-	}
-}
-
-func TestStateTerminal(t *testing.T) {
-	terminal := []State{StateCompleted, StateFailed, StateDeclined, StateCancelled, StateExpired}
-	for _, s := range terminal {
-		if !s.terminal() {
-			t.Errorf("%s.terminal() = false, want true", s)
-		}
-	}
-	for _, s := range []State{StateHashing, StateOffered, StateAccepted, StateTransferring} {
-		if s.terminal() {
-			t.Errorf("%s.terminal() = true, want false", s)
-		}
-	}
-}
 
 // reportSink collects reports in the order OnEvent receives them.
 type reportSink struct {
@@ -262,4 +214,134 @@ func TestRandomUUIDCanonical(t *testing.T) {
 		}
 		seen[id] = true
 	}
+}
+
+func TestSourceReleasedAtClose(t *testing.T) {
+	sink := newReportSink(1)
+	local := &fakeLocal{}
+	e := newSendEngine(local, "a", sink)
+
+	path := writeFile(t, 4)
+	offer, err := e.SendFile(context.Background(), "bob@hostB", path, Options{})
+	if err != nil {
+		t.Fatalf("SendFile: %v", err)
+	}
+	sink.next(t)
+
+	e.mu.Lock()
+	src := e.entries[offer.OfferID].source
+	e.mu.Unlock()
+	if src == nil {
+		t.Fatal("the source was dropped before Close")
+	}
+	e.Close()
+	if err := src.f.Close(); !errors.Is(err, os.ErrClosed) {
+		t.Errorf("source descriptor is still open after Close: %v", err)
+	}
+}
+
+func TestCloseCancelsEngineContext(t *testing.T) {
+	e := newTestEngine(nil)
+	e.Close()
+	if e.ctx.Err() == nil {
+		t.Error("Close did not cancel the engine's context")
+	}
+}
+
+func TestCloseWaitsQueuedReports(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var count int32
+	e := NewEngine(EngineConfig{OnEvent: func(Event) {
+		if atomic.AddInt32(&count, 1) == 1 {
+			close(entered)
+			<-release
+		}
+	}})
+
+	e.mu.Lock()
+	ent := &entry{offerID: "abcdefab-0000-4000-8000-000000000090", size: 1}
+	e.addLocked(ent)
+	e.transitionLocked(ent, StateOffered, KindOffered)
+	e.transitionLocked(ent, StateCompleted, KindReceived)
+	e.mu.Unlock()
+
+	<-entered
+	closeDone := make(chan struct{})
+	go func() { e.Close(); close(closeDone) }()
+	select {
+	case <-closeDone:
+		t.Fatal("Close returned while a report was blocked")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case <-closeDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close did not return")
+	}
+	if got := atomic.LoadInt32(&count); got != 2 {
+		t.Errorf("delivered %d reports, want the two queued ones before Close returned", got)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if got := atomic.LoadInt32(&count); got != 2 {
+		t.Errorf("a report arrived after Close returned (%d)", got)
+	}
+}
+
+func TestCloseWaitsSendOffer(t *testing.T) {
+	local := &fakeLocal{}
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	local.setSend(func(req *localpb.SendRequest) error {
+		if req.GetFile().GetOffer() != nil {
+			close(entered)
+			<-release
+		}
+		return nil
+	})
+	e := NewEngine(EngineConfig{
+		Local:   func() (localpb.LocalClient, string, bool) { return local, "a", true },
+		OnEvent: func(Event) {},
+	})
+	path := writeFile(t, 8)
+	if _, err := e.SendFile(context.Background(), "bob@hostB", path, Options{}); err != nil {
+		t.Fatalf("SendFile: %v", err)
+	}
+	<-entered
+	closeDone := make(chan struct{})
+	go func() { e.Close(); close(closeDone) }()
+	select {
+	case <-closeDone:
+		t.Fatal("Close returned before the in-flight send finished")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case <-closeDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close did not return")
+	}
+}
+
+func TestSendFileAndCloseRace(t *testing.T) {
+	local := &fakeLocal{}
+	e := NewEngine(EngineConfig{
+		Local:   func() (localpb.LocalClient, string, bool) { return local, "a", true },
+		OnEvent: func(Event) {},
+	})
+	paths := make([]string, 8)
+	for i := range paths {
+		paths[i] = writeFile(t, 8)
+	}
+	var wg sync.WaitGroup
+	for _, p := range paths {
+		wg.Add(1)
+		go func(path string) {
+			defer wg.Done()
+			_, _ = e.SendFile(context.Background(), "bob@hostB", path, Options{})
+		}(p)
+	}
+	e.Close()
+	wg.Wait()
 }

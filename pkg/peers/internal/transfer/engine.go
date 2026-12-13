@@ -1,11 +1,14 @@
 package transfer
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"log/slog"
+	"runtime"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/wangzw/peers/pkg/peers/localpb"
@@ -31,8 +34,10 @@ type EngineConfig struct {
 
 // Engine is one agent's table of file transfers.
 type Engine struct {
-	cfg EngineConfig
-	log *slog.Logger
+	cfg    EngineConfig
+	log    *slog.Logger
+	ctx    context.Context
+	cancel context.CancelFunc
 
 	mu      sync.Mutex
 	entries map[string]*entry
@@ -44,6 +49,10 @@ type Engine struct {
 	reportWake chan struct{}
 	reportStop chan struct{}
 	reportDone chan struct{}
+	reportGID  atomic.Uint64
+
+	// bg tracks the engine's background work so Close can wait for it.
+	bg sync.WaitGroup
 }
 
 // entry is one transfer's table row.
@@ -52,11 +61,35 @@ type entry struct {
 	peer     string
 	incoming bool
 	seq      int64
+	// name is the sender's file name, kept after the source closes.
+	name string
+
+	// opMu serializes every operation on this entry's file resources (the
+	// source, the part file and the receiving directory) and its terminal
+	// transition, so a write, a finish and an abort never race each other. It
+	// is taken before e.mu and never held across a network call.
+	opMu sync.Mutex
+	// sendMu orders an outgoing offer's send against a cancel, so a cancelled
+	// result never reaches the Broker before the offer it cancels.
+	sendMu sync.Mutex
+	// offerSent is true once the offer's send attempt may have reached the
+	// receiver, so a cancel knows whether to tell it.
+	offerSent bool
+	// publishing is true while an incoming file is being published; a cancel or
+	// a result then cannot end it, so a published file is always reported.
+	publishing bool
 
 	state           State
 	reason          string
 	securityWarning bool
 	localPath       string
+	// delivery is the offer's delivery: "inline" or "channel".
+	delivery string
+	// ended is when the transfer reached a terminal state; zero while active.
+	ended time.Time
+	// deciding is true from the moment an incoming offer's decision started
+	// until it ends, so a concurrent AcceptFile or DeclineFile cannot proceed.
+	deciding bool
 
 	// offer is the received offer on the incoming side; it is nil on the
 	// outgoing side, which keeps the source instead.
@@ -106,12 +139,14 @@ func NewEngine(cfg EngineConfig) *Engine {
 		reportStop: make(chan struct{}),
 		reportDone: make(chan struct{}),
 	}
+	e.ctx, e.cancel = context.WithCancel(context.Background())
 	go e.reportLoop()
 	return e
 }
 
 // reportLoop hands reports to OnEvent in the order they were enqueued.
 func (e *Engine) reportLoop() {
+	e.reportGID.Store(goid())
 	defer close(e.reportDone)
 	for {
 		e.reportMu.Lock()
@@ -153,7 +188,7 @@ func (e *Engine) deliver(ev Event) {
 	}
 }
 
-// enqueueReport appends ev to the report queue, dropping it after Close.
+// enqueueReport appends ev to the report queue and wakes the report goroutine.
 func (e *Engine) enqueueReport(ev Event) {
 	e.reportMu.Lock()
 	e.reportQ = append(e.reportQ, ev)
@@ -164,8 +199,7 @@ func (e *Engine) enqueueReport(ev Event) {
 	}
 }
 
-// Close ends every transfer locally and stops the engine. It sends no file
-// message; #865 adds the messages sent at close.
+// Close ends every transfer locally and stops the engine.
 func (e *Engine) Close() {
 	e.mu.Lock()
 	if e.closed {
@@ -175,58 +209,107 @@ func (e *Engine) Close() {
 	e.closed = true
 	finished := make([]*entry, 0, len(e.entries))
 	for _, ent := range e.entries {
+		if !ent.state.terminal() {
+			ent.state = StateCancelled
+		}
 		finished = append(finished, ent)
 	}
 	e.entries = make(map[string]*entry)
 	e.mu.Unlock()
 
+	// Cancel first, so hashing and sends stop before cleanup waits on opMu.
+	e.cancel()
 	for _, ent := range finished {
 		e.cleanupEntry(ent)
 	}
+	e.bg.Wait()
 	close(e.reportStop)
-	<-e.reportDone
+	// A FileHandler may call Agent.Close from inside OnEvent; when this is the
+	// report goroutine, waiting for it would deadlock.
+	if goid() != e.reportGID.Load() {
+		<-e.reportDone
+	}
 }
 
-// cleanupEntry releases one entry's file resources.
+// InReportGoroutine reports whether the caller is the engine's report
+// goroutine, which Close must not wait for.
+func (e *Engine) InReportGoroutine() bool {
+	gid := e.reportGID.Load()
+	return gid != 0 && goid() == gid
+}
+
+// ReportStopped is closed once the engine's report goroutine has exited.
+func (e *Engine) ReportStopped() <-chan struct{} { return e.reportDone }
+
+// goid returns the current goroutine's identifier, used to recognize the report
+// goroutine in Close.
+func goid() uint64 {
+	var buf [64]byte
+	n := runtime.Stack(buf[:], false)
+	const prefix = "goroutine "
+	if n <= len(prefix) {
+		return 0
+	}
+	var id uint64
+	for _, c := range buf[len(prefix):n] {
+		if c < '0' || c > '9' {
+			break
+		}
+		id = id*10 + uint64(c-'0')
+	}
+	return id
+}
+
+// cleanupEntry releases one entry's file resources: the pointers are taken
+// under e.mu, then freed under ent.opMu so an in-flight write finishes first.
 func (e *Engine) cleanupEntry(ent *entry) {
-	if ent.part != nil {
-		_ = ent.part.Abort()
-		ent.part = nil
+	e.mu.Lock()
+	part, dir, src, res := ent.part, ent.dir, ent.source, ent.reservation
+	ent.part, ent.dir, ent.source, ent.reservation, ent.inline = nil, nil, nil, nil, nil
+	e.mu.Unlock()
+
+	ent.opMu.Lock()
+	defer ent.opMu.Unlock()
+	if part != nil {
+		_ = part.Abort()
 	}
-	if ent.reservation != nil {
-		ent.reservation.Release()
-		ent.reservation = nil
+	if res != nil {
+		res.Release()
 	}
-	if ent.dir != nil {
-		_ = ent.dir.Close()
-		ent.dir = nil
+	if dir != nil {
+		_ = dir.Close()
 	}
-	if ent.source != nil {
-		_ = ent.source.Close()
-		ent.source = nil
+	if src != nil {
+		_ = src.Close()
 	}
 }
 
 // Transfers returns the agent's transfers, newest first.
 func (e *Engine) Transfers() List {
 	e.mu.Lock()
-	list := make([]*entry, 0, len(e.entries))
+	list := make([]transferSnapshot, 0, len(e.entries))
 	for _, ent := range e.entries {
-		list = append(list, ent)
+		list = append(list, transferSnapshot{seq: ent.seq, incoming: ent.incoming, t: snapshot(ent)})
 	}
 	e.mu.Unlock()
 	sort.Slice(list, func(i, j int) bool { return list[i].seq > list[j].seq })
 
 	var out List
-	for _, ent := range list {
-		t := snapshot(ent)
-		if ent.incoming {
-			out.Incoming = append(out.Incoming, t)
+	for _, s := range list {
+		if s.incoming {
+			out.Incoming = append(out.Incoming, s.t)
 		} else {
-			out.Outgoing = append(out.Outgoing, t)
+			out.Outgoing = append(out.Outgoing, s.t)
 		}
 	}
 	return out
+}
+
+// transferSnapshot is one entry's Transfer built under the table lock.
+type transferSnapshot struct {
+	seq      int64
+	incoming bool
+	t        Transfer
 }
 
 // addLocked records ent in the table, giving it the next sequence number; the
@@ -244,12 +327,13 @@ func (e *Engine) lookup(offerID string) *entry {
 	return e.entries[offerID]
 }
 
-// snapshot builds a Transfer from one entry. The caller holds e.mu or the
-// entry is no longer shared.
+// snapshot builds a Transfer from one entry; the caller holds e.mu.
 func snapshot(ent *entry) Transfer {
-	t := Transfer{
+	return Transfer{
 		OfferID:         ent.offerID,
 		Peer:            ent.peer,
+		Name:            ent.name,
+		Delivery:        ent.delivery,
 		Incoming:        ent.incoming,
 		Size:            ent.size,
 		Bytes:           ent.bytes,
@@ -257,16 +341,9 @@ func snapshot(ent *entry) Transfer {
 		Reason:          ent.reason,
 		LocalPath:       ent.localPath,
 		State:           ent.state,
+		Ended:           ent.ended,
 		SecurityWarning: ent.securityWarning,
 	}
-	if ent.incoming {
-		if ent.offer != nil {
-			t.Name = ent.offer.GetName()
-		}
-	} else if ent.source != nil {
-		t.Name = ent.source.name
-	}
-	return t
 }
 
 // eventLocked builds the report for one transition; the caller holds e.mu.
@@ -287,6 +364,9 @@ func (e *Engine) transitionLocked(ent *entry, state State, kind EventKind) {
 		return
 	}
 	ent.state = state
+	if state.terminal() && ent.ended.IsZero() {
+		ent.ended = time.Now()
+	}
 	if kind != 0 {
 		e.enqueueReport(e.eventLocked(ent, kind))
 	}
@@ -309,9 +389,9 @@ func securityReason(reason string) bool {
 	return false
 }
 
-// newEntryID draws a random canonical version 4 UUID never held by a listed
-// transfer; the caller holds e.mu.
-func (e *Engine) newEntryIDLocked() string {
+// newOfferIDLocked draws a random canonical version 4 UUID never held by a
+// listed transfer; the caller holds e.mu.
+func (e *Engine) newOfferIDLocked() string {
 	for {
 		id := randomUUID()
 		if _, taken := e.entries[id]; !taken {
