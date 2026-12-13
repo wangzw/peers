@@ -13,11 +13,10 @@ import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from .. import _unicode_tables as tables
 from .._errors import InvalidArgumentError
 from .._localpb import local_pb2
-from .._names import is_control, is_format, wire_text
 from .._status import Code
+from ._notice import quote_untrusted as quote_untrusted
 
 INLINE_MAX = 750_000
 BLOCK_SIZE = 65_536
@@ -240,55 +239,6 @@ def expand_with_source(entries: Sequence[str]) -> list[tuple[str, str]]:
         for expanded in _expand_entry(entry):
             pairs.append((entry, expanded))
     return pairs
-
-
-_TAG_FIRST = 0xE0000
-_TAG_LAST = 0xE007F
-_VARIATION_FIRST = 0xFE00
-_VARIATION_LAST = 0xFE0F
-_SUPPLEMENT_VARIATION_FIRST = 0xE0100
-_SUPPLEMENT_VARIATION_LAST = 0xE01EF
-
-
-def _in_table(code: int, ranges: Sequence[tuple[int, int]]) -> bool:
-    return any(low <= code <= high for low, high in ranges)
-
-
-def quote_untrusted(value: str) -> str:
-    """*value* in design-envelope.md's quoted form for a text's path.
-
-    The form is the same the file-transfer notices use: quotes and backslashes
-    escaped, every Cc, Cf, Zl and Zp code point, the tag block and the
-    variation selectors written as ``\\u`` escapes (an astral code point as its
-    surrogate pair), everything else literally.
-    """
-    out = ['"']
-    for char in wire_text(value):
-        code = ord(char)
-        if code == 0x22:
-            out.append('\\"')
-        elif code == 0x5C:
-            out.append("\\\\")
-        elif (
-            _TAG_FIRST <= code <= _TAG_LAST
-            or _VARIATION_FIRST <= code <= _VARIATION_LAST
-            or _SUPPLEMENT_VARIATION_FIRST <= code <= _SUPPLEMENT_VARIATION_LAST
-            or is_control(code)
-            or is_format(code)
-            or _in_table(code, tables.LINE_SEPARATOR)
-            or _in_table(code, tables.PARAGRAPH_SEPARATOR)
-        ):
-            if code > 0xFFFF:
-                value16 = code - 0x10000
-                high = 0xD800 + (value16 >> 10)
-                low = 0xDC00 + (value16 & 0x3FF)
-                out.append(f"\\u{high:04x}\\u{low:04x}")
-            else:
-                out.append(f"\\u{code:04x}")
-        else:
-            out.append(char)
-    out.append('"')
-    return "".join(out)
 
 
 def cause_text(exc: BaseException) -> str:
