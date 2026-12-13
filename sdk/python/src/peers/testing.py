@@ -14,13 +14,16 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import hashlib
 import os
 import shutil
 import tempfile
+import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
+from google.protobuf.duration_pb2 import Duration
 from grpclib.const import Cardinality, Handler, Status
 from grpclib.encoding.proto import ProtoStatusDetailsCodec
 from grpclib.exceptions import GRPCError, StreamTerminatedError
@@ -56,6 +59,8 @@ UNARY_METHODS = (
     "SetConfig",
     "Status",
     "UpdateStatus",
+    "GetFilePolicy",
+    "ReportFileEvent",
 )
 
 _GRPC_STATUS: dict[int, Status] = {
@@ -98,6 +103,331 @@ def broker_refusal(code: int, message: str) -> GRPCError:
 def unimplemented(method: str) -> GRPCError:
     """The error an unset method answers."""
     return GRPCError(Status.UNIMPLEMENTED, f"peerstest: {method} not implemented")
+
+
+DEFAULT_TIME_LIMIT_MS = 30_000
+
+# The files.no_write_dirs default of design-config.md.
+DEFAULT_NO_WRITE_DIRS = (
+    "/etc",
+    "/usr",
+    "/bin",
+    "/sbin",
+    "/lib",
+    "/lib32",
+    "/lib64",
+    "/boot",
+    "/System",
+    "/Library",
+    "/private/etc",
+    "~/.ssh",
+    "~/.gnupg",
+    "~/.aws",
+    "~/.config",
+    "~/.local",
+    "~/.bashrc.d",
+    "~/.zshrc.d",
+    "~/.ipython",
+    "~/.mozilla",
+    "~/.vscode",
+    "~/.cursor",
+    "~/.peers",
+    "~/.claude",
+    "~/.codex",
+    "~/Library/LaunchAgents",
+    ".git",
+    ".claude",
+    ".github",
+    "site-packages",
+)
+
+# The files.never_send default of design-config.md.
+DEFAULT_NEVER_SEND = (
+    "/proc",
+    "/sys",
+    "/dev",
+    "~/.ssh",
+    "~/.gnupg",
+    "~/.aws",
+    "~/.azure",
+    "~/.kube",
+    "~/.docker/config.json",
+    "~/.config/gcloud",
+    "~/.config/gh",
+    "~/.config/op",
+    "~/.netrc",
+    "~/.git-credentials",
+    "~/.npmrc",
+    "~/.pypirc",
+    "~/.cargo/credentials.toml",
+    "~/.password-store",
+    "~/.local/share/keyrings",
+    "~/.peers",
+    "~/.claude/.credentials.json",
+    "~/.codex/auth.json",
+    "/etc/peers",
+    "/var/lib/peers",
+    "/etc/shadow",
+    "/etc/ssh",
+)
+
+
+def default_file_policy() -> local_pb2.FilePolicy:
+    """The ``files.*`` defaults of design-config.md."""
+    return local_pb2.FilePolicy(
+        receive_dir="",
+        receive_quota_mib=10240,
+        min_free_mib=1024,
+        no_write_dirs=list(DEFAULT_NO_WRITE_DIRS),
+        never_send=list(DEFAULT_NEVER_SEND),
+        offer_lifetime=Duration(seconds=1800),
+        resume_window=Duration(seconds=300),
+        stall_timeout=Duration(seconds=120),
+    )
+
+
+def file_policy_answer(
+    policy: local_pb2.FilePolicy,
+) -> Callable[[local_pb2.FilePolicyRequest], Awaitable[local_pb2.FilePolicy]]:
+    """A ``Handlers.get_file_policy`` answer that returns *policy*."""
+
+    async def answer(request: local_pb2.FilePolicyRequest) -> local_pb2.FilePolicy:
+        return policy
+
+    return answer
+
+
+def route_file_messages(
+    broker: FakeBroker, *, sender_allowed: bool = True
+) -> Callable[[local_pb2.SendRequest], Awaitable[local_pb2.SendResponse]]:
+    """A ``Handlers.send`` answer that delivers file messages to fake agents.
+
+    It follows the Broker's rules for the parts a program's tests depend on: a
+    message id must be a canonical UUID and is deduplicated per sending agent
+    with its stored answer; an offer id is held once and only by the message
+    that first carried it; an accept, decline, content or result must come from
+    the side and in the state its kind allows, and an accept moves the entry to
+    ``accepted`` as the Broker does when it starts handing it on.  ``sender_allowed``
+    fills the offer's delivery only.
+    """
+    offers: dict[str, _FileOfferEntry] = {}
+    dedupe: dict[tuple[str, str], object] = {}
+
+    async def send(request: local_pb2.SendRequest) -> local_pb2.SendResponse:
+        if not request.HasField("file"):
+            return local_pb2.SendResponse()
+        message_id = request.message_id
+        if message_id and not _canonical_uuid(message_id):
+            raise broker_refusal(
+                local_pb2.ERROR_CODE_INVALID_ARGUMENT,
+                "the message id is not a canonical UUID",
+            )
+        key = (request.agent_id, message_id) if message_id else None
+        if key is not None and key in dedupe:
+            stored = dedupe[key]
+            if isinstance(stored, GRPCError):
+                raise stored
+            return cast("local_pb2.SendResponse", stored)
+        try:
+            response = await _route_one(
+                broker, request, offers, sender_allowed=sender_allowed
+            )
+        except GRPCError as exc:
+            if key is not None:
+                dedupe[key] = exc
+            raise
+        if key is not None:
+            dedupe[key] = response
+        return response
+
+    return send
+
+
+@dataclass
+class _FileOfferEntry:
+    """One offer the fake route holds, by offer id."""
+
+    sender_id: str
+    receiver_id: str
+    message_id: str
+    state: str
+
+
+def _canonical_uuid(value: str) -> bool:
+    try:
+        return str(uuid.UUID(value)) == value
+    except ValueError:
+        return False
+
+
+def _result_side_allowed(
+    outcome: str, reason: str, sender_side: bool, receiver_side: bool
+) -> bool:
+    """Whether the Sent-by table lets this side send the result."""
+    if outcome == "completed":
+        return receiver_side
+    if outcome == "failed":
+        if reason == "source_changed":
+            return sender_side
+        if reason in (
+            "token_rejected",
+            "size_mismatch",
+            "checksum_mismatch",
+            "write_failed",
+            "no_space",
+        ):
+            return receiver_side
+    # connection_lost, protocol_error, expired and cancelled come from either side.
+    return sender_side or receiver_side
+
+
+def _result_state_allowed(state: str, outcome: str) -> bool:
+    """Whether a result may end an entry in *state*."""
+    if state in ("accepted", "transferring"):
+        return True
+    # The Sent-by table lets either side end a pending offer as cancelled or
+    # expired; the Broker drops an accept for a non-offered entry, not a result.
+    return state == "offered" and outcome in ("cancelled", "expired")
+
+
+def _file_kind(message: local_pb2.FileMessage) -> str:
+    for kind in ("offer", "accept", "decline", "content", "result"):
+        if message.HasField(kind):
+            return kind
+    return ""
+
+
+async def _route_one(
+    broker: FakeBroker,
+    request: local_pb2.SendRequest,
+    offers: dict[str, _FileOfferEntry],
+    *,
+    sender_allowed: bool,
+) -> local_pb2.SendResponse:
+    message = request.file
+    offer_id = message.offer_id
+    if not _canonical_uuid(offer_id):
+        raise broker_refusal(
+            local_pb2.ERROR_CODE_INVALID_ARGUMENT,
+            "the offer id is not a canonical UUID",
+        )
+    source = broker._find_agent(agent_id=request.agent_id)
+    kind = _file_kind(message)
+    if kind == "offer":
+        target = broker._find_agent(address=request.to_address)
+        if target is None:
+            raise broker_refusal(
+                local_pb2.ERROR_CODE_NOT_FOUND, f"no agent at {request.to_address}"
+            )
+        if source is None:
+            raise broker_refusal(
+                local_pb2.ERROR_CODE_NOT_REGISTERED,
+                "the sending agent is not registered",
+            )
+        if offer_id in offers:
+            raise broker_refusal(
+                local_pb2.ERROR_CODE_INVALID_ARGUMENT,
+                "the offer id is already held",
+            )
+        offers[offer_id] = _FileOfferEntry(
+            sender_id=source.agent_id,
+            receiver_id=target.agent_id,
+            message_id=request.message_id,
+            state="offered",
+        )
+        await _deliver_file(target, source, request, allowed=sender_allowed)
+        return local_pb2.SendResponse()
+    entry = offers.get(offer_id)
+    if entry is None:
+        raise broker_refusal(
+            local_pb2.ERROR_CODE_INVALID_ARGUMENT, "the offer is not held"
+        )
+    sender_side = request.agent_id == entry.sender_id
+    receiver_side = request.agent_id == entry.receiver_id
+    if kind in ("accept", "decline") and not receiver_side:
+        raise broker_refusal(
+            local_pb2.ERROR_CODE_INVALID_ARGUMENT,
+            "the message comes from the wrong side",
+        )
+    if kind == "content" and not sender_side:
+        raise broker_refusal(
+            local_pb2.ERROR_CODE_INVALID_ARGUMENT,
+            "the message comes from the wrong side",
+        )
+    if kind == "result" and not _result_side_allowed(
+        message.result.outcome, message.result.reason, sender_side, receiver_side
+    ):
+        raise broker_refusal(
+            local_pb2.ERROR_CODE_INVALID_ARGUMENT,
+            "the message comes from the wrong side",
+        )
+    if kind in ("accept", "decline") and entry.state != "offered":
+        raise broker_refusal(
+            local_pb2.ERROR_CODE_INVALID_ARGUMENT,
+            "the answer is not for an offered entry",
+        )
+    if kind == "content" and entry.state not in ("accepted", "transferring"):
+        raise broker_refusal(
+            local_pb2.ERROR_CODE_INVALID_ARGUMENT,
+            "the answer is not for an accepted entry",
+        )
+    if kind == "result" and not _result_state_allowed(
+        entry.state, message.result.outcome
+    ):
+        raise broker_refusal(
+            local_pb2.ERROR_CODE_INVALID_ARGUMENT,
+            "the answer is not for an accepted entry",
+        )
+    if kind == "content":
+        target = broker._find_agent(agent_id=entry.receiver_id)
+    elif kind == "result" and sender_side:
+        target = broker._find_agent(agent_id=entry.receiver_id)
+    else:
+        target = broker._find_agent(agent_id=entry.sender_id)
+    if target is None:
+        raise broker_refusal(local_pb2.ERROR_CODE_NOT_FOUND, "the other agent is gone")
+    previous = entry.state
+    if kind == "accept":
+        entry.state = "accepted"
+    elif kind == "decline":
+        entry.state = "declined"
+    elif kind == "content":
+        entry.state = "transferring"
+    elif kind == "result":
+        entry.state = message.result.outcome
+    try:
+        await _deliver_file(target, source, request, allowed=False)
+    except BaseException:
+        entry.state = previous
+        raise
+    return local_pb2.SendResponse()
+
+
+async def _deliver_file(
+    target: FakeAgentConn,
+    source: FakeAgentConn | None,
+    request: local_pb2.SendRequest,
+    *,
+    allowed: bool,
+) -> None:
+    delivery = local_pb2.Delivery(
+        delivery_id=target.next_delivery_id(),
+        message_id=request.message_id or str(uuid.uuid4()),
+        sender=source.address if source is not None else "",
+        sender_unique_address=source.unique_address if source is not None else "",
+        text=request.message,
+        time_limit_ms=DEFAULT_TIME_LIMIT_MS,
+        file=request.file,
+        sender_allowed=allowed,
+    )
+    await target.deliver(delivery)
+
+
+def _default_unique_address(address: str) -> str:
+    """A well-formed unique address for *address* when a test names none."""
+    name = address.split("@", 1)[0] or "agent"
+    fingerprint = hashlib.sha256(address.encode("utf-8")).hexdigest()
+    return f"{name} [0]@{fingerprint}"
 
 
 def _socket_dir(base: str) -> str:
@@ -221,6 +551,13 @@ class Handlers:
         ]
         | None
     ) = None
+    get_file_policy: (
+        Callable[[local_pb2.FilePolicyRequest], Awaitable[local_pb2.FilePolicy]] | None
+    ) = None
+    report_file_event: (
+        Callable[[local_pb2.FileEventRequest], Awaitable[local_pb2.FileEventResponse]]
+        | None
+    ) = None
     audit: (
         Callable[
             [
@@ -247,6 +584,10 @@ class FakeAgentConn:
         self._stream = stream
         self.first = first
         self.conn_id = conn_id
+        self.agent_id = ""
+        self.address = ""
+        self.unique_address = ""
+        self._delivery_counter = 0
         self._recv: asyncio.Queue[local_pb2.AgentUp | None] = asyncio.Queue()
         self._closed = False
         self._end_status: Status | None = None
@@ -297,18 +638,32 @@ class FakeAgentConn:
             ) from exc
 
     async def complete(
-        self, agent_id: str, address: str, *, auto_join: bool = False
+        self,
+        agent_id: str,
+        address: str,
+        *,
+        unique_address: str = "",
+        auto_join: bool = False,
     ) -> None:
-        """Send a registration_complete event."""
+        """Send a registration_complete event and record the agent's addresses."""
+        self.agent_id = agent_id
+        self.address = address
+        self.unique_address = unique_address or _default_unique_address(address)
         await self.send(
             local_pb2.AgentDown(
                 registration_complete=local_pb2.RegistrationComplete(
                     agent_id=agent_id,
                     agent_address=address,
                     auto_join=auto_join,
+                    agent_unique_address=self.unique_address,
                 )
             )
         )
+
+    def next_delivery_id(self) -> int:
+        """The next delivery id on this stream, from 1."""
+        self._delivery_counter += 1
+        return self._delivery_counter
 
     async def not_registered(self, reason: int, detail: str) -> None:
         """Send a not_registered event."""
@@ -479,18 +834,6 @@ class _Service:
             local_pb2.AuditRequest,
             local_pb2.AuditEvent,
         )
-        mapping["/internal.broker.localpb.Local/GetFilePolicy"] = Handler(
-            self._unimplemented_unary("GetFilePolicy"),
-            Cardinality.UNARY_UNARY,
-            local_pb2.FilePolicyRequest,
-            local_pb2.FilePolicy,
-        )
-        mapping["/internal.broker.localpb.Local/ReportFileEvent"] = Handler(
-            self._unimplemented_unary("ReportFileEvent"),
-            Cardinality.UNARY_UNARY,
-            local_pb2.FileEventRequest,
-            local_pb2.FileEventResponse,
-        )
         mapping["/internal.broker.localpb.Local/Transfer"] = Handler(
             self._unimplemented_stream,
             Cardinality.STREAM_STREAM,
@@ -507,19 +850,6 @@ class _Service:
                 timeout = stream.deadline.time_remaining()
             response = await self._broker._answer(name, request, timeout)
             await stream.send_message(response)
-
-        return answer
-
-    def _unimplemented_unary(
-        self, name: str
-    ) -> Callable[[Stream[Any, Any]], Awaitable[None]]:
-        async def answer(stream: Stream[Any, Any]) -> None:
-            request = await stream.recv_message()
-            timeout: float | None = None
-            if stream.deadline is not None:
-                timeout = stream.deadline.time_remaining()
-            self._broker._record(name, request, timeout)
-            raise unimplemented(name)
 
         return answer
 
@@ -602,6 +932,8 @@ _METHOD_TYPES: dict[str, tuple[Any, Any]] = {
     "SetConfig": (local_pb2.SetConfigRequest, local_pb2.SetConfigResponse),
     "Status": (local_pb2.StatusRequest, local_pb2.StatusResponse),
     "UpdateStatus": (local_pb2.UpdateStatusRequest, local_pb2.UpdateStatusResponse),
+    "GetFilePolicy": (local_pb2.FilePolicyRequest, local_pb2.FilePolicy),
+    "ReportFileEvent": (local_pb2.FileEventRequest, local_pb2.FileEventResponse),
 }
 
 
@@ -707,6 +1039,18 @@ class FakeBroker:
             if waiter in self._waiters:
                 self._waiters.remove(waiter)
 
+    def _find_agent(
+        self, *, agent_id: str = "", address: str = ""
+    ) -> FakeAgentConn | None:
+        for agent in self._agents:
+            if agent_id and agent.agent_id == agent_id:
+                return agent
+            if address and (
+                agent.address == address or agent.unique_address == address
+            ):
+                return agent
+        return None
+
     def _record(self, method: str, request: object, timeout: float | None) -> None:
         self._calls.append(Call(method, request, timeout))
 
@@ -764,4 +1108,6 @@ _HANDLER_ATTR = {
     "SetConfig": "set_config",
     "Status": "status",
     "UpdateStatus": "update_status",
+    "GetFilePolicy": "get_file_policy",
+    "ReportFileEvent": "report_file_event",
 }

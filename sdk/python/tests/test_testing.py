@@ -2,6 +2,7 @@
 
 import asyncio
 import errno
+import hashlib
 import os
 import shutil
 import socket
@@ -14,19 +15,34 @@ from typing import Any
 import grpclib.client
 import grpclib.server
 import pytest
+from google.protobuf.duration_pb2 import Duration
 from grpclib.client import Stream
 from grpclib.const import Status
 from grpclib.exceptions import GRPCError, StreamTerminatedError
 
+from peers import Client, FileEvent, FileEventKind, Message, Outcome, TransferState
 from peers._localclient import PROTOCOL_VERSION
 from peers._localpb import local_grpc, local_pb2
 from peers.testing import (
     FakeBroker,
     Handlers,
     broker_refusal,
+    default_file_policy,
+    file_policy_answer,
+    route_file_messages,
     socket_dir,
     unimplemented,
 )
+
+CANONICAL_OFFER = "7c1e5f2a-0000-4000-8000-000000000000"
+
+
+async def wait_until(condition: Callable[[], bool], timeout: float = 5.0) -> None:
+    for _ in range(int(timeout * 100)):
+        if condition():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("condition did not hold")
 
 
 @asynccontextmanager
@@ -668,3 +684,474 @@ async def test_file_transfer_calls_answer_unimplemented(
                 await stream.recv_message()
         assert raised.value.status is Status.UNIMPLEMENTED
         assert raised.value.message == "peerstest: Transfer not implemented"
+
+
+def test_default_file_policy_matches_the_defaults() -> None:
+    policy = default_file_policy()
+    assert policy.receive_dir == ""
+    assert policy.receive_quota_mib == 10240
+    assert policy.min_free_mib == 1024
+    assert ".git" in policy.no_write_dirs
+    assert "site-packages" in policy.no_write_dirs
+    assert "~/.ssh" in policy.never_send
+    assert "/etc/ssh" in policy.never_send
+    assert policy.offer_lifetime.seconds == 1800
+    assert policy.resume_window.seconds == 300
+    assert policy.stall_timeout.seconds == 120
+
+
+async def test_file_policy_and_event_handlers_answer_and_are_recorded(
+    channel_factory: Callable[[str], grpclib.client.Channel],
+) -> None:
+    policy = local_pb2.FilePolicy(receive_dir="/r", receive_quota_mib=1, min_free_mib=0)
+
+    async def report(
+        request: local_pb2.FileEventRequest,
+    ) -> local_pb2.FileEventResponse:
+        return local_pb2.FileEventResponse()
+
+    handlers = Handlers(
+        get_file_policy=file_policy_answer(policy), report_file_event=report
+    )
+    async with FakeBroker(handlers) as fake:
+        stub = local_grpc.LocalStub(channel_factory(fake.socket_path))
+        answer = await stub.GetFilePolicy(
+            local_pb2.FilePolicyRequest(agent_id="a"), timeout=5
+        )
+        assert answer.receive_dir == "/r"
+        await stub.ReportFileEvent(
+            local_pb2.FileEventRequest(
+                agent_id="a",
+                kind=local_pb2.AUDIT_EVENT_KIND_FILE_TOKEN_REJECTED,
+                offer_id="o",
+            ),
+            timeout=5,
+        )
+        assert [call.method for call in fake.calls] == [
+            "GetFilePolicy",
+            "ReportFileEvent",
+        ]
+        assert fake.calls[0].timeout is not None
+        assert isinstance(fake.calls[1].request, local_pb2.FileEventRequest)
+
+
+async def test_route_file_messages_delivers_a_file_message(
+    channel_factory: Callable[[str], grpclib.client.Channel],
+) -> None:
+    handlers = Handlers()
+    async with FakeBroker(handlers) as fake:
+        handlers.send = route_file_messages(fake)
+        stub = local_grpc.LocalStub(channel_factory(fake.socket_path))
+        async with (
+            agent_stream(stub) as sender_stream,
+            agent_stream(stub) as target_stream,
+        ):
+            await sender_stream.send_message(
+                local_pb2.AgentUp(
+                    registration=local_pb2.Registration(name="alice", stable_id="a")
+                )
+            )
+            sender = await fake.next_agent(timeout=5)
+            await target_stream.send_message(
+                local_pb2.AgentUp(
+                    registration=local_pb2.Registration(name="bob", stable_id="b")
+                )
+            )
+            target = await fake.next_agent(timeout=5)
+            await sender.complete(
+                "sender-id", "alice@hostA", unique_address="alice [1]@fpA"
+            )
+            await target.complete(
+                "target-id", "bob@hostB", unique_address="bob [2]@fpB"
+            )
+            await sender_stream.recv_message()
+            await target_stream.recv_message()
+
+            message_id = "12345678-1234-4234-8234-123456789abc"
+            await stub.Send(
+                local_pb2.SendRequest(
+                    agent_id="sender-id",
+                    to_address="bob [2]@fpB",
+                    file=local_pb2.FileMessage(
+                        offer_id=CANONICAL_OFFER, offer=local_pb2.FileOffer()
+                    ),
+                    message_id=message_id,
+                ),
+                timeout=5,
+            )
+            down = await target_stream.recv_message()
+            assert down is not None
+            delivery = down.delivery
+            assert delivery.file.offer_id == CANONICAL_OFFER
+            assert delivery.message_id == message_id
+            assert delivery.sender == "alice@hostA"
+            assert delivery.sender_unique_address == "alice [1]@fpA"
+            assert delivery.sender_allowed is True
+            assert delivery.text == ""
+            assert delivery.delivery_id == 1
+
+
+async def test_route_file_messages_answers_a_text_send_and_an_unknown_target(
+    channel_factory: Callable[[str], grpclib.client.Channel],
+) -> None:
+    handlers = Handlers()
+    async with FakeBroker(handlers) as fake:
+        handlers.send = route_file_messages(fake)
+        stub = local_grpc.LocalStub(channel_factory(fake.socket_path))
+        response = await stub.Send(
+            local_pb2.SendRequest(agent_id="a", to_address="b", message="hi"),
+            timeout=5,
+        )
+        assert isinstance(response, local_pb2.SendResponse)
+        with pytest.raises(GRPCError) as raised:
+            await stub.Send(
+                local_pb2.SendRequest(
+                    agent_id="a",
+                    to_address="nobody",
+                    file=local_pb2.FileMessage(
+                        offer_id=CANONICAL_OFFER, offer=local_pb2.FileOffer()
+                    ),
+                ),
+                timeout=5,
+            )
+        assert raised.value.status is Status.NOT_FOUND
+
+
+async def test_complete_defaults_to_a_well_formed_unique_address(
+    channel_factory: Callable[[str], grpclib.client.Channel],
+) -> None:
+    async with FakeBroker() as fake:
+        stub = local_grpc.LocalStub(channel_factory(fake.socket_path))
+        async with agent_stream(stub) as stream:
+            await stream.send_message(
+                local_pb2.AgentUp(
+                    registration=local_pb2.Registration(name="bot", stable_id="b")
+                )
+            )
+            conn = await fake.next_agent(timeout=5)
+            await conn.complete("agent-1", "bot@hostA")
+            # The canonical form is "name [disambiguator]@fingerprint".
+            assert conn.unique_address == (
+                "bot [0]@" + hashlib.sha256(b"bot@hostA").hexdigest()
+            )
+
+
+async def test_the_route_dedupes_and_refuses_the_wrong_side(
+    channel_factory: Callable[[str], grpclib.client.Channel],
+) -> None:
+    handlers = Handlers()
+    async with FakeBroker(handlers) as fake:
+        handlers.send = route_file_messages(fake)
+        stub = local_grpc.LocalStub(channel_factory(fake.socket_path))
+        async with (
+            agent_stream(stub) as sender_stream,
+            agent_stream(stub) as target_stream,
+        ):
+            await sender_stream.send_message(
+                local_pb2.AgentUp(
+                    registration=local_pb2.Registration(name="alice", stable_id="a")
+                )
+            )
+            sender = await fake.next_agent(timeout=5)
+            await target_stream.send_message(
+                local_pb2.AgentUp(
+                    registration=local_pb2.Registration(name="bob", stable_id="b")
+                )
+            )
+            target = await fake.next_agent(timeout=5)
+            await sender.complete(
+                "a1", "alice@hostA", unique_address="alice [1]@" + "a" * 64
+            )
+            await target.complete(
+                "b1", "bob@hostB", unique_address="bob [2]@" + "b" * 64
+            )
+            await sender_stream.recv_message()
+            await target_stream.recv_message()
+
+            message_id = "12345678-1234-4234-8234-123456789abc"
+            request = local_pb2.SendRequest(
+                agent_id="a1",
+                to_address="bob@hostB",
+                file=local_pb2.FileMessage(
+                    offer_id=CANONICAL_OFFER, offer=local_pb2.FileOffer()
+                ),
+                message_id=message_id,
+            )
+            await stub.Send(request, timeout=5)
+            first = await target_stream.recv_message()
+            assert first is not None and first.delivery.file.offer_id == CANONICAL_OFFER
+            assert target._delivery_counter == 1
+            # A resend under the same message id answers the stored result and
+            # delivers nothing again.
+            await stub.Send(request, timeout=5)
+            assert target._delivery_counter == 1
+            # The same offer id under a different message id is refused.
+            with pytest.raises(GRPCError) as raised:
+                await stub.Send(
+                    local_pb2.SendRequest(
+                        agent_id="a1",
+                        to_address="bob@hostB",
+                        file=local_pb2.FileMessage(
+                            offer_id=CANONICAL_OFFER, offer=local_pb2.FileOffer()
+                        ),
+                        message_id="22345678-1234-4234-8234-123456789abc",
+                    ),
+                    timeout=5,
+                )
+            assert raised.value.status is Status.INVALID_ARGUMENT
+            # An accept from the wrong side is refused.
+            with pytest.raises(GRPCError) as raised:
+                await stub.Send(
+                    local_pb2.SendRequest(
+                        agent_id="a1",
+                        to_address="bob@hostB",
+                        file=local_pb2.FileMessage(
+                            offer_id=CANONICAL_OFFER,
+                            accept=local_pb2.FileAccept(token=b"t" * 32),
+                        ),
+                        message_id="32345678-1234-4234-8234-123456789abc",
+                    ),
+                    timeout=5,
+                )
+            assert raised.value.status is Status.INVALID_ARGUMENT
+
+
+async def test_two_agents_complete_an_inline_transfer(
+    tmp_path: Any,
+) -> None:
+    sender_events: list[FileEvent] = []
+    receiver_events: list[FileEvent] = []
+    policy = local_pb2.FilePolicy(
+        receive_dir=str(tmp_path / "received"),
+        receive_quota_mib=1024,
+        min_free_mib=0,
+        no_write_dirs=[],
+        never_send=[],
+        offer_lifetime=Duration(seconds=30),
+        resume_window=Duration(seconds=5),
+        stall_timeout=Duration(seconds=2),
+    )
+
+    async def report(
+        request: local_pb2.FileEventRequest,
+    ) -> local_pb2.FileEventResponse:
+        return local_pb2.FileEventResponse()
+
+    def accept(message: Message) -> Outcome:
+        return Outcome.ACCEPTED
+
+    handlers = Handlers(
+        get_file_policy=file_policy_answer(policy), report_file_event=report
+    )
+    async with FakeBroker(handlers) as fake:
+        handlers.send = route_file_messages(fake)
+        async with (
+            Client(socket_path=fake.socket_path) as sender_client,
+            Client(socket_path=fake.socket_path) as receiver_client,
+        ):
+            sender = await sender_client.register(
+                name="alice",
+                stable_id="a",
+                handler=accept,
+                file_handler=lambda event: sender_events.append(event),
+            )
+            sender_conn = await fake.next_agent(timeout=5)
+            await sender_conn.complete(
+                "a1", "alice@hostA", unique_address="alice [1]@" + "a" * 64
+            )
+            receiver = await receiver_client.register(
+                name="bob",
+                stable_id="b",
+                handler=accept,
+                file_handler=lambda event: receiver_events.append(event),
+            )
+            receiver_conn = await fake.next_agent(timeout=5)
+            await receiver_conn.complete(
+                "b1", "bob@hostB", unique_address="bob [2]@" + "b" * 64
+            )
+            await sender.wait_registered(timeout=5)
+            await receiver.wait_registered(timeout=5)
+
+            path = tmp_path / "report.txt"
+            path.write_bytes(b"hello")
+            await sender.send_file("bob@hostB", str(path))
+            await wait_until(
+                lambda: any(
+                    event.kind is FileEventKind.OFFERED for event in receiver_events
+                )
+            )
+            offered = next(
+                event
+                for event in receiver_events
+                if event.kind is FileEventKind.OFFERED
+            )
+            directory = await receiver.accept_file(offered.transfer.offer_id)
+            assert directory == str(tmp_path / "received")
+            await wait_until(
+                lambda: (
+                    any(
+                        event.kind is FileEventKind.COMPLETED for event in sender_events
+                    )
+                    and any(
+                        event.kind is FileEventKind.RECEIVED
+                        for event in receiver_events
+                    )
+                )
+            )
+            assert sender.transfers().outgoing[0].state is TransferState.COMPLETED
+            assert receiver.transfers().incoming[0].state is TransferState.COMPLETED
+
+
+async def test_the_route_lets_the_sender_cancel_an_accepted_transfer(
+    tmp_path: Any,
+) -> None:
+    receiver_events: list[FileEvent] = []
+    policy = local_pb2.FilePolicy(
+        receive_dir=str(tmp_path / "received"),
+        receive_quota_mib=1024,
+        min_free_mib=0,
+        no_write_dirs=[],
+        never_send=[],
+        offer_lifetime=Duration(seconds=30),
+        resume_window=Duration(seconds=5),
+        stall_timeout=Duration(seconds=2),
+    )
+
+    async def report(
+        request: local_pb2.FileEventRequest,
+    ) -> local_pb2.FileEventResponse:
+        return local_pb2.FileEventResponse()
+
+    def accept(message: Message) -> Outcome:
+        return Outcome.ACCEPTED
+
+    handlers = Handlers(
+        get_file_policy=file_policy_answer(policy), report_file_event=report
+    )
+    async with FakeBroker(handlers) as fake:
+        route = route_file_messages(fake)
+
+        async def send(request: local_pb2.SendRequest) -> local_pb2.SendResponse:
+            # Drop the content so the transfer stays accepted and the sender
+            # can cancel it; every other message follows the Broker's rules.
+            if request.file.HasField("content"):
+                return local_pb2.SendResponse()
+            return await route(request)
+
+        handlers.send = send
+        async with (
+            Client(socket_path=fake.socket_path) as sender_client,
+            Client(socket_path=fake.socket_path) as receiver_client,
+        ):
+            sender = await sender_client.register(
+                name="alice", stable_id="a", handler=accept
+            )
+            sender_conn = await fake.next_agent(timeout=5)
+            await sender_conn.complete(
+                "a1", "alice@hostA", unique_address="alice [1]@" + "a" * 64
+            )
+            receiver = await receiver_client.register(
+                name="bob",
+                stable_id="b",
+                handler=accept,
+                file_handler=lambda event: receiver_events.append(event),
+            )
+            receiver_conn = await fake.next_agent(timeout=5)
+            await receiver_conn.complete(
+                "b1", "bob@hostB", unique_address="bob [2]@" + "b" * 64
+            )
+            await sender.wait_registered(timeout=5)
+            await receiver.wait_registered(timeout=5)
+
+            path = tmp_path / "report.txt"
+            path.write_bytes(b"hello")
+            offer = await sender.send_file("bob@hostB", str(path))
+            await wait_until(
+                lambda: any(
+                    event.kind is FileEventKind.OFFERED for event in receiver_events
+                )
+            )
+            await receiver.accept_file(offer.offer_id)
+            await wait_until(
+                lambda: (
+                    sender.transfers().outgoing[0].state
+                    in (TransferState.ACCEPTED, TransferState.TRANSFERRING)
+                )
+            )
+            await sender.cancel_transfer(offer.offer_id)
+            await wait_until(
+                lambda: (
+                    receiver.transfers().incoming[0].state is TransferState.CANCELLED
+                )
+            )
+            assert receiver.transfers().incoming[0].state is TransferState.CANCELLED
+
+
+async def test_the_route_delivers_a_senders_cancel_before_accept(
+    tmp_path: Any,
+) -> None:
+    policy = local_pb2.FilePolicy(
+        receive_dir=str(tmp_path / "received"),
+        receive_quota_mib=1024,
+        min_free_mib=0,
+        no_write_dirs=[],
+        never_send=[],
+        offer_lifetime=Duration(seconds=30),
+        resume_window=Duration(seconds=5),
+        stall_timeout=Duration(seconds=2),
+    )
+
+    async def report(
+        request: local_pb2.FileEventRequest,
+    ) -> local_pb2.FileEventResponse:
+        return local_pb2.FileEventResponse()
+
+    def accept(message: Message) -> Outcome:
+        return Outcome.ACCEPTED
+
+    handlers = Handlers(
+        get_file_policy=file_policy_answer(policy), report_file_event=report
+    )
+    async with FakeBroker(handlers) as fake:
+        handlers.send = route_file_messages(fake)
+        async with (
+            Client(socket_path=fake.socket_path) as sender_client,
+            Client(socket_path=fake.socket_path) as receiver_client,
+        ):
+            sender = await sender_client.register(
+                name="alice", stable_id="a", handler=accept
+            )
+            sender_conn = await fake.next_agent(timeout=5)
+            await sender_conn.complete(
+                "a1", "alice@hostA", unique_address="alice [1]@" + "a" * 64
+            )
+            receiver = await receiver_client.register(
+                name="bob",
+                stable_id="b",
+                handler=accept,
+                file_handler=lambda event: None,
+            )
+            receiver_conn = await fake.next_agent(timeout=5)
+            await receiver_conn.complete(
+                "b1", "bob@hostB", unique_address="bob [2]@" + "b" * 64
+            )
+            await sender.wait_registered(timeout=5)
+            await receiver.wait_registered(timeout=5)
+
+            path = tmp_path / "report.txt"
+            path.write_bytes(b"hello")
+            offer = await sender.send_file("bob@hostB", str(path))
+            await wait_until(
+                lambda: (
+                    bool(receiver.transfers().incoming)
+                    and receiver.transfers().incoming[0].state is TransferState.OFFERED
+                )
+            )
+            # Cancel the pending offer before the receiver accepts.
+            await sender.cancel_transfer(offer.offer_id)
+            await wait_until(
+                lambda: (
+                    receiver.transfers().incoming[0].state is TransferState.CANCELLED
+                )
+            )
+            assert receiver.transfers().incoming[0].state is TransferState.CANCELLED
