@@ -4,81 +4,9 @@
  * replacement form in which each invalid byte is one U+FFFD.
  */
 
-import { cc, cf, lower, zl, zp } from "../unicodeTables.js";
+import { lower } from "../unicodeTables.js";
 
 const SLASH = 0x2f;
-const TAG_BLOCK_LOW = 0xe0000;
-const TAG_BLOCK_HIGH = 0xe007f;
-
-/**
- * Returns `value` as a JSON string literal in the fixed quoted form of the
- * envelope's QuoteUntrusted: `"` and `\` escaped with a backslash, every code
- * point of Cc, Cf, Zl, Zp and the tag block as a `\u` escape, no short escapes
- * and everything else literal. A lone surrogate becomes U+FFFD, as an invalid
- * byte does in Go.
- */
-export function quoteUntrusted(value: string): string {
-  let out = '"';
-  for (const char of value) {
-    const code = char.codePointAt(0) ?? 0;
-    out += quotedCodePoint(code);
-  }
-  return out + '"';
-}
-
-/** quotedCodePoint writes one code point in the fixed quoted form. */
-function quotedCodePoint(code: number): string {
-  if (code === 0x22) {
-    return '\\"';
-  }
-  if (code === 0x5c) {
-    return "\\\\";
-  }
-  if (code >= 0xd800 && code <= 0xdfff) {
-    return "�";
-  }
-  if (
-    inRanges(cc, code) ||
-    inRanges(cf, code) ||
-    inRanges(zl, code) ||
-    inRanges(zp, code) ||
-    (code >= TAG_BLOCK_LOW && code <= TAG_BLOCK_HIGH)
-  ) {
-    return escapeCodePoint(code);
-  }
-  return String.fromCodePoint(code);
-}
-
-/** escapeCodePoint writes a code point as one or two `\u` escapes. */
-function escapeCodePoint(code: number): string {
-  if (code <= 0xffff) {
-    return `\\u${code.toString(16).padStart(4, "0")}`;
-  }
-  const offset = code - 0x10000;
-  const high = 0xd800 + (offset >> 10);
-  const low = 0xdc00 + (offset & 0x3ff);
-  return `\\u${high.toString(16).padStart(4, "0")}\\u${low.toString(16).padStart(4, "0")}`;
-}
-
-/** inRanges reports whether code lies in one of the inclusive ranges. */
-function inRanges(ranges: readonly number[], code: number): boolean {
-  let low = 0;
-  let high = ranges.length / 2 - 1;
-  while (low <= high) {
-    const middle = (low + high) >> 1;
-    const start = ranges[middle * 2] ?? 0;
-    const end = ranges[middle * 2 + 1] ?? -1;
-    if (code < start) {
-      high = middle - 1;
-    } else if (code > end) {
-      low = middle + 1;
-    } else {
-      return true;
-    }
-  }
-  return false;
-}
-
 /** Returns the exact bytes of a string's UTF-8 encoding. */
 export function utf8(text: string): Buffer {
   return Buffer.from(text, "utf8");

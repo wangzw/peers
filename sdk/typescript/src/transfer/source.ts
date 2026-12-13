@@ -28,7 +28,8 @@ import {
 } from "../gen/pkg/peers/localpb/local_pb.js";
 import { nativeFileFunctions, type FileFunctions } from "../native.js";
 import type { Logger } from "../topics.js";
-import { cutUtf8, memberValue, quoteUntrusted, replaceInvalid, utf8 } from "./bytes.js";
+import { cutUtf8, memberValue, replaceInvalid, utf8 } from "./bytes.js";
+import { quoteUntrusted } from "./notice.js";
 import { causeForErrno, systemCause } from "./systemError.js";
 import { componentRule } from "./offerCheck.js";
 import {
