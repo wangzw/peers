@@ -321,3 +321,21 @@ func TestNeverSendRootOtherHomeWrittenOnly(t *testing.T) {
 		t.Fatalf("match of the written path = (%q, %v), want (~/.ssh, true)", entry, ok)
 	}
 }
+
+// TestNeverSendEntryOrder checks that the first matching entry in the policy
+// order is named, `~/` entries before the others.
+func TestNeverSendEntryOrder(t *testing.T) {
+	h := homes{euid: 1000, home: "/home/u"}
+	m := newEntryMatcher([]string{"/home/u", "~/.ssh"}, h, false)
+	if entry, ok := m.match("/home/u/.ssh/id"); !ok || entry != "~/.ssh" {
+		t.Fatalf("entry = %q, ok = %v; want %q", entry, ok, "~/.ssh")
+	}
+	m = newEntryMatcher([]string{"~/.ssh", "~/.ssh/id"}, h, false)
+	if entry, ok := m.match("/home/u/.ssh/id"); !ok || entry != "~/.ssh" {
+		t.Fatalf("entry = %q, ok = %v; want the earlier entry %q", entry, ok, "~/.ssh")
+	}
+	m = newEntryMatcher([]string{"~/.ssh/id", "~/.ssh"}, h, false)
+	if entry, ok := m.match("/home/u/.ssh/id"); !ok || entry != "~/.ssh/id" {
+		t.Fatalf("entry = %q, ok = %v; want the earlier entry %q", entry, ok, "~/.ssh/id")
+	}
+}
