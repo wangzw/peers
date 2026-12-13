@@ -649,6 +649,12 @@ func TestServeDataOpenAdmitFileFails(t *testing.T) {
 	l.peers.Add(peer, pairing.RoleAcceptor, "b")
 	inbox := newDataInbox()
 	inbox.register(l.Link)
+	// A failure after the handler accepted still hands the connection to the
+	// accepted callback, naming it as not admitted, so the transfer waiting for it
+	// ends as a lost connection.
+	accepted := make(chan DataConn, 1)
+	admitted := make(chan bool, 1)
+	l.HandleDataAccepted(func(c DataConn, ok bool) { accepted <- c; admitted <- ok })
 
 	tr := trackedFor(t, l, relayclient.PurposeFile)
 	c, p, ch := serveRaw(t, l, peer, tr)
@@ -658,6 +664,17 @@ func TestServeDataOpenAdmitFileFails(t *testing.T) {
 		t.Fatalf("reject = %v, %v, want busy", reason, err)
 	}
 	waitHSResult(t, ch)
+	select {
+	case got := <-accepted:
+		if got == nil {
+			t.Fatal("the accepted callback received no connection")
+		}
+		if <-admitted {
+			t.Fatal("a connection whose AdmitFile failed was reported admitted")
+		}
+	case <-time.After(eventTimeout):
+		t.Fatal("the accepted callback did not receive the connection")
+	}
 	l.clock.Advance(l.rejectLinger)
 	select {
 	case <-c.done():
@@ -668,6 +685,72 @@ func TestServeDataOpenAdmitFileFails(t *testing.T) {
 		t.Fatalf("AdmitFile calls = %d, want 1", n)
 	}
 	assertNoFileTransferRefusal(t, l)
+}
+
+// TestServeDataOpenDropDuringHandlerHandsOff checks that a Drop while the handler
+// runs fails the accept: the accepted callback receives the connection with
+// ok false, so the transfer waiting for it ends as a lost connection.
+func TestServeDataOpenDropDuringHandlerHandsOff(t *testing.T) {
+	l := newAcceptTestLink(t, "a", relaylinktest.NewFakeRelays())
+	peer := Fingerprint{0x2c}
+	l.peers.Add(peer, pairing.RoleAcceptor, "b")
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	l.HandleDataOpen(func(context.Context, DataConn) error {
+		close(entered)
+		<-release
+		return nil
+	})
+	accepted := make(chan bool, 1)
+	l.HandleDataAccepted(func(_ DataConn, ok bool) { accepted <- ok })
+
+	_, p, ch := serveRaw(t, l, peer, nil)
+	hsSend(t, p, encodeDataOpen("offer"))
+	<-entered
+	l.Drop(peer)
+	close(release)
+	waitHSResult(t, ch)
+	select {
+	case ok := <-accepted:
+		if ok {
+			t.Fatal("a connection dropped while the handler ran was reported admitted")
+		}
+	case <-time.After(eventTimeout):
+		t.Fatal("the accepted callback was not called")
+	}
+}
+
+// TestServeDataOpenAnswerWriteFails checks that a failure to write KindDataAccept
+// fails the accept: the accepted callback receives the connection with ok false.
+func TestServeDataOpenAnswerWriteFails(t *testing.T) {
+	l := newAcceptTestLink(t, "a", relaylinktest.NewFakeRelays())
+	peer := Fingerprint{0x2d}
+	l.peers.Add(peer, pairing.RoleAcceptor, "b")
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	l.HandleDataOpen(func(context.Context, DataConn) error {
+		close(entered)
+		<-release
+		return nil
+	})
+	accepted := make(chan bool, 1)
+	l.HandleDataAccepted(func(_ DataConn, ok bool) { accepted <- ok })
+
+	_, p, ch := serveRaw(t, l, peer, nil)
+	hsSend(t, p, encodeDataOpen("offer"))
+	<-entered
+	// Break the connection so the answer's write fails.
+	p.closeBoth()
+	close(release)
+	waitHSResult(t, ch)
+	select {
+	case ok := <-accepted:
+		if ok {
+			t.Fatal("a connection whose answer failed was reported admitted")
+		}
+	case <-time.After(eventTimeout):
+		t.Fatal("the accepted callback was not called")
+	}
 }
 
 func TestServeDataOpenCapOfEight(t *testing.T) {
@@ -1426,5 +1509,35 @@ func TestAcceptThenCloseDoesNotRegisterDeadConn(t *testing.T) {
 	}
 	if slots != 0 {
 		t.Fatalf("per-peer slots = %d after the only connection closed, want 0", slots)
+	}
+}
+
+// TestServeDataOpenSendWaitsForAccept checks that a record the acceptor writes
+// at once on acceptance never reaches the stream before KindDataAccept: without
+// the gate the opener reads a KindData frame where it expects the answer.
+func TestServeDataOpenSendWaitsForAccept(t *testing.T) {
+	acceptor := newAcceptTestLink(t, "a", nil)
+	dialer := newAcceptTestLink(t, "b", nil)
+	pairDirect(t, acceptor, dialer)
+	fpA := acceptor.peers.Fingerprint()
+
+	acceptor.HandleDataOpen(func(_ context.Context, c DataConn) error {
+		go func() { _ = c.Send([]byte("immediate")) }()
+		return nil
+	})
+	for i := 0; i < 12; i++ {
+		// Refill the per-peer attempt bucket, which the fake clock does not move.
+		dialer.clock.Advance(10 * time.Second)
+		dc, err := dialer.OpenData(context.Background(), fpA, "offer")
+		if err != nil {
+			t.Fatalf("round %d: OpenData: %v", i, err)
+		}
+		rec, err := dc.Recv()
+		if err != nil || string(rec) != "immediate" {
+			_ = dc.Close()
+			t.Fatalf("round %d: Recv = %q, %v", i, rec, err)
+		}
+		_ = dc.Close()
+		time.Sleep(2 * time.Millisecond)
 	}
 }

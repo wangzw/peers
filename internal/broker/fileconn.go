@@ -1,0 +1,1022 @@
+package broker
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"github.com/wangzw/peers/internal/link"
+	"github.com/wangzw/peers/internal/pairing"
+	"github.com/wangzw/peers/internal/relayclient"
+	"github.com/wangzw/peers/pkg/peers/localpb"
+)
+
+// errTransferStrayOpen reports a TransferUp that repeats the stream's open
+// instead of carrying a record.
+var errTransferStrayOpen = errors.New("a Transfer stream carries one open and then records")
+
+// errTransferEmpty reports a TransferUp with neither an open nor a record.
+var errTransferEmpty = errors.New("a Transfer message carries an open or a record")
+
+// recordSource yields one transfer record at a time.
+type recordSource interface {
+	next() ([]byte, error)
+}
+
+// recordSink writes one transfer record.
+type recordSink interface {
+	put([]byte) error
+}
+
+type dataSource struct{ c link.DataConn }
+
+func (s dataSource) next() ([]byte, error) { return s.c.Recv() }
+
+type dataSink struct{ c link.DataConn }
+
+func (s dataSink) put(b []byte) error { return s.c.Send(b) }
+
+type streamSource struct{ s transferStream }
+
+func (s streamSource) next() ([]byte, error) {
+	up, err := s.s.Recv()
+	if err != nil {
+		return nil, err
+	}
+	switch up.GetMsg().(type) {
+	case *localpb.TransferUp_Open:
+		return nil, errTransferStrayOpen
+	case *localpb.TransferUp_Record:
+		return up.GetRecord(), nil
+	default:
+		return nil, errTransferEmpty
+	}
+}
+
+type streamSink struct{ s transferStream }
+
+func (s streamSink) put(b []byte) error {
+	return s.s.Send(&localpb.TransferDown{Msg: &localpb.TransferDown_Record{Record: b}})
+}
+
+func transferOpenedDown(path localpb.TransferPath) *localpb.TransferDown {
+	return &localpb.TransferDown{Msg: &localpb.TransferDown_Opened{Opened: &localpb.TransferOpened{Path: path}}}
+}
+
+// filePathName names the path a file-transfer connection took for the run log.
+func filePathName(via string) string {
+	if via == "" {
+		return "direct"
+	}
+	return "relayed"
+}
+
+// transferPathOf maps a file-transfer connection's path to its wire value.
+func transferPathOf(via string) localpb.TransferPath {
+	if via == "" {
+		return localpb.TransferPath_TRANSFER_PATH_DIRECT
+	}
+	return localpb.TransferPath_TRANSFER_PATH_RELAYED
+}
+
+// fileDirection is one direction of a joined file transfer.
+type fileDirection struct {
+	src            recordSource
+	dst            recordSink
+	meter          *fileMeter
+	towardReceiver bool
+	key            offerKey
+	// end is the entry's closed signal the toward-receiver direction reads to
+	// return the status that really ended a vanished entry.
+	end *transferEnd
+}
+
+// fileCopy copies one record at a time in each direction of a joined file
+// transfer until a direction ends.
+type fileCopy struct {
+	clock          Clock
+	offers         *offerTable
+	closeEndpoints func()
+	// ends end the copy when their entries end; expiryKeys are the entries
+	// whose deadlines end it at the due time.
+	ends       []*transferEnd
+	expiryKeys []offerKey
+
+	done    chan struct{}
+	result  chan error
+	endOnce sync.Once
+
+	mu      sync.Mutex
+	last    time.Time
+	idle    Timer
+	expiry  Timer
+	stopped bool
+	waiting int
+}
+
+func newFileCopy(clock Clock, offers *offerTable, closeEndpoints func()) *fileCopy {
+	return &fileCopy{
+		clock:          clock,
+		offers:         offers,
+		closeEndpoints: closeEndpoints,
+		done:           make(chan struct{}),
+		result:         make(chan error, 1),
+	}
+}
+
+// run starts one goroutine per direction and one watcher per entry the transfer
+// belongs to, and returns the error that ended it.
+func (c *fileCopy) run(dirs []fileDirection) error {
+	c.mu.Lock()
+	c.last = c.clock.Now()
+	c.mu.Unlock()
+	c.armIdle()
+	c.armExpiry()
+	for _, e := range c.ends {
+		if e != nil {
+			go c.watchEnd(e)
+		}
+	}
+	for _, d := range dirs {
+		go c.copyOne(d)
+	}
+	return <-c.result
+}
+
+// watchEnd ends the transfer when its entry ends.
+func (c *fileCopy) watchEnd(e *transferEnd) {
+	select {
+	case <-e.done:
+		c.end(e.status())
+	case <-c.done:
+	}
+}
+
+// copyOne forwards one direction's records, reserving bandwidth before each
+// write and holding at most one record.
+func (c *fileCopy) copyOne(d fileDirection) {
+	for {
+		select {
+		case <-c.done:
+			return
+		default:
+		}
+		rec, err := d.src.next()
+		if err != nil {
+			if errors.Is(err, errTransferStrayOpen) || errors.Is(err, errTransferEmpty) {
+				c.end(toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "%v", err)))
+			} else {
+				c.end(toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_CONNECTION_LOST, "the transfer ended: %v", err)))
+			}
+			return
+		}
+		// Reading a record is progress, even before it is written onward.
+		c.mu.Lock()
+		c.last = c.clock.Now()
+		c.mu.Unlock()
+		if len(rec) > link.MaxDataRecord {
+			c.end(toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT,
+				"a record of %d bytes is above the %d-byte limit", len(rec), link.MaxDataRecord)))
+			return
+		}
+		if c.offers != nil {
+			// A record in either direction reaches the Broker: judge it against the
+			// deadline in force at its arrival, then extend the progress, so a record
+			// for an entry that is already gone or due is not forwarded and a late one
+			// never revives the entry.
+			var err error
+			if d.towardReceiver {
+				err = c.offers.passedToReceiver(d.key, d.end, c.clock.Now())
+			} else {
+				err = c.offers.recordArrival(c.expiryKeys, d.end, c.clock.Now())
+			}
+			if err != nil {
+				c.end(err)
+				return
+			}
+			if d.towardReceiver {
+				c.armExpiry()
+			}
+		}
+		wait := d.meter.reserve(len(rec), c.clock.Now())
+		if wait > 0 {
+			c.beginWait()
+			if c.offers != nil {
+				// A record waiting for tokens is activity the Broker is causing: the
+				// wait's end is the entry's next progress, so the progress bound does
+				// not run while it waits.
+				c.offers.recordProgress(c.expiryKeys, c.clock.Now().Add(wait))
+			}
+		}
+		ok := c.wait(wait)
+		if wait > 0 {
+			c.endWait()
+			c.settleWaitProgress(ok)
+		}
+		if !ok {
+			return
+		}
+		select {
+		case <-c.done:
+			return
+		default:
+		}
+		now := c.clock.Now()
+		c.mu.Lock()
+		c.last = now
+		c.mu.Unlock()
+		putDone := make(chan error, 1)
+		go func() { putDone <- d.dst.put(rec) }()
+		select {
+		case err = <-putDone:
+			if err != nil {
+				c.end(toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_CONNECTION_LOST, "writing a record failed: %v", err)))
+				return
+			}
+		case <-c.done:
+			// A client that stops reading may hold this write until the handler
+			// returns and the stream closes; do not wait for it.
+			return
+		}
+	}
+}
+
+// beginWait marks a record waiting for bandwidth as activity the Broker is
+// causing, so neither the idle limit nor the entry's deadline counts it.
+func (c *fileCopy) beginWait() {
+	c.mu.Lock()
+	c.waiting++
+	c.last = c.clock.Now()
+	c.mu.Unlock()
+}
+
+func (c *fileCopy) endWait() {
+	c.mu.Lock()
+	c.waiting--
+	c.last = c.clock.Now()
+	c.mu.Unlock()
+}
+
+// settleWaitProgress records the end of a token wait on the entry's progress
+// clock: the wait's own end when it completed, or the moment it was cut short so
+// the clock does not stay at a planned end the record never reached.
+func (c *fileCopy) settleWaitProgress(completed bool) {
+	if c.offers == nil {
+		return
+	}
+	if completed {
+		c.offers.recordProgress(c.expiryKeys, c.clock.Now())
+		return
+	}
+	c.offers.setProgress(c.expiryKeys, c.clock.Now())
+}
+
+// wait blocks until d passes or the transfer ends.
+func (c *fileCopy) wait(d time.Duration) bool {
+	if d <= 0 {
+		return true
+	}
+	ready := make(chan struct{})
+	timer := c.clock.AfterFunc(d, func() { close(ready) })
+	defer timer.Stop()
+	select {
+	case <-ready:
+		return true
+	case <-c.done:
+		return false
+	}
+}
+
+// armIdle schedules the idle check for last plus the idle timeout.
+func (c *fileCopy) armIdle() {
+	c.mu.Lock()
+	if c.stopped {
+		c.mu.Unlock()
+		return
+	}
+	last := c.last
+	c.mu.Unlock()
+	wait := fileIdleTimeout - c.clock.Now().Sub(last)
+	if wait < 0 {
+		wait = 0
+	}
+	timer := c.clock.AfterFunc(wait, c.idleFire)
+	c.mu.Lock()
+	if c.stopped {
+		c.mu.Unlock()
+		timer.Stop()
+		return
+	}
+	if c.idle != nil {
+		c.idle.Stop()
+	}
+	c.idle = timer
+	c.mu.Unlock()
+}
+
+// idleFire closes the transfer when nothing passed and no record waits for
+// bandwidth, and otherwise re-arms the check. A record waiting for tokens is
+// activity the Broker is causing, so it never counts as idle.
+func (c *fileCopy) idleFire() {
+	c.mu.Lock()
+	stopped, waiting, last := c.stopped, c.waiting > 0, c.last
+	c.mu.Unlock()
+	if stopped {
+		return
+	}
+	if waiting {
+		c.mu.Lock()
+		c.last = c.clock.Now()
+		c.mu.Unlock()
+		c.armIdle()
+		return
+	}
+	if c.clock.Now().Sub(last) >= fileIdleTimeout {
+		c.end(toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_CONNECTION_LOST, "no record passed for %s", fileIdleTimeout)))
+		return
+	}
+	c.armIdle()
+}
+
+// armExpiry schedules the entry deadline check.
+func (c *fileCopy) armExpiry() {
+	if c.offers == nil || len(c.expiryKeys) == 0 {
+		return
+	}
+	c.mu.Lock()
+	if c.stopped {
+		c.mu.Unlock()
+		return
+	}
+	c.mu.Unlock()
+
+	now := c.clock.Now()
+	var next time.Time
+	for _, k := range c.expiryKeys {
+		if deadline, ok := c.offers.deadlineOf(k); ok && (next.IsZero() || deadline.Before(next)) {
+			next = deadline
+		}
+	}
+	if next.IsZero() {
+		return
+	}
+	wait := next.Sub(now)
+	if wait < 0 {
+		wait = 0
+	}
+	timer := c.clock.AfterFunc(wait, c.expiryFire)
+	c.mu.Lock()
+	if c.stopped {
+		c.mu.Unlock()
+		timer.Stop()
+		return
+	}
+	if c.expiry != nil {
+		c.expiry.Stop()
+	}
+	c.expiry = timer
+	c.mu.Unlock()
+}
+
+// expiryFire ends the transfer with DeadlineExceeded when an entry's deadline
+// is due, and ends the entry so nothing is forwarded for it afterwards.
+func (c *fileCopy) expiryFire() {
+	c.mu.Lock()
+	stopped := c.stopped
+	c.mu.Unlock()
+	if stopped {
+		return
+	}
+	now := c.clock.Now()
+	for _, k := range c.expiryKeys {
+		if deadline, ok := c.offers.deadlineOf(k); ok && !now.Before(deadline) {
+			c.end(status.Error(codes.DeadlineExceeded, "the offer expired"))
+			c.offers.expireAt(k, now)
+			return
+		}
+	}
+	c.armExpiry()
+}
+
+// end stops the copy, releases the endpoints and reports err once.
+func (c *fileCopy) end(err error) {
+	c.endOnce.Do(func() {
+		c.mu.Lock()
+		c.stopped = true
+		if c.idle != nil {
+			c.idle.Stop()
+			c.idle = nil
+		}
+		if c.expiry != nil {
+			c.expiry.Stop()
+			c.expiry = nil
+		}
+		c.mu.Unlock()
+		close(c.done)
+		if c.closeEndpoints != nil {
+			c.closeEndpoints()
+		}
+		c.result <- err
+	})
+}
+
+// peerJoinKey identifies the join of one accepted offer's Transfer stream with
+// a peer's file-transfer connection.
+type peerJoinKey struct {
+	side    offerSide
+	offerID string
+}
+
+// peerJoinSlot is one waiting Transfer stream, or one connection it will
+// receive once the peer's answer is written.
+type peerJoinSlot struct {
+	local AgentID
+	other string
+	conn  link.DataConn
+	// failed reports that the peer's connection was accepted by the handler but
+	// could not be admitted, so the waiting stream ends as a lost connection and
+	// no transfer runs for it.
+	failed   bool
+	reserved bool
+	changed  chan struct{}
+}
+
+// fileJoins pairs each Transfer stream with the peer's file-transfer connection
+// or, on one Broker, with the other local stream. It has its own lock.
+type fileJoins struct {
+	mu        sync.Mutex
+	peers     map[peerJoinKey]*peerJoinSlot
+	published map[peerJoinKey]chan struct{}
+	locals    map[localJoinKey]*localEnd
+}
+
+func newFileJoins() *fileJoins {
+	return &fileJoins{
+		peers:     make(map[peerJoinKey]*peerJoinSlot),
+		published: make(map[peerJoinKey]chan struct{}),
+		locals:    make(map[localJoinKey]*localEnd),
+	}
+}
+
+// publishPeer registers the acceptor's waiting stream for key.
+func (j *fileJoins) publishPeer(key peerJoinKey, local AgentID, other string) (*peerJoinSlot, bool) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.peers[key] != nil {
+		return nil, false
+	}
+	slot := &peerJoinSlot{local: local, other: other, changed: make(chan struct{})}
+	j.peers[key] = slot
+	if ch := j.published[key]; ch != nil {
+		close(ch)
+		delete(j.published, key)
+	}
+	return slot, true
+}
+
+// peerTakeOutcome says how takePeer ended: it got the connection, the connection
+// could not be admitted, the wait's deadline passed, or the stream's context
+// ended first.
+type peerTakeOutcome uint8
+
+const (
+	peerTaken peerTakeOutcome = iota
+	peerTakeFailed
+	peerTakeDeadline
+	peerTakeCanceled
+)
+
+// takePeer waits for the connection a peer opens for slot, giving up at the
+// deadline or when ctx ends.
+func (j *fileJoins) takePeer(ctx context.Context, deadline <-chan struct{}, key peerJoinKey, slot *peerJoinSlot) (link.DataConn, peerTakeOutcome) {
+	for {
+		j.mu.Lock()
+		if slot.conn != nil {
+			c := slot.conn
+			slot.conn = nil
+			if j.peers[key] == slot {
+				delete(j.peers, key)
+			}
+			j.mu.Unlock()
+			return c, peerTaken
+		}
+		if slot.failed {
+			if j.peers[key] == slot {
+				delete(j.peers, key)
+			}
+			j.mu.Unlock()
+			return nil, peerTakeFailed
+		}
+		changed := slot.changed
+		j.mu.Unlock()
+		select {
+		case <-changed:
+		case <-deadline:
+			j.abandonPeer(key, slot)
+			return nil, peerTakeDeadline
+		case <-ctx.Done():
+			j.abandonPeer(key, slot)
+			return nil, peerTakeCanceled
+		}
+	}
+}
+
+// abandonPeer forgets slot and closes a connection that arrived after the
+// stream gave up.
+func (j *fileJoins) abandonPeer(key peerJoinKey, slot *peerJoinSlot) {
+	j.mu.Lock()
+	if j.peers[key] == slot {
+		delete(j.peers, key)
+	}
+	c := slot.conn
+	slot.conn = nil
+	j.mu.Unlock()
+	if c != nil {
+		_ = c.Close()
+	}
+}
+
+// reservePeer waits until the Transfer stream for key is published and matches
+// local and other, reserving it for the peer's acceptance. It writes nothing to
+// the connection; the accepted callback delivers it only once the answer is
+// written.
+func (j *fileJoins) reservePeer(ctx context.Context, key peerJoinKey, local AgentID, other string) bool {
+	for {
+		j.mu.Lock()
+		if slot := j.peers[key]; slot != nil && slot.local == local && slot.other == other {
+			if slot.reserved {
+				j.mu.Unlock()
+				return false
+			}
+			slot.reserved = true
+			j.mu.Unlock()
+			return true
+		}
+		ch := j.published[key]
+		if ch == nil {
+			ch = make(chan struct{})
+			j.published[key] = ch
+		}
+		j.mu.Unlock()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			j.mu.Lock()
+			if j.published[key] == ch {
+				delete(j.published, key)
+			}
+			j.mu.Unlock()
+			return false
+		}
+	}
+}
+
+// deliverPeer hands c to the stream reserved for key, after the answer is
+// written. When accepted is false the connection could not be admitted, so the
+// waiting stream is marked failed and ends as a lost connection instead of
+// running a transfer. It reports false when no reservation waits.
+func (j *fileJoins) deliverPeer(key peerJoinKey, c link.DataConn, accepted bool) bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	slot := j.peers[key]
+	if slot == nil || !slot.reserved || slot.conn != nil || slot.failed {
+		return false
+	}
+	slot.reserved = false
+	if accepted {
+		slot.conn = c
+	} else {
+		slot.failed = true
+	}
+	close(slot.changed)
+	slot.changed = make(chan struct{})
+	return true
+}
+
+// localJoinKey identifies one direction of a local transfer waiting for the
+// other.
+type localJoinKey struct {
+	offerID string
+	dir     offerDir
+}
+
+// localEnd is one agent's waiting Transfer stream, or the side of a joined
+// splice that the other side reports its result to.
+type localEnd struct {
+	dir    offerDir
+	stream transferStream
+	key    offerKey
+	end    *transferEnd
+	local  AgentID
+	other  string
+
+	result    chan error
+	once      sync.Once
+	joined    chan struct{}
+	joinOnce  sync.Once
+	claimed   chan struct{}
+	claimOnce sync.Once
+	cancel    func()
+}
+
+func newLocalEnd(entry *offerEntry, stream transferStream) *localEnd {
+	return &localEnd{
+		dir:     entry.key.dir,
+		stream:  stream,
+		key:     entry.key,
+		end:     entry.end,
+		local:   entry.local,
+		other:   entry.other,
+		result:  make(chan error, 1),
+		joined:  make(chan struct{}),
+		claimed: make(chan struct{}),
+	}
+}
+
+// markJoined ends the side's wait for its partner, so its deadline no longer
+// applies.
+func (e *localEnd) markJoined() {
+	e.joinOnce.Do(func() { close(e.joined) })
+}
+
+// markClaimed records that the opposite direction arrived, so a side whose
+// context ends meanwhile waits for the splice to finish instead of returning.
+func (e *localEnd) markClaimed() {
+	e.claimOnce.Do(func() { close(e.claimed) })
+}
+
+// deliver reports the splice's result to the side that waited for its partner.
+func (e *localEnd) deliver(err error) {
+	e.once.Do(func() { e.result <- err })
+}
+
+// publishLocal registers end for its direction. It returns the opposite
+// direction's end when that side already waits, and reports false for a second
+// stream of the same direction.
+func (j *fileJoins) publishLocal(key localJoinKey, end *localEnd) (*localEnd, bool) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.locals[key] != nil {
+		return nil, false
+	}
+	j.locals[key] = end
+	other := localJoinKey{offerID: key.offerID, dir: opposingDir(key.dir)}
+	if partner := j.locals[other]; partner != nil {
+		delete(j.locals, other)
+		delete(j.locals, key)
+		partner.markClaimed()
+		return partner, true
+	}
+	return nil, true
+}
+
+// abandonLocal forgets a waiting end and reports whether the opposite direction
+// already claimed it.
+func (j *fileJoins) abandonLocal(key localJoinKey, end *localEnd) bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.locals[key] == end {
+		delete(j.locals, key)
+	}
+	select {
+	case <-end.claimed:
+		return true
+	default:
+		return false
+	}
+}
+
+func opposingDir(dir offerDir) offerDir {
+	if dir == outgoing {
+		return incoming
+	}
+	return outgoing
+}
+
+// beginLocalTransfer splices a stream whose other agent is on this Broker with
+// that agent's stream once both are open.
+func (b *Broker) beginLocalTransfer(ctx context.Context, stream transferStream, entry *offerEntry) error {
+	if err := entryEndedError(entry); err != nil {
+		return err
+	}
+	mine := newLocalEnd(entry, stream)
+	key := localJoinKey{offerID: entry.key.offerID, dir: entry.key.dir}
+	partner, ok := b.offers.transfers.publishLocal(key, mine)
+	if !ok {
+		return toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_BUSY, "a Transfer stream for this offer is already open"))
+	}
+	if partner != nil {
+		return b.spliceLocal(mine, partner)
+	}
+
+	deadline := make(chan struct{})
+	limit := b.linkDialTimeout() + 10*time.Second
+	timer := b.deps.Clock.AfterFunc(limit, func() { close(deadline) })
+	defer timer.Stop()
+	var ended <-chan struct{}
+	if mine.end != nil {
+		ended = mine.end.done
+	}
+	select {
+	case err := <-mine.result:
+		return err
+	case <-mine.joined:
+		return b.awaitLocalSplice(ctx, mine)
+	case <-mine.claimed:
+		return b.joinLocalSplice(ctx, mine)
+	case <-ended:
+		if b.offers.transfers.abandonLocal(key, mine) {
+			return b.joinLocalSplice(ctx, mine)
+		}
+		// The entry ended: end the stream with the status its kind names, as the
+		// peer path does, rather than a bare connection_lost.
+		return mine.end.status()
+	case <-deadline:
+		if b.offers.transfers.abandonLocal(key, mine) {
+			return b.joinLocalSplice(ctx, mine)
+		}
+		return toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_PEER_UNREACHABLE,
+			"the other agent did not open its Transfer stream within %s", limit))
+	case <-ctx.Done():
+		if b.offers.transfers.abandonLocal(key, mine) {
+			return b.joinLocalSplice(ctx, mine)
+		}
+		return toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_CONNECTION_LOST,
+			"the Transfer stream ended while waiting for the other agent"))
+	}
+}
+
+// joinLocalSplice waits for the splice to mark joined, then for it to finish.
+// Waiting for joined first means mine.cancel is set before a side whose context
+// ended reads it.
+func (b *Broker) joinLocalSplice(ctx context.Context, mine *localEnd) error {
+	select {
+	case <-mine.joined:
+	case <-ctx.Done():
+		<-mine.joined
+	}
+	return b.awaitLocalSplice(ctx, mine)
+}
+
+// awaitLocalSplice waits for the splice to finish, so the side returns only
+// after nothing writes to its stream any more.
+func (b *Broker) awaitLocalSplice(ctx context.Context, mine *localEnd) error {
+	select {
+	case err := <-mine.result:
+		return err
+	case <-ctx.Done():
+		if mine.cancel != nil {
+			mine.cancel()
+		}
+		return <-mine.result
+	}
+}
+
+// spliceLocal joins the two directions of one local transfer, sends each side
+// TransferOpened and copies the records one to one.
+func (b *Broker) spliceLocal(mine, partner *localEnd) error {
+	sender, receiver := mine, partner
+	if mine.dir == incoming {
+		sender, receiver = partner, mine
+	}
+	copy := newFileCopy(b.deps.Clock, b.offers, nil)
+	copy.ends = []*transferEnd{sender.end, receiver.end}
+	copy.expiryKeys = []offerKey{sender.key, receiver.key}
+	cancel := func() {
+		copy.end(toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_CONNECTION_LOST, "the Transfer stream ended")))
+	}
+	sender.cancel = cancel
+	receiver.cancel = cancel
+	sender.markJoined()
+	receiver.markJoined()
+	if err := sender.stream.Send(transferOpenedDown(localpb.TransferPath_TRANSFER_PATH_LOCAL)); err != nil {
+		end := toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_CONNECTION_LOST, "sending TransferOpened failed: %v", err))
+		partner.deliver(end)
+		return end
+	}
+	if err := receiver.stream.Send(transferOpenedDown(localpb.TransferPath_TRANSFER_PATH_LOCAL)); err != nil {
+		end := toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_CONNECTION_LOST, "sending TransferOpened failed: %v", err))
+		partner.deliver(end)
+		return end
+	}
+	b.offers.setPath(sender.key, "local")
+
+	dirs := localFileDirections(
+		sender.stream, receiver.stream,
+		newFileMeter(b.fileBandwidth, fileToReceiverMin),
+		newFileMeter(func() float64 { return fileToSenderRate }, fileToSenderMin),
+		sender.key, sender.end, receiver.end,
+	)
+	err := copy.run(dirs)
+	partner.deliver(err)
+	return err
+}
+
+// entryEndedError returns the status a stream of an already ended entry ends
+// with, or nil when the entry is open.
+func entryEndedError(entry *offerEntry) error {
+	if entry.end == nil {
+		return nil
+	}
+	select {
+	case <-entry.end.done:
+		return entry.end.status()
+	default:
+		return nil
+	}
+}
+
+// handleDataOpen decides a peer's file-transfer connection: it accepts only
+// when an accepted offer's Transfer stream is waiting or opens within ctx, and
+// writes nothing to the connection.
+func (b *Broker) handleDataOpen(ctx context.Context, c link.DataConn) error {
+	side := offerSide(c.Peer().String())
+	offerID := c.OfferID()
+	entry, ok := b.offers.acceptedBySide(side, offerID)
+	if !ok {
+		b.auditPeerTransferRefused(c.Peer(), offerID, nil, transferReasonRefused)
+		return link.RefuseData(link.DataRefused)
+	}
+	if b.offers.transfers.reservePeer(ctx, peerJoinKey{side: side, offerID: offerID}, entry.local, entry.other) {
+		return nil
+	}
+	b.auditPeerTransferRefused(c.Peer(), offerID, entry, transferReasonRefused)
+	return link.RefuseData(link.DataRefused)
+}
+
+// deliverAcceptedData records the outcome of a peer's file-transfer connection
+// on the stream that reserved it: an accepted connection is handed over to the
+// transfer, and a failed one ends the waiting stream as a lost connection and
+// releases the reservation, so no transfer runs and no record is read for it.
+func (b *Broker) deliverAcceptedData(c link.DataConn, accepted bool) {
+	key := peerJoinKey{side: offerSide(c.Peer().String()), offerID: c.OfferID()}
+	if !b.offers.transfers.deliverPeer(key, c, accepted) {
+		_ = c.Close()
+	}
+}
+
+// beginPeerTransfer serves a stream whose other agent is on a peer.
+func (b *Broker) beginPeerTransfer(ctx context.Context, stream transferStream, entry *offerEntry) error {
+	if err := entryEndedError(entry); err != nil {
+		return err
+	}
+	fp, ok := parseOfferSide(entry.key.side)
+	if !ok || b.deps.Pairing == nil {
+		return toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_PEER_UNREACHABLE, "the other agent's Broker is not known"))
+	}
+	switch b.deps.Pairing.Role(fp) {
+	case pairing.RoleDialer:
+		return b.dialPeerTransfer(ctx, stream, entry, fp)
+	case pairing.RoleAcceptor:
+		return b.waitPeerTransfer(ctx, stream, entry)
+	default:
+		return toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_PEER_UNREACHABLE, "no link to the other agent's Broker"))
+	}
+}
+
+// dialPeerTransfer opens the file-transfer connection over the link's current
+// path and joins it to the stream.
+func (b *Broker) dialPeerTransfer(ctx context.Context, stream transferStream, entry *offerEntry, fp pairing.Fingerprint) error {
+	links, ok := b.deps.PeerLinks.(fileDataLinks)
+	if !ok {
+		return toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_PEER_UNREACHABLE, "no link to the other agent's Broker"))
+	}
+	dc, err := links.OpenData(ctx, fp, entry.key.offerID)
+	if err != nil {
+		return toStatus(b.fileOpenError(err))
+	}
+	return b.runPeerTransfer(stream, entry, dc)
+}
+
+// waitPeerTransfer waits for the peer's connection for at most the link's dial
+// timeout plus ten seconds, then joins it to the stream.
+func (b *Broker) waitPeerTransfer(ctx context.Context, stream transferStream, entry *offerEntry) error {
+	key := peerJoinKey{side: entry.key.side, offerID: entry.key.offerID}
+	slot, ok := b.offers.transfers.publishPeer(key, entry.local, entry.other)
+	if !ok {
+		return toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_BUSY, "a Transfer stream for this offer is already open"))
+	}
+	deadline := make(chan struct{})
+	limit := b.linkDialTimeout() + 10*time.Second
+	timer := b.deps.Clock.AfterFunc(limit, func() { close(deadline) })
+	defer timer.Stop()
+	waitCtx, cancelWait := context.WithCancel(ctx)
+	defer cancelWait()
+	if entry.end != nil {
+		go func() {
+			select {
+			case <-entry.end.done:
+				cancelWait()
+			case <-waitCtx.Done():
+			}
+		}()
+	}
+	dc, outcome := b.offers.transfers.takePeer(waitCtx, deadline, key, slot)
+	if outcome == peerTaken {
+		return b.runPeerTransfer(stream, entry, dc)
+	}
+	if err := entryEndedError(entry); err != nil {
+		return err
+	}
+	if outcome == peerTakeFailed {
+		return toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_CONNECTION_LOST,
+			"the peer's file-transfer connection could not be admitted"))
+	}
+	if ctx.Err() != nil {
+		return toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_CONNECTION_LOST, "the Transfer stream ended while waiting for the peer"))
+	}
+	return toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_PEER_UNREACHABLE,
+		"the other Broker did not open a file-transfer connection within %s", limit))
+}
+
+// runPeerTransfer joins a local stream to a peer's connection and copies each
+// record one to one under the direction's bandwidth.
+func (b *Broker) runPeerTransfer(stream transferStream, entry *offerEntry, dc link.DataConn) error {
+	if err := entryEndedError(entry); err != nil {
+		_ = dc.Close()
+		return err
+	}
+	if err := stream.Send(transferOpenedDown(transferPathOf(dc.Via()))); err != nil {
+		_ = dc.Close()
+		return toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_CONNECTION_LOST, "sending TransferOpened failed: %v", err))
+	}
+	b.offers.setPath(entry.key, filePathName(dc.Via()))
+
+	dirs := peerFileDirections(
+		stream, dc,
+		newFileMeter(b.fileBandwidth, fileToReceiverMin),
+		newFileMeter(func() float64 { return fileToSenderRate }, fileToSenderMin),
+		entry,
+	)
+	copy := newFileCopy(b.deps.Clock, b.offers, func() { _ = dc.Close() })
+	copy.ends = []*transferEnd{entry.end}
+	copy.expiryKeys = []offerKey{entry.key}
+	return copy.run(dirs)
+}
+
+// peerFileDirections builds the two directions of a peer transfer: the content
+// toward the receiving agent takes the receiver meter, whichever side this
+// Broker holds.
+func peerFileDirections(stream transferStream, dc link.DataConn, toReceiver, toSender *fileMeter, entry *offerEntry) []fileDirection {
+	if entry.key.dir == outgoing {
+		return []fileDirection{
+			{src: streamSource{stream}, dst: dataSink{dc}, meter: toReceiver, towardReceiver: true, key: entry.key, end: entry.end},
+			{src: dataSource{dc}, dst: streamSink{stream}, meter: toSender, end: entry.end},
+		}
+	}
+	return []fileDirection{
+		{src: streamSource{stream}, dst: dataSink{dc}, meter: toSender, end: entry.end},
+		{src: dataSource{dc}, dst: streamSink{stream}, meter: toReceiver, towardReceiver: true, key: entry.key, end: entry.end},
+	}
+}
+
+// localFileDirections builds the two directions of a local splice: the content
+// from the sending agent to the receiving agent takes the receiver meter.
+func localFileDirections(senderStream, receiverStream transferStream, toReceiver, toSender *fileMeter, senderKey offerKey, senderEnd, receiverEnd *transferEnd) []fileDirection {
+	return []fileDirection{
+		{src: streamSource{senderStream}, dst: streamSink{receiverStream}, meter: toReceiver, towardReceiver: true, key: senderKey, end: senderEnd},
+		{src: streamSource{receiverStream}, dst: streamSink{senderStream}, meter: toSender, end: receiverEnd},
+	}
+}
+
+// fileOpenError maps a failure to open a file-transfer connection to the code
+// the stream ends with.
+func (b *Broker) fileOpenError(err error) *Error {
+	var refused *link.DataRefusedError
+	if errors.As(err, &refused) {
+		if refused.Reason == link.DataBusy {
+			return Errorf(localpb.ErrorCode_ERROR_CODE_BUSY, "the other Broker's file-transfer connections are at their cap")
+		}
+		return Errorf(localpb.ErrorCode_ERROR_CODE_REFUSED, "the other Broker refused the file-transfer connection")
+	}
+	var relayErr *relayclient.Error
+	if errors.As(err, &relayErr) && relayErr.Reason == relayclient.FileConnectionsFull {
+		return Errorf(localpb.ErrorCode_ERROR_CODE_BUSY, "this Broker's relayed file-transfer connections are at their cap")
+	}
+	if errors.Is(err, link.ErrDataRateLimited) {
+		return Errorf(localpb.ErrorCode_ERROR_CODE_BUSY, "too many file-transfer connection attempts to the other Broker")
+	}
+	return Errorf(localpb.ErrorCode_ERROR_CODE_PEER_UNREACHABLE, "opening the file-transfer connection failed: %v", err)
+}
+
+// fileBandwidth returns the current files.bandwidth value in bytes per second.
+func (b *Broker) fileBandwidth() float64 {
+	v, err := b.deps.Config.Get("files.bandwidth")
+	if err != nil || v.Int <= 0 {
+		return fileBandwidthDefault
+	}
+	return float64(v.Int)
+}
+
+// linkDialTimeout returns the current link.dial_timeout value.
+func (b *Broker) linkDialTimeout() time.Duration {
+	v, err := b.deps.Config.Get("link.dial_timeout")
+	if err != nil || v.Duration <= 0 {
+		return 5 * time.Second
+	}
+	return v.Duration
+}

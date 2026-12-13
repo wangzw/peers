@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/internal/link"
 	"github.com/wangzw/peers/internal/pairing"
 	"github.com/wangzw/peers/pkg/peers/localpb"
 )
@@ -176,6 +177,15 @@ type PeerLinks interface {
 	Kick(fp pairing.Fingerprint)
 	// Status returns fp's link state in the broker's own vocabulary.
 	Status(fp pairing.Fingerprint) PeerLinkStatus
+}
+
+// fileDataLinks is the part of link the Broker uses to open file-transfer
+// connections. peerLinkAdapter implements it; a PeerLinks that does not leaves
+// a peer transfer unreachable.
+type fileDataLinks interface {
+	// OpenData opens a file-transfer connection to peer for offerID over the
+	// link's current path.
+	OpenData(ctx context.Context, peer pairing.Fingerprint, offerID string) (link.DataConn, error)
 }
 
 // BrokerCatalog supplies directory knowledge to ListBrokers. nil means no directory.

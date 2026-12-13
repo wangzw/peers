@@ -17,6 +17,7 @@ type peerLink interface {
 	State(fp pairing.Fingerprint) link.LinkState
 	Subscribe(onUp func(peer pairing.Fingerprint, salt []byte), onDown func(peer pairing.Fingerprint))
 	OnFailure(f func(peer pairing.Fingerprint, r link.FailureReport))
+	OpenData(ctx context.Context, peer pairing.Fingerprint, offerID string) (link.DataConn, error)
 }
 
 type peerLinkAdapter struct{ l peerLink }
@@ -31,6 +32,10 @@ func (a peerLinkAdapter) Drop(fp pairing.Fingerprint) {
 
 func (a peerLinkAdapter) Kick(fp pairing.Fingerprint) {
 	a.l.Kick(fp)
+}
+
+func (a peerLinkAdapter) OpenData(ctx context.Context, peer pairing.Fingerprint, offerID string) (link.DataConn, error) {
+	return a.l.OpenData(ctx, peer, offerID)
 }
 
 func (a peerLinkAdapter) Status(fp pairing.Fingerprint) PeerLinkStatus {
@@ -134,6 +139,7 @@ func peerLinkStatus(st link.LinkState) PeerLinkStatus {
 
 var (
 	_ PeerLinks         = peerLinkAdapter{}
+	_ fileDataLinks     = peerLinkAdapter{}
 	_ reachabilityLink  = peerLinkAdapter{}
 	_ transportTarget   = peerLinkAdapter{}
 	_ LinkRunner        = (*link.Link)(nil)

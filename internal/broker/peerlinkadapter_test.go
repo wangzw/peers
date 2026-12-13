@@ -1,6 +1,8 @@
 package broker
 
 import (
+	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -286,5 +288,19 @@ func TestPeerLinkAdapterOnFailureMapsReports(t *testing.T) {
 	}
 	if gotReport != want {
 		t.Fatalf("report = %+v, want %+v", gotReport, want)
+	}
+}
+
+// TestPeerLinkAdapterForwardsOpenData checks that the adapter passes the peer
+// and offer id to the link unchanged.
+func TestPeerLinkAdapterForwardsOpenData(t *testing.T) {
+	rec := &peerLinkRecorder{}
+	a := peerLinkAdapter{l: rec}
+	peer := fp(5)
+	if _, err := a.OpenData(context.Background(), peer, "offer-1"); !errors.Is(err, link.ErrNotEstablished) {
+		t.Fatalf("OpenData error = %v, want ErrNotEstablished", err)
+	}
+	if rec.openPeer != peer || rec.openID != "offer-1" {
+		t.Fatalf("link got peer %x offer %q, want %x offer-1", rec.openPeer, rec.openID, peer)
 	}
 }

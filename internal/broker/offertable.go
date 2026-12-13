@@ -296,6 +296,9 @@ type offerTable struct {
 	log           *slog.Logger
 	pathOf        func(offerSide) string
 	retention     func() time.Duration
+	// transfers joins an offer's Transfer streams with the peer's
+	// file-transfer connection or with each other; it has its own mutex.
+	transfers *fileJoins
 }
 
 func newOfferTable(now func() time.Time, resumeWindow, offerLifetime func() time.Duration, log *slog.Logger, pathOf func(offerSide) string) *offerTable {
@@ -320,6 +323,7 @@ func newOfferTable(now func() time.Time, resumeWindow, offerLifetime func() time
 		log:           log,
 		pathOf:        pathOf,
 		retention:     tombstoneRetention,
+		transfers:     newFileJoins(),
 	}
 }
 

@@ -103,16 +103,40 @@ func dataRefusalOf(err error) (DataRefusal, bool) {
 // HandleDataOpen registers h for inbound file-transfer connections whose
 // KindDataOpen came from a peer on which this side is the acceptor. h runs on
 // the connection's own goroutine with a context that expires 10 seconds after
-// KindDataOpen arrived, and reads the opener's first record before it writes; a
-// nil error makes link answer KindDataAccept, after running AdmitFile on a
-// relayed connection, and h then owns c, while an error makes link answer Reject
-// with the error's DataRefusal reason (refused when it carries none) and close
-// c. When AdmitFile or the answer fails, link closes c and h sees a connection
-// that ended. A nil h refuses every inbound file-transfer connection.
+// KindDataOpen arrived and decides without writing: a nil error makes link
+// answer KindDataAccept, after running AdmitFile on a relayed connection, and h
+// then owns c, while an error makes link answer Reject with the error's
+// DataRefusal reason (refused when it carries none) and close c. A Send on c
+// blocks until the answer is written, so no record precedes it. When AdmitFile
+// or the answer fails, link closes c and h sees a connection that ended. A nil
+// h refuses every inbound file-transfer connection.
 func (l *Link) HandleDataOpen(h func(ctx context.Context, c DataConn) error) {
 	l.dataMu.Lock()
 	l.dataHandler = h
 	l.dataMu.Unlock()
+}
+
+// HandleDataAccepted registers f to receive each file-transfer connection this
+// side's handler accepted, after KindDataAccept is written and before any record
+// is forwarded. It also receives a connection the handler accepted when
+// AdmitFile, a Drop or the answer then fails, with accepted false, so the
+// transfer waiting for it ends as a lost connection instead of waiting out its
+// own deadline. A nil f drops the handoff; the caller then closes the connection.
+func (l *Link) HandleDataAccepted(f func(DataConn, bool)) {
+	l.dataMu.Lock()
+	l.dataAccepted = f
+	l.dataMu.Unlock()
+}
+
+// notifyDataAccepted hands dc to the accepted callback, if one is registered,
+// naming whether it could be admitted.
+func (l *Link) notifyDataAccepted(dc *dataConn, accepted bool) {
+	l.dataMu.Lock()
+	f := l.dataAccepted
+	l.dataMu.Unlock()
+	if f != nil {
+		f(dc, accepted)
+	}
 }
 
 // dataConn is one established file-transfer connection.
@@ -122,6 +146,11 @@ type dataConn struct {
 	peer    Fingerprint
 	offerID string
 	via     string
+	// accepted is closed once an accepted connection's KindDataAccept is
+	// written; Send waits for it, so no record precedes the answer. It is nil
+	// on a dialed connection.
+	accepted   chan struct{}
+	acceptOnce sync.Once
 	// inbound reports a connection this side accepted; such a connection holds
 	// a slot of the per-peer cap until it closes.
 	inbound bool
@@ -130,6 +159,14 @@ type dataConn struct {
 
 	finished  sync.Once
 	closeOnce sync.Once
+}
+
+// markAccepted releases Send on an accepted connection; it runs once, after the
+// answer is written.
+func (d *dataConn) markAccepted() {
+	if d.accepted != nil {
+		d.acceptOnce.Do(func() { close(d.accepted) })
+	}
 }
 
 // dataFrameValidator accepts only the frames a file-transfer connection may
@@ -157,13 +194,22 @@ func (d *dataConn) Recv() ([]byte, error) {
 	return f.GetPayload(), nil
 }
 
-// Send writes one record. It blocks until the transport has written the frame
-// and the peer's flow control admits it, so a peer that stops reading slows its
-// sender and no queue of records accumulates; a record above MaxDataRecord is
-// refused and nothing is sent. It returns an error when the connection ends.
+// Send writes one record. On a connection this side accepted, it waits until
+// KindDataAccept is written, so no record precedes it. It blocks until the
+// transport has written the frame and the peer's flow control admits it, so a
+// peer that stops reading slows its sender and no queue of records accumulates;
+// a record above MaxDataRecord is refused and nothing is sent. It returns an
+// error when the connection ends.
 func (d *dataConn) Send(record []byte) error {
 	if len(record) > MaxDataRecord {
 		return fmt.Errorf("link: record is %d bytes, above the %d-byte limit", len(record), MaxDataRecord)
+	}
+	if d.accepted != nil {
+		select {
+		case <-d.accepted:
+		case <-d.c.done():
+			return d.c.closedErr()
+		}
 	}
 	// The send lock is the one sendDirect uses, so the accept frame and the first
 	// record cannot reach the stream together.
@@ -615,13 +661,16 @@ func (l *Link) serveDataOpen(c *conn, t *trackedConn, f *linkpb.Frame, role pair
 	}
 
 	dc := &dataConn{
-		l:       l,
-		c:       c,
-		peer:    fp,
-		offerID: open.GetOfferId(),
-		via:     connectionRelay(c.id.remote),
-		inbound: true,
+		l:        l,
+		c:        c,
+		peer:     fp,
+		offerID:  open.GetOfferId(),
+		via:      connectionRelay(c.id.remote),
+		inbound:  true,
+		accepted: make(chan struct{}),
 	}
+	// No record reaches the stream before the answer: Send waits for this mark,
+	// which runs only once KindDataAccept is written.
 	relayed := t != nil && t.purpose == relayclient.PurposeFile
 	if !l.reserveDataSlot(dc) {
 		l.rejectAndLinger(c, linkpb.RejectReason_REJECT_REASON_BUSY)
@@ -644,6 +693,7 @@ func (l *Link) serveDataOpen(c *conn, t *trackedConn, f *linkpb.Frame, role pair
 	// A Drop while the handler ran refuses the connection rather than joining it.
 	if l.dropGeneration(fp) != gen {
 		l.finishDataConn(dc)
+		l.notifyDataAccepted(dc, false)
 		l.rejectAndLinger(c, linkpb.RejectReason_REJECT_REASON_REFUSED)
 		return
 	}
@@ -651,6 +701,7 @@ func (l *Link) serveDataOpen(c *conn, t *trackedConn, f *linkpb.Frame, role pair
 	if relayed && l.relays != nil {
 		if aerr := l.relays.AdmitFile(t.Conn); aerr != nil {
 			l.finishDataConn(dc)
+			l.notifyDataAccepted(dc, false)
 			l.rejectAndLinger(c, linkpb.RejectReason_REJECT_REASON_BUSY)
 			return
 		}
@@ -662,8 +713,12 @@ func (l *Link) serveDataOpen(c *conn, t *trackedConn, f *linkpb.Frame, role pair
 	if serr != nil {
 		l.finishDataConn(dc)
 		c.closeAsync(FailConnectionLost)
+		l.notifyDataAccepted(dc, false)
 		return
 	}
+	// The answer is written: records may flow, and the transfer that forwards
+	// them is handed the connection.
+	dc.markAccepted()
 
 	// The connection leaves the unauthenticated caps and its known-peer pool once
 	// the answer is sent; established file-transfer connections count only toward
@@ -677,6 +732,7 @@ func (l *Link) serveDataOpen(c *conn, t *trackedConn, f *linkpb.Frame, role pair
 	l.markDataConnEstablished(dc)
 	c.setValidator(dataFrameValidator)
 	c.startReader()
+	l.notifyDataAccepted(dc, true)
 }
 
 // markDataConnEstablished numbers dc as the newest established connection only

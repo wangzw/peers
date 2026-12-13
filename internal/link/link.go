@@ -71,12 +71,16 @@ type Link struct {
 	slots map[Fingerprint]chan struct{}
 
 	// --- file-transfer connections ---
-	// dataMu guards dataPeers, dataHandler and dataSeq. It is taken after mu,
-	// never before.
+	// dataMu guards dataPeers, dataHandler, dataAccepted and dataSeq. It is
+	// taken after mu, never before.
 	dataMu      sync.Mutex
 	dataPeers   map[Fingerprint]*dataPeer
 	dataHandler func(context.Context, DataConn) error
-	dataSeq     uint64
+	// dataAccepted, when non-nil, receives each file-transfer connection this
+	// side's handler accepted, after KindDataAccept is written, or with false when
+	// the connection could not be admitted.
+	dataAccepted func(DataConn, bool)
+	dataSeq      uint64
 	// dataClosed reports that Close has taken its collection of file-transfer
 	// connections, so a new inbound connection is refused instead of joining.
 	dataClosed bool

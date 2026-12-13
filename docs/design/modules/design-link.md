@@ -163,13 +163,20 @@ func (l *Link) OpenData(ctx context.Context, peer Fingerprint, offerID string) (
 
 // HandleDataOpen registers h for inbound file-transfer connections whose KindDataOpen came from a
 // peer on which this side is the acceptor. h runs on the connection's own goroutine with
-// a context that expires 10 seconds after KindDataOpen arrived, and reads the opener's
-// first record before it writes; a nil error makes link answer KindDataAccept, after
-// running AdmitFile on a relayed connection, and h then owns c, while an error makes link
-// answer Reject with the error's DataRefusal reason (refused when it carries none) and
-// close c. When AdmitFile or the answer fails, link closes c and h sees a connection that
-// ended.
+// a context that expires 10 seconds after KindDataOpen arrived and decides without
+// writing: a nil error makes link answer KindDataAccept, after running AdmitFile on a
+// relayed connection, and h then owns c, while an error makes link answer Reject with the
+// error's DataRefusal reason (refused when it carries none) and close c. A Send on c blocks
+// until the answer is written, so no record precedes it. When AdmitFile or the answer fails,
+// link closes c and h sees a connection that ended.
 func (l *Link) HandleDataOpen(h func(ctx context.Context, c DataConn) error)
+
+// HandleDataAccepted registers f to receive each file-transfer connection this
+// side's handler accepted: accepted true after KindDataAccept is written and
+// before any record is forwarded, and accepted false when AdmitFile, a Drop or
+// the answer then fails, so the transfer that reserved it ends as a lost
+// connection and releases the reservation instead of running.
+func (l *Link) HandleDataAccepted(f func(c DataConn, accepted bool))
 
 // PairDial connects to address, a direct host:port or a relay address, and hands the
 // connection to run for the pairing handshake; after run returns successfully the
@@ -269,9 +276,10 @@ var (
 )
 
 // DataConn is one established file-transfer connection; Recv and Send carry one KindData payload
-// each, and records are at most MaxDataRecord bytes. Send blocks until the transport
-// writes the record and the peer's flow control admits it, so a peer that stops
-// reading slows its sender and no queue of records accumulates; Send returns an
+// each, and records are at most MaxDataRecord bytes. On a connection this side accepted,
+// Send blocks until KindDataAccept is written, so no record precedes it. Send then blocks
+// until the transport writes the record and the peer's flow control admits it, so a peer
+// that stops reading slows its sender and no queue of records accumulates; Send returns an
 // error when the connection ends.
 type DataConn interface {
     Peer() Fingerprint
@@ -561,7 +569,7 @@ A file-transfer connection is a fresh TLS 1.3 and gRPC connection to the same li
 2. It makes one attempt over the link's current path only: through the relay in `Via`, with `Relays.Dial` and `relayclient.PurposeFile`, or to the address over which the link was established. It tries no other candidate, so a peer cannot make this Broker walk the candidate addresses it advertised by failing file-transfer connections; when the attempt fails, `OpenData` returns its error, which `broker` maps to `peer_unreachable`, and the path changes only when the link's own dialing changes it. The attempt has the same deadline and the same identity check inside the TLS handshake as a link attempt.
 3. When the attempt passes, it sends `KindDataOpen` with the offer id and waits for the answer, bounded by `link.dial_timeout` plus the acceptor's 10-second decision time. `KindDataAccept` returns the connection; `Reject` returns `*DataRefusedError`.
 
-On the acceptor, `serveInbound` keeps the rejection of an unknown fingerprint first, on a link and on a file-transfer connection alike, and records it as `connection_rejected`; a stranger's connection never produces `file_transfer_refused`, whatever connection type or frame it sends, so the file audit windows stay bounded by the paired peers. A `KindDataOpen` from a peer on which this side is the acceptor goes to the `HandleDataOpen` handler, or is answered `Reject` with reason `refused` when none is registered; one from a peer on which this side is the dialer is answered `Reject` with reason "role mismatch" and audited `file_transfer_refused`. After the handler returns nil, `link` still calls `Relays.AdmitFile` on a relayed connection and then sends `KindDataAccept`; when either fails it closes the connection, and the handler sees a connection that ended, which its caller treats as a lost connection. The handler reads the opener's first record before it writes. A failure of `AdmitFile` is answered `Reject` with reason `busy`, so a relayed file-transfer connection counts toward the relay client's cap only once it is authenticated and accepted ([relayclient](design-relayclient.md)). The link record is not touched in any of these cases, and the link stays as it was.
+On the acceptor, `serveInbound` keeps the rejection of an unknown fingerprint first, on a link and on a file-transfer connection alike, and records it as `connection_rejected`; a stranger's connection never produces `file_transfer_refused`, whatever connection type or frame it sends, so the file audit windows stay bounded by the paired peers. A `KindDataOpen` from a peer on which this side is the acceptor goes to the `HandleDataOpen` handler, or is answered `Reject` with reason `refused` when none is registered; one from a peer on which this side is the dialer is answered `Reject` with reason "role mismatch" and audited `file_transfer_refused`. After the handler returns nil, `link` still calls `Relays.AdmitFile` on a relayed connection and then sends `KindDataAccept`; when either fails, or the peer is dropped meanwhile, it closes the connection and hands it to the callback registered with `HandleDataAccepted` with accepted false, so a transfer that reserved it ends as a lost connection and releases the reservation instead of running. The handler decides without writing to the connection: `link` writes `KindDataAccept`, hands the connection to the callback registered with `HandleDataAccepted` with accepted true, and a record is written on the connection only after the answer, so the opener's `OpenData` never reads a record where it expects it. A failure of `AdmitFile` is answered `Reject` with reason `busy`, so a relayed file-transfer connection counts toward the relay client's cap only once it is authenticated and accepted ([relayclient](design-relayclient.md)). The link record is not touched in any of these cases, and the link stays as it was.
 
 A relayed connection carries the connection type the dialer gave the relay. A connection of type `file` whose first frame is not `KindDataOpen`, and one of type `link` whose first frame is `KindDataOpen`, are closed and audited `file_transfer_refused`; a mismatch is recorded only for a known peer, since a stranger's first-frame refusal is the `connection_rejected` above.
 

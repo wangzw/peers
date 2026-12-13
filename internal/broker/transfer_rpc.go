@@ -147,13 +147,3 @@ func (b *Broker) auditPeerTransferRefused(fp pairing.Fingerprint, offerID string
 	}
 	b.deps.Config.Audit(e)
 }
-
-// beginPeerTransfer serves a stream whose other agent is on a peer.
-func (b *Broker) beginPeerTransfer(context.Context, transferStream, *offerEntry) error {
-	return toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_INTERNAL, "peer file transfers are not available"))
-}
-
-// beginLocalTransfer splices a stream whose other agent is on this Broker.
-func (b *Broker) beginLocalTransfer(context.Context, transferStream, *offerEntry) error {
-	return toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_INTERNAL, "local file transfers are not available"))
-}

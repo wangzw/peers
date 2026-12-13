@@ -130,14 +130,22 @@ func TestPeerAssemblerInjectsTransportBeforeLinkExists(t *testing.T) {
 
 // peerLinkRecorder records what peerLinkAdapter forwards to its link.
 type peerLinkRecorder struct {
-	address string
-	expect  []pairing.Fingerprint
+	address  string
+	expect   []pairing.Fingerprint
+	openPeer pairing.Fingerprint
+	openID   string
 }
 
 func (r *peerLinkRecorder) PairDial(_ context.Context, address string, expect []pairing.Fingerprint, run func(pairing.PairConn) error) error {
 	r.address = address
 	r.expect = append([]pairing.Fingerprint(nil), expect...)
 	return run(nil)
+}
+
+func (r *peerLinkRecorder) OpenData(_ context.Context, peer pairing.Fingerprint, offerID string) (link.DataConn, error) {
+	r.openPeer = peer
+	r.openID = offerID
+	return nil, link.ErrNotEstablished
 }
 
 func (r *peerLinkRecorder) Drop(pairing.Fingerprint) {}
@@ -172,15 +180,16 @@ func TestPeerLinkAdapterForwardsExpect(t *testing.T) {
 }
 
 // TestPeerAssemblerFillsDepsAndAssembly checks that the assembler fills every
-// Deps and Assembly field and starts nothing.
+// Deps and Assembly field and returns the component that registers the
+// file-transfer connection handler.
 func TestPeerAssemblerFillsDepsAndAssembly(t *testing.T) {
 	at := newAssembleTest(t)
 	comps, err := at.assemble()
 	if err != nil {
 		t.Fatalf("Assemble: %v", err)
 	}
-	if len(comps) != 0 {
-		t.Fatalf("components = %d, want none", len(comps))
+	if len(comps) != 1 || comps[0].Name() == "" {
+		t.Fatalf("components = %v, want one named component", comps)
 	}
 	if at.deps.Pairing != at.store {
 		t.Errorf("Deps.Pairing = %v, want the opened store", at.deps.Pairing)
@@ -370,5 +379,33 @@ func TestDefaultAssemblersStartsWithPeers(t *testing.T) {
 	}
 	if got := as[0].Name(); got != "pairing and link" {
 		t.Fatalf("first assembler = %q, want %q", got, "pairing and link")
+	}
+}
+
+type dataHandlerRecorder struct {
+	handler  func(context.Context, link.DataConn) error
+	accepted func(link.DataConn, bool)
+}
+
+func (r *dataHandlerRecorder) HandleDataOpen(h func(context.Context, link.DataConn) error) {
+	r.handler = h
+}
+
+func (r *dataHandlerRecorder) HandleDataAccepted(f func(link.DataConn, bool)) {
+	r.accepted = f
+}
+
+// TestPeerDataComponentRegistersHandler checks that the component the peer
+// assembler returns registers the Broker's file-transfer connection handlers on
+// the link it built.
+func TestPeerDataComponentRegistersHandler(t *testing.T) {
+	tb := newTestBroker(t)
+	rec := &dataHandlerRecorder{}
+	c := &peerDataComponent{link: rec}
+	if err := c.Start(context.Background(), tb.b); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if rec.handler == nil || rec.accepted == nil {
+		t.Fatalf("Start registered handler=%t accepted=%t, want both", rec.handler != nil, rec.accepted != nil)
 	}
 }

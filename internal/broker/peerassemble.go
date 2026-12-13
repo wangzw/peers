@@ -96,5 +96,32 @@ func (a *peerAssembler) Assemble(ctx context.Context, cfg ConfigSource, deps *De
 	asm.Runner = runner
 	asm.relayDialer = relayDialer
 
-	return nil, nil
+	return []Component{&peerDataComponent{link: lk}}, nil
 }
+
+// dataHandlerLink is the part of link the Broker registers its file-transfer
+// connection handlers on.
+type dataHandlerLink interface {
+	HandleDataOpen(func(context.Context, link.DataConn) error)
+	HandleDataAccepted(func(link.DataConn, bool))
+}
+
+// peerDataComponent registers the Broker's file-transfer connection handler on
+// the link the peer assembler built.
+type peerDataComponent struct{ link dataHandlerLink }
+
+// Name is the component's name in startup errors.
+func (*peerDataComponent) Name() string { return "file-transfer connections" }
+
+// Start registers the handler once the Broker exists.
+func (c *peerDataComponent) Start(_ context.Context, b *Broker) error {
+	if b == nil || c.link == nil {
+		return nil
+	}
+	c.link.HandleDataOpen(b.handleDataOpen)
+	c.link.HandleDataAccepted(b.deliverAcceptedData)
+	return nil
+}
+
+// Stop releases nothing: the handler lives as long as the link.
+func (*peerDataComponent) Stop() {}
