@@ -2,6 +2,8 @@ package chat
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -14,6 +16,7 @@ import (
 	"github.com/wangzw/peers/internal/adapter"
 	"github.com/wangzw/peers/internal/testkit/scriptedbroker"
 	"github.com/wangzw/peers/pkg/peers"
+	"github.com/wangzw/peers/pkg/peers/envelope"
 	"github.com/wangzw/peers/pkg/peers/localpb"
 	"github.com/wangzw/peers/pkg/peers/peerstest"
 )
@@ -690,5 +693,281 @@ func assertLastRecordText(t *testing.T, ts *testSession, result, text string) {
 	got := records[len(records)-1]
 	if got.Result != result || got.Error != text || got.Dir != DirOut {
 		t.Fatalf("record = %+v, want result %q error %q", got, result, text)
+	}
+}
+
+// TestSendFileOperation checks that send_file offers the file and reports the
+// offer in hashing state.
+func TestSendFileOperation(t *testing.T) {
+	fs := setupFileSession(t)
+	path := writeSourceFile(t, fs.workDir, "report.txt", []byte("hello"))
+	fs.s.Do(context.Background(), Op{ID: "1", Kind: OpSendFile, To: fs.senderAddr, Path: path})
+
+	result := fs.front.lastResult()
+	if !result.OK || result.Kind != OpSendFile || result.OfferID == "" {
+		t.Fatalf("result = %+v", result)
+	}
+	if result.Delivery != "inline" || result.Size != 5 || result.State != "hashing" {
+		t.Fatalf("result = %+v, want an inline 5-byte offer in hashing", result)
+	}
+	if !strings.Contains(result.Message, "Offered the file to "+fs.senderAddr) {
+		t.Fatalf("message = %q", result.Message)
+	}
+}
+
+// TestSendFileRefusedPath checks that a path the engine cannot open gives an
+// invalid_argument error with the engine's text.
+func TestSendFileRefusedPath(t *testing.T) {
+	fs := setupFileSession(t)
+	missing := filepath.Join(fs.workDir, "missing.txt")
+	fs.s.Do(context.Background(), Op{Kind: OpSendFile, To: fs.senderAddr, Path: missing})
+
+	result := fs.front.lastResult()
+	want := "Send file failed: cannot open " + envelope.QuoteUntrusted(missing) + ": no such file or directory (code: invalid_argument)"
+	if result.OK || result.Code != "invalid_argument" || result.Message != want {
+		t.Fatalf("result = %+v, want %q", result, want)
+	}
+}
+
+// TestAcceptFileOperation checks that accept_file writes the accepted file in
+// the receiving directory under the working directory.
+func TestAcceptFileOperation(t *testing.T) {
+	fs := setupFileSession(t)
+	path := writeSourceFile(t, fs.workDir, "report.txt", []byte("hello"))
+	offer, err := fs.sender.SendFile(context.Background(), fs.chatAddr, path, peers.FileOptions{})
+	if err != nil {
+		t.Fatalf("SendFile: %v", err)
+	}
+	waitForNotice(t, fs.front, "offers a file")
+
+	fs.s.Do(context.Background(), Op{ID: "2", Kind: OpAcceptFile, OfferID: offer.OfferID})
+	result := fs.front.lastResult()
+	if !result.OK || result.OfferID != offer.OfferID || result.Directory == "" {
+		t.Fatalf("result = %+v", result)
+	}
+	if want := filepath.Join(".peers-received"); filepath.Base(result.Directory) != filepath.Base(want) {
+		t.Fatalf("directory = %q, want it under .peers-received", result.Directory)
+	}
+	waitForNotice(t, fs.front, "file arrived")
+
+	entries, err := os.ReadDir(result.Directory)
+	if err != nil {
+		t.Fatalf("ReadDir: %v", err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("receiving directory holds %d entries, want 1", len(entries))
+	}
+	content, err := os.ReadFile(filepath.Join(result.Directory, entries[0].Name()))
+	if err != nil {
+		t.Fatalf("read the received file: %v", err)
+	}
+	if string(content) != "hello" {
+		t.Fatalf("received content = %q, want %q", content, "hello")
+	}
+}
+
+// TestAcceptUnknownOffer checks that accepting an offer id the agent holds no
+// transfer for fails with the engine's text.
+func TestAcceptUnknownOffer(t *testing.T) {
+	fs := setupFileSession(t)
+	fs.s.Do(context.Background(), Op{Kind: OpAcceptFile, OfferID: "nope"})
+	result := fs.front.lastResult()
+	if result.OK {
+		t.Fatalf("result = %+v, want a failure", result)
+	}
+	if !strings.Contains(result.Message, "no transfer nope") {
+		t.Fatalf("message = %q", result.Message)
+	}
+}
+
+// TestDeclineFileOperation checks that decline_file declines an incoming offer.
+func TestDeclineFileOperation(t *testing.T) {
+	fs := setupFileSession(t)
+	path := writeSourceFile(t, fs.workDir, "report.txt", []byte("hi"))
+	offer, err := fs.sender.SendFile(context.Background(), fs.chatAddr, path, peers.FileOptions{})
+	if err != nil {
+		t.Fatalf("SendFile: %v", err)
+	}
+	waitForNotice(t, fs.front, "offers a file")
+
+	fs.s.Do(context.Background(), Op{ID: "3", Kind: OpDeclineFile, OfferID: offer.OfferID})
+	result := fs.front.lastResult()
+	if !result.OK || result.OfferID != offer.OfferID {
+		t.Fatalf("result = %+v", result)
+	}
+
+	fs.s.Do(context.Background(), Op{Kind: OpListTransfers})
+	list := fs.front.lastResult()
+	if len(list.Incoming) != 1 || list.Incoming[0].State != "declined" {
+		t.Fatalf("incoming = %+v, want one declined transfer", list.Incoming)
+	}
+}
+
+// TestCancelTransferOperation checks that cancel_transfer ends an incoming
+// offer.
+func TestCancelTransferOperation(t *testing.T) {
+	fs := setupFileSession(t)
+	path := writeSourceFile(t, fs.workDir, "report.txt", []byte("hi"))
+	offer, err := fs.sender.SendFile(context.Background(), fs.chatAddr, path, peers.FileOptions{})
+	if err != nil {
+		t.Fatalf("SendFile: %v", err)
+	}
+	waitForNotice(t, fs.front, "offers a file")
+
+	fs.s.Do(context.Background(), Op{Kind: OpCancelTransfer, OfferID: offer.OfferID})
+	result := fs.front.lastResult()
+	if !result.OK || result.OfferID != offer.OfferID {
+		t.Fatalf("result = %+v", result)
+	}
+
+	fs.s.Do(context.Background(), Op{Kind: OpListTransfers})
+	list := fs.front.lastResult()
+	if len(list.Incoming) != 1 || list.Incoming[0].State != "cancelled" {
+		t.Fatalf("incoming = %+v, want one cancelled transfer", list.Incoming)
+	}
+}
+
+// TestListTransfersOperation checks that list_transfers reports an incoming
+// offer's members and, after it completes, its state and local path.
+func TestListTransfersOperation(t *testing.T) {
+	fs := setupFileSession(t)
+	path := writeSourceFile(t, fs.workDir, "report.txt", []byte("hello"))
+	offer, err := fs.sender.SendFile(context.Background(), fs.chatAddr, path, peers.FileOptions{})
+	if err != nil {
+		t.Fatalf("SendFile: %v", err)
+	}
+	waitForNotice(t, fs.front, "offers a file")
+
+	fs.s.Do(context.Background(), Op{Kind: OpListTransfers})
+	result := fs.front.lastResult()
+	if !result.OK || result.Kind != OpListTransfers {
+		t.Fatalf("result = %+v", result)
+	}
+	if len(result.Incoming) != 1 || len(result.Outgoing) != 0 {
+		t.Fatalf("incoming = %+v, outgoing = %+v", result.Incoming, result.Outgoing)
+	}
+	got := result.Incoming[0]
+	if got.OfferID != offer.OfferID || got.Peer != fs.senderAddr ||
+		got.Size != 5 || got.Delivery != "inline" || got.State != "offered" || got.SHA256 == "" {
+		t.Fatalf("entry = %+v", got)
+	}
+	if result.Truncated {
+		t.Fatal("truncated = true, want false")
+	}
+
+	if _, err := fs.s.registration().AcceptFile(context.Background(), offer.OfferID); err != nil {
+		t.Fatalf("AcceptFile: %v", err)
+	}
+	waitForNotice(t, fs.front, "file arrived")
+	fs.s.Do(context.Background(), Op{Kind: OpListTransfers})
+	list := fs.front.lastResult()
+	if len(list.Incoming) != 1 || list.Incoming[0].State != "completed" || list.Incoming[0].LocalPath == "" {
+		t.Fatalf("incoming = %+v, want one completed transfer with a local path", list.Incoming)
+	}
+}
+
+// TestFileOperationErrors checks the error text and code each file operation
+// gives for an offer id the agent has no transfer for.
+func TestFileOperationErrors(t *testing.T) {
+	fs := setupFileSession(t)
+	cases := []struct {
+		kind OpKind
+		want string
+	}{
+		{OpAcceptFile, "Accept file failed: no transfer nope (code: not_found)"},
+		{OpDeclineFile, "Decline file failed: no transfer nope (code: not_found)"},
+		{OpCancelTransfer, "Cancel transfer failed: no transfer nope (code: not_found)"},
+	}
+	for _, tc := range cases {
+		fs.s.Do(context.Background(), Op{Kind: tc.kind, OfferID: "nope"})
+		result := fs.front.lastResult()
+		if result.OK || result.Code != "not_found" || result.Message != tc.want {
+			t.Fatalf("%s result = %+v, want code not_found and %q", tc.kind, result, tc.want)
+		}
+	}
+}
+
+// TestAcceptFinishedTransfer checks that accepting a transfer that already
+// ended fails with the engine's invalid_argument text.
+func TestAcceptFinishedTransfer(t *testing.T) {
+	fs := setupFileSession(t)
+	path := writeSourceFile(t, fs.workDir, "report.txt", []byte("hello"))
+	offer, err := fs.sender.SendFile(context.Background(), fs.chatAddr, path, peers.FileOptions{})
+	if err != nil {
+		t.Fatalf("SendFile: %v", err)
+	}
+	waitForNotice(t, fs.front, "offers a file")
+	fs.s.Do(context.Background(), Op{Kind: OpDeclineFile, OfferID: offer.OfferID})
+	if result := fs.front.lastResult(); !result.OK {
+		t.Fatalf("decline result = %+v", result)
+	}
+
+	fs.s.Do(context.Background(), Op{Kind: OpAcceptFile, OfferID: offer.OfferID})
+	result := fs.front.lastResult()
+	want := "Accept file failed: transfer " + offer.OfferID + " is declined, not waiting for a decision (code: invalid_argument)"
+	if result.OK || result.Code != "invalid_argument" || result.Message != want {
+		t.Fatalf("result = %+v, want %q", result, want)
+	}
+}
+
+// TestListTransfersNotRegistered checks the not-registered result of
+// list_transfers.
+func TestListTransfersNotRegistered(t *testing.T) {
+	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedbroker.Broker{})
+	ts.s.Do(context.Background(), Op{Kind: OpListTransfers})
+	result := ts.front.lastResult()
+	want := "List transfers failed: the agent is not registered with the Broker: connecting to the Broker (code: not_registered)"
+	if result.OK || result.Code != "not_registered" || result.Message != want {
+		t.Fatalf("result = %+v, want %q", result, want)
+	}
+}
+
+// TestCancelFinishedTransfer checks that cancelling a completed transfer does
+// not claim a cancellation.
+func TestCancelFinishedTransfer(t *testing.T) {
+	fs := setupFileSession(t)
+	path := writeSourceFile(t, fs.workDir, "report.txt", []byte("hello"))
+	offer, err := fs.sender.SendFile(context.Background(), fs.chatAddr, path, peers.FileOptions{})
+	if err != nil {
+		t.Fatalf("SendFile: %v", err)
+	}
+	waitForNotice(t, fs.front, "offers a file")
+	if _, err := fs.s.registration().AcceptFile(context.Background(), offer.OfferID); err != nil {
+		t.Fatalf("AcceptFile: %v", err)
+	}
+	waitForNotice(t, fs.front, "file arrived")
+
+	fs.s.Do(context.Background(), Op{Kind: OpCancelTransfer, OfferID: offer.OfferID})
+	result := fs.front.lastResult()
+	if !result.OK {
+		t.Fatalf("result = %+v", result)
+	}
+	if strings.Contains(result.Message, "Cancelled transfer") {
+		t.Fatalf("message = %q, want no cancellation claimed", result.Message)
+	}
+	if !strings.Contains(result.Message, "nothing was cancelled") {
+		t.Fatalf("message = %q, want a nothing-was-cancelled sentence", result.Message)
+	}
+}
+
+// TestListTransfersOutgoing checks that list_transfers reports an outgoing
+// transfer this session offered.
+func TestListTransfersOutgoing(t *testing.T) {
+	fs := setupFileSession(t)
+	path := writeSourceFile(t, fs.workDir, "report.txt", []byte("hello"))
+	fs.s.Do(context.Background(), Op{Kind: OpSendFile, To: fs.senderAddr, Path: path})
+	sent := fs.front.lastResult()
+	if !sent.OK {
+		t.Fatalf("send result = %+v", sent)
+	}
+
+	fs.s.Do(context.Background(), Op{Kind: OpListTransfers})
+	list := fs.front.lastResult()
+	if len(list.Outgoing) != 1 {
+		t.Fatalf("outgoing = %+v, want one", list.Outgoing)
+	}
+	got := list.Outgoing[0]
+	if got.OfferID != sent.OfferID || got.Peer != fs.senderAddr || got.Delivery != "inline" || got.State == "" {
+		t.Fatalf("entry = %+v", got)
 	}
 }

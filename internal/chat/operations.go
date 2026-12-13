@@ -3,6 +3,7 @@ package chat
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 	"unicode"
@@ -36,6 +37,16 @@ func (s *Engine) runOperation(ctx context.Context, op Op) (Result, *Record) {
 		return s.listAgents(ctx, op)
 	case OpListTopics:
 		return s.listTopics(ctx, op)
+	case OpSendFile:
+		return s.sendFile(ctx, op)
+	case OpAcceptFile:
+		return s.acceptFile(ctx, op)
+	case OpDeclineFile:
+		return s.declineFile(ctx, op)
+	case OpCancelTransfer:
+		return s.cancelTransfer(ctx, op)
+	case OpListTransfers:
+		return s.listTransfers(ctx, op)
 	}
 	return Result{ID: op.ID, Kind: op.Kind}, nil
 }
@@ -183,6 +194,146 @@ func (s *Engine) listTopics(ctx context.Context, op Op) (Result, *Record) {
 	return out, nil
 }
 
+// sendFile offers a file and reports the offer the SDK started.
+func (s *Engine) sendFile(ctx context.Context, op Op) (Result, *Record) {
+	reg := s.registration()
+	if reg == nil || !s.registeredNow() {
+		return s.notRegisteredResult(op), nil
+	}
+	cctx, cancel := context.WithTimeout(ctx, sendTimeout)
+	defer cancel()
+	offer, err := reg.SendFile(cctx, op.To, op.Path, peers.FileOptions{Note: op.Note})
+	if err != nil {
+		return s.operationFailed(op, err), nil
+	}
+	return Result{
+		ID:       op.ID,
+		Kind:     OpSendFile,
+		OK:       true,
+		OfferID:  offer.OfferID,
+		Delivery: offer.Delivery,
+		Size:     offer.Size,
+		State:    offer.State.String(),
+		Message:  fmt.Sprintf("Offered the file to %s; the offer id is %s.", op.To, offer.OfferID),
+	}, nil
+}
+
+// acceptFile accepts one incoming offer into the receiving directory.
+func (s *Engine) acceptFile(ctx context.Context, op Op) (Result, *Record) {
+	reg := s.registration()
+	if reg == nil || !s.registeredNow() {
+		return s.notRegisteredResult(op), nil
+	}
+	cctx, cancel := context.WithTimeout(ctx, sendTimeout)
+	defer cancel()
+	dir, err := reg.AcceptFile(cctx, op.OfferID)
+	if err != nil {
+		return s.operationFailed(op, err), nil
+	}
+	return Result{
+		ID:        op.ID,
+		Kind:      OpAcceptFile,
+		OK:        true,
+		OfferID:   op.OfferID,
+		Directory: dir,
+		Message:   fmt.Sprintf("Accepted offer %s; receiving into %s.", op.OfferID, dir),
+	}, nil
+}
+
+// declineFile declines one incoming offer with its note.
+func (s *Engine) declineFile(ctx context.Context, op Op) (Result, *Record) {
+	reg := s.registration()
+	if reg == nil || !s.registeredNow() {
+		return s.notRegisteredResult(op), nil
+	}
+	cctx, cancel := context.WithTimeout(ctx, sendTimeout)
+	defer cancel()
+	if err := reg.DeclineFile(cctx, op.OfferID, op.Note); err != nil {
+		return s.operationFailed(op, err), nil
+	}
+	return Result{
+		ID:      op.ID,
+		Kind:    OpDeclineFile,
+		OK:      true,
+		OfferID: op.OfferID,
+		Message: fmt.Sprintf("Declined offer %s.", op.OfferID),
+	}, nil
+}
+
+// cancelTransfer cancels one transfer in either direction. A transfer that
+// already ended is not reported as cancelled.
+func (s *Engine) cancelTransfer(ctx context.Context, op Op) (Result, *Record) {
+	reg := s.registration()
+	if reg == nil || !s.registeredNow() {
+		return s.notRegisteredResult(op), nil
+	}
+	cctx, cancel := context.WithTimeout(ctx, sendTimeout)
+	defer cancel()
+	if err := reg.CancelTransfer(cctx, op.OfferID); err != nil {
+		return s.operationFailed(op, err), nil
+	}
+	message := fmt.Sprintf("Cancelled transfer %s.", op.OfferID)
+	if t, ok := findTransfer(reg.Transfers(), op.OfferID); ok && t.State != peers.TransferCancelled {
+		message = fmt.Sprintf("Transfer %s is %s; nothing was cancelled.", op.OfferID, t.State.String())
+	}
+	return Result{
+		ID:      op.ID,
+		Kind:    OpCancelTransfer,
+		OK:      true,
+		OfferID: op.OfferID,
+		Message: message,
+	}, nil
+}
+
+// findTransfer returns the transfer with offerID, and false when the list does
+// not hold it.
+func findTransfer(list peers.TransferList, offerID string) (peers.Transfer, bool) {
+	for _, t := range list.Incoming {
+		if t.OfferID == offerID {
+			return t, true
+		}
+	}
+	for _, t := range list.Outgoing {
+		if t.OfferID == offerID {
+			return t, true
+		}
+	}
+	return peers.Transfer{}, false
+}
+
+// listTransfers lists this session's incoming and outgoing transfers.
+func (s *Engine) listTransfers(_ context.Context, op Op) (Result, *Record) {
+	reg := s.registration()
+	if reg == nil || !s.registeredNow() {
+		return s.notRegisteredResult(op), nil
+	}
+	list := reg.Transfers()
+	out := Result{ID: op.ID, Kind: OpListTransfers, OK: true}
+	for _, t := range list.Incoming {
+		out.Incoming = append(out.Incoming, transferInfo(t))
+	}
+	for _, t := range list.Outgoing {
+		out.Outgoing = append(out.Outgoing, transferInfo(t))
+	}
+	return out, nil
+}
+
+// transferInfo converts one transfer to the listing's entry.
+func transferInfo(t peers.Transfer) TransferInfo {
+	return TransferInfo{
+		OfferID:   t.OfferID,
+		Peer:      t.Peer,
+		Name:      t.Name,
+		Size:      t.Size,
+		Bytes:     t.Bytes,
+		Delivery:  t.Delivery,
+		SHA256:    t.SHA256,
+		State:     t.State.String(),
+		Reason:    t.Reason,
+		LocalPath: t.LocalPath,
+	}
+}
+
 // notRegisteredResult returns the failure of an operation that needs a
 // registration while the session holds none.
 func (s *Engine) notRegisteredResult(op Op) Result {
@@ -291,6 +442,16 @@ func leadingPhrase(kind OpKind) string {
 		return "List agents failed"
 	case OpListTopics:
 		return "List topics failed"
+	case OpSendFile:
+		return "Send file failed"
+	case OpAcceptFile:
+		return "Accept file failed"
+	case OpDeclineFile:
+		return "Decline file failed"
+	case OpCancelTransfer:
+		return "Cancel transfer failed"
+	case OpListTransfers:
+		return "List transfers failed"
 	}
 	return "Operation failed"
 }
