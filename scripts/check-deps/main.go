@@ -29,8 +29,8 @@
 // node. Only pkg/peers itself imports it: Go's internal-directory rule would
 // also let pkg/peers/peerstest, pkg/peers/localclient and pkg/peers/envelope
 // import it, and this check forbids them. The engine imports no project
-// package other than pkg/peers/localpb, its test files keeping the general
-// permission to import pkg/peers/peerstest.
+// package other than pkg/peers/localpb and pkg/macacl, its test files keeping
+// the general permission to import pkg/peers/peerstest.
 package main
 
 import (
@@ -63,6 +63,7 @@ const (
 	envelopePkg  = modulePath + "/pkg/peers/envelope"
 	peerstestPkg = modulePath + "/pkg/peers/peerstest"
 	transferPkg  = modulePath + "/pkg/peers/internal/transfer"
+	macaclPkg    = modulePath + "/pkg/macacl"
 )
 
 // allowed maps each package in the module graph to the project packages it may
@@ -70,7 +71,7 @@ const (
 var allowed = map[string][]string{
 	"cmd":         {"broker", "mcpserver", "localclient", "chat", "config", "service", "update", "relay", "relayaddr", "progname"},
 	"mcpserver":   {"localpb", "localclient", "sdk", "adapter", "inbox", "envelope", "relayaddr", "netdial", "procsig"},
-	"sdk":         {"localpb", "localclient", "envelope"},
+	"sdk":         {"localpb", "localclient", "envelope", "macacl"},
 	"adapter":     nil,
 	"broker":      {"topic", "directory", "link", "pairing", "config", "accountdb", "localpb", "deliverpb", "procsig", "envelope", "update", "runlog", "relayclient", "relayproto", "relayaddr", "progname"},
 	"deliverpb":   {"localpb"},
@@ -78,7 +79,7 @@ var allowed = map[string][]string{
 	"directory":   {"link", "pairing", "config", "relayaddr"},
 	"link":        {"pairing", "config", "relayclient", "relayaddr", "netdial"},
 	"pairing":     {"config", "relayaddr"},
-	"config":      {"accountdb", "relayaddr", "relayproto"},
+	"config":      {"accountdb", "relayaddr", "relayproto", "macacl"},
 	"localclient": {"localpb"},
 	"service":     {"config", "accountdb", "procsig", "progname"},
 	"update":      {"service", "config", "procsig", "progname"},
@@ -91,12 +92,13 @@ var allowed = map[string][]string{
 	"progname":    nil,
 	"localpb":     nil,
 	"envelope":    nil,
+	"macacl":      nil,
 	"peerstest":   {"localpb"},
 	"relayaddr":   nil,
 	"relayproto":  {"relayaddr"},
 	"relayws":     nil,
 	"relayserver": {"relayproto", "relayaddr", "relayws"},
-	"relay":       {"relayproto", "relayserver", "relayaddr", "accountdb", "update", "runlog", "procsig"},
+	"relay":       {"relayproto", "relayserver", "relayaddr", "accountdb", "update", "runlog", "procsig", "macacl"},
 	"relayclient": {"relayproto", "relayws", "config", "relayaddr", "netdial"},
 }
 
@@ -117,6 +119,7 @@ var pkgNodes = []struct {
 	{"peers/envelope", "envelope"},
 	{"peers/peerstest", "peerstest"},
 	{"peers/localclient", "localclient"},
+	{"macacl", "macacl"},
 }
 
 // packageInfo holds the imports of one package as reported by go list.
@@ -326,10 +329,10 @@ func checkImport(importer, from string, pkgImport bool, imported string, isTest 
 }
 
 // checkTransferImport reports whether the transfer engine may import imported:
-// among project packages only itself, localpb and envelope, and peerstest from
-// its test files.
+// among project packages only itself, localpb, envelope and macacl, and
+// peerstest from its test files.
 func checkTransferImport(imported string, isTest bool) []string {
-	if imported == transferPkg || imported == localpbPkg || imported == envelopePkg {
+	if imported == transferPkg || imported == localpbPkg || imported == envelopePkg || imported == macaclPkg {
 		return nil
 	}
 	if isTest && imported == peerstestPkg {
@@ -339,8 +342,8 @@ func checkTransferImport(imported string, isTest bool) []string {
 		return nil
 	}
 	return []string{fmt.Sprintf(
-		"%s imports %s: the file-transfer engine imports no project package other than %s or %s, and peerstest from its tests",
-		transferPkg, imported, localpbPkg, envelopePkg)}
+		"%s imports %s: the file-transfer engine imports no project package other than %s, %s or %s, and peerstest from its tests",
+		transferPkg, imported, localpbPkg, envelopePkg, macaclPkg)}
 }
 
 // checkEdge reports whether from may import to. A package may always import
