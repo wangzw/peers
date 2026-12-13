@@ -82,6 +82,7 @@ part linux 1 github.com/wangzw/peers/scripts/check-archives  # 1.0s
 part linux 1 github.com/wangzw/peers/pkg/relay/relayaddr  # 1.0s
 part linux 1 github.com/wangzw/peers/internal/testkit/relaylinktest  # 1.0s
 part linux 1 github.com/wangzw/peers/pkg/peers/localpb  # 1.0s
+part linux 1 github.com/wangzw/peers/pkg/peers/internal/transfer  # 0.1s
 part linux 1 github.com/wangzw/peers/scripts/check-tmp-writes  # 1.0s
 part linux 1 github.com/wangzw/peers/scripts/relay-load  # 1.0s
 part linux 1 github.com/wangzw/peers/internal/mcpserver/pairingprompt  # 1.0s
@@ -186,6 +187,7 @@ part macos 1 github.com/wangzw/peers/scripts/checksignals  # 1.1s
 part macos 1 github.com/wangzw/peers/scripts/internal/reqcite  # 1.1s
 part macos 1 github.com/wangzw/peers/scripts/internal/sdkversion  # 0.0s
 part macos 1 github.com/wangzw/peers/pkg/peers/localpb  # 1.0s
+part macos 1 github.com/wangzw/peers/pkg/peers/internal/transfer  # 0.1s
 part macos 1 github.com/wangzw/peers/scripts/release-notes  # 1.0s
 part macos 1 github.com/wangzw/peers/scripts/demo/recorder  # 0.0s
 part macos 2 github.com/wangzw/peers/scripts/installscript  # 122.1s
