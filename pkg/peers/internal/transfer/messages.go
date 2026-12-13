@@ -3,6 +3,9 @@ package transfer
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -17,8 +20,8 @@ import (
 // errEngineClosed reports a call made after the engine closed.
 var errEngineClosed = errors.New("transfer: the engine is closed")
 
-// channelUnavailableText is the refusal of a file larger than InlineMax until
-// the channel unit lands.
+// channelUnavailableText is the refusal of a file larger than InlineMax while
+// only inline delivery is offered.
 const channelUnavailableText = "channel delivery is not available yet"
 
 // SendFile checks and opens path, returns the transfer in hashing, and hashes
@@ -54,21 +57,29 @@ func (e *Engine) SendFile(ctx context.Context, to, path string, o Options) (Offe
 		_ = src.Close()
 		return Offer{}, errEngineClosed
 	}
-	id := e.newEntryIDLocked()
+	id := e.newOfferIDLocked()
 	size := int64(src.size)
 	delivery := src.delivery
 	ent := &entry{
-		offerID: id,
-		peer:    to,
-		source:  src,
-		size:    size,
-		state:   StateHashing,
-		expires: time.Now().Add(policy.OfferLifetime),
+		offerID:  id,
+		peer:     to,
+		name:     src.name,
+		source:   src,
+		size:     size,
+		delivery: delivery,
+		state:    StateHashing,
+		expires:  time.Now().Add(policy.OfferLifetime),
 	}
 	e.addLocked(ent)
+	// Add while the table lock is held and the engine is open, so Close cannot
+	// start its Wait between the check and the Add.
+	e.bg.Add(1)
 	e.mu.Unlock()
 
-	go e.sendOffer(ent, policy)
+	go func() {
+		defer e.bg.Done()
+		e.sendOffer(ent, policy)
+	}()
 	return Offer{OfferID: id, Delivery: delivery, Size: size, State: StateHashing}, nil
 }
 
@@ -89,8 +100,39 @@ func (e *Engine) fetchPolicy(ctx context.Context, local localpb.LocalClient, age
 // sendOffer hashes the source, builds the offer and sends it. It runs on its
 // own goroutine after SendFile returned.
 func (e *Engine) sendOffer(ent *entry, policy Policy) {
+	// The source pointer is guarded by e.mu; its file operations are serialized
+	// by opMu, so a cancel during hashing waits for the read and closes the
+	// descriptor afterwards.
+	e.mu.Lock()
 	src := ent.source
-	if err := src.Hash(context.Background()); err != nil {
+	startable := src != nil && !e.closed && ent.state == StateHashing
+	e.mu.Unlock()
+	if !startable {
+		return
+	}
+	ent.opMu.Lock()
+	e.mu.Lock()
+	ok := ent.source == src && !e.closed && ent.state == StateHashing
+	e.mu.Unlock()
+	if !ok {
+		ent.opMu.Unlock()
+		return
+	}
+	err := src.Hash(e.ctx)
+	delivery := src.delivery
+	size := int64(src.size)
+	var offer *localpb.FileOffer
+	var inline []byte
+	if err == nil && delivery == deliveryInline {
+		offer = src.Offer()
+		offer.ExpiresInMs = uint64(policy.OfferLifetime.Milliseconds())
+		inline = src.Inline()
+	}
+	ent.opMu.Unlock()
+
+	if err != nil || delivery != deliveryInline {
+		// A file that grew past the inline limit between open and hash changed;
+		// no channel offer without a key is sent.
 		e.mu.Lock()
 		if !e.closed && ent.state == StateHashing {
 			e.failLocked(ent, "source_changed", KindFailed)
@@ -99,8 +141,6 @@ func (e *Engine) sendOffer(ent *entry, policy Policy) {
 		e.cleanupSource(ent)
 		return
 	}
-	offer := src.Offer()
-	offer.ExpiresInMs = uint64(policy.OfferLifetime.Milliseconds())
 
 	e.mu.Lock()
 	if e.closed || ent.state != StateHashing {
@@ -108,7 +148,9 @@ func (e *Engine) sendOffer(ent *entry, policy Policy) {
 		return
 	}
 	ent.sha256 = offer.GetSha256()
-	ent.inline = src.Inline()
+	ent.size = size
+	ent.inline = inline
+	ent.srcInfo = &SourceInfo{Expires: ent.expires}
 	msgID := randomUUID()
 	ent.offerMsgID = msgID
 	peer := ent.peer
@@ -116,28 +158,47 @@ func (e *Engine) sendOffer(ent *entry, policy Policy) {
 	e.mu.Unlock()
 
 	fm := &localpb.FileMessage{OfferId: offerID, Kind: &localpb.FileMessage_Offer{Offer: offer}}
-	err := e.sendFileMessage(context.Background(), peer, fm, msgID)
+	// sendMu orders this send against a cancel, which takes it before it sends a
+	// cancelled result.
+	ent.sendMu.Lock()
+	e.mu.Lock()
+	proceed := !e.closed && ent.state == StateHashing
+	e.mu.Unlock()
+	if !proceed {
+		ent.sendMu.Unlock()
+		return
+	}
+	err = e.sendFileMessage(e.ctx, peer, fm, msgID)
 
 	e.mu.Lock()
 	if e.closed || ent.state != StateHashing {
+		// A decline that arrived during the send, or a cancel, already ended it.
 		e.mu.Unlock()
+		ent.sendMu.Unlock()
 		return
 	}
 	switch classifySend(err) {
 	case sendOK:
+		ent.offerSent = true
 		e.transitionLocked(ent, StateOffered, KindOfferSent)
 		e.mu.Unlock()
+		ent.sendMu.Unlock()
 	case sendBusy:
 		ent.reason = "busy"
 		e.transitionLocked(ent, StateDeclined, KindDeclined)
 		e.mu.Unlock()
+		ent.sendMu.Unlock()
 		e.cleanupSource(ent)
 	case sendRetryable:
-		// The offer stays in hashing for #865's resend; this unit sends once.
+		// The offer may have reached the receiver; a later cancel tells it.
+		ent.offerSent = true
 		e.mu.Unlock()
+		ent.sendMu.Unlock()
 	default:
+		ent.reason = "expired"
 		e.transitionLocked(ent, StateExpired, KindExpired)
 		e.mu.Unlock()
+		ent.sendMu.Unlock()
 		e.cleanupSource(ent)
 	}
 }
@@ -163,7 +224,7 @@ func (e *Engine) reportEvent(local localpb.LocalClient, agentID string, kind loc
 	if local == nil {
 		return
 	}
-	_, err := local.ReportFileEvent(context.Background(), &localpb.FileEventRequest{
+	_, err := local.ReportFileEvent(e.ctx, &localpb.FileEventRequest{
 		AgentId: agentID,
 		Kind:    kind,
 		OfferId: offerID,
@@ -228,12 +289,40 @@ func errorDetailOf(err error) *localpb.ErrorDetail {
 	return nil
 }
 
-// cleanupSource closes and drops one entry's outgoing source outside the lock.
+// cleanupSource clears and closes one entry's outgoing source and inline buffer.
 func (e *Engine) cleanupSource(ent *entry) {
 	e.mu.Lock()
 	src := ent.source
 	ent.source = nil
+	ent.inline = nil
 	e.mu.Unlock()
+	if src == nil {
+		return
+	}
+	ent.opMu.Lock()
+	_ = src.Close()
+	ent.opMu.Unlock()
+}
+
+// takeResourcesLocked clears and returns an entry's file resources; the caller
+// holds e.mu and releases them under ent.opMu.
+func takeResourcesLocked(ent *entry) (part *Part, dir *ReceiveDir, src *Source) {
+	part, dir, src = ent.part, ent.dir, ent.source
+	ent.part, ent.dir, ent.source = nil, nil, nil
+	ent.inline = nil
+	return part, dir, src
+}
+
+// releaseResources frees file resources under ent.opMu.
+func releaseResources(ent *entry, part *Part, dir *ReceiveDir, src *Source) {
+	ent.opMu.Lock()
+	defer ent.opMu.Unlock()
+	if part != nil {
+		_ = part.Abort()
+	}
+	if dir != nil {
+		_ = dir.Close()
+	}
 	if src != nil {
 		_ = src.Close()
 	}
@@ -247,15 +336,40 @@ func (e *Engine) Dispatch(ev *localpb.Delivery) func() {
 		return nil
 	}
 	fm := ev.File
+	var after func()
 	switch {
 	case fm.GetOffer() != nil:
-		return e.handleOffer(ev)
+		after = e.handleOffer(ev)
 	case fm.GetAccept() != nil:
-		return e.handleAccept(ev)
+		after = e.handleAccept(ev)
 	case fm.GetDecline() != nil:
-		return e.handleDecline(ev)
+		after = e.handleDecline(ev)
+	case fm.GetContent() != nil:
+		after = e.handleContent(ev)
+	case fm.GetResult() != nil:
+		after = e.handleResult(ev)
 	}
-	return nil
+	return e.trackAfter(after)
+}
+
+// trackAfter wraps an answer closure so Close waits for it, and so it does
+// nothing once the engine has closed. The Add happens under the table lock while
+// the engine is open, so it cannot race Close's Wait.
+func (e *Engine) trackAfter(f func()) func() {
+	if f == nil {
+		return nil
+	}
+	return func() {
+		e.mu.Lock()
+		if e.closed {
+			e.mu.Unlock()
+			return
+		}
+		e.bg.Add(1)
+		e.mu.Unlock()
+		defer e.bg.Done()
+		f()
+	}
 }
 
 // handleOffer runs the offer check, the id check and the policy filter on one
@@ -288,7 +402,7 @@ func (e *Engine) handleOffer(ev *localpb.Delivery) func() {
 	if !ok {
 		return nil
 	}
-	policy, err := e.fetchPolicy(context.Background(), local, agentID)
+	policy, err := e.fetchPolicy(e.ctx, local, agentID)
 	if err != nil {
 		e.emitPolicyDecline(fm.GetOffer(), peer, offerID, "policy_unavailable", time.Time{})
 		return e.declineFunc(peer, offerID, "policy_unavailable", "")
@@ -331,9 +445,11 @@ func (e *Engine) handleOffer(ev *localpb.Delivery) func() {
 		offerID:   offerID,
 		peer:      peer,
 		incoming:  true,
+		name:      offer.GetName(),
 		offer:     offer,
 		size:      int64(offer.GetSize()),
 		sha256:    offer.GetSha256(),
+		delivery:  offer.GetDelivery(),
 		state:     StateOffered,
 		expires:   expires,
 		srcInfo:   sourceInfoFromOffer(offer, peer, expires),
@@ -354,36 +470,76 @@ func (e *Engine) handleOffer(ev *localpb.Delivery) func() {
 	return nil
 }
 
-// handleAccept acts on an accept for an outgoing offer.
+// handleAccept acts on an accept for an outgoing offer. An accept may arrive
+// while the offer's send is still in flight, so hashing is accepted too: the
+// accept proves the offer reached the receiver.
 func (e *Engine) handleAccept(ev *localpb.Delivery) func() {
 	offerID := ev.File.GetOfferId()
 	e.mu.Lock()
 	ent := e.entries[offerID]
-	if ent == nil || ent.incoming || ent.state != StateOffered {
+	if ent == nil || ent.incoming || (ent.state != StateOffered && ent.state != StateHashing) {
+		e.mu.Unlock()
+		return nil
+	}
+	hashing := ent.state == StateHashing
+	e.mu.Unlock()
+	if hashing {
+		// Order an accept that arrives while the offer send is in flight after
+		// the offer's own transition, so offer_sent comes first.
+		ent.sendMu.Lock()
+		defer ent.sendMu.Unlock()
+	}
+	e.mu.Lock()
+	if ent.state != StateOffered && ent.state != StateHashing {
 		e.mu.Unlock()
 		return nil
 	}
 	ent.token = ev.File.GetAccept().GetToken()
 	e.transitionLocked(ent, StateAccepted, KindAccepted)
 	e.mu.Unlock()
-	return nil
+	return func() { e.sendInlineContent(ent) }
 }
 
-// handleDecline acts on a decline for an outgoing offer.
+// handleDecline acts on a decline for an outgoing offer. A decline may arrive
+// while the offer send is in flight, so hashing is accepted too; the send then
+// emits no offer-sent report.
 func (e *Engine) handleDecline(ev *localpb.Delivery) func() {
 	offerID := ev.File.GetOfferId()
 	decline := ev.File.GetDecline()
 	e.mu.Lock()
 	ent := e.entries[offerID]
-	if ent == nil || ent.incoming || ent.state != StateOffered {
+	if ent == nil || ent.incoming || (ent.state != StateOffered && ent.state != StateHashing) {
+		e.mu.Unlock()
+		return nil
+	}
+	hashing := ent.state == StateHashing
+	e.mu.Unlock()
+	if hashing {
+		ent.sendMu.Lock()
+		defer ent.sendMu.Unlock()
+	}
+	e.mu.Lock()
+	if ent.state != StateOffered && ent.state != StateHashing {
 		e.mu.Unlock()
 		return nil
 	}
 	ent.reason = decline.GetReason()
 	ent.srcInfo = &SourceInfo{DeclineNote: decline.GetNote()}
 	e.transitionLocked(ent, StateDeclined, KindDeclined)
+	_, _, src := takeResourcesLocked(ent)
 	e.mu.Unlock()
+	e.releaseSource(ent, src)
 	return nil
+}
+
+// releaseSource closes a source under ent.opMu.
+func (e *Engine) releaseSource(ent *entry, src *Source) {
+	if src == nil {
+		return
+	}
+	ent.opMu.Lock()
+	_ = src.Close()
+	ent.opMu.Unlock()
 }
 
 // AcceptFile accepts one incoming offer and returns the receiving directory
@@ -395,32 +551,45 @@ func (e *Engine) AcceptFile(ctx context.Context, offerID string) (string, error)
 		e.mu.Unlock()
 		return "", &Error{Code: "not_found", Text: "no transfer " + offerID}
 	}
-	if !ent.incoming || ent.state != StateOffered {
+	if !ent.incoming || ent.state != StateOffered || ent.deciding {
 		state := ent.state
 		e.mu.Unlock()
 		return "", &Error{Code: "invalid_argument", Text: fmt.Sprintf("transfer %s is %s, not waiting for a decision", offerID, state)}
 	}
+	ent.deciding = true
 	offer := ent.offer
 	peer := ent.peer
 	e.mu.Unlock()
 
+	release := func() {
+		e.mu.Lock()
+		if ent.state == StateOffered {
+			ent.deciding = false
+		}
+		e.mu.Unlock()
+	}
+
 	local, agentID, ok := e.local()
 	if !ok {
+		release()
 		return "", errEngineClosed
 	}
 	policy, err := e.fetchPolicy(ctx, local, agentID)
 	if err != nil {
+		release()
 		return "", err
 	}
 	dir, derr := OpenReceiveDir(policy, e.cfg.WorkDir, true,
 		func(kind localpb.AuditEventKind, detail string) { e.reportEvent(local, agentID, kind, "", detail) })
 	if derr != nil {
+		release()
 		return "", &Error{Code: "invalid_argument", Text: derr.Error()}
 	}
 	dirPath := dir.Path()
 	res, rerr := dir.Reserve(offer.GetSize(), policy)
 	if rerr != nil {
 		_ = dir.Close()
+		release()
 		var re *RoomError
 		if errors.As(rerr, &re) {
 			return "", &Error{Code: "quota_exceeded", Text: re.Error()}
@@ -429,13 +598,17 @@ func (e *Engine) AcceptFile(ctx context.Context, offerID string) (string, error)
 	}
 	part, perr := dir.CreatePart(res)
 	if perr != nil {
+		res.Release()
 		_ = dir.Close()
-		return "", &Error{Code: "quota_exceeded", Text: perr.Error()}
+		release()
+		dirErr := &DirError{Dir: dirPath, Cause: causeOf(perr).Error()}
+		return "", &Error{Code: "invalid_argument", Text: dirErr.Error()}
 	}
 	token := make([]byte, 32)
 	if _, rndErr := rand.Read(token); rndErr != nil {
 		_ = part.Abort()
 		_ = dir.Close()
+		release()
 		return "", &Error{Code: "invalid_argument", Text: "cannot issue receive token: " + rndErr.Error()}
 	}
 
@@ -454,6 +627,7 @@ func (e *Engine) AcceptFile(ctx context.Context, offerID string) (string, error)
 	ent.part = part
 	ent.dir = dir
 	ent.acceptMsgID = randomUUID()
+	ent.deciding = false
 	msgID := ent.acceptMsgID
 	e.transitionLocked(ent, StateAccepted, 0)
 	e.mu.Unlock()
@@ -468,14 +642,15 @@ func (e *Engine) AcceptFile(ctx context.Context, offerID string) (string, error)
 	}
 	switch classifySend(err) {
 	case sendOK, sendRetryable:
-		// Success, or a retryable failure whose resend is #865's; the transfer
+		// Success, or a retryable failure whose retry is later; the transfer
 		// stays accepted.
 		e.mu.Unlock()
 	default:
 		ent.reason = "expired"
 		e.transitionLocked(ent, StateExpired, KindExpired)
+		rp, rd, rs := takeResourcesLocked(ent)
 		e.mu.Unlock()
-		e.abortPart(ent)
+		releaseResources(ent, rp, rd, rs)
 	}
 	return dirPath, nil
 }
@@ -488,11 +663,12 @@ func (e *Engine) DeclineFile(ctx context.Context, offerID, note string) error {
 		e.mu.Unlock()
 		return &Error{Code: "not_found", Text: "no transfer " + offerID}
 	}
-	if !ent.incoming || ent.state != StateOffered {
+	if !ent.incoming || ent.state != StateOffered || ent.deciding {
 		state := ent.state
 		e.mu.Unlock()
 		return &Error{Code: "invalid_argument", Text: fmt.Sprintf("transfer %s is %s, not waiting for a decision", offerID, state)}
 	}
+	ent.deciding = true
 	peer := ent.peer
 	msgID := randomUUID()
 	ent.declineMsgID = msgID
@@ -508,6 +684,7 @@ func (e *Engine) DeclineFile(ctx context.Context, offerID, note string) error {
 	}
 	switch classifySend(err) {
 	case sendOK, sendRetryable:
+		ent.reason = "declined"
 		e.transitionLocked(ent, StateDeclined, 0)
 		e.mu.Unlock()
 	default:
@@ -523,7 +700,7 @@ func (e *Engine) declineFunc(peer, offerID, reason, note string) func() {
 	return func() {
 		msgID := randomUUID()
 		fm := &localpb.FileMessage{OfferId: offerID, Kind: &localpb.FileMessage_Decline{Decline: &localpb.FileDecline{Reason: reason, Note: note}}}
-		if err := e.sendFileMessage(context.Background(), peer, fm, msgID); err != nil {
+		if err := e.sendFileMessage(e.ctx, peer, fm, msgID); err != nil {
 			e.log.Warn("adapter: sending a file decline failed", "offer_id", offerID, "reason", reason, "error", err)
 		}
 	}
@@ -540,11 +717,13 @@ func (e *Engine) emitPolicyDecline(offer *localpb.FileOffer, peer, offerID, reas
 			OfferID:  offerID,
 			Peer:     peer,
 			Name:     offer.GetName(),
+			Delivery: offer.GetDelivery(),
 			Incoming: true,
 			Size:     int64(offer.GetSize()),
 			SHA256:   offer.GetSha256(),
 			Reason:   reason,
 			State:    StateDeclined,
+			Ended:    time.Now(),
 		},
 		Source: sourceInfoFromOffer(offer, peer, expires),
 	})
@@ -594,19 +773,388 @@ func incomingExpiry(offer *localpb.FileOffer, p Policy) time.Time {
 	return exp
 }
 
-// abortPart deletes an entry's part file and closes its directory outside the
-// lock.
-func (e *Engine) abortPart(ent *entry) {
+// sendInlineContent sends the hashed buffer once the accept arrived.
+func (e *Engine) sendInlineContent(ent *entry) {
 	e.mu.Lock()
-	part := ent.part
-	dir := ent.dir
-	ent.part = nil
-	ent.dir = nil
-	e.mu.Unlock()
-	if part != nil {
-		_ = part.Abort()
+	if e.closed || ent.incoming || ent.state != StateAccepted || ent.source == nil {
+		e.mu.Unlock()
+		return
 	}
+	offerID := ent.offerID
+	peer := ent.peer
+	token := append([]byte(nil), ent.token...)
+	src := ent.source
+	if ent.contentMsgID == "" {
+		ent.contentMsgID = randomUUID()
+	}
+	msgID := ent.contentMsgID
+	e.transitionLocked(ent, StateTransferring, 0)
+	e.mu.Unlock()
+
+	// Read the source under opMu, so a cancel cannot close it mid-read.
+	ent.opMu.Lock()
+	e.mu.Lock()
+	ok := ent.source == src && !e.closed && ent.state == StateTransferring
+	e.mu.Unlock()
+	if !ok {
+		ent.opMu.Unlock()
+		return
+	}
+	unchangedErr := src.Unchanged()
+	name := src.name
+	mediaType := src.mediaType
+	raw := src.Inline()
+	ent.opMu.Unlock()
+	if unchangedErr != nil {
+		e.senderFail(ent, "source_changed")
+		return
+	}
+
+	e.mu.Lock()
+	if e.closed || ent.state != StateTransferring {
+		// A cancel ended the transfer before the content went out.
+		e.mu.Unlock()
+		return
+	}
+	e.mu.Unlock()
+
+	fm := &localpb.FileMessage{OfferId: offerID, Kind: &localpb.FileMessage_Content{Content: &localpb.FileContent{
+		Token:     token,
+		Raw:       raw,
+		Name:      name,
+		MediaType: mediaType,
+	}}}
+	if err := e.sendFileMessage(e.ctx, peer, fm, msgID); err != nil {
+		if classifySend(err) == sendRetryable {
+			// The transfer stays transferring for a later resend.
+			return
+		}
+		e.senderFail(ent, "connection_lost")
+	}
+}
+
+// senderFail ends an outgoing transfer failed with reason and files it.
+func (e *Engine) senderFail(ent *entry, reason string) {
+	e.mu.Lock()
+	if e.closed || ent.state.terminal() {
+		e.mu.Unlock()
+		return
+	}
+	e.failLocked(ent, reason, KindFailed)
+	if ent.resultMsgID == "" {
+		ent.resultMsgID = randomUUID()
+	}
+	peer := ent.peer
+	offerID := ent.offerID
+	msgID := ent.resultMsgID
+	part, dir, src := takeResourcesLocked(ent)
+	e.mu.Unlock()
+	releaseResources(ent, part, dir, src)
+	e.sendResult(peer, offerID, "failed", reason, 0, securityReason(reason), msgID)
+}
+
+// handleContent verifies and writes one inline content message.
+func (e *Engine) handleContent(ev *localpb.Delivery) func() {
+	offerID := ev.File.GetOfferId()
+	content := ev.File.GetContent()
+
+	ent := e.lookup(offerID)
+	if ent == nil || !ent.incoming {
+		return nil
+	}
+	ent.opMu.Lock()
+
+	e.mu.Lock()
+	if ent.state == StateCompleted {
+		token := append([]byte(nil), ent.token...)
+		size := ent.size
+		sha := ent.sha256
+		peer := ent.peer
+		bytes := ent.bytes
+		storedID := ent.resultMsgID
+		e.mu.Unlock()
+		ent.opMu.Unlock()
+		if contentMatches(content, token, size, sha) {
+			return func() { e.sendResult(peer, offerID, "completed", "", bytes, false, storedID) }
+		}
+		// A used token with content that differs from the completed file is the
+		// token_rejected row; the state stays completed and nothing is reported
+		// twice.
+		return func() { e.sendResult(peer, offerID, "failed", "token_rejected", 0, true, randomUUID()) }
+	}
+	if ent.state != StateAccepted && ent.state != StateTransferring {
+		e.mu.Unlock()
+		ent.opMu.Unlock()
+		return nil
+	}
+	token := append([]byte(nil), ent.token...)
+	part := ent.part
+	size := ent.size
+	sha := ent.sha256
+	peer := ent.peer
+	e.transitionLocked(ent, StateTransferring, 0)
+	e.mu.Unlock()
+
+	fail := func(reason string) func() {
+		e.mu.Lock()
+		if e.closed || ent.state.terminal() {
+			// Another path already ended the transfer; it frees the part.
+			e.mu.Unlock()
+			ent.opMu.Unlock()
+			return nil
+		}
+		e.failLocked(ent, reason, KindFailed)
+		if ent.resultMsgID == "" {
+			ent.resultMsgID = randomUUID()
+		}
+		msgID := ent.resultMsgID
+		failPart, failDir, _ := takeResourcesLocked(ent)
+		e.mu.Unlock()
+		ent.opMu.Unlock()
+		if failPart != nil {
+			_ = failPart.Abort()
+		}
+		if failDir != nil {
+			_ = failDir.Close()
+		}
+		security := securityReason(reason)
+		return func() {
+			if security {
+				kind := localpb.AuditEventKind_AUDIT_EVENT_KIND_FILE_CONTENT_MISMATCH
+				if reason == "token_rejected" {
+					kind = localpb.AuditEventKind_AUDIT_EVENT_KIND_FILE_TOKEN_REJECTED
+				}
+				if local, agentID, ok := e.local(); ok {
+					e.reportEvent(local, agentID, kind, offerID, "")
+				}
+			}
+			e.sendResult(peer, offerID, "failed", reason, 0, security, msgID)
+		}
+	}
+
+	if len(token) != 32 || subtle.ConstantTimeCompare(token, content.GetToken()) != 1 {
+		return fail("token_rejected")
+	}
+	if int64(len(content.GetRaw())) != size {
+		return fail("size_mismatch")
+	}
+	if part == nil {
+		return fail("write_failed")
+	}
+	if err := part.WriteAt(0, content.GetRaw()); err != nil {
+		switch {
+		case errors.Is(err, ErrSizeMismatch):
+			return fail("size_mismatch")
+		case errors.Is(err, ErrNoSpace):
+			return fail("no_space")
+		default:
+			return fail("write_failed")
+		}
+	}
+	e.mu.Lock()
+	if e.closed || ent.state.terminal() || ent.publishing {
+		// A cancel or a result ended the transfer while the bytes were written;
+		// the path that ended it frees the part.
+		e.mu.Unlock()
+		ent.opMu.Unlock()
+		return nil
+	}
+	// Publication has begun; from here the outcome is received.
+	ent.publishing = true
+	e.mu.Unlock()
+	localPath, err := part.Finish(sha)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrChecksumMismatch):
+			return fail("checksum_mismatch")
+		case errors.Is(err, ErrSizeMismatch):
+			return fail("size_mismatch")
+		default:
+			return fail("write_failed")
+		}
+	}
+
+	e.mu.Lock()
+	if e.closed || ent.state.terminal() {
+		// Close or another path ended the transfer while the file published;
+		// report nothing twice.
+		dir := ent.dir
+		ent.dir = nil
+		e.mu.Unlock()
+		ent.opMu.Unlock()
+		if dir != nil {
+			_ = dir.Close()
+		}
+		return nil
+	}
+	receiveDir := ""
+	if ent.localInfo != nil {
+		receiveDir = ent.localInfo.ReceiveDir
+	}
+	ent.part = nil
+	dir := ent.dir
+	ent.dir = nil
+	ent.localPath = localPath
+	ent.bytes = size
+	ent.localInfo = &LocalInfo{ReceiveDir: receiveDir, Path: localPath, Mode: 0o600, Checked: true}
+	ent.resultMsgID = randomUUID()
+	msgID := ent.resultMsgID
+	e.transitionLocked(ent, StateCompleted, KindReceived)
+	e.mu.Unlock()
+	ent.opMu.Unlock()
 	if dir != nil {
 		_ = dir.Close()
+	}
+	return func() { e.sendResult(peer, offerID, "completed", "", size, false, msgID) }
+}
+
+// contentMatches reports whether a repeated content message carries the issued
+// token and the completed file's size and SHA-256.
+func contentMatches(c *localpb.FileContent, token []byte, size int64, sha256hex string) bool {
+	if len(token) != 32 || subtle.ConstantTimeCompare(token, c.GetToken()) != 1 {
+		return false
+	}
+	raw := c.GetRaw()
+	if int64(len(raw)) != size {
+		return false
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]) == sha256hex
+}
+
+// handleResult acts on a result the other side sent.
+func (e *Engine) handleResult(ev *localpb.Delivery) func() {
+	offerID := ev.File.GetOfferId()
+	res := ev.File.GetResult()
+
+	ent := e.lookup(offerID)
+	if ent == nil {
+		return nil
+	}
+
+	e.mu.Lock()
+	if ent.state.terminal() || (ent.incoming && ent.publishing) {
+		// A result cannot change a transfer whose file is being published.
+		e.mu.Unlock()
+		return nil
+	}
+	var part *Part
+	var dir *ReceiveDir
+	var src *Source
+	switch res.GetOutcome() {
+	case "completed":
+		if ent.incoming {
+			// Only the receiver sends a completed result.
+			e.mu.Unlock()
+			return nil
+		}
+		ent.bytes = int64(res.GetBytes())
+		e.transitionLocked(ent, StateCompleted, KindCompleted)
+		part, dir, src = takeResourcesLocked(ent)
+	case "failed":
+		e.failLocked(ent, res.GetReason(), KindFailed)
+		part, dir, src = takeResourcesLocked(ent)
+	case "cancelled":
+		ent.reason = "cancelled"
+		e.transitionLocked(ent, StateCancelled, KindCancelled)
+		part, dir, src = takeResourcesLocked(ent)
+	case "expired":
+		ent.reason = "expired"
+		e.transitionLocked(ent, StateExpired, KindExpired)
+		part, dir, src = takeResourcesLocked(ent)
+	}
+	e.mu.Unlock()
+
+	// releaseResources waits for an in-flight write to finish, then frees the
+	// part file and the source, so a result and a write never race.
+	releaseResources(ent, part, dir, src)
+	return nil
+}
+
+// CancelTransfer cancels one transfer and tells the other side.
+func (e *Engine) CancelTransfer(ctx context.Context, offerID string) error {
+	e.mu.Lock()
+	ent := e.entries[offerID]
+	if ent == nil {
+		e.mu.Unlock()
+		return &Error{Code: "not_found", Text: "no transfer " + offerID}
+	}
+	if ent.deciding {
+		state := ent.state
+		e.mu.Unlock()
+		return &Error{Code: "invalid_argument", Text: fmt.Sprintf("transfer %s is %s, not waiting for a decision", offerID, state)}
+	}
+	if ent.state.terminal() {
+		e.mu.Unlock()
+		return nil
+	}
+	incoming := ent.incoming
+	e.mu.Unlock()
+
+	// An outgoing cancel orders behind an offer send in flight, so a cancelled
+	// result never reaches the Broker before the offer it cancels. sendMu is
+	// released before the result is sent, so it never holds up an accept or a
+	// decline.
+	if !incoming {
+		ent.sendMu.Lock()
+	}
+
+	e.mu.Lock()
+	if ent.state.terminal() {
+		e.mu.Unlock()
+		if !incoming {
+			ent.sendMu.Unlock()
+		}
+		return nil
+	}
+	if ent.deciding {
+		state := ent.state
+		e.mu.Unlock()
+		if !incoming {
+			ent.sendMu.Unlock()
+		}
+		return &Error{Code: "invalid_argument", Text: fmt.Sprintf("transfer %s is %s, not waiting for a decision", offerID, state)}
+	}
+	if incoming && ent.publishing {
+		// The file is being published; it ends received rather than cancelled.
+		e.mu.Unlock()
+		return nil
+	}
+	sendResult := ent.state != StateHashing || ent.offerSent
+	peer := ent.peer
+	ent.reason = "cancelled"
+	ent.resultMsgID = randomUUID()
+	msgID := ent.resultMsgID
+	e.transitionLocked(ent, StateCancelled, KindCancelled)
+	part, dir, src := takeResourcesLocked(ent)
+	e.mu.Unlock()
+	if !incoming {
+		ent.sendMu.Unlock()
+	}
+
+	releaseResources(ent, part, dir, src)
+	if !sendResult {
+		return nil
+	}
+	fm := &localpb.FileMessage{OfferId: offerID, Kind: &localpb.FileMessage_Result{Result: &localpb.FileResult{Outcome: "cancelled", Reason: "cancelled"}}}
+	if err := e.sendFileMessage(ctx, peer, fm, msgID); err != nil {
+		e.log.Warn("adapter: sending a file cancel failed", "offer_id", offerID, "error", err)
+	}
+	return nil
+}
+
+// sendResult sends one result message.
+func (e *Engine) sendResult(peer, offerID, outcome, reason string, bytes int64, warning bool, msgID string) {
+	if msgID == "" {
+		msgID = randomUUID()
+	}
+	fm := &localpb.FileMessage{OfferId: offerID, Kind: &localpb.FileMessage_Result{Result: &localpb.FileResult{
+		Outcome:         outcome,
+		Reason:          reason,
+		Bytes:           uint64(bytes),
+		SecurityWarning: warning,
+	}}}
+	if err := e.sendFileMessage(e.ctx, peer, fm, msgID); err != nil {
+		e.log.Warn("adapter: sending a file result failed", "offer_id", offerID, "outcome", outcome, "error", err)
 	}
 }

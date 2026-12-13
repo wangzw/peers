@@ -120,10 +120,15 @@ func (k EventKind) String() string {
 // Transfer is one transfer's state, as the SDK's Transfer mirrors it.
 type Transfer struct {
 	OfferID, Peer, Name, SHA256, Reason, LocalPath string
-	Incoming                                       bool
-	Size, Bytes                                    int64
-	State                                          State
-	SecurityWarning                                bool
+	// Delivery is the offer's delivery: "inline" or "channel".
+	Delivery    string
+	Incoming    bool
+	Size, Bytes int64
+	State       State
+	// Ended is the time the transfer reached a terminal state; zero while it
+	// is active.
+	Ended           time.Time
+	SecurityWarning bool
 }
 
 // List holds an agent's active and finished transfers, newest first.

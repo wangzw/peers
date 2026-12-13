@@ -58,6 +58,10 @@ var beforePartLock func(dirFD int, name string)
 // nil.
 var afterPartLock func(dirFD int, name string)
 
+// beforePartFinish runs at the start of a publication. Tests set it to hold the
+// publication; production code leaves it nil.
+var beforePartFinish func()
+
 // writePart writes b at off in the part file. Tests replace it to present a
 // full volume; production code never replaces it.
 var writePart = func(f *os.File, b []byte, off int64) (int, error) {
@@ -248,6 +252,9 @@ func (p *Part) Verified() int64 { return p.written }
 // Finish runs the end check, syncs the part file and publishes it under a new
 // random name of mode 0600. It returns the published path.
 func (p *Part) Finish(sha256hex string) (string, error) {
+	if hook := beforePartFinish; hook != nil {
+		hook()
+	}
 	if p.closed {
 		return "", errors.New("transfer: the part file is closed")
 	}
