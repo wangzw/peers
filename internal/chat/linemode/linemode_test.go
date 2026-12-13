@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/chat"
+	"github.com/wangzw/peers/pkg/peers/envelope"
 )
 
 // safeBuffer is a buffer the line-mode writer and the test goroutine can use
@@ -264,6 +265,28 @@ func TestLineModeResult(t *testing.T) {
 			r:    chat.Result{ID: "6", Kind: chat.OpSend, Code: "not_registered", Message: "Not sent: the agent is not registered"},
 			want: `{"type":"result","id":"6","op":"send","ok":false,"error":{"code":"not_registered","message":"Not sent: the agent is not registered"}}`,
 		},
+		{
+			name: "send file",
+			r: chat.Result{ID: "7", Kind: chat.OpSendFile, OK: true, OfferID: "o1", Delivery: "inline", Size: 5, State: "hashing",
+				Message: "Offered the file to bob@hostB; the offer id is o1."},
+			want: `{"type":"result","id":"7","op":"send_file","ok":true,"data":{"offer_id":"o1","delivery":"inline","size":5,"state":"hashing","result":"Offered the file to bob@hostB; the offer id is o1."}}`,
+		},
+		{
+			name: "accept file",
+			r: chat.Result{ID: "8", Kind: chat.OpAcceptFile, OK: true, OfferID: "o1", Directory: "/r/.peers-received",
+				Message: "Accepted offer o1; receiving into /r/.peers-received."},
+			want: `{"type":"result","id":"8","op":"accept_file","ok":true,"data":{"offer_id":"o1","directory":"/r/.peers-received","result":"Accepted offer o1; receiving into /r/.peers-received."}}`,
+		},
+		{
+			name: "decline file",
+			r:    chat.Result{ID: "9", Kind: chat.OpDeclineFile, OK: true, OfferID: "o1", Message: "Declined offer o1."},
+			want: `{"type":"result","id":"9","op":"decline_file","ok":true,"data":{"result":"Declined offer o1."}}`,
+		},
+		{
+			name: "cancel transfer",
+			r:    chat.Result{ID: "10", Kind: chat.OpCancelTransfer, OK: true, OfferID: "o1", Message: "Cancelled transfer o1."},
+			want: `{"type":"result","id":"10","op":"cancel_transfer","ok":true,"data":{"result":"Cancelled transfer o1."}}`,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -426,6 +449,12 @@ func TestLineModeServeParsesOperations(t *testing.T) {
 		`{"op":"leave","id":"5"}`,
 		`{"op":"list_agents","id":"6","topic":"t","broker":"hostB","name":"worker"}`,
 		`{"op":"list_topics","id":"7"}`,
+		`{"op":"send_file","id":"8","to":"worker@hostB","path":"proj/report.pdf","note":"a note"}`,
+		`{"op":"send_file","id":"9","to":"worker@hostB","path":"report.pdf"}`,
+		`{"op":"accept_file","id":"10","offer_id":"o1"}`,
+		`{"op":"decline_file","id":"11","offer_id":"o2","note":"no thanks"}`,
+		`{"op":"cancel_transfer","id":"12","offer_id":"o3"}`,
+		`{"op":"list_transfers","id":"13"}`,
 		`{"op":"quit"}`,
 	}, "\n") + "\n"
 	f := &fakeLineModeRunner{}
@@ -441,6 +470,12 @@ func TestLineModeServeParsesOperations(t *testing.T) {
 		{ID: "5", Kind: chat.OpLeave},
 		{ID: "6", Kind: chat.OpListAgents, FilterTopic: "t", FilterBroker: "hostB", FilterName: "worker"},
 		{ID: "7", Kind: chat.OpListTopics},
+		{ID: "8", Kind: chat.OpSendFile, To: "worker@hostB", Path: "proj/report.pdf", Note: "a note"},
+		{ID: "9", Kind: chat.OpSendFile, To: "worker@hostB", Path: "report.pdf"},
+		{ID: "10", Kind: chat.OpAcceptFile, OfferID: "o1"},
+		{ID: "11", Kind: chat.OpDeclineFile, OfferID: "o2", Note: "no thanks"},
+		{ID: "12", Kind: chat.OpCancelTransfer, OfferID: "o3"},
+		{ID: "13", Kind: chat.OpListTransfers},
 	}
 	if !reflect.DeepEqual(f.ops, want) {
 		t.Fatalf("operations = %#v, want %#v", f.ops, want)
@@ -584,5 +619,160 @@ func TestLineModeSessionAndReplayPrecedeState(t *testing.T) {
 		if objects[i]["type"] != typ {
 			t.Fatalf("line %d type = %v, want %s", i, objects[i]["type"], typ)
 		}
+	}
+}
+
+// TestLineModeTransferList checks the list_transfers data: its members, the
+// delivery of each entry, and the other side's strings, whose decoded values
+// are the originals and whose empty ones are left out.
+func TestLineModeTransferList(t *testing.T) {
+	long := strings.Repeat("n", envelope.MaxNoticeFieldBytes)
+	peer := "bob@hostB"
+	name := "evil\nname" + string(rune(0x202E))
+	reason := "declined\nwhy" + string(rune(0x202E))
+	r := chat.Result{
+		ID:   "1",
+		Kind: chat.OpListTransfers,
+		OK:   true,
+		Incoming: []chat.TransferInfo{{
+			OfferID: "o1", Peer: peer, Name: name, Size: 5, Delivery: "inline",
+			SHA256: "abc", State: "completed", Bytes: 5, Reason: reason, LocalPath: "/recv/file.txt",
+		}},
+		Outgoing: []chat.TransferInfo{{
+			OfferID: "o2", Peer: "c@hostC", Name: long, Size: 900_000, Delivery: "channel", State: "offered",
+		}},
+	}
+	out := lineOutput(t, func(l *lineMode) error { return l.Result(r) })
+	if out["op"] != "list_transfers" {
+		t.Fatalf("op = %v, want list_transfers", out["op"])
+	}
+	data, ok := out["data"].(map[string]any)
+	if !ok {
+		t.Fatalf("data = %v", out["data"])
+	}
+	if data["truncated"] != false {
+		t.Fatalf("truncated = %v, want false", data["truncated"])
+	}
+	incoming, ok := data["incoming"].([]any)
+	if !ok || len(incoming) != 1 {
+		t.Fatalf("incoming = %v", data["incoming"])
+	}
+	entry := incoming[0].(map[string]any)
+	for field, want := range map[string]string{
+		"offer_id":   "o1",
+		"peer":       peer,
+		"name":       name,
+		"reason":     reason,
+		"delivery":   "inline",
+		"sha256":     "abc",
+		"state":      "completed",
+		"local_path": "/recv/file.txt",
+	} {
+		if entry[field] != want {
+			t.Fatalf("%s = %v, want %q", field, entry[field], want)
+		}
+	}
+	if entry["size"] != float64(5) || entry["bytes"] != float64(5) {
+		t.Fatalf("size = %v, bytes = %v", entry["size"], entry["bytes"])
+	}
+	outgoing, ok := data["outgoing"].([]any)
+	if !ok || len(outgoing) != 1 {
+		t.Fatalf("outgoing = %v", data["outgoing"])
+	}
+	outEntry := outgoing[0].(map[string]any)
+	gotName, _ := outEntry["name"].(string)
+	if want := decodedLiteral(t, envelope.QuoteUntrustedMax(long, envelope.MaxNoticeFieldBytes)); gotName != want {
+		t.Fatalf("outgoing name = %.80q, want the truncated original", gotName)
+	}
+	if !strings.HasSuffix(gotName, " [truncated]") {
+		t.Fatalf("outgoing name %q does not carry the truncation marker", gotName)
+	}
+	if outEntry["delivery"] != "channel" {
+		t.Fatalf("outgoing delivery = %v, want channel", outEntry["delivery"])
+	}
+	if _, ok := outEntry["reason"]; ok {
+		t.Fatalf("outgoing reason = %v, want the member left out when empty", outEntry["reason"])
+	}
+}
+
+// TestLineTransferFormDecodesLikeAToolResult checks that a line-mode entry and
+// a tool result carrying the same string decode to the same value, which is
+// the original string.
+func TestLineTransferFormDecodesLikeAToolResult(t *testing.T) {
+	value := "evil\nname" + string(rune(0x202E))
+	// A tool result writes the same literal directly as the JSON value.
+	var tool struct {
+		Name string `json:"name"`
+	}
+	doc := []byte(`{"name":` + envelope.QuoteUntrustedMax(value, envelope.MaxNoticeFieldBytes) + `}`)
+	if err := json.Unmarshal(doc, &tool); err != nil {
+		t.Fatalf("decode the tool result: %v", err)
+	}
+	if tool.Name != value {
+		t.Fatalf("the tool result decodes to %q, want the original %q", tool.Name, value)
+	}
+
+	out := lineOutput(t, func(l *lineMode) error {
+		return l.Result(chat.Result{Kind: chat.OpListTransfers, OK: true,
+			Incoming: []chat.TransferInfo{{OfferID: "o1", Name: value, State: "offered"}}})
+	})
+	data := out["data"].(map[string]any)
+	entry := data["incoming"].([]any)[0].(map[string]any)
+	if entry["name"] != tool.Name {
+		t.Fatalf("line mode decodes name %v, the tool result %v", entry["name"], tool.Name)
+	}
+}
+
+// decodedLiteral returns the string a JSON decoder reads from literal.
+func decodedLiteral(t *testing.T, literal string) string {
+	t.Helper()
+	var s string
+	if err := json.Unmarshal([]byte(literal), &s); err != nil {
+		t.Fatalf("decode %q: %v", literal, err)
+	}
+	return s
+}
+
+// TestLineModeNoticeRecord checks that a file-transfer notice is written as one
+// message record whose from is the fixed notice sender.
+func TestLineModeNoticeRecord(t *testing.T) {
+	at := time.Date(2026, 12, 3, 14, 5, 6, 0, time.UTC)
+	out := lineOutput(t, func(l *lineMode) error {
+		_, err := l.Message(envelope.FileNoticeSender, "notice", at)
+		return err
+	})
+	if out["type"] != "message" || out["from"] != envelope.FileNoticeSender || out["text"] != "notice" {
+		t.Fatalf("record = %v", out)
+	}
+	if out["at"] != "2026-12-03T14:05:06Z" {
+		t.Fatalf("at = %v", out["at"])
+	}
+}
+
+// TestLineModeFileOperationFieldTypes checks that a file operation whose field
+// has the wrong type is rejected with invalid_argument and the field's name.
+func TestLineModeFileOperationFieldTypes(t *testing.T) {
+	input := strings.Join([]string{
+		`{"op":"send_file","to":1,"path":"p"}`,
+		`{"op":"accept_file","offer_id":1}`,
+		`{"op":"decline_file","offer_id":"o","note":1}`,
+		`{"op":"cancel_transfer","offer_id":1}`,
+	}, "\n") + "\n"
+	f := &fakeLineModeRunner{}
+	l := newLineMode(strings.NewReader(input), io.Discard)
+	if err := l.readLoop(context.Background(), f); err != nil {
+		t.Fatalf("readLoop: %v", err)
+	}
+	want := []lineRejectRecord{
+		{op: "send_file", code: "invalid_argument", message: `field "to" is not a string`},
+		{op: "accept_file", code: "invalid_argument", message: `field "offer_id" is not a string`},
+		{op: "decline_file", code: "invalid_argument", message: `field "note" is not a string`},
+		{op: "cancel_transfer", code: "invalid_argument", message: `field "offer_id" is not a string`},
+	}
+	if !reflect.DeepEqual(f.rejects, want) {
+		t.Fatalf("rejections = %#v, want %#v", f.rejects, want)
+	}
+	if len(f.ops) != 0 {
+		t.Fatalf("operations = %#v, want none", f.ops)
 	}
 }
