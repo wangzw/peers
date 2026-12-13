@@ -161,16 +161,16 @@ A TypeScript or JavaScript program on Node.js on Linux or macOS MUST be able to 
 Each release of peers MUST publish the Python SDK to the Python Package Index under the release's version.
 
 - **Acceptance**: After release `vX.Y.Z`, installing the Python SDK at version `X.Y.Z` from the Python Package Index succeeds on Linux and on macOS, and the installed package reports version `X.Y.Z`.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `.github/workflows/release.yml` (`sdk-verify` and `publish-pypi` jobs)
 
 ### REQ-sdk-018
 
 Each release of peers MUST publish the TypeScript SDK to the npm registry under the release's version.
 
 - **Acceptance**: After release `vX.Y.Z`, installing the TypeScript SDK at version `X.Y.Z` from the npm registry succeeds on Linux and on macOS, on x86-64 and on arm64, and the installed package reports version `X.Y.Z`.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `.github/workflows/release.yml` (`sdk-verify` and `publish-npm` jobs)
 
 ### REQ-sdk-019
 
