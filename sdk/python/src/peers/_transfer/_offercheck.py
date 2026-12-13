@@ -12,6 +12,7 @@ from datetime import datetime
 
 from .._localpb import local_pb2
 from .._names import is_control
+from ._notice import bytes_text as bytes_text
 from ._policy import (
     INLINE_MAX,
     MAX_MEDIA_TYPE,
@@ -62,12 +63,6 @@ FAILURE_REASONS = frozenset(
     }
 )
 SECURITY_REASONS = frozenset({"token_rejected", "size_mismatch", "checksum_mismatch"})
-
-
-def bytes_text(data: bytes) -> str:
-    """The string member of exact bytes: each invalid byte becomes U+FFFD."""
-    text = data.decode("utf-8", "surrogateescape")
-    return "".join("�" if 0xDC80 <= ord(char) <= 0xDCFF else char for char in text)
 
 
 def valid_offer_id(value: str) -> bool:
