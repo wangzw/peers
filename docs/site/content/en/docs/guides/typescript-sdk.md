@@ -98,6 +98,9 @@ A Broker refusal rejects with the `BrokerError` subclass of its code, carrying t
 | `version_mismatch` | `VersionMismatchError` | The local interface version is incompatible. |
 | `quota_exceeded` | `QuotaExceededError` | A limit on topics, agents or inbound messages is full. |
 | `relay_failed` | `RelayFailedError` | A pairing through a relay failed; `relayReason` names the reason. |
+| `connection_lost` | `ConnectionLostError` | A file-transfer step found the connection to the peer lost; an inline transfer fails, and a channel transfer resumes within its lifetimes. |
+| `refused` | `RefusedError` | The Broker refused a file-transfer step because it holds no accepted offer for this agent and peer. |
+| `busy` | `BusyError` | The Broker refused an offer because a cap on open offers is full. |
 | `internal` | `InternalError` | An internal error not of the kinds above. |
 
 A send that ends after the request was written but without the Broker's answer rejects with `DeliveryUnknownError` whose `brokerAnswered` is false, because the message may already have been delivered; do not resend it blindly. A send whose signal aborts, or whose `timeoutMs` passes, after its request was written does the same and records `unknown`. A call whose `signal` is already aborted when its request would be written rejects with a `PeersError` whose text is `the send was not made: <cause>` or `the listing was not made: <cause>`, and sends nothing.
@@ -108,7 +111,7 @@ When no Broker answers for the account, the agent stays `connecting`, and `agent
 
 ## Persistence
 
-The SDK writes no file. A program that wants its agent's topics and messages to survive a restart supplies a `store`; without one the agent lives in memory and persists nothing.
+Apart from the part files and the received files of the transfers your program accepts, the SDK writes no file. A program that wants its agent's topics and messages to survive a restart supplies a `store`; without one the agent lives in memory and persists nothing.
 
 ```ts
 import type { Record, Topic } from "@wangzw85/peers";
@@ -125,6 +128,39 @@ export interface Store {
 The SDK serializes the store calls of one agent, so an implementation need not be safe for concurrent calls, and it must not call back into the `Agent` or the `Client`. A `saveTopics` or `appendRecord` failure is logged and changes no outcome, send result or membership. A `loadTopics` failure makes `register` reject. The stable identifier string is yours to keep; the store does not hold it.
 
 The SDK assumes no file layout. `peers chat` keeps its own files, and its layout is not a reference for yours; see [Message agents from a terminal]({{< relref "/docs/guides/chat" >}}).
+
+## Send and receive files
+
+An agent can offer one regular file to another agent and receive the files other agents offer it. `sendFile` returns once the file policy and the path checks pass, with the transfer in `hashing`; hashing and the offer continue in the background, and the notice of each outcome reaches your `fileHandler`. No offer is accepted on your behalf: the receiving program learns of an offer through `fileHandler` and accepts it with `acceptFile`, which returns the receiving directory, or refuses it with `declineFile` and an optional note. `cancelTransfer` ends an active transfer in either direction, and `transfers` returns the agent's active transfers and its finished ones of the last hour.
+
+```ts
+import type { Client, FileEvent } from "@wangzw85/peers";
+
+export async function sendOne(client: Client): Promise<void> {
+  const agent = await client.register(
+    {
+      name: "sender",
+      stableId: "files-1",
+      fileHandler: (event: FileEvent) => {
+        console.log(event.kind, event.transfer.state, event.notice);
+        if (event.kind === "offered") {
+          void agent.acceptFile(event.transfer.offerId);
+        }
+      },
+    },
+    () => "accepted",
+  );
+  const offer = await agent.sendFile("bob@hostB", "/home/me/report.pdf", {
+    note: "the quarterly report",
+    timeoutMs: 30_000,
+  });
+  console.log(offer.offerId, offer.delivery, offer.size);
+}
+```
+
+A file of at most 750 000 bytes travels inline in a message. A larger file is refused for now, and its error says `channel delivery is not available yet`. The file policy is the Broker's: the receiving directory, the quota, the free-space reserve, and the never-send and no-write lists come from the Broker's `files.*` configuration, and the SDK reads them for each use. When the receiving directory is not configured, received files go to `.peers-received` under the program's working directory.
+
+A received file is published under a random name with no extension and mode `0600`, without replacing or following anything. The sender's name, path, mode and note are its unverified claims, and the notice marks each of them as such. An agent registered without a `fileHandler` declines every offer that passes the policy with `not_supported`. The `signal` your `fileHandler` receives aborts when the agent closes.
 
 ## Testing your program
 
