@@ -1,9 +1,13 @@
 """Tests of one agent's registration lifecycle and delivery dispatch."""
 
 import asyncio
+import hashlib
+import logging
+import uuid
 from collections.abc import Callable
 
 import pytest
+from google.protobuf.duration_pb2 import Duration
 from grpclib.const import Status as GRPCStatus
 
 from peers._agent import Agent, _error_equal, _Result, _Stream
@@ -18,8 +22,8 @@ from peers._errors import (
 )
 from peers._localpb import local_pb2
 from peers._status import Outcome, Phase, Status
-from peers._types import Record, State, Topic
-from peers.testing import FakeBroker, Handlers
+from peers._types import FileEvent, FileEventKind, Record, State, Topic
+from peers.testing import FakeBroker, Handlers, file_policy_answer
 from tests._agent_support import accept, error_detail, next_up, start_agent
 
 
@@ -1253,3 +1257,253 @@ async def test_an_agent_ends_its_tasks_when_the_loop_shuts_down() -> None:
         conn = await asyncio.wait_for(conn_future, 1)
         await asyncio.wait_for(conn.wait_done(), 5)
         acceptor.cancel()
+
+
+def file_policy(tmp_path: object) -> local_pb2.FilePolicy:
+    return local_pb2.FilePolicy(
+        receive_dir=str(tmp_path) + "/received",
+        receive_quota_mib=1024,
+        min_free_mib=0,
+        no_write_dirs=[],
+        never_send=[],
+        offer_lifetime=Duration(seconds=30),
+        resume_window=Duration(seconds=5),
+        stall_timeout=Duration(seconds=2),
+    )
+
+
+def offer_delivery(tmp_path: object, delivery_id: int = 1) -> local_pb2.Delivery:
+    base = str(tmp_path) + "/src.txt"
+    offer = local_pb2.FileOffer(
+        path=base,
+        real_path=base,
+        name="src.txt",
+        path_type="file",
+        size=5,
+        sha256="ab" * 32,
+        mode=0o644,
+        owner=local_pb2.FileOwner(uid=0, name="root"),
+        modified="2026-12-14T00:00:00Z",
+        delivery="inline",
+        media_type="text/plain",
+    )
+    message = local_pb2.FileMessage(offer_id=str(uuid.uuid4()), offer=offer)
+    return local_pb2.Delivery(
+        delivery_id=delivery_id,
+        message_id="m-1",
+        sender="alice@host",
+        sender_unique_address="alice [1]@" + "a" * 64,
+        file=message,
+        sender_allowed=True,
+        time_limit_ms=30_000,
+    )
+
+
+async def test_a_file_delivery_reaches_the_engine_not_the_handler(
+    tmp_path: object,
+) -> None:
+    events: list[FileEvent] = []
+    message_calls: list[object] = []
+
+    def message_handler(message: object) -> Outcome:
+        message_calls.append(message)
+        return Outcome.ACCEPTED
+
+    def file_handler(event: FileEvent) -> None:
+        events.append(event)
+
+    async def send(request: local_pb2.SendRequest) -> local_pb2.SendResponse:
+        return local_pb2.SendResponse()
+
+    async def report(
+        request: local_pb2.FileEventRequest,
+    ) -> local_pb2.FileEventResponse:
+        return local_pb2.FileEventResponse()
+
+    handlers = Handlers(
+        send=send,
+        get_file_policy=file_policy_answer(file_policy(tmp_path)),
+        report_file_event=report,
+    )
+    async with FakeBroker(handlers) as fake:
+        async with Client(socket_path=fake.socket_path) as client:
+            agent, conn = await start_agent(
+                fake, client, handler=message_handler, file_handler=file_handler
+            )
+            await conn.deliver(offer_delivery(tmp_path))
+            await wait_until(lambda: bool(events))
+            assert message_calls == []
+            assert events[0].kind is FileEventKind.OFFERED
+            assert events[0].notice.startswith("file transfer:")
+            await agent.close()
+
+
+async def test_a_raising_file_handler_is_logged_and_ignored(
+    tmp_path: object, caplog: pytest.LogCaptureFixture
+) -> None:
+    def file_handler(event: FileEvent) -> None:
+        raise RuntimeError("boom")
+
+    async def send(request: local_pb2.SendRequest) -> local_pb2.SendResponse:
+        return local_pb2.SendResponse()
+
+    async def report(
+        request: local_pb2.FileEventRequest,
+    ) -> local_pb2.FileEventResponse:
+        return local_pb2.FileEventResponse()
+
+    handlers = Handlers(
+        send=send,
+        get_file_policy=file_policy_answer(file_policy(tmp_path)),
+        report_file_event=report,
+    )
+    caplog.set_level(logging.ERROR, logger="peers")
+    async with FakeBroker(handlers) as fake:
+        async with Client(socket_path=fake.socket_path) as client:
+            agent, conn = await start_agent(
+                fake, client, handler=accept, file_handler=file_handler
+            )
+            await conn.deliver(offer_delivery(tmp_path))
+            await wait_until(
+                lambda: any(
+                    "file handler raised" in record.message for record in caplog.records
+                )
+            )
+            await agent.close()
+
+
+async def test_file_calls_refuse_an_unregistered_agent() -> None:
+    async with FakeBroker() as fake:
+        async with Client(socket_path=fake.socket_path) as client:
+            agent = await client.register(name="bot", stable_id="id", handler=accept)
+            with pytest.raises(NotRegisteredError):
+                await agent.send_file("friend@host", "/tmp/x")
+            assert agent.transfers().incoming == []
+
+
+def content_offer_delivery(
+    tmp_path: object, content: bytes, *, delivery_id: int = 1
+) -> local_pb2.Delivery:
+    base = str(tmp_path) + "/src.txt"
+    offer = local_pb2.FileOffer(
+        path=base,
+        real_path=base,
+        name="src.txt",
+        path_type="file",
+        size=len(content),
+        sha256=hashlib.sha256(content).hexdigest(),
+        mode=0o644,
+        owner=local_pb2.FileOwner(uid=0, name="root"),
+        modified="2026-12-14T00:00:00Z",
+        delivery="inline",
+        media_type="text/plain",
+    )
+    message = local_pb2.FileMessage(offer_id=str(uuid.uuid4()), offer=offer)
+    return local_pb2.Delivery(
+        delivery_id=delivery_id,
+        message_id=f"m-{delivery_id}",
+        sender="alice@host",
+        sender_unique_address="alice [1]@" + "a" * 64,
+        file=message,
+        sender_allowed=True,
+        time_limit_ms=30_000,
+    )
+
+
+async def test_a_coroutine_file_handler_is_called_in_state_order(
+    tmp_path: object,
+) -> None:
+    events: list[FileEventKind] = []
+    content = b"hello"
+
+    async def file_handler(event: FileEvent) -> None:
+        events.append(event.kind)
+
+    async def send(request: local_pb2.SendRequest) -> local_pb2.SendResponse:
+        return local_pb2.SendResponse()
+
+    async def report(
+        request: local_pb2.FileEventRequest,
+    ) -> local_pb2.FileEventResponse:
+        return local_pb2.FileEventResponse()
+
+    handlers = Handlers(
+        send=send,
+        get_file_policy=file_policy_answer(file_policy(tmp_path)),
+        report_file_event=report,
+    )
+    async with FakeBroker(handlers) as fake:
+        async with Client(socket_path=fake.socket_path) as client:
+            agent, conn = await start_agent(
+                fake, client, handler=accept, file_handler=file_handler
+            )
+            offer = content_offer_delivery(tmp_path, content)
+            await conn.deliver(offer)
+            await wait_until(lambda: events == [FileEventKind.OFFERED])
+            offer_id = agent.transfers().incoming[0].offer_id
+            await agent.accept_file(offer_id)
+            accept_call = next(
+                call
+                for call in fake.calls
+                if call.method == "Send" and call.request.file.HasField("accept")
+            )
+            token = bytes(accept_call.request.file.accept.token)
+            content_message = local_pb2.FileMessage(
+                offer_id=offer_id,
+                content=local_pb2.FileContent(
+                    token=token, raw=content, name="src.txt", media_type="text/plain"
+                ),
+            )
+            await conn.deliver(
+                local_pb2.Delivery(
+                    delivery_id=2,
+                    message_id="m-2",
+                    sender="alice@host",
+                    sender_unique_address="alice [1]@" + "a" * 64,
+                    file=content_message,
+                    time_limit_ms=30_000,
+                )
+            )
+            await wait_until(
+                lambda: bool(events) and events[-1] is FileEventKind.RECEIVED
+            )
+            assert events == [FileEventKind.OFFERED, FileEventKind.RECEIVED]
+            await agent.close()
+
+
+async def test_a_file_handler_coroutine_is_cancelled_on_close(
+    tmp_path: object,
+) -> None:
+    started = asyncio.Event()
+    cancelled = {"value": False}
+
+    async def file_handler(event: FileEvent) -> None:
+        started.set()
+        try:
+            await asyncio.sleep(10)
+        except asyncio.CancelledError:
+            cancelled["value"] = True
+            raise
+
+    async def send(request: local_pb2.SendRequest) -> local_pb2.SendResponse:
+        return local_pb2.SendResponse()
+
+    async def report(
+        request: local_pb2.FileEventRequest,
+    ) -> local_pb2.FileEventResponse:
+        return local_pb2.FileEventResponse()
+
+    handlers = Handlers(
+        send=send,
+        get_file_policy=file_policy_answer(file_policy(tmp_path)),
+        report_file_event=report,
+    )
+    async with FakeBroker(handlers) as fake:
+        async with Client(socket_path=fake.socket_path) as client:
+            agent, conn = await start_agent(
+                fake, client, handler=accept, file_handler=file_handler
+            )
+            await conn.deliver(offer_delivery(tmp_path))
+            await wait_until(lambda: started.is_set())
+            await agent.close()
+            assert cancelled["value"] is True

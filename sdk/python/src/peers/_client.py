@@ -26,7 +26,7 @@ from ._localclient import BrokerUnavailableError, Conn, Connector
 from ._names import check_name, stable_id_valid
 from ._status import Status
 from ._store import merge_topics
-from ._types import Store, Topic
+from ._types import FileHandler, Store, Topic
 
 MAX_STREAMS_PER_CONNECTION = 64
 
@@ -164,6 +164,7 @@ class Client:
         on_registered: OnRegistered | None = None,
         on_membership: OnMembership | None = None,
         on_dropped: OnDropped | None = None,
+        file_handler: FileHandler | None = None,
     ) -> Agent:
         """Start one agent and return it without waiting for the Broker."""
         loop = asyncio.get_running_loop()
@@ -211,6 +212,7 @@ class Client:
             on_registered=on_registered,
             on_membership=on_membership,
             on_dropped=on_dropped,
+            file_handler=file_handler,
         )
         self._agents.add(agent)
         agent.start()
