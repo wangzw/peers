@@ -21,20 +21,28 @@ const statusStateRunning = "running"
 // Broker answered. A Broker running diagnostics only gets a
 // diagnosticsOnlyDocument instead, which carries no offline, agents or relays.
 type statusDocument struct {
-	Format              int             `json:"format"`
-	Service             string          `json:"service"`
-	Level               string          `json:"level,omitempty"`
-	State               string          `json:"state"`
-	Version             string          `json:"version"`
-	Alias               string          `json:"alias"`
-	Fingerprint         string          `json:"fingerprint,omitempty"`
-	AdvertisedAddresses []statusAddress `json:"advertised_addresses"`
-	Offline             bool            `json:"offline"`
-	Degraded            *statusDegraded `json:"degraded,omitempty"`
-	Agents              []statusAgent   `json:"agents"`
-	Relays              []statusRelay   `json:"relays"`
-	ObsoleteKeys        []string        `json:"obsolete_keys"`
-	AvailableVersion    string          `json:"available_version,omitempty"`
+	Format              int                       `json:"format"`
+	Service             string                    `json:"service"`
+	Level               string                    `json:"level,omitempty"`
+	State               string                    `json:"state"`
+	Version             string                    `json:"version"`
+	Alias               string                    `json:"alias"`
+	Fingerprint         string                    `json:"fingerprint,omitempty"`
+	AdvertisedAddresses []statusAddress           `json:"advertised_addresses"`
+	Offline             bool                      `json:"offline"`
+	Degraded            *statusDegraded           `json:"degraded,omitempty"`
+	Agents              []statusAgent             `json:"agents"`
+	Relays              []statusRelay             `json:"relays"`
+	ObsoleteKeys        []string                  `json:"obsolete_keys"`
+	FileSecurityEvents  *statusFileSecurityEvents `json:"file_security_events,omitempty"`
+	AvailableVersion    string                    `json:"available_version,omitempty"`
+}
+
+// statusFileSecurityEvents is the count of file security events the status
+// line shows.
+type statusFileSecurityEvents struct {
+	Count uint64 `json:"count"`
+	Since string `json:"since,omitempty"`
 }
 
 // diagnosticsOnlyDocument is the document a Broker running diagnostics only
@@ -126,8 +134,21 @@ func writeStatusDocument(w io.Writer, level localpb.ServiceLevel, resp *localpb.
 		Agents:              statusAgents(resp),
 		Relays:              statusRelays(resp.GetRelays()),
 		ObsoleteKeys:        statusObsoleteKeys(resp.GetObsoleteKeys()),
+		FileSecurityEvents:  statusFileSecurity(resp.GetFileSecurityEvents()),
 		AvailableVersion:    resp.GetAvailableVersion(),
 	})
+}
+
+// statusFileSecurity renders the file security count, or nil while the Broker
+// reports none.
+func statusFileSecurity(events *localpb.FileSecurityEvents) *statusFileSecurityEvents {
+	if events == nil {
+		return nil
+	}
+	return &statusFileSecurityEvents{
+		Count: events.GetCount(),
+		Since: auditJSONTime(events.GetSince()),
+	}
 }
 
 // statusObsoleteKeys returns the ignored key names, an empty list rather than
