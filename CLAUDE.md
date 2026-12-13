@@ -63,7 +63,7 @@ Locally, a unit runs the gates that cover what it changes before it is sent for 
 
 The CI workflow runs on pull requests and when started by hand; it does not run on pushes to main, and a full run on main is started by hand (`workflow_dispatch`) when one is needed. The real-agent suite still runs on every push to main that changes more than documentation, the SDKs under `sdk/` and the conformance suite under `test/conformance/`, and the macOS Go cache warm-up on every push to main that changes more than documentation, both also by hand; the website deployment still runs on every push to main.
 
-A pull request whose changed paths are all under `docs/`, none of them a document a test reads (a reference page, a requirement file, `docs/design/architecture.md`), runs only the documentation checks; any other change runs the whole CI workflow.
+A pull request whose changed paths are all documentation runs only the documentation checks and the release notes check; documentation is `docs/` other than the documents a test reads (a reference page, a requirement file, `docs/design/architecture.md`), plus the files outside `docs/` that `scripts/ci-docs-only` lists; any other change runs the whole CI workflow.
 
 ## Releases
 

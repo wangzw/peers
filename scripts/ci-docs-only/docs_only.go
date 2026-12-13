@@ -51,30 +51,65 @@ func changedPaths(repo, base, head string) ([]string, error) {
 }
 
 // classify reports whether a diff of paths changes documentation only and
-// returns the line to log about the decision. Every changed path must be under
-// docs/, and none may be a document a test reads. An empty diff is
-// documentation-only by that rule.
+// returns the line to log about the decision. Every changed path must be
+// documentation: under docs/ and not a document a test reads, or one of the
+// documentation files outside docs/. An empty diff is documentation-only by
+// that rule.
 func classify(paths []string) (bool, string) {
 	if len(paths) == 0 {
 		return true, "the diff is empty, so no changed path falls outside the rule"
 	}
-	var outside, read []string
+	var notDocumentation, read []string
 	for _, path := range paths {
-		if !strings.HasPrefix(path, "docs/") {
-			outside = append(outside, path)
-			continue
-		}
-		if testReads(path) {
-			read = append(read, path)
+		switch {
+		case strings.HasPrefix(path, "docs/"):
+			if testReads(path) {
+				read = append(read, path)
+			}
+		case documentationOutsideDocs(path):
+			// A documentation file outside docs/.
+		default:
+			notDocumentation = append(notDocumentation, path)
 		}
 	}
-	if len(outside) > 0 {
-		return false, fmt.Sprintf("not under docs/: %s", pathList(outside))
+	if len(notDocumentation) > 0 {
+		return false, fmt.Sprintf("not documentation: %s", pathList(notDocumentation))
 	}
 	if len(read) > 0 {
 		return false, fmt.Sprintf("documents a test reads: %s", pathList(read))
 	}
-	return true, fmt.Sprintf("every changed path is under docs/ and no test reads them: %s", pathList(paths))
+	return true, fmt.Sprintf("every changed path is documentation: %s", pathList(paths))
+}
+
+// documentationFilesOutsideDocs lists the files outside docs/ that count as
+// documentation. It is an exhaustive list rather than a pattern, so that a new
+// file outside docs/ runs the whole workflow until it is added here on purpose.
+// sdk/python/README.md is kept out because the SDK's unit tests read it, and so
+// is scripts/archive-README.md because the archive checks read it.
+var documentationFilesOutsideDocs = []string{
+	"README.md",
+	"CLAUDE.md",
+	"CHANGELOG.md",
+	"sdk/typescript/README.md",
+	"test/realagent/README.md",
+	"scripts/demo/README.md",
+}
+
+// documentationMarkdownDirOutsideDocs holds Markdown files outside docs/ that
+// count as documentation. Only Markdown counts, so a script the skill ships
+// still runs the whole workflow.
+const documentationMarkdownDirOutsideDocs = ".claude/skills/"
+
+// documentationOutsideDocs reports whether path is documentation outside
+// docs/: one of the listed files, or a Markdown file under .claude/skills/.
+func documentationOutsideDocs(path string) bool {
+	for _, file := range documentationFilesOutsideDocs {
+		if path == file {
+			return true
+		}
+	}
+	return strings.HasPrefix(path, documentationMarkdownDirOutsideDocs) &&
+		strings.HasSuffix(path, ".md")
 }
 
 // testReads reports whether a path under docs/ is a document a test reads: a

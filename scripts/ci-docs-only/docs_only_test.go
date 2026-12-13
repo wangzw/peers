@@ -93,6 +93,111 @@ func TestClassify(t *testing.T) {
 			paths: []string{"docs/site/static/logo.png"},
 			want:  true,
 		},
+		{
+			name:  "the root README",
+			paths: []string{"README.md"},
+			want:  true,
+		},
+		{
+			name:  "CLAUDE.md",
+			paths: []string{"CLAUDE.md"},
+			want:  true,
+		},
+		{
+			name:  "the changelog",
+			paths: []string{"CHANGELOG.md"},
+			want:  true,
+		},
+		{
+			name:  "the TypeScript SDK README",
+			paths: []string{"sdk/typescript/README.md"},
+			want:  true,
+		},
+		{
+			name:  "the real-agent README",
+			paths: []string{"test/realagent/README.md"},
+			want:  true,
+		},
+		{
+			name:  "the demo README",
+			paths: []string{"scripts/demo/README.md"},
+			want:  true,
+		},
+		{
+			name:  "a skill's Markdown",
+			paths: []string{".claude/skills/release/SKILL.md"},
+			want:  true,
+		},
+		{
+			name:  "a documentation file outside docs/ plus a page under docs/",
+			paths: []string{"CHANGELOG.md", "docs/site/content/en/docs/guides/install.md"},
+			want:  true,
+		},
+		{
+			name:  "a documentation file outside docs/ plus the architecture document",
+			paths: []string{"CHANGELOG.md", "docs/design/architecture.md"},
+			want:  false,
+		},
+		{
+			name:  "the Python SDK README, which its tests read",
+			paths: []string{"sdk/python/README.md"},
+			want:  false,
+		},
+		{
+			name:  "the archive README, which the archive checks read",
+			paths: []string{"scripts/archive-README.md"},
+			want:  false,
+		},
+		{
+			name:  "a license file",
+			paths: []string{"LICENSE"},
+			want:  false,
+		},
+		{
+			name:  "a third-party license",
+			paths: []string{"THIRD_PARTY_LICENSES/github.com/example/LICENSE"},
+			want:  false,
+		},
+		{
+			name:  "a README in testdata",
+			paths: []string{"internal/broker/testdata/README.md"},
+			want:  false,
+		},
+		{
+			name:  "the dependencies in the Python project's metadata",
+			paths: []string{"sdk/python/pyproject.toml"},
+			want:  false,
+		},
+		{
+			name:  "the dependencies in the TypeScript package's metadata",
+			paths: []string{"sdk/typescript/package.json"},
+			want:  false,
+		},
+		{
+			name:  "a Markdown file outside docs/ that is not on the list",
+			paths: []string{"notes/guide.md"},
+			want:  false,
+		},
+		{
+			name:  "a script a skill ships",
+			paths: []string{".claude/skills/release/tool.py"},
+			want:  false,
+		},
+		{
+			name:  "a rename into the documentation set",
+			paths: []string{"README.md", "notes/guide.md"},
+			want:  false,
+		},
+		{
+			name:  "a rename out of the documentation set",
+			paths: []string{"README.md", "handbook/guide.md"},
+			want:  false,
+		},
+		{
+			name:  "a rename between two documentation files outside docs/",
+			paths: []string{"README.md", "CHANGELOG.md"},
+			want:  true,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -104,6 +209,22 @@ func TestClassify(t *testing.T) {
 				t.Error("classify returned an empty log line")
 			}
 		})
+	}
+}
+
+// TestDocumentationFilesOutsideDocsAreDocumentation checks that every file the
+// classifier lists outside docs/ is documentation on its own and beside a page
+// under docs/. Reading the list keeps a future entry covered here.
+func TestDocumentationFilesOutsideDocsAreDocumentation(t *testing.T) {
+	files := append([]string{}, documentationFilesOutsideDocs...)
+	files = append(files, ".claude/skills/release/SKILL.md")
+	for _, file := range files {
+		for _, paths := range [][]string{{file}, {file, "docs/glossary.md"}} {
+			got, line := classify(paths)
+			if !got {
+				t.Errorf("classify(%v) = false, want true (line %q)", paths, line)
+			}
+		}
 	}
 }
 
@@ -173,7 +294,7 @@ func TestRunPrintsTheDecision(t *testing.T) {
 	if got := strings.TrimSpace(stdout.String()); got != "docs_only=true" {
 		t.Errorf("stdout = %q, want docs_only=true", got)
 	}
-	if !strings.Contains(stderr.String(), "every changed path is under docs/") {
+	if !strings.Contains(stderr.String(), "every changed path is documentation") {
 		t.Errorf("stderr = %q, want it to state the classification", stderr.String())
 	}
 }

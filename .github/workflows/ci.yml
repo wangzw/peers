@@ -85,8 +85,10 @@ jobs:
           printf 'linux=%s\nmacos=%s\nmacos_test_timeout=%s\nmacos_service_timeout=%s\n' \
             "$linux_runner" "$macos_runner" "$macos_test_timeout" "$macos_service_timeout" >> "$GITHUB_OUTPUT"
       # A pull request classifies its own diff instead: when every changed path
-      # is under docs/ and none is a document a test reads, the other jobs are
-      # skipped and only the documentation steps of the short-checks job run.
+      # is documentation (under docs/ and not a document a test reads, or one of
+      # the documentation files outside docs/ that scripts/ci-docs-only lists),
+      # the other jobs are skipped and only the documentation steps and the
+      # release notes check of the short-checks job run.
       # The full history makes the diff against the base commit readable, and
       # a classification that fails runs the whole workflow rather than
       # skipping it.
@@ -378,8 +380,9 @@ jobs:
   # workflow's build job runs beside it. Each check keeps its own steps and its
   # own tool install; every step runs unless the job is cancelled, so one
   # failing check does not hide another's result, and the job fails when any
-  # step fails. A documentation-only pull request skips the Go steps and runs
-  # only the documentation steps, as the separate documentation job did.
+  # step fails. A documentation-only pull request skips the other Go steps and
+  # runs only the documentation steps and the release notes check, as the
+  # separate documentation job did.
   # Measured on run 48689924428: documentation 67 s, goreleaser config 101 s,
   # third-party licenses 24 s, third-party sources 15 s and vulnerability scan
   # 27 s, about 234 s in all, well before the longest end-to-end job. The SDK
@@ -400,12 +403,13 @@ jobs:
         if: ${{ success() || failure() }}
         with:
           persist-credentials: false
-      # The four Go checks share one setup and one restore of the module and
-      # build caches instead of one each. A documentation-only pull request
-      # runs none of them, so the step is skipped there, but a failed
-      # documentation step earlier must not leave the Go checks without Go.
+      # The Go checks share one setup and one restore of the module and build
+      # caches instead of one each. A documentation-only pull request runs only
+      # the release notes check, which needs Go, so the setup runs there too; a
+      # failed documentation step earlier must not leave the Go checks without
+      # Go.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
-        if: ${{ needs.runners.outputs.docs_only != 'true' && (success() || failure()) }}
+        if: ${{ success() || failure() }}
         with:
           go-version: "1.27.5"
           cache: true
@@ -492,8 +496,11 @@ jobs:
         run: make docs-check
 
       # goreleaser config
+      # The release notes check also runs on a documentation-only pull request,
+      # so the goreleaser binary is installed there too; every other goreleaser
+      # step stays on the whole-run path.
       - name: Install goreleaser (goreleaser config)
-        if: ${{ needs.runners.outputs.docs_only != 'true' && (success() || failure()) }}
+        if: ${{ success() || failure() }}
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7
         with:
           distribution: goreleaser
@@ -502,8 +509,10 @@ jobs:
       - name: Check the goreleaser configuration
         if: ${{ needs.runners.outputs.docs_only != 'true' && (success() || failure()) }}
         run: goreleaser check
+      # CHANGELOG.md is documentation, so a documentation-only pull request
+      # still runs this check.
       - name: Check that the release notes become the published body
-        if: ${{ needs.runners.outputs.docs_only != 'true' && (success() || failure()) }}
+        if: ${{ success() || failure() }}
         run: make release-notes-check
       - name: Check the contents of every release archive
         if: ${{ needs.runners.outputs.docs_only != 'true' && (success() || failure()) }}
