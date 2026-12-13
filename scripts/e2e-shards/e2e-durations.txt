@@ -35,7 +35,9 @@
 # test's duration in full and divides a parallel test's by the lesser of
 # balanceParallel and the number of parallel tests its shard runs.
 # The three SDK tests landed after that run and carry a later local
-# measurement scaled like their package.
+# measurement scaled like their package. The eight file policy tests landed with
+# the file policy keys and carry their own local measurement; the binary build
+# they share is not part of a test's cost.
 #
 # relay-reg: tests 37, skipped 0, CI fixed 6.53s
 # relay-reg-b: tests 53, skipped 0, CI fixed 8.18s
@@ -183,6 +185,14 @@ github.com/wangzw/peers/test/e2e TestREQBrokerDiscovery029_InvalidCardsMergeByPu
 github.com/wangzw/peers/test/e2e TestREQBrokerPairing048_OverLimitListRefusedWhole 0.51
 github.com/wangzw/peers/test/e2e TestREQBrokerPairing050_RefusedListsMergeByPeer 1.29
 github.com/wangzw/peers/test/e2e TestREQBrokerPairing053_RedialPresentsNoCertificateToAnotherHost 7.10
+github.com/wangzw/peers/test/e2e TestREQFileTransfer008_NeverSendDefault 0.36
+github.com/wangzw/peers/test/e2e TestREQFileTransfer050_NoWriteDirsDefault 0.35
+github.com/wangzw/peers/test/e2e TestREQFileTransfer080_OfferLifetimeDefault 0.38
+github.com/wangzw/peers/test/e2e TestREQFileTransfer081_ResumeWindowDefault 0.36
+github.com/wangzw/peers/test/e2e TestREQFileTransfer083_ReceiveQuotaDefaultAndRange 0.67
+github.com/wangzw/peers/test/e2e TestREQFileTransfer086_MinFreeDefault 0.37
+github.com/wangzw/peers/test/e2e TestREQFileTransfer088_BandwidthDefault 0.36
+github.com/wangzw/peers/test/e2e TestREQFileTransfer104_StallTimeoutDefault 0.37
 github.com/wangzw/peers/test/e2e TestREQRelay115_RelayConfigCommands 12.01
 github.com/wangzw/peers/test/e2e TestReachabilityRelayed 52.48
 github.com/wangzw/peers/test/e2e TestReachabilitySends 118.94
