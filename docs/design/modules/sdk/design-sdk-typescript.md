@@ -163,9 +163,11 @@ sdk/typescript/
 │   ├── unicodeTables.ts          # generated from Go's unicode and strconv, committed
 │   ├── testing.ts                # FakeBroker for programs' tests
 │   ├── localclient/              # selection, account check, gate, Hello, texts
+│   ├── transfer/                 # the file-transfer engine's file-system layer
 │   └── gen/pkg/peers/localpb/local_pb.ts  # generated from local.proto, committed
 ├── native/
-│   └── peercred.c                # the addon, plain C over Node-API
+│   ├── peercred.c                # the addon's connection functions, plain C over Node-API
+│   └── files.c                   # the addon's file functions
 └── test/                         # unit tests, with a fake Local server in Connect-ES
 ```
 
@@ -208,14 +210,20 @@ The public types are those of the External Interface Contract. The addon exports
 | `accountLockHeld(path, euid)` | Synchronously: open `path` with `O_RDWR \| O_NOFOLLOW \| O_CLOEXEC`, require that the caller's effective uid owns it, try `flock(LOCK_EX \| LOCK_NB)`, and return true exactly when that fails with `EWOULDBLOCK`; a lock it obtains it releases at once |
 | `openatCreate(dirFd, name)` | Synchronously: create `name` in the directory `dirFd` with `O_CREAT \| O_EXCL \| O_NOFOLLOW \| O_WRONLY \| O_CLOEXEC` and mode 0600, and return its descriptor; an existing name or a link fails |
 | `openDirNoFollow(dirFd, name, create)` | Synchronously: when `create` is true and `name` is absent, create it in `dirFd` with `mkdirat` and mode 0700; open it with `O_DIRECTORY \| O_NOFOLLOW \| O_CLOEXEC` and return the descriptor, so a link as the last component fails |
-| `descriptorPath(fd)` | Synchronously: the path of the file `fd` names, the `readlink` of `/proc/self/fd/<fd>` on Linux and `fcntl(F_GETPATH)` on macOS |
+| `descriptorPath(fd)` | Synchronously: the exact bytes of the path of the file `fd` names, as a Buffer, the `readlink` of `/proc/self/fd/<fd>` on Linux and `fcntl(F_GETPATH)` on macOS, so a path that is not valid UTF-8 keeps its bytes |
 | `linkatNoReplace(dirFd, from, to)` and `unlinkat(dirFd, name)` | Synchronously: `linkat` without following a link, which never replaces `to`, and `unlinkat` of a regular file |
-| `renameNoReplace(dirFd, from, to)` | Synchronously: `renameat2` with `RENAME_NOREPLACE` on Linux, `renamex_np` with `RENAME_EXCL` on macOS, for a file system without hard links |
+| `renameNoReplace(dirFd, from, to)` | Synchronously: `renameat2(dirFd, from, dirFd, to, RENAME_NOREPLACE)` on Linux and `renameatx_np(dirFd, from, dirFd, to, RENAME_EXCL)` on macOS, relative to the directory descriptor, for a file system without hard links |
 | `fstatfsType(fd)` | Synchronously: the file system type of `fd` from `fstatfs`, the `f_type` number on Linux and the `f_fstypename` string on macOS, by which the sender tells a pseudo file system and the receiver a memory-backed one |
-| `fallocate(fd, offset, length)` | Synchronously: allocate disk blocks for `length` bytes from `offset`, one segment of the part file, `posix_fallocate` on Linux and `F_PREALLOCATE` on macOS |
+| `fallocate(fd, offset, length)` | Synchronously: allocate disk blocks for `length` bytes from `offset`, one segment of the part file, with `fallocate(2)` mode 0 on Linux, where `EOPNOTSUPP`, `ENOSYS` and `EINVAL` mean a file system that allocates as data arrives and `ENOSPC` is no space; on macOS `F_PREALLOCATE` with `F_PEOFPOSMODE`, `fst_offset` 0 and `fst_length` the length, first contiguous and then with any allocation, where `ENOTSUP`, `EINVAL` and `ENOTTY` succeed and `ENOSPC` is no space |
 | `flock(fd, exclusive, nonBlocking)` | Synchronously: `flock` on `fd`, returning false when a non-blocking lock is held elsewhere; the engine relies on its local-file-system semantics and on its registered part-file inodes, as [sdk-transfer](design-sdk-transfer.md) "Quota and Cleanup" states |
-| `aclGrantsOthersWrite(fd)` | Synchronously: true when the directory's ACL lets a principal other than its owner write, add or delete, by the rule of [sdk-transfer](design-sdk-transfer.md) "Accepting": the named user and named group entries of `system.posix_acl_access` on Linux, the allow entries of `acl_get_fd_np` on macOS |
-| `getpwuidName(uid)` | Synchronously: the account name of `uid` from the account database, empty when the lookup fails |
+| `aclGrantsOthersWrite(fd)` | Synchronously: true when the directory's ACL lets a principal other than its owner write, add or delete, by the rule of [sdk-transfer](design-sdk-transfer.md) "Accepting": the named user and named group entries of `system.posix_acl_access` on Linux, and on macOS the extended ACL from `acl_get_fd_np` with `ACL_TYPE_EXTENDED`, where an allow entry whose principal UUID is not the owner's grants `write_data`/`add_file`, `append_data`/`add_subdirectory`, `delete`, `delete_child`, `write_security`, `change_owner`, or the generic write or all right, an entry that only applies through inheritance is counted, a deny entry never refuses, and a directory whose ACL cannot be read is unusable |
+| `getpwuidName(uid)` | Synchronously: the exact bytes of the account name of `uid` from the account database, empty when the lookup fails |
+| `fstatatNoFollow(dirFd, name)` | Synchronously: `fstatat` with `AT_SYMLINK_NOFOLLOW` relative to the directory descriptor, returning the entry's device, inode and mode |
+| `isCaseSensitive(fd)` | Synchronously: whether the volume holding the directory descriptor is case-sensitive, always true on Linux and `fpathconf(fd, _PC_CASE_SENSITIVE)` on macOS, an error counting as case-insensitive |
+| `openatRead(dirFd, name)` | Synchronously: open the regular file `name` in `dirFd` with `O_RDONLY \| O_NOFOLLOW \| O_NONBLOCK`, returning its descriptor |
+| `listDir(dirFd)` | Synchronously: the directory's entries read through its descriptor, each with its exact name bytes, device, inode, mode, size and blocks |
+| `statfsAvailable(fd)` | Synchronously: the bytes `fstatfs` on the descriptor reports available to an ordinary writer |
+| `strerror(errno)` | Synchronously: the C library's text for the errno, from which every text's `<cause>` is formed by lowercasing its first letter |
 | `descriptorCloseOnExec(fd)` | Synchronously: report whether `fd` carries `FD_CLOEXEC` in its descriptor flags, read with `fcntl(fd, F_GETFD)`; a test uses it to assert that a descriptor the addon returned is not inherited by a child process |
 
 The selection reads the errno names the way [localclient](../design-localclient.md) reads Go's errors: `ECONNREFUSED` and `ENOTSOCK` on the system socket start its retries, `EACCES` and `EPERM` mark the candidate not permitted and the SDK reports no Broker with the no-Broker text, as localclient's `Connector` does, and the others make the candidate unavailable. The caller's effective uid is `process.geteuid()`; on macOS the fallback runtime directory comes from `/usr/bin/getconf DARWIN_USER_TEMP_DIR`, run through `child_process.execFile` with a 5-second timeout and cached for the process after its first success.
@@ -306,4 +314,6 @@ Node runs the SDK on one thread; the addon's connect is the only work on another
 | Generated code and `make gen-check` | Implemented | `sdk/typescript/src/gen/pkg/peers/localpb/local_pb.ts`; `Makefile` `_gen` |
 | `@wangzw85/peers/testing` | Implemented | `sdk/typescript/src/testing.ts` `FakeBroker` |
 | Distribution and publishing | Implemented | `sdk/typescript/package.json`; `.github/workflows/release.yml` `sdk-addon`, `sdk-node-pack`, `sdk-verify`, `publish-npm`, `publish-release` |
-| File-transfer engine, API and the addon's file functions | Not implemented | — |
+| The addon's file functions and the engine's file-system layer | Implemented | `sdk/typescript/native/files.c`; `sdk/typescript/src/native.ts` `fileFunctions`; `sdk/typescript/src/transfer/source.ts` `openSource`; `sdk/typescript/src/transfer/recvDir.ts` `openReceiveDir` |
+| File-transfer API with inline delivery | Not implemented | — |
+| Sealed records and resume | Not implemented | — |
