@@ -164,7 +164,7 @@ func TestReceiveDirACLGrantsWrite(t *testing.T) {
 	work := t.TempDir()
 	mustMkdir(t, filepath.Join(work, ".peers-received"), 0o700)
 	env := defaultDirEnv()
-	env.acl = func(*os.File) (bool, error) { return true, nil }
+	env.acl = func(*os.File, uint32) (bool, error) { return true, nil }
 	_, err := openReceiveDir(Policy{}, work, true, nil, env)
 	if got := dirCause(t, err); got != "its ACL lets another account write to it" {
 		t.Fatalf("cause = %q, want %q", got, "its ACL lets another account write to it")
@@ -200,7 +200,7 @@ func TestReceiveDirFilesystemError(t *testing.T) {
 func TestReceiveDirACLerror(t *testing.T) {
 	work := t.TempDir()
 	env := defaultDirEnv()
-	env.acl = func(*os.File) (bool, error) { return false, errors.New("acl unreadable") }
+	env.acl = func(*os.File, uint32) (bool, error) { return false, errors.New("acl unreadable") }
 	_, err := openReceiveDir(Policy{}, work, true, nil, env)
 	if got := dirCause(t, err); got != "acl unreadable" {
 		t.Fatalf("cause = %q, want the injected error", got)
@@ -504,7 +504,7 @@ func TestReceiveDirCheckOrder(t *testing.T) {
 		work := t.TempDir()
 		mustMkdir(t, filepath.Join(work, ".peers-received"), 0o700)
 		env := defaultDirEnv()
-		env.acl = func(*os.File) (bool, error) { return true, nil }
+		env.acl = func(*os.File, uint32) (bool, error) { return true, nil }
 		env.fsType = func(*os.File) (string, error) { return "tmpfs", nil }
 		_, err := openReceiveDir(Policy{}, work, true, nil, env)
 		if got := dirCause(t, err); got != "its ACL lets another account write to it" {

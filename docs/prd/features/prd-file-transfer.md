@@ -504,7 +504,7 @@ When a transfer fails with `token_rejected`, `size_mismatch` or `checksum_mismat
 
 ### REQ-file-transfer-060
 
-The receiving side MUST decline with `quota` an offer whose size, added to the allocated size of the regular files directly in the receiving directory, the partial data of a transfer into it that is accepted and not finished counting at that transfer's offered size when larger, exceeds `files.receive_quota_mib`, checked on arrival and on accept.
+The receiving side MUST decline with `quota` an offer whose size, added to the allocated size of the regular files directly in the receiving directory, the partial data of a transfer into it that is accepted and not finished counting at that transfer's offered size, exceeds `files.receive_quota_mib`, checked on arrival and on accept.
 
 - **Acceptance**: With `files.receive_quota_mib` at 10 and 8 MiB of files in the receiving directory, a 3 MiB offer is declined with `quota`; after a file leaves the directory, the same offer is accepted.
 - **Status**: Not implemented

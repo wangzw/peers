@@ -117,8 +117,9 @@ const (
 )
 
 // aclGrantsOtherWrite reports whether the directory's access control list
-// grants a named user or named group write permission.
-func aclGrantsOtherWrite(f *os.File) (bool, error) {
+// grants a named user or named group write permission. The owner uid takes no
+// part in a POSIX ACL's decision.
+func aclGrantsOtherWrite(f *os.File, _ uint32) (bool, error) {
 	size, err := unix.Fgetxattr(int(f.Fd()), aclAttribute, nil)
 	if err != nil {
 		if errors.Is(err, unix.ENODATA) || errors.Is(err, unix.ENOTSUP) {
