@@ -131,3 +131,6 @@ func volumeCaseInsensitiveDir(dir string) bool {
 	defer func() { _ = unix.Close(fd) }()
 	return volumeCaseInsensitive(fd)
 }
+
+// resolveDirFlags opens a parent directory whose links the kernel resolves.
+const resolveDirFlags = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC
