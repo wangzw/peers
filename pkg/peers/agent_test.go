@@ -2036,3 +2036,125 @@ func TestSetRefusedAfterCloseKeepsClosed(t *testing.T) {
 		t.Fatalf("WaitRegistered = %v, want ErrNotRegistered", err)
 	}
 }
+
+// blockingHandler blocks in Deliver until released.
+type blockingHandler struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (h *blockingHandler) Deliver(context.Context, Message) Outcome {
+	close(h.entered)
+	<-h.release
+	return Accepted
+}
+
+// TestSecondCloseWaitsForFirst checks that a Close called while another is in
+// progress waits until the first has ended the agent's goroutines.
+func TestSecondCloseWaitsForFirst(t *testing.T) {
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{})
+	c := newFakeClient(t, path, nil)
+	h := &blockingHandler{entered: make(chan struct{}), release: make(chan struct{})}
+	a := register(t, c, AgentOptions{Name: "bot", StableID: "room-7"}, h)
+	conn := nextAgent(t, s)
+	if err := conn.Complete("agent-1", "bot@hostB", true); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	defer cancel()
+	if err := a.WaitRegistered(ctx); err != nil {
+		t.Fatalf("WaitRegistered: %v", err)
+	}
+
+	if err := conn.Deliver(&localpb.Delivery{DeliveryId: 1, MessageId: "11111111-1111-4111-8111-111111111111", Sender: "alice@hostA", Text: "hi", TimeLimitMs: 60000}); err != nil {
+		t.Fatalf("Deliver: %v", err)
+	}
+	<-h.entered
+
+	firstDone := make(chan struct{})
+	go func() {
+		a.Close()
+		close(firstDone)
+	}()
+	time.Sleep(50 * time.Millisecond)
+	secondDone := make(chan struct{})
+	go func() {
+		a.Close()
+		close(secondDone)
+	}()
+	time.Sleep(100 * time.Millisecond)
+	select {
+	case <-secondDone:
+		t.Fatal("the second Close returned before the first completed")
+	default:
+	}
+
+	close(h.release)
+	select {
+	case <-firstDone:
+	case <-time.After(testTimeout):
+		t.Fatal("the first Close did not return")
+	}
+	select {
+	case <-secondDone:
+	case <-time.After(testTimeout):
+		t.Fatal("the second Close did not return")
+	}
+}
+
+// TestSecondCloseWaitsForOnRegistered checks that a Close called while another
+// is blocked in work.Wait does not return before the first completes.
+func TestSecondCloseWaitsForOnRegistered(t *testing.T) {
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{})
+	c := newFakeClient(t, path, nil)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	a := register(t, c, AgentOptions{
+		Name:     "bot",
+		StableID: "room-7",
+		OnRegistered: func(context.Context, *Agent, bool, bool) {
+			once.Do(func() {
+				close(entered)
+				<-release
+			})
+		},
+	}, &testHandler{})
+	conn := nextAgent(t, s)
+	if err := conn.Complete("agent-1", "bot@hostB", true); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	<-entered
+
+	firstDone := make(chan struct{})
+	go func() {
+		a.Close()
+		close(firstDone)
+	}()
+	time.Sleep(100 * time.Millisecond)
+	secondDone := make(chan struct{})
+	go func() {
+		a.Close()
+		close(secondDone)
+	}()
+	time.Sleep(100 * time.Millisecond)
+	select {
+	case <-secondDone:
+		t.Fatal("a second Close returned while the first was still waiting")
+	default:
+	}
+
+	close(release)
+	select {
+	case <-firstDone:
+	case <-time.After(testTimeout):
+		t.Fatal("the first Close did not return")
+	}
+	select {
+	case <-secondDone:
+	case <-time.After(testTimeout):
+		t.Fatal("the second Close did not return")
+	}
+}

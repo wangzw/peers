@@ -29,6 +29,9 @@ type ClientOptions struct {
 	Connector *localclient.Connector
 	// Logger receives the SDK's warnings; nil discards them.
 	Logger *slog.Logger
+	// NeverSend lists absolute paths every agent of this Client never sends,
+	// beside the Broker's files.never_send.
+	NeverSend []string
 }
 
 // Client holds every registration one program keeps with one Broker. It places
@@ -37,6 +40,8 @@ type ClientOptions struct {
 type Client struct {
 	conn *localclient.Connector
 	log  *slog.Logger
+	// neverSend is ClientOptions.NeverSend, passed to each agent's engine.
+	neverSend []string
 
 	// wait pauses between registration attempts; nil sleeps on a real timer.
 	wait func(ctx context.Context, d time.Duration) error
@@ -84,7 +89,7 @@ func NewClient(o ClientOptions) *Client {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	return &Client{conn: conn, log: log, agents: make(map[*Agent]struct{}), gate: make(chan struct{}, 1)}
+	return &Client{conn: conn, log: log, neverSend: append([]string(nil), o.NeverSend...), agents: make(map[*Agent]struct{}), gate: make(chan struct{}, 1)}
 }
 
 // Register starts one agent and returns it without waiting for the Broker. It

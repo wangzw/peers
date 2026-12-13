@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/wangzw/peers/pkg/peers/envelope"
+	"github.com/wangzw/peers/pkg/peers/internal/transfer"
 	"github.com/wangzw/peers/pkg/peers/localclient"
 	"github.com/wangzw/peers/pkg/peers/localpb"
 )
@@ -37,6 +39,9 @@ type AgentOptions struct {
 	// InboxSocketPath is the inbox socket the agent receives on, empty for the
 	// plain form.
 	InboxSocketPath string
+	// FileNoticeTools is the program's own words for answering an offer, placed
+	// in the FileOffered notice; "" uses "AcceptFile and DeclineFile".
+	FileNoticeTools string
 	// Store persists the agent's topics and message records; nil persists
 	// nothing.
 	Store Store
@@ -79,12 +84,19 @@ type Agent struct {
 	// storeMu serializes the Store calls of this agent.
 	storeMu sync.Mutex
 
+	// engine runs this agent's file transfers; nil never is.
+	engine *transfer.Engine
+	// fileHandler receives each file event; nil for a program that handles no
+	// files, whose offers are declined not_supported.
+	fileHandler FileHandler
+
 	stop       context.Context
 	stopCancel context.CancelFunc
 
-	core      sync.WaitGroup
-	work      sync.WaitGroup
-	closeOnce sync.Once
+	core     sync.WaitGroup
+	work     sync.WaitGroup
+	closing  atomic.Bool
+	closedCh chan struct{}
 
 	stateCh     chan State
 	stateChange chan struct{}
@@ -130,6 +142,7 @@ func newAgent(c *Client, o AgentOptions, h Handler) *Agent {
 		stateCh:     make(chan State),
 		stateChange: make(chan struct{}),
 		retryCh:     make(chan struct{}, 1),
+		closedCh:    make(chan struct{}),
 		name:        o.Name,
 		status:      registrationStatus(o.Status),
 		// State reports Connecting from the moment Register returns, before the
@@ -137,6 +150,21 @@ func newAgent(c *Client, o AgentOptions, h Handler) *Agent {
 		state: State{Phase: Connecting},
 	}
 	a.memory = newTopicMemory(o.Topics, a.membershipChanged, o.OnDropped, c.log)
+	if fh, ok := h.(FileHandler); ok {
+		a.fileHandler = fh
+	}
+	wd, _ := os.Getwd()
+	a.engine = transfer.NewEngine(transfer.EngineConfig{
+		Local: func() (localpb.LocalClient, string, bool) {
+			agentID, local, ready := a.registered()
+			return local, agentID, ready
+		},
+		WorkDir:      wd,
+		NeverSend:    c.neverSend,
+		AcceptOffers: a.fileHandler != nil,
+		Log:          c.log,
+		OnEvent:      a.handleFileEvent,
+	})
 	return a
 }
 
@@ -325,16 +353,37 @@ func (a *Agent) LeaveJoined(ctx context.Context, names []string) ([]string, erro
 // have ended. The agent is left in Closed. It is idempotent and safe for
 // concurrent use.
 func (a *Agent) Close() {
-	a.closeOnce.Do(func() {
-		a.mu.Lock()
-		a.closed = true
-		for _, d := range a.dispatchers {
-			d.markClosing()
+	if !a.closing.CompareAndSwap(false, true) {
+		// Another call is closing the agent. Only the engine's report goroutine
+		// returns at once, because the closer may be waiting for it; every other
+		// caller waits until the closer has ended the agent's goroutines.
+		if a.closedCh == nil {
+			return
 		}
-		a.mu.Unlock()
-		a.markClosed()
-		a.stopCancel()
-	})
+		if a.engine != nil && a.engine.InReportGoroutine() {
+			return
+		}
+		<-a.closedCh
+		return
+	}
+
+	fromReport := a.engine != nil && a.engine.InReportGoroutine()
+
+	a.mu.Lock()
+	a.closed = true
+	running := append([]*dispatcher(nil), a.dispatchers...)
+	for _, d := range running {
+		d.markClosing()
+	}
+	a.mu.Unlock()
+	a.markClosed()
+	for _, d := range running {
+		d.close()
+	}
+	if a.engine != nil {
+		a.engine.Close()
+	}
+	a.stopCancel()
 	a.core.Wait()
 	a.work.Wait()
 
@@ -348,6 +397,20 @@ func (a *Agent) Close() {
 	if a.client != nil {
 		a.client.forgetAgent(a)
 	}
+	if a.closedCh == nil {
+		return
+	}
+	if fromReport {
+		// This call runs on the engine's report goroutine, which may still hand
+		// queued reports to HandleFile. Close closedCh only once it exits, so a
+		// concurrent Close does not return early.
+		go func() {
+			<-a.engine.ReportStopped()
+			close(a.closedCh)
+		}()
+		return
+	}
+	close(a.closedCh)
 }
 
 func (a *Agent) currentName() string {
@@ -631,6 +694,7 @@ func (a *Agent) serveStream(cc *clientConn) streamResult {
 	d := newDispatcherWithAccepted(
 		func(ctx context.Context, m Message) Outcome { return a.h.Deliver(ctx, m) },
 		a.recordIncoming,
+		a.dispatchFile,
 		s.reportDelivery,
 		a.log,
 	)

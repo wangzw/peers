@@ -45,6 +45,7 @@ const (
 type dispatcher struct {
 	deliver  func(ctx context.Context, m Message) Outcome
 	accepted func(ctx context.Context, m Message)
+	file     func(ev *localpb.Delivery) func()
 	report   func(*localpb.DeliveryReport)
 	log      *slog.Logger
 
@@ -66,18 +67,21 @@ type queuedDelivery struct {
 }
 
 func newDispatcher(deliver func(ctx context.Context, m Message) Outcome, report func(*localpb.DeliveryReport), log *slog.Logger) *dispatcher {
-	return newDispatcherWithAccepted(deliver, nil, report, log)
+	return newDispatcherWithAccepted(deliver, nil, nil, report, log)
 }
 
 // newDispatcherWithAccepted builds a dispatcher that also calls accepted for
-// each delivery it reports Accepted, before the report is sent.
-func newDispatcherWithAccepted(deliver func(ctx context.Context, m Message) Outcome, accepted func(ctx context.Context, m Message), report func(*localpb.DeliveryReport), log *slog.Logger) *dispatcher {
+// each delivery it reports Accepted, before the report is sent, and hands a
+// file delivery to file instead of deliver. file's returned function runs after
+// the delivery is reported.
+func newDispatcherWithAccepted(deliver func(ctx context.Context, m Message) Outcome, accepted func(ctx context.Context, m Message), file func(ev *localpb.Delivery) func(), report func(*localpb.DeliveryReport), log *slog.Logger) *dispatcher {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
 	d := &dispatcher{
 		deliver:    deliver,
 		accepted:   accepted,
+		file:       file,
 		report:     report,
 		log:        log,
 		wake:       make(chan struct{}, 1),
@@ -129,9 +133,25 @@ func (d *dispatcher) run() {
 			d.settle(q.ev.DeliveryId, localpb.DeliveryOutcome_DELIVERY_OUTCOME_NOT_ACCEPTED, detailClosing)
 		case !time.Now().Before(q.deadline):
 			d.settle(q.ev.DeliveryId, localpb.DeliveryOutcome_DELIVERY_OUTCOME_NOT_ACCEPTED, detailWaitedPastTimeLimit)
+		case q.ev.GetFile() != nil:
+			d.handOffFile(q)
 		default:
 			d.handOff(q)
 		}
+	}
+}
+
+// handOffFile hands one file delivery to the engine and reports it accepted
+// once the engine acted on it; the engine's answer runs after the report.
+func (d *dispatcher) handOffFile(q *queuedDelivery) {
+	ev := q.ev
+	var after func()
+	if d.file != nil {
+		after = d.file(ev)
+	}
+	d.settle(ev.DeliveryId, localpb.DeliveryOutcome_DELIVERY_OUTCOME_ACCEPTED, "")
+	if after != nil {
+		go after()
 	}
 }
 
