@@ -60,7 +60,7 @@ func (l *Link) dialRelayTLS(ctx context.Context, relay, id string, check identit
 		return nil, peerIdentity{}, errors.New("no relay client is available")
 	}
 
-	raw, err := l.relays.Dial(ctx, relay, id)
+	raw, err := l.relays.Dial(ctx, relay, id, relayclient.PurposeLink)
 	if err != nil {
 		return nil, peerIdentity{}, err
 	}

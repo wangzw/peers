@@ -56,7 +56,7 @@ func (fakeRelayIdentity) Sign([]byte) []byte { return nil }
 // unusedRelayDialer makes link accept relayed connections without dialing.
 type unusedRelayDialer struct{}
 
-func (unusedRelayDialer) Dial(context.Context, string, string) (net.Conn, error) {
+func (unusedRelayDialer) Dial(context.Context, string, string, relayclient.Purpose) (net.Conn, error) {
 	return nil, errors.New("no relay dial in this test")
 }
 
@@ -64,17 +64,21 @@ func (unusedRelayDialer) Usable(string) bool { return false }
 
 func (unusedRelayDialer) RegisteredSince(string) time.Time { return time.Time{} }
 
+func (unusedRelayDialer) AdmitFile(net.Conn) error { return nil }
+
 // usableRelayDialer reports every relay usable and fails the dial, so a relay
 // candidate reaches backoff without leaving the process.
 type usableRelayDialer struct{ err error }
 
-func (d usableRelayDialer) Dial(context.Context, string, string) (net.Conn, error) {
+func (d usableRelayDialer) Dial(context.Context, string, string, relayclient.Purpose) (net.Conn, error) {
 	return nil, d.err
 }
 
 func (usableRelayDialer) Usable(string) bool { return true }
 
 func (usableRelayDialer) RegisteredSince(string) time.Time { return time.Time{} }
+
+func (usableRelayDialer) AdmitFile(net.Conn) error { return nil }
 
 // acceptedConn blocks on Read until it is closed, so a connection handed to
 // link stays open instead of failing its first frame. read closes on the first
@@ -256,7 +260,7 @@ func TestRelayAssemblerOptions(t *testing.T) {
 
 	conn := newAcceptedConn()
 	t.Cleanup(func() { _ = conn.Close() })
-	got.OnAccepted(conn)
+	got.OnAccepted(conn, relayclient.PurposeLink)
 	select {
 	case <-conn.read:
 	case <-time.After(5 * time.Second):

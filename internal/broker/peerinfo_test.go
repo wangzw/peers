@@ -975,7 +975,7 @@ func TestPeerStatusDetailRelayLimitName(t *testing.T) {
 	client, err := relayclient.New(relayclient.Options{
 		Identity:   relaytest.NewIdentity(t),
 		Settings:   relaySettings{cfg: cfg, timings: linktest.NewFakeSettings("")},
-		OnAccepted: func(net.Conn) {},
+		OnAccepted: func(net.Conn, relayclient.Purpose) {},
 		RootCAs:    r.RootCAs(),
 		Logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
@@ -1074,7 +1074,7 @@ func TestPeerStatusDetailRelayDialWait(t *testing.T) {
 	client, err := relayclient.New(relayclient.Options{
 		Identity:   relaytest.NewIdentity(t),
 		Settings:   relaySettings{cfg: cfg, timings: linktest.NewFakeSettings("")},
-		OnAccepted: func(net.Conn) {},
+		OnAccepted: func(net.Conn, relayclient.Purpose) {},
 		RootCAs:    r.RootCAs(),
 		Logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})

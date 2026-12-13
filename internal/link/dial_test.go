@@ -1442,8 +1442,8 @@ func newClosingRelays(code int) *closingRelays {
 	return &closingRelays{FakeRelays: relaylinktest.NewFakeRelays(), code: code, trigger: make(chan struct{})}
 }
 
-func (r *closingRelays) Dial(ctx context.Context, relay, id string) (net.Conn, error) {
-	c, err := r.FakeRelays.Dial(ctx, relay, id)
+func (r *closingRelays) Dial(ctx context.Context, relay, id string, purpose relayclient.Purpose) (net.Conn, error) {
+	c, err := r.FakeRelays.Dial(ctx, relay, id, purpose)
 	if err != nil {
 		return nil, err
 	}
@@ -1502,7 +1502,7 @@ func newRelayedPairWith(t *testing.T, relays *closingRelays) (dialer, acceptor *
 	fpDialer = dialer.peers.Fingerprint()
 	fpAcceptor = acceptor.peers.Fingerprint()
 	id := relayIDFor(t, roundRelayOne, fpAcceptor)
-	relays.Register(roundRelayOne, id, func(c net.Conn) { acceptor.AcceptRelayed(relays.wrap(c)) })
+	relays.Register(roundRelayOne, id, func(c net.Conn) { acceptor.AcceptRelayed(relays.wrap(c), relayclient.PurposeLink) })
 
 	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
 	defer cancel()
@@ -1534,6 +1534,22 @@ func establishRelayedDial(t *testing.T, relays *relaylinktest.FakeRelays) (diale
 	dialer.Start()
 	waitEstablished(t, dialer.Link, fp)
 	return dialer, acceptor, rec, fp, cut
+}
+
+// TestRelayedDialsCarryLinkPurpose checks that a link dial through a relay
+// passes the link connection type.
+func TestRelayedDialsCarryLinkPurpose(t *testing.T) {
+	relays := relaylinktest.NewFakeRelays()
+	establishRelayedDial(t, relays)
+	purposes := relays.Purposes()
+	if len(purposes) == 0 {
+		t.Fatal("no relay dial was made")
+	}
+	for i, purpose := range purposes {
+		if purpose != relayclient.PurposeLink {
+			t.Fatalf("dial %d purpose = %q, want link", i, purpose)
+		}
+	}
 }
 
 // TestFailureReportNotRegisteredOnly checks when a round is reported as having
@@ -2261,9 +2277,9 @@ type recordingRelays struct {
 	order *dialOrder
 }
 
-func (r *recordingRelays) Dial(ctx context.Context, relay, id string) (net.Conn, error) {
+func (r *recordingRelays) Dial(ctx context.Context, relay, id string, purpose relayclient.Purpose) (net.Conn, error) {
 	r.order.add(relayaddr.Format(relay, id))
-	return r.FakeRelays.Dial(ctx, relay, id)
+	return r.FakeRelays.Dial(ctx, relay, id, purpose)
 }
 
 // relayCut registers a relay endpoint that joins dials to a TCP listener and

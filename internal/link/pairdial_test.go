@@ -756,7 +756,7 @@ func newRelayedLinkPair(t *testing.T) *relayedLinkPair {
 		p.mu.Lock()
 		p.conns = append(p.conns, c)
 		p.mu.Unlock()
-		acceptor.AcceptRelayed(c)
+		acceptor.AcceptRelayed(c, relayclient.PurposeLink)
 	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)

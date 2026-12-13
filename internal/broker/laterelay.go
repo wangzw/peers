@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/link"
+	"github.com/wangzw/peers/internal/relayclient"
 )
 
 // lateRelayDialer is the relay dialer link receives before the relay client
@@ -24,12 +25,21 @@ func (d *lateRelayDialer) set(target link.RelayDialer) {
 }
 
 // Dial forwards to the bound target; unbound, it fails without connecting.
-func (d *lateRelayDialer) Dial(ctx context.Context, relay, rendezvousID string) (net.Conn, error) {
+func (d *lateRelayDialer) Dial(ctx context.Context, relay, rendezvousID string, purpose relayclient.Purpose) (net.Conn, error) {
 	target := d.target.Load()
 	if target == nil {
 		return nil, errors.New("no relay client is bound")
 	}
-	return (*target).Dial(ctx, relay, rendezvousID)
+	return (*target).Dial(ctx, relay, rendezvousID, purpose)
+}
+
+// AdmitFile forwards to the bound target; unbound, it fails.
+func (d *lateRelayDialer) AdmitFile(c net.Conn) error {
+	target := d.target.Load()
+	if target == nil {
+		return errors.New("no relay client is bound")
+	}
+	return (*target).AdmitFile(c)
 }
 
 // Usable forwards to the bound target; unbound, no relay is usable.

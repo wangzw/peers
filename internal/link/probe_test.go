@@ -15,6 +15,7 @@ import (
 
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/pairing"
+	"github.com/wangzw/peers/internal/relayclient"
 	"github.com/wangzw/peers/internal/testkit/linktest"
 	"github.com/wangzw/peers/internal/testkit/relaylinktest"
 	"github.com/wangzw/peers/pkg/relay/relayaddr"
@@ -121,7 +122,7 @@ func establishRelayed(t *testing.T, dialer, acceptor *probeNode, relays *relayli
 	dialerFP := dialer.peers.Fingerprint()
 	acceptorFP := acceptor.peers.Fingerprint()
 	relay := testRelayOne
-	relays.Register(relay, relayIDFor(t, relay, acceptorFP), acceptor.AcceptRelayed)
+	relays.Register(relay, relayIDFor(t, relay, acceptorFP), func(c net.Conn) { acceptor.AcceptRelayed(c, relayclient.PurposeLink) })
 	acceptor.peers.Add(dialerFP, pairing.RoleAcceptor, "dialer")
 	dialer.peers.Add(acceptorFP, pairing.RoleDialer, "acceptor",
 		unreachableAddr, relayCandidateFor(t, relay, acceptorFP))
@@ -477,7 +478,7 @@ func TestDirectProbeArmsAfterRelayedPairDial(t *testing.T) {
 	acceptor.Start()
 	relay := testRelayOne
 	id := relayIDFor(t, relay, acceptorFP)
-	relays.Register(relay, id, acceptor.AcceptRelayed)
+	relays.Register(relay, id, func(c net.Conn) { acceptor.AcceptRelayed(c, relayclient.PurposeLink) })
 
 	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
 	defer cancel()
@@ -1326,7 +1327,7 @@ func TestSendsInFlightAcrossRelayedReplacement(t *testing.T) {
 	acceptor.Subscribe(acceptorEvents.onUp, acceptorEvents.onDown)
 
 	relay := testRelayOne
-	relays.Register(relay, relayIDFor(t, relay, acceptorFP), acceptor.AcceptRelayed)
+	relays.Register(relay, relayIDFor(t, relay, acceptorFP), func(c net.Conn) { acceptor.AcceptRelayed(c, relayclient.PurposeLink) })
 	acceptorPeers.Add(dialerFP, pairing.RoleAcceptor, "dialer")
 	dialerPeers.Add(acceptorFP, pairing.RoleDialer, "acceptor",
 		unreachableAddr, relayCandidateFor(t, relay, acceptorFP))

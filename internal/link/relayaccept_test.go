@@ -13,6 +13,7 @@ import (
 
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/pairing"
+	"github.com/wangzw/peers/internal/relayclient"
 	"github.com/wangzw/peers/internal/testkit/linktest"
 	"github.com/wangzw/peers/internal/testkit/relaylinktest"
 )
@@ -55,7 +56,7 @@ func newAcceptTestLink(t *testing.T, alias string, relays RelayDialer) *acceptTe
 
 // relayAcceptListener accepts TCP connections on 127.0.0.1 and hands each one to
 // accept with a relayed remote address.
-func relayAcceptListener(t *testing.T, relay string, accept func(net.Conn)) string {
+func relayAcceptListener(t *testing.T, relay string, accept func(net.Conn, relayclient.Purpose)) string {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -68,7 +69,7 @@ func relayAcceptListener(t *testing.T, relay string, accept func(net.Conn)) stri
 			if err != nil {
 				return
 			}
-			accept(relaylinktest.RelayConn(c, relay))
+			accept(relaylinktest.RelayConn(c, relay), relayclient.PurposeLink)
 		}
 	}()
 	return ln.Addr().String()
@@ -254,14 +255,14 @@ func TestAcceptRelayedCountsEachRelayAsOneSource(t *testing.T) {
 		client, server := net.Pipe()
 		t.Cleanup(func() { _ = client.Close() })
 		r1 = append(r1, client)
-		l.AcceptRelayed(relaylinktest.RelayConn(server, testRelayOne))
+		l.AcceptRelayed(relaylinktest.RelayConn(server, testRelayOne), relayclient.PurposeLink)
 	}
 	r2Client, r2Server := net.Pipe()
 	t.Cleanup(func() { _ = r2Client.Close() })
-	l.AcceptRelayed(relaylinktest.RelayConn(r2Server, testRelayTwo))
+	l.AcceptRelayed(relaylinktest.RelayConn(r2Server, testRelayTwo), relayclient.PurposeLink)
 
 	tcpClient, tcpServer := tcpConnPair(t)
-	l.AcceptRelayed(tcpServer)
+	l.AcceptRelayed(tcpServer, relayclient.PurposeLink)
 
 	awaitClosedConn(t, r1[0])
 	for i := 1; i < len(r1); i++ {
@@ -317,7 +318,7 @@ func TestAcceptRelayedStartsFirstFrameDeadline(t *testing.T) {
 
 	client, server := net.Pipe()
 	t.Cleanup(func() { _ = client.Close() })
-	l.AcceptRelayed(relaylinktest.RelayConn(server, testRelayOne))
+	l.AcceptRelayed(relaylinktest.RelayConn(server, testRelayOne), relayclient.PurposeLink)
 
 	l.clock.WaitPending(t, 1)
 	l.clock.Advance(l.firstFrameTimeout - time.Nanosecond)
@@ -385,7 +386,7 @@ func TestAcceptRelayedSharesGlobalConnectionLimit(t *testing.T) {
 		client, server := net.Pipe()
 		t.Cleanup(func() { _ = client.Close() })
 		r1 = append(r1, client)
-		l.AcceptRelayed(relaylinktest.RelayConn(server, testRelayOne))
+		l.AcceptRelayed(relaylinktest.RelayConn(server, testRelayOne), relayclient.PurposeLink)
 	}
 
 	if err := l.Listen("127.0.0.1:0"); err != nil {
@@ -400,10 +401,10 @@ func TestAcceptRelayedSharesGlobalConnectionLimit(t *testing.T) {
 
 	r2Client, r2Server := net.Pipe()
 	t.Cleanup(func() { _ = r2Client.Close() })
-	l.AcceptRelayed(relaylinktest.RelayConn(r2Server, testRelayTwo))
+	l.AcceptRelayed(relaylinktest.RelayConn(r2Server, testRelayTwo), relayclient.PurposeLink)
 	r2Client2, r2Server2 := net.Pipe()
 	t.Cleanup(func() { _ = r2Client2.Close() })
-	l.AcceptRelayed(relaylinktest.RelayConn(r2Server2, testRelayTwo))
+	l.AcceptRelayed(relaylinktest.RelayConn(r2Server2, testRelayTwo), relayclient.PurposeLink)
 
 	if got := l.unauth.count(); got != 4 {
 		t.Fatalf("unauthenticated count = %d, want the global cap of 4", got)
@@ -438,7 +439,7 @@ func assertAcceptRelayedCloses(t *testing.T, l *acceptTestLink) {
 
 	done := make(chan struct{})
 	go func() {
-		l.AcceptRelayed(relaylinktest.RelayConn(server, testRelayOne))
+		l.AcceptRelayed(relaylinktest.RelayConn(server, testRelayOne), relayclient.PurposeLink)
 		close(done)
 	}()
 	select {
@@ -447,6 +448,29 @@ func assertAcceptRelayedCloses(t *testing.T, l *acceptTestLink) {
 		t.Fatal("AcceptRelayed blocked")
 	}
 	awaitClosedConn(t, client)
+}
+
+// TestAcceptRelayedClosesFileConnection checks that a relayed connection of type
+// file is closed at once and ends neither tracked nor queued for the gRPC server.
+func TestAcceptRelayedClosesFileConnection(t *testing.T) {
+	l := newAcceptTestLink(t, "a", relaylinktest.NewFakeRelays())
+	client, server := net.Pipe()
+	t.Cleanup(func() { _ = client.Close() })
+
+	done := make(chan struct{})
+	go func() {
+		l.AcceptRelayed(relaylinktest.RelayConn(server, testRelayOne), relayclient.PurposeFile)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(eventTimeout):
+		t.Fatal("AcceptRelayed blocked")
+	}
+	awaitClosedConn(t, client)
+	if n := l.unauth.count(); n != 0 {
+		t.Fatalf("a file connection was tracked: %d connections", n)
+	}
 }
 
 // TestAcceptRelayedPairingCarriesRelaySource checks that a pairing handshake

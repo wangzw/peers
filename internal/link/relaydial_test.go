@@ -48,7 +48,7 @@ type fakeRelayDialer struct {
 	conns []*relayedConn
 }
 
-func (d *fakeRelayDialer) Dial(ctx context.Context, relay, id string) (net.Conn, error) {
+func (d *fakeRelayDialer) Dial(ctx context.Context, relay, id string, purpose relayclient.Purpose) (net.Conn, error) {
 	d.mu.Lock()
 	d.calls++
 	d.mu.Unlock()
@@ -70,6 +70,8 @@ func (d *fakeRelayDialer) Dial(ctx context.Context, relay, id string) (net.Conn,
 func (d *fakeRelayDialer) Usable(string) bool { return true }
 
 func (d *fakeRelayDialer) RegisteredSince(string) time.Time { return time.Time{} }
+
+func (d *fakeRelayDialer) AdmitFile(net.Conn) error { return nil }
 
 func (d *fakeRelayDialer) lastConn() *relayedConn {
 	d.mu.Lock()

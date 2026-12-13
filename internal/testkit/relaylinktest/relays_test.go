@@ -29,7 +29,7 @@ func TestFakeRelaysDialJoinsRegisteredAccept(t *testing.T) {
 	accepted := make(chan net.Conn, 1)
 	relays.Register(fakeRelayOne, fakeRelayID, func(c net.Conn) { accepted <- c })
 
-	conn, err := relays.Dial(context.Background(), fakeRelayOne, fakeRelayID)
+	conn, err := relays.Dial(context.Background(), fakeRelayOne, fakeRelayID, relayclient.PurposeLink)
 	if err != nil {
 		t.Fatalf("Dial() error = %v", err)
 	}
@@ -73,7 +73,7 @@ func TestFakeRelaysDialJoinsRegisteredAccept(t *testing.T) {
 // accept function returns a TargetNotRegistered relay error.
 func TestFakeRelaysDialUnregisteredTarget(t *testing.T) {
 	relays := NewFakeRelays()
-	_, err := relays.Dial(context.Background(), fakeRelayOne, fakeRelayID)
+	_, err := relays.Dial(context.Background(), fakeRelayOne, fakeRelayID, relayclient.PurposeLink)
 	var relayErr *relayclient.Error
 	if !errors.As(err, &relayErr) {
 		t.Fatalf("Dial() error = %v, want *relayclient.Error", err)
@@ -96,7 +96,7 @@ func TestFakeRelaysDialScriptedError(t *testing.T) {
 	scripted := &relayclient.Error{Reason: relayclient.UserLimit, Relay: fakeRelayOne}
 	relays.SetDialError(fakeRelayOne, scripted)
 
-	_, err := relays.Dial(context.Background(), fakeRelayOne, fakeRelayID)
+	_, err := relays.Dial(context.Background(), fakeRelayOne, fakeRelayID, relayclient.PurposeLink)
 	if !errors.Is(err, scripted) {
 		t.Fatalf("Dial() error = %v, want the scripted error", err)
 	}
@@ -108,7 +108,7 @@ func TestFakeRelaysDialScriptedError(t *testing.T) {
 	relays.SetDialError(fakeRelayOne, nil)
 	accepted := make(chan net.Conn, 1)
 	relays.Register(fakeRelayOne, fakeRelayID, func(c net.Conn) { accepted <- c })
-	conn, err := relays.Dial(context.Background(), fakeRelayOne, fakeRelayID)
+	conn, err := relays.Dial(context.Background(), fakeRelayOne, fakeRelayID, relayclient.PurposeLink)
 	if err != nil {
 		t.Fatalf("Dial() after clearing the error = %v", err)
 	}
@@ -129,7 +129,7 @@ func TestFakeRelaysDialContextDone(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	_, err := relays.Dial(ctx, fakeRelayOne, fakeRelayID)
+	_, err := relays.Dial(ctx, fakeRelayOne, fakeRelayID, relayclient.PurposeLink)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("Dial() error = %v, want one wrapping context.Canceled", err)
 	}
@@ -163,13 +163,13 @@ func TestFakeRelaysUsableAndCounts(t *testing.T) {
 	relays.Register(fakeRelayOne, fakeRelayID, func(c net.Conn) { _ = c.Close() })
 	relays.Register(fakeRelayTwo, fakeRelayID, func(c net.Conn) { _ = c.Close() })
 	for i := 0; i < 2; i++ {
-		conn, err := relays.Dial(context.Background(), fakeRelayOne, fakeRelayID)
+		conn, err := relays.Dial(context.Background(), fakeRelayOne, fakeRelayID, relayclient.PurposeLink)
 		if err != nil {
 			t.Fatalf("Dial(%q) error = %v", fakeRelayOne, err)
 		}
 		_ = conn.Close()
 	}
-	conn, err := relays.Dial(context.Background(), fakeRelayTwo, fakeRelayID)
+	conn, err := relays.Dial(context.Background(), fakeRelayTwo, fakeRelayID, relayclient.PurposeLink)
 	if err != nil {
 		t.Fatalf("Dial(%q) error = %v", fakeRelayTwo, err)
 	}
@@ -248,7 +248,7 @@ func TestFakeRelaysConcurrentDial(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			conn, err := relays.Dial(context.Background(), fakeRelayOne, fakeRelayID)
+			conn, err := relays.Dial(context.Background(), fakeRelayOne, fakeRelayID, relayclient.PurposeLink)
 			if err != nil {
 				errs <- err
 				return

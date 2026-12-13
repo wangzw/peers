@@ -3,16 +3,23 @@ package link
 import (
 	"net"
 	"sync"
+
+	"github.com/wangzw/peers/internal/relayclient"
 )
 
 // AcceptRelayed hands a relayed connection that the relay client joined to the
-// inbound path. It returns at once and closes c when it does not admit it: with
-// no relay client configured, or after Close. An admitted connection is tracked
-// in the unauthenticated registry here, so its first-frame deadline and the
-// connection caps count from this call, and is then queued for the gRPC server
-// on the same path a TCP connection takes.
-func (l *Link) AcceptRelayed(c net.Conn) {
+// inbound path. It returns at once and closes c when it does not admit it: a
+// file-transfer connection, which no relayed path carries yet, with no relay
+// client configured, or after Close. An admitted connection is tracked in the
+// unauthenticated registry here, with its connection type, so its first-frame
+// deadline and the connection caps count from this call, and is then queued for
+// the gRPC server on the same path a TCP connection takes.
+func (l *Link) AcceptRelayed(c net.Conn, purpose relayclient.Purpose) {
 	if c == nil {
+		return
+	}
+	if purpose == relayclient.PurposeFile {
+		_ = c.Close()
 		return
 	}
 
@@ -35,7 +42,7 @@ func (l *Link) AcceptRelayed(c net.Conn) {
 	}
 	l.mu.Unlock()
 
-	t := l.unauth.track(c)
+	t := l.unauth.trackRelayed(c, purpose)
 	if !ln.push(t) {
 		_ = t.Close()
 	}

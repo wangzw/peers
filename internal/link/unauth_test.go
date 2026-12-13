@@ -18,6 +18,7 @@ import (
 	"github.com/wangzw/peers/internal/link/linkpb"
 	"github.com/wangzw/peers/internal/pairing"
 	"github.com/wangzw/peers/internal/pairing/pairingpb"
+	"github.com/wangzw/peers/internal/relayclient"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
@@ -164,6 +165,19 @@ func newTestRegistry(max, maxPerSource int, timers *manualTimers) *unauthRegistr
 
 func newTestRegistryLogger(max, maxPerSource int, timers *manualTimers, logger *slog.Logger) *unauthRegistry {
 	return newUnauthRegistry(max, maxPerSource, maxUnauthenticatedPerRelay, 10*time.Second, logger, timers.afterFunc)
+}
+
+// TestTrackRelayedKeepsPurpose checks that a tracked relayed connection keeps
+// the connection type it was accepted with.
+func TestTrackRelayedKeepsPurpose(t *testing.T) {
+	reg := newTestRegistry(64, 8, &manualTimers{})
+	tc := reg.trackRelayed(&fakeSourceConn{remote: "relay://r1.example:17444#tag1"}, relayclient.PurposeFile)
+	if tc.purpose != relayclient.PurposeFile {
+		t.Fatalf("purpose = %q, want file", tc.purpose)
+	}
+	if direct := reg.track(&fakeSourceConn{remote: "198.51.100.1:4000"}); direct.purpose != "" {
+		t.Fatalf("direct purpose = %q, want empty", direct.purpose)
+	}
 }
 
 // TestFirstFrameDeadlineClosesSilentConn checks that the deadline closes a

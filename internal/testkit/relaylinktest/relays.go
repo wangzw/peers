@@ -22,8 +22,10 @@ type FakeRelays struct {
 	dialErrs  map[string]error
 	usable    map[string]bool
 	dials     map[string]int
+	purposes  []relayclient.Purpose
 	usables   map[string]int
 	registers map[string]time.Time
+	admitErr  error
 }
 
 type fakeRelayKey struct {
@@ -89,6 +91,29 @@ func (r *FakeRelays) TotalDials() int {
 	return n
 }
 
+// Purposes returns the connection type of every Dial, in call order.
+func (r *FakeRelays) Purposes() []relayclient.Purpose {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]relayclient.Purpose, len(r.purposes))
+	copy(out, r.purposes)
+	return out
+}
+
+// SetAdmitFileError makes AdmitFile return err until cleared with nil.
+func (r *FakeRelays) SetAdmitFileError(err error) {
+	r.mu.Lock()
+	r.admitErr = err
+	r.mu.Unlock()
+}
+
+// AdmitFile returns the error SetAdmitFileError set, or nil.
+func (r *FakeRelays) AdmitFile(net.Conn) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.admitErr
+}
+
 // UsableCount returns how many times Usable was asked about relay.
 func (r *FakeRelays) UsableCount(relay string) int {
 	r.mu.Lock()
@@ -97,13 +122,14 @@ func (r *FakeRelays) UsableCount(relay string) int {
 }
 
 // Dial joins the caller to the accept function registered under relay and id.
-// It returns an error wrapping ctx.Err() when ctx is done, the error scripted
-// for relay, or an *relayclient.Error with Reason TargetNotRegistered when no
-// accept function is registered for the pair. A joined connection's
-// RemoteAddr is relay://<relay>.
-func (r *FakeRelays) Dial(ctx context.Context, relay, id string) (net.Conn, error) {
+// It records purpose and returns an error wrapping ctx.Err() when ctx is done,
+// the error scripted for relay, or an *relayclient.Error with Reason
+// TargetNotRegistered when no accept function is registered for the pair. A
+// joined connection's RemoteAddr is relay://<relay>.
+func (r *FakeRelays) Dial(ctx context.Context, relay, id string, purpose relayclient.Purpose) (net.Conn, error) {
 	r.mu.Lock()
 	r.dials[relay]++
+	r.purposes = append(r.purposes, purpose)
 	err := r.dialErrs[relay]
 	accept := r.accepts[fakeRelayKey{relay: relay, id: id}]
 	r.mu.Unlock()

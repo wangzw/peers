@@ -9,6 +9,7 @@ import (
 
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/pairing"
+	"github.com/wangzw/peers/internal/relayclient"
 )
 
 // Peers is the part of the peer table link depends on; *pairing.Pairing
@@ -103,11 +104,15 @@ type Options struct {
 // satisfies it. Dial returns the data connection through the relay after the relay
 // spliced it with the target's; its RemoteAddr has network "relay" and string
 // "relay://<host:port>". A relayed connection AcceptRelayed receives has the remote
-// address "relay://<host:port>#<dialer tag>". Usable reports whether a dial through
-// relay may be attempted now. RegisteredSince reports when this Broker's current
-// registration at relay began; zero when it holds no live registration there.
+// address "relay://<host:port>#<dialer tag>". purpose is relayclient.PurposeLink for a
+// link or pairing dial and relayclient.PurposeFile for a file-transfer connection.
+// Usable reports whether a dial through relay may be attempted now. RegisteredSince
+// reports when this Broker's current registration at relay began; zero when it holds
+// no live registration there. AdmitFile counts c, a connection of type file that
+// AcceptRelayed received, toward the relay's cap on file-transfer connections.
 type RelayDialer interface {
-	Dial(ctx context.Context, relay, rendezvousID string) (net.Conn, error)
+	Dial(ctx context.Context, relay, rendezvousID string, purpose relayclient.Purpose) (net.Conn, error)
 	Usable(relay string) bool
 	RegisteredSince(relay string) time.Time
+	AdmitFile(c net.Conn) error
 }

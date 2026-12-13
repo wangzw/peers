@@ -8,6 +8,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/wangzw/peers/internal/relayclient"
 )
 
 const maxKnownPerPeer = 2
@@ -48,11 +50,20 @@ func newUnauthRegistry(max, maxPerSource, maxPerRelay int, firstFrame time.Durat
 }
 
 func (r *unauthRegistry) track(c net.Conn) *trackedConn {
+	return r.trackWithPurpose(c, "")
+}
+
+// trackRelayed tracks c, a relayed connection, with its connection type.
+func (r *unauthRegistry) trackRelayed(c net.Conn, purpose relayclient.Purpose) *trackedConn {
+	return r.trackWithPurpose(c, purpose)
+}
+
+func (r *unauthRegistry) trackWithPurpose(c net.Conn, purpose relayclient.Purpose) *trackedConn {
 	source := ""
 	if addr := c.RemoteAddr(); addr != nil {
 		source = sourcePrefix(addr.String())
 	}
-	t := &trackedConn{Conn: c, reg: r, source: source}
+	t := &trackedConn{Conn: c, reg: r, source: source, purpose: purpose}
 	t.counting.Store(true)
 
 	r.mu.Lock()
@@ -233,6 +244,9 @@ type trackedConn struct {
 	source string
 	fp     Fingerprint
 	known  bool
+	// purpose is the connection type a relayed connection was accepted with;
+	// empty for a direct connection.
+	purpose relayclient.Purpose
 
 	timer   func() bool // first-frame deadline; nil when none is pending
 	seen    bool
