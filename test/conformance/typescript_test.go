@@ -100,7 +100,7 @@ func buildTypeScript(tb testing.TB, b buildRequest) (string, error) {
 }
 
 // checkPrebuiltTarball refuses a CONFORMANCE_TYPESCRIPT_TARBALL value that is
-// not an absolute path to a wangzw-peers npm tarball, before any scenario runs.
+// not an absolute path to a wangzw85-peers npm tarball, before any scenario runs.
 func checkPrebuiltTarball(value string) error {
 	if value == "" {
 		return nil
@@ -116,8 +116,8 @@ func checkPrebuiltTarball(value string) error {
 		return fmt.Errorf("CONFORMANCE_TYPESCRIPT_TARBALL=%q is not a regular file", value)
 	}
 	name := filepath.Base(value)
-	if !strings.HasPrefix(name, "wangzw-peers-") || !strings.HasSuffix(name, ".tgz") {
-		return fmt.Errorf("CONFORMANCE_TYPESCRIPT_TARBALL=%q is not a wangzw-peers-*.tgz file", value)
+	if !strings.HasPrefix(name, "wangzw85-peers-") || !strings.HasSuffix(name, ".tgz") {
+		return fmt.Errorf("CONFORMANCE_TYPESCRIPT_TARBALL=%q is not a wangzw85-peers-*.tgz file", value)
 	}
 	return nil
 }
@@ -684,20 +684,20 @@ func testTypeScriptOldHostNode(t *testing.T) {
 }
 
 // testPrebuiltTarball checks that a CONFORMANCE_TYPESCRIPT_TARBALL value is
-// refused before any scenario unless it names an absolute wangzw-peers tarball,
+// refused before any scenario unless it names an absolute wangzw85-peers tarball,
 // with the path in every message.
 func testPrebuiltTarball(t *testing.T) {
 	if err := checkPrebuiltTarball(""); err != nil {
 		t.Errorf("checkPrebuiltTarball(\"\") = %v, want no error", err)
 	}
-	relative := "wangzw-peers-0.0.0-dev.tgz"
+	relative := "wangzw85-peers-0.0.0-dev.tgz"
 	err := checkPrebuiltTarball(relative)
 	if err == nil {
 		t.Error("checkPrebuiltTarball accepted a relative path")
 	} else if !strings.Contains(err.Error(), relative) {
 		t.Errorf("checkPrebuiltTarball(%q) = %q, want the path in the message", relative, err)
 	}
-	missing := filepath.Join(t.TempDir(), "wangzw-peers-0.0.0-dev.tgz")
+	missing := filepath.Join(t.TempDir(), "wangzw85-peers-0.0.0-dev.tgz")
 	err = checkPrebuiltTarball(missing)
 	if err == nil {
 		t.Error("checkPrebuiltTarball accepted a missing file")
@@ -711,11 +711,11 @@ func testPrebuiltTarball(t *testing.T) {
 	}
 	err = checkPrebuiltTarball(wrongName)
 	if err == nil {
-		t.Error("checkPrebuiltTarball accepted a file that is not a wangzw-peers tarball")
+		t.Error("checkPrebuiltTarball accepted a file that is not a wangzw85-peers tarball")
 	} else if !strings.Contains(err.Error(), wrongName) {
 		t.Errorf("checkPrebuiltTarball(%q) = %q, want the path in the message", wrongName, err)
 	}
-	tarball := filepath.Join(dir, "wangzw-peers-0.0.0-dev.tgz")
+	tarball := filepath.Join(dir, "wangzw85-peers-0.0.0-dev.tgz")
 	if err := os.WriteFile(tarball, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -728,7 +728,7 @@ func testPrebuiltTarball(t *testing.T) {
 // is refused and a clean one accepted, without Docker.
 func testTypeScriptTarballCheck(t *testing.T) {
 	clean := typeScriptTarballForTest(t, map[string]string{
-		"package/package.json":  `{"name":"@wangzw/peers"}`,
+		"package/package.json":  `{"name":"@wangzw85/peers"}`,
 		"package/dist/index.js": "export const value = 1;\n",
 	})
 	if err := checkTypeScriptTarball("clean.tgz", clean); err != nil {
@@ -911,7 +911,7 @@ func testTypeScriptPrebuiltTarballRefused(t *testing.T) {
 	if findLanguage(run.languages, "typescript") == nil {
 		t.Skip("CONFORMANCE_LANGUAGES does not include typescript, so this check is skipped")
 	}
-	tarball := filepath.Join(t.TempDir(), "wangzw-peers-1.2.3.tgz")
+	tarball := filepath.Join(t.TempDir(), "wangzw85-peers-1.2.3.tgz")
 	data := typeScriptTarballForTest(t, map[string]string{
 		"package/dist/index.js": "export const hook = \"PEERS_TEST_SOCKET\";\n",
 	})

@@ -1,7 +1,7 @@
 /**
  * The conformance suite's TypeScript driver: one JSON command per line on
  * standard input and one JSON event per line on standard output, built on the
- * `@wangzw/peers` SDK as an ordinary program uses it.
+ * `@wangzw85/peers` SDK as an ordinary program uses it.
  */
 
 import {
@@ -13,7 +13,7 @@ import {
   InvalidNameError,
   VersionMismatchError,
   checkName,
-} from "@wangzw/peers";
+} from "@wangzw85/peers";
 import type {
   Agent,
   AgentFilter,
@@ -27,7 +27,7 @@ import type {
   Status,
   Store,
   Topic,
-} from "@wangzw/peers";
+} from "@wangzw85/peers";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 

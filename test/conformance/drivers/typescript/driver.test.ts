@@ -21,8 +21,8 @@ import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
-import { Code } from "@wangzw/peers";
-import { ErrorStatus, FakeBroker, type FakeAgentConn } from "@wangzw/peers/testing";
+import { Code } from "@wangzw85/peers";
+import { ErrorStatus, FakeBroker, type FakeAgentConn } from "@wangzw85/peers/testing";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "../../../..");
@@ -36,8 +36,8 @@ function sleep(milliseconds: number): Promise<void> {
 function compileDriver(): string {
   const program = mkdtempSync(join(tmpdir(), "peers-conformance-driver-"));
   writeFileSync(join(program, "package.json"), '{"type":"module"}\n');
-  mkdirSync(join(program, "node_modules", "@wangzw"), { recursive: true });
-  symlinkSync(sdk, join(program, "node_modules", "@wangzw", "peers"), "dir");
+  mkdirSync(join(program, "node_modules", "@wangzw85"), { recursive: true });
+  symlinkSync(sdk, join(program, "node_modules", "@wangzw85", "peers"), "dir");
   copyFileSync(join(here, "driver.ts"), join(program, "driver.ts"));
   execFileSync(
     join(sdk, "node_modules/.bin/tsc"),

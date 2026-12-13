@@ -42,7 +42,7 @@ const (
 // typeScriptVersionText returns a package.json that holds version.
 func typeScriptVersionText(version string) string {
 	return `{
-  "name": "@wangzw/peers",
+  "name": "@wangzw85/peers",
   "version": "` + version + `",
   "private": true,
   "scripts": {

@@ -18,10 +18,10 @@ export default {
   resolve: {
     alias: [
       {
-        find: /^@wangzw\/peers\/testing$/,
+        find: /^@wangzw85\/peers\/testing$/,
         replacement: resolve(sdk, "dist/testing.js"),
       },
-      { find: /^@wangzw\/peers$/, replacement: resolve(sdk, "dist/index.js") },
+      { find: /^@wangzw85\/peers$/, replacement: resolve(sdk, "dist/index.js") },
     ],
   },
   server: {

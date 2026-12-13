@@ -1,5 +1,5 @@
 {
-  "name": "@wangzw/peers",
+  "name": "@wangzw85/peers",
   "version": "0.0.0-dev",
   "description": "The peers SDK for Node.js programs: registration, messages, topics and the store over the local interface",
   "license": "Apache-2.0",

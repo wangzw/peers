@@ -30,8 +30,8 @@ func TestConformanceDriverImports(t *testing.T) {
 	for _, problem := range typeScriptImportProblems(specs) {
 		t.Error(problem)
 	}
-	if !slices.Contains(specs, "@wangzw/peers") {
-		t.Errorf("the driver does not import @wangzw/peers; found imports: %v", specs)
+	if !slices.Contains(specs, "@wangzw85/peers") {
+		t.Errorf("the driver does not import @wangzw85/peers; found imports: %v", specs)
 	}
 	t.Run("table", testTypeScriptImportTable)
 }
@@ -42,11 +42,11 @@ func typeScriptImportProblems(specs []string) []string {
 	var problems []string
 	for _, spec := range specs {
 		switch {
-		case spec == "@wangzw/peers", strings.HasPrefix(spec, "node:"):
-		case spec == "@wangzw/peers/testing":
+		case spec == "@wangzw85/peers", strings.HasPrefix(spec, "node:"):
+		case spec == "@wangzw85/peers/testing":
 			problems = append(problems, fmt.Sprintf("the driver imports %q, which a conformance driver never uses", spec))
 		default:
-			problems = append(problems, fmt.Sprintf("the driver imports %q, which is neither @wangzw/peers nor a node: built-in", spec))
+			problems = append(problems, fmt.Sprintf("the driver imports %q, which is neither @wangzw85/peers nor a node: built-in", spec))
 		}
 	}
 	return problems
@@ -65,20 +65,20 @@ func testTypeScriptImportTable(t *testing.T) {
 	}{
 		{
 			name:   "named import across lines",
-			source: "import {\n  Client,\n  type Agent,\n} from \"@wangzw/peers\";\n",
-			want:   []string{"@wangzw/peers"},
+			source: "import {\n  Client,\n  type Agent,\n} from \"@wangzw85/peers\";\n",
+			want:   []string{"@wangzw85/peers"},
 		},
 		{
 			name:    "export star from",
 			source:  "export * from \"./extra.js\";\n",
 			want:    []string{"./extra.js"},
-			problem: "the driver imports \"./extra.js\", which is neither @wangzw/peers nor a node: built-in",
+			problem: "the driver imports \"./extra.js\", which is neither @wangzw85/peers nor a node: built-in",
 		},
 		{
 			name:    "side-effect import",
 			source:  "import \"./register.js\";\n",
 			want:    []string{"./register.js"},
-			problem: "the driver imports \"./register.js\", which is neither @wangzw/peers nor a node: built-in",
+			problem: "the driver imports \"./register.js\", which is neither @wangzw85/peers nor a node: built-in",
 		},
 		{
 			name:   "dynamic import",
@@ -89,13 +89,13 @@ func testTypeScriptImportTable(t *testing.T) {
 			name:    "dynamic import of a foreign module",
 			source:  "async function load() {\n  return import(\"vitest\");\n}\n",
 			want:    []string{"vitest"},
-			problem: "the driver imports \"vitest\", which is neither @wangzw/peers nor a node: built-in",
+			problem: "the driver imports \"vitest\", which is neither @wangzw85/peers nor a node: built-in",
 		},
 		{
 			name:    "testing entry point",
-			source:  "import { FakeBroker } from \"@wangzw/peers/testing\";\n",
-			want:    []string{"@wangzw/peers/testing"},
-			problem: "the driver imports \"@wangzw/peers/testing\", which a conformance driver never uses",
+			source:  "import { FakeBroker } from \"@wangzw85/peers/testing\";\n",
+			want:    []string{"@wangzw85/peers/testing"},
+			problem: "the driver imports \"@wangzw85/peers/testing\", which a conformance driver never uses",
 		},
 	}
 	for _, tt := range tests {

@@ -265,7 +265,7 @@ jobs:
         run: |
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
-          tarball="sdk/typescript/wangzw-peers-$version.tgz"
+          tarball="sdk/typescript/wangzw85-peers-$version.tgz"
           if [ ! -f "$tarball" ]; then
             echo "::error::npm pack wrote no $tarball; it wrote:" >&2
             ls -l sdk/typescript/*.tgz >&2 || true
@@ -291,7 +291,7 @@ jobs:
         run: |
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
-          tarball="sdk/typescript/wangzw-peers-$version.tgz"
+          tarball="sdk/typescript/wangzw85-peers-$version.tgz"
           manifest="$RUNNER_TEMP/ts-package.json"
           tar -xzOf "$tarball" package/package.json > "$manifest"
           got="$(node -e '
@@ -315,7 +315,7 @@ jobs:
         run: |
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
-          go run ./scripts/check-sdk-artifacts "sdk/typescript/wangzw-peers-$version.tgz"
+          go run ./scripts/check-sdk-artifacts "sdk/typescript/wangzw85-peers-$version.tgz"
       - name: Install the tarball offline and load its prebuild
         shell: bash
         env:
@@ -329,7 +329,7 @@ jobs:
         run: |
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
-          tarball="$PWD/sdk/typescript/wangzw-peers-$version.tgz"
+          tarball="$PWD/sdk/typescript/wangzw85-peers-$version.tgz"
           dir="$RUNNER_TEMP/ts-install-check"
           mkdir -p "$dir"
           printf '{"name":"ts-install-check","private":true}\n' > "$dir/package.json"
@@ -338,9 +338,9 @@ jobs:
           node -e '
           const path = require("node:path");
           const fs = require("node:fs");
-          const req = require("node:module").createRequire(path.join(process.argv[1], "node_modules", "@wangzw", "peers", "package.json"));
+          const req = require("node:module").createRequire(path.join(process.argv[1], "node_modules", "@wangzw85", "peers", "package.json"));
           const gypBuild = req("node-gyp-build");
-          const pkg = path.join(process.argv[1], "node_modules", "@wangzw", "peers");
+          const pkg = path.join(process.argv[1], "node_modules", "@wangzw85", "peers");
           gypBuild(pkg);
           const got = gypBuild.path(pkg);
           const want = path.join(pkg, "prebuilds", process.platform + "-" + process.arch, "peers.node");
@@ -357,7 +357,7 @@ jobs:
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: sdk-node
-          path: sdk/typescript/wangzw-peers-*.tgz
+          path: sdk/typescript/wangzw85-peers-*.tgz
           if-no-files-found: error
 
   # Install the built wheel on every supported platform and run the conformance
@@ -449,7 +449,7 @@ jobs:
         run: |
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
-          tarball="$RUNNER_TEMP/sdk-node/wangzw-peers-$version.tgz"
+          tarball="$RUNNER_TEMP/sdk-node/wangzw85-peers-$version.tgz"
           dir="$RUNNER_TEMP/ts-version-check"
           mkdir -p "$dir"
           printf '{"name":"ts-version-check","private":true}\n' > "$dir/package.json"
@@ -458,7 +458,7 @@ jobs:
           const { pathToFileURL } = await import("node:url");
           const mod = await import(pathToFileURL(process.argv[1]).href);
           process.stdout.write(mod.version);
-          ' "$dir/node_modules/@wangzw/peers/dist/index.js")"
+          ' "$dir/node_modules/@wangzw85/peers/dist/index.js")"
           if [ "$got" != "$version" ]; then
             echo "::error::the installed package reports version $got, want $version" >&2
             exit 1
@@ -480,7 +480,7 @@ jobs:
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
           wheel="$RUNNER_TEMP/sdk-python/peers_sdk-$version-py3-none-any.whl"
-          tarball="$RUNNER_TEMP/sdk-node/wangzw-peers-$version.tgz"
+          tarball="$RUNNER_TEMP/sdk-node/wangzw85-peers-$version.tgz"
           # The Linux runners run the suite in its container mode, macOS in the
           # host mode; the suite builds the Broker from this checkout either way.
           # With the TypeScript SDK switched on, the container mode runs its
@@ -516,7 +516,7 @@ jobs:
         run: |
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
-          tarball="$RUNNER_TEMP/sdk-node/wangzw-peers-$version.tgz"
+          tarball="$RUNNER_TEMP/sdk-node/wangzw85-peers-$version.tgz"
           make test-conformance \
             CONFORMANCE_MODE=host \
             CONFORMANCE_LANGUAGES=typescript \
@@ -638,24 +638,24 @@ jobs:
         run: |
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
-          tarball="$PWD/dist/wangzw-peers-$version.tgz"
+          tarball="$PWD/dist/wangzw85-peers-$version.tgz"
           if [ ! -f "$tarball" ]; then
-            echo "::error::the sdk-node artifact holds no wangzw-peers-$version.tgz; it holds:" >&2
+            echo "::error::the sdk-node artifact holds no wangzw85-peers-$version.tgz; it holds:" >&2
             ls -l dist >&2 || true
             exit 1
           fi
           # Only the registry's E404 says the version is absent; every other
           # lookup failure stops the job instead of publishing blind.
           set +e
-          output="$(npm view "@wangzw/peers@$version" version --json --registry=https://registry.npmjs.org 2>&1)"
+          output="$(npm view "@wangzw85/peers@$version" version --json --registry=https://registry.npmjs.org 2>&1)"
           status=$?
           set -e
           if [ "$status" -eq 0 ]; then
-            echo "@wangzw/peers@$version is already published; nothing to do"
+            echo "@wangzw85/peers@$version is already published; nothing to do"
             exit 0
           fi
           if ! printf '%s\n' "$output" | grep -q 'E404'; then
-            echo "::error::the registry lookup for @wangzw/peers@$version failed with status $status and no E404:" >&2
+            echo "::error::the registry lookup for @wangzw85/peers@$version failed with status $status and no E404:" >&2
             printf '%s\n' "$output" >&2
             exit 1
           fi

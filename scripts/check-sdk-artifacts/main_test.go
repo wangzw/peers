@@ -84,7 +84,7 @@ func TestRunAcceptsCleanArchives(t *testing.T) {
 	files := map[string]func(t *testing.T, path string){
 		"peers_sdk-1.2.3-py3-none-any.whl": func(t *testing.T, path string) { writeZip(t, path, clean) },
 		"peers_sdk-1.2.3.tar.gz":           func(t *testing.T, path string) { writeTarGz(t, path, clean) },
-		"wangzw-peers-1.2.3.tgz":           func(t *testing.T, path string) { writeTarGz(t, path, clean) },
+		"wangzw85-peers-1.2.3.tgz":         func(t *testing.T, path string) { writeTarGz(t, path, clean) },
 	}
 	for name, write := range files {
 		t.Run(name, func(t *testing.T) {

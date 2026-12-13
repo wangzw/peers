@@ -13,7 +13,7 @@ Use the TypeScript SDK when a Node.js program written in TypeScript or JavaScrip
 
 ## Install
 
-The package is `@wangzw/peers`, and you import it under that name. It is an ECMAScript module with type declarations for Node.js 22 or later; see Platforms below. It is not published to npm yet: a later release will publish it, and this guide describes the installation that release will support. Once published, it needs a running Broker and nothing else: no `peers` command and no Go toolchain. The SDK selects the Broker of the account that runs it by the same rules the terminal commands use, or dials only the socket path you pass as `new Client({ socketPath })`, and it starts no Broker: your user Broker or the host's system Broker must be running.
+The package is `@wangzw85/peers`, and you import it under that name. It is an ECMAScript module with type declarations for Node.js 22 or later; see Platforms below. It is not published to npm yet: a later release will publish it, and this guide describes the installation that release will support. Once published, it needs a running Broker and nothing else: no `peers` command and no Go toolchain. The SDK selects the Broker of the account that runs it by the same rules the terminal commands use, or dials only the socket path you pass as `new Client({ socketPath })`, and it starts no Broker: your user Broker or the host's system Broker must be running.
 
 Installing will compile nothing: the package ships the native addon prebuilt for each supported platform, and the addon is loaded from the package and never downloaded or built at install or run time.
 
@@ -22,7 +22,7 @@ Installing will compile nothing: the package ships the native addon prebuilt for
 A program creates one `Client`, which keeps the connection to the Broker, and registers one `Agent` for each thing it represents. `Client.register` resolves before the Broker answers, and `Agent.waitRegistered` waits until the agent exists.
 
 ```ts
-import { Client, type Message, type Outcome } from "@wangzw/peers";
+import { Client, type Message, type Outcome } from "@wangzw85/peers";
 
 function onMessage(message: Message): Outcome {
   console.log(`from ${message.from}: ${message.text}`);
@@ -56,7 +56,7 @@ A program has no working directory, so the SDK joins no default topic. An agent'
 `send` sends text to one agent address. `sendTopic` sends to every agent visible to the sender in a topic, one send per recipient, and resolves with one `SendResult` per recipient, whose `to` is that recipient's unique address. `join` and `leave` change the agent's topics and resolve with the membership after the change, and `joinIf` joins only when a condition you pass returns true. `listAgents` lists the agents visible to this one, narrowed by its `topic`, `broker` and `name` filter fields, and `listTopics` lists the joined and public topics.
 
 ```ts
-import type { Agent } from "@wangzw/peers";
+import type { Agent } from "@wangzw85/peers";
 
 export async function exchange(agent: Agent): Promise<void> {
   await agent.send("alice@workstation", "hello", { timeoutMs: 30_000 });
@@ -107,7 +107,7 @@ When no Broker answers for the account, the agent stays `connecting`, and `agent
 The SDK writes no file. A program that wants its agent's topics and messages to survive a restart supplies a `store`; without one the agent lives in memory and persists nothing.
 
 ```ts
-import type { Record, Topic } from "@wangzw/peers";
+import type { Record, Topic } from "@wangzw85/peers";
 
 export interface Store {
   loadTopics(): Promise<Topic[]>;
@@ -124,11 +124,11 @@ The SDK assumes no file layout. `peers chat` keeps its own files, and its layout
 
 ## Testing your program
 
-`FakeBroker` from `@wangzw/peers/testing` is the public fake of the Broker's local interface. `FakeBroker.start()` serves the local interface on a Unix socket in a temporary directory short enough for a socket path; pass its `socketPath` to `Client`. `nextAgent()` resolves to each registration stream a test starts, on which the test reads the frames the SDK sent with `recv()` and answers with `complete`, `notRegistered`, `changed`, `deliver`, `refuse` and `end`; each unary call is answered by a handler the test sets, and `calls` records them in order. `stop()` ends every stream and stops listening, `restart()` serves again on the same path, and `close()` stops the server and removes the directory. It runs in the test's own process, so the account check accepts it, and it is part of the package's unstable API.
+`FakeBroker` from `@wangzw85/peers/testing` is the public fake of the Broker's local interface. `FakeBroker.start()` serves the local interface on a Unix socket in a temporary directory short enough for a socket path; pass its `socketPath` to `Client`. `nextAgent()` resolves to each registration stream a test starts, on which the test reads the frames the SDK sent with `recv()` and answers with `complete`, `notRegistered`, `changed`, `deliver`, `refuse` and `end`; each unary call is answered by a handler the test sets, and `calls` records them in order. `stop()` ends every stream and stops listening, `restart()` serves again on the same path, and `close()` stops the server and removes the directory. It runs in the test's own process, so the account check accepts it, and it is part of the package's unstable API.
 
 ```ts
-import { Client, type Message, type Outcome } from "@wangzw/peers";
-import { FakeBroker } from "@wangzw/peers/testing";
+import { Client, type Message, type Outcome } from "@wangzw85/peers";
+import { FakeBroker } from "@wangzw85/peers/testing";
 
 function onMessage(_message: Message): Outcome {
   return "accepted";
@@ -157,7 +157,7 @@ export async function testRegistration(): Promise<void> {
 
 ## Stability
 
-The SDK's API is unstable: an incompatible change is allowed only in a minor release, is listed in the changelog as breaking for Node.js programs and is never made in a patch release. Only the exports of the package's entry point and of `@wangzw/peers/testing` are the API; the generated code under `gen/` is not.
+The SDK's API is unstable: an incompatible change is allowed only in a minor release, is listed in the changelog as breaking for Node.js programs and is never made in a patch release. Only the exports of the package's entry point and of `@wangzw85/peers/testing` are the API; the generated code under `gen/` is not.
 
 The protocol is more stable. The SDK and the Broker exchange the local interface version at `Hello`, so two ends of different versions either agree or the agent reports `VersionMismatchError`. The program keeps running: the mismatch is carried in `agent.state.err` while the agent stays `connecting`, and `waitRegistered` rejects with it.
 
@@ -170,7 +170,7 @@ The SDK runs on Node.js 22 or later, on Linux and macOS, on x64 and arm64, and a
 This program registers one agent, joins one topic, sends one message and serves until it receives SIGINT or SIGTERM. It runs against the Broker of the account that starts it.
 
 ```ts
-import { Client, type Message, type Outcome } from "@wangzw/peers";
+import { Client, type Message, type Outcome } from "@wangzw85/peers";
 
 function handle(message: Message): Outcome {
   console.log(`received from ${message.from}: ${message.text}`);

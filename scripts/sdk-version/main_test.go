@@ -26,7 +26,7 @@ const typeScriptVersionFile = "sdk/typescript/package.json"
 
 func typeScriptVersionText(version string) string {
 	return `{
-  "name": "@wangzw/peers",
+  "name": "@wangzw85/peers",
   "version": "` + version + `",
   "private": true,
   "scripts": {

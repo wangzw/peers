@@ -62,19 +62,19 @@ function defaultLoad(): unknown {
 export function loadNative(facts: LoadFacts): NativeAddon {
   const host = `${facts.platform}-${facts.arch}`;
   if (facts.platform !== "linux" && facts.platform !== "darwin") {
-    throw new Error(`@wangzw/peers runs on Linux and macOS, not ${facts.platform}`);
+    throw new Error(`@wangzw85/peers runs on Linux and macOS, not ${facts.platform}`);
   }
   if (facts.arch !== "x64" && facts.arch !== "arm64") {
-    throw new Error(`@wangzw/peers supports the x64 and arm64 architectures, not ${facts.arch}`);
+    throw new Error(`@wangzw85/peers supports the x64 and arm64 architectures, not ${facts.arch}`);
   }
   if (facts.platform === "linux" && facts.glibcVersion === undefined) {
-    throw new Error(`@wangzw/peers needs glibc on Linux, and this Linux runs musl (${host})`);
+    throw new Error(`@wangzw85/peers needs glibc on Linux, and this Linux runs musl (${host})`);
   }
   try {
     return (facts.load ?? defaultLoad)() as NativeAddon;
   } catch (cause) {
     const reason = cause instanceof Error ? cause.message : String(cause);
-    throw new Error(`@wangzw/peers has no native addon for ${host}: ${reason}`, { cause });
+    throw new Error(`@wangzw85/peers has no native addon for ${host}: ${reason}`, { cause });
   }
 }
 
@@ -118,7 +118,7 @@ export function connectChecked(path: string, timeoutMs: number): Promise<PeerCre
       if (error) {
         reject(error);
       } else if (credentials === undefined) {
-        reject(new Error("@wangzw/peers: the native addon returned no credentials"));
+        reject(new Error("@wangzw85/peers: the native addon returned no credentials"));
       } else {
         resolve(credentials);
       }

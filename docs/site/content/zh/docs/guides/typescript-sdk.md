@@ -13,7 +13,7 @@ description: "用 peers TypeScript SDK 在你自己的 Node.js 程序里登记 A
 
 ## 安装
 
-发行包是 `@wangzw/peers`，导入名也是它。它是一个带类型声明的 ECMAScript 模块，用于 Node.js 22 或更高版本；平台见下文。它尚未发布到 npm：后续版本会发布它，本指南介绍的就是那个版本发布后的安装方式。发布之后，它只要求有一个正在运行的 Broker，别的都不需要：不需要 `peers` 命令，也不需要 Go 工具链。SDK 按终端命令使用的同一套规则选择运行它的账户的 Broker，或者只拨你通过 `new Client({ socketPath })` 传入的套接字路径；它不启动 Broker：你的用户级 Broker 或本机的系统级 Broker 必须正在运行。
+发行包是 `@wangzw85/peers`，导入名也是它。它是一个带类型声明的 ECMAScript 模块，用于 Node.js 22 或更高版本；平台见下文。它尚未发布到 npm：后续版本会发布它，本指南介绍的就是那个版本发布后的安装方式。发布之后，它只要求有一个正在运行的 Broker，别的都不需要：不需要 `peers` 命令，也不需要 Go 工具链。SDK 按终端命令使用的同一套规则选择运行它的账户的 Broker，或者只拨你通过 `new Client({ socketPath })` 传入的套接字路径；它不启动 Broker：你的用户级 Broker 或本机的系统级 Broker 必须正在运行。
 
 安装过程不会编译任何东西：包会为每个支持的平台附带预编译好的原生插件（addon），插件从包里加载，安装和运行时都不会下载或构建它。
 
@@ -22,7 +22,7 @@ description: "用 peers TypeScript SDK 在你自己的 Node.js 程序里登记 A
 程序建一个 `Client`，由它保持与 Broker 的连接；每代表一个对象就登记一个 `Agent`。`Client.register` 在 Broker 答复之前就 resolve，`Agent.waitRegistered` 等到 Agent 存在。
 
 ```ts
-import { Client, type Message, type Outcome } from "@wangzw/peers";
+import { Client, type Message, type Outcome } from "@wangzw85/peers";
 
 function onMessage(message: Message): Outcome {
   console.log(`from ${message.from}: ${message.text}`);
@@ -56,7 +56,7 @@ export async function start(program: string): Promise<void> {
 `send` 把文本发给一个 Agent 地址。`sendTopic` 发给 topic 里对发送方可见的每个 Agent，每个收件人一次发送，并为每个收件人 resolve 一个 `SendResult`，其 `to` 是该收件人的唯一地址。`join` 和 `leave` 改变 Agent 的 topic，并 resolve 改变后的成员关系；`joinIf` 只在你传入的条件为真时加入。`listAgents` 用 `topic`、`broker` 和 `name` 过滤字段缩小范围，列出对这个 Agent 可见的 Agent；`listTopics` 列出已加入的 topic 和公开 topic。
 
 ```ts
-import type { Agent } from "@wangzw/peers";
+import type { Agent } from "@wangzw85/peers";
 
 export async function exchange(agent: Agent): Promise<void> {
   await agent.send("alice@workstation", "hello", { timeoutMs: 30_000 });
@@ -107,7 +107,7 @@ Broker 的拒绝以对应错误码的 `BrokerError` 子类 reject，`code` 带�
 SDK 不写文件。要让 Agent 的 topic 和消息在重启后保留，程序就要提供 `store`；没有 `store` 时 Agent 只存在于内存里，不保存任何东西。
 
 ```ts
-import type { Record, Topic } from "@wangzw/peers";
+import type { Record, Topic } from "@wangzw85/peers";
 
 export interface Store {
   loadTopics(): Promise<Topic[]>;
@@ -124,11 +124,11 @@ SDK 不假定任何文件布局。`peers chat` 保存自己的文件，它的布
 
 ## 测试你的程序
 
-`@wangzw/peers/testing` 里的 `FakeBroker` 是 Broker 本机接口的公开假实现。`FakeBroker.start()` 在一个短到足以容纳套接字路径的临时目录里用 Unix 套接字提供本机接口；把它的 `socketPath` 传给 `Client`。`nextAgent()` 按顺序 resolve 测试启动的每个登记流，测试在上面用 `recv()` 读取 SDK 发出的帧，用 `complete`、`notRegistered`、`changed`、`deliver`、`refuse` 和 `end` 作答；每个单次调用由测试设置的处理器应答，`calls` 按顺序记录它们。`stop()` 结束所有流并停止监听，只有 `restart()` 会在同一路径上重新提供服务，`close()` 停止服务器并删除目录。它在测试自己的进程里运行，所以账户检查接受它；它属于包的不稳定 API。
+`@wangzw85/peers/testing` 里的 `FakeBroker` 是 Broker 本机接口的公开假实现。`FakeBroker.start()` 在一个短到足以容纳套接字路径的临时目录里用 Unix 套接字提供本机接口；把它的 `socketPath` 传给 `Client`。`nextAgent()` 按顺序 resolve 测试启动的每个登记流，测试在上面用 `recv()` 读取 SDK 发出的帧，用 `complete`、`notRegistered`、`changed`、`deliver`、`refuse` 和 `end` 作答；每个单次调用由测试设置的处理器应答，`calls` 按顺序记录它们。`stop()` 结束所有流并停止监听，只有 `restart()` 会在同一路径上重新提供服务，`close()` 停止服务器并删除目录。它在测试自己的进程里运行，所以账户检查接受它；它属于包的不稳定 API。
 
 ```ts
-import { Client, type Message, type Outcome } from "@wangzw/peers";
-import { FakeBroker } from "@wangzw/peers/testing";
+import { Client, type Message, type Outcome } from "@wangzw85/peers";
+import { FakeBroker } from "@wangzw85/peers/testing";
 
 function onMessage(_message: Message): Outcome {
   return "accepted";
@@ -157,7 +157,7 @@ export async function testRegistration(): Promise<void> {
 
 ## 稳定性
 
-SDK 的 API 不稳定：不兼容的改动只允许出现在次版本发布里，会在变更日志中列为对 Node.js 程序不兼容，补丁版本绝不这样做。只有包入口点和 `@wangzw/peers/testing` 的导出是 API；`gen/` 下生成的代码不是。
+SDK 的 API 不稳定：不兼容的改动只允许出现在次版本发布里，会在变更日志中列为对 Node.js 程序不兼容，补丁版本绝不这样做。只有包入口点和 `@wangzw85/peers/testing` 的导出是 API；`gen/` 下生成的代码不是。
 
 协议更稳定。SDK 和 Broker 在 `Hello` 时交换本机接口版本，所以版本不同的两端要么达成一致，要么由 Agent 报 `VersionMismatchError`。程序继续运行：Agent 停在 `connecting`，不匹配放在 `agent.state.err` 里，`waitRegistered` 以它 reject。
 
@@ -170,7 +170,7 @@ SDK 在 Node.js 22 或更高版本上运行，支持 Linux 与 macOS、x64 与 a
 这个程序登记一个 Agent，加入一个 topic，发送一条消息，然后一直服务到收到 SIGINT 或 SIGTERM 为止。它针对启动它的账户的 Broker 运行。
 
 ```ts
-import { Client, type Message, type Outcome } from "@wangzw/peers";
+import { Client, type Message, type Outcome } from "@wangzw85/peers";
 
 function handle(message: Message): Outcome {
   console.log(`received from ${message.from}: ${message.text}`);

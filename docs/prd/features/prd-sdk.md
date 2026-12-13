@@ -194,7 +194,7 @@ The SDK is offered as:
 
 - Go: the module `github.com/wangzw/peers`, the package `pkg/peers` and its subpackages.
 - Python: the distribution `peers-sdk` on the Python Package Index, whose import package is `peers`.
-- TypeScript: the package `@wangzw/peers` on the npm registry, for Node.js, with type declarations.
+- TypeScript: the package `@wangzw85/peers` on the npm registry, for Node.js, with type declarations.
 
 Each speaks the local interface version negotiated at `Hello`. Each is unstable: an incompatible change is allowed only in a minor release, is listed in the changelog and is never made in a patch release.
 
