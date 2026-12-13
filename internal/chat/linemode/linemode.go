@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/chat"
+	"github.com/wangzw/peers/pkg/peers/envelope"
 )
 
 const maxLineBytes = 8 << 20
@@ -271,6 +272,34 @@ func parseLineModeInput(line []byte) lineCommand {
 		}
 	case "list_topics":
 		cmd.op.Kind = chat.OpListTopics
+	case "send_file":
+		cmd.op.Kind = chat.OpSendFile
+		if err := decodeLineStrings(raw, &cmd.op.To, "to"); err != nil {
+			cmd.problem = err.Error()
+		} else if err := decodeLineStrings(raw, &cmd.op.Path, "path"); err != nil {
+			cmd.problem = err.Error()
+		} else if err := decodeLineStrings(raw, &cmd.op.Note, "note"); err != nil {
+			cmd.problem = err.Error()
+		}
+	case "accept_file":
+		cmd.op.Kind = chat.OpAcceptFile
+		if err := decodeLineStrings(raw, &cmd.op.OfferID, "offer_id"); err != nil {
+			cmd.problem = err.Error()
+		}
+	case "decline_file":
+		cmd.op.Kind = chat.OpDeclineFile
+		if err := decodeLineStrings(raw, &cmd.op.OfferID, "offer_id"); err != nil {
+			cmd.problem = err.Error()
+		} else if err := decodeLineStrings(raw, &cmd.op.Note, "note"); err != nil {
+			cmd.problem = err.Error()
+		}
+	case "cancel_transfer":
+		cmd.op.Kind = chat.OpCancelTransfer
+		if err := decodeLineStrings(raw, &cmd.op.OfferID, "offer_id"); err != nil {
+			cmd.problem = err.Error()
+		}
+	case "list_transfers":
+		cmd.op.Kind = chat.OpListTransfers
 	case "quit":
 		cmd.quit = true
 	default:
@@ -406,6 +435,16 @@ func lineOpKindName(k chat.OpKind) string {
 		return "list_agents"
 	case chat.OpListTopics:
 		return "list_topics"
+	case chat.OpSendFile:
+		return "send_file"
+	case chat.OpAcceptFile:
+		return "accept_file"
+	case chat.OpDeclineFile:
+		return "decline_file"
+	case chat.OpCancelTransfer:
+		return "cancel_transfer"
+	case chat.OpListTransfers:
+		return "list_transfers"
 	default:
 		return ""
 	}
@@ -437,6 +476,18 @@ func lineResultData(r chat.Result) (json.RawMessage, error) {
 			public[i] = linePublicTopicData(p)
 		}
 		v = lineTopicListData{Joined: nonNilStrings(r.Joined), Public: public}
+	case chat.OpSendFile:
+		v = lineSendFileData{OfferID: r.OfferID, Delivery: r.Delivery, Size: r.Size, State: r.State, Result: r.Message}
+	case chat.OpAcceptFile:
+		v = lineAcceptFileData{OfferID: r.OfferID, Directory: r.Directory, Result: r.Message}
+	case chat.OpDeclineFile, chat.OpCancelTransfer:
+		v = lineFileResultData{Result: r.Message}
+	case chat.OpListTransfers:
+		v = lineTransferListData{
+			Incoming:  lineTransfers(r.Incoming),
+			Outgoing:  lineTransfers(r.Outgoing),
+			Truncated: r.Truncated,
+		}
 	default:
 		return nil, fmt.Errorf("unknown operation kind %d", r.Kind)
 	}
@@ -448,6 +499,38 @@ func nonNilStrings(values []string) []string {
 		return []string{}
 	}
 	return values
+}
+
+// lineTransfers converts a transfer listing's entries. Every string from the
+// other side is written as its QuoteUntrustedMax literal placed directly as
+// the JSON value, so a decoder yields the original string; an empty one leaves
+// its member out.
+func lineTransfers(entries []chat.TransferInfo) []lineTransferData {
+	out := make([]lineTransferData, len(entries))
+	for i, t := range entries {
+		out[i] = lineTransferData{
+			OfferID:   t.OfferID,
+			Peer:      quotedRaw(t.Peer),
+			Name:      quotedRaw(t.Name),
+			Size:      t.Size,
+			Delivery:  t.Delivery,
+			SHA256:    t.SHA256,
+			State:     t.State,
+			Bytes:     t.Bytes,
+			Reason:    quotedRaw(t.Reason),
+			LocalPath: t.LocalPath,
+		}
+	}
+	return out
+}
+
+// quotedRaw returns s as the JSON string literal list_transfers uses for a
+// string from the other side, and nil for an empty string.
+func quotedRaw(s string) json.RawMessage {
+	if s == "" {
+		return nil
+	}
+	return json.RawMessage(envelope.QuoteUntrustedMax(s, envelope.MaxNoticeFieldBytes))
 }
 
 type lineSessionRecord struct {
@@ -530,4 +613,41 @@ type lineTopicListData struct {
 type linePublicTopicData struct {
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
+}
+
+type lineSendFileData struct {
+	OfferID  string `json:"offer_id"`
+	Delivery string `json:"delivery"`
+	Size     int64  `json:"size"`
+	State    string `json:"state"`
+	Result   string `json:"result"`
+}
+
+type lineAcceptFileData struct {
+	OfferID   string `json:"offer_id"`
+	Directory string `json:"directory"`
+	Result    string `json:"result"`
+}
+
+type lineFileResultData struct {
+	Result string `json:"result"`
+}
+
+type lineTransferListData struct {
+	Incoming  []lineTransferData `json:"incoming"`
+	Outgoing  []lineTransferData `json:"outgoing"`
+	Truncated bool               `json:"truncated"`
+}
+
+type lineTransferData struct {
+	OfferID   string          `json:"offer_id"`
+	Peer      json.RawMessage `json:"peer,omitempty"`
+	Name      json.RawMessage `json:"name,omitempty"`
+	Size      int64           `json:"size"`
+	Delivery  string          `json:"delivery"`
+	SHA256    string          `json:"sha256"`
+	State     string          `json:"state"`
+	Bytes     int64           `json:"bytes"`
+	Reason    json.RawMessage `json:"reason,omitempty"`
+	LocalPath string          `json:"local_path,omitempty"`
 }
