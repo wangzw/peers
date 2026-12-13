@@ -1623,8 +1623,8 @@ var (
 const eventTimeout = 30 * time.Second
 
 // TestFileTransferCallsAnswer checks that GetFilePolicy and ReportFileEvent are
-// served and refuse an unregistered agent, and that Transfer stays
-// unimplemented until its behavior lands.
+// served and refuse an unregistered agent, and that Transfer is served and
+// refuses a stream of an agent that is not registered.
 func TestFileTransferCallsAnswer(t *testing.T) {
 	tb := newTestBroker(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -1645,11 +1645,13 @@ func TestFileTransferCallsAnswer(t *testing.T) {
 	// io.EOF; the status itself is then read from Recv. Only any other Send
 	// error is a failure.
 	if sendErr := stream.Send(&localpb.TransferUp{Msg: &localpb.TransferUp_Open{
-		Open: &localpb.TransferOpen{AgentId: "a", OfferId: "x"},
+		Open: &localpb.TransferOpen{AgentId: "a", OfferId: "6f1e6c1e-3f2a-4b8c-9d7e-1a2b3c4d5e6f"},
 	}}); sendErr != nil && !errors.Is(sendErr, io.EOF) {
 		t.Fatalf("Transfer Send: %v (code %v)", sendErr, status.Code(sendErr))
 	}
-	if _, err := stream.Recv(); status.Code(err) != codes.Unimplemented {
-		t.Errorf("Transfer Recv code = %v, want Unimplemented (err %v)", status.Code(err), err)
+	if _, err := stream.Recv(); status.Code(err) != codes.FailedPrecondition {
+		t.Errorf("Transfer Recv code = %v, want FailedPrecondition (err %v)", status.Code(err), err)
+	} else if detail := errorDetailOf(t, err); detail.Code != localpb.ErrorCode_ERROR_CODE_REFUSED {
+		t.Errorf("Transfer detail code = %v, want refused", detail.Code)
 	}
 }

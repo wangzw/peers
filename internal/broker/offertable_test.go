@@ -202,11 +202,11 @@ func TestOfferTableExpiry(t *testing.T) {
 		t.Fatalf("expiry left %d tombstones, want 1", len(f.table.tombstones))
 	}
 
-	// Accepted: the resume window ends it, and a record toward the receiver
-	// resets the clock; the total lifetime bounds it anyway.
+	// Accepted: the resume window ends it until a token-presenting record reaches
+	// the Broker; once one has, its derived duration ends it.
 	f = newOfferTableFixture(t)
 	e = f.peerEntry(id, "peer [cccccc]@ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff")
-	e.size = 65536 * 600 // a 10-minute total lifetime plus the resume window
+	e.size = 65536 * 600 // ten minutes at 64 KiB per second
 	if err := f.table.admit(e, f.now); err != nil {
 		t.Fatalf("admit: %v", err)
 	}
@@ -214,19 +214,21 @@ func TestOfferTableExpiry(t *testing.T) {
 		t.Fatalf("accept: %v", err)
 	}
 	f.advance(4 * time.Minute)
-	f.table.passedToReceiver(e.key, f.now)
-	f.advance(4 * time.Minute)
 	if _, ok := f.table.entryFor(offerTestB, id); !ok {
-		t.Fatal("the entry expired although a record passed within the resume window")
+		t.Fatal("the entry expired inside the resume window")
 	}
-	f.advance(2 * time.Minute)
+	if err := f.table.passedToReceiver(e.key, nil, f.now); err != nil {
+		t.Fatalf("passedToReceiver: %v", err)
+	}
+	f.advance(6*time.Minute + time.Second)
 	if _, ok := f.table.entryFor(offerTestB, id); ok {
-		t.Fatal("the entry outlived the resume window")
+		t.Fatal("the entry outlived its derived duration")
 	}
 
+	// A record that arrives after the derived duration ends the entry at once.
 	f = newOfferTableFixture(t)
 	e = f.peerEntry(id, "peer [cccccc]@ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff")
-	e.size = 65536 * 10 // a 10-second total lifetime plus the resume window
+	e.size = 65536 * 10 // ten seconds at 64 KiB per second
 	if err := f.table.admit(e, f.now); err != nil {
 		t.Fatalf("admit: %v", err)
 	}
@@ -234,10 +236,11 @@ func TestOfferTableExpiry(t *testing.T) {
 		t.Fatalf("accept: %v", err)
 	}
 	f.advance(5 * time.Minute)
-	f.table.passedToReceiver(e.key, f.now)
-	f.advance(20 * time.Second)
+	if err := f.table.passedToReceiver(e.key, nil, f.now); err == nil {
+		t.Fatal("a record past the derived duration did not end the entry")
+	}
 	if _, ok := f.table.entryFor(offerTestB, id); ok {
-		t.Fatal("the entry outlived its total lifetime")
+		t.Fatal("the entry survived a record past its derived duration")
 	}
 }
 
@@ -473,6 +476,75 @@ func TestOfferTableClaimReport(t *testing.T) {
 	}
 }
 
+// TestOfferTableAcceptedBySide checks the accepted-entry lookup a peer's
+// file-transfer connection uses, keyed by side and offer id alone.
+func TestOfferTableAcceptedBySide(t *testing.T) {
+	f := newOfferTableFixture(t)
+	id := "11111111-2222-4333-8444-555555555555"
+	e := f.peerEntry(id, "peer [cccccc]@"+testFingerprint)
+	if err := f.table.admit(e, f.now); err != nil {
+		t.Fatalf("admit: %v", err)
+	}
+	if _, ok := f.table.acceptedBySide(e.key.side, id); ok {
+		t.Fatal("an offered entry was returned as accepted")
+	}
+	if _, err := f.table.apply(e.key, acceptMsg(id), incoming, f.now); err != nil {
+		t.Fatalf("accept: %v", err)
+	}
+	got, ok := f.table.acceptedBySide(e.key.side, id)
+	if !ok || got.key != e.key || got.local != e.local {
+		t.Fatalf("acceptedBySide = %+v, %v", got, ok)
+	}
+	if _, ok := f.table.acceptedBySide(offerSide("other"), id); ok {
+		t.Fatal("acceptedBySide matched another side")
+	}
+}
+
+// TestOfferTableTransferRateFollowsBandwidth checks that an entry's derived
+// duration assumes the lower of 64 KiB/s and files.bandwidth.
+func TestOfferTableTransferRateFollowsBandwidth(t *testing.T) {
+	f := newOfferTableFixture(t)
+	if got := f.table.transferRate(); got != 65536 {
+		t.Fatalf("default rate = %v, want 65536", got)
+	}
+	f.table.bandwidth = func() float64 { return 1024 }
+	if got := f.table.transferRate(); got != 1024 {
+		t.Fatalf("rate at 1 KiB/s = %v, want 1024", got)
+	}
+	f.table.bandwidth = func() float64 { return 1 << 20 }
+	if got := f.table.transferRate(); got != 65536 {
+		t.Fatalf("rate above 64 KiB/s = %v, want 65536", got)
+	}
+	if durationForSize(200000, 1) <= durationForSize(200000, 65536) {
+		t.Fatal("a lower bandwidth did not lengthen the derived duration")
+	}
+}
+
+// TestOfferTableSetPathCoversLocalPair checks that a joined local transfer
+// records its path on both directions' entries.
+func TestOfferTableSetPathCoversLocalPair(t *testing.T) {
+	f := newOfferTableFixture(t)
+	id := "11111111-2222-4333-8444-555555555555"
+	out := f.localEntry(id, outgoing, offerTestA, offerTestB)
+	in := f.localEntry(id, incoming, offerTestB, offerTestA)
+	if err := f.table.admit(out, f.now); err != nil {
+		t.Fatalf("admit outgoing: %v", err)
+	}
+	if err := f.table.admit(in, f.now); err != nil {
+		t.Fatalf("admit incoming: %v", err)
+	}
+
+	f.table.setPath(out.key, "local")
+
+	f.table.mu.Lock()
+	gotOut := f.table.entries[out.key].path
+	gotIn := f.table.entries[in.key].path
+	f.table.mu.Unlock()
+	if gotOut != "local" || gotIn != "local" {
+		t.Fatalf("paths = %q and %q, want both local", gotOut, gotIn)
+	}
+}
+
 // TestOfferTableUniquePerSide checks that an offer id is unique for one peer
 // side across agents and directions, and stays so while its tombstone lives.
 func TestOfferTableUniquePerSide(t *testing.T) {
@@ -671,7 +743,7 @@ func TestOfferTableDurationBounds(t *testing.T) {
 	if got := durationFromMillis(uint64(math.MaxInt64)); got != maxDuration {
 		t.Fatalf("durationFromMillis(max) = %v, want the saturation", got)
 	}
-	if got := durationForSize(maxFileSize); got != maxDuration {
+	if got := durationForSize(maxFileSize, 65536); got != maxDuration {
 		t.Fatalf("durationForSize(2^53-1) = %v, want the saturation", got)
 	}
 	if got := saturatingAdd(maxDuration, 5*time.Minute); got != maxDuration {
@@ -709,7 +781,8 @@ func TestOfferTableDurationBounds(t *testing.T) {
 }
 
 // TestOfferTablePassedToReceiverRefreshesPair checks that a record toward the
-// receiving agent refreshes both entries of a local transfer.
+// receiving agent starts both entries of a local transfer, so their deadline is
+// the derived duration.
 func TestOfferTablePassedToReceiverRefreshesPair(t *testing.T) {
 	f := newOfferTableFixture(t)
 	id := "11111111-2222-4333-8444-555555555555"
@@ -726,13 +799,15 @@ func TestOfferTablePassedToReceiverRefreshesPair(t *testing.T) {
 		t.Fatalf("accept: %v", err)
 	}
 	f.advance(4 * time.Minute)
-	f.table.passedToReceiver(in.key, f.now)
+	if err := f.table.passedToReceiver(in.key, nil, f.now); err != nil {
+		t.Fatalf("passedToReceiver: %v", err)
+	}
 	f.advance(4 * time.Minute)
 	if _, ok := f.table.entryFor(offerTestA, id); !ok {
-		t.Fatal("the offering entry expired although a record passed within the resume window")
+		t.Fatal("the offering entry expired inside its derived duration")
 	}
 	if _, ok := f.table.entryFor(offerTestB, id); !ok {
-		t.Fatal("the receiving entry expired although a record passed within the resume window")
+		t.Fatal("the receiving entry expired inside its derived duration")
 	}
 }
 

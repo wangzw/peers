@@ -7,6 +7,10 @@ import (
 	"sync"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"github.com/wangzw/peers/internal/link"
 	"github.com/wangzw/peers/internal/pairing"
 	"github.com/wangzw/peers/pkg/peers/localpb"
 )
@@ -37,20 +41,28 @@ type offerKey struct {
 
 // offerEntry is one open offer.
 type offerEntry struct {
-	key            offerKey
-	local          AgentID
-	localAddress   string
-	accountKey     uint32 // the account share this offer is charged to
-	other          string // the other agent's unique address
-	delivery       string // "inline" or "channel"
-	size           uint64
-	name           string // the offered name's replacement form
-	mediaType      string // the offer's media type
-	state          string // "offered" or "accepted"
-	offeredAt      time.Time
-	acceptedAt     time.Time
+	key          offerKey
+	local        AgentID
+	localAddress string
+	accountKey   uint32 // the account share this offer is charged to
+	other        string // the other agent's unique address
+	delivery     string // "inline" or "channel"
+	size         uint64
+	name         string // the offered name's replacement form
+	mediaType    string // the offer's media type
+	state        string // "offered" or "accepted"
+	offeredAt    time.Time
+	acceptedAt   time.Time
+	// lastToReceiver is the latest progress of the transfer: the accept time, a
+	// record's arrival at the Broker, or the end of a wait for bandwidth tokens.
 	lastToReceiver time.Time
 	offersUntil    time.Time
+	// path is how the transfer's last file-transfer connection ran: "direct",
+	// "relayed" or "local"; empty before it joins and for an inline transfer.
+	path string
+	// end is closed when the entry ends, carrying the outcome, so a joined
+	// transfer ends with it.
+	end *transferEnd
 	// localTarget is the local agent an outgoing offer names, empty for a peer
 	// target; the target's own entry is admitted separately when it is local.
 	localTarget AgentID
@@ -133,6 +145,48 @@ type offerCapError struct{ cap offerCap }
 
 func (e *offerCapError) Error() string { return "offer cap reached: " + e.cap.String() }
 
+// transferEnd is closed when an entry ends, carrying the outcome a joined
+// transfer reads after the channel closes and how its stream must end.
+type transferEnd struct {
+	done    chan struct{}
+	outcome string
+	kind    transferEndKind
+	once    sync.Once
+}
+
+// transferEndKind tells a joined transfer how its stream ends.
+type transferEndKind uint8
+
+const (
+	// endLost ends the stream as connection_lost: a completed or failed
+	// transfer, an unregister, a discard, the Broker closing.
+	endLost transferEndKind = iota
+	// endCancelled ends the stream as Canceled.
+	endCancelled
+	// endExpired ends the stream as DeadlineExceeded.
+	endExpired
+)
+
+func (e *transferEnd) end(outcome string, kind transferEndKind) {
+	e.once.Do(func() {
+		e.outcome = outcome
+		e.kind = kind
+		close(e.done)
+	})
+}
+
+// status returns the status a joined stream ends with after the entry ended.
+func (e *transferEnd) status() error {
+	switch e.kind {
+	case endCancelled:
+		return status.Error(codes.Canceled, "the offer was cancelled")
+	case endExpired:
+		return status.Error(codes.DeadlineExceeded, "the offer expired")
+	default:
+		return toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_CONNECTION_LOST, "the offer ended (%s)", e.outcome))
+	}
+}
+
 // offerRuleError names the member a message broke against the offer table.
 type offerRuleError struct{ member string }
 
@@ -199,6 +253,14 @@ func (s offerSettings) offerLifetime() time.Duration {
 	return v.Duration
 }
 
+func (s offerSettings) bandwidth() float64 {
+	v, err := s.cfg.Get("files.bandwidth")
+	if err != nil || v.Int <= 0 {
+		return fileBandwidthDefault
+	}
+	return float64(v.Int)
+}
+
 // finishedTransfer is one ended entry's run log line, recorded under the lock
 // and written after it is released.
 type finishedTransfer struct {
@@ -230,6 +292,7 @@ type offerTable struct {
 	now           func() time.Time
 	resumeWindow  func() time.Duration
 	offerLifetime func() time.Duration
+	bandwidth     func() float64
 	log           *slog.Logger
 	pathOf        func(offerSide) string
 	retention     func() time.Duration
@@ -294,7 +357,7 @@ func (t *offerTable) admitPair(out, in offerEntry, now time.Time) error {
 	if err == nil {
 		if err = t.admitLocked(in, now); err != nil {
 			if entry, ok := t.entries[out.key]; ok {
-				t.endOneLocked(entry, now)
+				t.endOneLocked(entry, "cancelled", endLost, now)
 			}
 		}
 	}
@@ -331,6 +394,9 @@ func (t *offerTable) admitLocked(e offerEntry, now time.Time) error {
 	}
 	if e.offeredAt.IsZero() {
 		e.offeredAt = now
+	}
+	if e.end == nil {
+		e.end = newTransferEnd()
 	}
 	entry := e
 	t.entries[entry.key] = &entry
@@ -498,7 +564,7 @@ func (t *offerTable) prepareAnswer(local AgentID, offerID, other string, m *loca
 			}
 			entry.answerMsgID = msgID
 			entry.answerKind = answerKindName(m)
-			finish = t.endFinalLocked(entry, "declined", k.Decline.GetReason(), 0, now)
+			finish = t.endFinalLocked(entry, "declined", k.Decline.GetReason(), 0, now, endLost)
 			t.reservePendingLocked(pre, paired)
 		case *localpb.FileMessage_Result:
 			pre = snapshotEntry(entry)
@@ -507,7 +573,7 @@ func (t *offerTable) prepareAnswer(local AgentID, offerID, other string, m *loca
 			}
 			entry.answerMsgID = msgID
 			entry.answerKind = answerKindName(m)
-			finish = t.endFinalLocked(entry, k.Result.GetOutcome(), k.Result.GetReason(), k.Result.GetBytes(), now)
+			finish = t.endFinalLocked(entry, k.Result.GetOutcome(), k.Result.GetReason(), k.Result.GetBytes(), now, resultEndKind(k.Result.GetOutcome()))
 			t.reservePendingLocked(pre, paired)
 		case *localpb.FileMessage_Content:
 			// Content changes no state and records no answer, so it never
@@ -604,6 +670,14 @@ func (t *offerTable) restoreLocked(pre *offerEntry, msgID, kind string) {
 			return
 		}
 		*entry = *pre
+		// An accept moved this entry without ending it, so a Transfer stream that
+		// joined during the failed hand-off still watches the old transfer end.
+		// Close that end as lost before installing a fresh one, so the joined stream
+		// ends with the rollback instead of outliving its entry.
+		if entry.end != nil {
+			entry.end.end("the answer was not delivered", endLost)
+		}
+		entry.end = newTransferEnd()
 		return
 	}
 	// Only a decline or a result ends its own entry, so only they may be
@@ -618,10 +692,16 @@ func (t *offerTable) restoreLocked(pre *offerEntry, msgID, kind string) {
 	}
 	t.dropTombstoneLocked(tomb)
 	e := *pre
+	e.end = newTransferEnd()
 	t.entries[e.key] = &e
 	rec := &offerRecord{entry: &e}
 	t.linkLocalLocked(e.local, e.key.offerID, rec)
 	t.linkSideLocked(e.key.side, e.key.offerID, rec)
+}
+
+// newTransferEnd returns a transfer end no one has closed.
+func newTransferEnd() *transferEnd {
+	return &transferEnd{done: make(chan struct{})}
 }
 
 // validateAnswerLocked checks an answer's state and members against the entry.
@@ -754,20 +834,161 @@ func (t *offerTable) claimReport(local AgentID, offerID, kind string) (*offerEnt
 	return snap, snap != nil
 }
 
-// passedToReceiver records that a record passed toward the receiving agent,
-// resetting the resume clock of both entries of a local transfer.
-func (t *offerTable) passedToReceiver(k offerKey, now time.Time) {
+// acceptedBySide returns the accepted entry a peer's side holds for offerID.
+func (t *offerTable) acceptedBySide(side offerSide, offerID string) (*offerEntry, bool) {
 	t.mu.Lock()
 	var finished []finishedTransfer
-	t.expireLocked(now, &finished)
-	if entry, ok := t.entries[k]; ok {
-		entry.lastToReceiver = now
-		if paired := t.pairedLocalLocked(entry); paired != nil {
-			paired.lastToReceiver = now
+	t.expireLocked(t.now(), &finished)
+	var snap *offerEntry
+	for _, rec := range t.bySide[side][offerID] {
+		if rec.entry != nil && rec.entry.state == offerStateAccepted {
+			snap = snapshotEntry(rec.entry)
+			break
 		}
 	}
 	t.mu.Unlock()
 	t.logAll(finished)
+	return snap, snap != nil
+}
+
+// setPath records how a joined transfer runs on the entry and, for a local
+// transfer, on its paired entry.
+func (t *offerTable) setPath(k offerKey, path string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	entry, ok := t.entries[k]
+	if !ok {
+		return
+	}
+	entry.path = path
+	if paired := t.pairedLocalLocked(entry); paired != nil {
+		paired.path = path
+	}
+}
+
+// deadlineOf returns when k's entry ends by its own clocks.
+func (t *offerTable) deadlineOf(k offerKey) (time.Time, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	entry, ok := t.entries[k]
+	if !ok {
+		return time.Time{}, false
+	}
+	return t.deadlineLocked(entry), true
+}
+
+// expireAt ends k's entry when its deadline has passed, at the timer's call.
+func (t *offerTable) expireAt(k offerKey, now time.Time) {
+	t.mu.Lock()
+	var finished []finishedTransfer
+	if entry, ok := t.entries[k]; ok && !now.Before(t.deadlineLocked(entry)) {
+		t.endLocked(entry, "expired", "expired", 0, now, &finished, endExpired)
+	}
+	t.mu.Unlock()
+	t.logAll(finished)
+}
+
+// passedToReceiver records that a token-presenting record reached the Broker
+// toward the receiving agent.
+func (t *offerTable) passedToReceiver(k offerKey, end *transferEnd, now time.Time) error {
+	return t.recordArrival([]offerKey{k}, end, now)
+}
+
+// recordArrival judges a record that reached the Broker against the deadline in
+// force at its arrival for each named entry and its local pair, extending the
+// progress of an entry still inside its deadline and ending one past it, so a
+// late record in either direction never revives an entry. When every named entry
+// is gone it returns the status that ended it, so the call does not race the
+// watcher that ends the stream. It touches only the named entries, so the
+// per-record work does not grow with the table.
+func (t *offerTable) recordArrival(keys []offerKey, end *transferEnd, now time.Time) error {
+	t.mu.Lock()
+	var finished []finishedTransfer
+	seen := make(map[offerKey]bool, len(keys)*2)
+	var ended *transferEnd
+	present := 0
+	consider := func(k offerKey) {
+		if seen[k] {
+			return
+		}
+		seen[k] = true
+		entry, ok := t.entries[k]
+		if !ok {
+			return
+		}
+		present++
+		// Judge the record against the deadline in force at its arrival, before its
+		// own arrival extends that deadline, so marking it started never makes it
+		// late.
+		if now.Before(t.deadlineLocked(entry)) {
+			t.extendProgressLocked(entry, now)
+			return
+		}
+		ended = entry.end
+		t.endLocked(entry, "expired", "expired", 0, now, &finished, endExpired)
+	}
+	for _, k := range keys {
+		consider(k)
+		if entry, ok := t.entries[k]; ok {
+			if paired := t.pairedLocalLocked(entry); paired != nil {
+				consider(paired.key)
+			}
+		}
+	}
+	t.mu.Unlock()
+	t.logAll(finished)
+	if ended != nil {
+		return ended.status()
+	}
+	if present == 0 {
+		if end != nil {
+			return end.status()
+		}
+		return toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_CONNECTION_LOST, "the offer ended"))
+	}
+	return nil
+}
+
+// recordProgress extends the progress clock of each named entry and its local
+// pair to at, so a wait for bandwidth ending keeps the progress bound from firing.
+func (t *offerTable) recordProgress(keys []offerKey, at time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, k := range keys {
+		entry, ok := t.entries[k]
+		if !ok {
+			continue
+		}
+		t.extendProgressLocked(entry, at)
+		if paired := t.pairedLocalLocked(entry); paired != nil {
+			t.extendProgressLocked(paired, at)
+		}
+	}
+}
+
+// setProgress sets each named entry's progress clock to at, forward or back, for
+// a wait for bandwidth that ended early, so the clock does not stay at the
+// planned end.
+func (t *offerTable) setProgress(keys []offerKey, at time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, k := range keys {
+		entry, ok := t.entries[k]
+		if !ok {
+			continue
+		}
+		entry.lastToReceiver = at
+		if paired := t.pairedLocalLocked(entry); paired != nil {
+			paired.lastToReceiver = at
+		}
+	}
+}
+
+// extendProgressLocked moves entry's progress clock forward to at, never back.
+func (t *offerTable) extendProgressLocked(entry *offerEntry, at time.Time) {
+	if entry.lastToReceiver.Before(at) {
+		entry.lastToReceiver = at
+	}
 }
 
 // endAgent ends every entry of local, keeping a tombstone for each; a local
@@ -777,7 +998,7 @@ func (t *offerTable) endAgent(local AgentID, now time.Time) {
 	var finished []finishedTransfer
 	t.expireLocked(now, &finished)
 	for _, entry := range t.entriesOfLocalLocked(local) {
-		t.endLocked(entry, "cancelled", "cancelled", 0, now, &finished)
+		t.endLocked(entry, "cancelled", "cancelled", 0, now, &finished, endLost)
 	}
 	t.mu.Unlock()
 	t.logAll(finished)
@@ -793,9 +1014,9 @@ func (t *offerTable) discard(k offerKey, now time.Time) {
 		return
 	}
 	paired := t.pairedLocalLocked(entry)
-	t.endOneLocked(entry, now)
+	t.endOneLocked(entry, "cancelled", endLost, now)
 	if paired != nil {
-		t.endOneLocked(paired, now)
+		t.endOneLocked(paired, "cancelled", endLost, now)
 	}
 }
 
@@ -817,21 +1038,63 @@ func (t *offerTable) expireLocked(now time.Time, finished *[]finishedTransfer) {
 		if now.Before(t.deadlineLocked(entry)) {
 			continue
 		}
-		t.endLocked(entry, "expired", "expired", 0, now, finished)
+		t.endLocked(entry, "expired", "expired", 0, now, finished, endExpired)
 	}
 }
 
-// deadlineLocked returns when entry ends by its own clocks.
+// deadlineLocked returns when entry ends, the earlier of its total and progress
+// bounds. The total bound is the accept time, the time the bytes the Broker's
+// meter charges for the transfer take at the transfer rate, and one resume window
+// as margin. The progress bound is one resume window after the entry's latest
+// progress, which a record's arrival and the end of a wait for bandwidth extend,
+// so a low files.bandwidth slows a transfer without ending it while it keeps
+// progressing.
 func (t *offerTable) deadlineLocked(entry *offerEntry) time.Time {
 	if entry.state == offerStateOffered {
 		return entry.offersUntil
 	}
-	resume := entry.lastToReceiver.Add(t.resumeWindow())
-	total := entry.acceptedAt.Add(saturatingAdd(durationForSize(entry.size), t.resumeWindow()))
-	if total.Before(resume) {
-		return total
+	total := entry.acceptedAt.Add(saturatingAdd(durationForSize(forwardedBytes(entry.size), t.transferRate()), t.resumeWindow()))
+	progress := entry.lastToReceiver.Add(t.resumeWindow())
+	if progress.Before(total) {
+		return progress
 	}
-	return resume
+	return total
+}
+
+const (
+	// senderDataCapExtra is how much file data the sender may carry beyond twice
+	// the size: the record rules cap a transfer at 2*size + 64 MiB of file data.
+	senderDataCapExtra = 64 << 20
+	// maxTransferConnections is the first connection and its at most 16 resumes.
+	maxTransferConnections = 17
+)
+
+// forwardedBytes returns an upper bound of the bytes the Broker's meter charges
+// for a transfer of size over its whole life. The meter charges each record
+// toward the receiving agent its length or 64 KiB, whichever is larger, so a data
+// record costs up to link.MaxDataRecord (64 KiB plus 512 bytes). The sender's
+// record rules cap the transfer at 2*size + 64 MiB of file data, and it may open
+// at most 17 connections, each carrying a Start and an End charged at the 64 KiB
+// minimum, so a low-bandwidth resume is never ended by the total bound before the
+// sender's own caps do.
+func forwardedBytes(size uint64) uint64 {
+	data := 2*size + senderDataCapExtra
+	dataRecords := (data + 65535) / 65536
+	dataBytes := dataRecords * uint64(link.MaxDataRecord)
+	control := uint64(maxTransferConnections) * 2 * fileToReceiverMin
+	return dataBytes + control
+}
+
+// transferRate returns the lower of 64 KiB per second and files.bandwidth, the
+// rate an accepted entry's derived duration assumes.
+func (t *offerTable) transferRate() float64 {
+	rate := float64(65536)
+	if t.bandwidth != nil {
+		if v := t.bandwidth(); v > 0 && v < rate {
+			rate = v
+		}
+	}
+	return rate
 }
 
 // maxDuration is the largest time.Duration; derived durations saturate there.
@@ -845,10 +1108,18 @@ func durationFromMillis(ms uint64) time.Duration {
 	return time.Duration(ms) * time.Millisecond
 }
 
-// durationForSize returns the minimum time a file of size takes at 64 KiB per
-// second, saturating at maxDuration.
-func durationForSize(size uint64) time.Duration {
-	ns := float64(size) / 65536 * float64(time.Second)
+// durationForSize returns the minimum time a file of size takes at rate bytes
+// per second, counting at least one record's minimum charge so a tiny file is
+// not given a zero-length transfer, and saturating at maxDuration.
+func durationForSize(size uint64, rate float64) time.Duration {
+	if rate <= 0 {
+		rate = 65536
+	}
+	effective := float64(size)
+	if effective < fileToReceiverMin {
+		effective = fileToReceiverMin
+	}
+	ns := effective / rate * float64(time.Second)
 	if ns >= float64(maxDuration) {
 		return maxDuration
 	}
@@ -878,33 +1149,49 @@ func (t *offerTable) mirrorAcceptedLocked(entry *offerEntry, now time.Time) {
 
 // endLocked ends entry with a tombstone, ends the paired entry of a local
 // transfer, and records one run log line.
-func (t *offerTable) endLocked(entry *offerEntry, outcome, reason string, bytes uint64, now time.Time, finished *[]finishedTransfer) {
-	if f := t.endFinalLocked(entry, outcome, reason, bytes, now); f != nil {
+func (t *offerTable) endLocked(entry *offerEntry, outcome, reason string, bytes uint64, now time.Time, finished *[]finishedTransfer, kind transferEndKind) {
+	if f := t.endFinalLocked(entry, outcome, reason, bytes, now, kind); f != nil {
 		*finished = append(*finished, *f)
+	}
+}
+
+// resultEndKind maps a result's outcome to how a joined stream ends.
+func resultEndKind(outcome string) transferEndKind {
+	switch outcome {
+	case "cancelled":
+		return endCancelled
+	case "expired":
+		return endExpired
+	default:
+		return endLost
 	}
 }
 
 // endFinalLocked ends entry and its local pair and returns the run log record,
 // without recording it; the caller writes it once the end is final.
-func (t *offerTable) endFinalLocked(entry *offerEntry, outcome, reason string, bytes uint64, now time.Time) *finishedTransfer {
+func (t *offerTable) endFinalLocked(entry *offerEntry, outcome, reason string, bytes uint64, now time.Time, kind transferEndKind) *finishedTransfer {
 	if _, ok := t.entries[entry.key]; !ok {
 		return nil
 	}
 	paired := t.pairedLocalLocked(entry)
-	t.endOneLocked(entry, now)
+	t.endOneLocked(entry, outcome, kind, now)
 	if paired != nil {
 		paired.answerMsgID = entry.answerMsgID
 		paired.answerKind = entry.answerKind
-		t.endOneLocked(paired, now)
+		t.endOneLocked(paired, outcome, kind, now)
 	}
 	f := t.finishRecord(entry, outcome, reason, bytes, now)
 	return &f
 }
 
-// endOneLocked removes one entry and records its tombstone.
-func (t *offerTable) endOneLocked(entry *offerEntry, now time.Time) {
+// endOneLocked removes one entry, records its tombstone and ends its joined
+// transfer with outcome and kind.
+func (t *offerTable) endOneLocked(entry *offerEntry, outcome string, kind transferEndKind, now time.Time) {
 	if _, ok := t.entries[entry.key]; !ok {
 		return
+	}
+	if entry.end != nil {
+		entry.end.end(outcome, kind)
 	}
 	delete(t.entries, entry.key)
 	t.unlinkLocalLocked(entry.local, entry.key.offerID, entry)

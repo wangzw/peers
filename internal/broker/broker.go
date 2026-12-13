@@ -156,6 +156,7 @@ func New(deps Deps) (*Broker, error) {
 	}
 	offerCfg := offerSettings{cfg: deps.Config}
 	b.offers = newOfferTable(func() time.Time { return b.deps.Clock.Now() }, offerCfg.resumeWindow, offerCfg.offerLifetime, deps.Logger, b.offerPath)
+	b.offers.bandwidth = offerCfg.bandwidth
 	b.onUnregister(func(id AgentID) { b.offers.endAgent(id, b.deps.Clock.Now()) })
 	// The policy stays empty until the configuration component starts it after
 	// Load, which resolves the list and subscribes to later changes. New itself
