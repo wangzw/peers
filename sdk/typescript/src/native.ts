@@ -18,7 +18,88 @@ export interface PeerCredentials {
   version?: number;
 }
 
-/** The functions the addon exports. */
+/**
+ * The addon's file functions, which the file-transfer engine uses. Each runs
+ * synchronously; a descriptor a function returns is close-on-exec, and a
+ * failure throws an `Error` whose `code` is the POSIX errno name.
+ */
+export interface FileFunctions {
+  /** Creates `name` in the directory `dirFd` exclusively with mode 0600 and returns its descriptor. */
+  openatCreate(dirFd: number, name: string): number;
+  /**
+   * Opens `name` in the directory `dirFd` as a directory without following a
+   * link at the last component, creating it with mode 0700 first when `create`
+   * is true and it is absent.
+   */
+  openDirNoFollow(dirFd: number, name: string, create: boolean): number;
+  /** Returns the exact bytes of the path of the file the descriptor names. */
+  descriptorPath(fd: number): Buffer;
+  /** Links `from` to `to` in the directory `dirFd` without following a link and never replacing. */
+  linkatNoReplace(dirFd: number, from: string, to: string): void;
+  /** Removes the regular file `name` in the directory `dirFd`. */
+  unlinkat(dirFd: number, name: string | Uint8Array): void;
+  /** Renames `from` to `to` in the directory `dirFd`, never replacing an existing name. */
+  renameNoReplace(dirFd: number, from: string, to: string): void;
+  /** Returns the file system type of `fd`: a number on Linux, a string on macOS. */
+  fstatfsType(fd: number): number | string;
+  /**
+   * Allocates disk blocks for `length` bytes from `offset` of `fd`. On macOS
+   * the offset is not passed to the system, which allocates from the file's
+   * physical end.
+   */
+  fallocate(fd: number, offset: number, length: number): void;
+  /** Locks `fd`, returning false when a non-blocking lock is held elsewhere. */
+  flock(fd: number, exclusive: boolean, nonBlocking: boolean): boolean;
+  /**
+   * Reports whether the directory `fd` names lets another principal write, add
+   * or delete entries. `ownerUid` is the directory owner's uid, which macOS maps
+   * to the owner's UUID to recognize the owner's own entry.
+   */
+  aclGrantsOthersWrite(fd: number, ownerUid: number): boolean;
+  /**
+   * Runs the same check with `mapUid` standing in for the uid-to-UUID mapping, so
+   * a test can make the mapping fail: it returns the owner's 16-byte UUID, or a
+   * non-zero errno the check turns into the system error text. The engine calls
+   * `aclGrantsOthersWrite`.
+   */
+  aclGrantsOthersWriteWith(
+    fd: number,
+    ownerUid: number,
+    mapUid: (uid: number) => Buffer | number,
+  ): boolean;
+  /**
+   * Reports whether an ACL entry refuses the directory: an allow entry whose
+   * 16-byte principal qualifier is neither the owner's UUID nor the well-known
+   * owner or nobody principal, granting a right in ruling 37's write set.
+   */
+  aclEntryRefuses(allow: boolean, qualifier: Buffer, owner: Buffer, rights: number): boolean;
+  /** Returns the exact bytes of the account name of `uid`, empty when the lookup fails. */
+  getpwuidName(uid: number): Buffer;
+  /** Stats `name` in `dirFd` without following a link, returning its device, inode and mode. */
+  fstatatNoFollow(
+    dirFd: number,
+    name: string | Uint8Array,
+  ): { dev: bigint; ino: bigint; mode: number };
+  /** Reports whether the volume holding the directory descriptor is case-sensitive. */
+  isCaseSensitive(fd: number): boolean;
+  /** Opens the regular file `name` in `dirFd` read-only, without following a link. */
+  openatRead(dirFd: number, name: string | Uint8Array): number;
+  /** Lists the directory's entries with their status, without following links. */
+  listDir(dirFd: number): {
+    name: Buffer;
+    dev: bigint;
+    ino: bigint;
+    mode: number;
+    size: bigint;
+    blocks: bigint;
+  }[];
+  /** Returns the bytes `fstatfs` reports available to an ordinary writer on the descriptor's volume. */
+  statfsAvailable(fd: number): number;
+  /** Returns the C library's text for an errno. */
+  strerror(errno: number): string;
+}
+
+/** The connection functions the addon exports. */
 export interface NativeAddon {
   /**
    * Connects `path` within `timeoutMs`, then calls `callback` with the peer's
@@ -101,11 +182,52 @@ function glibcVersion(): string | undefined {
   }
 }
 
-const addon: NativeAddon = loadNative({
+/**
+ * Returns `addon`'s file functions, or undefined when the addon lacks any of
+ * them, as an addon built by an earlier release does.
+ */
+export function fileFunctions(addon: Partial<FileFunctions>): FileFunctions | undefined {
+  const functions: Partial<FileFunctions> = {
+    openatCreate: addon.openatCreate,
+    openDirNoFollow: addon.openDirNoFollow,
+    descriptorPath: addon.descriptorPath,
+    linkatNoReplace: addon.linkatNoReplace,
+    unlinkat: addon.unlinkat,
+    renameNoReplace: addon.renameNoReplace,
+    fstatfsType: addon.fstatfsType,
+    fallocate: addon.fallocate,
+    flock: addon.flock,
+    aclGrantsOthersWrite: addon.aclGrantsOthersWrite,
+    aclGrantsOthersWriteWith: addon.aclGrantsOthersWriteWith,
+    aclEntryRefuses: addon.aclEntryRefuses,
+    getpwuidName: addon.getpwuidName,
+    fstatatNoFollow: addon.fstatatNoFollow,
+    isCaseSensitive: addon.isCaseSensitive,
+    openatRead: addon.openatRead,
+    listDir: addon.listDir,
+    statfsAvailable: addon.statfsAvailable,
+    strerror: addon.strerror,
+  };
+  for (const value of Object.values(functions)) {
+    if (typeof value !== "function") {
+      return undefined;
+    }
+  }
+  return addon as FileFunctions;
+}
+
+const addon = loadNative({
   platform: process.platform,
   arch: process.arch,
   glibcVersion: process.platform === "linux" ? glibcVersion() : undefined,
-});
+}) as NativeAddon & Partial<FileFunctions>;
+
+/**
+ * The loaded addon's file functions, or undefined when this installation's
+ * addon lacks them. The file-transfer engine reports an unavailable
+ * installation from this value.
+ */
+export const nativeFileFunctions: FileFunctions | undefined = fileFunctions(addon);
 
 /**
  * Connects a Unix socket at `path` within `timeoutMs` and resolves with the
