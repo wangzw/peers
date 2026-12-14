@@ -487,6 +487,15 @@ func covdataTextfmt(inputs []string) (string, error) {
 		if msg == "" {
 			msg = err.Error()
 		}
+		// covdata reports a counter-count disagreement between two counter
+		// files as "merging counters: len(dst)=X len(src)=Y", which names no
+		// function or file. Recover the detail from the data files so the
+		// failure states its cause instead of leaving an operator to guess.
+		if strings.Contains(msg, "merging counters") {
+			if detail := explainCounterConflict(inputs); detail != nil {
+				return "", detail
+			}
+		}
 		return "", fmt.Errorf("go tool covdata textfmt: %q", msg)
 	}
 	data, err := os.ReadFile(name)
