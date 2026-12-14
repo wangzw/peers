@@ -115,6 +115,7 @@ function euid(): number {
 describe("openSource", () => {
   it("describes a regular file in the offer", async () => {
     const dir = workDir();
+    const realDir = realpathSync(dir);
     const file = join(dir, "a.txt");
     const content = Buffer.from("hello world\n");
     writeFileSync(file, content);
@@ -131,7 +132,7 @@ describe("openSource", () => {
       const offer = source.offer();
       const status = statSync(file, { bigint: true });
       expect(offer.path).toBe(file);
-      expect(offer.realPath).toBe(file);
+      expect(offer.realPath).toBe(join(realDir, "a.txt"));
       expect(offer.name).toBe("a.txt");
       expect(offer.pathType).toBe("file");
       expect(offer.size).toBe(BigInt(content.length));
@@ -177,6 +178,7 @@ describe("openSource", () => {
 
   it("keeps the given path of a symbolic link and the resolved real path", async () => {
     const dir = workDir();
+    const realDir = realpathSync(dir);
     const target = join(dir, "target.bin");
     writeFileSync(target, "data");
     const link = join(dir, "link.bin");
@@ -191,7 +193,7 @@ describe("openSource", () => {
       await source.hash();
       const offer = source.offer();
       expect(offer.path).toBe(link);
-      expect(offer.realPath).toBe(target);
+      expect(offer.realPath).toBe(join(realDir, "target.bin"));
       expect(offer.pathType).toBe("symlink");
       expect(offer.name).toBe("link.bin");
       expect(offer.mediaType).toBe("application/octet-stream");
@@ -206,7 +208,8 @@ describe("openSource", () => {
       return;
     }
     const dir = workDir();
-    const raw = Buffer.concat([Buffer.from(dir + "/"), Buffer.from([0xff])]);
+    const realDir = realpathSync(dir);
+    const raw = Buffer.concat([Buffer.from(realDir + "/"), Buffer.from([0xff])]);
     writeFileSync(raw, "data");
     const link = join(dir, "link");
     symlinkSync(raw, link);
@@ -672,6 +675,7 @@ describe("openSource", () => {
 
   it("refuses a file under a never-send entry and reports it", async () => {
     const dir = workDir();
+    const realDir = realpathSync(dir);
     const secret = join(dir, "secret");
     mkdirSync(secret);
     const file = join(secret, "id");
@@ -686,11 +690,14 @@ describe("openSource", () => {
       }),
     );
     expect(error.text).toContain(`is under the never-send entry ${JSON.stringify(secret)}`);
-    expect(log.reports).toEqual([{ kind: AuditEventKind.FILE_SEND_REFUSED, detail: file }]);
+    expect(log.reports).toEqual([
+      { kind: AuditEventKind.FILE_SEND_REFUSED, detail: join(realDir, "secret", "id") },
+    ]);
   });
 
   it("refuses a file reached through a symbolic link into a never-send entry", async () => {
     const dir = workDir();
+    const realDir = realpathSync(dir);
     const secret = join(dir, "secret");
     mkdirSync(secret);
     const file = join(secret, "id");
@@ -707,11 +714,12 @@ describe("openSource", () => {
       }),
     );
     expect(error.text).toContain("is under the never-send entry");
-    expect(log.reports[0]?.detail).toBe(file);
+    expect(log.reports[0]?.detail).toBe(join(realDir, "secret", "id"));
   });
 
   it("refuses a file with another hard link under a never-send entry", async () => {
     const dir = workDir();
+    const realDir = realpathSync(dir);
     const secret = join(dir, "secret");
     mkdirSync(secret);
     const file = join(secret, "id");
@@ -728,7 +736,7 @@ describe("openSource", () => {
       }),
     );
     expect(error.text).toBe(
-      `${JSON.stringify(file)} is under the never-send entry ${JSON.stringify(secret)}`,
+      `${JSON.stringify(join(realDir, "secret", "id"))} is under the never-send entry ${JSON.stringify(secret)}`,
     );
   });
 
