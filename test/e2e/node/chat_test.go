@@ -163,6 +163,41 @@ func TestChatTerminal(t *testing.T) {
 	}
 }
 
+// TestChatTerminalEnter checks that WriteEnter sends a carriage return, the
+// byte a terminal's Enter key sends.
+func TestChatTerminalEnter(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("pseudo-terminals are only available on Linux")
+	}
+	script := writeChatScript(t, "stty raw -echo\nprintf 'READY\r\n'\nhead -c 3 | od -An -tx1\n")
+
+	proc, err := StartChat(chatTestEnv(t), ChatCommand{Path: script}, ChatSpec{Terminal: true})
+	if err != nil {
+		t.Fatalf("starting the stand-in on a terminal: %v", err)
+	}
+	defer proc.Kill()
+
+	if _, err := proc.WaitLine(5*time.Second, func(line string) bool { return strings.Contains(line, "READY") }); err != nil {
+		t.Fatalf("the stand-in did not enter raw mode: %v", err)
+	}
+	if err := proc.WriteEnter("hi"); err != nil {
+		t.Fatalf("writing a terminal line: %v", err)
+	}
+	line, err := proc.WaitLine(5*time.Second, func(line string) bool { return strings.Contains(line, "68 69 0d") })
+	if err != nil {
+		t.Fatalf("the stand-in did not receive the carriage return: %v", err)
+	}
+	if strings.TrimSpace(line) != "68 69 0d" {
+		t.Fatalf("bytes = %q, want 68 69 0d", line)
+	}
+	if err := proc.CloseInput(); err != nil {
+		t.Fatalf("closing standard input: %v", err)
+	}
+	if _, _, err := proc.Wait(5 * time.Second); err != nil {
+		t.Fatalf("waiting for the exit: %v", err)
+	}
+}
+
 // TestChatCloseInputAfterExit checks that an end of file sent to a terminal
 // whose command has exited and closed it is not a failure.
 func TestChatCloseInputAfterExit(t *testing.T) {
