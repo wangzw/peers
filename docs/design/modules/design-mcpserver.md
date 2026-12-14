@@ -548,4 +548,4 @@ A new agent program served through MCP becomes a new value of `--agent-type`. An
 | opencode subagent calls acting as the root session | Implemented | `internal/mcpserver/opencode.go` `opencodeSpec` (`actingIdentity`); `internal/mcpserver/callidentity.go` `callIdentity.middleware` |
 | opencode synthetic delivery writer | Implemented | `internal/mcpserver/opencodesynthetic.go` `newOpencodeHTTPClient`, `newSyntheticWriter`, `syntheticWriter.Write`, `syntheticID`, `syntheticLabel`, `opencodeUnauthorizedRemedy` |
 | `--agent-type opencode` | Implemented | `internal/mcpserver/agenttype.go` `agentTypeSpecs`; `cmd/peers/mcp_cmd.go` `mcpCmd` |
-| File-transfer tools, notices and the instruction point | Not implemented | — |
+| File-transfer tools, notices and the instruction point | Implemented | `internal/mcpserver/tools.go`, `handlers_files.go`, `instructions.go`, `registration.go`, `run.go` `Options.NeverSend`, `cmd/peers/mcp_cmd.go` |
