@@ -109,3 +109,8 @@
 ./test/e2e/system TestREQUpdate009_StoppedUserServiceRunsNewDefinitionWhenStarted
 ./test/e2e/system TestREQUpdate003_SessionHintOncePerSession
 ./test/e2e/system TestREQUpdate004_RefusedUpdateChangesNothing
+
+# The 12 GiB transfer writes and preallocates the whole file on the receiving
+# volume, so it needs about 12 GiB of free disk space and runs long enough to
+# disturb the gate's budget.
+./test/e2e TestREQFileTransfer062_TwelveGiB

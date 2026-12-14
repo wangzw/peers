@@ -42,6 +42,15 @@
 # go test -tags e2e -count=1 -json -p 4 -parallel 4 -run of that test on the
 # same aarch64 Linux host.
 #
+# The file-receiving unit added 34 lines on that same aarch64 Linux host with
+# 128 CPUs: 28 host tests from three go test -tags e2e -count=1 -p 4 -parallel
+# 4 -json runs of their own -run selections, the two system tests and
+# TestChatTerminalEnter from their own runs, and their three serial marks.
+# TestREQFileTransfer062_TwelveGiB carries one make e2e duration on that
+# 128-core host, 247.83 s, which includes hashing the all-zero source,
+# writing and preallocating 12 GiB on the receiving volume and verifying the
+# received file's digest, so it depends on that host's cores and disk.
+#
 # relay-reg: tests 37, skipped 0, CI fixed 6.53s
 # relay-reg-b: tests 53, skipped 0, CI fixed 8.18s
 # relay-reg-c: tests 1, skipped 0, CI fixed 5.12s
@@ -206,6 +215,9 @@ github.com/wangzw/peers/test/e2e TestREQFileTransfer020_SenderFilter 11.37
 github.com/wangzw/peers/test/e2e TestREQFileTransfer021_AcceptFromDefault 3.46
 github.com/wangzw/peers/test/e2e TestREQFileTransfer023_AcceptReturnsDirectory 4.58
 github.com/wangzw/peers/test/e2e TestREQFileTransfer024_DeclineWithNote 4.51
+github.com/wangzw/peers/test/e2e TestREQFileTransfer031_Publication 5.02
+github.com/wangzw/peers/test/e2e TestREQFileTransfer034_DeliveryPaths 3.23
+github.com/wangzw/peers/test/e2e TestREQFileTransfer036_SameBroker 2.83
 github.com/wangzw/peers/test/e2e TestREQFileTransfer046_ReceivingDirectory 6.36
 github.com/wangzw/peers/test/e2e TestREQFileTransfer047_SymlinkedWorkdir 4.57
 github.com/wangzw/peers/test/e2e TestREQFileTransfer048_ReceivingDirectoryRefusals 4.50
@@ -213,13 +225,16 @@ github.com/wangzw/peers/test/e2e TestREQFileTransfer049_NoWriteDirs 4.58
 github.com/wangzw/peers/test/e2e TestREQFileTransfer050_NoWriteDirsDefault 0.35
 github.com/wangzw/peers/test/e2e TestREQFileTransfer051_RandomNames 4.58
 github.com/wangzw/peers/test/e2e TestREQFileTransfer052_Mode 4.58
-github.com/wangzw/peers/test/e2e TestREQFileTransfer053_NoticeFromName 4.52
+github.com/wangzw/peers/test/e2e TestREQFileTransfer053_NoticeFromName 3.18
 github.com/wangzw/peers/test/e2e TestREQFileTransfer054_NoticeEscapes 4.36
-github.com/wangzw/peers/test/e2e TestREQFileTransfer055_OfferNotice 4.51
+github.com/wangzw/peers/test/e2e TestREQFileTransfer055_OfferNotice 3.10
 github.com/wangzw/peers/test/e2e TestREQFileTransfer056_ReceivedNotice 4.59
 github.com/wangzw/peers/test/e2e TestREQFileTransfer057_SenderNotices 4.50
 github.com/wangzw/peers/test/e2e TestREQFileTransfer058_NoLocalPath 4.12
+github.com/wangzw/peers/test/e2e TestREQFileTransfer062_TwelveGiB 247.83
 github.com/wangzw/peers/test/e2e TestREQFileTransfer070_ToolParameters 2.74
+github.com/wangzw/peers/test/e2e TestREQFileTransfer071_CancelEverywhere 4.35
+github.com/wangzw/peers/test/e2e TestREQFileTransfer072_ListTransfersStates 11.82
 github.com/wangzw/peers/test/e2e TestREQFileTransfer073_Instructions 2.74
 github.com/wangzw/peers/test/e2e TestREQFileTransfer077_CommandLineCommands 3.76
 github.com/wangzw/peers/test/e2e TestREQFileTransfer078_CommandLineEscapes 3.16
