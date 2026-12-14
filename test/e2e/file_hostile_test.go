@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -1164,4 +1165,1108 @@ func fileHostilePairedHosts(t *testing.T, extraA, extraB string, envA, envB map[
 	opA.End(t)
 	opB.End(t)
 	return a, b, listenA, listenB, chatHostFingerprint(t, a), chatHostFingerprint(t, b)
+}
+
+// fileHostileAdapter starts and registers an e2e-fileagent agent on host in
+// the shared file topic, returning the adapter and the agent's unique address.
+func fileHostileAdapter(t *testing.T, host *harness.Node, key, name string) (*fileAgent, string) {
+	t.Helper()
+	adapter := fileAgentStart(t, host, host.AccountHome(), nil)
+	registered := adapter.Register(t, key, name, fileSendTopic)
+	address := eventString(registered, "unique_address")
+	if address == "" {
+		t.Fatalf("adapter agent %s registered without a unique address", name)
+	}
+	return adapter, address
+}
+
+// fileHostileRemoteAdapter copies the e2e-fileagent binary into a container
+// node, starts one adapter there, and registers an agent on host in the shared
+// file topic, returning the adapter and the agent's unique address.
+func fileHostileRemoteAdapter(t *testing.T, host *harness.Node, key, name string) (*fileAgent, string) {
+	t.Helper()
+	data, err := os.ReadFile(fileAgentBinary(t))
+	if err != nil {
+		t.Fatalf("reading the e2e-fileagent binary: %v", err)
+	}
+	const remotePath = "/tmp/e2e-fileagent"
+	host.WriteFile(t, remotePath, data, 0o755)
+	chat := host.StartProgram(t, harness.ProgramSpec{
+		Path:    remotePath,
+		Workdir: host.AccountHome(),
+	})
+	adapter := &fileAgent{host: host, chat: chat}
+	registered := adapter.Register(t, key, name, fileSendTopic)
+	address := eventString(registered, "unique_address")
+	if address == "" {
+		t.Fatalf("remote adapter agent %s registered without a unique address", name)
+	}
+	return adapter, address
+}
+
+// fileHostileWaitNoticeMatch waits for the next file-transfer notice of s that
+// matches accept and returns its JSON object.
+func fileHostileWaitNoticeMatch(t *testing.T, s *harness.Session, offerID string, bound time.Duration, what string, accept func(map[string]any) bool) map[string]any {
+	t.Helper()
+	deadline := time.Now().Add(bound)
+	for {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			t.Fatalf("%s: no matching notice for offer %q within %s", what, offerID, bound)
+		}
+		frame, ok := s.Fake().WaitFrame(remaining)
+		if !ok {
+			t.Fatalf("%s: no matching notice for offer %q within %s", what, offerID, bound)
+		}
+		if frame.FromName != envelope.FileNoticeSender {
+			continue
+		}
+		_, object := fileSendParseNotice(t, frame.Content)
+		gotID, _ := object["offer_id"].(string)
+		if offerID != "" && gotID != offerID {
+			continue
+		}
+		if accept(object) {
+			return object
+		}
+	}
+}
+
+// fileHostileAdapterEvents returns the decoded events of fa that name
+// eventName and offerID.
+func fileHostileAdapterEvents(fa *fileAgent, eventName, offerID string) []map[string]any {
+	var out []map[string]any
+	for _, raw := range fa.chat.Lines() {
+		var ev map[string]any
+		if err := json.Unmarshal([]byte(raw), &ev); err != nil {
+			continue
+		}
+		if eventOf(ev) == eventName && eventString(ev, "offer_id") == offerID {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
+// offerFromAdapter sends one offer command from an adapter agent and returns
+// the offer id after the offer was accepted by the Broker.
+func offerFromAdapter(t *testing.T, fa *fileAgent, fields map[string]any) string {
+	t.Helper()
+	fields["cmd"] = "offer"
+	from := fa.Mark()
+	fa.Send(t, fields)
+	return fa.WaitOfferSent(t, from, eventString(fields, "agent"), fileAgentBound)
+}
+
+// TestREQFileTransfer029_WrongToken checks that a wrong receive token is
+// rejected both inline and on a file-transfer connection, leaving no file in
+// B's receiving directory and telling both agents token_rejected without a
+// retry.
+func TestREQFileTransfer029_WrongToken(t *testing.T) {
+	t.Parallel()
+	t.Run("inline", func(t *testing.T) {
+		host, _, _ := fileHostileStartNode(t, "file-hostile-029-inline", "fileA", "", nil)
+		receiver, receiverOut, receiverWorkdir := fileSendReceiver(t, host, "beta")
+		adapter, _ := fileHostileAdapter(t, host, "alpha", "alpha")
+		data := []byte("wrong token inline\n")
+		source := filepath.Join(host.AccountHome(), "wrong-token.txt")
+		fileSendWrite(t, host, source, data, 0o644)
+		from := adapter.Mark()
+		offerID := offerFromAdapter(t, adapter, map[string]any{
+			"agent": "alpha", "to": receiverOut.SelfUniqueAddress,
+			"file_name": "wrong-token.txt", "size": len(data), "sha256": fileAgentDigest(data),
+			"delivery": "inline", "media_type": "text/plain", "source": source,
+			"plan": "wrong_token_inline",
+		})
+		fileHostileWaitNotice(t, receiver, "offered", offerID)
+		fileSendAccept(t, receiver, offerID)
+		notice := fileHostileWaitNoticeMatch(t, receiver, offerID, 30*time.Second, "token_rejected failure notice", func(obj map[string]any) bool {
+			event, _ := obj["event"].(string)
+			reason, _ := obj["reason"].(string)
+			return (event == "failed" || event == "expired") && reason == "token_rejected"
+		})
+		if got, _ := notice["warning"].(string); got != fileHostileReceiverWarning {
+			t.Fatalf("the receiver's warning is %q, want %q", got, fileHostileReceiverWarning)
+		}
+		done := adapter.WaitPlanDone(t, from, "alpha", offerID, "wrong_token_inline", fileAgentBound)
+		if eventString(done, "reason") != "token_rejected" {
+			t.Fatalf("plan_done = %v, want token_rejected", done)
+		}
+		if results := fileHostileAdapterEvents(adapter, "result", offerID); len(results) != 1 || eventString(results[0], "reason") != "token_rejected" {
+			t.Fatalf("result events = %v, want one token_rejected", results)
+		}
+		time.Sleep(500 * time.Millisecond)
+		if n := fileHostileAdapterEvents(adapter, "content_sent", offerID); len(n) != 1 {
+			t.Fatalf("the adapter sent inline content %d times, want 1", len(n))
+		}
+		if n := fileHostileReceiveDirCount(t, receiverWorkdir); n != 0 {
+			t.Fatalf("the receiving directory holds %d entries, want 0", n)
+		}
+	})
+
+	t.Run("connection", func(t *testing.T) {
+		host, _, _ := fileHostileStartNode(t, "file-hostile-029-connection", "fileA", "", nil)
+		receiver, receiverOut, receiverWorkdir := fileSendReceiver(t, host, "beta")
+		adapter, _ := fileHostileAdapter(t, host, "alpha", "alpha")
+		from := adapter.Mark()
+		offerID := offerFromAdapter(t, adapter, map[string]any{
+			"agent": "alpha", "to": receiverOut.SelfUniqueAddress,
+			"file_name": "wrong-token.bin", "size": 1 << 20, "sha256": fileAgentDigest([]byte("x")),
+			"delivery": "channel", "media_type": "application/octet-stream",
+			"plan": "wrong_token_connection",
+		})
+		fileHostileWaitNotice(t, receiver, "offered", offerID)
+		fileSendAccept(t, receiver, offerID)
+		fileHostileWaitNoticeMatch(t, receiver, offerID, 30*time.Second, "token_rejected failure notice", func(obj map[string]any) bool {
+			event, _ := obj["event"].(string)
+			reason, _ := obj["reason"].(string)
+			return (event == "failed" || event == "expired") && reason == "token_rejected"
+		})
+		done := adapter.WaitPlanDone(t, from, "alpha", offerID, "wrong_token_connection", fileAgentBound)
+		if eventString(done, "reason") != "token_rejected" {
+			t.Fatalf("plan_done = %v, want token_rejected", done)
+		}
+		time.Sleep(500 * time.Millisecond)
+		if results := fileHostileAdapterEvents(adapter, "result", offerID); len(results) != 1 {
+			t.Fatalf("result events = %v, want one", results)
+		}
+		if n := fileHostileReceiveDirCount(t, receiverWorkdir); n != 0 {
+			t.Fatalf("the receiving directory holds %d entries, want 0", n)
+		}
+	})
+}
+
+// TestREQFileTransfer030_ContentMismatch checks the three sender mismatch cases
+// on a file-transfer connection: one byte more than offered, one fewer, and
+// another digest each fail with size_mismatch or checksum_mismatch, tell both
+// agents, and leave B's receiving directory empty.
+func TestREQFileTransfer030_ContentMismatch(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		plan   string
+		size   int64
+		reason string
+	}{
+		{"one_byte_more", 12*65536 - 1, "size_mismatch"},
+		{"one_byte_fewer", 12*65536 + 1, "size_mismatch"},
+		{"another_digest", 12 * 65536, "checksum_mismatch"},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.plan, func(t *testing.T) {
+			t.Parallel()
+			host, _, _ := fileHostileStartNode(t, "file-hostile-030-"+tc.plan, "fileA", "", nil)
+			receiver, receiverOut, receiverWorkdir := fileSendReceiver(t, host, "beta")
+			adapter, _ := fileHostileAdapter(t, host, "alpha", "alpha")
+			source := filepath.Join(host.AccountHome(), "mismatch.bin")
+			filePathCreateZeros(t, host, source, tc.size)
+			from := adapter.Mark()
+			offerID := offerFromAdapter(t, adapter, map[string]any{
+				"agent": "alpha", "to": receiverOut.SelfUniqueAddress,
+				"file_name": "mismatch.bin", "size": tc.size, "sha256": filePathSHA(t, host, source),
+				"delivery": "channel", "media_type": "application/octet-stream",
+				"path": source, "real_path": source, "source": source,
+				"plan": tc.plan,
+			})
+			fileHostileWaitNotice(t, receiver, "offered", offerID)
+			fileSendAccept(t, receiver, offerID)
+			notice := fileHostileWaitNoticeMatch(t, receiver, offerID, 30*time.Second, tc.reason+" notice", func(obj map[string]any) bool {
+				reason, _ := obj["reason"].(string)
+				return reason == tc.reason
+			})
+			if got, _ := notice["warning"].(string); got != fileHostileReceiverWarning {
+				t.Fatalf("the receiver's warning is %q, want %q", got, fileHostileReceiverWarning)
+			}
+			done := adapter.WaitPlanDone(t, from, "alpha", offerID, tc.plan, 30*time.Second)
+			if eventString(done, "reason") != tc.reason {
+				t.Fatalf("plan_done = %v, want %s", done, tc.reason)
+			}
+			if n := fileHostileReceiveDirCount(t, receiverWorkdir); n != 0 {
+				t.Fatalf("the receiving directory holds %d entries, want 0", n)
+			}
+		})
+	}
+}
+
+// TestREQFileTransfer108_BadPiece checks that a piece of one byte or an empty
+// piece makes B end the transfer with protocol_error and leaves no file.
+func TestREQFileTransfer108_BadPiece(t *testing.T) {
+	t.Parallel()
+	for _, plan := range []string{"pieces_of_one", "empty_piece"} {
+		plan := plan
+		t.Run(plan, func(t *testing.T) {
+			t.Parallel()
+			host, _, _ := fileHostileStartNode(t, "file-hostile-108-"+plan, "fileA", "", nil)
+			receiver, receiverOut, receiverWorkdir := fileSendReceiver(t, host, "beta")
+			adapter, _ := fileHostileAdapter(t, host, "alpha", "alpha")
+			from := adapter.Mark()
+			offerID := offerFromAdapter(t, adapter, map[string]any{
+				"agent": "alpha", "to": receiverOut.SelfUniqueAddress,
+				"file_name": "pieces.bin", "size": 1 << 20, "sha256": fileAgentDigest([]byte("x")),
+				"delivery": "channel", "media_type": "application/octet-stream", "plan": plan,
+			})
+			fileHostileWaitNotice(t, receiver, "offered", offerID)
+			fileSendAccept(t, receiver, offerID)
+			fileHostileWaitNoticeMatch(t, receiver, offerID, 30*time.Second, "protocol_error notice", func(obj map[string]any) bool {
+				reason, _ := obj["reason"].(string)
+				return reason == "protocol_error"
+			})
+			done := adapter.WaitPlanDone(t, from, "alpha", offerID, plan, 30*time.Second)
+			if eventString(done, "reason") != "protocol_error" {
+				t.Fatalf("plan_done = %v, want protocol_error", done)
+			}
+			if n := fileHostileReceiveDirCount(t, receiverWorkdir); n != 0 {
+				t.Fatalf("the receiving directory holds %d entries, want 0", n)
+			}
+		})
+	}
+}
+
+// TestREQFileTransfer109_ContentPastSize checks that content past the offered
+// size fails with size_mismatch without B's partial data ever exceeding the
+// offered size.
+func TestREQFileTransfer109_ContentPastSize(t *testing.T) {
+	t.Parallel()
+	t.Run("connection", func(t *testing.T) {
+		t.Parallel()
+		const size = 1 << 20
+		host, _, _ := fileHostileStartNode(t, "file-hostile-109-connection", "fileA", "files:\n  bandwidth: 1048576", nil)
+		receiver, receiverOut, receiverWorkdir := fileSendReceiver(t, host, "beta")
+		adapter, _ := fileHostileAdapter(t, host, "alpha", "alpha")
+		from := adapter.Mark()
+		offerID := offerFromAdapter(t, adapter, map[string]any{
+			"agent": "alpha", "to": receiverOut.SelfUniqueAddress,
+			"file_name": "past.bin", "size": size, "sha256": fileAgentDigest([]byte("x")),
+			"delivery": "channel", "media_type": "application/octet-stream", "plan": "one_past_size",
+		})
+		fileHostileWaitNotice(t, receiver, "offered", offerID)
+		fileSendAccept(t, receiver, offerID)
+		dir := filepath.Join(receiverWorkdir, ".peers-received")
+		var maxSeen int64
+		stop := make(chan struct{})
+		go func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				if entries, err := os.ReadDir(dir); err == nil {
+					for _, entry := range entries {
+						if info, err := entry.Info(); err == nil && info.Size() > maxSeen {
+							maxSeen = info.Size()
+						}
+					}
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+		}()
+		defer close(stop)
+		fileHostileWaitNoticeMatch(t, receiver, offerID, 30*time.Second, "size_mismatch notice", func(obj map[string]any) bool {
+			reason, _ := obj["reason"].(string)
+			return reason == "size_mismatch"
+		})
+		done := adapter.WaitPlanDone(t, from, "alpha", offerID, "one_past_size", 30*time.Second)
+		if eventString(done, "reason") != "size_mismatch" {
+			t.Fatalf("plan_done = %v, want size_mismatch", done)
+		}
+		if maxSeen > size {
+			t.Fatalf("the partial data reached %d bytes, over the offered %d", maxSeen, size)
+		}
+		if n := fileHostileReceiveDirCount(t, receiverWorkdir); n != 0 {
+			t.Fatalf("the receiving directory holds %d entries, want 0", n)
+		}
+	})
+}
+
+// TestREQFileTransfer110_BadAcks checks the four receiving-adapter acknowledgement
+// faults: A's transfer fails with protocol_error in each case.
+func TestREQFileTransfer110_BadAcks(t *testing.T) {
+	t.Parallel()
+	for _, plan := range []string{"ack_unsent", "ack_regress", "ack_every_piece", "ack_resume0_after_8mib"} {
+		plan := plan
+		t.Run(plan, func(t *testing.T) {
+			t.Parallel()
+			host, _, _ := fileHostileStartNode(t, "file-hostile-110-"+plan, "fileA", "", nil)
+			sender, _, _ := fileSendSender(t, host, "alpha", nil)
+			adapter, betaAddress := fileHostileAdapter(t, host, "beta", "beta")
+			source := filepath.Join(host.AccountHome(), "acks.bin")
+			const size = 32 << 20
+			filePathCreateZeros(t, host, source, size)
+			from := adapter.Mark()
+			offer := filePathSend(t, sender, betaAddress, source)
+			adapter.WaitOffer(t, from, "beta", offer.OfferID, fileAgentBound)
+			failCh := filePathWaitNoticeAsync(sender, "failed", 90*time.Second)
+			acceptFrom := adapter.Mark()
+			adapter.Send(t, map[string]any{
+				"cmd": "accept", "agent": "beta", "offer_id": offer.OfferID, "plan": plan,
+			})
+			adapter.WaitEvent(t, acceptFrom, fileAgentBound, "accept_sent", func(ev map[string]any) bool {
+				return eventOf(ev) == "accept_sent" && eventBool(ev, "ok")
+			})
+			var got filePathNoticeArrival
+			select {
+			case got = <-failCh:
+			case <-time.After(90 * time.Second):
+				t.Fatalf("%s: the sender received no failure notice within 90s", plan)
+			}
+			if got.err != nil {
+				t.Fatalf("%s: sender failure notice: %v", plan, got.err)
+			}
+			if reason, _ := got.object["reason"].(string); reason != "protocol_error" {
+				t.Fatalf("%s: the sender's failure reason is %q, want protocol_error", plan, reason)
+			}
+			if id := filePathOfferID(t, got.object); id != offer.OfferID {
+				t.Fatalf("%s: failure notice names offer %q, want %q", plan, id, offer.OfferID)
+			}
+			done := adapter.WaitPlanDone(t, from, "beta", offer.OfferID, plan, 30*time.Second)
+			if eventString(done, "reason") != "protocol_error" {
+				t.Fatalf("%s: plan_done = %v, want protocol_error", plan, done)
+			}
+		})
+	}
+}
+
+// fileHostileWaitReasonAsync waits for the next file-transfer notice of s
+// whose event is failed, expired or cancelled and whose reason is reason,
+// naming offerID, and sends its arrival on the returned channel.
+func fileHostileWaitReasonAsync(s *harness.Session, offerID, reason string, bound time.Duration) chan filePathNoticeArrival {
+	ch := make(chan filePathNoticeArrival, 1)
+	go func() {
+		deadline := time.Now().Add(bound)
+		for {
+			left := time.Until(deadline)
+			if left <= 0 {
+				ch <- filePathNoticeArrival{err: fmt.Errorf("no %q failure notice within %s", reason, bound)}
+				return
+			}
+			frame, ok := s.Fake().WaitFrame(left)
+			if !ok {
+				ch <- filePathNoticeArrival{err: fmt.Errorf("no %q failure notice within %s", reason, bound)}
+				return
+			}
+			at := time.Now()
+			if frame.FromName != envelope.FileNoticeSender {
+				continue
+			}
+			object, err := filePathParseNotice(frame.Content)
+			if err != nil {
+				ch <- filePathNoticeArrival{at: at, err: err}
+				return
+			}
+			event, _ := object["event"].(string)
+			if event != "failed" && event != "expired" && event != "cancelled" {
+				continue
+			}
+			id, _ := object["offer_id"].(string)
+			if offerID != "" && id != offerID {
+				continue
+			}
+			gotReason, _ := object["reason"].(string)
+			if gotReason != reason {
+				continue
+			}
+			ch <- filePathNoticeArrival{object: object, at: at}
+			return
+		}
+	}()
+	return ch
+}
+
+// TestREQFileTransfer106_ReceiverNoConnection checks that a receiving adapter
+// that accepts and opens no connection, or answers no connection's start, makes
+// A fail expired 60 to 70 seconds after the accept.
+func TestREQFileTransfer106_ReceiverNoConnection(t *testing.T) {
+	t.Parallel()
+	for _, plan := range []string{"no_open", "no_start"} {
+		plan := plan
+		t.Run(plan, func(t *testing.T) {
+			t.Parallel()
+			host, _, _ := fileHostileStartNode(t, "file-hostile-106-"+plan, "fileA", "files:\n  resume_window: 1m\n  stall_timeout: 10m", nil)
+			sender, _, _ := fileSendSender(t, host, "alpha", nil)
+			adapter, betaAddress := fileHostileAdapter(t, host, "beta", "beta")
+			source := filepath.Join(host.AccountHome(), "expire.bin")
+			filePathCreateZeros(t, host, source, 1<<20)
+			from := adapter.Mark()
+			offer := filePathSend(t, sender, betaAddress, source)
+			adapter.WaitOffer(t, from, "beta", offer.OfferID, fileAgentBound)
+			failCh := fileHostileWaitReasonAsync(sender, offer.OfferID, "expired", 90*time.Second)
+			acceptAt := time.Now()
+			acceptFrom := adapter.Mark()
+			adapter.Send(t, map[string]any{"cmd": "accept", "agent": "beta", "offer_id": offer.OfferID, "plan": plan})
+			adapter.WaitEvent(t, acceptFrom, fileAgentBound, "accept_sent", func(ev map[string]any) bool {
+				return eventOf(ev) == "accept_sent" && eventBool(ev, "ok")
+			})
+			var got filePathNoticeArrival
+			select {
+			case got = <-failCh:
+			case <-time.After(90 * time.Second):
+				t.Fatalf("%s: the sender received no expired notice within 90s", plan)
+			}
+			if got.err != nil {
+				t.Fatalf("%s: sender failure notice: %v", plan, got.err)
+			}
+			if id := filePathOfferID(t, got.object); id != offer.OfferID {
+				t.Fatalf("%s: notice names offer %q, want %q", plan, id, offer.OfferID)
+			}
+			if elapsed := got.at.Sub(acceptAt); elapsed < 58*time.Second || elapsed > 70*time.Second {
+				t.Fatalf("%s: the sender failed %s after the accept, want between 58 and 70 seconds", plan, elapsed)
+			}
+		})
+	}
+}
+
+// TestREQFileTransfer107_StartNotAnswered checks that A closes each connection
+// on which the receiving adapter takes Start and answers nothing 30 to 35
+// seconds after starting it, and then opens another.
+func TestREQFileTransfer107_StartNotAnswered(t *testing.T) {
+	t.Parallel()
+	host, _, _ := fileHostileStartNode(t, "file-hostile-107", "fileA", "", nil)
+	sender, _, _ := fileSendSender(t, host, "alpha", nil)
+	adapter, betaAddress := fileHostileAdapter(t, host, "beta", "beta")
+	source := filepath.Join(host.AccountHome(), "nostart.bin")
+	filePathCreateZeros(t, host, source, 1<<20)
+	from := adapter.Mark()
+	offer := filePathSend(t, sender, betaAddress, source)
+	adapter.WaitOffer(t, from, "beta", offer.OfferID, fileAgentBound)
+	adapter.Send(t, map[string]any{"cmd": "accept", "agent": "beta", "offer_id": offer.OfferID, "plan": "no_start"})
+
+	// Wait for two connections to be started and closed.
+	adapter.WaitEvent(t, from, 90*time.Second, "two closed connections", func(map[string]any) bool {
+		count := 0
+		for _, ev := range fileHostileAdapterEvents(adapter, "stream_ended", offer.OfferID) {
+			if eventString(ev, "plan") == "no_start" {
+				count++
+			}
+		}
+		return count >= 2
+	})
+	var starts, ends []int64
+	seenEnd := map[int]bool{}
+	for _, ev := range adapter.chat.Lines() {
+		var parsed map[string]any
+		if json.Unmarshal([]byte(ev), &parsed) != nil {
+			continue
+		}
+		if eventString(parsed, "offer_id") != offer.OfferID || eventString(parsed, "plan") != "no_start" {
+			continue
+		}
+		switch eventOf(parsed) {
+		case "start_received":
+			starts = append(starts, int64(eventNumber(parsed, "at_ms")))
+		case "stream_ended":
+			ends = append(ends, int64(eventNumber(parsed, "at_ms")))
+			seenEnd[len(ends)] = true
+		}
+	}
+	if len(starts) < 2 || len(ends) < 2 {
+		t.Fatalf("starts = %d ends = %d, want at least 2 each", len(starts), len(ends))
+	}
+	for i := 0; i < 2; i++ {
+		d := time.Duration(ends[i]-starts[i]) * time.Millisecond
+		if d < 29*time.Second || d > 35*time.Second {
+			t.Fatalf("connection %d was closed after %s, want between 29 and 35 seconds", i+1, d)
+		}
+	}
+	sender.Call(t, "cancel_transfer", map[string]any{"offer_id": offer.OfferID}).MustOK(t)
+}
+
+// TestREQFileTransfer033_TokenExpiry checks that a receive token expires
+// resume_window after the accept when the sending adapter sends nothing, and
+// that token-less connections do not delay the expiry.
+func TestREQFileTransfer033_TokenExpiry(t *testing.T) {
+	t.Parallel()
+	t.Run("nothing_after_accept", func(t *testing.T) {
+		t.Parallel()
+		host, _, _ := fileHostileStartNode(t, "file-hostile-033-nothing", "fileA", "files:\n  resume_window: 1m\n  stall_timeout: 10m", nil)
+		receiver, receiverOut, receiverWorkdir := fileSendReceiver(t, host, "beta")
+		adapter, _ := fileHostileAdapter(t, host, "alpha", "alpha")
+		const size = 1 << 20
+		from := adapter.Mark()
+		offerID := offerFromAdapter(t, adapter, map[string]any{
+			"agent": "alpha", "to": receiverOut.SelfUniqueAddress,
+			"file_name": "never.bin", "size": size, "sha256": fileAgentZeroDigest(size),
+			"delivery": "channel", "media_type": "application/octet-stream",
+			"plan": "nothing_after_accept",
+		})
+		fileHostileWaitNotice(t, receiver, "offered", offerID)
+		failCh := fileHostileWaitReasonAsync(receiver, offerID, "expired", 90*time.Second)
+		acceptAt := time.Now()
+		fileSendAccept(t, receiver, offerID)
+		done := adapter.WaitPlanDone(t, from, "alpha", offerID, "nothing_after_accept", 90*time.Second)
+		if eventString(done, "outcome") != "expired" || eventString(done, "reason") != "expired" {
+			t.Fatalf("plan_done = %v, want expired", done)
+		}
+		select {
+		case got := <-failCh:
+			if got.err != nil {
+				t.Fatalf("receiver failure notice: %v", got.err)
+			}
+			if elapsed := got.at.Sub(acceptAt); elapsed < 58*time.Second || elapsed > 70*time.Second {
+				t.Fatalf("the transfer expired %s after the accept, want between 58 and 70 seconds", elapsed)
+			}
+		case <-time.After(90 * time.Second):
+			t.Fatal("the receiver received no expired notice within 90s")
+		}
+		if n := fileHostileReceiveDirCount(t, receiverWorkdir); n != 0 {
+			t.Fatalf("the receiving directory holds %d entries, want 0", n)
+		}
+	})
+
+	t.Run("token_less_connections", func(t *testing.T) {
+		t.Parallel()
+		host, _, _ := fileHostileStartNode(t, "file-hostile-033-tokenless", "fileA", "files:\n  resume_window: 1m\n  stall_timeout: 10m", nil)
+		receiver, receiverOut, receiverWorkdir := fileSendReceiver(t, host, "beta")
+		adapter, _ := fileHostileAdapter(t, host, "alpha", "alpha")
+		from := adapter.Mark()
+		offerID := offerFromAdapter(t, adapter, map[string]any{
+			"agent": "alpha", "to": receiverOut.SelfUniqueAddress,
+			"file_name": "tokenless.bin", "size": 1 << 20, "sha256": fileAgentDigest([]byte("x")),
+			"delivery": "channel", "media_type": "application/octet-stream",
+			"plan": "connection_every_20s_no_token",
+		})
+		fileHostileWaitNotice(t, receiver, "offered", offerID)
+		failCh := fileHostileWaitReasonAsync(receiver, offerID, "expired", 90*time.Second)
+		acceptAt := time.Now()
+		fileSendAccept(t, receiver, offerID)
+		done := adapter.WaitPlanDone(t, from, "alpha", offerID, "connection_every_20s_no_token", 90*time.Second)
+		if eventString(done, "outcome") != "expired" || eventString(done, "reason") != "expired" {
+			t.Fatalf("plan_done = %v, want expired", done)
+		}
+		if connections := int(eventNumber(done, "connections")); connections < 1 {
+			t.Fatalf("plan_done recorded %d token-less connections, want at least 1", connections)
+		}
+		select {
+		case got := <-failCh:
+			if got.err != nil {
+				t.Fatalf("receiver failure notice: %v", got.err)
+			}
+			if elapsed := got.at.Sub(acceptAt); elapsed < 58*time.Second || elapsed > 70*time.Second {
+				t.Fatalf("the transfer expired %s after the accept, want between 58 and 70 seconds", elapsed)
+			}
+		case <-time.After(90 * time.Second):
+			t.Fatal("the receiver received no expired notice within 90s")
+		}
+		for _, ev := range fileHostileAdapterEvents(adapter, "stream_opened", offerID) {
+			if eventString(ev, "stream_path") == "" {
+				t.Fatalf("stream_opened event = %v", ev)
+			}
+		}
+		if n := fileHostileReceiveDirCount(t, receiverWorkdir); n != 0 {
+			t.Fatalf("the receiving directory holds %d entries, want 0", n)
+		}
+	})
+}
+
+// TestREQFileTransfer103_StallTimeout checks that a transfer with an open
+// connection on which no verified progress happens fails connection_lost 60 to
+// 70 seconds after the last verified byte, in both roles.
+func TestREQFileTransfer103_StallTimeout(t *testing.T) {
+	t.Parallel()
+	t.Run("sender stalls", func(t *testing.T) {
+		t.Parallel()
+		host, _, _ := fileHostileStartNode(t, "file-hostile-103-send", "fileA", "files:\n  stall_timeout: 1m\n  resume_window: 10m", nil)
+		receiver, receiverOut, receiverWorkdir := fileSendReceiver(t, host, "beta")
+		adapter, _ := fileHostileAdapter(t, host, "alpha", "alpha")
+		const size = 2 << 20
+		from := adapter.Mark()
+		offerID := offerFromAdapter(t, adapter, map[string]any{
+			"agent": "alpha", "to": receiverOut.SelfUniqueAddress,
+			"file_name": "stall.bin", "size": size, "sha256": fileAgentZeroDigest(size),
+			"delivery": "channel", "media_type": "application/octet-stream",
+			"plan": "stall_1mib",
+		})
+		fileHostileWaitNotice(t, receiver, "offered", offerID)
+		failCh := fileHostileWaitReasonAsync(receiver, offerID, "connection_lost", 90*time.Second)
+		acceptAt := time.Now()
+		fileSendAccept(t, receiver, offerID)
+		done := adapter.WaitPlanDone(t, from, "alpha", offerID, "stall_1mib", 90*time.Second)
+		if eventString(done, "reason") != "connection_lost" {
+			t.Fatalf("plan_done = %v, want connection_lost", done)
+		}
+		select {
+		case got := <-failCh:
+			if got.err != nil {
+				t.Fatalf("receiver failure notice: %v", got.err)
+			}
+			if elapsed := got.at.Sub(acceptAt); elapsed < 58*time.Second || elapsed > 70*time.Second {
+				t.Fatalf("the receiver failed %s after the accept, want between 58 and 70 seconds", elapsed)
+			}
+		case <-time.After(90 * time.Second):
+			t.Fatal("the receiver received no connection_lost notice within 90s")
+		}
+		if n := fileHostileReceiveDirCount(t, receiverWorkdir); n != 0 {
+			t.Fatalf("the receiving directory holds %d entries, want 0", n)
+		}
+	})
+
+	t.Run("receiver stops acknowledging", func(t *testing.T) {
+		t.Parallel()
+		host, _, _ := fileHostileStartNode(t, "file-hostile-103-recv", "fileA", "files:\n  stall_timeout: 1m\n  resume_window: 10m", nil)
+		sender, _, _ := fileSendSender(t, host, "alpha", nil)
+		adapter, betaAddress := fileHostileAdapter(t, host, "beta", "beta")
+		source := filepath.Join(host.AccountHome(), "noack.bin")
+		filePathCreateZeros(t, host, source, 4<<20)
+		from := adapter.Mark()
+		offer := filePathSend(t, sender, betaAddress, source)
+		adapter.WaitOffer(t, from, "beta", offer.OfferID, fileAgentBound)
+		failCh := fileHostileWaitReasonAsync(sender, offer.OfferID, "connection_lost", 90*time.Second)
+		acceptAt := time.Now()
+		acceptFrom := adapter.Mark()
+		adapter.Send(t, map[string]any{"cmd": "accept", "agent": "beta", "offer_id": offer.OfferID, "plan": "stop_ack"})
+		adapter.WaitEvent(t, acceptFrom, fileAgentBound, "accept_sent", func(ev map[string]any) bool {
+			return eventOf(ev) == "accept_sent" && eventBool(ev, "ok")
+		})
+		select {
+		case got := <-failCh:
+			if got.err != nil {
+				t.Fatalf("sender failure notice: %v", got.err)
+			}
+			if elapsed := got.at.Sub(acceptAt); elapsed < 58*time.Second || elapsed > 70*time.Second {
+				t.Fatalf("the sender failed %s after the accept, want between 58 and 70 seconds", elapsed)
+			}
+		case <-time.After(90 * time.Second):
+			t.Fatal("the sender received no connection_lost notice within 90s")
+		}
+		done := adapter.WaitPlanDone(t, from, "beta", offer.OfferID, "stop_ack", 10*time.Second)
+		if eventString(done, "reason") != "connection_lost" {
+			t.Fatalf("plan_done = %v, want connection_lost", done)
+		}
+	})
+}
+
+// TestREQFileTransfer105_TotalBound checks that a 6400 KiB transfer moving at
+// 8 KiB per second fails connection_lost between 160 and 170 seconds after the
+// accept, in both roles.
+func TestREQFileTransfer105_TotalBound(t *testing.T) {
+	t.Parallel()
+	const size = 6400 * 1024
+	t.Run("sender at 8 KiB per second", func(t *testing.T) {
+		t.Parallel()
+		host, _, _ := fileHostileStartNode(t, "file-hostile-105-send", "fileA", "files:\n  resume_window: 1m\n  stall_timeout: 10m", nil)
+		receiver, receiverOut, receiverWorkdir := fileSendReceiver(t, host, "beta")
+		adapter, _ := fileHostileAdapter(t, host, "alpha", "alpha")
+		from := adapter.Mark()
+		offerID := offerFromAdapter(t, adapter, map[string]any{
+			"agent": "alpha", "to": receiverOut.SelfUniqueAddress,
+			"file_name": "slow.bin", "size": size, "sha256": fileAgentZeroDigest(size),
+			"delivery": "channel", "media_type": "application/octet-stream",
+			"plan": "rate_8kib",
+		})
+		fileHostileWaitNotice(t, receiver, "offered", offerID)
+		failCh := fileHostileWaitReasonAsync(receiver, offerID, "connection_lost", 200*time.Second)
+		acceptAt := time.Now()
+		fileSendAccept(t, receiver, offerID)
+		done := adapter.WaitPlanDone(t, from, "alpha", offerID, "rate_8kib", 200*time.Second)
+		if eventString(done, "reason") != "connection_lost" {
+			t.Fatalf("plan_done = %v, want connection_lost", done)
+		}
+		select {
+		case got := <-failCh:
+			if got.err != nil {
+				t.Fatalf("receiver failure notice: %v", got.err)
+			}
+			if elapsed := got.at.Sub(acceptAt); elapsed < 158*time.Second || elapsed > 170*time.Second {
+				t.Fatalf("the receiver failed %s after the accept, want between 160 and 170 seconds", elapsed)
+			}
+		case <-time.After(200 * time.Second):
+			t.Fatal("the receiver received no connection_lost notice within 200s")
+		}
+		if n := fileHostileReceiveDirCount(t, receiverWorkdir); n != 0 {
+			t.Fatalf("the receiving directory holds %d entries, want 0", n)
+		}
+	})
+
+	t.Run("receiver at 8 KiB per second", func(t *testing.T) {
+		t.Parallel()
+		host, _, _ := fileHostileStartNode(t, "file-hostile-105-recv", "fileA", "files:\n  resume_window: 1m\n  stall_timeout: 10m", nil)
+		sender, _, _ := fileSendSender(t, host, "alpha", nil)
+		adapter, betaAddress := fileHostileAdapter(t, host, "beta", "beta")
+		source := filepath.Join(host.AccountHome(), "slow.bin")
+		filePathCreateZeros(t, host, source, size)
+		from := adapter.Mark()
+		offer := filePathSend(t, sender, betaAddress, source)
+		adapter.WaitOffer(t, from, "beta", offer.OfferID, fileAgentBound)
+		failCh := fileHostileWaitReasonAsync(sender, offer.OfferID, "connection_lost", 200*time.Second)
+		acceptAt := time.Now()
+		acceptFrom := adapter.Mark()
+		adapter.Send(t, map[string]any{"cmd": "accept", "agent": "beta", "offer_id": offer.OfferID, "plan": "slow_8kib"})
+		adapter.WaitEvent(t, acceptFrom, fileAgentBound, "accept_sent", func(ev map[string]any) bool {
+			return eventOf(ev) == "accept_sent" && eventBool(ev, "ok")
+		})
+		select {
+		case got := <-failCh:
+			if got.err != nil {
+				t.Fatalf("sender failure notice: %v", got.err)
+			}
+			if elapsed := got.at.Sub(acceptAt); elapsed < 158*time.Second || elapsed > 170*time.Second {
+				t.Fatalf("the sender failed %s after the accept, want between 160 and 170 seconds", elapsed)
+			}
+		case <-time.After(200 * time.Second):
+			t.Fatal("the sender received no connection_lost notice within 200s")
+		}
+		done := adapter.WaitPlanDone(t, from, "beta", offer.OfferID, "slow_8kib", 10*time.Second)
+		if eventString(done, "reason") != "connection_lost" {
+			t.Fatalf("plan_done = %v, want connection_lost", done)
+		}
+	})
+}
+
+// TestREQFileTransfer119_AckInterval checks that a sending adapter that sends a
+// 2 MiB file in 64 KiB pieces every 8 seconds sees an acknowledgement within
+// 11 seconds of each piece's arrival, and a last acknowledgement covering
+// 2 MiB.
+func TestREQFileTransfer119_AckInterval(t *testing.T) {
+	t.Parallel()
+	const size = 2 << 20
+	host, _, _ := fileHostileStartNode(t, "file-hostile-119", "fileA", "", nil)
+	receiver, receiverOut, receiverWorkdir := fileSendReceiver(t, host, "beta")
+	adapter, _ := fileHostileAdapter(t, host, "alpha", "alpha")
+	source := filepath.Join(host.AccountHome(), "acks-paced.bin")
+	filePathCreateZeros(t, host, source, size)
+	from := adapter.Mark()
+	offerID := offerFromAdapter(t, adapter, map[string]any{
+		"agent": "alpha", "to": receiverOut.SelfUniqueAddress,
+		"file_name": "acks-paced.bin", "size": size, "sha256": filePathSHA(t, host, source),
+		"delivery": "channel", "media_type": "application/octet-stream",
+		"path": source, "real_path": source, "source": source,
+		"plan": "pieces_64k_every_8s",
+	})
+	fileHostileWaitNotice(t, receiver, "offered", offerID)
+	fileSendAccept(t, receiver, offerID)
+	done := adapter.WaitPlanDone(t, from, "alpha", offerID, "pieces_64k_every_8s", 320*time.Second)
+	if eventString(done, "outcome") != "completed" {
+		t.Fatalf("plan_done = %v, want completed", done)
+	}
+	type timed struct {
+		atMs int64
+		off  uint64
+	}
+	var pieces, acks []timed
+	for _, raw := range adapter.chat.Lines() {
+		var ev map[string]any
+		if json.Unmarshal([]byte(raw), &ev) != nil || eventString(ev, "offer_id") != offerID {
+			continue
+		}
+		entry := timed{atMs: int64(eventNumber(ev, "at_ms")), off: uint64(eventNumber(ev, "offset"))}
+		switch eventOf(ev) {
+		case "piece_sent":
+			pieces = append(pieces, entry)
+		case "ack":
+			acks = append(acks, entry)
+		}
+	}
+	if len(pieces) != 32 {
+		t.Fatalf("the adapter sent %d pieces, want 32", len(pieces))
+	}
+	for _, piece := range pieces {
+		next := int64(-1)
+		for _, ack := range acks {
+			if ack.atMs >= piece.atMs {
+				next = ack.atMs
+				break
+			}
+		}
+		if next < 0 {
+			t.Fatalf("no acknowledgement followed the piece at offset %d (time %d)", piece.off, piece.atMs)
+		}
+		if gap := time.Duration(next-piece.atMs) * time.Millisecond; gap > 11*time.Second {
+			t.Fatalf("the acknowledgement after piece offset %d arrived after %s, want within 11s", piece.off, gap)
+		}
+	}
+	var lastAck uint64
+	for _, ack := range acks {
+		if ack.off > lastAck {
+			lastAck = ack.off
+		}
+	}
+	if lastAck != size {
+		t.Fatalf("the last acknowledgement covers %d bytes, want %d", lastAck, size)
+	}
+	if n := fileHostileReceiveDirCount(t, receiverWorkdir); n != 1 {
+		t.Fatalf("the receiving directory holds %d entries, want 1", n)
+	}
+}
+
+// fileHostileIdlePlan checks that an idle_after_start connection is closed
+// between 120 and 130 seconds after its last record on both agents.
+func fileHostileIdlePlan(t *testing.T, senderAgent *fileAgent, senderKey string, receiverAgent *fileAgent, receiverKey, senderOfferID string, senderFrom, receiverFrom int, bound time.Duration) {
+	t.Helper()
+	// Wait for both plans to finish before computing each side's interval.
+	senderAgent.WaitPlanDone(t, senderFrom, senderKey, senderOfferID, "idle_after_start", bound)
+	receiverAgent.WaitPlanDone(t, receiverFrom, receiverKey, senderOfferID, "idle_after_start", bound)
+	for _, side := range []struct {
+		name string
+		fa   *fileAgent
+		key  string
+		from int
+	}{
+		{"sender", senderAgent, senderKey, senderFrom},
+		{"receiver", receiverAgent, receiverKey, receiverFrom},
+	} {
+		var ready, ended int64 = -1, -1
+		for _, raw := range side.fa.chat.Lines()[side.from:] {
+			var ev map[string]any
+			if json.Unmarshal([]byte(raw), &ev) != nil {
+				continue
+			}
+			if eventString(ev, "agent") != side.key || eventString(ev, "offer_id") != senderOfferID {
+				continue
+			}
+			at := int64(eventNumber(ev, "at_ms"))
+			switch eventOf(ev) {
+			case "ready":
+				if ready < 0 {
+					ready = at
+				}
+			case "stream_ended":
+				if ended < 0 {
+					ended = at
+				}
+			}
+		}
+		if ready < 0 || ended < 0 {
+			t.Fatalf("%s: ready=%d stream_ended=%d missing", side.name, ready, ended)
+		}
+		d := time.Duration(ended-ready) * time.Millisecond
+		if d < 120*time.Second || d > 130*time.Second {
+			t.Fatalf("%s: the connection closed %s after the last record, want between 120 and 130 seconds", side.name, d)
+		}
+	}
+}
+
+// TestREQFileTransfer118_IdleClose checks that a Broker closes a file-transfer
+// connection over which nothing passed for 120 seconds, direct, relayed and
+// local, 120 to 130 seconds after the last record.
+func TestREQFileTransfer118_IdleClose(t *testing.T) {
+	t.Parallel()
+	const config = "files:\n  stall_timeout: 10m\n  resume_window: 10m"
+	t.Run("direct", func(t *testing.T) {
+		t.Parallel()
+		a, b, _, _, _, _ := fileHostilePairedHosts(t, config, config, nil, nil)
+		sender, senderAddr := fileHostileAdapter(t, a, "alpha", "alpha")
+		receiver, receiverAddr := fileHostileAdapter(t, b, "beta", "beta")
+		senderFrom := sender.Mark()
+		receiverFrom := receiver.Mark()
+		offerFrom := sender.Mark()
+		sender.Send(t, map[string]any{
+			"cmd": "offer", "agent": "alpha", "to": receiverAddr,
+			"file_name": "idle.bin", "size": 1 << 20, "sha256": fileAgentDigest([]byte("x")),
+			"delivery": "channel", "media_type": "application/octet-stream", "plan": "idle_after_start",
+		})
+		offerID := sender.WaitOfferSent(t, offerFrom, "alpha", fileAgentBound)
+		receiver.WaitOffer(t, receiverFrom, "beta", offerID, fileAgentBound)
+		_ = senderAddr
+		acceptFrom := receiver.Mark()
+		receiver.Send(t, map[string]any{"cmd": "accept", "agent": "beta", "offer_id": offerID, "plan": "idle_after_start"})
+		receiver.WaitEvent(t, acceptFrom, fileAgentBound, "accept_sent", func(ev map[string]any) bool { return eventOf(ev) == "accept_sent" && eventBool(ev, "ok") })
+		fileHostileIdlePlan(t, sender, "alpha", receiver, "beta", offerID, senderFrom, receiverFrom, 160*time.Second)
+	})
+
+	t.Run("local", func(t *testing.T) {
+		t.Parallel()
+		host, _, _ := fileHostileStartNode(t, "file-hostile-118-local", "fileLocal", config, nil)
+		adapter := fileAgentStart(t, host, host.AccountHome(), nil)
+		alpha := adapter.Register(t, "alpha", "alpha", fileSendTopic)
+		beta := adapter.Register(t, "beta", "beta", fileSendTopic)
+		alphaAddr := eventString(alpha, "unique_address")
+		betaAddr := eventString(beta, "unique_address")
+		_ = alphaAddr
+		from := adapter.Mark()
+		adapter.Send(t, map[string]any{
+			"cmd": "offer", "agent": "alpha", "to": betaAddr,
+			"file_name": "idle.bin", "size": 1 << 20, "sha256": fileAgentDigest([]byte("x")),
+			"delivery": "channel", "media_type": "application/octet-stream", "plan": "idle_after_start",
+		})
+		offerID := adapter.WaitOfferSent(t, from, "alpha", fileAgentBound)
+		adapter.WaitOffer(t, from, "beta", offerID, fileAgentBound)
+		adapter.Send(t, map[string]any{"cmd": "accept", "agent": "beta", "offer_id": offerID, "plan": "idle_after_start"})
+		fileHostileIdlePlan(t, adapter, "alpha", adapter, "beta", offerID, from, from, 160*time.Second)
+	})
+
+	t.Run("relayed", func(t *testing.T) {
+		t.Parallel()
+		p := filePathRelayPairUp(t, "", config, config, "b")
+		sender, _ := fileHostileRemoteAdapter(t, p.a, "alpha", "alpha")
+		receiver, receiverAddr := fileHostileRemoteAdapter(t, p.b, "beta", "beta")
+		receiverFrom := receiver.Mark()
+		offerFrom := sender.Mark()
+		sender.Send(t, map[string]any{
+			"cmd": "offer", "agent": "alpha", "to": receiverAddr,
+			"file_name": "idle.bin", "size": 1 << 20, "sha256": fileAgentDigest([]byte("x")),
+			"delivery": "channel", "media_type": "application/octet-stream", "plan": "idle_after_start",
+		})
+		offerID := sender.WaitOfferSent(t, offerFrom, "alpha", fileAgentBound)
+		receiver.WaitOffer(t, receiverFrom, "beta", offerID, fileAgentBound)
+		acceptFrom := receiver.Mark()
+		receiver.Send(t, map[string]any{"cmd": "accept", "agent": "beta", "offer_id": offerID, "plan": "idle_after_start"})
+		receiver.WaitEvent(t, acceptFrom, fileAgentBound, "accept_sent", func(ev map[string]any) bool { return eventOf(ev) == "accept_sent" && eventBool(ev, "ok") })
+		fileHostileIdlePlan(t, sender, "alpha", receiver, "beta", offerID, offerFrom, receiverFrom, 160*time.Second)
+	})
+}
+
+// TestREQFileTransfer111_ReceiveDrops checks that a receiving adapter that
+// drops connections after 1 MiB acknowledged or 30 MiB unacknowledged makes A
+// fail connection_lost: instead of an 18th connection, and after sending at
+// most 128 MiB.
+func TestREQFileTransfer111_ReceiveDrops(t *testing.T) {
+	t.Parallel()
+	const size = 32 << 20
+	t.Run("acknowledged 1 MiB per connection", func(t *testing.T) {
+		t.Parallel()
+		host, _, _ := fileHostileStartNode(t, "file-hostile-111-ack", "fileA", "", nil)
+		sender, _, _ := fileSendSender(t, host, "alpha", nil)
+		adapter, betaAddress := fileHostileAdapter(t, host, "beta", "beta")
+		source := filepath.Join(host.AccountHome(), "drops-ack.bin")
+		filePathCreateZeros(t, host, source, size)
+		from := adapter.Mark()
+		offer := filePathSend(t, sender, betaAddress, source)
+		adapter.WaitOffer(t, from, "beta", offer.OfferID, fileAgentBound)
+		failCh := fileHostileWaitReasonAsync(sender, offer.OfferID, "connection_lost", 480*time.Second)
+		acceptFrom := adapter.Mark()
+		adapter.Send(t, map[string]any{"cmd": "accept", "agent": "beta", "offer_id": offer.OfferID, "plan": "drop_after_ack_1mib"})
+		adapter.WaitEvent(t, acceptFrom, fileAgentBound, "accept_sent", func(ev map[string]any) bool {
+			return eventOf(ev) == "accept_sent" && eventBool(ev, "ok")
+		})
+		select {
+		case got := <-failCh:
+			if got.err != nil {
+				t.Fatalf("sender failure notice: %v", got.err)
+			}
+			if gotReason, _ := got.object["reason"].(string); gotReason != "connection_lost" {
+				t.Fatalf("sender failure reason is %q, want connection_lost", gotReason)
+			}
+		case <-time.After(480 * time.Second):
+			t.Fatal("the sender received no connection_lost notice within 480s")
+		}
+		done := adapter.WaitPlanDone(t, from, "beta", offer.OfferID, "drop_after_ack_1mib", 30*time.Second)
+		if eventString(done, "reason") != "connection_lost" {
+			t.Fatalf("plan_done = %v, want connection_lost", done)
+		}
+		if got := int(eventNumber(done, "connections")); got != 17 {
+			t.Fatalf("the receiver opened %d connections, want 17 before the 18th is refused", got)
+		}
+	})
+
+	t.Run("unacknowledged 30 MiB per connection", func(t *testing.T) {
+		t.Parallel()
+		host, _, _ := fileHostileStartNode(t, "file-hostile-111-unacked", "fileA", "", nil)
+		sender, _, _ := fileSendSender(t, host, "alpha", nil)
+		adapter, betaAddress := fileHostileAdapter(t, host, "beta", "beta")
+		source := filepath.Join(host.AccountHome(), "drops-unacked.bin")
+		filePathCreateZeros(t, host, source, size)
+		from := adapter.Mark()
+		offer := filePathSend(t, sender, betaAddress, source)
+		adapter.WaitOffer(t, from, "beta", offer.OfferID, fileAgentBound)
+		failCh := fileHostileWaitReasonAsync(sender, offer.OfferID, "connection_lost", 180*time.Second)
+		acceptFrom := adapter.Mark()
+		adapter.Send(t, map[string]any{"cmd": "accept", "agent": "beta", "offer_id": offer.OfferID, "plan": "drop_after_unacked_30mib"})
+		adapter.WaitEvent(t, acceptFrom, fileAgentBound, "accept_sent", func(ev map[string]any) bool {
+			return eventOf(ev) == "accept_sent" && eventBool(ev, "ok")
+		})
+		select {
+		case got := <-failCh:
+			if got.err != nil {
+				t.Fatalf("sender failure notice: %v", got.err)
+			}
+			if gotReason, _ := got.object["reason"].(string); gotReason != "connection_lost" {
+				t.Fatalf("sender failure reason is %q, want connection_lost", gotReason)
+			}
+		case <-time.After(180 * time.Second):
+			t.Fatal("the sender received no connection_lost notice within 180s")
+		}
+		done := adapter.WaitPlanDone(t, from, "beta", offer.OfferID, "drop_after_unacked_30mib", 30*time.Second)
+		if eventString(done, "reason") != "connection_lost" {
+			t.Fatalf("plan_done = %v, want connection_lost", done)
+		}
+		received := uint64(eventNumber(done, "received_bytes"))
+		if received == 0 || received > 128<<20 {
+			t.Fatalf("the receiver took %d bytes in all, want between 1 and 128 MiB", received)
+		}
+	})
+}
+
+// TestREQFileTransfer011_SourceChanged checks that a file changed before the
+// accept, or a channel file changed after the transfer started, fails both
+// agents with source_changed, leaves no file, and sends none of the changed
+// bytes to the test receiving adapter that records every byte it opens.
+func TestREQFileTransfer011_SourceChanged(t *testing.T) {
+	t.Parallel()
+	t.Run("appended before the accept", func(t *testing.T) {
+		t.Parallel()
+		a, b, _, _ := fileSendPair(t, "", "")
+		sender, _, senderWorkdir := fileSendSender(t, a, "alpha", nil)
+		receiver, receiverOut, receiverWorkdir := fileSendReceiver(t, b, "beta")
+		path := filepath.Join(senderWorkdir, "changed.txt")
+		fileSendWrite(t, a, path, []byte("original\n"), 0o644)
+		offer := fileSendSend(t, sender, receiverOut.Self, path, "")
+		fileHostileWaitNotice(t, receiver, "offered", offer.OfferID)
+
+		res := a.Exec(t, []string{"sh", "-c", `printf x >> "$1"`, "sh", path}, nil)
+		if res.ExitCode != 0 {
+			t.Fatalf("appending to the source: exit %d: %s", res.ExitCode, res.Stderr)
+		}
+		senderCh := fileHostileWaitReasonAsync(sender, offer.OfferID, "source_changed", 30*time.Second)
+		receiverCh := fileHostileWaitReasonAsync(receiver, offer.OfferID, "source_changed", 30*time.Second)
+		fileSendAccept(t, receiver, offer.OfferID)
+		for _, side := range []struct {
+			name string
+			ch   chan filePathNoticeArrival
+		}{{"sender", senderCh}, {"receiver", receiverCh}} {
+			select {
+			case got := <-side.ch:
+				if got.err != nil {
+					t.Fatalf("%s: %v", side.name, got.err)
+				}
+			case <-time.After(30 * time.Second):
+				t.Fatalf("%s received no source_changed notice within 30s", side.name)
+			}
+		}
+		if n := fileHostileReceiveDirCount(t, receiverWorkdir); n != 0 {
+			t.Fatalf("the receiving directory holds %d entries, want 0", n)
+		}
+	})
+
+	t.Run("channel file changed after the transfer started", func(t *testing.T) {
+		t.Parallel()
+		const size = 8 << 20
+		host, _, _ := fileHostileStartNode(t, "file-hostile-011-channel", "fileA", "files:\n  bandwidth: 1048576", nil)
+		sender, _, _ := fileSendSender(t, host, "alpha", nil)
+		adapter, betaAddress := fileHostileAdapter(t, host, "beta", "beta")
+		source := filepath.Join(host.AccountHome(), "source-changed.bin")
+		filePathCreateZeros(t, host, source, size)
+		from := adapter.Mark()
+		offer := filePathSend(t, sender, betaAddress, source)
+		adapter.WaitOffer(t, from, "beta", offer.OfferID, fileAgentBound)
+		failCh := fileHostileWaitReasonAsync(sender, offer.OfferID, "source_changed", 60*time.Second)
+		acceptFrom := adapter.Mark()
+		adapter.Send(t, map[string]any{"cmd": "accept", "agent": "beta", "offer_id": offer.OfferID, "plan": "record"})
+		adapter.WaitEvent(t, acceptFrom, fileAgentBound, "accept_sent", func(ev map[string]any) bool {
+			return eventOf(ev) == "accept_sent" && eventBool(ev, "ok")
+		})
+		time.Sleep(1500 * time.Millisecond)
+		res := host.Exec(t, []string{"sh", "-c", `printf x >> "$1"`, "sh", source}, nil)
+		if res.ExitCode != 0 {
+			t.Fatalf("appending to the source: exit %d: %s", res.ExitCode, res.Stderr)
+		}
+		select {
+		case got := <-failCh:
+			if got.err != nil {
+				t.Fatalf("sender failure notice: %v", got.err)
+			}
+		case <-time.After(60 * time.Second):
+			t.Fatal("the sender received no source_changed notice within 60s")
+		}
+		done := adapter.WaitPlanDone(t, from, "beta", offer.OfferID, "record", 30*time.Second)
+		if eventString(done, "reason") != "source_changed" {
+			t.Fatalf("plan_done = %v, want source_changed", done)
+		}
+		received := int(eventNumber(done, "received_bytes"))
+		if received > size {
+			t.Fatalf("the receiver recorded %d bytes, over the %d-byte source", received, size)
+		}
+		if got := eventString(done, "received_sha256"); got != fileAgentZeroDigest(received) {
+			t.Fatalf("the recorded bytes have SHA-256 %s, want the original prefix's %s (none of the appended byte)", got, fileAgentZeroDigest(received))
+		}
+	})
 }

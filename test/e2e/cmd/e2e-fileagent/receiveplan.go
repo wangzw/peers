@@ -665,6 +665,7 @@ func (a *agent) receiveDropReopen(ctx context.Context, in *incomingOffer, sm *pl
 		_ = conn.stream.Close()
 		return "failed", "protocol_error"
 	}
+	a.emit(event{Event: "ack", Agent: a.key, OfferID: in.offerID, Plan: "drop_reopen_20s", Offset: verified, Bytes: verified, OK: true, AtMs: atMs()})
 	timer := time.NewTimer(time.Duration(optInt(in.options, "drop_wait_ms", 300)) * time.Millisecond)
 	select {
 	case <-ctx.Done():
@@ -678,14 +679,6 @@ func (a *agent) receiveDropReopen(ctx context.Context, in *incomingOffer, sm *pl
 	_ = conn.stream.Close()
 	interval := time.Duration(optInt(in.options, "interval_ms", 20000)) * time.Millisecond
 	for {
-		if ctx.Err() != nil {
-			return "failed", "connection_lost"
-		}
-		select {
-		case <-time.After(interval):
-		case <-ctx.Done():
-			return "failed", "connection_lost"
-		}
 		if ctx.Err() != nil {
 			return "failed", "connection_lost"
 		}
@@ -751,7 +744,7 @@ func (a *agent) receiveWriteFast(ctx context.Context, in *incomingOffer, sm *pla
 	defer stop()
 	duration := time.Duration(optInt(in.options, "duration_ms", 5000)) * time.Millisecond
 	deadline := time.Now().Add(duration)
-	payload := make([]byte, 16<<10)
+	payload := make([]byte, 512)
 	for {
 		if ctx.Err() != nil || !time.Now().Before(deadline) {
 			break

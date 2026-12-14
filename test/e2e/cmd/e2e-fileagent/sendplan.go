@@ -14,16 +14,16 @@ import (
 
 // planSummary collects the measurements a plan reports in plan_done.
 type planSummary struct {
-	ReceivedBytes   uint64
-	ReceivedSHA256  string
-	ArrivalsPerSec  []int64
-	Connections     int
-	Acks            int
-	Pieces          int
-	LastAck         uint64
-	Bytes           uint64
-	StreamError     string
-	Evidence        string
+	ReceivedBytes  uint64
+	ReceivedSHA256 string
+	ArrivalsPerSec []int64
+	Connections    int
+	Acks           int
+	Pieces         int
+	LastAck        uint64
+	Bytes          uint64
+	StreamError    string
+	Evidence       string
 }
 
 func (sm *planSummary) addAck(off uint64) {
@@ -153,8 +153,7 @@ func (a *agent) execSendPlan(ctx context.Context, o *outgoingOffer, plan string,
 	case "inline_honest", "wrong_token_inline", "inline_plus_one", "inline_minus_one", "inline_bad_digest":
 		return a.sendInlinePlan(ctx, o, plan, sm)
 	case "nothing_after_accept":
-		<-ctx.Done()
-		return "failed", "connection_lost"
+		return a.waitResumeWindow(ctx, o)
 	case "connection_every_20s_no_token":
 		return a.sendNoTokenConnections(ctx, o, sm)
 	case "channel_honest":
@@ -167,6 +166,8 @@ func (a *agent) execSendPlan(ctx context.Context, o *outgoingOffer, plan string,
 		return a.sendBadPiece(ctx, o, plan, sm)
 	case "one_past_size":
 		return a.sendOnePastSize(ctx, o, sm)
+	case "one_byte_more", "one_byte_fewer", "another_digest":
+		return a.sendContentSizePlan(ctx, o, plan, sm)
 	case "stall_1mib":
 		return a.sendStall(ctx, o, sm)
 	case "rate_8kib", "pieces_64k_every_8s":
@@ -181,8 +182,40 @@ func (a *agent) execSendPlan(ctx context.Context, o *outgoingOffer, plan string,
 	return "failed", "invalid_argument"
 }
 
+// policyResumeWindow reads files.resume_window from the Broker's file policy.
+func (a *agent) policyResumeWindow(ctx context.Context) time.Duration {
+	agentID, _, _ := a.info()
+	callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	policy, err := a.client.GetFilePolicy(callCtx, &localpb.FilePolicyRequest{AgentId: agentID})
+	if err != nil || policy.GetResumeWindow() == nil || policy.GetResumeWindow().AsDuration() <= 0 {
+		return 5 * time.Minute
+	}
+	return policy.GetResumeWindow().AsDuration()
+}
+
+// waitResumeWindow waits files.resume_window from the accept and reports the
+// sending adapter's own expiry, as a real adapter's timer does.
+func (a *agent) waitResumeWindow(ctx context.Context, o *outgoingOffer) (string, string) {
+	window := a.policyResumeWindow(ctx)
+	timer := time.NewTimer(window)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		o.mu.Lock()
+		res := o.result
+		o.mu.Unlock()
+		if res != nil {
+			return "", ""
+		}
+		return "failed", "connection_lost"
+	case <-timer.C:
+		return "expired", "expired"
+	}
+}
+
 // sendNoTokenConnections opens a file-transfer connection every 20 seconds
-// without presenting a token on any of them.
+// without presenting a token on any of them, and expires at resume_window.
 func (a *agent) sendNoTokenConnections(ctx context.Context, o *outgoingOffer, sm *planSummary) (string, string) {
 	o.mu.Lock()
 	peer := o.peerAddr
@@ -191,6 +224,7 @@ func (a *agent) sendNoTokenConnections(ctx context.Context, o *outgoingOffer, sm
 		peer = o.to
 	}
 	interval := time.Duration(optInt(o.options, "interval_ms", 20000)) * time.Millisecond
+	deadline := time.Now().Add(a.policyResumeWindow(ctx))
 	for {
 		if ctx.Err() != nil {
 			o.mu.Lock()
@@ -201,10 +235,18 @@ func (a *agent) sendNoTokenConnections(ctx context.Context, o *outgoingOffer, sm
 			}
 			return "failed", "connection_lost"
 		}
-		stream, path, err := openConn(ctx, a, o.offerID, peer)
+		if !time.Now().Before(deadline) {
+			return "expired", "expired"
+		}
+		openCtx, cancelOpen := context.WithDeadline(ctx, deadline)
+		stream, path, err := openConn(openCtx, a, o.offerID, peer)
+		cancelOpen()
 		if err != nil {
 			if ctx.Err() != nil {
 				continue
+			}
+			if !time.Now().Before(deadline) {
+				return "expired", "expired"
 			}
 			sm.StreamError = streamErrorText(err)
 			a.emit(event{Event: "stream_ended", OfferID: o.offerID, Plan: "connection_every_20s_no_token", StreamError: sm.StreamError, AtMs: atMs()})
@@ -664,6 +706,71 @@ func (a *agent) sendOnePastSize(ctx context.Context, o *outgoingOffer, sm *planS
 	return a.waitResultEvents(ctx, o, "one_past_size", sm, events, 60*time.Second)
 }
 
+// sendContentSizePlan sends channel content of one byte more than offered
+// (one_byte_more), one byte fewer (one_byte_fewer), or the offered size with
+// another digest (another_digest).
+func (a *agent) sendContentSizePlan(ctx context.Context, o *outgoingOffer, plan string, sm *planSummary) (string, string) {
+	o.mu.Lock()
+	token := append([]byte(nil), o.token...)
+	o.mu.Unlock()
+	if len(token) != 32 {
+		return "failed", "protocol_error"
+	}
+	conn, err := senderConnect(ctx, a, o, token, randomStartNonce())
+	if err != nil {
+		sm.StreamError = streamErrorText(err)
+		awaitResultAfterStream(ctx, o, 2*time.Second)
+		return "failed", streamFailureReason(err)
+	}
+	defer func() { _ = conn.stream.Close() }()
+	sm.Connections++
+	events := startSenderReader(conn)
+	total := o.size
+	switch plan {
+	case "one_byte_more":
+		total = o.size + 1
+	case "one_byte_fewer":
+		if o.size > 0 {
+			total = o.size - 1
+		}
+	}
+	offset := conn.resume
+	for offset < total {
+		n := int(total - offset)
+		if n > 65536 {
+			n = 65536
+		}
+		data, err := o.contentAt(offset, n)
+		if err != nil {
+			return "failed", "source_changed"
+		}
+		if plan == "another_digest" && offset == 0 && len(data) > 0 {
+			data[0] ^= 0xff
+		}
+		body := &localpb.SealedBody{Body: &localpb.SealedBody_Data{Data: &localpb.TransferData{Offset: offset, Data: data}}}
+		if err := sendBody(conn, body); err != nil {
+			awaitResultAfterStream(ctx, o, 2*time.Second)
+			return "failed", streamFailureReason(err)
+		}
+		sm.addPiece(n)
+		offset += uint64(n)
+	}
+	if plan == "one_byte_more" {
+		// The extra byte already breaks the size rule when the offered size is
+		// one less than a whole block; otherwise send the remaining block-sized
+		// piece to keep the record valid-length and end size_mismatch.
+		if offset == o.size+1 {
+			// Nothing more to send: wait for the failure result.
+			return a.waitResultEvents(ctx, o, plan, sm, events, 60*time.Second)
+		}
+	}
+	if err := sendBody(conn, &localpb.SealedBody{Body: &localpb.SealedBody_End{End: &localpb.TransferEnd{}}}); err != nil {
+		awaitResultAfterStream(ctx, o, 2*time.Second)
+		return "failed", streamFailureReason(err)
+	}
+	return a.waitResultEvents(ctx, o, plan, sm, events, 60*time.Second)
+}
+
 func (a *agent) sendStall(ctx context.Context, o *outgoingOffer, sm *planSummary) (string, string) {
 	o.mu.Lock()
 	token := append([]byte(nil), o.token...)
@@ -855,7 +962,8 @@ func (a *agent) sendDropReopen(ctx context.Context, o *outgoingOffer, sm *planSu
 		}
 		sm.Connections++
 		events := startSenderReader(conn)
-		if !sentFirst {
+		first := !sentFirst
+		if first {
 			limit := uint64(1 << 20)
 			if o.size < limit {
 				limit = o.size
@@ -912,22 +1020,28 @@ func (a *agent) sendDropReopen(ctx context.Context, o *outgoingOffer, sm *planSu
 			wait.Stop()
 			sentFirst = true
 		}
-		_ = conn.stream.Close()
-		if ctx.Err() != nil {
-			break
+		if first {
+			_ = conn.stream.Close()
+			if ctx.Err() != nil {
+				break
+			}
+			o.mu.Lock()
+			res := o.result
+			o.mu.Unlock()
+			if res != nil {
+				return "", ""
+			}
+			continue
 		}
-		o.mu.Lock()
-		res := o.result
-		o.mu.Unlock()
-		if res != nil {
-			return "", ""
-		}
+		// Hold the connection open for the interval before dropping and
+		// reopening it.
 		timer := time.NewTimer(interval)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 		case <-timer.C:
 		}
+		_ = conn.stream.Close()
 	}
 	o.mu.Lock()
 	res := o.result

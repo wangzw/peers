@@ -452,9 +452,8 @@ func filePathMeasureRate(t *testing.T, sender, receiver *harness.Session, sender
 
 // TestREQFileTransfer063_BrokerBandwidth checks that each Broker limits every
 // file-transfer connection to files.bandwidth from the sending side to the
-// receiving side, including two agents of one Broker. The test-adapter case of
-// the acceptance, the 64 KiB/s reverse direction, waits for #864's
-// e2e-fileagent.
+// receiving side, including two agents of one Broker, and to 64 KiB/s in the
+// other direction, measured with the test sending and receiving adapter.
 func TestREQFileTransfer063_BrokerBandwidth(t *testing.T) {
 	t.Parallel()
 	const size = 64 << 20
@@ -503,6 +502,58 @@ func TestREQFileTransfer063_BrokerBandwidth(t *testing.T) {
 			t.Fatalf("the local transfer took %s, want at most 90s (64 MiB at 1 MiB/s permits about 64s, and the bound allows up to 40%% more)", elapsed)
 		}
 	})
+}
+
+// TestREQFileTransfer063_TestAdapterReverse checks that the Broker limits the
+// direction from the receiving side toward the sending side to 64 KiB per
+// second, after a first second, using the test sending and receiving adapter.
+func TestREQFileTransfer063_TestAdapterReverse(t *testing.T) {
+	t.Parallel()
+	host := harness.NewLocalHost(t, harness.LocalOptions{Name: "file-path-adapter-reverse"})
+	filePathStartBroker(t, host, "fileAgentRate", host.FreeAddr(t), "", nil)
+	adapter := fileAgentStart(t, host, host.AccountHome(), nil)
+	adapter.Register(t, "alpha", "alpha", fileSendTopic)
+	beta := adapter.Register(t, "beta", "beta", fileSendTopic)
+	betaAddress := eventString(beta, "unique_address")
+	if betaAddress == "" {
+		t.Fatal("the receiving agent registered without a unique address")
+	}
+	from := adapter.Mark()
+	adapter.Send(t, map[string]any{
+		"cmd": "offer", "agent": "alpha", "to": betaAddress,
+		"file_name": "direction.bin", "size": 1 << 20, "sha256": fileAgentDigest([]byte("x")),
+		"delivery": "channel", "media_type": "application/octet-stream",
+		"plan": "record_incoming", "options": map[string]any{"duration_ms": 4000},
+	})
+	offerID := adapter.WaitOfferSent(t, from, "alpha", fileAgentBound)
+	adapter.WaitOffer(t, from, "beta", offerID, fileAgentBound)
+	acceptFrom := adapter.Mark()
+	adapter.Send(t, map[string]any{
+		"cmd": "accept", "agent": "beta", "offer_id": offerID,
+		"plan": "write_fast", "options": map[string]any{"duration_ms": 4000},
+	})
+	adapter.WaitEvent(t, acceptFrom, fileAgentBound, "accept_sent", func(event map[string]any) bool {
+		return eventOf(event) == "accept_sent" && eventBool(event, "ok")
+	})
+	done := adapter.WaitPlanDone(t, from, "alpha", offerID, "record_incoming", 20*time.Second)
+	if got := eventString(done, "outcome"); got != "completed" {
+		t.Fatalf("record_incoming outcome is %q, want completed: %v", got, done)
+	}
+	raw, ok := done["arrivals_per_second"].([]any)
+	if !ok || len(raw) < 2 {
+		t.Fatalf("arrivals_per_second = %v, want at least two seconds", done["arrivals_per_second"])
+	}
+	var total float64
+	for i, value := range raw {
+		n, _ := value.(float64)
+		total += n
+		if i >= 1 && n > 64<<10 {
+			t.Fatalf("second %d received %0.f bytes, want at most 64 KiB after the first second (all: %v)", i, n, raw)
+		}
+	}
+	if total == 0 {
+		t.Fatalf("the sending adapter recorded no bytes from the receiving side: %v", raw)
+	}
 }
 
 // filePathCappedTransfer is one transfer of the connection-cap scenarios.
@@ -961,9 +1012,9 @@ func TestREQFileTransfer043_ResumeAfterDrop(t *testing.T) {
 // TestREQFileTransfer044_ResumeWindowExpires checks that with files.resume_window
 // at 1 minute a path kept cut makes both agents receive a failure notice with
 // connection_lost no earlier than the window and within 70 seconds after the
-// cut, and leaves B's receiving directory with no file of the transfer. The
-// test-adapter cases of the acceptance, the stall timeout and the sender-side
-// roles reversed, wait for #864's e2e-fileagent.
+// cut, and leaves B's receiving directory with no file of the transfer; and
+// that with files.stall_timeout at 10 minutes a test adapter that reconnects
+// every 20 seconds without verifying more does not extend the window.
 func TestREQFileTransfer044_ResumeWindowExpires(t *testing.T) {
 	t.Parallel()
 	const size = 64 << 20
@@ -1067,6 +1118,117 @@ func TestREQFileTransfer044_ResumeWindowExpires(t *testing.T) {
 	if entries := list(); entries != "" {
 		t.Fatalf("the receiving directory holds %q after the failure, want no file of the transfer", entries)
 	}
+
+}
+
+// TestREQFileTransfer044_TestAdapterReconnect checks the test-adapter cases of
+// REQ-file-transfer-044: with files.stall_timeout at 10 minutes, an adapter
+// that takes 1 MiB and reconnects every 20 seconds without verifying more does
+// not restart the resume window, on either side of the transfer.
+func TestREQFileTransfer044_TestAdapterReconnect(t *testing.T) {
+	t.Parallel()
+	t.Run("the test adapter reconnects every 20 seconds", func(t *testing.T) {
+		const size = 4 << 20
+		host := harness.NewLocalHost(t, harness.LocalOptions{Name: "file-path-resume-adapter"})
+		filePathStartBroker(t, host, "fileResume", host.FreeAddr(t), "files:\n  resume_window: 1m\n  stall_timeout: 10m", nil)
+		sender, _ := filePathAgent(t, host, "alpha", host.Workspace(t, "plain", "", ""), nil)
+		adapter := fileAgentStart(t, host, host.AccountHome(), nil)
+		beta := adapter.Register(t, "beta", "beta", fileSendTopic)
+		betaAddress := eventString(beta, "unique_address")
+		if betaAddress == "" {
+			t.Fatal("the receiving agent registered without a unique address")
+		}
+		source := filepath.Join(host.AccountHome(), "adapter-resume.bin")
+		filePathCreateZeros(t, host, source, size)
+		from := adapter.Mark()
+		offer := filePathSend(t, sender, betaAddress, source)
+		adapter.WaitOffer(t, from, "beta", offer.OfferID, fileAgentBound)
+
+		failCh := filePathWaitNoticeAsync(sender, "failed", 90*time.Second)
+		acceptFrom := adapter.Mark()
+		adapter.Send(t, map[string]any{"cmd": "accept", "agent": "beta", "offer_id": offer.OfferID, "plan": "drop_reopen_20s"})
+		adapter.WaitEvent(t, acceptFrom, fileAgentBound, "accept_sent", func(event map[string]any) bool {
+			return eventOf(event) == "accept_sent" && eventBool(event, "ok")
+		})
+		adapter.WaitEvent(t, from, 30*time.Second, "ack", func(event map[string]any) bool {
+			return eventOf(event) == "ack" && eventString(event, "offer_id") == offer.OfferID && eventNumber(event, "offset") >= float64(1<<20)
+		})
+		ackedAt := time.Now()
+
+		var got filePathNoticeArrival
+		select {
+		case got = <-failCh:
+		case <-time.After(90 * time.Second):
+			t.Fatal("the sender received no failure notice within 90s")
+		}
+		if got.err != nil {
+			t.Fatalf("the sender's failure notice: %v", got.err)
+		}
+		if reason, _ := got.object["reason"].(string); reason != "connection_lost" {
+			t.Fatalf("the sender's failure reason is %q, want connection_lost", reason)
+		}
+		if id := filePathOfferID(t, got.object); id != offer.OfferID {
+			t.Fatalf("the failure notice names offer %q, want %q", id, offer.OfferID)
+		}
+		if elapsed := got.at.Sub(ackedAt); elapsed < 58*time.Second || elapsed > 70*time.Second {
+			t.Fatalf("the sender failed %s after the last acknowledged byte, want between 58 and 70 seconds", elapsed)
+		}
+		done := adapter.WaitPlanDone(t, from, "beta", offer.OfferID, "drop_reopen_20s", 10*time.Second)
+		if got := eventString(done, "reason"); got != "connection_lost" {
+			t.Fatalf("the test adapter's plan_done reason is %q, want connection_lost: %v", got, done)
+		}
+	})
+
+	t.Run("the test adapter sends and B fails", func(t *testing.T) {
+		const size = 4 << 20
+		host := harness.NewLocalHost(t, harness.LocalOptions{Name: "file-path-resume-adapter-send"})
+		filePathStartBroker(t, host, "fileResumeSend", host.FreeAddr(t), "files:\n  resume_window: 1m\n  stall_timeout: 10m", nil)
+		receiver, receiverOut := filePathAgent(t, host, "beta", host.Workspace(t, "plain", "", ""), nil)
+		adapter := fileAgentStart(t, host, host.AccountHome(), nil)
+		alpha := adapter.Register(t, "alpha", "alpha", fileSendTopic)
+		alphaAddress := eventString(alpha, "unique_address")
+		if alphaAddress == "" {
+			t.Fatal("the sending agent registered without a unique address")
+		}
+		source := filepath.Join(host.AccountHome(), "adapter-send-resume.bin")
+		filePathCreateZeros(t, host, source, size)
+		from := adapter.Mark()
+		adapter.Send(t, map[string]any{
+			"cmd": "offer", "agent": "alpha", "to": receiverOut.SelfUniqueAddress,
+			"file_name": "adapter-send-resume.bin", "size": size, "sha256": filePathSHA(t, host, source),
+			"delivery": "channel", "media_type": "application/octet-stream",
+			"path": source, "real_path": source, "source": source,
+			"plan": "drop_reopen_20s",
+		})
+		offerID := adapter.WaitOfferSent(t, from, "alpha", fileAgentBound)
+		filePathWaitEvent(t, receiver, "offered", filePathNoticeBound)
+		failCh := filePathWaitNoticeAsync(receiver, "failed", 90*time.Second)
+		fileSendAccept(t, receiver, offerID)
+		adapter.WaitEvent(t, from, 30*time.Second, "ack", func(event map[string]any) bool {
+			return eventOf(event) == "ack" && eventString(event, "offer_id") == offerID && eventNumber(event, "offset") >= float64(1<<20)
+		})
+		ackedAt := time.Now()
+
+		var got filePathNoticeArrival
+		select {
+		case got = <-failCh:
+		case <-time.After(90 * time.Second):
+			t.Fatal("B received no failure notice within 90s")
+		}
+		if got.err != nil {
+			t.Fatalf("B's failure notice: %v", got.err)
+		}
+		if reason, _ := got.object["reason"].(string); reason != "connection_lost" {
+			t.Fatalf("B's failure reason is %q, want connection_lost", reason)
+		}
+		if id := filePathOfferID(t, got.object); id != offerID {
+			t.Fatalf("B's failure notice names offer %q, want %q", id, offerID)
+		}
+		if elapsed := got.at.Sub(ackedAt); elapsed > 70*time.Second {
+			t.Fatalf("B failed %s after the last acknowledged byte, want within 70 seconds", elapsed)
+		}
+		adapter.WaitPlanDone(t, from, "alpha", offerID, "drop_reopen_20s", 10*time.Second)
+	})
 }
 
 // filePathRelayEnvUp starts a compose topology of brokers Brokers and one

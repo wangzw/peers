@@ -380,7 +380,7 @@ When `files.resume_window` has passed since a transfer's last verified progress,
 
 - **Acceptance**: With `files.resume_window` at 1 minute, cut the path during a transfer and keep it cut: no earlier than 60 seconds and within 70 seconds after the cut, both agents receive a failure notice with `connection_lost`, and B's receiving directory holds no file of the transfer. With `files.stall_timeout` at 10 minutes, a test receiving adapter that accepts, takes 1 MiB and then drops and reopens its file-transfer connection every 20 seconds without verifying another byte: A's transfer fails with `connection_lost` within 70 seconds after the last acknowledged byte. The same holds with the roles reversed, for B.
 - **Status**: Not implemented
-- **E2E test**: `test/e2e/file_path_test.go` `TestREQFileTransfer044_ResumeWindowExpires`; the test-adapter cases are Not implemented and wait for #864's e2e-fileagent
+- **E2E test**: `test/e2e/file_path_test.go` `TestREQFileTransfer044_ResumeWindowExpires` and `TestREQFileTransfer044_TestAdapterReconnect`
 
 ### REQ-file-transfer-045
 
@@ -532,7 +532,7 @@ Each Broker MUST limit every file-transfer connection to `files.bandwidth` bytes
 
 - **Acceptance**: With A's `files.bandwidth` at 1 MiB/s and B's at the default, a 64 MiB transfer takes at least 60 seconds; with B's at 1 MiB/s and A's at the default, likewise. Two agents of one Broker with `files.bandwidth` at 1 MiB/s take at least 60 seconds for a 64 MiB transfer. A test receiving adapter writes toward the sending side of its file-transfer connection as fast as it can while a test sending adapter records what arrives: after the first second, no more than 64 KiB arrives in any second.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/file_path_test.go` `TestREQFileTransfer063_BrokerBandwidth`; the test-adapter cases are Not implemented and wait for #864's e2e-fileagent
+- **E2E test**: `test/e2e/file_path_test.go` `TestREQFileTransfer063_BrokerBandwidth` and `TestREQFileTransfer063_TestAdapterReverse`
 
 ### REQ-file-transfer-064
 

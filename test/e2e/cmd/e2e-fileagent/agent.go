@@ -81,26 +81,26 @@ type outgoingOffer struct {
 
 // incomingOffer is one offer another agent made to this agent.
 type incomingOffer struct {
-	agent       *agent
-	offerID     string
-	sender      string
+	agent        *agent
+	offerID      string
+	sender       string
 	senderUnique string
-	senderOK    bool
-	fileName    string
-	mediaType   string
-	delivery    string
-	path        string
-	realPath    string
-	pathType    string
-	mode        uint32
-	ownerUID    uint32
-	ownerName   string
-	modified    string
-	note        string
-	expiresIn   uint64
-	size        uint64
-	sha256      string
-	senderKey   []byte
+	senderOK     bool
+	fileName     string
+	mediaType    string
+	delivery     string
+	path         string
+	realPath     string
+	pathType     string
+	mode         uint32
+	ownerUID     uint32
+	ownerName    string
+	modified     string
+	note         string
+	expiresIn    uint64
+	size         uint64
+	sha256       string
+	senderKey    []byte
 
 	mu       sync.Mutex
 	token    []byte
@@ -714,8 +714,8 @@ func (a *agent) buildOfferState(cmd command) (*outgoingOffer, *localpb.FileMessa
 		Kind: &localpb.FileMessage_Offer{Offer: &localpb.FileOffer{
 			Path: path, RealPath: realPath, Name: name, PathType: pathType,
 			Size: cmd.Size, Sha256: sha, Mode: mode,
-			Owner:       &localpb.FileOwner{Uid: ownerUID, Name: cmd.OwnerName},
-			Modified:    modified, Delivery: delivery, ExpiresInMs: expiresIn,
+			Owner:    &localpb.FileOwner{Uid: ownerUID, Name: cmd.OwnerName},
+			Modified: modified, Delivery: delivery, ExpiresInMs: expiresIn,
 			Note: cmd.Note, MediaType: mediaType,
 		}},
 	}

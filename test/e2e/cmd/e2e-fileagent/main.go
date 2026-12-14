@@ -9,74 +9,77 @@
 // program selects the Broker the way any local client does.
 //
 // Commands:
-//   register {agent, name, stable_id?, topics?, ...}: registers one agent and
-//     joins its topics, emitting registered.
-//   join_topic {agent, topic}: joins a topic, emitting joined.
-//   offer {agent, to, file_name, size, sha256, delivery?, media_type?, path?,
-//     real_path?, path_type?, mode?, owner_uid?, owner_name?, modified?, note?,
-//     expires_in_ms?, source?, data_base64?, data?, plan?, options?}: sends a
-//     file offer with a canonical message id, emitting offer_sent. For a
-//     channel offer the agent draws its X25519 key pair and offers its public
-//     key. The sending plan starts when the receiver's accept delivery arrives.
-//   offer_batch {agent, to, count, ...same offer fields...}: sends count
-//     offers with fresh ids, emitting offers_sent with the ids, made and failed
-//     counts and the failures.
-//   accept {agent, offer_id, token?, plan?, options?}: answers a received
-//     offer with an accept (drawing a token unless token gives base64 standard
-//     bytes, and a receiver X25519 key pair for a channel offer), emitting
-//     accept_sent, then runs the receiving plan.
-//   decline {agent, offer_id, reason?, note?}: sends a decline, emitting
-//     decline_sent.
-//   request_policy {agent}: calls GetFilePolicy, emitting file_policy.
-//   report_event {agent, kind, offer_id?, detail?}: calls ReportFileEvent,
-//     emitting event_reported.
+//
+//	register {agent, name, stable_id?, topics?, ...}: registers one agent and
+//	  joins its topics, emitting registered.
+//	join_topic {agent, topic}: joins a topic, emitting joined.
+//	offer {agent, to, file_name, size, sha256, delivery?, media_type?, path?,
+//	  real_path?, path_type?, mode?, owner_uid?, owner_name?, modified?, note?,
+//	  expires_in_ms?, source?, data_base64?, data?, plan?, options?}: sends a
+//	  file offer with a canonical message id, emitting offer_sent. For a
+//	  channel offer the agent draws its X25519 key pair and offers its public
+//	  key. The sending plan starts when the receiver's accept delivery arrives.
+//	offer_batch {agent, to, count, ...same offer fields...}: sends count
+//	  offers with fresh ids, emitting offers_sent with the ids, made and failed
+//	  counts and the failures.
+//	accept {agent, offer_id, token?, plan?, options?}: answers a received
+//	  offer with an accept (drawing a token unless token gives base64 standard
+//	  bytes, and a receiver X25519 key pair for a channel offer), emitting
+//	  accept_sent, then runs the receiving plan.
+//	decline {agent, offer_id, reason?, note?}: sends a decline, emitting
+//	  decline_sent.
+//	request_policy {agent}: calls GetFilePolicy, emitting file_policy.
+//	report_event {agent, kind, offer_id?, detail?}: calls ReportFileEvent,
+//	  emitting event_reported.
 //
 // Sending plans (offer field "plan", options under "options"):
-//   inline_honest: sends the offered bytes inline.
-//   wrong_token_inline: sends the inline content with a token that is not the
-//     receiver's.
-//   inline_plus_one, inline_minus_one, inline_bad_digest: sends one byte more,
-//     one byte fewer, or the offered size with one byte changed.
-//   channel_honest: opens a Transfer stream, exchanges Start and Ready, sends
-//     the file in 64 KiB blocks, then End, and waits for the result.
-//   wrong_token_connection: starts a connection presenting a wrong token.
-//   start_other_offer {other_offer_id}: starts its accepted offer's connection
-//     naming other_offer_id with a wrong token.
-//   pieces_of_one, empty_piece: sends one piece of one byte or an empty piece.
-//   one_past_size: sends valid pieces covering the offered size and then one
-//     more block at offset size.
-//   stall_1mib: sends 1 MiB and keeps the connection open without sending more.
-//   rate_8kib: sends one 64 KiB block every 8 seconds (8 KiB/s).
-//   pieces_64k_every_8s: sends 64 KiB blocks every 8 seconds, reporting each
-//     piece's send and each acknowledgement's arrival time.
-//   nothing_after_accept: sends nothing after the accept.
-//   connection_every_20s_no_token: opens a connection every 20 seconds whose
-//     Start presents no token.
-//   drop_reopen_20s: sends 1 MiB, then drops and reopens the connection every
-//     20 seconds without sending more.
-//   idle_after_start: exchanges Start and Ready and then sends nothing.
-//   record_incoming {duration_ms?}: exchanges Start and Ready and records how
-//     many bytes arrive from the receiving side in each second.
+//
+//	inline_honest: sends the offered bytes inline.
+//	wrong_token_inline: sends the inline content with a token that is not the
+//	  receiver's.
+//	inline_plus_one, inline_minus_one, inline_bad_digest: sends one byte more,
+//	  one byte fewer, or the offered size with one byte changed.
+//	channel_honest: opens a Transfer stream, exchanges Start and Ready, sends
+//	  the file in 64 KiB blocks, then End, and waits for the result.
+//	wrong_token_connection: starts a connection presenting a wrong token.
+//	start_other_offer {other_offer_id}: starts its accepted offer's connection
+//	  naming other_offer_id with a wrong token.
+//	pieces_of_one, empty_piece: sends one piece of one byte or an empty piece.
+//	one_past_size: sends valid pieces covering the offered size and then one
+//	  more block at offset size.
+//	stall_1mib: sends 1 MiB and keeps the connection open without sending more.
+//	rate_8kib: sends one 64 KiB block every 8 seconds (8 KiB/s).
+//	pieces_64k_every_8s: sends 64 KiB blocks every 8 seconds, reporting each
+//	  piece's send and each acknowledgement's arrival time.
+//	nothing_after_accept: sends nothing after the accept.
+//	connection_every_20s_no_token: opens a connection every 20 seconds whose
+//	  Start presents no token.
+//	drop_reopen_20s: sends 1 MiB, then drops and reopens the connection every
+//	  20 seconds without sending more.
+//	idle_after_start: exchanges Start and Ready and then sends nothing.
+//	record_incoming {duration_ms?}: exchanges Start and Ready and records how
+//	  many bytes arrive from the receiving side in each second.
 //
 // Receiving plans (accept field "plan"):
-//   no_open: accepts and opens no Transfer stream.
-//   no_start: accepts, opens a Transfer stream, takes each Start and answers
-//     nothing, reopening after a drop.
-//   record: takes the transfer and records every verified byte it opens.
-//   honest: receives to completion, acknowledging and answering Done.
-//   stop_ack: takes data on an open connection without acknowledging or Done.
-//   slow_8kib: takes 6400 KiB at 8 KiB/s, acknowledging as the protocol allows.
-//   ack_unsent, ack_regress, ack_every_piece, ack_resume0_after_8mib: sends the
-//     acknowledgements REQ-file-transfer-110 refuses.
-//   drop_after_ack_1mib, drop_after_unacked_30mib: drops each connection after
-//     taking that many bytes, acknowledging the first and none of the second.
-//   drop_reopen_20s: takes 1 MiB, acknowledges it, then drops and reopens every
-//     20 seconds without verifying more.
-//   write_fast {duration_ms?}: exchanges Start and Ready, then sends records
-//     toward the sender as fast as it can.
-//   abort_token_text {detail?}: ends the connection with a clear token_rejected
-//     Abort carrying its own detail text.
-//   idle_after_start: exchanges Start and Ready and then sends nothing.
+//
+//	no_open: accepts and opens no Transfer stream.
+//	no_start: accepts, opens a Transfer stream, takes each Start and answers
+//	  nothing, reopening after a drop.
+//	record: takes the transfer and records every verified byte it opens.
+//	honest: receives to completion, acknowledging and answering Done.
+//	stop_ack: takes data on an open connection without acknowledging or Done.
+//	slow_8kib: takes 6400 KiB at 8 KiB/s, acknowledging as the protocol allows.
+//	ack_unsent, ack_regress, ack_every_piece, ack_resume0_after_8mib: sends the
+//	  acknowledgements REQ-file-transfer-110 refuses.
+//	drop_after_ack_1mib, drop_after_unacked_30mib: drops each connection after
+//	  taking that many bytes, acknowledging the first and none of the second.
+//	drop_reopen_20s: takes 1 MiB, acknowledges it, then drops and reopens every
+//	  20 seconds without verifying more.
+//	write_fast {duration_ms?}: exchanges Start and Ready, then sends records
+//	  toward the sender as fast as it can.
+//	abort_token_text {detail?}: ends the connection with a clear token_rejected
+//	  Abort carrying its own detail text.
+//	idle_after_start: exchanges Start and Ready and then sends nothing.
 //
 // Events: registered, joined, offer, offer_sent, offers_sent, accept_sent,
 // accepted, decline_sent, declined, content, result, result_sent, file_policy,
@@ -137,37 +140,37 @@ type event struct {
 	Address       string `json:"address,omitempty"`
 	UniqueAddress string `json:"unique_address,omitempty"`
 	OfferID       string `json:"offer_id,omitempty"`
-	Plan    string `json:"plan,omitempty"`
-	AtMs    int64  `json:"at_ms,omitempty"`
-	OK      bool   `json:"ok"`
-	Code    string `json:"code,omitempty"`
-	Message string `json:"message,omitempty"`
+	Plan          string `json:"plan,omitempty"`
+	AtMs          int64  `json:"at_ms,omitempty"`
+	OK            bool   `json:"ok"`
+	Code          string `json:"code,omitempty"`
+	Message       string `json:"message,omitempty"`
 
-	MessageID           string  `json:"message_id,omitempty"`
-	Sender              string  `json:"sender,omitempty"`
-	SenderUniqueAddress string  `json:"sender_unique_address,omitempty"`
-	SenderAllowed       bool    `json:"sender_allowed,omitempty"`
-	FileName            string  `json:"file_name,omitempty"`
-	Path                string  `json:"path,omitempty"`
-	RealPath            string  `json:"real_path,omitempty"`
-	PathType            string  `json:"path_type,omitempty"`
-	Mode                uint32  `json:"mode,omitempty"`
-	OwnerUID            uint32  `json:"owner_uid,omitempty"`
-	OwnerName           string  `json:"owner_name,omitempty"`
-	Modified            string  `json:"modified,omitempty"`
-	Delivery            string  `json:"delivery,omitempty"`
-	MediaType           string  `json:"media_type,omitempty"`
-	Note                string  `json:"note,omitempty"`
-	Size                uint64  `json:"size,omitempty"`
-	SHA256              string  `json:"sha256,omitempty"`
-	ExpiresInMs         uint64  `json:"expires_in_ms,omitempty"`
-	Token               string  `json:"token,omitempty"`
-	Key                 string  `json:"key,omitempty"`
-	Outcome             string  `json:"outcome,omitempty"`
-	Reason              string  `json:"reason,omitempty"`
-	Bytes               uint64  `json:"bytes"`
-	SecurityWarning     bool    `json:"security_warning,omitempty"`
-	Offset              uint64  `json:"offset"`
+	MessageID           string `json:"message_id,omitempty"`
+	Sender              string `json:"sender,omitempty"`
+	SenderUniqueAddress string `json:"sender_unique_address,omitempty"`
+	SenderAllowed       bool   `json:"sender_allowed,omitempty"`
+	FileName            string `json:"file_name,omitempty"`
+	Path                string `json:"path,omitempty"`
+	RealPath            string `json:"real_path,omitempty"`
+	PathType            string `json:"path_type,omitempty"`
+	Mode                uint32 `json:"mode,omitempty"`
+	OwnerUID            uint32 `json:"owner_uid,omitempty"`
+	OwnerName           string `json:"owner_name,omitempty"`
+	Modified            string `json:"modified,omitempty"`
+	Delivery            string `json:"delivery,omitempty"`
+	MediaType           string `json:"media_type,omitempty"`
+	Note                string `json:"note,omitempty"`
+	Size                uint64 `json:"size,omitempty"`
+	SHA256              string `json:"sha256,omitempty"`
+	ExpiresInMs         uint64 `json:"expires_in_ms,omitempty"`
+	Token               string `json:"token,omitempty"`
+	Key                 string `json:"key,omitempty"`
+	Outcome             string `json:"outcome,omitempty"`
+	Reason              string `json:"reason,omitempty"`
+	Bytes               uint64 `json:"bytes"`
+	SecurityWarning     bool   `json:"security_warning,omitempty"`
+	Offset              uint64 `json:"offset"`
 
 	StreamPath  string `json:"stream_path,omitempty"`
 	StreamError string `json:"stream_error,omitempty"`
