@@ -3,19 +3,28 @@
 package e2e
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/wangzw/peers/internal/mcpserver"
+	"github.com/wangzw/peers/internal/testkit/socktest"
 	"github.com/wangzw/peers/pkg/peers/envelope"
 	"github.com/wangzw/peers/pkg/peers/localpb"
 	"github.com/wangzw/peers/test/e2e/harness"
+	"github.com/wangzw/peers/test/e2e/node"
 )
 
 // fileRecvTransfer returns the listing entry for offerID on one session.
@@ -1190,19 +1199,13 @@ func TestREQFileTransfer052_Mode(t *testing.T) {
 	}
 }
 
-// fileRecvBodyHasUniqueAddress reports whether a notice body carries a unique
-// address: a disambiguator and a fingerprint, "[ref]@fingerprint".
-func fileRecvBodyHasUniqueAddress(body string) bool {
-	return strings.Contains(body, " [") && strings.Contains(body, "]@")
-}
-
 // TestREQFileTransfer053_NoticeFromName checks that every file-transfer notice
 // carries the from-name peers file transfer and gives the other agent's unique
 // address in its body.
 func TestREQFileTransfer053_NoticeFromName(t *testing.T) {
 	t.Parallel()
-	a, b, _, _ := fileSendPair(t, "", "")
-	sender, _, senderWorkdir := fileSendSender(t, a, "alpha", nil)
+	a, b, fpA, fpB := fileSendPair(t, "", "")
+	sender, senderOut, senderWorkdir := fileSendSender(t, a, "alpha", nil)
 	receiver, receiverOut, _ := fileSendReceiver(t, b, "beta")
 
 	data := []byte("notices carry the from name\n")
@@ -1214,9 +1217,36 @@ func TestREQFileTransfer053_NoticeFromName(t *testing.T) {
 	fileSendNoticeEvent(t, receiver, "offered")
 	fileSendAccept(t, receiver, second.OfferID)
 	fileSendAwaitCompleted(t, receiver, second.OfferID)
+	fileRecvAwaitNotice(t, receiver, "received", 2*fileSendOfferBound)
 	fileRecvAwaitNotice(t, sender, "declined", 2*fileSendOfferBound)
 	fileRecvAwaitNotice(t, sender, "completed", 2*fileSendOfferBound)
 
+	// Before the accept the sender's notices carry the address its agent gave
+	// send_file; from the accept onward they carry the receiver's unique address
+	// with its Broker's full fingerprint. The receiver's notices always carry
+	// the sender's full unique address.
+	senderFull := fileSendUniqueEntry(senderOut.SelfUniqueAddress, fpA)
+	receiverFull := fileSendUniqueEntry(receiverOut.SelfUniqueAddress, fpB)
+	if !strings.HasSuffix(senderFull, "@"+fpA) || !strings.HasSuffix(receiverFull, "@"+fpB) {
+		t.Fatalf("the full addresses %q and %q do not end in the full fingerprints %s and %s", senderFull, receiverFull, fpA, fpB)
+	}
+	type noticeKey struct{ event, offerID string }
+	wantCounts := map[string]map[noticeKey]int{
+		"sender": {
+			{"offer_sent", offer.OfferID}:  1,
+			{"declined", offer.OfferID}:    1,
+			{"offer_sent", second.OfferID}: 1,
+			{"accepted", second.OfferID}:   1,
+			{"completed", second.OfferID}:  1,
+		},
+		"receiver": {
+			{"offered", offer.OfferID}:   1,
+			{"offered", second.OfferID}:  1,
+			{"received", second.OfferID}: 1,
+		},
+	}
+	sha := fileSendSHA256(data)
+	seen := map[string]map[noticeKey]int{"sender": {}, "receiver": {}}
 	for side, session := range map[string]*harness.Session{"sender": sender, "receiver": receiver} {
 		frames := session.Fake().Frames()
 		if len(frames) == 0 {
@@ -1226,16 +1256,98 @@ func TestREQFileTransfer053_NoticeFromName(t *testing.T) {
 			if frame.FromName != envelope.FileNoticeSender {
 				t.Fatalf("the %s received a message from %q, want %q", side, frame.FromName, envelope.FileNoticeSender)
 			}
-			line, object := fileSendParseNotice(t, frame.Content)
+			_, object := fileSendParseNotice(t, frame.Content)
+			event, _ := object["event"].(string)
+			offerID, _ := object["offer_id"].(string)
 			peer, _ := object["peer"].(string)
-			if !fileRecvBodyHasUniqueAddress(peer) {
-				t.Fatalf("the %s's notice gives peer %q, want the other agent's unique address; body %q", side, peer, line)
+			seen[side][noticeKey{event, offerID}]++
+			if got, _ := object["sha256"].(string); got != sha {
+				t.Errorf("the %s's %s notice gives sha256 %q, want %q", side, event, got, sha)
 			}
-			if side == "sender" && peer != receiverOut.SelfUniqueAddress {
-				t.Fatalf("the sender's notice gives peer %q, want %q", peer, receiverOut.SelfUniqueAddress)
+			if got := fileRecvNumber(t, object, "size"); got != int64(len(data)) {
+				t.Errorf("the %s's %s notice gives size %d, want %d", side, event, got, len(data))
 			}
-			if side == "receiver" && !strings.HasPrefix(peer, "alpha [") {
-				t.Fatalf("the receiver's notice gives peer %q, want alpha's unique address", peer)
+			wantBytes := int64(0)
+			if (side == "sender" && event == "completed") || (side == "receiver" && event == "received") {
+				wantBytes = int64(len(data))
+			}
+			if got := fileRecvNumber(t, object, "bytes"); got != wantBytes {
+				t.Errorf("the %s's %s notice gives bytes %d, want %d", side, event, got, wantBytes)
+			}
+			wantState := ""
+			if side == "sender" {
+				switch event {
+				case "offer_sent":
+					wantState = "offered"
+				case "declined":
+					wantState = "declined"
+				case "accepted":
+					wantState = "accepted"
+				case "completed":
+					wantState = "completed"
+				}
+			} else {
+				switch event {
+				case "offered":
+					wantState = "offered"
+				case "received":
+					wantState = "completed"
+				}
+			}
+			if got, _ := object["state"].(string); got != wantState {
+				t.Errorf("the %s's %s notice gives state %q, want %q", side, event, got, wantState)
+			}
+			if got, _ := object["incoming"].(bool); got != (side == "receiver") {
+				t.Errorf("the %s's %s notice gives incoming %v, want %v", side, event, object["incoming"], side == "receiver")
+			}
+			if side == "sender" {
+				wantPeer := receiverOut.SelfUniqueAddress
+				switch event {
+				case "offer_sent":
+					if offerID != offer.OfferID && offerID != second.OfferID {
+						t.Fatalf("the sender's %s notice names offer %q, want %q or %q", event, offerID, offer.OfferID, second.OfferID)
+					}
+				case "declined":
+					if offerID != offer.OfferID {
+						t.Fatalf("the sender's declined notice names offer %q, want %q", offerID, offer.OfferID)
+					}
+				case "accepted", "completed":
+					if offerID != second.OfferID {
+						t.Fatalf("the sender's %s notice names offer %q, want %q", event, offerID, second.OfferID)
+					}
+					wantPeer = receiverFull
+				default:
+					t.Fatalf("the sender received an unexpected notice event %q for offer %q", event, offerID)
+				}
+				if peer != wantPeer {
+					t.Fatalf("the sender's %s notice gives peer %q, want %q", event, peer, wantPeer)
+				}
+				continue
+			}
+			switch event {
+			case "offered", "received":
+			default:
+				t.Fatalf("the receiver received an unexpected notice event %q for offer %q", event, offerID)
+			}
+			if offerID != offer.OfferID && offerID != second.OfferID {
+				t.Fatalf("the receiver's %s notice names offer %q, want %q or %q", event, offerID, offer.OfferID, second.OfferID)
+			}
+			if event == "received" && offerID != second.OfferID {
+				t.Fatalf("the receiver's received notice names offer %q, want %q", offerID, second.OfferID)
+			}
+			if peer != senderFull {
+				t.Fatalf("the receiver's %s notice gives peer %q, want %q", event, peer, senderFull)
+			}
+		}
+	}
+	for side, want := range wantCounts {
+		got := seen[side]
+		if len(got) != len(want) {
+			t.Fatalf("the %s received %v, want %v", side, got, want)
+		}
+		for key, count := range want {
+			if got[key] != count {
+				t.Fatalf("the %s received %d %s notices for offer %s, want %d", side, got[key], key.event, key.offerID, count)
 			}
 		}
 	}
@@ -1364,7 +1476,7 @@ func fileRecvOfferFixture(t *testing.T, a *harness.Node, senderWorkdir string) (
 func TestREQFileTransfer055_OfferNotice(t *testing.T) {
 	t.Parallel()
 	a, b, fpA, _ := fileSendPair(t, "", "")
-	sender, _, senderWorkdir := fileSendSender(t, a, "alpha", nil)
+	sender, senderOut, senderWorkdir := fileSendSender(t, a, "alpha", nil)
 	receiver, receiverOut, receiverWorkdir := fileSendReceiver(t, b, "beta")
 
 	link, real, data, info := fileRecvOfferFixture(t, a, senderWorkdir)
@@ -1391,8 +1503,9 @@ func TestREQFileTransfer055_OfferNotice(t *testing.T) {
 	if got, _ := object["offer_id"].(string); got != offer.OfferID {
 		t.Fatalf("the offer id is %q, want %q", got, offer.OfferID)
 	}
-	if got, _ := object["peer"].(string); !strings.HasPrefix(got, "alpha [") || !strings.HasSuffix(got, "@"+fpA) {
-		t.Fatalf("the offer's peer is %q, want alpha's unique address with %s", got, fpA)
+	wantPeer := fileSendUniqueEntry(senderOut.SelfUniqueAddress, fpA)
+	if got, _ := object["peer"].(string); got != wantPeer {
+		t.Fatalf("the offer's peer is %q, want %q", got, wantPeer)
 	}
 	if got := fileRecvNumber(t, object, "size"); got != int64(len(data)) {
 		t.Fatalf("the offer's size is %d, want %d", got, len(data))
@@ -2239,4 +2352,923 @@ func TestREQFileTransfer078_CommandLineEscapes(t *testing.T) {
 	if code, stderr := c.Wait(t, chatExitBound); code != 0 {
 		t.Fatalf("the interactive chat exited with %d; standard error: %q", code, stderr)
 	}
+}
+
+// fileRecvCancel calls cancel_transfer and requires success.
+func fileRecvCancel(t *testing.T, s *harness.Session, offerID string) {
+	t.Helper()
+	s.Call(t, "cancel_transfer", map[string]any{"offer_id": offerID}).MustOK(t)
+}
+
+// fileRecvPattern returns a patterned buffer of size bytes.
+func fileRecvPattern(size int) []byte {
+	data := make([]byte, size)
+	for i := range data {
+		data[i] = byte(i*31 + 7)
+	}
+	return data
+}
+
+// fileRecvSlowPair starts two paired hosts whose sending Broker limits
+// file-transfer connections to bandwidth bytes per second.
+func fileRecvSlowPair(t *testing.T, bandwidth int) (a, b *harness.Node) {
+	t.Helper()
+	a, b = fileSendPairNodes(t)
+	fileSendPairBrokers(t, a, b, "files:\n  bandwidth: "+strconv.Itoa(bandwidth), "", nil)
+	return a, b
+}
+
+// fileRecvProxyPair starts two paired hosts whose sending Broker dials through
+// a dial proxy, and returns the nodes, the proxy and the receiving Broker's
+// link address, which is the target the sending Broker dials for a
+// file-transfer connection.
+func fileRecvProxyPair(t *testing.T) (a, b *harness.Node, proxy *node.DialProxy, listenB string) {
+	t.Helper()
+	socket := socktest.Path(t, "dial.sock")
+	var err error
+	proxy, err = node.StartDialProxy(socket)
+	if err != nil {
+		t.Fatalf("starting the dial proxy: %v", err)
+	}
+	t.Cleanup(func() { _ = proxy.Close() })
+	a, b = fileSendPairNodes(t)
+	listenA := a.FreeAddr(t)
+	startA := a.StartBroker(t, harness.BrokerSpec{
+		// The sending Broker limits the file-transfer connection so the transfer
+		// stays in transferring long enough to observe its progress.
+		ConfigYAML: harness.ConfigYAML(chatConfig("fileA", listenA), "files:\n  bandwidth: 1048576"),
+		Env:        map[string]string{"PEERS_TEST_DIAL_PROXY": socket},
+	})
+	if !startA.Running {
+		t.Fatalf("the Broker on A did not start: exit code %d: %s", startA.ExitCode, strings.TrimSpace(startA.StderrLast))
+	}
+	listenB = b.FreeAddr(t)
+	startB := b.StartBroker(t, harness.BrokerSpec{
+		ConfigYAML: harness.ConfigYAML(chatConfig("fileB", listenB)),
+	})
+	if !startB.Running {
+		t.Fatalf("the Broker on B did not start: exit code %d: %s", startB.ExitCode, strings.TrimSpace(startB.StderrLast))
+	}
+	listenB = startB.Address(listenB)
+	opA := chatOperator(t, a)
+	opB := chatOperator(t, b)
+	key := chatPairKey(t, opB)
+	chatConnect(t, opA, listenB, key.Key)
+	chatWaitPeer(t, a, "fileB")
+	chatWaitPeer(t, b, "fileA")
+	opA.End(t)
+	opB.End(t)
+	return a, b, proxy, listenB
+}
+
+// fileRecvAwaitState polls list_transfers until the transfer is in want and
+// returns its entry.
+func fileRecvAwaitState(t *testing.T, s *harness.Session, offerID, want string) mcpserver.TransferOut {
+	t.Helper()
+	var found mcpserver.TransferOut
+	harness.EventuallyPoll(t, harness.EventTimeout, "transfer "+offerID+" is "+want, func(deadline time.Time) (bool, string) {
+		out, state := pollDecode[mcpserver.ListTransfersOut](t, deadline, s, "list_transfers", nil)
+		if state != "" {
+			return false, state
+		}
+		transfer, ok := fileSendFindTransfer(out, offerID)
+		if !ok {
+			return false, "the transfer is not listed"
+		}
+		if transfer.State != want {
+			return false, "the transfer is " + transfer.State
+		}
+		found = transfer
+		return true, ""
+	})
+	return found
+}
+
+// fileRecvAwaitProgress waits until the transfer is transferring with some but
+// not all of its bytes moved, and returns its entry.
+func fileRecvAwaitProgress(t *testing.T, s *harness.Session, offerID string) mcpserver.TransferOut {
+	t.Helper()
+	var found mcpserver.TransferOut
+	harness.EventuallyPoll(t, harness.EventTimeout, "transfer "+offerID+" is transferring between its first and last byte", func(deadline time.Time) (bool, string) {
+		out, state := pollDecode[mcpserver.ListTransfersOut](t, deadline, s, "list_transfers", nil)
+		if state != "" {
+			return false, state
+		}
+		transfer, ok := fileSendFindTransfer(out, offerID)
+		if !ok {
+			return false, "the transfer is not listed"
+		}
+		if transfer.State != "transferring" {
+			return false, "the transfer is " + transfer.State
+		}
+		if transfer.Bytes <= 0 || transfer.Bytes >= transfer.Size {
+			return false, fmt.Sprintf("bytes %d of %d", transfer.Bytes, transfer.Size)
+		}
+		found = transfer
+		return true, ""
+	})
+	return found
+}
+
+// fileRecvWaitEmpty waits until the receiving directory is absent or holds no
+// entry at all.
+func fileRecvWaitEmpty(t *testing.T, dir string) {
+	t.Helper()
+	harness.Eventually(t, harness.EventTimeout, "the receiving directory "+dir+" is empty", func() (bool, string) {
+		if entries := fileRecvEntries(t, dir); len(entries) != 0 {
+			return false, fmt.Sprintf("the directory holds %d entries", len(entries))
+		}
+		return true, ""
+	})
+}
+
+// fileRecvFileSHA256 returns the hexadecimal SHA-256 of the file's content.
+func fileRecvFileSHA256(t *testing.T, path string) string {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatalf("opening %s: %v", path, err)
+	}
+	defer func() { _ = f.Close() }()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		t.Fatalf("hashing %s: %v", path, err)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// fileRecvZerosSHA256 returns the hexadecimal SHA-256 of size zero bytes.
+func fileRecvZerosSHA256(size int64) string {
+	h := sha256.New()
+	buf := make([]byte, 1<<20)
+	for left := size; left > 0; {
+		n := int64(len(buf))
+		if left < n {
+			n = left
+		}
+		_, _ = h.Write(buf[:n])
+		left -= n
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// fileRecvSparse creates a sparse file of size bytes under workdir.
+func fileRecvSparse(t *testing.T, host *harness.Node, workdir, name string, size int64) string {
+	t.Helper()
+	path := filepath.Join(workdir, name)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatalf("creating %s: %v", path, err)
+	}
+	if err := f.Truncate(size); err != nil {
+		_ = f.Close()
+		t.Fatalf("sizing %s: %v", path, err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatalf("closing %s: %v", path, err)
+	}
+	return path
+}
+
+// TestREQFileTransfer031_Publication checks that a received file appears under
+// its final name only after the size and digest check passes, that a 200 MiB
+// transfer shows only entries beginning with "." while it runs, and that a
+// cancelled or failed transfer leaves no file.
+func TestREQFileTransfer031_Publication(t *testing.T) {
+	t.Parallel()
+
+	t.Run("200 MiB transfer", func(t *testing.T) {
+		t.Parallel()
+		a, b := fileSendPairNodes(t)
+		fileSendPairBrokers(t, a, b, "files:\n  bandwidth: 134217728", "files:\n  bandwidth: 134217728", nil)
+		sender, _, senderWorkdir := fileSendSender(t, a, "alpha", nil)
+		receiver, receiverOut, receiverWorkdir := fileSendReceiver(t, b, "beta")
+
+		const size = int64(200) << 20
+		source := fileRecvSparse(t, a, senderWorkdir, "large.bin", size)
+		offer := fileSendSend(t, sender, receiverOut.SelfUniqueAddress, source, "")
+		if offer.Delivery != "channel" {
+			t.Fatalf("the 200 MiB offer uses delivery %q, want channel", offer.Delivery)
+		}
+		object := fileSendOfferNotice(t, receiver)
+		wantSHA := fileRecvZerosSHA256(size)
+		if got, _ := object["sha256"].(string); got != wantSHA {
+			t.Fatalf("the offer's sha256 is %q, want the 200 MiB zero file's %s", got, wantSHA)
+		}
+		fileSendAccept(t, receiver, offer.OfferID)
+
+		receivingDir := filepath.Join(receiverWorkdir, ".peers-received")
+		deadline := time.Now().Add(3 * fileSendOfferBound)
+		sawPartial := false
+		for {
+			if time.Now().After(deadline) {
+				t.Fatal("the transfer did not complete within " + (3 * fileSendOfferBound).String())
+			}
+			entries, err := os.ReadDir(receivingDir)
+			if err != nil && !os.IsNotExist(err) {
+				t.Fatalf("listing the receiving directory: %v", err)
+			}
+			// Read the listing after the directory: publication happens before
+			// the transfer turns completed, so a later listing that has seen all
+			// bytes accounts for a non-dot entry. A failed listing call skips
+			// this round's check rather than judging with an empty state.
+			out, lerr := fileRecvListErr(receiver)
+			if lerr != nil {
+				time.Sleep(10 * time.Millisecond)
+				continue
+			}
+			entry, ok := fileSendFindTransfer(out, offer.OfferID)
+			if !ok {
+				time.Sleep(10 * time.Millisecond)
+				continue
+			}
+			state, bytes := entry.State, entry.Bytes
+			for _, entry := range entries {
+				if strings.HasPrefix(entry.Name(), ".") {
+					sawPartial = true
+					continue
+				}
+				if bytes != size || (state != "completed" && state != "transferring") {
+					t.Fatalf("the entry %q is published with %d of %d bytes while the transfer is %s", entry.Name(), bytes, size, state)
+				}
+			}
+			if state == "completed" {
+				break
+			}
+			if state == "failed" || state == "cancelled" || state == "expired" {
+				t.Fatalf("the transfer ended %q", state)
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("the transfer is still %q after %s", state, 3*fileSendOfferBound)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if !sawPartial {
+			t.Fatal("no partial entry beginning with . was observed during the transfer")
+		}
+		fileSendNoticeEvent(t, receiver, "received")
+		completed := fileSendAwaitCompleted(t, receiver, offer.OfferID)
+		published := fileRecvPublished(t, receivingDir)
+		if len(published) != 1 {
+			t.Fatalf("the receiving directory holds %d published entries, want 1", len(published))
+		}
+		name := published[0].Name()
+		if !strings.HasPrefix(name, "peers-") || filepath.Ext(name) != "" {
+			t.Fatalf("the received file is named %q, want a peers- name with no extension", name)
+		}
+		if filepath.Base(completed.LocalPath) != name {
+			t.Fatalf("the completed transfer's local path %q does not end in the published name %q", completed.LocalPath, name)
+		}
+		info, err := os.Stat(completed.LocalPath)
+		if err != nil {
+			t.Fatalf("stating the received file: %v", err)
+		}
+		if info.Size() != size {
+			t.Fatalf("the received file holds %d bytes, want %d", info.Size(), size)
+		}
+		if got := fileRecvFileSHA256(t, completed.LocalPath); got != wantSHA {
+			t.Fatalf("the received file's SHA-256 is %q, want %q", got, wantSHA)
+		}
+	})
+
+	t.Run("cancel leaves no file", func(t *testing.T) {
+		t.Parallel()
+		a, b := fileRecvSlowPair(t, 1<<20)
+		sender, _, senderWorkdir := fileSendSender(t, a, "alpha", nil)
+		receiver, receiverOut, receiverWorkdir := fileSendReceiver(t, b, "beta")
+
+		path := fileRecvWrite(t, a, senderWorkdir, "cancelled.bin", fileRecvPattern(8<<20), 0o644)
+		offer := fileSendSend(t, sender, receiverOut.SelfUniqueAddress, path, "")
+		if offer.Delivery != "channel" {
+			t.Fatalf("the offer uses delivery %q, want channel", offer.Delivery)
+		}
+		fileSendNoticeEvent(t, receiver, "offered")
+		fileSendAccept(t, receiver, offer.OfferID)
+		fileRecvAwaitState(t, receiver, offer.OfferID, "transferring")
+		fileRecvCancel(t, receiver, offer.OfferID)
+		fileRecvAwaitNotice(t, sender, "cancelled", 2*fileSendOfferBound)
+		fileRecvWaitEmpty(t, filepath.Join(receiverWorkdir, ".peers-received"))
+	})
+
+	t.Run("no space leaves no file", func(t *testing.T) {
+		t.Parallel()
+		a, b, _, _ := fileSendPair(t, "", "")
+		sender, _, senderWorkdir := fileSendSender(t, a, "alpha", nil)
+		receiver, receiverOut, receiverWorkdir := fileRecvReceiverEnv(t, b, map[string]string{"PEERS_TEST_FILE_NO_SPACE_AFTER": strconv.Itoa(4 << 20)})
+
+		path := fileRecvWrite(t, a, senderWorkdir, "failing.bin", fileRecvPattern(8<<20), 0o644)
+		offer := fileSendSend(t, sender, receiverOut.SelfUniqueAddress, path, "")
+		if offer.Delivery != "channel" {
+			t.Fatalf("the offer uses delivery %q, want channel", offer.Delivery)
+		}
+		fileSendNoticeEvent(t, receiver, "offered")
+		fileSendAccept(t, receiver, offer.OfferID)
+		_, object := fileRecvAwaitNotice(t, receiver, "failed", 2*fileSendOfferBound)
+		if got, _ := object["reason"].(string); got != "no_space" {
+			t.Fatalf("the failed notice gives reason %q, want no_space", got)
+		}
+		fileRecvWaitEmpty(t, filepath.Join(receiverWorkdir, ".peers-received"))
+	})
+}
+
+// TestREQFileTransfer034_DeliveryPaths checks that 750 000 bytes travel inline
+// and 750 001 bytes over a file-transfer connection, read from send_file and
+// from each list_transfers entry, and that both arrive intact.
+func TestREQFileTransfer034_DeliveryPaths(t *testing.T) {
+	t.Parallel()
+	a, b, _, _ := fileSendPair(t, "", "")
+	sender, _, senderWorkdir := fileSendSender(t, a, "alpha", nil)
+	receiver, receiverOut, _ := fileSendReceiver(t, b, "beta")
+
+	for _, tc := range []struct {
+		name string
+		size int
+		want string
+	}{
+		{"750000 bytes", 750000, "inline"},
+		{"750001 bytes", 750001, "channel"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := fileRecvPattern(tc.size)
+			path := fileRecvWrite(t, a, senderWorkdir, "delivery-"+tc.want+".bin", data, 0o644)
+			offer := fileSendSend(t, sender, receiverOut.SelfUniqueAddress, path, "")
+			if offer.Delivery != tc.want {
+				t.Fatalf("send_file returned delivery %q, want %q", offer.Delivery, tc.want)
+			}
+			if offer.Size != int64(tc.size) {
+				t.Fatalf("send_file returned size %d, want %d", offer.Size, tc.size)
+			}
+			fileSendNoticeEvent(t, receiver, "offered")
+			for side, session := range map[string]*harness.Session{"sender": sender, "receiver": receiver} {
+				if got := fileRecvTransfer(t, session, offer.OfferID).Delivery; got != tc.want {
+					t.Fatalf("the %s's list_transfers gives delivery %q, want %q", side, got, tc.want)
+				}
+			}
+			transfer, got := fileSendReceive(t, receiver, b, offer.OfferID)
+			if len(got) != tc.size || fileSendSHA256(got) != fileSendSHA256(data) {
+				t.Fatalf("the received file holds %d bytes with another digest, want %d bytes intact", len(got), tc.size)
+			}
+			if transfer.Delivery != tc.want {
+				t.Fatalf("the completed entry gives delivery %q, want %q", transfer.Delivery, tc.want)
+			}
+			if got := fileRecvTransfer(t, sender, offer.OfferID).Delivery; got != tc.want {
+				t.Fatalf("the sender's completed entry gives delivery %q, want %q", got, tc.want)
+			}
+			offerField := `"offer_id":"` + offer.OfferID + `"`
+			for side, host := range map[string]*harness.Node{"sending": a, "receiving": b} {
+				var finished string
+				harness.Eventually(t, harness.EventTimeout, "the "+side+" Broker logs the finished transfer", func() (bool, string) {
+					for _, logged := range strings.Split(string(host.BrokerLog(t)), "\n") {
+						if strings.Contains(logged, offerField) && strings.Contains(logged, `"event":"file_transfer_finished"`) {
+							finished = logged
+							return true, ""
+						}
+					}
+					return false, "no file_transfer_finished line for the offer"
+				})
+				if !strings.Contains(finished, `"delivery":"`+tc.want+`"`) {
+					t.Fatalf("the %s Broker's run log line %q does not give delivery %s", side, finished, tc.want)
+				}
+			}
+		})
+	}
+}
+
+// TestREQFileTransfer036_SameBroker checks that two agents of one Broker that
+// does not listen and has no relay transfer a 5 MiB file intact.
+func TestREQFileTransfer036_SameBroker(t *testing.T) {
+	t.Parallel()
+	host := harness.NewLocalHost(t, harness.LocalOptions{Name: "file-receive-same-broker"})
+	start := host.StartBroker(t, harness.BrokerSpec{
+		ConfigYAML: harness.ConfigYAML(harness.FastTimers, "broker:\n  alias: solo\n  listen: \"\"\n"),
+	})
+	if !start.Running {
+		t.Fatalf("the Broker did not start: exit code %d: %s", start.ExitCode, strings.TrimSpace(start.StderrLast))
+	}
+	sender, _, senderWorkdir := fileSendSender(t, host, "alpha", nil)
+	receiver, receiverOut, _ := fileSendReceiver(t, host, "beta")
+
+	data := fileRecvPattern(5 << 20)
+	path := fileRecvWrite(t, host, senderWorkdir, "same-broker.bin", data, 0o644)
+	offer := fileSendSend(t, sender, receiverOut.SelfUniqueAddress, path, "")
+	if offer.Delivery != "channel" {
+		t.Fatalf("the 5 MiB offer uses delivery %q, want channel", offer.Delivery)
+	}
+	fileSendNoticeEvent(t, receiver, "offered")
+	_, got := fileSendReceive(t, receiver, host, offer.OfferID)
+	if len(got) != len(data) || fileSendSHA256(got) != fileSendSHA256(data) {
+		t.Fatalf("the received file holds %d bytes with another digest, want %d bytes intact", len(got), len(data))
+	}
+}
+
+const (
+	// fileRecvTwelveGiBBytes is the size of the 12 GiB file of
+	// REQ-file-transfer-062.
+	fileRecvTwelveGiBBytes = int64(12) << 30
+	// fileRecvTwelveGiBWait bounds the hashing, transfer and verification of
+	// the 12 GiB file.
+	fileRecvTwelveGiBWait = 30 * time.Minute
+)
+
+// TestREQFileTransfer062_TwelveGiB checks that a 12 GiB file is offered,
+// accepted and received intact when the quota and free space allow it, and
+// skips with its measured and needed bytes on a runner without the space.
+func TestREQFileTransfer062_TwelveGiB(t *testing.T) {
+	t.Parallel()
+	a, b := fileSendPairNodes(t)
+	fileSendPairBrokers(t, a, b,
+		"files:\n  bandwidth: 1073741824",
+		"files:\n  bandwidth: 1073741824\n  receive_quota_mib: 13312\n  min_free_mib: 0",
+		nil)
+	sender, _, senderWorkdir := fileSendSender(t, a, "alpha", nil)
+	receiver, receiverOut, receiverWorkdir := fileSendReceiver(t, b, "beta")
+
+	var st unix.Statfs_t
+	if err := unix.Statfs(receiverWorkdir, &st); err != nil {
+		t.Fatalf("reading the receiving volume's free space: %v", err)
+	}
+	free := uint64(st.Bavail) * uint64(st.Bsize)
+	needed := uint64(fileRecvTwelveGiBBytes) + 256<<20
+	if free < needed {
+		t.Skipf("the receiving volume holds %d bytes free, want at least %d bytes for the 12 GiB file and its preallocation", free, needed)
+	}
+
+	source := fileRecvSparse(t, a, senderWorkdir, "twelve-gib.bin", fileRecvTwelveGiBBytes)
+	start := time.Now()
+	offer := fileSendSend(t, sender, receiverOut.SelfUniqueAddress, source, "")
+	if offer.Delivery != "channel" || offer.Size != fileRecvTwelveGiBBytes {
+		t.Fatalf("send_file returned delivery %q and size %d, want channel and %d", offer.Delivery, offer.Size, fileRecvTwelveGiBBytes)
+	}
+	offerFrame := receiver.WaitFrame(t, fileRecvTwelveGiBWait)
+	if offerFrame.FromName != envelope.FileNoticeSender {
+		t.Fatalf("the notice came from %q, want %q", offerFrame.FromName, envelope.FileNoticeSender)
+	}
+	_, offered := fileSendParseNotice(t, offerFrame.Content)
+	if event, _ := offered["event"].(string); event != "offered" {
+		t.Fatalf("the notice event is %q, want offered", event)
+	}
+	wantSHA, _ := offered["sha256"].(string)
+	if wantSHA == "" {
+		t.Fatal("the offer notice gives no SHA-256 digest")
+	}
+	zerosSHA := fileRecvZerosSHA256(fileRecvTwelveGiBBytes)
+	if wantSHA != zerosSHA {
+		t.Fatalf("the offer's sha256 is %q, want the all-zero source's %s", wantSHA, zerosSHA)
+	}
+	if got := fileRecvNumber(t, offered, "size"); got != fileRecvTwelveGiBBytes {
+		t.Fatalf("the offer's size is %d, want %d", got, fileRecvTwelveGiBBytes)
+	}
+
+	fileSendAccept(t, receiver, offer.OfferID)
+	receivedFrame := receiver.WaitFrame(t, fileRecvTwelveGiBWait)
+	if receivedFrame.FromName != envelope.FileNoticeSender {
+		t.Fatalf("the notice came from %q, want %q", receivedFrame.FromName, envelope.FileNoticeSender)
+	}
+	_, received := fileSendParseNotice(t, receivedFrame.Content)
+	if event, _ := received["event"].(string); event != "received" {
+		t.Fatalf("the notice event is %q, want received", event)
+	}
+	local := fileRecvLocalMap(t, received)
+	receivedPath, _ := local["path"].(string)
+	if receivedPath == "" {
+		t.Fatal("the received notice names no local path")
+	}
+
+	var completed mcpserver.TransferOut
+	harness.EventuallyPoll(t, fileRecvTwelveGiBWait, "the 12 GiB transfer completes", func(deadline time.Time) (bool, string) {
+		out, state := pollDecode[mcpserver.ListTransfersOut](t, deadline, receiver, "list_transfers", nil)
+		if state != "" {
+			return false, state
+		}
+		entry, ok := fileSendFindTransfer(out, offer.OfferID)
+		if !ok {
+			return false, "the transfer is not listed"
+		}
+		if entry.State != "completed" {
+			return false, "the transfer is " + entry.State
+		}
+		completed = entry
+		return true, ""
+	})
+	info, err := os.Stat(completed.LocalPath)
+	if err != nil {
+		t.Fatalf("stating the received file: %v", err)
+	}
+	if info.Size() != fileRecvTwelveGiBBytes {
+		t.Fatalf("the received file holds %d bytes, want %d", info.Size(), fileRecvTwelveGiBBytes)
+	}
+	if got := fileRecvFileSHA256(t, completed.LocalPath); got != zerosSHA {
+		t.Fatalf("the received file's SHA-256 is %q, want the all-zero source's %q", got, zerosSHA)
+	}
+	if err := os.Remove(completed.LocalPath); err != nil {
+		t.Fatalf("removing the received file: %v", err)
+	}
+	t.Logf("the 12 GiB transfer completed in %s", time.Since(start))
+}
+
+// TestREQFileTransfer071_CancelEverywhere checks that either agent can cancel a
+// transfer in any state, that the other agent is told cancelled, and that no
+// file is left.
+func TestREQFileTransfer071_CancelEverywhere(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a pending offer", func(t *testing.T) {
+		t.Parallel()
+		a, b, _, _ := fileSendPair(t, "", "")
+		sender, _, senderWorkdir := fileSendSender(t, a, "alpha", nil)
+		receiver, receiverOut, receiverWorkdir := fileSendReceiver(t, b, "beta")
+
+		path := fileRecvWrite(t, a, senderWorkdir, "pending.txt", []byte("cancelled while pending\n"), 0o644)
+		offer := fileSendSend(t, sender, receiverOut.SelfUniqueAddress, path, "")
+		fileSendNoticeEvent(t, receiver, "offered")
+
+		fileRecvCancel(t, sender, offer.OfferID)
+		_, object := fileRecvAwaitNotice(t, receiver, "cancelled", fileSendOfferBound)
+		if got, _ := object["offer_id"].(string); got != offer.OfferID {
+			t.Fatalf("the cancellation notice names %q, want %q", got, offer.OfferID)
+		}
+		for side, session := range map[string]*harness.Session{"sender": sender, "receiver": receiver} {
+			if state := fileRecvTransfer(t, session, offer.OfferID).State; state != "cancelled" {
+				t.Fatalf("the %s lists the transfer as %q, want cancelled", side, state)
+			}
+		}
+		fileRecvRequireEmpty(t, filepath.Join(receiverWorkdir, ".peers-received"))
+	})
+
+	t.Run("the receiving agent during data", func(t *testing.T) {
+		t.Parallel()
+		a, b := fileRecvSlowPair(t, 1<<20)
+		sender, _, senderWorkdir := fileSendSender(t, a, "alpha", nil)
+		receiver, receiverOut, receiverWorkdir := fileSendReceiver(t, b, "beta")
+
+		path := fileRecvWrite(t, a, senderWorkdir, "during-data.bin", fileRecvPattern(12<<20), 0o644)
+		offer := fileSendSend(t, sender, receiverOut.SelfUniqueAddress, path, "")
+		if offer.Delivery != "channel" {
+			t.Fatalf("the offer uses delivery %q, want channel", offer.Delivery)
+		}
+		fileSendNoticeEvent(t, receiver, "offered")
+		fileSendAccept(t, receiver, offer.OfferID)
+		fileRecvAwaitProgress(t, receiver, offer.OfferID)
+		fileRecvAwaitProgress(t, sender, offer.OfferID)
+
+		fileRecvCancel(t, receiver, offer.OfferID)
+		fileRecvAwaitNotice(t, sender, "cancelled", 2*fileSendOfferBound)
+		for _, session := range []*harness.Session{sender, receiver} {
+			fileRecvAwaitState(t, session, offer.OfferID, "cancelled")
+		}
+		fileRecvWaitEmpty(t, filepath.Join(receiverWorkdir, ".peers-received"))
+	})
+
+	t.Run("the sending agent during data", func(t *testing.T) {
+		t.Parallel()
+		a, b := fileRecvSlowPair(t, 1<<20)
+		sender, _, senderWorkdir := fileSendSender(t, a, "alpha", nil)
+		receiver, receiverOut, receiverWorkdir := fileSendReceiver(t, b, "beta")
+
+		path := fileRecvWrite(t, a, senderWorkdir, "sender-cancel.bin", fileRecvPattern(12<<20), 0o644)
+		offer := fileSendSend(t, sender, receiverOut.SelfUniqueAddress, path, "")
+		if offer.Delivery != "channel" {
+			t.Fatalf("the offer uses delivery %q, want channel", offer.Delivery)
+		}
+		fileSendNoticeEvent(t, receiver, "offered")
+		fileSendAccept(t, receiver, offer.OfferID)
+		fileRecvAwaitProgress(t, receiver, offer.OfferID)
+		fileRecvAwaitProgress(t, sender, offer.OfferID)
+
+		fileRecvCancel(t, sender, offer.OfferID)
+		fileRecvAwaitNotice(t, receiver, "cancelled", 2*fileSendOfferBound)
+		for _, session := range []*harness.Session{sender, receiver} {
+			fileRecvAwaitState(t, session, offer.OfferID, "cancelled")
+		}
+		fileRecvWaitEmpty(t, filepath.Join(receiverWorkdir, ".peers-received"))
+	})
+}
+
+// TestREQFileTransfer072_ListTransfersStates checks that list_transfers gives
+// the transfer's members and each of its states on both sides.
+func TestREQFileTransfer072_ListTransfersStates(t *testing.T) {
+	t.Parallel()
+
+	t.Run("hashing", func(t *testing.T) {
+		t.Parallel()
+		a, b, _, _ := fileSendPair(t, "", "")
+		sender, _, senderWorkdir := fileSendSender(t, a, "alpha", nil)
+		_, receiverOut, _ := fileSendReceiver(t, b, "beta")
+
+		sparse := fileRecvSparse(t, a, senderWorkdir, "hashing.bin", 4<<30)
+		out := fileSendSend(t, sender, receiverOut.SelfUniqueAddress, sparse, "")
+		if out.State != "hashing" {
+			t.Fatalf("send_file returned state %q, want hashing", out.State)
+		}
+		transfer := fileRecvAwaitStateSide(t, sender, out.OfferID, "hashing", false)
+		fileRecvRequireTransferMembers(t, transfer, out.OfferID, receiverOut.SelfUniqueAddress, "hashing.bin", "", 4<<30)
+		if transfer.Delivery != "channel" {
+			t.Fatalf("the hashing entry = %+v, want delivery channel", transfer)
+		}
+		fileRecvCancel(t, sender, out.OfferID)
+	})
+
+	t.Run("offered", func(t *testing.T) {
+		t.Parallel()
+		a, b, fpA, _ := fileSendPair(t, "", "")
+		sender, senderOut, senderWorkdir := fileSendSender(t, a, "alpha", nil)
+		receiver, receiverOut, _ := fileSendReceiver(t, b, "beta")
+
+		data := []byte("offered and listed\n")
+		path := fileRecvWrite(t, a, senderWorkdir, "offered.txt", data, 0o644)
+		offer := fileSendSend(t, sender, receiverOut.SelfUniqueAddress, path, "")
+		fileSendOfferNotice(t, receiver)
+
+		outgoing := fileRecvAwaitStateSide(t, sender, offer.OfferID, "offered", false)
+		incoming := fileRecvAwaitStateSide(t, receiver, offer.OfferID, "offered", true)
+		fileRecvRequireTransferMembers(t, outgoing, offer.OfferID, receiverOut.SelfUniqueAddress, "offered.txt", fileSendSHA256(data), int64(len(data)))
+		fileRecvRequireTransferMembers(t, incoming, offer.OfferID, fileSendUniqueEntry(senderOut.SelfUniqueAddress, fpA), "offered.txt", fileSendSHA256(data), int64(len(data)))
+		for _, entry := range []mcpserver.TransferOut{outgoing, incoming} {
+			if entry.Delivery != "inline" || entry.Bytes != 0 {
+				t.Fatalf("the offered entry = %+v, want the offered file's delivery and bytes", entry)
+			}
+		}
+		if string(outgoing.Peer) != receiverOut.SelfUniqueAddress {
+			t.Fatalf("the sender's offered entry gives peer %q, want %q", outgoing.Peer, receiverOut.SelfUniqueAddress)
+		}
+		wantIncoming := fileSendUniqueEntry(senderOut.SelfUniqueAddress, fpA)
+		if string(incoming.Peer) != wantIncoming {
+			t.Fatalf("the receiver's offered entry gives peer %q, want %q", incoming.Peer, wantIncoming)
+		}
+		fileSendDecline(t, receiver, offer.OfferID, "")
+	})
+
+	t.Run("accepted, transferring and completed", func(t *testing.T) {
+		t.Parallel()
+		a, b, proxy, listenB := fileRecvProxyPair(t)
+		fpA := chatHostFingerprint(t, a)
+		fpB := chatHostFingerprint(t, b)
+		sender, senderOut, senderWorkdir := fileSendSender(t, a, "alpha", nil)
+		receiver, receiverOut, receiverWorkdir := fileSendReceiver(t, b, "beta")
+
+		data := fileRecvPattern(10 << 20)
+		sha := fileSendSHA256(data)
+		receiverPeer := fileSendUniqueEntry(senderOut.SelfUniqueAddress, fpA)
+		senderPeer := fileSendUniqueEntry(receiverOut.SelfUniqueAddress, fpB)
+		path := fileRecvWrite(t, a, senderWorkdir, "moving.bin", data, 0o644)
+		offer := fileSendSend(t, sender, receiverOut.SelfUniqueAddress, path, "")
+		if offer.Delivery != "channel" {
+			t.Fatalf("the offer uses delivery %q, want channel", offer.Delivery)
+		}
+		fileSendNoticeEvent(t, receiver, "offered")
+
+		// Hold the sending Broker's dial to the receiving Broker: the
+		// file-transfer connection cannot open, so both sides stay accepted
+		// until the test releases the dial.
+		hold := proxy.AddRule(node.DialRule{Targets: []string{listenB}, Action: "hold"})
+		t.Cleanup(func() { proxy.RemoveRule(hold) })
+		accepted := fileSendAccept(t, receiver, offer.OfferID)
+		if accepted.Directory == "" {
+			t.Fatal("accept_file returned an empty receiving directory")
+		}
+		harness.Eventually(t, harness.EventTimeout, "A's file-transfer dial is held by the proxy", func() (bool, string) {
+			for _, conn := range proxy.Conns(listenB, false, true) {
+				if conn.State == "held" {
+					return true, ""
+				}
+			}
+			return false, "no held dial to " + listenB
+		})
+		receiverAccepted := fileRecvAwaitStateSide(t, receiver, offer.OfferID, "accepted", true)
+		senderAccepted := fileRecvAwaitStateSide(t, sender, offer.OfferID, "accepted", false)
+		fileRecvRequireTransferMembers(t, receiverAccepted, offer.OfferID, receiverPeer, "moving.bin", sha, int64(len(data)))
+		fileRecvRequireTransferMembers(t, senderAccepted, offer.OfferID, senderPeer, "moving.bin", sha, int64(len(data)))
+		proxy.RemoveRule(hold)
+
+		type fileRecvObservation struct {
+			states   map[string]bool
+			entries  map[string]mcpserver.TransferOut
+			progress bool
+			problem  string
+		}
+		observed := map[string]*fileRecvObservation{
+			"sender":   {states: map[string]bool{}, entries: map[string]mcpserver.TransferOut{}},
+			"receiver": {states: map[string]bool{}, entries: map[string]mcpserver.TransferOut{}},
+		}
+		var mu sync.Mutex
+		stop := make(chan struct{})
+		var wg sync.WaitGroup
+		var stopOnce sync.Once
+		stopPollers := func() {
+			stopOnce.Do(func() {
+				close(stop)
+				wg.Wait()
+			})
+		}
+		t.Cleanup(stopPollers)
+		for side, session := range map[string]*harness.Session{"sender": sender, "receiver": receiver} {
+			side, session := side, session
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for {
+					select {
+					case <-stop:
+						return
+					default:
+					}
+					out, err := fileRecvListErr(session)
+					if err == nil {
+						entry, ok, problem := fileRecvFindTransferSide(out, offer.OfferID, side == "receiver")
+						mu.Lock()
+						o := observed[side]
+						if problem != "" {
+							o.problem = problem
+						}
+						if ok {
+							o.states[entry.State] = true
+							o.entries[entry.State] = entry
+							if entry.State == "transferring" && entry.Bytes > 0 && entry.Bytes < entry.Size {
+								o.progress = true
+							}
+						}
+						mu.Unlock()
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+			}()
+		}
+
+		completed := fileRecvAwaitStateSide(t, receiver, offer.OfferID, "completed", true)
+		senderCompleted := fileRecvAwaitStateSide(t, sender, offer.OfferID, "completed", false)
+		stopPollers()
+		fileRecvRequireTransferMembers(t, completed, offer.OfferID, receiverPeer, "moving.bin", sha, int64(len(data)))
+		fileRecvRequireTransferMembers(t, senderCompleted, offer.OfferID, senderPeer, "moving.bin", sha, int64(len(data)))
+
+		for _, side := range []string{"sender", "receiver"} {
+			o := observed[side]
+			if o.problem != "" {
+				t.Fatalf("list_transfers on the %s: %s", side, o.problem)
+			}
+			if !o.states["transferring"] {
+				t.Fatalf("list_transfers on the %s never reported state transferring; it reported %v", side, o.states)
+			}
+			if !o.progress {
+				t.Fatalf("list_transfers on the %s never reported bytes between 0 and the size while transferring", side)
+			}
+			peer := senderPeer
+			if side == "receiver" {
+				peer = receiverPeer
+			}
+			for state, entry := range o.entries {
+				fileRecvRequireTransferMembers(t, entry, offer.OfferID, peer, "moving.bin", sha, int64(len(data)))
+				if entry.State != state {
+					t.Fatalf("list_transfers on the %s stored %s under state %s", side, entry.State, state)
+				}
+			}
+		}
+		if completed.Bytes != int64(len(data)) || completed.SHA256 != sha {
+			t.Fatalf("the completed entry = %+v, want all %d bytes and the offer's digest", completed, len(data))
+		}
+		if completed.LocalPath == "" {
+			t.Fatal("the completed incoming entry names no local path")
+		}
+		wantDir := filepath.Join(receiverWorkdir, ".peers-received") + string(filepath.Separator)
+		if !strings.HasPrefix(completed.LocalPath, wantDir) {
+			t.Fatalf("the completed entry's local path is %q, want it under %q", completed.LocalPath, wantDir)
+		}
+		if got := b.ReadFile(t, completed.LocalPath); len(got) != len(data) || fileSendSHA256(got) != fileSendSHA256(data) {
+			t.Fatalf("the received file holds %d bytes with another digest, want %d bytes intact", len(got), len(data))
+		}
+		if senderCompleted.Bytes != int64(len(data)) || senderCompleted.SHA256 != fileSendSHA256(data) || senderCompleted.LocalPath != "" {
+			t.Fatalf("the sending side's completed entry = %+v, want all bytes, the offer's digest and no local path", senderCompleted)
+		}
+	})
+
+	t.Run("declined", func(t *testing.T) {
+		t.Parallel()
+		a, b, fpA, _ := fileSendPair(t, "", "")
+		sender, senderOut, senderWorkdir := fileSendSender(t, a, "alpha", nil)
+		receiver, receiverOut, _ := fileSendReceiver(t, b, "beta")
+
+		data := []byte("declined\n")
+		path := fileRecvWrite(t, a, senderWorkdir, "declined.txt", data, 0o644)
+		offer := fileSendSend(t, sender, receiverOut.SelfUniqueAddress, path, "")
+		fileSendNoticeEvent(t, receiver, "offered")
+		fileSendDecline(t, receiver, offer.OfferID, "no")
+		fileRecvAwaitNotice(t, sender, "declined", 2*fileSendOfferBound)
+		sha := fileSendSHA256(data)
+		for side, entry := range map[string]mcpserver.TransferOut{
+			"sender":   fileRecvTransferSide(t, sender, offer.OfferID, false),
+			"receiver": fileRecvTransferSide(t, receiver, offer.OfferID, true),
+		} {
+			peer := receiverOut.SelfUniqueAddress
+			if side == "receiver" {
+				peer = fileSendUniqueEntry(senderOut.SelfUniqueAddress, fpA)
+			}
+			fileRecvRequireTransferMembers(t, entry, offer.OfferID, peer, "declined.txt", sha, int64(len(data)))
+			if entry.State != "declined" || entry.Reason != "declined" {
+				t.Fatalf("the %s lists the transfer as %+v, want declined with reason declined", side, entry)
+			}
+		}
+	})
+
+	t.Run("cancelled", func(t *testing.T) {
+		t.Parallel()
+		a, b, fpA, _ := fileSendPair(t, "", "")
+		sender, senderOut, senderWorkdir := fileSendSender(t, a, "alpha", nil)
+		receiver, receiverOut, _ := fileSendReceiver(t, b, "beta")
+
+		data := []byte("cancelled\n")
+		path := fileRecvWrite(t, a, senderWorkdir, "cancelled.txt", data, 0o644)
+		offer := fileSendSend(t, sender, receiverOut.SelfUniqueAddress, path, "")
+		fileSendNoticeEvent(t, receiver, "offered")
+		fileRecvCancel(t, sender, offer.OfferID)
+		fileRecvAwaitNotice(t, receiver, "cancelled", fileSendOfferBound)
+		sha := fileSendSHA256(data)
+		for side, entry := range map[string]mcpserver.TransferOut{
+			"sender":   fileRecvTransferSide(t, sender, offer.OfferID, false),
+			"receiver": fileRecvTransferSide(t, receiver, offer.OfferID, true),
+		} {
+			peer := receiverOut.SelfUniqueAddress
+			if side == "receiver" {
+				peer = fileSendUniqueEntry(senderOut.SelfUniqueAddress, fpA)
+			}
+			fileRecvRequireTransferMembers(t, entry, offer.OfferID, peer, "cancelled.txt", sha, int64(len(data)))
+			if entry.State != "cancelled" {
+				t.Fatalf("the %s lists the transfer as %q, want cancelled", side, entry.State)
+			}
+		}
+	})
+
+	t.Run("failed", func(t *testing.T) {
+		t.Parallel()
+		a, b, fpA, fpB := fileSendPair(t, "", "")
+		sender, senderOut, senderWorkdir := fileSendSender(t, a, "alpha", nil)
+		receiver, receiverOut, _ := fileRecvReceiverEnv(t, b, map[string]string{"PEERS_TEST_FILE_NO_SPACE_AFTER": strconv.Itoa(4 << 20)})
+
+		data := fileRecvPattern(8 << 20)
+		path := fileRecvWrite(t, a, senderWorkdir, "failing.bin", data, 0o644)
+		offer := fileSendSend(t, sender, receiverOut.SelfUniqueAddress, path, "")
+		if offer.Delivery != "channel" {
+			t.Fatalf("the offer uses delivery %q, want channel", offer.Delivery)
+		}
+		fileSendNoticeEvent(t, receiver, "offered")
+		fileSendAccept(t, receiver, offer.OfferID)
+		_, failedObject := fileRecvAwaitNotice(t, receiver, "failed", 2*fileSendOfferBound)
+		if got, _ := failedObject["reason"].(string); got != "no_space" {
+			t.Fatalf("the receiver's failure notice gives reason %q, want no_space", got)
+		}
+		sha := fileSendSHA256(data)
+		receiverEntry := fileRecvAwaitStateSide(t, receiver, offer.OfferID, "failed", true)
+		senderEntry := fileRecvAwaitStateSide(t, sender, offer.OfferID, "failed", false)
+		fileRecvRequireTransferMembers(t, receiverEntry, offer.OfferID, fileSendUniqueEntry(senderOut.SelfUniqueAddress, fpA), "failing.bin", sha, int64(len(data)))
+		fileRecvRequireTransferMembers(t, senderEntry, offer.OfferID, fileSendUniqueEntry(receiverOut.SelfUniqueAddress, fpB), "failing.bin", sha, int64(len(data)))
+		if receiverEntry.Reason != "no_space" {
+			t.Fatalf("the receiver's entry gives reason %q, want no_space", receiverEntry.Reason)
+		}
+		if senderEntry.Reason != "no_space" {
+			t.Fatalf("the sender's failed entry gives reason %q, want no_space: %+v", senderEntry.Reason, senderEntry)
+		}
+	})
+
+	t.Run("expired", func(t *testing.T) {
+		t.Parallel()
+		a, b, fpA, _ := fileSendPair(t, "", "")
+		sender, senderOut, senderWorkdir := fileSendSender(t, a, "alpha", nil)
+		receiver, receiverOut, _ := fileSendReceiver(t, b, "beta")
+		sender.Call(t, "set_config", map[string]any{"key": "files.offer_lifetime", "value": "1s"}).MustOK(t)
+		receiver.Call(t, "set_config", map[string]any{"key": "files.offer_lifetime", "value": "1s"}).MustOK(t)
+
+		data := []byte("expires soon\n")
+		path := fileRecvWrite(t, a, senderWorkdir, "expiring.txt", data, 0o644)
+		offer := fileSendSend(t, sender, receiverOut.SelfUniqueAddress, path, "")
+		fileSendNoticeEvent(t, receiver, "offered")
+		fileRecvAwaitNotice(t, sender, "expired", 2*fileSendOfferBound)
+		fileRecvAwaitNotice(t, receiver, "expired", fileSendOfferBound)
+		sha := fileSendSHA256(data)
+		for side, entry := range map[string]mcpserver.TransferOut{
+			"sender":   fileRecvTransferSide(t, sender, offer.OfferID, false),
+			"receiver": fileRecvTransferSide(t, receiver, offer.OfferID, true),
+		} {
+			peer := receiverOut.SelfUniqueAddress
+			if side == "receiver" {
+				peer = fileSendUniqueEntry(senderOut.SelfUniqueAddress, fpA)
+			}
+			fileRecvRequireTransferMembers(t, entry, offer.OfferID, peer, "expiring.txt", sha, int64(len(data)))
+			if entry.State != "expired" {
+				t.Fatalf("the %s lists the transfer as %q, want expired", side, entry.State)
+			}
+		}
+		if r := receiver.Call(t, "accept_file", map[string]any{"offer_id": offer.OfferID}); !r.IsError {
+			t.Fatal("accept_file of an expired offer succeeded, want a failure")
+		}
+	})
+}
+
+// fileRecvListErr lists the transfers without failing the test, for a poll.
+func fileRecvListErr(s *harness.Session) (mcpserver.ListTransfersOut, error) {
+	result, err := s.CallErr("list_transfers", nil)
+	if err != nil {
+		return mcpserver.ListTransfersOut{}, err
+	}
+	if result.IsError {
+		return mcpserver.ListTransfersOut{}, fmt.Errorf("%s", result.Text)
+	}
+	return harness.Decode[mcpserver.ListTransfersOut](string(result.Structured))
 }
