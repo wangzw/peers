@@ -87,6 +87,11 @@ const (
 	offerStateAccepted = "accepted"
 )
 
+// offerExpiryGrace is how long an offered entry stays held after its offer
+// deadline as an expiring entry, so a late expiry from either side is answered
+// without a refusal.
+const offerExpiryGrace = 30 * time.Second
+
 var errOfferConflict = errors.New("offer id already held")
 
 const (
@@ -538,6 +543,7 @@ func (t *offerTable) prepareAnswer(local AgentID, offerID, other string, m *loca
 	var finished []finishedTransfer
 	t.expireLocked(now, &finished)
 	rec, ok := t.heldByLocalLocked(local, offerID)
+	expiring := ok && rec.entry != nil && t.expiringLocked(rec.entry, now)
 	switch {
 	case !ok || rec.entry == nil:
 		failed = "offer_id"
@@ -546,7 +552,7 @@ func (t *offerTable) prepareAnswer(local AgentID, offerID, other string, m *loca
 	case !kindSideCheck(m, *rec.entry, sourceIsLocal):
 		failed = "kind"
 	default:
-		failed = validateAnswerLocked(m, rec.entry)
+		failed = validateAnswerLocked(m, rec.entry, expiring)
 	}
 	if failed == "" {
 		entry := rec.entry
@@ -709,11 +715,19 @@ func newTransferEnd() *transferEnd {
 	return &transferEnd{done: make(chan struct{})}
 }
 
+// expiringLocked reports whether entry is an offered entry in its 30-second
+// expiring period, after its offer deadline and before its final deadline.
+func (t *offerTable) expiringLocked(entry *offerEntry, now time.Time) bool {
+	return entry.state == offerStateOffered && !now.Before(entry.offersUntil)
+}
+
 // validateAnswerLocked checks an answer's state and members against the entry.
-func validateAnswerLocked(m *localpb.FileMessage, entry *offerEntry) string {
+// An expiring offered entry accepts only the receiving side's decline expired
+// or either side's result expired or cancelled.
+func validateAnswerLocked(m *localpb.FileMessage, entry *offerEntry, expiring bool) string {
 	switch kind := m.GetKind().(type) {
 	case *localpb.FileMessage_Accept:
-		if entry.state != offerStateOffered {
+		if entry.state != offerStateOffered || expiring {
 			return "offer"
 		}
 		if entry.delivery == "channel" {
@@ -727,6 +741,9 @@ func validateAnswerLocked(m *localpb.FileMessage, entry *offerEntry) string {
 		if entry.state != offerStateOffered {
 			return "offer"
 		}
+		if expiring && kind.Decline.GetReason() != "expired" {
+			return "offer"
+		}
 	case *localpb.FileMessage_Content:
 		if entry.state != offerStateAccepted {
 			return "offer"
@@ -738,7 +755,13 @@ func validateAnswerLocked(m *localpb.FileMessage, entry *offerEntry) string {
 		switch entry.state {
 		case offerStateAccepted:
 		case offerStateOffered:
-			if !resultEndsOffered(kind.Result) {
+			if expiring {
+				switch kind.Result.GetOutcome() {
+				case "expired", "cancelled":
+				default:
+					return "offer"
+				}
+			} else if !resultEndsOffered(kind.Result) {
 				return "offer"
 			}
 		default:
@@ -1053,10 +1076,11 @@ func (t *offerTable) expireLocked(now time.Time, finished *[]finishedTransfer) {
 // as margin. The progress bound is one resume window after the entry's latest
 // progress, which a record's arrival and the end of a wait for bandwidth extend,
 // so a low files.bandwidth slows a transfer without ending it while it keeps
-// progressing.
+// progressing. An offered entry's deadline is its offer deadline plus the
+// 30-second expiring period.
 func (t *offerTable) deadlineLocked(entry *offerEntry) time.Time {
 	if entry.state == offerStateOffered {
-		return entry.offersUntil
+		return entry.offersUntil.Add(offerExpiryGrace)
 	}
 	total := entry.acceptedAt.Add(saturatingAdd(durationForSize(forwardedBytes(entry.size), t.transferRate()), t.resumeWindow()))
 	progress := entry.lastToReceiver.Add(t.resumeWindow())

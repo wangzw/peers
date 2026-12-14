@@ -1946,6 +1946,85 @@ func TestReceiveFileExpiredResultEndsOffered(t *testing.T) {
 	}
 }
 
+// TestReceiveFileDeclineExpiredInExpiringPeriod checks that an outgoing offered
+// entry past its deadline still accepts the peer's decline expired during the
+// 30-second expiring period: the decline is forwarded to the offering agent,
+// ends the entry and writes no audit record.
+func TestReceiveFileDeclineExpiredInExpiringPeriod(t *testing.T) {
+	f, target, hand, audit := newFileReceiveFixture(t)
+	clock := newFakeClock(time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC))
+	f.d.deps.Clock = clock.Now
+	f.d.deps.Offers.now = clock.Now
+	id := "11111111-2222-4333-8444-555555555555"
+	sender := remoteMember{Name: "sender", Ref: "222222"}
+	senderID := "222222" + strings.Repeat("0", 58)
+	entry := receivePeerEntry(target, f.peer, sender, id, offerStateOffered)
+	entry.offeredAt = clock.Now()
+	entry.offersUntil = clock.Now().Add(time.Minute)
+	if err := f.d.deps.Offers.admit(entry, clock.Now()); err != nil {
+		t.Fatalf("admit: %v", err)
+	}
+	clock.Advance(61 * time.Second)
+	decline := declineReasonMsg(id, "expired")
+	frame := f.fileDeliverFrame(t, sender, senderID, target, decline, "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6c")
+	detail, err := decodeDeliverResult(f.d.handleDeliver(context.Background(), f.peer, frame))
+	if detail != nil || err != nil {
+		t.Fatalf("decline expired during the expiring period = %v %v, want delivered", detail, err)
+	}
+	calls := hand.FileCalls()
+	if len(calls) != 1 || !proto.Equal(calls[0].Msg.File, decline) {
+		t.Fatalf("offering agent got %v, want the decline expired", calls)
+	}
+	if events := audit.Events(); len(events) != 0 {
+		t.Fatalf("decline expired during the expiring period wrote %d audit records: %v", len(events), events)
+	}
+	if _, ok := f.d.deps.Offers.entryFor(AgentID(target.ID), id); ok {
+		t.Fatal("the outgoing entry survived the decline")
+	}
+}
+
+// TestReceiveFileAcceptInExpiringPeriodRefused checks that a peer's accept for
+// an offered entry in its expiring period is refused invalid_argument and
+// audited as file_transfer_refused, leaving the entry until its grace ends.
+func TestReceiveFileAcceptInExpiringPeriodRefused(t *testing.T) {
+	f, target, hand, audit := newFileReceiveFixture(t)
+	clock := newFakeClock(time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC))
+	f.d.deps.Clock = clock.Now
+	f.d.deps.Offers.now = clock.Now
+	id := "11111111-2222-4333-8444-555555555555"
+	sender := remoteMember{Name: "sender", Ref: "222222"}
+	senderID := "222222" + strings.Repeat("0", 58)
+	entry := receivePeerEntry(target, f.peer, sender, id, offerStateOffered)
+	entry.offeredAt = clock.Now()
+	entry.offersUntil = clock.Now().Add(time.Minute)
+	if err := f.d.deps.Offers.admit(entry, clock.Now()); err != nil {
+		t.Fatalf("admit: %v", err)
+	}
+	clock.Advance(61 * time.Second)
+	frame := f.fileDeliverFrame(t, sender, senderID, target, acceptMsg(id), "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6c")
+	detail, _ := decodeDeliverResult(f.d.handleDeliver(context.Background(), f.peer, frame))
+	if detail == nil || detail.GetCode() != localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT {
+		t.Fatalf("accept in the expiring period = %v, want invalid_argument", detail)
+	}
+	if len(hand.FileCalls()) != 0 {
+		t.Fatal("a refused accept reached the offering agent")
+	}
+	events := audit.Events()
+	if len(events) != 1 || events[0].Event != config.EventFileTransferRefused {
+		t.Fatalf("audit events = %v, want one file_transfer_refused", events)
+	}
+	if got, ok := f.d.deps.Offers.entryFor(AgentID(target.ID), id); !ok || got.state != offerStateOffered {
+		t.Fatalf("the outgoing entry after the refused accept = %v %v, want offered", got, ok)
+	}
+	clock.Advance(30 * time.Second)
+	if _, ok := f.d.deps.Offers.entryFor(AgentID(target.ID), id); ok {
+		t.Fatal("the entry outlived the expiring period")
+	}
+	if events := audit.Events(); len(events) != 1 {
+		t.Fatalf("audit events after the expiry = %d, want 1", len(events))
+	}
+}
+
 // TestReceiveFileCompletedResultOnOfferedRefused checks that a peer's completion
 // for an offer it has not been answered is refused, audited and leaves the
 // entry.

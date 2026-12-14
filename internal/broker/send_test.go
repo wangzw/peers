@@ -1976,6 +1976,216 @@ func TestSendFileCompletedResultOnOfferedRefused(t *testing.T) {
 	}
 }
 
+// newFileSendClockFixture builds a file send fixture whose offer table and
+// delivery clock run on a fake clock.
+func newFileSendClockFixture(t *testing.T) (*sendFixture, *recordingAudit, *fakeClock) {
+	t.Helper()
+	f, audit := newFileSendFixture(t)
+	clock := newFakeClock(time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC))
+	f.delivery.deps.Clock = clock.Now
+	f.delivery.deps.Offers.now = clock.Now
+	return f, audit, clock
+}
+
+// TestSendFileDeclineExpiredInExpiringPeriod checks that an incoming offered
+// entry past its deadline still accepts the receiving agent's decline expired
+// during the 30-second expiring period: the decline is forwarded to the
+// offering agent, ends both entries and writes no audit record.
+func TestSendFileDeclineExpiredInExpiringPeriod(t *testing.T) {
+	f, audit, clock := newFileSendClockFixture(t)
+	offererHand := newScriptedHandoff()
+	offerer := f.addHandTarget("api-worker", offererHand)
+	receiver := f.addHandTarget("frontend", newScriptedHandoff())
+	f.share(offerer.ID, "t1")
+	f.share(receiver.ID, "t1")
+
+	id := "11111111-2222-4333-8444-555555555555"
+	offer := fullOffer(id)
+	offer.GetOffer().ExpiresInMs = 60_000
+	if err := f.sendFile(offerer, "frontend@hostA", offer, fileSendMsgID); err != nil {
+		t.Fatalf("offer: %v", err)
+	}
+	clock.Advance(61 * time.Second)
+	decline := declineReasonMsg(id, "expired")
+	if err := f.sendFile(receiver, "api-worker@hostA", decline, "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6c"); err != nil {
+		t.Fatalf("decline expired during the expiring period = %v, want delivered", err)
+	}
+	calls := offererHand.FileCalls()
+	if len(calls) != 1 {
+		t.Fatalf("offerer took %d file hand-offs, want the decline", len(calls))
+	}
+	if got := calls[0].Msg.File; !proto.Equal(got, decline) {
+		t.Fatalf("offerer got %v, want the decline expired", got)
+	}
+	if events := audit.Events(); len(events) != 0 {
+		t.Fatalf("decline expired during the expiring period wrote %d audit records: %v", len(events), events)
+	}
+	if _, ok := f.delivery.deps.Offers.entryFor(AgentID(receiver.ID), id); ok {
+		t.Fatal("the incoming entry survived the decline")
+	}
+	if _, ok := f.delivery.deps.Offers.entryFor(AgentID(offerer.ID), id); ok {
+		t.Fatal("the outgoing entry survived the decline")
+	}
+}
+
+// TestSendFileExpiringAnswersForwardedOverLink checks that the receiving
+// Broker forwards a local agent's decline expired or result expired or
+// cancelled for an incoming entry in its expiring period over the link to the
+// peer, without an audit record.
+func TestSendFileExpiringAnswersForwardedOverLink(t *testing.T) {
+	id := "11111111-2222-4333-8444-555555555555"
+	cases := []struct {
+		name    string
+		build   func() *localpb.FileMessage
+		outcome string
+	}{
+		{"decline expired", func() *localpb.FileMessage { return declineReasonMsg(id, "expired") }, "declined"},
+		{"result expired", func() *localpb.FileMessage { return resultMsg(id, "expired", "expired") }, "expired"},
+		{"result cancelled", func() *localpb.FileMessage { return resultMsg(id, "cancelled", "cancelled") }, "cancelled"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newSendPeerFixture(t, pairing.RoleDialer)
+			f.net.setUp(f.self, f.peer, true)
+			clock := newFakeClock(time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC))
+			f.delivery.deps.Clock = clock.Now
+			var logBuf bytes.Buffer
+			f.delivery.deps.Offers = newOfferTable(
+				clock.Now,
+				func() time.Duration { return 5 * time.Minute },
+				func() time.Duration { return 30 * time.Minute },
+				slog.New(slog.NewJSONHandler(&logBuf, nil)),
+				func(offerSide) string { return "direct" },
+			)
+			audit := &recordingAudit{}
+			f.delivery.deps.Audit = audit
+			target := agentView{
+				ID:      "bbbbbb" + strings.Repeat("0", 58),
+				Name:    "frontend",
+				Ref:     "bbbbbb",
+				Address: FormatUnique("frontend", "bbbbbb", [32]byte(f.self)),
+				Account: "bob",
+			}
+			f.share(target.ID, "t1")
+			f.member(remoteMember{Name: "sender", Ref: "aaaaaa"}, "t1")
+
+			key := offerKey{side: offerSide(f.peer.String()), sender: "sender\x00aaaaaa", offerID: id, dir: incoming}
+			entry := offerEntry{
+				key:          key,
+				local:        AgentID(target.ID),
+				localAddress: target.Address,
+				accountKey:   2,
+				other:        FormatUniqueFull("sender", "aaaaaa", [32]byte(f.peer)),
+				delivery:     "inline",
+				size:         512,
+				name:         "report.bin",
+				mediaType:    "application/octet-stream",
+				state:        offerStateOffered,
+				offeredAt:    clock.Now(),
+				offersUntil:  clock.Now().Add(time.Minute),
+				messageID:    sendPeerMsgID,
+			}
+			if err := f.delivery.deps.Offers.admit(entry, clock.Now()); err != nil {
+				t.Fatalf("admit: %v", err)
+			}
+			clock.Advance(61 * time.Second)
+
+			msg := tc.build()
+			answerID := "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6c"
+			var got deliverRequest
+			f.handle(deliveredAnswer(t, &got))
+			if err := f.delivery.sendWithin(context.Background(), target, "sender@hostB", "", msg, answerID,
+				f.delivery.budgetAt(context.Background(), time.Now())); err != nil {
+				t.Fatalf("%s during the expiring period = %v, want forwarded", tc.name, err)
+			}
+			if !proto.Equal(got.File, msg) {
+				t.Fatalf("the peer got %v, want %v", got.File, msg)
+			}
+			if got.MessageID != answerID || got.SenderName != target.Name || got.SenderRef != target.Ref {
+				t.Fatalf("forwarded request = %+v, want message %s from %s [%s]", got, answerID, target.Name, target.Ref)
+			}
+			if events := audit.Events(); len(events) != 0 {
+				t.Fatalf("%s during the expiring period wrote %d audit records: %v", tc.name, len(events), events)
+			}
+			if _, ok := f.delivery.deps.Offers.entryFor(AgentID(target.ID), id); ok {
+				t.Fatalf("the incoming entry survived %s", tc.name)
+			}
+			if want := []byte(`"outcome":"` + tc.outcome + `"`); !bytes.Contains(logBuf.Bytes(), want) {
+				t.Fatalf("run log = %s, want outcome %s", logBuf.Bytes(), tc.outcome)
+			}
+		})
+	}
+}
+
+// TestSendFileAcceptInExpiringPeriodRefused checks that an accept for an
+// offered entry in its expiring period is refused invalid_argument and audited
+// as file_transfer_refused, leaving the entry until its grace ends.
+func TestSendFileAcceptInExpiringPeriodRefused(t *testing.T) {
+	f, audit, clock := newFileSendClockFixture(t)
+	offerer := f.addHandTarget("api-worker", newScriptedHandoff())
+	receiver := f.addHandTarget("frontend", newScriptedHandoff())
+	f.share(offerer.ID, "t1")
+	f.share(receiver.ID, "t1")
+
+	id := "11111111-2222-4333-8444-555555555555"
+	offer := fullOffer(id)
+	offer.GetOffer().ExpiresInMs = 60_000
+	if err := f.sendFile(offerer, "frontend@hostA", offer, fileSendMsgID); err != nil {
+		t.Fatalf("offer: %v", err)
+	}
+	clock.Advance(61 * time.Second)
+	err := f.sendFile(receiver, "api-worker@hostA", acceptMsg(id), "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6c")
+	if e, ok := err.(*Error); !ok || e.Code != localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT {
+		t.Fatalf("accept in the expiring period = %v, want invalid_argument", err)
+	}
+	events := audit.Events()
+	if len(events) != 1 || events[0].Event != config.EventFileTransferRefused {
+		t.Fatalf("audit events = %v, want one file_transfer_refused", events)
+	}
+	if got, ok := f.delivery.deps.Offers.entryFor(AgentID(receiver.ID), id); !ok || got.state != offerStateOffered {
+		t.Fatalf("the incoming entry after the refused accept = %v %v, want offered", got, ok)
+	}
+	clock.Advance(30 * time.Second)
+	if _, ok := f.delivery.deps.Offers.entryFor(AgentID(receiver.ID), id); ok {
+		t.Fatal("the entry outlived the expiring period")
+	}
+	if events := audit.Events(); len(events) != 1 {
+		t.Fatalf("audit events after the expiry = %d, want 1", len(events))
+	}
+}
+
+// TestSendFileExpiringOfferEndsAfterGraceWithoutAudit checks that an offered
+// entry in its expiring period stays offered until the 30 seconds pass, then
+// ends expired with no audit record.
+func TestSendFileExpiringOfferEndsAfterGraceWithoutAudit(t *testing.T) {
+	f, audit, clock := newFileSendClockFixture(t)
+	offerer := f.addHandTarget("api-worker", newScriptedHandoff())
+	receiver := f.addHandTarget("frontend", newScriptedHandoff())
+	f.share(offerer.ID, "t1")
+	f.share(receiver.ID, "t1")
+
+	id := "11111111-2222-4333-8444-555555555555"
+	offer := fullOffer(id)
+	offer.GetOffer().ExpiresInMs = 60_000
+	if err := f.sendFile(offerer, "frontend@hostA", offer, fileSendMsgID); err != nil {
+		t.Fatalf("offer: %v", err)
+	}
+	clock.Advance(60*time.Second + 29*time.Second)
+	if got, ok := f.delivery.deps.Offers.entryFor(AgentID(receiver.ID), id); !ok || got.state != offerStateOffered {
+		t.Fatalf("the incoming entry at 29 seconds = %v %v, want offered", got, ok)
+	}
+	clock.Advance(2 * time.Second)
+	if _, ok := f.delivery.deps.Offers.entryFor(AgentID(receiver.ID), id); ok {
+		t.Fatal("the entry outlived the 30-second expiring period")
+	}
+	if events := audit.Events(); len(events) != 0 {
+		t.Fatalf("the expiry wrote %d audit records: %v", len(events), events)
+	}
+	if got := bytes.Count(f.log.Bytes(), []byte(`"outcome":"expired"`)); got != 1 {
+		t.Fatalf("the expiry wrote %d expired run log lines, want 1", got)
+	}
+}
+
 // TestSendFileCheckFailureAudited checks that a malformed offer is refused with
 // invalid_argument, audited, and never handed over.
 func TestSendFileCheckFailureAudited(t *testing.T) {

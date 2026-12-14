@@ -90,8 +90,12 @@ func (f *offerTableFixture) peerEntry(offerID, sender string) offerEntry {
 	}
 }
 
+func declineReasonMsg(offerID, reason string) *localpb.FileMessage {
+	return &localpb.FileMessage{OfferId: offerID, Kind: &localpb.FileMessage_Decline{Decline: &localpb.FileDecline{Reason: reason}}}
+}
+
 func declineMsg(offerID string) *localpb.FileMessage {
-	return &localpb.FileMessage{OfferId: offerID, Kind: &localpb.FileMessage_Decline{Decline: &localpb.FileDecline{Reason: "declined"}}}
+	return declineReasonMsg(offerID, "declined")
 }
 
 func acceptMsg(offerID string) *localpb.FileMessage {
@@ -194,9 +198,9 @@ func TestOfferTableExpiry(t *testing.T) {
 	if err := f.table.admit(e, f.now); err != nil {
 		t.Fatalf("admit: %v", err)
 	}
-	f.advance(30*time.Minute + time.Second)
+	f.advance(30*time.Minute + 30*time.Second + time.Second)
 	if _, ok := f.table.entryFor(offerTestB, id); ok {
-		t.Fatal("the offered entry outlived its lifetime")
+		t.Fatal("the offered entry outlived its lifetime and expiring period")
 	}
 	if len(f.table.tombstones) != 1 {
 		t.Fatalf("expiry left %d tombstones, want 1", len(f.table.tombstones))
@@ -732,6 +736,163 @@ func TestOfferTableResultStates(t *testing.T) {
 				t.Fatalf("a refused result wrote %d run log lines", got)
 			}
 		})
+	}
+}
+
+// answerWithSource moves m against e through prepareAnswer as sourceIsLocal
+// says the sender is local, returning the failed member or finishing the end.
+func (f *offerTableFixture) answerWithSource(e offerEntry, m *localpb.FileMessage, sourceIsLocal bool) string {
+	pre, paired, finish, failed := f.table.prepareAnswer(e.local, e.key.offerID, e.other, m, sourceIsLocal, "00000000-0000-4000-8000-000000000002", f.now)
+	if failed != "" {
+		return failed
+	}
+	if finish != nil {
+		f.table.completeEnd(pre, paired)
+		f.table.logFinished(*finish)
+	}
+	return ""
+}
+
+// TestOfferTableExpiringOfferedEntry checks that an offered entry past its
+// deadline stays held for 30 seconds as an expiring entry: it shows offered,
+// accepts only the receiving side's decline expired or either side's result
+// expired or cancelled, refuses every other answer, and ends expired when the
+// 30 seconds pass.
+func TestOfferTableExpiringOfferedEntry(t *testing.T) {
+	id := "11111111-2222-4333-8444-555555555555"
+	newFixture := func(t *testing.T, dir offerDir, local AgentID) (*offerTableFixture, offerEntry) {
+		t.Helper()
+		f := newOfferTableFixture(t)
+		var e offerEntry
+		if dir == incoming {
+			e = f.peerEntry(id, "peer [cccccc]@ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff")
+		} else {
+			e = offerEntry{
+				key:          offerKey{side: offerSide(testFingerprint), sender: string(offerTestB), offerID: id, dir: outgoing},
+				local:        offerTestB,
+				localAddress: string(offerTestB) + " [bbbbbb]@" + testFingerprint,
+				accountKey:   2,
+				other:        "peer [cccccc]@ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+				delivery:     "inline",
+				size:         100,
+				state:        offerStateOffered,
+				offeredAt:    f.now,
+				offersUntil:  f.now.Add(time.Minute),
+			}
+		}
+		e.offersUntil = f.now.Add(time.Minute)
+		if err := f.table.admit(e, f.now); err != nil {
+			t.Fatalf("admit: %v", err)
+		}
+		return f, e
+	}
+	for _, dir := range []offerDir{incoming, outgoing} {
+		// At the deadline the entry remains offered as an expiring entry and its
+		// final deadline is 30 seconds later.
+		f, e := newFixture(t, dir, offerTestB)
+		if got, want := f.table.deadlineLocked(f.table.entries[e.key]), e.offersUntil.Add(30*time.Second); !got.Equal(want) {
+			t.Fatalf("dir %d deadline = %v, want %v", dir, got, want)
+		}
+		f.advance(time.Minute)
+		if got, ok := f.table.entryFor(offerTestB, id); !ok || got.state != offerStateOffered {
+			t.Fatalf("dir %d entry at the deadline = %v %v, want offered", dir, got, ok)
+		}
+
+		// An accept, a decline with another reason, a failed result and an
+		// offering side's decline expired are all refused.
+		receivingLocal := dir == incoming
+		offeringLocal := !receivingLocal
+		refused := []struct {
+			name          string
+			msg           *localpb.FileMessage
+			sourceIsLocal bool
+			want          string
+		}{
+			{"accept from the receiving side", acceptMsg(id), receivingLocal, "offer"},
+			{"decline declined from the receiving side", declineMsg(id), receivingLocal, "offer"},
+			{"result failed connection_lost from the receiving side", resultMsg(id, "failed", "connection_lost"), receivingLocal, "offer"},
+			{"result failed source_changed from the offering side", resultMsg(id, "failed", "source_changed"), offeringLocal, "offer"},
+			{"decline expired from the offering side", declineReasonMsg(id, "expired"), offeringLocal, "kind"},
+		}
+		for _, tc := range refused {
+			f, e := newFixture(t, dir, offerTestB)
+			f.advance(time.Minute)
+			if failed := f.answerWithSource(e, tc.msg, tc.sourceIsLocal); failed == "" {
+				t.Fatalf("dir %d %s was accepted in the expiring period", dir, tc.name)
+			} else if failed != tc.want {
+				t.Fatalf("dir %d %s failed member = %q, want %q", dir, tc.name, failed, tc.want)
+			}
+			if got, ok := f.table.entryFor(offerTestB, id); !ok || got.state != offerStateOffered {
+				t.Fatalf("dir %d entry after refused %s = %v %v, want offered", dir, tc.name, got, ok)
+			}
+		}
+
+		// The receiving side's decline expired and either side's results expired
+		// or cancelled are accepted.
+		accepted := []struct {
+			name    string
+			msg     *localpb.FileMessage
+			outcome string
+			sources []bool
+		}{
+			{"decline expired", declineReasonMsg(id, "expired"), "declined", []bool{receivingLocal}},
+			{"result expired", resultMsg(id, "expired", "expired"), "expired", []bool{true, false}},
+			{"result cancelled", resultMsg(id, "cancelled", "cancelled"), "cancelled", []bool{true, false}},
+		}
+		for _, tc := range accepted {
+			for _, sourceIsLocal := range tc.sources {
+				f, e := newFixture(t, dir, offerTestB)
+				f.advance(time.Minute)
+				if failed := f.answerWithSource(e, tc.msg, sourceIsLocal); failed != "" {
+					t.Fatalf("dir %d %s from local=%v failed %q", dir, tc.name, sourceIsLocal, failed)
+				}
+				if _, ok := f.table.entryFor(offerTestB, id); ok {
+					t.Fatalf("dir %d entry survived %s from local=%v", dir, tc.name, sourceIsLocal)
+				}
+				if got := bytes.Count(f.logs.Bytes(), []byte(EvFileTransferFinished)); got != 1 {
+					t.Fatalf("dir %d %s run log lines = %d, want 1", dir, tc.name, got)
+				}
+				if want := []byte(`"outcome":"` + tc.outcome + `"`); !bytes.Contains(f.logs.Bytes(), want) {
+					t.Fatalf("dir %d %s run log = %s, want outcome %s", dir, tc.name, f.logs.Bytes(), tc.outcome)
+				}
+			}
+		}
+
+		// With no message the entry ends expired only after the 30 seconds.
+		f, e = newFixture(t, dir, offerTestB)
+		f.advance(time.Minute + 29*time.Second)
+		if got, ok := f.table.entryFor(offerTestB, id); !ok || got.state != offerStateOffered {
+			t.Fatalf("dir %d entry before the grace ended = %v %v, want offered", dir, got, ok)
+		}
+		f.advance(time.Second)
+		if _, ok := f.table.entryFor(offerTestB, id); ok {
+			t.Fatalf("dir %d entry outlived the 30-second grace", dir)
+		}
+		if got := bytes.Count(f.logs.Bytes(), []byte(`"outcome":"expired"`)); got != 1 {
+			t.Fatalf("dir %d expiry run log lines = %d, want 1", dir, got)
+		}
+	}
+}
+
+// TestOfferTableExpiringEntryCountsTowardCaps checks that an expiring entry
+// still counts toward the caps until the 30-second grace ends.
+func TestOfferTableExpiringEntryCountsTowardCaps(t *testing.T) {
+	f := newOfferTableFixture(t)
+	agent := offerTestA
+	for i := 0; i < maxOffersPerAgentDir; i++ {
+		e := f.capEntry(capPeerSide(i/32), outgoing, agent, 1, capOfferID(i))
+		e.offersUntil = f.now.Add(time.Minute)
+		if err := f.table.admit(e, f.now); err != nil {
+			t.Fatalf("admit %d: %v", i, err)
+		}
+	}
+	next := f.capEntry(capPeerSide(100), outgoing, agent, 1, capOfferID(100))
+	next.offersUntil = f.now.Add(time.Minute)
+	f.advance(time.Minute)
+	wantCap(t, f.table.admit(next, f.now), capAgentOutgoing)
+	f.advance(30 * time.Second)
+	if err := f.table.admit(next, f.now); err != nil {
+		t.Fatalf("after the grace ended: %v", err)
 	}
 }
 
