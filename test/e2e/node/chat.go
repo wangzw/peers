@@ -460,6 +460,19 @@ type AgentChatSpec struct {
 	Env map[string]string
 }
 
+// AgentProgramSpec describes a program the node agent starts, such as a test
+// adapter, whose standard input and output the control protocol drives.
+type AgentProgramSpec struct {
+	// Path is the program to run.
+	Path string
+	// Args are the program's arguments.
+	Args []string
+	// Workdir is the working directory; empty uses the account home.
+	Workdir string
+	// Env adds to or overrides the agent's environment.
+	Env map[string]string
+}
+
 // AgentChatInfo names a started chat process.
 type AgentChatInfo struct {
 	// ID is the identifier later chat requests name.
@@ -487,7 +500,27 @@ func (a *Agent) StartChat(spec AgentChatSpec) (AgentChatInfo, error) {
 }
 
 func (a *Agent) startChat(spec AgentChatSpec) AgentChatInfo {
-	proc, err := StartChat(a.env, ChatCommand{Path: a.binary, Args: []string{"chat"}}, ChatSpec(spec))
+	return a.startProcess(ChatCommand{Path: a.binary, Args: []string{"chat"}}, ChatSpec(spec))
+}
+
+// StartProgram starts a program as the node agent's account. Its standard
+// input and output are driven through the same methods as a chat process.
+func (a *Agent) StartProgram(spec AgentProgramSpec) (AgentChatInfo, error) {
+	var info AgentChatInfo
+	err := Guard(func() {
+		info = a.startProcess(ChatCommand{Path: spec.Path, Args: spec.Args}, ChatSpec{
+			Workdir: spec.Workdir,
+			Env:     spec.Env,
+		})
+	})
+	if err != nil {
+		return AgentChatInfo{}, err
+	}
+	return info, nil
+}
+
+func (a *Agent) startProcess(command ChatCommand, spec ChatSpec) AgentChatInfo {
+	proc, err := StartChat(a.env, command, spec)
 	if err != nil {
 		a.tb.Fatalf("%v", err)
 	}

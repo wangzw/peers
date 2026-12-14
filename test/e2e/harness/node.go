@@ -512,9 +512,9 @@ func (n *Node) StartSession(t testing.TB, spec SessionSpec) *Session {
 	return n.impl.startSession(t, spec)
 }
 
-// StartProgram starts a long-lived program on a host-local node and returns the
-// line-driven handle StartChat provides. A container node does not support it.
-// The process is ended at test cleanup when the test does not wait for it.
+// StartProgram starts a long-lived program on a node, host-local or container,
+// and returns the line-driven handle StartChat provides. The process is ended
+// at test cleanup when the test does not wait for it.
 func (n *Node) StartProgram(t testing.TB, spec ProgramSpec) *Chat {
 	t.Helper()
 	c := n.impl.startProgram(t, spec)

@@ -181,6 +181,38 @@ func TestChatControlRoundTrip(t *testing.T) {
 		t.Fatalf("second exit = %d, want -1", killed.ExitCode)
 	}
 
+	// A program started through the control protocol is driven like a chat.
+	program, err := client.StartProgram(ctx, ctl.ProgramStartRequest{Path: standIn})
+	if err != nil {
+		t.Fatalf("starting the program: %v", err)
+	}
+	if program.ID == "" || program.PID <= 1 {
+		t.Fatalf("program start = %+v, want an identifier and a pid", program)
+	}
+	if err := client.ChatWriteLine(ctx, ctl.ChatWriteRequest{ID: program.ID, Line: "prog"}); err != nil {
+		t.Fatalf("writing a line to the program: %v", err)
+	}
+	deadline = time.Now().Add(10 * time.Second)
+	for {
+		lines, err := client.ChatLines(ctx, ctl.ChatIDRequest{ID: program.ID})
+		if err != nil {
+			t.Fatalf("reading program lines: %v", err)
+		}
+		if strings.Contains(strings.Join(lines.Lines, "\n"), "out:prog") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("program lines = %q, want out:prog", lines.Lines)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := client.ChatCloseInput(ctx, ctl.ChatIDRequest{ID: program.ID}); err != nil {
+		t.Fatalf("closing the program input: %v", err)
+	}
+	if waited, err := client.ChatWait(ctx, ctl.ChatWaitRequest{ID: program.ID, BoundMS: 10000}); err != nil || waited.ExitCode != 0 {
+		t.Fatalf("program wait = %+v, err %v, want exit 0", waited, err)
+	}
+
 	// The harness's remote backend drives the same control protocol.
 	remote := &Node{impl: &remoteNode{t: t, name: "container", client: client}}
 	chat := remote.StartChat(t, ChatSpec{Args: []string{"new", "bob"}})
@@ -192,5 +224,15 @@ func TestChatControlRoundTrip(t *testing.T) {
 	chat.CloseInput(t)
 	if code, stderr := chat.Wait(t, 10*time.Second); code != 0 || stderr != "" {
 		t.Fatalf("remote wait = %d, stderr %q, want 0 and empty", code, stderr)
+	}
+	remoteProgram := remote.StartProgram(t, ProgramSpec{Path: standIn})
+	if remoteProgram.PID() <= 1 {
+		t.Fatalf("remote program PID() = %d, want a live process", remoteProgram.PID())
+	}
+	remoteProgram.WriteLine(t, "remote-prog")
+	remoteProgram.WaitLine(t, 10*time.Second, func(line string) bool { return line == "out:remote-prog" })
+	remoteProgram.CloseInput(t)
+	if code, stderr := remoteProgram.Wait(t, 10*time.Second); code != 0 || stderr != "" {
+		t.Fatalf("remote program wait = %d, stderr %q, want 0 and empty", code, stderr)
 	}
 }

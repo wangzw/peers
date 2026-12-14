@@ -1421,6 +1421,18 @@ type ChatStartRequest struct {
 	Env map[string]string `json:"env,omitempty"`
 }
 
+// ProgramStartRequest starts one arbitrary program in a container node.
+type ProgramStartRequest struct {
+	// Path is the program to run.
+	Path string `json:"path"`
+	// Args are the program's arguments.
+	Args []string `json:"args,omitempty"`
+	// Workdir is the working directory; empty uses the account home.
+	Workdir string `json:"workdir,omitempty"`
+	// Env adds to or overrides the agent's environment.
+	Env map[string]string `json:"env,omitempty"`
+}
+
 // ChatStartResult names a started chat process.
 type ChatStartResult struct {
 	// ID is the identifier later chat requests name.

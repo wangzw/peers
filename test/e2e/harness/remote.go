@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strconv"
 	"syscall"
 	"testing"
@@ -213,12 +214,21 @@ func (r *remoteNode) startChat(tb testing.TB, spec ChatSpec) *Chat {
 	return &Chat{name: "peers chat", impl: &remoteChat{id: res.ID, client: r.client}, pid: res.PID}
 }
 
-// startProgram is not available on a container node: its control protocol
-// starts only the products, not an arbitrary program.
 func (r *remoteNode) startProgram(tb testing.TB, spec ProgramSpec) *Chat {
 	tb.Helper()
-	tb.Fatalf("harness: node %s: StartProgram is supported on host-local nodes only", r.name)
-	return nil
+	ctx, cancel := context.WithTimeout(context.Background(), sessionStartBound)
+	defer cancel()
+	res, err := r.client.StartProgram(ctx, ctl.ProgramStartRequest{
+		Path:    spec.Path,
+		Args:    spec.Args,
+		Workdir: spec.Workdir,
+		Env:     spec.Env,
+	})
+	if err != nil {
+		tb.Fatalf("harness: node %s: starting %s: %v", r.name, spec.Path, err)
+		return nil
+	}
+	return &Chat{name: filepath.Base(spec.Path), impl: &remoteChat{id: res.ID, client: r.client}, pid: res.PID}
 }
 
 func (r *remoteNode) terminalRun(tb testing.TB, spec TerminalRunSpec) TerminalRunResult {

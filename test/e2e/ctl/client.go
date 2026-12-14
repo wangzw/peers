@@ -645,6 +645,14 @@ func (c *Client) StartChat(ctx context.Context, req ChatStartRequest) (ChatStart
 	return out, err
 }
 
+// StartProgram starts a program in a container node. Its standard input and
+// output are driven through the Chat methods.
+func (c *Client) StartProgram(ctx context.Context, req ProgramStartRequest) (ChatStartResult, error) {
+	var out ChatStartResult
+	err := c.do(ctx, "/v1/program/start", req, &out)
+	return out, err
+}
+
 // ChatWriteLine writes one line to a chat process's standard input.
 func (c *Client) ChatWriteLine(ctx context.Context, req ChatWriteRequest) error {
 	return c.do(ctx, "/v1/chat/write", req, nil)

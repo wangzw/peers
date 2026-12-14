@@ -1100,6 +1100,25 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 		}
 		return ChatStartResult{ID: info.ID, PID: info.PID}, nil
 
+	case "/v1/program/start":
+		req, err := decode[ProgramStartRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		if req.Path == "" {
+			return nil, fmt.Errorf("program start: path is required")
+		}
+		info, err := h.agent.StartProgram(node.AgentProgramSpec{
+			Path:    req.Path,
+			Args:    req.Args,
+			Workdir: req.Workdir,
+			Env:     req.Env,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return ChatStartResult{ID: info.ID, PID: info.PID}, nil
+
 	case "/v1/chat/write":
 		req, err := decode[ChatWriteRequest](body)
 		if err != nil {

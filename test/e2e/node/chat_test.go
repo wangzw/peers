@@ -247,6 +247,47 @@ func TestAgentChat(t *testing.T) {
 	}
 }
 
+// TestAgentStartProgram checks that the node agent starts an arbitrary program
+// and drives its standard input and output like a chat process.
+func TestAgentStartProgram(t *testing.T) {
+	script := writeChatScript(t, "while IFS= read -r line; do echo \"prog:$line\"; done\n")
+	tb := NewTB("program-agent", t.TempDir())
+	agent := NewAgent(tb, chatTestEnv(t), writeChatScript(t, "exit 1\n"), t.TempDir())
+	t.Cleanup(func() { _ = agent.Close() })
+
+	info, err := agent.StartProgram(AgentProgramSpec{Path: script, Args: []string{"arg"}})
+	if err != nil {
+		t.Fatalf("starting the program through the agent: %v", err)
+	}
+	if info.ID == "" || info.PID <= 1 {
+		t.Fatalf("info = %+v, want an identifier and a pid", info)
+	}
+	if err := agent.ChatWriteLine(info.ID, "hi"); err != nil {
+		t.Fatalf("writing a line through the agent: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		lines, err := agent.ChatLines(info.ID)
+		if err != nil {
+			t.Fatalf("reading lines through the agent: %v", err)
+		}
+		if strings.Contains(strings.Join(lines, "\n"), "prog:hi") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("lines through the agent = %q, want prog:hi", lines)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := agent.ChatCloseInput(info.ID); err != nil {
+		t.Fatalf("closing input through the agent: %v", err)
+	}
+	code, stderr, err := agent.ChatWait(info.ID, 5*time.Second)
+	if err != nil || code != 0 || stderr != "" {
+		t.Fatalf("wait = %d, stderr %q, err %v, want 0 and empty", code, stderr, err)
+	}
+}
+
 // TestChatWaitDrainsTerminalOutput runs a command whose last line arrives while
 // the terminal reader is still copying the line before it, and checks that Wait
 // returns the whole output. The reader delay stands in for a loaded machine
