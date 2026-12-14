@@ -131,4 +131,14 @@ func TestNoWriteCaseFolded(t *testing.T) {
 	if got := dirCause(t, err); got != noWriteCause(".git") {
 		t.Fatalf("cause = %q, want %q", got, noWriteCause(".git"))
 	}
+	home := filepath.Join(parent, "home")
+	homeWork := filepath.Join(home, ".SSH", "w")
+	if err := os.MkdirAll(homeWork, 0o700); err != nil {
+		t.Fatalf("mkdir home: %v", err)
+	}
+	t.Setenv("HOME", home)
+	_, err = OpenReceiveDir(Policy{NoWriteDirs: []string{"~/.ssh"}}, homeWork, true, nil)
+	if got := dirCause(t, err); got != noWriteCause("~/.ssh") {
+		t.Fatalf("cause = %q, want %q", got, noWriteCause("~/.ssh"))
+	}
 }
