@@ -8,17 +8,24 @@ package main
 
 import (
 	_ "embed"
+	"encoding/json"
 	"flag"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"math"
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"syscall"
+	"unicode"
+	"unicode/utf8"
 )
 
 //go:embed e2e-shards.txt
@@ -747,6 +754,20 @@ func runCheck(shards []shard) error {
 		return err
 	}
 
+	// The record must cover every shard's fixed cost and every test the table
+	// assigns, so a new assignment cannot land without a measurement and leave
+	// -balance the first to notice. balance's remaining inputs only shape the
+	// times it returns, which the check does not use.
+	rec, err := parseDurations(durationsText)
+	if err != nil {
+		return err
+	}
+	if _, err := balance(expanded, rec, func(pkg string) ([]string, error) {
+		return testsByPkg[pkg], nil
+	}, nil, balanceParallel); err != nil {
+		return err
+	}
+
 	total := 0
 	for _, p := range all {
 		total += len(testsByPkg[p])
@@ -931,11 +952,33 @@ func verifyFullTier(entries []fullTierEntry, shards []shard, all []string, tests
 	return nil
 }
 
+// listGOOS is the GOOS the go tool enumerates the end-to-end packages and
+// tests for. The end-to-end tests run only on Linux, and the shard table names
+// tests that exist only under a linux build constraint, so the check must see
+// the Linux test set whatever host it runs on; otherwise -check fails on macOS
+// before it can verify the table or the duration record.
+const listGOOS = "linux"
+
+// goCmd builds a go command that enumerates for listGOOS, replacing any GOOS
+// the caller's environment carries.
+func goCmd(args ...string) *exec.Cmd {
+	cmd := exec.Command("go", args...)
+	env := make([]string, 0, len(os.Environ())+1)
+	for _, kv := range os.Environ() {
+		if strings.HasPrefix(kv, "GOOS=") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	cmd.Env = append(env, "GOOS="+listGOOS)
+	return cmd
+}
+
 type realLister struct{}
 
 func (realLister) packages(patterns ...string) ([]string, error) {
 	args := append([]string{"list", "-tags", "e2e"}, patterns...)
-	out, err := exec.Command("go", args...).Output()
+	out, err := goCmd(args...).Output()
 	if err != nil {
 		if ee, ok := err.(*exec.ExitError); ok {
 			return nil, fmt.Errorf("go list %s: %w: %s", strings.Join(patterns, " "), err, strings.TrimSpace(string(ee.Stderr)))
@@ -945,20 +988,63 @@ func (realLister) packages(patterns ...string) ([]string, error) {
 	return strings.Fields(string(out)), nil
 }
 
+// goListPackage is the part of one package's go list -json output the lister
+// reads: where the package is and which files hold its tests.
+type goListPackage struct {
+	Dir          string
+	TestGoFiles  []string
+	XTestGoFiles []string
+}
+
+// isTestName reports whether name is a top-level test function the go tool
+// registers: "Test", or "Test" followed by a rune that is not lower case.
+func isTestName(name string) bool {
+	if !strings.HasPrefix(name, "Test") {
+		return false
+	}
+	if name == "Test" {
+		return true
+	}
+	r, _ := utf8.DecodeRuneInString(name[len("Test"):])
+	return !unicode.IsLower(r)
+}
+
+// tests returns the top-level tests of pkg by reading the declarations from
+// the test files go list reports for listGOOS. Reading the files avoids
+// building or running a test binary, which a cross-GOOS go test -list could
+// not do.
 func (realLister) tests(pkg string) ([]string, error) {
-	out, err := exec.Command("go", "test", "-tags", "e2e", "-list", "^Test", pkg).Output()
+	out, err := goCmd("list", "-e", "-json", "-tags", "e2e", pkg).Output()
 	if err != nil {
 		if ee, ok := err.(*exec.ExitError); ok {
-			return nil, fmt.Errorf("go test -list %s: %w: %s", pkg, err, strings.TrimSpace(string(ee.Stderr)))
+			return nil, fmt.Errorf("go list %s: %w: %s", pkg, err, strings.TrimSpace(string(ee.Stderr)))
 		}
-		return nil, fmt.Errorf("go test -list %s: %w", pkg, err)
+		return nil, fmt.Errorf("go list %s: %w", pkg, err)
 	}
-	var names []string
-	for _, line := range strings.Split(string(out), "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "Test") && !strings.ContainsAny(line, " \t") {
-			names = append(names, line)
+	var p goListPackage
+	if err := json.Unmarshal(out, &p); err != nil {
+		return nil, fmt.Errorf("go list %s: %w", pkg, err)
+	}
+	names := map[string]bool{}
+	fset := token.NewFileSet()
+	for _, name := range append(append([]string(nil), p.TestGoFiles...), p.XTestGoFiles...) {
+		path := filepath.Join(p.Dir, name)
+		f, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			return nil, fmt.Errorf("parsing %s: %w", path, err)
+		}
+		for _, decl := range f.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Recv != nil || fn.Name.Name == "TestMain" || !isTestName(fn.Name.Name) {
+				continue
+			}
+			names[fn.Name.Name] = true
 		}
 	}
-	return names, nil
+	tests := make([]string, 0, len(names))
+	for name := range names {
+		tests = append(tests, name)
+	}
+	sort.Strings(tests)
+	return tests, nil
 }

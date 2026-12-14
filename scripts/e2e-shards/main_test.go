@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -1261,5 +1262,99 @@ func TestBalanceTablePasses(t *testing.T) {
 	}
 	if slowest > balanceBudget {
 		t.Errorf("shard %s takes %.1fs with the full tier, over the %.0fs budget", name, slowest, balanceBudget)
+	}
+}
+
+// TestCheckRejectsAnAssignedTestWithoutADuration builds the check with a
+// duration record that drops one assigned test's duration and its serial mark,
+// and runs -check against the tree. The check must fail and name the test, so a
+// test added to the table without a measurement cannot leave the record behind
+// until the next -balance. The overlay keeps the tree's record untouched.
+func TestCheckRejectsAnAssignedTestWithoutADuration(t *testing.T) {
+	root := moduleRoot(t)
+	const (
+		pkg  = "github.com/wangzw/peers/test/e2e/ctl"
+		name = "TestCtlConnClosed"
+	)
+	source, err := os.ReadFile(filepath.Join(root, "scripts/e2e-shards/e2e-durations.txt"))
+	if err != nil {
+		t.Fatalf("reading the duration record: %v", err)
+	}
+	kept := make([]string, 0, len(source))
+	for _, line := range strings.Split(string(source), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 3 && ((fields[0] == pkg && fields[1] == name) ||
+			(fields[0] == "serial" && fields[1] == pkg && fields[2] == name)) {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	dir := t.TempDir()
+	durations := filepath.Join(dir, "e2e-durations.txt")
+	if err := os.WriteFile(durations, []byte(strings.Join(kept, "\n")), 0o644); err != nil {
+		t.Fatalf("writing the altered record: %v", err)
+	}
+	overlayJSON, err := json.Marshal(map[string]map[string]string{
+		"Replace": {filepath.Join(root, "scripts/e2e-shards/e2e-durations.txt"): durations},
+	})
+	if err != nil {
+		t.Fatalf("encoding the overlay: %v", err)
+	}
+	overlay := filepath.Join(dir, "overlay.json")
+	if err := os.WriteFile(overlay, overlayJSON, 0o644); err != nil {
+		t.Fatalf("writing the overlay: %v", err)
+	}
+	bin := filepath.Join(dir, "e2e-shards")
+	build := exec.Command("go", "build", "-overlay", overlay, "-o", bin, "./scripts/e2e-shards")
+	build.Dir = root
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("building the check with the altered record: %v\n%s", err, out)
+	}
+	check := exec.Command(bin, "-check")
+	check.Dir = root
+	out, err := check.CombinedOutput()
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) {
+		if err == nil {
+			t.Fatalf("-check exited 0 with no duration for %s %s:\n%s", pkg, name, out)
+		}
+		t.Fatalf("running -check: %v", err)
+	}
+	if want := pkg + " " + name + " has no measured duration"; !strings.Contains(string(out), want) {
+		t.Errorf("-check exited %d without %q:\n%s", ee.ExitCode(), want, out)
+	}
+}
+
+// TestCheckEnumeratesLinuxTestsUnderDarwinGOOS runs -check with GOOS=darwin in
+// its environment and expects it to pass. The end-to-end tests run only on
+// Linux, and the table names tests whose files carry a linux build constraint,
+// so a check that enumerated with the host's GOOS failed on macOS before it
+// could verify anything else. The check must list the Linux test set whatever
+// GOOS it inherits.
+func TestCheckEnumeratesLinuxTestsUnderDarwinGOOS(t *testing.T) {
+	root := moduleRoot(t)
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "e2e-shards")
+	build := exec.Command("go", "build", "-o", bin, "./scripts/e2e-shards")
+	build.Dir = root
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("building the check: %v\n%s", err, out)
+	}
+	var env []string
+	for _, kv := range os.Environ() {
+		if strings.HasPrefix(kv, "GOOS=") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	cmd := exec.Command(bin, "-check")
+	cmd.Dir = root
+	cmd.Env = append(env, "GOOS=darwin")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("-check exited %v with GOOS=darwin in its environment:\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "e2e-shards: ok:") {
+		t.Errorf("-check with GOOS=darwin printed no ok line:\n%s", out)
 	}
 }

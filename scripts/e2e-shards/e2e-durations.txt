@@ -37,7 +37,10 @@
 # The three SDK tests landed after that run and carry a later local
 # measurement scaled like their package. The eight file policy tests landed with
 # the file policy keys and carry their own local measurement; the binary build
-# they share is not part of a test's cost.
+# they share is not part of a test's cost. Eight tests that lacked a record
+# carry their own local measurement too, each from one
+# go test -tags e2e -count=1 -json -p 4 -parallel 4 -run of that test on the
+# same aarch64 Linux host.
 #
 # relay-reg: tests 37, skipped 0, CI fixed 6.53s
 # relay-reg-b: tests 53, skipped 0, CI fixed 8.18s
@@ -275,10 +278,12 @@ github.com/wangzw/peers/test/e2e/cmd/e2e-node TestWithCoverageAddsGoCoverDir 0.0
 github.com/wangzw/peers/test/e2e/ctl TestAdapterHandlerRoundTrip 0.01
 github.com/wangzw/peers/test/e2e/ctl TestAdapterHandlerThroughNodeAgent 0.00
 github.com/wangzw/peers/test/e2e/ctl TestCtlBrokerStartFailureIsResult 0.01
+github.com/wangzw/peers/test/e2e/ctl TestCtlCallTimeoutNamesTheMCPStage 0.34
 github.com/wangzw/peers/test/e2e/ctl TestCtlConnClosed 0.20
 github.com/wangzw/peers/test/e2e/ctl TestCtlConnWriteRoundTrip 0.00
 github.com/wangzw/peers/test/e2e/ctl TestCtlConnectProxyRequiresAuth 0.00
 github.com/wangzw/peers/test/e2e/ctl TestCtlConnectProxyTunnels 0.00
+github.com/wangzw/peers/test/e2e/ctl TestCtlDeadlineNamesTheStage 0.30
 github.com/wangzw/peers/test/e2e/ctl TestCtlDialProxyPurpose 0.01
 github.com/wangzw/peers/test/e2e/ctl TestCtlDialProxyRoutes 0.05
 github.com/wangzw/peers/test/e2e/ctl TestCtlFakeRelease 0.00
@@ -497,6 +502,7 @@ github.com/wangzw/peers/test/e2e/harness TestRelayToolsFaultyRelayControls 2.16
 github.com/wangzw/peers/test/e2e/harness TestRelayToolsFaultyRelayOverHTTPS 0.07
 github.com/wangzw/peers/test/e2e/harness TestRelayToolsFaultyRelayOverPlainHTTP 0.00
 github.com/wangzw/peers/test/e2e/harness TestRelayToolsRelayClientOperations 0.20
+github.com/wangzw/peers/test/e2e/harness TestRemoteCallKeepsTheNodeErrorAtTheToolBound 0.35
 github.com/wangzw/peers/test/e2e/harness TestRemoteMCPStackIsAGoroutineDump 0.04
 github.com/wangzw/peers/test/e2e/harness TestRemoteSessionExtraMCPArgs 0.03
 github.com/wangzw/peers/test/e2e/harness TestRemoteStatusRaw 0.02
@@ -657,6 +663,7 @@ github.com/wangzw/peers/test/e2e/node TestEndRemovesRecord 0.03
 github.com/wangzw/peers/test/e2e/node TestEnsureTrustDirCreatesASharedDirectory 0.00
 github.com/wangzw/peers/test/e2e/node TestEnsureTrustDirRejectsAnUnsafeDirectory 0.00
 github.com/wangzw/peers/test/e2e/node TestEnsureTrustDirWidensAPrivateDirectory 0.00
+github.com/wangzw/peers/test/e2e/node TestExecGivesEachProcessItsOwnCoverageDir 0.01
 github.com/wangzw/peers/test/e2e/node TestExecProgramSetsArgv0 0.00
 github.com/wangzw/peers/test/e2e/node TestExtraMCPSharesEnvironment 0.05
 github.com/wangzw/peers/test/e2e/node TestFaultyRelayAnswerDials 0.20
@@ -776,6 +783,10 @@ github.com/wangzw/peers/test/e2e/node TestParseTLSRecordsValidatesHeaders 0.00
 github.com/wangzw/peers/test/e2e/node TestPlainWorkspace 0.00
 github.com/wangzw/peers/test/e2e/node TestProbeHelloGetsReject 0.01
 github.com/wangzw/peers/test/e2e/node TestProbeHelloUsesFreshCertificate 0.01
+github.com/wangzw/peers/test/e2e/node TestProcessCoverDirCreatesForHostNode 0.00
+github.com/wangzw/peers/test/e2e/node TestProcessCoverDirSharesMarkedRoot 0.00
+github.com/wangzw/peers/test/e2e/node TestProcessEnvAllocatesPerProcessDir 0.00
+github.com/wangzw/peers/test/e2e/node TestProcessEnvFailsWhenDirCannotBeCreated 0.00
 github.com/wangzw/peers/test/e2e/node TestRelayClientALPN 0.29
 github.com/wangzw/peers/test/e2e/node TestRelayClientAcceptJoins 0.11
 github.com/wangzw/peers/test/e2e/node TestRelayClientAnswersPings 0.01
@@ -1307,10 +1318,12 @@ serial github.com/wangzw/peers/test/e2e/cmd/e2e-node TestWithCoverageAddsGoCover
 serial github.com/wangzw/peers/test/e2e/ctl TestAdapterHandlerRoundTrip
 serial github.com/wangzw/peers/test/e2e/ctl TestAdapterHandlerThroughNodeAgent
 serial github.com/wangzw/peers/test/e2e/ctl TestCtlBrokerStartFailureIsResult
+serial github.com/wangzw/peers/test/e2e/ctl TestCtlCallTimeoutNamesTheMCPStage
 serial github.com/wangzw/peers/test/e2e/ctl TestCtlConnClosed
 serial github.com/wangzw/peers/test/e2e/ctl TestCtlConnWriteRoundTrip
 serial github.com/wangzw/peers/test/e2e/ctl TestCtlConnectProxyRequiresAuth
 serial github.com/wangzw/peers/test/e2e/ctl TestCtlConnectProxyTunnels
+serial github.com/wangzw/peers/test/e2e/ctl TestCtlDeadlineNamesTheStage
 serial github.com/wangzw/peers/test/e2e/ctl TestCtlDialProxyPurpose
 serial github.com/wangzw/peers/test/e2e/ctl TestCtlDialProxyRoutes
 serial github.com/wangzw/peers/test/e2e/ctl TestCtlFakeRelease
@@ -1529,6 +1542,7 @@ serial github.com/wangzw/peers/test/e2e/harness TestRelayToolsFaultyRelayControl
 serial github.com/wangzw/peers/test/e2e/harness TestRelayToolsFaultyRelayOverHTTPS
 serial github.com/wangzw/peers/test/e2e/harness TestRelayToolsFaultyRelayOverPlainHTTP
 serial github.com/wangzw/peers/test/e2e/harness TestRelayToolsRelayClientOperations
+serial github.com/wangzw/peers/test/e2e/harness TestRemoteCallKeepsTheNodeErrorAtTheToolBound
 serial github.com/wangzw/peers/test/e2e/harness TestRemoteMCPStackIsAGoroutineDump
 serial github.com/wangzw/peers/test/e2e/harness TestRemoteSessionExtraMCPArgs
 serial github.com/wangzw/peers/test/e2e/harness TestRemoteStatusRaw
@@ -1689,6 +1703,7 @@ serial github.com/wangzw/peers/test/e2e/node TestEndRemovesRecord
 serial github.com/wangzw/peers/test/e2e/node TestEnsureTrustDirCreatesASharedDirectory
 serial github.com/wangzw/peers/test/e2e/node TestEnsureTrustDirRejectsAnUnsafeDirectory
 serial github.com/wangzw/peers/test/e2e/node TestEnsureTrustDirWidensAPrivateDirectory
+serial github.com/wangzw/peers/test/e2e/node TestExecGivesEachProcessItsOwnCoverageDir
 serial github.com/wangzw/peers/test/e2e/node TestExecProgramSetsArgv0
 serial github.com/wangzw/peers/test/e2e/node TestExtraMCPSharesEnvironment
 serial github.com/wangzw/peers/test/e2e/node TestFaultyRelayAnswerDials
@@ -1808,6 +1823,10 @@ serial github.com/wangzw/peers/test/e2e/node TestParseTLSRecordsValidatesHeaders
 serial github.com/wangzw/peers/test/e2e/node TestPlainWorkspace
 serial github.com/wangzw/peers/test/e2e/node TestProbeHelloGetsReject
 serial github.com/wangzw/peers/test/e2e/node TestProbeHelloUsesFreshCertificate
+serial github.com/wangzw/peers/test/e2e/node TestProcessCoverDirCreatesForHostNode
+serial github.com/wangzw/peers/test/e2e/node TestProcessCoverDirSharesMarkedRoot
+serial github.com/wangzw/peers/test/e2e/node TestProcessEnvAllocatesPerProcessDir
+serial github.com/wangzw/peers/test/e2e/node TestProcessEnvFailsWhenDirCannotBeCreated
 serial github.com/wangzw/peers/test/e2e/node TestRelayClientALPN
 serial github.com/wangzw/peers/test/e2e/node TestRelayClientAcceptJoins
 serial github.com/wangzw/peers/test/e2e/node TestRelayClientAnswersPings
