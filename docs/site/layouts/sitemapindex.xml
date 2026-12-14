@@ -1,0 +1,28 @@
+{{/*
+  The root sitemap. Hugo's built-in sitemapindex template would list the
+  language sitemaps instead of pages, and robots.txt points crawlers at this
+  one URL, so this override writes a urlset of every page of every language
+  site. Each <url> below copies the one Hugo 0.170.1 writes from its built-in
+  embedded/templates/sitemap.xml, and scripts/site-meta checks that this list
+  equals the union of /en/sitemap.xml and /zh/sitemap.xml, which keep Hugo's
+  own form because search engines have their addresses.
+*/ -}}
+{{ printf "<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"yes\"?>" | safeHTML }}
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
+  xmlns:xhtml="http://www.w3.org/1999/xhtml">
+  {{ range . }}{{ range where .Pages "Sitemap.Disable" "ne" true }}
+    {{- if .Permalink -}}
+  <url>
+    <loc>{{ .Permalink }}</loc>{{ if not .Lastmod.IsZero }}
+    <lastmod>{{ safeHTML ( .Lastmod.Format "2006-01-02T15:04:05-07:00" ) }}</lastmod>{{ end }}{{ with .Sitemap.ChangeFreq }}
+    <changefreq>{{ . }}</changefreq>{{ end }}{{ if ge .Sitemap.Priority 0.0 }}
+    <priority>{{ .Sitemap.Priority }}</priority>{{ end }}{{ if .IsTranslated }}{{ range .AllTranslations }}
+    <xhtml:link
+                rel="alternate"
+                hreflang="{{ .Language.Locale }}"
+                href="{{ .Permalink }}"
+                />{{ end }}{{ end }}
+  </url>
+    {{- end -}}
+  {{ end }}{{ end }}
+</urlset>

@@ -11,10 +11,25 @@ import (
 	"testing"
 )
 
-const urlset = `<?xml version="1.0" encoding="utf-8"?>` +
-	`<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">` +
-	`<url><loc>https://peers.zhanwei.wang/</loc><lastmod>2026-11-26T00:00:00+00:00</lastmod></url>` +
-	`</urlset>`
+const urlsetOpen = `<?xml version="1.0" encoding="utf-8"?>` +
+	`<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">`
+
+const urlsetClose = `</urlset>`
+
+const sitemapEntryEn = `<url><loc>https://peers.zhanwei.wang/</loc><lastmod>2026-11-26T00:00:00+00:00</lastmod>` +
+	`<xhtml:link rel="alternate" hreflang="en" href="https://peers.zhanwei.wang/"/>` +
+	`<xhtml:link rel="alternate" hreflang="zh-CN" href="https://peers.zhanwei.wang/zh/"/>` +
+	`</url>`
+
+const sitemapEntryZh = `<url><loc>https://peers.zhanwei.wang/zh/</loc><lastmod>2026-11-26T00:00:00+00:00</lastmod>` +
+	`<xhtml:link rel="alternate" hreflang="en" href="https://peers.zhanwei.wang/"/>` +
+	`<xhtml:link rel="alternate" hreflang="zh-CN" href="https://peers.zhanwei.wang/zh/"/>` +
+	`</url>`
+
+// sitemapXML wraps URL entries in a urlset.
+func sitemapXML(entries ...string) string {
+	return urlsetOpen + strings.Join(entries, "") + urlsetClose
+}
 
 const sitemapIndex = `<?xml version="1.0" encoding="utf-8"?>` +
 	`<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">` +
@@ -271,9 +286,9 @@ func validFiles(cls class) map[string]string {
 	files["zh/llms.txt"] = siteIndex(cls)
 	files["zh/llms-full.txt"] = pageMarkdown(cls, "快速开始", "zh/docs/quickstart")
 	if cls == classLatest {
-		files["sitemap.xml"] = sitemapIndex
-		files["en/sitemap.xml"] = urlset
-		files["zh/sitemap.xml"] = urlset
+		files["sitemap.xml"] = sitemapXML(sitemapEntryEn, sitemapEntryZh)
+		files["en/sitemap.xml"] = sitemapXML(sitemapEntryEn)
+		files["zh/sitemap.xml"] = sitemapXML(sitemapEntryZh)
 	}
 	return files
 }
@@ -506,13 +521,106 @@ func TestAliasRedirectPageIsSkippedEachClass(t *testing.T) {
 }
 
 // TestSitemapURLWithoutLastmod checks that a sitemap URL without a lastmod is
-// reported.
+// reported, for a language sitemap and for the root sitemap alike.
 func TestSitemapURLWithoutLastmod(t *testing.T) {
 	files := validFiles(classLatest)
-	files["en/sitemap.xml"] = `<?xml version="1.0" encoding="utf-8"?>` +
-		`<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">` +
-		`<url><loc>https://peers.zhanwei.wang/docs/</loc></url></urlset>`
-	wantProblems(t, checkSite(t, classLatest, files), `en/sitemap.xml: no lastmod for https://peers.zhanwei.wang/docs/`)
+	entry := `<url><loc>https://peers.zhanwei.wang/</loc>` +
+		`<xhtml:link rel="alternate" hreflang="en" href="https://peers.zhanwei.wang/"/>` +
+		`<xhtml:link rel="alternate" hreflang="zh-CN" href="https://peers.zhanwei.wang/zh/"/>` +
+		`</url>`
+	files["en/sitemap.xml"] = sitemapXML(entry)
+	files["sitemap.xml"] = sitemapXML(entry, sitemapEntryZh)
+	wantProblems(t, checkSite(t, classLatest, files),
+		`en/sitemap.xml: no lastmod for https://peers.zhanwei.wang/`,
+		`sitemap.xml: no lastmod for https://peers.zhanwei.wang/`)
+}
+
+// TestRootSitemapIsURLSet checks that a root sitemap that is still a sitemap
+// index is reported.
+func TestRootSitemapIsURLSet(t *testing.T) {
+	files := validFiles(classLatest)
+	files["sitemap.xml"] = sitemapIndex
+	wantProblems(t, checkSite(t, classLatest, files),
+		`sitemap.xml: root sitemap is a sitemap index, want a urlset of every language's pages`)
+}
+
+// TestRootSitemapMissing checks that a latest build whose language sitemaps
+// exist but whose root sitemap does not is reported.
+func TestRootSitemapMissing(t *testing.T) {
+	files := validFiles(classLatest)
+	delete(files, "sitemap.xml")
+	wantProblems(t, checkSite(t, classLatest, files),
+		`sitemap.xml: missing for class latest`)
+}
+
+// TestRootSitemapDuplicateURL checks that the root sitemap listing one URL
+// twice is reported.
+func TestRootSitemapDuplicateURL(t *testing.T) {
+	files := validFiles(classLatest)
+	files["sitemap.xml"] = sitemapXML(sitemapEntryEn, sitemapEntryEn, sitemapEntryZh)
+	wantProblems(t, checkSite(t, classLatest, files),
+		`sitemap.xml: https://peers.zhanwei.wang/ appears more than once`)
+}
+
+// TestLanguageSitemapDuplicateURL checks that a language sitemap listing one
+// URL twice is reported.
+func TestLanguageSitemapDuplicateURL(t *testing.T) {
+	files := validFiles(classLatest)
+	files["en/sitemap.xml"] = sitemapXML(sitemapEntryEn, sitemapEntryEn)
+	wantProblems(t, checkSite(t, classLatest, files),
+		`en/sitemap.xml: https://peers.zhanwei.wang/ appears more than once`)
+}
+
+// TestRootSitemapMissingLanguageURL checks that a root sitemap without a URL
+// a language sitemap lists is reported.
+func TestRootSitemapMissingLanguageURL(t *testing.T) {
+	files := validFiles(classLatest)
+	files["sitemap.xml"] = sitemapXML(sitemapEntryEn)
+	wantProblems(t, checkSite(t, classLatest, files),
+		`sitemap.xml: missing https://peers.zhanwei.wang/zh/`)
+}
+
+// TestRootSitemapExtraURL checks that a root sitemap with a URL no language
+// sitemap lists is reported.
+func TestRootSitemapExtraURL(t *testing.T) {
+	files := validFiles(classLatest)
+	extra := `<url><loc>https://peers.zhanwei.wang/docs/</loc><lastmod>2026-11-26T00:00:00+00:00</lastmod></url>`
+	files["sitemap.xml"] = sitemapXML(sitemapEntryEn, sitemapEntryZh, extra)
+	wantProblems(t, checkSite(t, classLatest, files),
+		`sitemap.xml: lists https://peers.zhanwei.wang/docs/, which no language sitemap lists`)
+}
+
+// TestRootSitemapLastmodDiffers checks that a root sitemap URL whose lastmod
+// differs from the language sitemap's is reported.
+func TestRootSitemapLastmodDiffers(t *testing.T) {
+	files := validFiles(classLatest)
+	zh := strings.Replace(sitemapEntryZh, "2026-11-26T00:00:00+00:00", "2026-11-25T00:00:00+00:00", 1)
+	files["sitemap.xml"] = sitemapXML(sitemapEntryEn, zh)
+	wantProblems(t, checkSite(t, classLatest, files),
+		`sitemap.xml: lastmod for https://peers.zhanwei.wang/zh/ is "2026-11-25T00:00:00+00:00", want "2026-11-26T00:00:00+00:00"`)
+}
+
+// TestRootSitemapAlternateMissing checks that a root sitemap URL without an
+// alternate link the language sitemaps carry is reported.
+func TestRootSitemapAlternateMissing(t *testing.T) {
+	files := validFiles(classLatest)
+	zh := strings.Replace(sitemapEntryZh,
+		`<xhtml:link rel="alternate" hreflang="zh-CN" href="https://peers.zhanwei.wang/zh/"/>`, "", 1)
+	files["sitemap.xml"] = sitemapXML(sitemapEntryEn, zh)
+	wantProblems(t, checkSite(t, classLatest, files),
+		`sitemap.xml: hreflang alternates for https://peers.zhanwei.wang/zh/`)
+}
+
+// TestRootSitemapAlternateDiffers checks that a root sitemap URL whose
+// alternate link differs from the language sitemaps' is reported.
+func TestRootSitemapAlternateDiffers(t *testing.T) {
+	files := validFiles(classLatest)
+	zh := strings.Replace(sitemapEntryZh,
+		`hreflang="en" href="https://peers.zhanwei.wang/"`,
+		`hreflang="en" href="https://peers.zhanwei.wang/zh/"`, 1)
+	files["sitemap.xml"] = sitemapXML(sitemapEntryEn, zh)
+	wantProblems(t, checkSite(t, classLatest, files),
+		`sitemap.xml: hreflang alternates for https://peers.zhanwei.wang/zh/`)
 }
 
 // TestRobotsMetaMatchesClass checks that the wrong robots value is reported

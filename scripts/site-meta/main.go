@@ -13,7 +13,10 @@
 // the robots meta and canonical link appear once, each home directory has an
 // llms.txt and an llms-full.txt, and every llms-full.txt has at least one
 // Source block. Given -links and the build's -base, every internal link to a
-// page or section carries the trailing slash that page's URL has.
+// page or section carries the trailing slash that page's URL has. The root
+// sitemap of a latest build is a urlset whose URLs, lastmods and hreflang
+// alternates equal the union of the language sitemaps, which keep the form
+// Hugo writes.
 package main
 
 import (
@@ -209,7 +212,16 @@ func check(publicDir string, cls class, canonicalBase string, links *linkBase) (
 
 	switch cls {
 	case classLatest:
-		if len(sitemaps) == 0 {
+		var rootSitemap string
+		var languageSitemaps []string
+		for _, p := range sitemaps {
+			if relSlash(publicDir, p) == "sitemap.xml" {
+				rootSitemap = p
+			} else {
+				languageSitemaps = append(languageSitemaps, p)
+			}
+		}
+		if rootSitemap == "" {
 			problems = append(problems, "sitemap.xml: missing for class latest")
 		}
 		for _, p := range sitemaps {
@@ -219,6 +231,15 @@ func check(publicDir string, cls class, canonicalBase string, links *linkBase) (
 			}
 			for _, problem := range found {
 				problems = append(problems, relSlash(publicDir, p)+": "+problem)
+			}
+		}
+		if rootSitemap != "" {
+			found, err := checkRootSitemap(rootSitemap, languageSitemaps)
+			if err != nil {
+				return nil, err
+			}
+			for _, problem := range found {
+				problems = append(problems, relSlash(publicDir, rootSitemap)+": "+problem)
 			}
 		}
 	default:
@@ -931,8 +952,96 @@ func versionFormProblems(line string, cls class) []string {
 	return []string{fmt.Sprintf("Version line is not the %s form: %q", cls, truncate(line))}
 }
 
-// checkSitemap reports every URL of a sitemap that has no lastmod. A sitemap
-// index lists other sitemaps rather than pages and is not checked.
+// sitemapPage is one URL of a sitemap with the metadata the root check
+// compares: its lastmod and its hreflang alternates, each as
+// "<hreflang> <href>", sorted.
+type sitemapPage struct {
+	lastmod    string
+	alternates []string
+}
+
+// readSitemap returns the pages of a sitemap keyed by loc, and whether the
+// file is a sitemap index rather than a urlset.
+func readSitemap(path string) (map[string]sitemapPage, bool, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, false, err
+	}
+	var doc struct {
+		XMLName xml.Name
+		URLs    []struct {
+			Loc     string `xml:"loc"`
+			Lastmod string `xml:"lastmod"`
+			Links   []struct {
+				Hreflang string `xml:"hreflang,attr"`
+				Href     string `xml:"href,attr"`
+			} `xml:"link"`
+		} `xml:"url"`
+	}
+	if err := xml.Unmarshal(data, &doc); err != nil {
+		return nil, false, fmt.Errorf("parse %s: %w", path, err)
+	}
+	pages := map[string]sitemapPage{}
+	for _, u := range doc.URLs {
+		alternates := make([]string, 0, len(u.Links))
+		for _, l := range u.Links {
+			alternates = append(alternates, l.Hreflang+" "+l.Href)
+		}
+		sort.Strings(alternates)
+		pages[u.Loc] = sitemapPage{lastmod: u.Lastmod, alternates: alternates}
+	}
+	return pages, doc.XMLName.Local == "sitemapindex", nil
+}
+
+// checkRootSitemap checks that the root sitemap is a urlset that lists every
+// page of every language site: its URLs, with their lastmod and hreflang
+// alternates, must equal the union of the language sitemaps. An index does
+// not list pages and is reported.
+func checkRootSitemap(root string, languageSitemaps []string) ([]string, error) {
+	pages, isIndex, err := readSitemap(root)
+	if err != nil {
+		return nil, err
+	}
+	if isIndex {
+		return []string{"root sitemap is a sitemap index, want a urlset of every language's pages"}, nil
+	}
+	union := map[string]sitemapPage{}
+	for _, p := range languageSitemaps {
+		languagePages, _, err := readSitemap(p)
+		if err != nil {
+			return nil, err
+		}
+		for loc, page := range languagePages {
+			union[loc] = page
+		}
+	}
+	var problems []string
+	for loc := range pages {
+		if _, ok := union[loc]; !ok {
+			problems = append(problems, "lists "+loc+", which no language sitemap lists")
+		}
+	}
+	for loc, want := range union {
+		got, ok := pages[loc]
+		if !ok {
+			problems = append(problems, "missing "+loc)
+			continue
+		}
+		if got.lastmod != want.lastmod {
+			problems = append(problems, fmt.Sprintf("lastmod for %s is %q, want %q", loc, got.lastmod, want.lastmod))
+		}
+		if !slices.Equal(got.alternates, want.alternates) {
+			problems = append(problems, fmt.Sprintf("hreflang alternates for %s are %q, want %q", loc, got.alternates, want.alternates))
+		}
+	}
+	sort.Strings(problems)
+	return problems, nil
+}
+
+// checkSitemap reports every URL of a sitemap that appears more than once or
+// has no lastmod. A sitemap index lists other sitemaps rather than pages and
+// is skipped here; the root sitemap's form and its union over the language
+// sitemaps are checked by checkRootSitemap.
 func checkSitemap(path string) ([]string, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -952,7 +1061,13 @@ func checkSitemap(path string) ([]string, error) {
 		return nil, nil
 	}
 	var problems []string
+	seen := map[string]bool{}
 	for _, u := range set.URLs {
+		if seen[u.Loc] {
+			problems = append(problems, u.Loc+" appears more than once")
+			continue
+		}
+		seen[u.Loc] = true
 		if strings.TrimSpace(u.Lastmod) == "" {
 			problems = append(problems, "no lastmod for "+u.Loc)
 		}
