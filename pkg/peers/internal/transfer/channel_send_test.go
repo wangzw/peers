@@ -296,11 +296,24 @@ type scriptHalf struct {
 	stream  localpb.Local_TransferServer
 	partner *scriptHalf
 	joined  chan *scriptHalf
-	done    chan struct{}
-	once    sync.Once
+	// opened is closed once this half sent its Opened answer, so neither side
+	// forwards a record before the destination saw Opened.
+	opened chan struct{}
+	done   chan struct{}
+	once   sync.Once
+	// sendMu guards the writes to this half's stream: its own Opened and the
+	// partner's forwarded records.
+	sendMu  sync.Mutex
 	agent   string
 	pair    int
 	endCode codes.Code
+}
+
+// send writes one message on this half's stream, one writer at a time.
+func (h *scriptHalf) send(msg *localpb.TransferDown) error {
+	h.sendMu.Lock()
+	defer h.sendMu.Unlock()
+	return h.stream.Send(msg)
 }
 
 func (h *scriptHalf) finish() { h.once.Do(func() { close(h.done) }) }
@@ -309,6 +322,133 @@ func (h *scriptHalf) finish() { h.once.Do(func() { close(h.done) }) }
 func newScriptedSplice(o *spliceOptions) peerstest.Handlers {
 	s := &scriptSplice{opts: o, pending: make(map[string]*scriptHalf)}
 	return peerstest.Handlers{Transfer: s.serve}
+}
+
+// scriptServerStream is a Transfer stream a test drives directly: Recv yields
+// the test's messages and Send blocks until the test reads the answer, recording
+// whether two sends overlap.
+type scriptServerStream struct {
+	localpb.Local_TransferServer
+	ctx     context.Context
+	recv    chan *localpb.TransferUp
+	entered chan *localpb.TransferDown
+	sent    chan *localpb.TransferDown
+	mu      sync.Mutex
+	sending int
+	overlap bool
+}
+
+func newScriptServerStream(ctx context.Context) *scriptServerStream {
+	return &scriptServerStream{
+		ctx:     ctx,
+		recv:    make(chan *localpb.TransferUp, 8),
+		entered: make(chan *localpb.TransferDown, 8),
+		sent:    make(chan *localpb.TransferDown),
+	}
+}
+
+func (s *scriptServerStream) Context() context.Context { return s.ctx }
+
+func (s *scriptServerStream) Recv() (*localpb.TransferUp, error) {
+	select {
+	case up, ok := <-s.recv:
+		if !ok {
+			return nil, io.EOF
+		}
+		return up, nil
+	case <-s.ctx.Done():
+		return nil, s.ctx.Err()
+	}
+}
+
+func (s *scriptServerStream) Send(down *localpb.TransferDown) error {
+	s.mu.Lock()
+	s.sending++
+	if s.sending > 1 {
+		s.overlap = true
+	}
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.sending--
+		s.mu.Unlock()
+	}()
+	select {
+	case s.entered <- down:
+	case <-s.ctx.Done():
+		return s.ctx.Err()
+	}
+	select {
+	case s.sent <- down:
+		return nil
+	case <-s.ctx.Done():
+		return s.ctx.Err()
+	}
+}
+
+func (s *scriptServerStream) overlapped() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.overlap
+}
+
+func TestScriptedSpliceSendsOpenedBeforeRecords(t *testing.T) {
+	const offerID = "11111111-1111-4111-8111-111111111111"
+	ctxA, cancelA := context.WithCancel(context.Background())
+	defer cancelA()
+	ctxB, cancelB := context.WithCancel(context.Background())
+	defer cancelB()
+	a := newScriptServerStream(ctxA)
+	b := newScriptServerStream(ctxB)
+	s := &scriptSplice{opts: &spliceOptions{}, pending: make(map[string]*scriptHalf)}
+	errs := make(chan error, 2)
+	open := func(agent string) *localpb.TransferUp {
+		return &localpb.TransferUp{Msg: &localpb.TransferUp_Open{Open: &localpb.TransferOpen{AgentId: agent, OfferId: offerID}}}
+	}
+	a.recv <- open("a")
+	b.recv <- open("b")
+	go func() { errs <- s.serve(a) }()
+	go func() { errs <- s.serve(b) }()
+
+	// Unblock a's Opened, then wait for b's Opened to enter Send and stay
+	// blocked there while the test feeds a's first record.
+	if ev := <-a.entered; ev.GetOpened() == nil {
+		t.Fatalf("a's first answer = %v, want Opened", ev)
+	}
+	<-a.sent
+	if ev := <-b.entered; ev.GetOpened() == nil {
+		t.Fatalf("b's first answer = %v, want Opened", ev)
+	}
+	a.recv <- &localpb.TransferUp{Msg: &localpb.TransferUp_Record{Record: []byte{1}}}
+	select {
+	case ev := <-b.entered:
+		t.Fatalf("the splice forwarded %v to b while its Opened was still being sent", ev)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if ev := <-b.sent; ev.GetOpened() == nil {
+		t.Fatalf("b's Opened answer = %v", ev)
+	}
+	select {
+	case rec := <-b.sent:
+		if rec.GetOpened() != nil {
+			t.Fatalf("b received a second Opened: %v", rec)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the splice did not forward a's record to b")
+	}
+	if a.overlapped() || b.overlapped() {
+		t.Fatal("two sends on one Transfer stream overlapped")
+	}
+
+	cancelA()
+	cancelB()
+	for i := 0; i < 2; i++ {
+		select {
+		case <-errs:
+		case <-time.After(5 * time.Second):
+			t.Fatal("a serve goroutine did not return after its stream ended")
+		}
+	}
 }
 
 func (s *scriptSplice) serve(stream localpb.Local_TransferServer) error {
@@ -321,7 +461,7 @@ func (s *scriptSplice) serve(stream localpb.Local_TransferServer) error {
 		return status.Error(codes.InvalidArgument, "a Transfer stream must open first")
 	}
 	key := open.GetOfferId()
-	half := &scriptHalf{stream: stream, joined: make(chan *scriptHalf, 1), done: make(chan struct{}), agent: open.GetAgentId()}
+	half := &scriptHalf{stream: stream, joined: make(chan *scriptHalf, 1), opened: make(chan struct{}), done: make(chan struct{}), agent: open.GetAgentId()}
 	s.mu.Lock()
 	partner := s.pending[key]
 	if partner == nil {
@@ -363,11 +503,22 @@ func (s *scriptSplice) copyHalf(h *scriptHalf) error {
 		}
 		return status.Error(codes.ResourceExhausted, "busy")
 	}
-	if err := h.stream.Send(&localpb.TransferDown{Msg: &localpb.TransferDown_Opened{
+	if err := h.send(&localpb.TransferDown{Msg: &localpb.TransferDown_Opened{
 		Opened: &localpb.TransferOpened{Path: localpb.TransferPath_TRANSFER_PATH_LOCAL},
 	}}); err != nil {
 		h.finish()
 		return err
+	}
+	close(h.opened)
+	select {
+	case <-h.partner.opened:
+	case <-h.partner.done:
+		h.finish()
+		code := h.endCode
+		if code == codes.OK {
+			code = codes.Unavailable
+		}
+		return status.Error(code, "the other side ended before it opened")
 	}
 	type recvResult struct {
 		msg *localpb.TransferUp
@@ -442,7 +593,7 @@ func (s *scriptSplice) copyHalf(h *scriptHalf) error {
 				}
 				return status.Error(code, "the connection dropped")
 			}
-			if err := h.partner.stream.Send(&localpb.TransferDown{Msg: &localpb.TransferDown_Record{Record: r.msg.GetRecord()}}); err != nil {
+			if err := h.partner.send(&localpb.TransferDown{Msg: &localpb.TransferDown_Record{Record: r.msg.GetRecord()}}); err != nil {
 				h.finish()
 				return err
 			}
