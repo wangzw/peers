@@ -9,6 +9,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
+	"sync/atomic"
 	"time"
 )
 
@@ -793,6 +795,38 @@ func (c *Client) Shutdown(ctx context.Context) error {
 	return c.do(ctx, "/v1/shutdown", struct{}{}, nil)
 }
 
+// stageTrace records how far one control request got, so a request that reaches
+// its deadline reports whether the client had connected, written the request, or
+// was waiting for the answer. Each flag is set from the transport's own
+// goroutine, so they are atomic.
+type stageTrace struct {
+	connected  atomic.Bool
+	wrote      atomic.Bool
+	firstBytes atomic.Bool
+}
+
+func (t *stageTrace) clientTrace() *httptrace.ClientTrace {
+	return &httptrace.ClientTrace{
+		GotConn:              func(httptrace.GotConnInfo) { t.connected.Store(true) },
+		WroteRequest:         func(info httptrace.WroteRequestInfo) { t.wrote.Store(info.Err == nil) },
+		GotFirstResponseByte: func() { t.firstBytes.Store(true) },
+	}
+}
+
+// stage names where the client was when the request failed to answer in time.
+func (t *stageTrace) stage() string {
+	switch {
+	case !t.connected.Load():
+		return "the control client had not connected to the node's control socket"
+	case !t.wrote.Load():
+		return "the control client had connected but not written the request"
+	case !t.firstBytes.Load():
+		return "the control client had written the request and received no answer"
+	default:
+		return "the control client had written the request and had begun reading the answer"
+	}
+}
+
 // relayProcContext bounds a relay start or wait request by its own bound plus
 // the agent's kill wait and a margin. A zero bound uses the agent's default.
 func relayProcContext(ctx context.Context, boundMS int64) (context.Context, context.CancelFunc) {
@@ -825,8 +859,14 @@ func (c *Client) do(ctx context.Context, path string, req, out any) error {
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 
+	var trace stageTrace
+	httpReq = httpReq.WithContext(httptrace.WithClientTrace(httpReq.Context(), trace.clientTrace()))
+
 	resp, err := c.http.Do(httpReq)
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return fmt.Errorf("ctl: request to %s: %w (%s)", path, err, trace.stage())
+		}
 		return fmt.Errorf("ctl: request to %s: %w", path, err)
 	}
 	defer func() { _ = resp.Body.Close() }()

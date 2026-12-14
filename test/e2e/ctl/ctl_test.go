@@ -585,6 +585,68 @@ func TestCtlSessionExtraMCPArgs(t *testing.T) {
 	}
 }
 
+// TestCtlDeadlineNamesTheStage checks that a control request that reaches its
+// deadline reports whether the client had connected, written the request, or was
+// waiting for the answer, so a lost call names where it stopped.
+func TestCtlDeadlineNamesTheStage(t *testing.T) {
+	socket := filepath.Join(socktest.Dir(t), "ctl.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatalf("listening on %s: %v", socket, err)
+	}
+	release := make(chan struct{})
+	server := &http.Server{Handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		<-release // read the request, never answer until the test ends
+	})}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() {
+		close(release)
+		_ = server.Close()
+	})
+	client := ctl.Dial(socket)
+	t.Cleanup(client.Close)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	_, err = client.Call(ctx, ctl.SessionCallRequest{ID: "s", Tool: "block"})
+	if err == nil {
+		t.Fatal("Call returned no error")
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("error %q does not wrap the deadline", err)
+	}
+	if !strings.Contains(err.Error(), "written the request and received no answer") {
+		t.Fatalf("error %q does not name the stage the client stopped at", err)
+	}
+}
+
+// TestCtlCallTimeoutNamesTheMCPStage checks that a tool call whose handler runs
+// to its bound returns the node's error naming whether the request reached the
+// MCP server's standard input, rather than a bare timeout.
+func TestCtlCallTimeoutNamesTheMCPStage(t *testing.T) {
+	_, client := newTestAgent(t)
+	ctx := context.Background()
+
+	info, err := client.StartSession(ctx, ctl.SessionStartRequest{
+		Name:     "stage",
+		Mode:     "close-after-read",
+		StartMCP: true,
+		Env:      map[string]string{"E2E_NODE_STUB": "mcp", "GORACE": "atexit_sleep_ms=0"},
+	})
+	if err != nil {
+		t.Fatalf("starting a session: %v", err)
+	}
+	defer func() { _ = client.End(context.Background(), ctl.SessionIDRequest{ID: info.ID}) }()
+
+	// The stub's block tool waits for its call to be cancelled, so the request is
+	// written and no answer arrives before the 300 ms bound.
+	if _, err := client.Call(ctx, ctl.SessionCallRequest{ID: info.ID, Tool: "block", TimeoutMS: 300}); err == nil {
+		t.Fatal("Call returned no error for a tool that outran its bound")
+	} else if !strings.Contains(err.Error(), "reached the MCP server's standard input and no answer arrived before the deadline") {
+		t.Fatalf("error %q does not name the MCP stage", err)
+	}
+}
+
 // TestSessionStartRequestExtraMCPArgsJSON checks that a request encodes
 // extra_mcp_args only when it carries extra MCP arguments.
 func TestSessionStartRequestExtraMCPArgsJSON(t *testing.T) {

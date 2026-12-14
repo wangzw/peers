@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -550,11 +551,12 @@ func (s *Session) startMCP(ctx context.Context) (*MCPProc, error) {
 		_ = logFile.Close()
 		return nil, fmt.Errorf("node: creating MCP stdout pipe: %w", err)
 	}
-	stdin, err := cmd.StdinPipe()
+	stdinPipe, err := cmd.StdinPipe()
 	if err != nil {
 		_ = logFile.Close()
 		return nil, fmt.Errorf("node: creating MCP stdin pipe: %w", err)
 	}
+	stdin := &writeRecorder{w: stdinPipe}
 	// A server started with GOTRACEBACK=crash aborts on SIGQUIT; zeroing only
 	// the child's core size limit keeps that abort from writing a core file.
 	if err := cmd.Start(); err != nil {
@@ -576,6 +578,7 @@ func (s *Session) startMCP(ctx context.Context) (*MCPProc, error) {
 		return nil, fmt.Errorf("node: connecting to MCP server %s: %w", s.mcp.Path, err)
 	}
 	proc := newMCPProc(cmd, clientSession, logFile)
+	proc.stdin = stdin
 	if s.spec.Codex != nil {
 		proc.meta = mcp.Meta{"threadId": s.spec.Codex.ThreadID}
 	}
@@ -587,7 +590,10 @@ type MCPProc struct {
 	cmd    *exec.Cmd
 	client *mcp.ClientSession
 	log    *os.File
-	pid    int
+	// stdin counts the writes handed to the MCP server's standard input, so a
+	// call that reaches its deadline can report whether its request was written.
+	stdin *writeRecorder
+	pid   int
 	// meta is attached to every tools/call this process makes; nil sends none.
 	meta mcp.Meta
 
@@ -633,10 +639,14 @@ func (p *MCPProc) CallMeta(ctx context.Context, tool string, args map[string]any
 	} else if p.meta != nil {
 		params.Meta = p.meta
 	}
+	var wroteBefore int64
+	if p.stdin != nil {
+		wroteBefore = p.stdin.count()
+	}
 	result, err := p.client.CallTool(ctx, params)
 	elapsed := time.Since(start)
 	if err != nil {
-		return ToolResult{Elapsed: elapsed}, fmt.Errorf("node: calling tool %q: %w", tool, err)
+		return ToolResult{Elapsed: elapsed}, p.callError(tool, wroteBefore, err)
 	}
 
 	out := ToolResult{IsError: result.IsError, Elapsed: elapsed}
@@ -655,6 +665,47 @@ func (p *MCPProc) CallMeta(ctx context.Context, tool string, args map[string]any
 		out.Structured = data
 	}
 	return out, nil
+}
+
+// callError names the MCP stage a failed call reached. When the call reached its
+// own deadline, whether any bytes went to the server's standard input since the
+// call started tells a request that never left the client from one the server
+// received but did not answer.
+func (p *MCPProc) callError(tool string, wroteBefore int64, err error) error {
+	if p.stdin != nil && errors.Is(err, context.DeadlineExceeded) {
+		if p.stdin.count() == wroteBefore {
+			return fmt.Errorf("node: calling tool %q: %w (the request did not reach the MCP server's standard input before the deadline)", tool, err)
+		}
+		return fmt.Errorf("node: calling tool %q: %w (the request reached the MCP server's standard input and no answer arrived before the deadline)", tool, err)
+	}
+	return fmt.Errorf("node: calling tool %q: %w", tool, err)
+}
+
+// writeRecorder counts the writes handed to the MCP server's standard input. The
+// count is incremented only after a write returns, so a call that reaches its
+// deadline inside a blocked write reports its request as not written.
+type writeRecorder struct {
+	w      io.WriteCloser
+	mu     sync.Mutex
+	writes int64
+}
+
+func (r *writeRecorder) Write(p []byte) (int, error) {
+	n, err := r.w.Write(p)
+	if n > 0 {
+		r.mu.Lock()
+		r.writes++
+		r.mu.Unlock()
+	}
+	return n, err
+}
+
+func (r *writeRecorder) Close() error { return r.w.Close() }
+
+func (r *writeRecorder) count() int64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.writes
 }
 
 // Stop sends sig to the process, escalates to SIGTERM after mcpInterruptWait

@@ -7,7 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/wangzw/peers/test/e2e/ctl"
 	"github.com/wangzw/peers/test/e2e/node"
@@ -63,6 +65,45 @@ func TestRemoteSessionExtraMCPArgs(t *testing.T) {
 	}
 	if got := callEchoArgs(t, tried); !slices.Equal(got, want) {
 		t.Errorf("tryStartSession stub arguments = %v, want %v", got, want)
+	}
+}
+
+// TestRemoteCallKeepsTheNodeErrorAtTheToolBound checks that a tool call whose
+// handler runs to its bound returns the node's own error naming the tool, not
+// the control client's bare timeout, so the failure names where it stopped.
+func TestRemoteCallKeepsTheNodeErrorAtTheToolBound(t *testing.T) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatalf("locating the test binary: %v", err)
+	}
+	dir := t.TempDir()
+	agent := node.NewAgent(node.NewTB("remote-bound", t.TempDir()), node.BaseEnv{Home: t.TempDir(), Path: os.Getenv("PATH")}, executable, dir)
+	t.Cleanup(func() { _ = agent.Close() })
+
+	socket := filepath.Join(newSocketTempDir(t, "ctl.sock"), "ctl.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatalf("listening on %s: %v", socket, err)
+	}
+	server := &http.Server{Handler: ctl.NewHandler(agent)}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+	client := ctl.Dial(socket)
+	t.Cleanup(client.Close)
+
+	remote := &Node{impl: &remoteNode{t: t, name: "remote", client: client, homeDir: t.TempDir()}}
+	s := remote.StartSession(t, SessionSpec{
+		Name:     "bound",
+		StartMCP: true,
+		Env:      map[string]string{"E2E_HARNESS_STUB": "mcp", "GORACE": "atexit_sleep_ms=0"},
+	})
+
+	_, err = s.CallErrWithin(300*time.Millisecond, "block", nil)
+	if err == nil {
+		t.Fatal("CallErrWithin returned no error for a tool that outran its bound")
+	}
+	if !strings.Contains(err.Error(), `node: calling tool "block"`) {
+		t.Fatalf("error %q does not carry the node's own error", err)
 	}
 }
 

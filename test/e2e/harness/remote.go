@@ -402,13 +402,16 @@ type remoteSession struct {
 	proxy  *remoteFake
 }
 
+// callErrWithin hands the tool's bound to the control client as its request
+// timeout and leaves the request context without a deadline of its own, so the
+// control client keeps the request alive past the bound by its call slack. That
+// slack lets the node report its own error when the MCP call reaches the bound;
+// a deadline on the context here would make the client give up at the same
+// instant and hide that error behind a bare "context deadline exceeded".
 func (s *remoteSession) callErrWithin(bound time.Duration, _ time.Time, opencodeSession, tool string, args map[string]any, _ bool) (Result, error) {
 	ctx := context.Background()
 	var timeoutMS int64
 	if bound > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, bound)
-		defer cancel()
 		timeoutMS = bound.Milliseconds()
 	}
 	res, err := s.client.Call(ctx, ctl.SessionCallRequest{
