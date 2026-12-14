@@ -73,6 +73,12 @@ var readerRules = []readerRule{
 		},
 	},
 	{
+		pattern: "test/conformance/testdata/file-transfer-sealing.json",
+		specs: []readerSpec{
+			{round: UnitRound, pkg: "./pkg/peers/internal/transfer", test: "TestSealingVectors"},
+		},
+	},
+	{
 		pattern: "docs/prd/features/**",
 		specs: []readerSpec{
 			{round: UnitRound, pkg: "./scripts/check-requirement-tests"},
