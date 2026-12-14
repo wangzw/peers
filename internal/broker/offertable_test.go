@@ -202,8 +202,10 @@ func TestOfferTableExpiry(t *testing.T) {
 		t.Fatalf("expiry left %d tombstones, want 1", len(f.table.tombstones))
 	}
 
-	// Accepted: the resume window ends it until a token-presenting record reaches
-	// the Broker; once one has, its derived duration ends it.
+	// Accepted: the resume window after the accept ends it until a token-presenting
+	// record reaches the Broker, and the resume window after that record ends it
+	// then. Both accepted cases here end by that progress bound, not by the total
+	// bound, which is much later at the default bandwidth.
 	f = newOfferTableFixture(t)
 	e = f.peerEntry(id, "peer [cccccc]@ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff")
 	e.size = 65536 * 600 // ten minutes at 64 KiB per second
@@ -222,10 +224,10 @@ func TestOfferTableExpiry(t *testing.T) {
 	}
 	f.advance(6*time.Minute + time.Second)
 	if _, ok := f.table.entryFor(offerTestB, id); ok {
-		t.Fatal("the entry outlived its derived duration")
+		t.Fatal("the entry outlived the resume window after its last record")
 	}
 
-	// A record that arrives after the derived duration ends the entry at once.
+	// A record that arrives after the progress bound ends the entry at once.
 	f = newOfferTableFixture(t)
 	e = f.peerEntry(id, "peer [cccccc]@ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff")
 	e.size = 65536 * 10 // ten seconds at 64 KiB per second
@@ -237,10 +239,10 @@ func TestOfferTableExpiry(t *testing.T) {
 	}
 	f.advance(5 * time.Minute)
 	if err := f.table.passedToReceiver(e.key, nil, f.now); err == nil {
-		t.Fatal("a record past the derived duration did not end the entry")
+		t.Fatal("a record past the progress bound did not end the entry")
 	}
 	if _, ok := f.table.entryFor(offerTestB, id); ok {
-		t.Fatal("the entry survived a record past its derived duration")
+		t.Fatal("the entry survived a record past its progress bound")
 	}
 }
 
@@ -777,6 +779,42 @@ func TestOfferTableDurationBounds(t *testing.T) {
 	}
 	if got := f.table.deadlineLocked(f.table.entries[big.key]); !got.After(f.now) {
 		t.Fatalf("the accepted deadline %v is not after now", got)
+	}
+}
+
+// TestForwardedBytes pins the total bound's byte count to design-broker.md's File
+// Transfer section: the sender may forward 2*size + 64 MiB of file data, each data
+// record charged at link.MaxDataRecord (64 KiB plus 512 bytes of framing, the
+// larger of its length and the 64 KiB minimum), plus a Start and an End for each of
+// the 17 connections at the 64 KiB minimum. The expectations below are written out
+// by hand from that rule rather than recomputed.
+func TestForwardedBytes(t *testing.T) {
+	// 17 connections x (Start + End) x 64 KiB.
+	const control = 17 * 2 * (64 << 10)
+	cases := []struct {
+		name string
+		size uint64
+		// data is 2*size + 64 MiB; records is data/64 KiB rounded up; the charged
+		// data is records x (64 KiB + 512 B).
+		records uint64
+		want    uint64
+	}{
+		// 64 MiB is exactly 1024 records: 1024*(64 KiB+512 B) = 67,633,152.
+		{"empty", 0, 1024, 67_633_152 + control},
+		// Two extra bytes cross into a 1025th record: 1025*(64 KiB+512 B) =
+		// 67,699,200.
+		{"one byte", 1, 1025, 67_699_200 + control},
+		// 2 MiB of data is 32 records on top of the 1024: 1056*(64 KiB+512 B) =
+		// 69,746,688.
+		{"one MiB", 1 << 20, 1056, 69_746_688 + control},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := forwardedBytes(tc.size); got != tc.want {
+				t.Fatalf("forwardedBytes(%d) = %d, want %d (%d records at link.MaxDataRecord plus %d of control)",
+					tc.size, got, tc.want, tc.records, control)
+			}
+		})
 	}
 }
 

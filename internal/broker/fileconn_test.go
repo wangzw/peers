@@ -1054,56 +1054,29 @@ func assertStreamsEndGRPC(t *testing.T, first, second localpb.Local_TransferClie
 	}
 }
 
-// advanceUntilRecord advances the fake clock in steps until the stream yields a
-// record, so a token wait is measured from when the copy actually reserved it.
-func advanceUntilRecord(t *testing.T, clock *fakeClock, stream localpb.Local_TransferClient) []byte {
-	t.Helper()
-	next := startRecv(stream)
-	deadline := time.Now().Add(eventTimeout)
-	for time.Now().Before(deadline) {
-		select {
-		case got := <-next:
-			if got.err != nil {
-				t.Fatalf("the stream ended while waiting for a record: %v", got.err)
-			}
-			return got.rec
-		default:
-		}
-		clock.Advance(100 * time.Second)
-		time.Sleep(200 * time.Microsecond)
-	}
-	t.Fatal("the record did not arrive")
-	return nil
-}
-
-// TestFileSpliceBandwidthWaitIsActivity checks that a low-bandwidth transfer
-// with several records completes on the injected clock with the default resume
-// window: once a record reaches the Broker the resume window no longer applies,
-// and the entry's deadline is its derived duration.
+// TestFileSpliceBandwidthWaitIsActivity checks that a record waiting for
+// bandwidth tokens counts as activity: at a low bandwidth with the default resume
+// window the progress bound does not run during the wait, so a transfer with
+// several records completes on the injected clock inside its total bound.
 func TestFileSpliceBandwidthWaitIsActivity(t *testing.T) {
 	tb := newTestBroker(t)
 	tb.cfg.setValue("files.bandwidth", config.Value{Kind: config.KindInt, Int: 1})
 	const records = 3
-	// The derived duration leaves room for all three 64 KiB charges.
-	_, _, aStream, bStream := openLocalSpliceSize(t, tb, transferTestOffer, 8*fileToReceiverMin)
-
-	before := tb.clock.createdTimers()
+	// The total bound leaves room for all three 64 KiB charges.
+	a, _, aStream, bStream := openLocalSpliceSize(t, tb, transferTestOffer, 8*fileToReceiverMin)
+	key := offerKey{side: localOfferSide, sender: string(a.id), offerID: transferTestOffer, dir: outgoing}
 	for i := 0; i < records; i++ {
 		if err := aStream.Send(transferRecord([]byte{byte(i)})); err != nil {
 			t.Fatalf("send %d: %v", i, err)
 		}
 	}
-	// Wait until the first record is waiting for tokens: its expiry re-arm and
-	// token wait are the two new timers.
-	deadline := time.Now().Add(eventTimeout)
-	for tb.clock.createdTimers() < before+2 && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-	if tb.clock.createdTimers() < before+2 {
-		t.Fatal("the first record did not start its token wait")
-	}
+	// advanceOneRecord steps the clock only while the record is in its token wait,
+	// so neither the idle limit nor the progress bound runs between records.
 	for i := 0; i < records; i++ {
-		got := advanceUntilRecord(t, tb.clock, bStream)
+		got, endErr := advanceOneRecord(t, tb, key, bStream)
+		if endErr != nil {
+			t.Fatalf("record %d ended under the total bound: %v", i, endErr)
+		}
 		if len(got) != 1 || got[0] != byte(i) {
 			t.Fatalf("record %d = %v, want %d", i, got, i)
 		}
@@ -1578,10 +1551,10 @@ func TestFileConnAcceptedFailureEndsStream(t *testing.T) {
 	waitForPeers(1)
 }
 
-// TestFileSpliceExpiredRecordNotForwarded checks that a record that reaches the
+// TestFileCopyExpiredRecordNotForwarded checks that a record that reaches the
 // Broker after its entry's deadline in force at its arrival is not written onward,
 // even before the expiry timer fires.
-func TestFileSpliceExpiredRecordNotForwarded(t *testing.T) {
+func TestFileCopyExpiredRecordNotForwarded(t *testing.T) {
 	f := newOfferTableFixture(t)
 	id := "11111111-2222-4333-8444-555555555555"
 	e := f.peerEntry(id, "peer [cccccc]@"+testFingerprint)
@@ -1717,25 +1690,6 @@ func advanceUntilRecordBy(t *testing.T, clock *fakeClock, stream localpb.Local_T
 	return nil
 }
 
-// advanceUntilRecordOrEnd advances the fake clock in steps until the stream yields
-// a record, returning it, or ends, returning its error.
-func advanceUntilRecordOrEnd(t *testing.T, clock *fakeClock, stream localpb.Local_TransferClient, step time.Duration) ([]byte, error) {
-	t.Helper()
-	next := startRecv(stream)
-	deadline := time.Now().Add(eventTimeout)
-	for time.Now().Before(deadline) {
-		if rec, ok := pollRecord(next); ok {
-			return rec.rec, rec.err
-		}
-		// Let the copy enter its token wait before the clock moves, so the idle limit
-		// stays suspended.
-		time.Sleep(5 * time.Millisecond)
-		clock.Advance(step)
-	}
-	t.Fatal("the stream neither carried a record nor ended")
-	return nil, nil
-}
-
 // pollRecord returns the next received message without blocking.
 func pollRecord(next <-chan receivedRecord) (receivedRecord, bool) {
 	select {
@@ -1811,28 +1765,68 @@ func TestFileSpliceProgressBoundExpires(t *testing.T) {
 
 // TestFileSpliceTotalBoundExpiresProgressing checks the total bound: a transfer
 // that keeps progressing inside its resume window still expires once the bytes it
-// may forward have taken longer than the total bound allows.
+// may forward have taken longer than the total bound allows. The end is the total
+// bound's, not the progress bound's: a record every 100 seconds keeps moving the
+// progress clock, so the entry lives past the resume window the accept alone
+// would have given it and ends by the accept-time total bound.
 func TestFileSpliceTotalBoundExpiresProgressing(t *testing.T) {
 	// Default bandwidth: the meter forwards each small record with no token wait, so
 	// the test steps the clock itself.
 	tb := newTestBroker(t)
 	_, _, aStream, bStream := openLocalSpliceSize(t, tb, transferTestOffer, 1)
-	// Feed a record inside every idle and resume window so the progress bound never
-	// runs, and keep stepping until the total bound, which covers the sender's whole
-	// byte cap (2*size + 64 MiB at 64 KiB/s), ends the transfer.
-	for i := 0; i < 40; i++ {
-		if err := aStream.Send(transferRecord([]byte{byte(i)})); err != nil {
-			t.Fatalf("send %d: %v", i, err)
+	acceptedAt := tb.clock.Now()
+	const resumeWindow = 5 * time.Minute
+	// design-broker.md's File Transfer section: the total bound is the accept plus
+	// the time the bytes the sender may forward take at 64 KiB/s, plus one resume
+	// window as margin.
+	total := acceptedAt.Add(durationForSize(forwardedBytes(1), 65536) + resumeWindow)
+	const interval = 100 * time.Second
+
+	// Feed a record every 100 seconds, well inside both the resume window and the
+	// splice's 120-second idle limit, until the clock reaches the total bound. The
+	// final advance then crosses the total bound while the last record is still
+	// inside the idle limit, so the expiry timer, not an idle close, ends the
+	// transfer.
+	var lastRecordAt time.Time
+	for tb.clock.Now().Before(total) {
+		if err := aStream.Send(transferRecord([]byte{1})); err != nil {
+			t.Fatalf("send at %v: %v", tb.clock.Now().Sub(acceptedAt), err)
 		}
-		if _, endErr := advanceUntilRecordOrEnd(t, tb.clock, bStream, 100*time.Millisecond); endErr != nil {
-			if code := status.Code(endErr); code != codes.DeadlineExceeded {
-				t.Fatalf("end code = %v, want DeadlineExceeded", code)
-			}
-			return
-		}
-		tb.clock.Advance(100 * time.Second)
+		// Waiting for the record without stepping the clock shows the copy forwarded
+		// it and reset the progress clock; an end here would fail the receive.
+		recvTransferRecord(t, bStream)
+		lastRecordAt = tb.clock.Now()
+		tb.clock.Advance(interval)
 	}
-	t.Fatal("the transfer outlived its total bound")
+	if !tb.clock.Now().After(acceptedAt.Add(resumeWindow)) {
+		t.Fatalf("the transfer is at %v, not past the accept's progress bound %v",
+			tb.clock.Now().Sub(acceptedAt), resumeWindow)
+	}
+	// The last record's progress bound is later than the total bound, so the total
+	// bound is the earlier one: the progress bound cannot be what ends the entry.
+	if !lastRecordAt.Add(resumeWindow).After(total) {
+		t.Fatalf("the last record at %v leaves its progress bound %v before the total bound %v",
+			lastRecordAt.Sub(acceptedAt), lastRecordAt.Add(resumeWindow).Sub(acceptedAt), total.Sub(acceptedAt))
+	}
+
+	// The transfer ends at the total bound the last advance crossed.
+	next := startRecv(bStream)
+	select {
+	case got := <-next:
+		if got.err == nil {
+			t.Fatalf("the receiver got %v, want the expiry", got.rec)
+		}
+		if code := status.Code(got.err); code != codes.DeadlineExceeded {
+			t.Fatalf("end code = %v, want DeadlineExceeded", code)
+		}
+	case <-time.After(eventTimeout):
+		t.Fatal("the transfer did not expire by its total bound")
+	}
+	endedAt := tb.clock.Now()
+	if endedAt.Before(total) || endedAt.Sub(total) >= interval {
+		t.Fatalf("the transfer ended at %v, want the total bound %v within %v of it",
+			endedAt.Sub(acceptedAt), total.Sub(acceptedAt), interval)
+	}
 }
 
 // TestFileCopySenderRecordPastDeadlineEnds checks that a record toward the
@@ -2040,24 +2034,53 @@ func TestOfferTableRestoreClosesOldEndForJoinedStream(t *testing.T) {
 
 // TestFileSpliceResumeCompletesAtLowBandwidth checks that the total bound covers
 // every byte a sender may forward: at a low bandwidth with the default resume
-// window, a transfer that resumes and resends its data completes on the injected
-// clock, because the bound counts the sender's whole cap (2*size + 64 MiB) plus a
-// Start and an End per connection.
+// window, a transfer that loses its connection and resumes on a second one,
+// resending its data, completes on the injected clock, because the bound counts
+// the sender's whole cap (2*size + 64 MiB) plus a Start and an End per connection.
 func TestFileSpliceResumeCompletesAtLowBandwidth(t *testing.T) {
 	tb := newTestBroker(t)
 	tb.cfg.setValue("files.bandwidth", config.Value{Kind: config.KindInt, Int: 1})
-	a, _, aStream, bStream := openLocalSpliceSize(t, tb, transferTestOffer, 64<<10)
+	a, b, aStream, bStream := openLocalSpliceSize(t, tb, transferTestOffer, 64<<10)
 	key := offerKey{side: localOfferSide, sender: string(a.id), offerID: transferTestOffer, dir: outgoing}
-	// A resumed transfer forwards the file's data twice, with a Start and an End on
-	// each of its connections.
-	for i := 0; i < 4; i++ {
-		if err := aStream.Send(transferRecord([]byte{byte(i + 1)})); err != nil {
-			t.Fatalf("send %d: %v", i, err)
-		}
-		if _, endErr := advanceOneRecord(t, tb, key, bStream); endErr != nil {
-			t.Fatalf("record %d ended under the total bound: %v", i, endErr)
+	record := make([]byte, 64<<10)
+	forward := func() {
+		t.Helper()
+		for i := 0; i < 2; i++ {
+			if err := aStream.Send(transferRecord(record)); err != nil {
+				t.Fatalf("send %d: %v", i, err)
+			}
+			if _, endErr := advanceOneRecord(t, tb, key, bStream); endErr != nil {
+				t.Fatalf("record %d ended under the total bound: %v", i, endErr)
+			}
 		}
 	}
+
+	// The first connection forwards two records and is then lost; the entry
+	// survives the loss, which is what lets the adapters resume.
+	forward()
+	if err := aStream.CloseSend(); err != nil {
+		t.Fatalf("close the first connection: %v", err)
+	}
+	assertStreamEnds(t, aStream, localpb.ErrorCode_ERROR_CODE_CONNECTION_LOST)
+	assertStreamEnds(t, bStream, localpb.ErrorCode_ERROR_CODE_CONNECTION_LOST)
+	deadline := time.Now().Add(eventTimeout)
+	for time.Now().Before(deadline) {
+		if _, _, locals := tb.b.offers.transfers.sizes(); locals == 0 {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if _, _, locals := tb.b.offers.transfers.sizes(); locals != 0 {
+		t.Fatal("the lost connection stayed in the registry")
+	}
+
+	// The resume opens a second connection and resends the data from the start,
+	// with the same entry's total bound still counting.
+	aStream = sendTransferUp(t, tb.client, transferOpen(string(a.id), transferTestOffer, b.uniqueAddress))
+	bStream = sendTransferUp(t, tb.client, transferOpen(string(b.id), transferTestOffer, a.uniqueAddress))
+	recvTransferOpened(t, aStream)
+	recvTransferOpened(t, bStream)
+	forward()
 }
 
 // TestFileCopyDoneAfterEndJudgedAtArrival checks that a Done toward the sending
