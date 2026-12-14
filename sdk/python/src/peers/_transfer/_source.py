@@ -207,6 +207,8 @@ class Source:
 
     def read_block(self, offset: int, length: int) -> bytes:
         """Read a range of a channel delivery, checking each block's hash."""
+        if self._fd < 0:
+            raise SourceChanged("the source is closed")
         if self._delivery != "channel":
             raise SourceChanged("read_block is for a channel delivery")
         if length == 0:
@@ -230,10 +232,12 @@ class Source:
     def close(self) -> None:
         """Close the descriptor."""
         if self._fd >= 0:
+            fd = self._fd
+            self._fd = -1
             try:
-                os.close(self._fd)
+                os.close(fd)
             finally:
-                self._fd = -1
+                pass
 
     def _read_exact(self, offset: int, length: int) -> bytes:
         pieces: list[bytes] = []

@@ -15,6 +15,7 @@ import hmac
 import logging
 import os
 import secrets
+import threading
 import uuid
 from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass, field
@@ -37,11 +38,25 @@ from .._errors import (
 from .._localpb import local_grpc, local_pb2
 from .._status import Code
 from .._types import FileEventKind, FileOffer, Transfer, TransferList, TransferState
-from . import _notice, _offercheck, _part, _policy, _quota, _recvdir, _source
+from . import (
+    _notice,
+    _offercheck,
+    _part,
+    _policy,
+    _quota,
+    _records,
+    _recvdir,
+    _seal,
+    _source,
+)
 from ._notice import quote_untrusted
 
 EventReport = Callable[[FileEventKind, Transfer, str], None]
 SendAnswer = Callable[[], Awaitable[None]]
+
+# The dataclass field ``_Transfer.bytes`` shadows the built-in type inside the
+# class body, so a second bytes field is annotated through this alias.
+Bytes = bytes
 
 _TERMINAL = frozenset(
     {
@@ -60,8 +75,6 @@ _ACTIVE = frozenset(
         TransferState.TRANSFERRING,
     }
 )
-
-_CHANNEL_UNAVAILABLE_TEXT = "channel delivery is not available yet"
 
 # Backoff of a file message resent after a retryable failure, and the bounds of
 # the finished list and of closing.
@@ -152,6 +165,19 @@ def _is_deadline(exc: BaseException) -> bool:
 
 
 @dataclass
+class _PendingAnswer:
+    """A result answer a dispatcher handler still owes after its report."""
+
+    outcome: str
+    reason: str
+    security: bool
+    message_id: str
+    cleanup: asyncio.Future[None] | None
+    done: asyncio.Future[None]
+    task: asyncio.Task[None] | None = None
+
+
+@dataclass
 class _Transfer:
     """One transfer's public fields and the engine's private state."""
 
@@ -195,13 +221,45 @@ class _Transfer:
     # Serializes the content writes of one transfer, so a cancelled task's
     # shielded worker and a later content message never write the part at once.
     write_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    # Serializes every operation on this transfer's file resources (the source,
+    # the part file and the receiving directory) in worker threads, so a close
+    # waits for an in-flight read or write before it frees the descriptor.
+    op_lock: threading.Lock = field(default_factory=threading.Lock)
     # Set once the transfer enters a terminal state, so closing can wait for a
     # publication that is still running.
     finished_event: asyncio.Event = field(default_factory=asyncio.Event)
     # The offer's own lifetime bound, kept so a failed accept restores it.
     offer_deadline: float | None = None
+    # Channel transfer state: the sender's record rules, the ephemeral key
+    # pair, the other side's public key and the current connection's session.
+    sender_rules: _records.Sender | None = None
+    private_key: _seal.EphemeralKey | None = None
+    peer_public_key: Bytes = b""
+    session: _seal.SealSession | None = None
+    conn: Any = None
+    awaiting_result: bool = False
+    progress: float = 0.0
+    accept_time: float = 0.0
+    life_event: asyncio.Event = field(default_factory=asyncio.Event)
+    channel_timers: list[asyncio.Task[None]] = field(default_factory=list)
+    # The one engine-owned cleanup task of this transfer and the future its
+    # callers await; set synchronously by the path that wins the ending.
+    cleanup_done: asyncio.Future[None] | None = None
+    terminal_emitted: bool = False
+    hash_worker: asyncio.Future[Any] | None = None
+    pending_answer: _PendingAnswer | None = None
 
     def public(self) -> Transfer:
+        transferred = self.bytes
+        if self.state is TransferState.COMPLETED:
+            transferred = self.size
+        elif self.state in (TransferState.ACCEPTED, TransferState.TRANSFERRING):
+            if self.incoming:
+                part = self.part
+                if part is not None:
+                    transferred = part.verified
+            elif self.sender_rules is not None:
+                transferred = self.sender_rules.acked_offset
         return Transfer(
             offer_id=self.offer_id,
             peer=self.peer,
@@ -209,7 +267,7 @@ class _Transfer:
             sha256=self.sha256,
             incoming=self.incoming,
             size=self.size,
-            bytes=self.bytes,
+            bytes=transferred,
             state=self.state,
             reason=self.reason,
             local_path=self.local_path,
@@ -265,9 +323,12 @@ class Engine:
         self._transfers: dict[str, _Transfer] = {}
         self._tasks: set[asyncio.Task[Any]] = set()
         self._timers: set[asyncio.Task[None]] = set()
+        self._cleanups: set[asyncio.Task[None]] = set()
+        self._answer_sends: set[asyncio.Task[None]] = set()
         self._policy: _policy.Policy | None = None
         self._seq = 0
         self._closed = False
+        self._announcing = True
         self._close_task: asyncio.Task[None] | None = None
 
     # -- public API ---------------------------------------------------------
@@ -276,6 +337,8 @@ class Engine:
         self, to: str, path: str, *, note: str = "", timeout: float | None = None
     ) -> FileOffer:
         """Check *path*, start hashing and offering in the background."""
+        if self._closed:
+            raise _policy.invalid_argument("the engine is closed")
         try:
             policy = await self._get_policy(timeout)
         except _DeadlineExpired as exc:
@@ -298,9 +361,9 @@ class Engine:
             )
         finally:
             await self._flush(reports)
-        if source.delivery == "channel":
-            source.close()
-            raise _policy.invalid_argument(_CHANNEL_UNAVAILABLE_TEXT)
+        if self._closed:
+            await asyncio.to_thread(source.close)
+            raise _policy.invalid_argument("the engine is closed")
         offer_id = str(uuid.uuid4())
         record = _Transfer(
             offer_id=offer_id,
@@ -321,6 +384,8 @@ class Engine:
 
     async def accept_file(self, offer_id: str, *, timeout: float | None = None) -> str:
         """Accept an offered transfer and return the receiving directory."""
+        if self._closed:
+            raise _policy.invalid_argument("the engine is closed")
         record = self._incoming(offer_id)
         self._claim_decision(record)
         deadline = self._deadline(timeout)
@@ -380,31 +445,58 @@ class Engine:
             if deadline is not None and (send_timeout is None or send_timeout <= 0):
                 # Nothing was written; the caller's deadline ended first.
                 raise TimeoutError("the timeout ended before the request was written")
+            token = secrets.token_bytes(32)
+            accept_time = _now()
+            channel = record.delivery == _offercheck.DELIVERY_CHANNEL
+            accept = local_pb2.FileMessage(
+                offer_id=offer_id,
+                accept=local_pb2.FileAccept(token=token),
+            )
+            key: _seal.EphemeralKey | None = None
+            peer_public = b""
+            if channel:
+                key = _seal.EphemeralKey.generate()
+                if record.offer is not None:
+                    peer_public = bytes(record.offer.key)
+                accept.accept.key = key.public_bytes
+            if not self._claim_state(record, TransferState.ACCEPTED):
+                if key is not None:
+                    key.close()
+                raise _policy.invalid_argument(
+                    f"transfer {offer_id} is {record.state.value}, "
+                    "not waiting for a decision"
+                )
             record.directory = directory
             record.receive_dir = directory.path
             record.part = part
-            record.token = secrets.token_bytes(32)
-            record.state = TransferState.ACCEPTED
+            record.token = token
+            record.accept_time = accept_time
+            if key is not None:
+                record.private_key = key
+                record.peer_public_key = peer_public
             record.pending_decision = ""
             committed = True
             self._cancel_timer(record)
             # Bound the accepted state even if the caller cancels while the
             # accept is being sent: the token then expires after the window.
             self._start_timer(record, policy.resume_window, self._expire_token)
-            accept = local_pb2.FileMessage(
-                offer_id=offer_id,
-                accept=local_pb2.FileAccept(token=record.token),
-            )
             message_id = str(uuid.uuid4())
             record.message_id = message_id
-            await self._send_now_or_resend(
+
+            def on_sent() -> None:
+                if channel:
+                    self._start_channel(record, sender=False)
+
+            future = await self._send_now_or_resend(
                 record,
                 accept,
                 message_id,
                 kind="accept",
                 deadline=self._offer_deadline(record),
                 timeout=send_timeout,
+                on_sent=on_sent,
             )
+            await self._await_cleanup(future)
             return directory.path
         except BaseException:
             if not committed:
@@ -421,6 +513,8 @@ class Engine:
         self, offer_id: str, *, note: str = "", timeout: float | None = None
     ) -> None:
         """Decline an offered transfer with ``declined`` and an optional note."""
+        if self._closed:
+            raise _policy.invalid_argument("the engine is closed")
         record = self._incoming(offer_id)
         self._claim_decision(record, "decline")
         self._cancel_timer(record)
@@ -444,7 +538,8 @@ class Engine:
                 self._restore_offer_timer(record)
             raise
         if error is None:
-            self._end_declined(record, "declined", note)
+            future = self._start_declined(record, "declined", note)
+            await self._await_cleanup(future)
             return
         if _retryable(error):
             self._spawn(
@@ -457,12 +552,15 @@ class Engine:
                 )
             )
             return
-        await self._definite(record, error, "decision")
+        future = self._definite(record, error, "decision")
+        await self._await_cleanup(future)
 
     async def cancel_transfer(
         self, offer_id: str, *, timeout: float | None = None
     ) -> None:
         """Cancel an active transfer, telling the other side once."""
+        if self._closed:
+            raise _policy.invalid_argument("the engine is closed")
         record = self._transfers.get(offer_id)
         if record is None:
             raise _not_found(offer_id)
@@ -477,20 +575,15 @@ class Engine:
         if deadline is not None and (self._remaining(deadline) or 0) <= 0:
             raise TimeoutError("the timeout ended before the request was written")
         self._cancel_timer(record)
-        await self._end_local(record, TransferState.CANCELLED, "cancelled")
-        self._emit(FileEventKind.CANCELLED, record)
-        result = local_pb2.FileMessage(
-            offer_id=offer_id,
-            result=local_pb2.FileResult(outcome="cancelled", reason="cancelled"),
-        )
-        await self._send_now_or_resend(
+        future = self._start_local_end(
             record,
-            result,
-            str(uuid.uuid4()),
-            kind="result",
-            deadline=_now() + self._resume(),
-            timeout=self._remaining(deadline),
+            TransferState.CANCELLED,
+            "cancelled",
+            event=FileEventKind.CANCELLED,
+            result=("cancelled", "cancelled", False),
+            result_deadline=deadline,
         )
+        await self._await_cleanup(future)
 
     def transfers(self) -> TransferList:
         """The agent's active and finished transfers, newest finished first."""
@@ -533,48 +626,101 @@ class Engine:
         await asyncio.shield(self._close_task)
 
     async def _close(self) -> None:
-        """Tell the other side within the bound, then stop the background work."""
+        """End the transfers, await their cleanups within the bound, then stop
+        the watchers and streams."""
         if self._closed:
             return
+        self._closed = True
         for record in list(self._transfers.values()):
             self._cancel_timer(record)
-        sends: list[Awaitable[None]] = []
         for record in list(self._transfers.values()):
-            if record.publishing:
-                # A publication that has begun is completed, and its result is
-                # `completed`, not `cancelled`.
-                sends.append(self._completed_when_published(record))
-                continue
-            if record.incoming and record.state is TransferState.OFFERED:
-                message = local_pb2.FileMessage(
-                    offer_id=record.offer_id,
-                    decline=local_pb2.FileDecline(reason="receiver_gone"),
-                )
-                sends.append(self._best_effort(record.peer, message))
-            elif record.state in _ACTIVE:
-                message = local_pb2.FileMessage(
-                    offer_id=record.offer_id,
-                    result=local_pb2.FileResult(
-                        outcome="cancelled", reason="cancelled"
-                    ),
-                )
-                sends.append(self._best_effort(record.peer, message))
-        self._closed = True
-        if sends:
-            await _wait_for(
-                asyncio.gather(*sends, return_exceptions=True), CLOSE_TIMEOUT
-            )
-        # Stop every background task and let a worker thread it awaits finish
-        # before any descriptor that worker still uses is closed.
-        tasks = list(self._tasks) + list(self._timers)
+            self._start_close_record(record)
+        self._start_pending_answers()
+        settled = await _wait_for(self._settle_cleanups(), CLOSE_TIMEOUT)
+        if not settled:
+            self._announcing = False
+            tasks = list(self._cleanups) + list(self._answer_sends)
+            for task in tasks:
+                task.cancel()
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
+        await self._stop_watchers_and_streams()
+        self._start_pending_answers()
+        while self._cleanups or self._answer_sends:
+            tasks = [
+                task
+                for task in list(self._cleanups) + list(self._answer_sends)
+                if not task.done()
+            ]
+            if not tasks:
+                break
+            await asyncio.gather(*tasks, return_exceptions=True)
+            self._start_pending_answers()
+        for record in list(self._transfers.values()):
+            if record.cleanup_done is None and not record.publishing:
+                self._start_close_record(record)
+        while self._cleanups:
+            cleanups = list(self._cleanups)
+            await asyncio.gather(*cleanups, return_exceptions=True)
+        self._announcing = False
+        self._prune_finished()
+
+    def _start_pending_answers(self) -> None:
+        for record in list(self._transfers.values()):
+            pending = record.pending_answer
+            if pending is not None:
+                self._answer_task(record, pending)
+
+    async def _settle_cleanups(self) -> None:
+        """Wait until every cleanup has ended and no publication is pending."""
+        while True:
+            if self._closed:
+                self._start_pending_answers()
+            waiters: list[asyncio.Future[Any]] = []
+            created: list[asyncio.Task[Any]] = []
+            for record in list(self._transfers.values()):
+                future = record.cleanup_done
+                if future is not None:
+                    if not future.done():
+                        waiters.append(future)
+                elif record.publishing:
+                    waiter = asyncio.ensure_future(record.finished_event.wait())
+                    created.append(waiter)
+                    waiters.append(waiter)
+                pending = record.pending_answer
+                if pending is not None and pending.task is not None:
+                    if not pending.task.done():
+                        waiters.append(pending.task)
+            if not waiters:
+                return
+            try:
+                await asyncio.wait(waiters)
+            finally:
+                for task in created:
+                    if not task.done():
+                        task.cancel()
+                if created:
+                    await asyncio.gather(*created, return_exceptions=True)
+
+    async def _stop_watchers_and_streams(self) -> None:
+        """Cancel and await every watcher and stream the engine holds."""
+        tasks: set[asyncio.Task[Any]] = set()
+        tasks.update(self._tasks)
+        tasks.update(self._timers)
+        for record in list(self._transfers.values()):
+            tasks.update(record.channel_timers)
+            conn = record.conn
+            if conn is not None:
+                tasks.update(getattr(conn, "timers", ()))
+                tasks.update(getattr(conn, "workers", ()))
+        tasks.discard(asyncio.current_task())
         for task in tasks:
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         for record in list(self._transfers.values()):
-            await self._release(record)
-            self._close_source(record)
-        self._prune_finished()
+            if record.conn is not None:
+                await self._close_channel(record, terminal=True)
 
     async def _best_effort(self, to: str, message: local_pb2.FileMessage) -> None:
         try:
@@ -583,20 +729,6 @@ class Engine:
             raise
         except BaseException as exc:
             self._logger.warning("closing message could not be sent: %s", exc)
-
-    async def _completed_when_published(self, record: _Transfer) -> None:
-        """Finish a publication within the closing bound and send `completed`."""
-        if record.state is not TransferState.COMPLETED:
-            await _wait_for(record.finished_event.wait(), CLOSE_TIMEOUT)
-        if record.state is not TransferState.COMPLETED:
-            return
-        message = local_pb2.FileMessage(
-            offer_id=record.offer_id,
-            result=local_pb2.FileResult(
-                outcome="completed", reason="", bytes=record.bytes
-            ),
-        )
-        await self._best_effort(record.peer, message)
 
     def _lifetime(self) -> float:
         return self._policy.offer_lifetime if self._policy is not None else 30.0
@@ -609,15 +741,20 @@ class Engine:
 
         The bound makes a task that a test never wakes fail rather than hang.
         """
-        while self._tasks:
-            _done, pending = await asyncio.wait(list(self._tasks), timeout=timeout)
-            if pending:
+        while True:
+            pending = set(self._tasks) | set(self._cleanups) | set(self._answer_sends)
+            if not pending:
+                return
+            _done, still = await asyncio.wait(list(pending), timeout=timeout)
+            if still:
                 raise AssertionError("the engine did not settle")
 
     # -- delivery handling --------------------------------------------------
 
     async def handle_delivery(self, delivery: local_pb2.Delivery) -> SendAnswer:
         """Act on one file delivery; the returned coroutine sends any answer."""
+        if self._closed:
+            return _noop
         message = delivery.file
         if message.HasField("offer"):
             return await self._handle_offer(delivery, message)
@@ -708,12 +845,6 @@ class Engine:
         finally:
             directory.close()
             await self._flush(reports)
-        if offer.delivery == _offercheck.DELIVERY_CHANNEL:
-            return self._decline_answer(
-                delivery.sender_unique_address,
-                message.offer_id,
-                "not_supported",
-            )
         if not self._has_file_handler:
             return self._decline_answer(
                 delivery.sender_unique_address,
@@ -753,9 +884,36 @@ class Engine:
         ):
             return _noop
         self._cancel_timer(record)
+        if delivery.sender_unique_address:
+            record.peer = delivery.sender_unique_address
         record.token = bytes(message.accept.token)
+        record.accept_time = _now()
         record.state = TransferState.ACCEPTED
         self._emit(FileEventKind.ACCEPTED, record)
+        if record.delivery == _offercheck.DELIVERY_CHANNEL:
+            record.peer_public_key = bytes(message.accept.key)
+            if (
+                len(record.peer_public_key) != _seal.KEY_BYTES
+                or record.private_key is None
+            ):
+                future = self._start_fail_outgoing(
+                    record, "protocol_error", announce=False
+                )
+                if future is None:
+                    return _noop
+                return self._pending_answer(
+                    record, "failed", "protocol_error", False, future
+                )
+            if record.sender_rules is None:
+                record.sender_rules = _records.Sender(size=record.size)
+
+            async def start_channel() -> None:
+                if not self._channel_live(record):
+                    return
+                self._start_timer(record, self._resume(), self._expire_accepted_channel)
+                self._start_channel(record, sender=True)
+
+            return start_channel
         # Bound the wait for the receiver's answer the same way an accepted
         # transfer is bounded on its own side.
         self._start_timer(record, self._resume(), self._result_timeout)
@@ -768,7 +926,8 @@ class Engine:
             try:
                 await asyncio.to_thread(source.unchanged)
             except _source.SourceChanged:
-                await self._fail_outgoing(record, "source_changed")
+                future = self._start_fail_outgoing(record, "source_changed")
+                await self._await_cleanup(future)
                 return
             content = local_pb2.FileMessage(
                 offer_id=record.offer_id,
@@ -802,12 +961,10 @@ class Engine:
             return _noop
         if not _offercheck.check_reply(message):
             return _noop
-        record.state = TransferState.DECLINED
-        record.reason = message.decline.reason
-        record.decline_note = message.decline.note
-        self._cancel_timer(record)
-        self._close_source(record)
-        self._emit(FileEventKind.DECLINED, record)
+        future = self._start_declined(
+            record, message.decline.reason, message.decline.note
+        )
+        await self._await_cleanup(future)
         return _noop
 
     async def _handle_content(self, message: local_pb2.FileMessage) -> SendAnswer:
@@ -821,21 +978,29 @@ class Engine:
             return await self._terminal_content_answer(record, token, raw)
         if record.part is None or not hmac.compare_digest(record.token, token):
             self._cancel_timer(record)
-            await self._fail_incoming(
-                record, "token_rejected", local_pb2.AUDIT_EVENT_KIND_FILE_TOKEN_REJECTED
+            future = self._start_fail_incoming(
+                record,
+                "token_rejected",
+                local_pb2.AUDIT_EVENT_KIND_FILE_TOKEN_REJECTED,
             )
-            return self._result_answer(record, "failed", "token_rejected", True)
+            if future is None:
+                return _noop
+            return self._pending_answer(
+                record, "failed", "token_rejected", True, future
+            )
         if len(raw) != record.size:
-            await self._fail_incoming(
+            future = self._start_fail_incoming(
                 record,
                 "size_mismatch",
                 local_pb2.AUDIT_EVENT_KIND_FILE_CONTENT_MISMATCH,
             )
-            return self._result_answer(record, "failed", "size_mismatch", True)
+            if future is None:
+                return _noop
+            return self._pending_answer(record, "failed", "size_mismatch", True, future)
         published: str | None = None
         error: BaseException | None = None
-        ended = False
         terminal_recheck = False
+        completed: asyncio.Future[None] | None = None
         async with record.write_lock:
             if record.state in _TERMINAL or record.part is None:
                 terminal_recheck = True
@@ -846,9 +1011,11 @@ class Engine:
                 self._start_timer(record, self._resume(), self._transfer_timeout)
                 try:
                     if record.part.verified < record.size:
-                        await self._run_thread(record.part.write_at, 0, raw)
+                        await self._run_thread(
+                            _locked, record.op_lock, record.part.write_at, 0, raw
+                        )
                     if record.state is not TransferState.TRANSFERRING or self._closed:
-                        ended = True
+                        pass
                     else:
                         # Publication, once begun, is the transfer's outcome.
                         record.publishing = True
@@ -858,6 +1025,9 @@ class Engine:
                             on_cancel=lambda path: self._finalize_published(
                                 record, path
                             ),
+                        )
+                        completed = self._start_complete_received(
+                            record, published, announce=False
                         )
                 except _part.SizeMismatch as exc:
                     error = exc
@@ -870,20 +1040,12 @@ class Engine:
                     record.publishing = False
         if terminal_recheck:
             return await self._terminal_content_answer(record, token, raw)
-        if published is not None and (
-            record.state is not TransferState.TRANSFERRING or self._closed
-        ):
-            # The file was published; that outcome stands even though the agent
-            # closed or an ending arrived while the bytes were being published.
-            self._finalize_published(record, published)
-            return _noop
-        if ended or record.state is not TransferState.TRANSFERRING:
-            # An ending arrived while the write ran; drop the part.
-            await self._release(record, force=True)
+        if completed is not None:
+            return self._pending_answer(record, "completed", "", False, completed)
+        if record.state is not TransferState.TRANSFERRING:
+            # An ending arrived while the write ran; its cleanup drops the part.
             return _noop
         if error is not None:
-            # A publication that failed ends here even while the agent closes;
-            # _fail_incoming sets the terminal state and finished_event.
             if isinstance(error, _part.SizeMismatch):
                 reason = "size_mismatch"
                 audit: int | None = local_pb2.AUDIT_EVENT_KIND_FILE_CONTENT_MISMATCH
@@ -896,24 +1058,10 @@ class Engine:
                 reason = _write_reason(error)
                 audit = None
                 security = False
-            await self._fail_incoming(record, reason, audit)
-            if self._closed:
+            future = self._start_fail_incoming(record, reason, audit)
+            if future is None:
                 return _noop
-            return self._result_answer(record, "failed", reason, security)
-        if self._closed:
-            await self._release(record, force=True)
-            return _noop
-        if published is not None:
-            record.part = None
-            self._cancel_timer(record)
-            record.state = TransferState.COMPLETED
-            record.bytes = record.size
-            record.local_path = published
-            record.completed_result = ("completed", "", False)
-            await self._release(record)
-            self._emit(FileEventKind.RECEIVED, record)
-            return self._result_answer(record, "completed", "", False)
-        await self._release(record, force=True)
+            return self._pending_answer(record, "failed", reason, security, future)
         return _noop
 
     async def _terminal_content_answer(
@@ -935,22 +1083,7 @@ class Engine:
 
     def _finalize_published(self, record: _Transfer, path: str) -> None:
         """Complete a transfer whose publication finished while being cancelled."""
-        record.part = None
-        record.bytes = record.size
-        record.local_path = path
-        record.completed_result = ("completed", "", False)
-        record.state = TransferState.COMPLETED
-        self._cancel_timer(record)
-        directory = record.directory
-        record.directory = None
-        if directory is not None:
-            try:
-                directory.close()
-            except OSError:
-                pass
-        self._emit(FileEventKind.RECEIVED, record)
-        if not self._closed:
-            self._spawn(self._notify_result(record, "completed", "", False))
+        self._start_complete_received(record, path)
 
     async def _handle_result(self, message: local_pb2.FileMessage) -> SendAnswer:
         record = self._transfers.get(message.offer_id)
@@ -958,27 +1091,39 @@ class Engine:
             return _noop
         if not _offercheck.check_reply(message):
             return _noop
-        self._cancel_timer(record)
         result = message.result
+        future: asyncio.Future[None] | None = None
         if result.outcome == "completed":
-            record.state = TransferState.COMPLETED
-            record.bytes = int(result.bytes) or record.size
-            await self._release(record)
-            self._close_source(record)
-            self._emit(FileEventKind.COMPLETED, record)
+            if record.incoming:
+                return _noop
+            if self._claim_end(record, TransferState.COMPLETED, ""):
+                record.bytes = int(result.bytes) or record.size
+                steps = self._cleanup_steps(record, event=FileEventKind.COMPLETED)
+                future = self._start_cleanup(record, steps)
         elif result.outcome == "failed":
-            record.state = TransferState.FAILED
-            record.reason = result.reason
-            record.security_warning = result.reason in _SECURITY
-            await self._release(record)
-            self._close_source(record)
-            self._emit(FileEventKind.FAILED, record)
+            if self._claim_end(
+                record,
+                TransferState.FAILED,
+                result.reason,
+                security=result.reason in _SECURITY,
+            ):
+                steps = self._cleanup_steps(record, event=FileEventKind.FAILED)
+                future = self._start_cleanup(record, steps)
         elif result.outcome == "cancelled":
-            await self._end_local(record, TransferState.CANCELLED, "cancelled")
-            self._emit(FileEventKind.CANCELLED, record)
+            future = self._start_local_end(
+                record,
+                TransferState.CANCELLED,
+                "cancelled",
+                event=FileEventKind.CANCELLED,
+            )
         elif result.outcome == "expired":
-            await self._end_local(record, TransferState.EXPIRED, "expired")
-            self._emit(FileEventKind.EXPIRED, record)
+            future = self._start_local_end(
+                record,
+                TransferState.EXPIRED,
+                "expired",
+                event=FileEventKind.EXPIRED,
+            )
+        await self._await_cleanup(future)
         return _noop
 
     # -- transitions --------------------------------------------------------
@@ -987,24 +1132,66 @@ class Engine:
         source = record.source
         if source is None:
             return
+
+        aborted = threading.Event()
+
+        def hash_and_offer() -> local_pb2.FileOffer:
+            try:
+                source.hash()
+                return source.offer()
+            finally:
+                if aborted.is_set():
+                    if record.source is source:
+                        record.source = None
+                    try:
+                        source.close()
+                    except OSError:
+                        pass
+                    if record.hash_worker is worker:
+                        record.hash_worker = None
+
+        worker: asyncio.Future[Any] = asyncio.ensure_future(
+            asyncio.to_thread(hash_and_offer)
+        )
+        record.hash_worker = worker
+
+        def source_done(finished: asyncio.Future[Any]) -> None:
+            if finished.cancelled():
+                aborted.set()
+                return
+            if record.hash_worker is worker:
+                record.hash_worker = None
+            finished.exception()
+            if self._closed or record.state in _TERMINAL:
+                if record.source is source:
+                    record.source = None
+                try:
+                    source.close()
+                except OSError:
+                    pass
+
+        worker.add_done_callback(source_done)
         try:
-            await self._run_thread(source.hash)
-            offer = await self._run_thread(source.offer)
+            offer = await asyncio.shield(worker)
         except asyncio.CancelledError:
             raise
         except _source.SourceChanged as exc:
-            await self._fail_outgoing(record, "source_changed")
+            self._start_fail_outgoing(record, "source_changed")
             self._logger.warning("file source changed: %s", exc)
             return
         except BaseException as exc:
-            record.state = TransferState.FAILED
-            record.reason = "connection_lost"
-            self._close_source(record)
-            self._emit(FileEventKind.FAILED, record)
+            self._start_fail_incoming(record, "connection_lost", None)
             self._logger.warning("file could not be hashed: %s", exc)
+            return
+        if self._closed or record.state in _TERMINAL:
             return
         offer.expires_in_ms = int(policy.offer_lifetime * 1000)
         record.expires_text = _expiry_text(policy.offer_lifetime)
+        if record.delivery == _offercheck.DELIVERY_CHANNEL:
+            key = _seal.EphemeralKey.generate()
+            record.private_key = key
+            record.sender_rules = _records.Sender(size=offer.size)
+            offer.key = key.public_bytes
         record.offer = offer
         record.name = offer.name
         record.sha256 = offer.sha256
@@ -1056,9 +1243,12 @@ class Engine:
         kind: str,
         deadline: float,
         first_sleep: bool = False,
+        on_sent: Callable[[], None] | None = None,
     ) -> bool:
         delay = RESEND_BASE
         while True:
+            if self._closed:
+                return False
             if kind == "offer" and record.state is not TransferState.OFFERED:
                 # The transfer was accepted or ended while the offer was being
                 # resent; stop resending it.  Answers keep resending: a result
@@ -1070,17 +1260,19 @@ class Engine:
             if first_sleep:
                 first_sleep = False
                 if _now() + delay > deadline:
-                    await self._give_up(record, kind)
+                    self._give_up(record, kind)
                     return False
                 await _sleep(delay)
             error = await self._attempt(record, message, message_id)
             if error is None:
+                if on_sent is not None:
+                    on_sent()
                 return True
             if not _retryable(error):
-                await self._definite(record, error, kind)
+                self._definite(record, error, kind)
                 return False
             if _now() + delay > deadline:
-                await self._give_up(record, kind)
+                self._give_up(record, kind)
                 return False
             await _sleep(delay)
             delay = min(delay * 2, RESEND_CAP)
@@ -1094,10 +1286,13 @@ class Engine:
         kind: str,
         deadline: float,
         timeout: float | None = None,
-    ) -> None:
+        on_sent: Callable[[], None] | None = None,
+    ) -> asyncio.Future[None] | None:
         error = await self._attempt(record, message, message_id, timeout=timeout)
         if error is None:
-            return
+            if on_sent is not None:
+                on_sent()
+            return None
         if _retryable(error):
             self._spawn(
                 self._deliver(
@@ -1107,10 +1302,11 @@ class Engine:
                     kind=kind,
                     deadline=deadline,
                     first_sleep=True,
+                    on_sent=on_sent,
                 )
             )
-            return
-        await self._definite(record, error, kind)
+            return None
+        return self._definite(record, error, kind)
 
     async def _resend_best_effort(
         self,
@@ -1135,71 +1331,40 @@ class Engine:
                     return
             delay = min(delay * 2, RESEND_CAP)
 
-    async def _definite(
+    def _definite(
         self, record: _Transfer, error: BaseException, kind: str
-    ) -> None:
+    ) -> asyncio.Future[None] | None:
         if record.state in _TERMINAL:
-            return
+            return None
         if kind == "offer" and isinstance(error, BusyError):
-            self._cancel_timer(record)
-            record.state = TransferState.DECLINED
-            record.reason = "busy"
-            self._close_source(record)
-            self._emit(FileEventKind.DECLINED, record)
-            return
+            return self._start_declined(record, "busy")
         if kind in ("offer", "accept", "decision"):
-            await self._expire_local(record)
-            return
-        await self._fail_outgoing(record, "connection_lost")
+            return self._start_expire(record)
+        return self._start_fail_outgoing(record, "connection_lost")
 
-    async def _give_up(self, record: _Transfer, kind: str) -> None:
+    def _give_up(self, record: _Transfer, kind: str) -> asyncio.Future[None] | None:
         if record.state in _TERMINAL:
-            return
+            return None
         if kind in ("offer", "accept", "decision"):
-            await self._expire_local(record)
-            return
-        await self._fail_outgoing(record, "connection_lost")
-
-    async def _expire_local(self, record: _Transfer, *, tell: bool = False) -> None:
-        """End the transfer expired, deleting its part file and closing the source."""
-        if record.state in _TERMINAL or record.publishing:
-            return
-        self._cancel_timer(record)
-        record.pending_decision = ""
-        # Claim the terminal state before the worker cleanup, so a content that
-        # arrives while the part is being deleted sees the ending, not a gap.
-        record.state = TransferState.EXPIRED
-        record.reason = "expired"
-        record.security_warning = False
-        await self._release(record)
-        self._close_source(record)
-        self._emit(FileEventKind.EXPIRED, record)
-        if tell:
-            await self._notify_result(record, "expired", "expired", False)
+            return self._start_expire(record)
+        return self._start_fail_outgoing(record, "connection_lost")
 
     async def _expire_offer(self, record: _Transfer) -> None:
         if record.state is not TransferState.OFFERED or record.pending_decision:
             return
-        incoming = record.incoming
-        await self._expire_local(record)
-        if incoming:
-            decline = local_pb2.FileMessage(
-                offer_id=record.offer_id,
-                decline=local_pb2.FileDecline(reason="expired"),
-            )
-            await self._best_effort(record.peer, decline)
+        self._start_expire(record, decline=record.incoming)
 
     async def _expire_token(self, record: _Transfer) -> None:
         if record.state is TransferState.ACCEPTED:
-            await self._expire_local(record, tell=True)
+            self._start_expire(record, tell=True)
 
     async def _result_timeout(self, record: _Transfer) -> None:
         if record.state in (TransferState.ACCEPTED, TransferState.TRANSFERRING):
-            await self._fail_outgoing(record, "connection_lost")
+            self._start_fail_outgoing(record, "connection_lost")
 
     async def _transfer_timeout(self, record: _Transfer) -> None:
         if record.state is TransferState.TRANSFERRING:
-            await self._fail_incoming(record, "connection_lost", None)
+            self._start_fail_incoming(record, "connection_lost", None)
 
     def _start_timer(
         self,
@@ -1227,25 +1392,394 @@ class Engine:
             record.timer.cancel()
             record.timer = None
 
-    async def _fail_outgoing(self, record: _Transfer, reason: str) -> None:
+    def _claim_end(
+        self,
+        record: _Transfer,
+        state: TransferState,
+        reason: str,
+        *,
+        security: bool = False,
+    ) -> bool:
+        """Claim a transfer's end in one synchronous step.
+
+        The first caller wins; every later path re-checks and returns False.
+        """
+        if record.publishing or record.state in _TERMINAL:
+            return False
+        record.state = state
+        record.reason = reason
+        record.security_warning = security
+        record.life_event.set()
+        return True
+
+    def _claim_completed(self, record: _Transfer) -> bool:
+        """Claim a completed publication, which began while publishing."""
+        if record.state in _TERMINAL or record.cleanup_done is not None:
+            return False
+        record.publishing = False
+        record.state = TransferState.COMPLETED
+        record.reason = ""
+        record.security_warning = False
+        record.life_event.set()
+        return True
+
+    def _claim_state(self, record: _Transfer, state: TransferState) -> bool:
+        if record.publishing or record.state in _TERMINAL:
+            return False
+        record.state = state
+        return True
+
+    def _track(self, task: asyncio.Task[Any]) -> asyncio.Task[Any]:
+        """Keep a watcher or stream task so closing cancels and awaits it."""
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return task
+
+    async def _await_cleanup(self, future: asyncio.Future[None] | None) -> bool:
+        """Wait for a transfer's cleanup; only this caller's cancellation ends
+        this wait early, and a cleanup cancelled by close resolves the future."""
+        if future is None:
+            return False
+        await asyncio.shield(future)
+        return True
+
+    def _may_announce(self, allow_when_closing: bool = False) -> bool:
+        return self._announcing
+
+    def _pending_answer(
+        self,
+        record: _Transfer,
+        outcome: str,
+        reason: str,
+        security: bool,
+        cleanup: asyncio.Future[None] | None,
+    ) -> SendAnswer:
+        """Answer a file message after its delivery report, unless close takes
+        the result over within its closing bound."""
+        pending = _PendingAnswer(
+            outcome=outcome,
+            reason=reason,
+            security=security,
+            message_id=str(uuid.uuid4()),
+            cleanup=cleanup,
+            done=asyncio.get_running_loop().create_future(),
+        )
+        record.pending_answer = pending
+
+        async def send() -> None:
+            self._answer_task(record, pending)
+            await self._await_cleanup(pending.done)
+
+        return send
+
+    def _answer_task(
+        self, record: _Transfer, pending: _PendingAnswer
+    ) -> asyncio.Task[None] | None:
+        if pending.task is not None:
+            return pending.task
+        if pending.done.done():
+            return None
+        task: asyncio.Task[None] = asyncio.get_running_loop().create_task(
+            self._send_pending_answer(record, pending)
+        )
+        pending.task = task
+        self._answer_sends.add(task)
+
+        def finished(done_task: asyncio.Task[None]) -> None:
+            self._answer_sends.discard(done_task)
+            if not done_task.cancelled():
+                done_task.exception()
+            if not pending.done.done():
+                pending.done.set_result(None)
+
+        task.add_done_callback(finished)
+        return task
+
+    async def _send_pending_answer(
+        self, record: _Transfer, pending: _PendingAnswer
+    ) -> None:
+        try:
+            await self._await_cleanup(pending.cleanup)
+            if not self._may_announce():
+                return
+            message = local_pb2.FileMessage(
+                offer_id=record.offer_id,
+                result=local_pb2.FileResult(
+                    outcome=pending.outcome,
+                    reason=pending.reason,
+                    bytes=record.bytes,
+                    security_warning=pending.security,
+                ),
+            )
+            if self._closed:
+                await self._best_effort(record.peer, message)
+            else:
+                await self._send_now_or_resend(
+                    record,
+                    message,
+                    pending.message_id,
+                    kind="result",
+                    deadline=_now() + self._resume(),
+                )
+        finally:
+            if not pending.done.done():
+                pending.done.set_result(None)
+
+    def _start_cleanup(
+        self,
+        record: _Transfer,
+        steps: Callable[[], Awaitable[None]],
+    ) -> asyncio.Future[None]:
+        """Start the transfer's one engine-owned cleanup task."""
+        future: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        record.cleanup_done = future
+
+        async def run() -> None:
+            try:
+                await steps()
+            except asyncio.CancelledError:
+                raise
+            except BaseException as exc:
+                self._logger.warning("file transfer cleanup failed: %s", exc)
+            finally:
+                if not future.done():
+                    future.set_result(None)
+
+        task: asyncio.Task[None] = asyncio.get_running_loop().create_task(run())
+        self._cleanups.add(task)
+
+        def done(finished: asyncio.Task[None]) -> None:
+            self._cleanups.discard(finished)
+            if not finished.cancelled():
+                finished.exception()
+            if not future.done():
+                future.set_result(None)
+
+        task.add_done_callback(done)
+        return future
+
+    def _cleanup_steps(
+        self,
+        record: _Transfer,
+        *,
+        event: FileEventKind | None,
+        result: tuple[str, str, bool] | None = None,
+        decline: tuple[str, str] | None = None,
+        audit: int | None = None,
+        force_release: bool = False,
+        close_source: bool = True,
+        send_when_closing: bool = False,
+        best_effort: bool = False,
+        reset_decision: bool = False,
+        result_deadline: float | None = None,
+        pre: Callable[[], Awaitable[None]] | None = None,
+    ) -> Callable[[], Awaitable[None]]:
+        """Build the cleanup steps shared by the ending paths."""
+
+        async def steps() -> None:
+            try:
+                if reset_decision:
+                    record.pending_decision = ""
+                if pre is not None:
+                    await pre()
+                self._cancel_timer(record)
+                await self._close_channel(record, terminal=True)
+                await self._release(record, force=force_release)
+                if close_source:
+                    await self._close_source(record)
+                if audit is not None:
+                    await self._audit(audit, record.offer_id)
+                if result is not None and self._may_announce(send_when_closing):
+                    outcome, reason, security = result
+                    if best_effort:
+                        await self._send_result_best_effort(
+                            record, outcome, reason, security
+                        )
+                    else:
+                        await self._notify_result(
+                            record,
+                            outcome,
+                            reason,
+                            security,
+                            timeout=self._remaining(result_deadline),
+                        )
+                if decline is not None and self._may_announce(send_when_closing):
+                    await self._send_decline_best_effort(record, decline[0], decline[1])
+            finally:
+                try:
+                    await self._close_channel(record, terminal=True)
+                    await self._release(record, force=force_release)
+                    if close_source:
+                        await self._close_source(record)
+                finally:
+                    if event is not None:
+                        self._emit_terminal(event, record)
+
+        return steps
+
+    def _start_expire(
+        self, record: _Transfer, *, tell: bool = False, decline: bool = False
+    ) -> asyncio.Future[None] | None:
+        if not self._claim_end(record, TransferState.EXPIRED, "expired"):
+            return None
+        steps = self._cleanup_steps(
+            record,
+            event=FileEventKind.EXPIRED,
+            result=("expired", "expired", False) if tell else None,
+            decline=("expired", "") if decline else None,
+            reset_decision=True,
+        )
+        return self._start_cleanup(record, steps)
+
+    def _start_fail_outgoing(
+        self, record: _Transfer, reason: str, *, announce: bool = True
+    ) -> asyncio.Future[None] | None:
+        was_active = record.state in _ACTIVE
+        if not self._claim_end(
+            record, TransferState.FAILED, reason, security=reason in _SECURITY
+        ):
+            return None
+        steps = self._cleanup_steps(
+            record,
+            event=FileEventKind.FAILED,
+            result=("failed", reason, False) if was_active and announce else None,
+        )
+        return self._start_cleanup(record, steps)
+
+    def _start_fail_incoming(
+        self,
+        record: _Transfer,
+        reason: str,
+        audit_kind: int | None = None,
+        *,
+        security: bool | None = None,
+        result: tuple[str, str, bool] | None = None,
+        best_effort: bool = False,
+        pre: Callable[[], Awaitable[None]] | None = None,
+    ) -> asyncio.Future[None] | None:
+        is_security = reason in _SECURITY if security is None else security
+        if not self._claim_end(
+            record, TransferState.FAILED, reason, security=is_security
+        ):
+            return None
+        steps = self._cleanup_steps(
+            record,
+            event=FileEventKind.FAILED,
+            result=result,
+            audit=audit_kind,
+            best_effort=best_effort,
+            pre=pre,
+        )
+        return self._start_cleanup(record, steps)
+
+    def _start_local_end(
+        self,
+        record: _Transfer,
+        state: TransferState,
+        reason: str,
+        *,
+        event: FileEventKind | None = None,
+        result: tuple[str, str, bool] | None = None,
+        best_effort: bool = False,
+        send_when_closing: bool = False,
+        result_deadline: float | None = None,
+    ) -> asyncio.Future[None] | None:
+        if not self._claim_end(record, state, reason):
+            return None
+        steps = self._cleanup_steps(
+            record,
+            event=event,
+            result=result,
+            best_effort=best_effort,
+            send_when_closing=send_when_closing,
+            result_deadline=result_deadline,
+        )
+        return self._start_cleanup(record, steps)
+
+    def _start_declined(
+        self, record: _Transfer, reason: str, note: str = ""
+    ) -> asyncio.Future[None] | None:
+        if not self._claim_end(record, TransferState.DECLINED, reason):
+            return None
+        record.pending_decision = ""
+        record.decline_note = note
+        steps = self._cleanup_steps(
+            record, event=FileEventKind.DECLINED, reset_decision=True
+        )
+        return self._start_cleanup(record, steps)
+
+    def _start_abort_end(
+        self, record: _Transfer, reason: str
+    ) -> asyncio.Future[None] | None:
+        if not self._claim_end(
+            record, TransferState.FAILED, reason, security=reason in _SECURITY
+        ):
+            return None
+        steps = self._cleanup_steps(
+            record, event=FileEventKind.FAILED, force_release=True
+        )
+        return self._start_cleanup(record, steps)
+
+    def _start_complete_received(
+        self, record: _Transfer, path: str, *, announce: bool = True
+    ) -> asyncio.Future[None] | None:
+        if not self._claim_completed(record):
+            return None
+        record.part = None
+        record.bytes = record.size
+        record.local_path = path
+        record.completed_result = ("completed", "", False)
+        steps = self._cleanup_steps(
+            record,
+            event=FileEventKind.RECEIVED,
+            result=("completed", "", False) if announce else None,
+            send_when_closing=True,
+        )
+        return self._start_cleanup(record, steps)
+
+    def _start_close_record(self, record: _Transfer) -> None:
+        """End a transfer the closing engine still holds."""
+        if record.cleanup_done is not None or record.publishing:
+            return
+        if record.state is TransferState.HASHING:
+            if self._claim_end(record, TransferState.CANCELLED, "cancelled"):
+                steps = self._cleanup_steps(record, event=FileEventKind.CANCELLED)
+                self._start_cleanup(record, steps)
+            return
         if record.state in _TERMINAL:
             return
-        was_active = record.state in (
-            TransferState.OFFERED,
-            TransferState.ACCEPTED,
-            TransferState.TRANSFERRING,
+        if record.incoming and record.state is TransferState.OFFERED:
+            if not self._claim_end(record, TransferState.DECLINED, "receiver_gone"):
+                return
+            record.pending_decision = ""
+            steps = self._cleanup_steps(
+                record,
+                event=FileEventKind.DECLINED,
+                decline=("receiver_gone", ""),
+                send_when_closing=True,
+                reset_decision=True,
+            )
+            self._start_cleanup(record, steps)
+            return
+        if not self._claim_end(record, TransferState.CANCELLED, "cancelled"):
+            return
+        steps = self._cleanup_steps(
+            record,
+            event=FileEventKind.CANCELLED,
+            result=("cancelled", "cancelled", False),
+            send_when_closing=True,
+            best_effort=True,
         )
-        record.state = TransferState.FAILED
-        record.reason = reason
-        record.security_warning = reason in _SECURITY
-        await self._release(record)
-        self._close_source(record)
-        self._emit(FileEventKind.FAILED, record)
-        if was_active:
-            await self._notify_result(record, "failed", reason, False)
+        self._start_cleanup(record, steps)
 
     async def _notify_result(
-        self, record: _Transfer, outcome: str, reason: str, security: bool
+        self,
+        record: _Transfer,
+        outcome: str,
+        reason: str,
+        security: bool,
+        *,
+        timeout: float | None = None,
     ) -> None:
         message = local_pb2.FileMessage(
             offer_id=record.offer_id,
@@ -1262,44 +1796,35 @@ class Engine:
             str(uuid.uuid4()),
             kind="result",
             deadline=_now() + self._resume(),
+            timeout=timeout,
         )
 
-    async def _fail_incoming(
-        self,
-        record: _Transfer,
-        reason: str,
-        audit_kind: int | None,
-        *,
-        security: bool | None = None,
+    async def _send_result_best_effort(
+        self, record: _Transfer, outcome: str, reason: str, security: bool
     ) -> None:
-        if record.state in _TERMINAL or record.publishing:
-            return
-        self._cancel_timer(record)
-        # Claim the terminal state before the worker cleanup.
-        record.state = TransferState.FAILED
-        record.reason = reason
-        is_security = reason in _SECURITY if security is None else security
-        record.security_warning = is_security
-        await self._release(record)
-        if audit_kind is not None:
-            await self._audit(audit_kind, record.offer_id)
-        self._emit(FileEventKind.FAILED, record)
+        message = local_pb2.FileMessage(
+            offer_id=record.offer_id,
+            result=local_pb2.FileResult(
+                outcome=outcome,
+                reason=reason,
+                bytes=record.bytes,
+                security_warning=security,
+            ),
+        )
+        await self._best_effort(record.peer, message)
 
-    async def _end_local(
-        self, record: _Transfer, state: TransferState, reason: str
+    async def _send_decline_best_effort(
+        self, record: _Transfer, reason: str, note: str
     ) -> None:
-        if record.publishing:
-            # The file is being published; that outcome stands.
-            return
-        self._cancel_timer(record)
-        record.state = state
-        record.reason = reason
-        await self._release(record)
-        self._close_source(record)
+        message = local_pb2.FileMessage(
+            offer_id=record.offer_id,
+            decline=local_pb2.FileDecline(reason=reason, note=note),
+        )
+        await self._best_effort(record.peer, message)
 
     async def _release(self, record: _Transfer, *, force: bool = False) -> None:
         """Delete the part file and close the directory off the event loop."""
-        if (record.writing or record.publishing) and not force:
+        if record.publishing and not force:
             return
         part = record.part
         directory = record.directory
@@ -1307,14 +1832,15 @@ class Engine:
         record.directory = None
         if part is not None or directory is not None:
             # One worker does both, so a cancellation cannot skip the close.
-            await self._run_thread(_release_resources, part, directory)
+            await self._run_thread(_release_resources, part, directory, record.op_lock)
 
-    @staticmethod
-    def _close_source(record: _Transfer) -> None:
+    async def _close_source(self, record: _Transfer) -> None:
+        if record.hash_worker is not None:
+            return
         source = record.source
         record.source = None
         if source is not None:
-            source.close()
+            await self._run_thread(_locked, record.op_lock, source.close)
 
     def _record_declined(
         self,
@@ -1372,7 +1898,13 @@ class Engine:
         return send
 
     def _result_answer(
-        self, record: _Transfer, outcome: str, reason: str, security: bool
+        self,
+        record: _Transfer,
+        outcome: str,
+        reason: str,
+        security: bool,
+        *,
+        cleanup: asyncio.Future[None] | None = None,
     ) -> SendAnswer:
         message = local_pb2.FileMessage(
             offer_id=record.offer_id,
@@ -1386,6 +1918,9 @@ class Engine:
         message_id = str(uuid.uuid4())
 
         async def send() -> None:
+            await self._await_cleanup(cleanup)
+            if self._closed and not self._announcing:
+                return
             await self._send_now_or_resend(
                 record,
                 message,
@@ -1395,6 +1930,99 @@ class Engine:
             )
 
         return send
+
+    # -- channel transfers --------------------------------------------------
+
+    def _channel_live(self, record: _Transfer) -> bool:
+        """Whether a channel transfer may still open a stream."""
+        return not self._closed and record.state in (
+            TransferState.ACCEPTED,
+            TransferState.TRANSFERRING,
+        )
+
+    async def _channel_wait(self, record: _Transfer, delay: float) -> bool:
+        """Sleep *delay*, returning False when the transfer ended first."""
+        sleep = asyncio.ensure_future(_sleep(delay))
+        life = asyncio.ensure_future(record.life_event.wait())
+        for task in (sleep, life):
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
+        try:
+            done, _ = await asyncio.wait(
+                {sleep, life}, return_when=asyncio.FIRST_COMPLETED
+            )
+        finally:
+            for task in (sleep, life):
+                task.cancel()
+                task.add_done_callback(_discard_task)
+        return sleep in done and life not in done and not self._closed
+
+    async def _close_channel(
+        self, record: _Transfer, *, terminal: bool = False
+    ) -> None:
+        """Drop a channel connection's stream and session.
+
+        A dropped connection keeps the transfer's timers, its key pair and its
+        life; ``terminal`` also ends them.
+        """
+        if terminal:
+            record.life_event.set()
+            current = asyncio.current_task()
+            others = [t for t in record.channel_timers if t is not current]
+            for task in others:
+                task.cancel()
+            if others:
+                await asyncio.gather(*others, return_exceptions=True)
+            record.channel_timers = [t for t in record.channel_timers if t is current]
+        session = record.session
+        record.session = None
+        if session is not None:
+            session.close()
+        if terminal:
+            key = record.private_key
+            record.private_key = None
+            if key is not None:
+                key.close()
+        conn = record.conn
+        if conn is not None:
+            await conn.close()
+            if record.conn is conn:
+                record.conn = None
+
+    def _mark_progress(self, record: _Transfer) -> None:
+        record.progress = _now()
+
+    def _stall_timeout(self) -> float:
+        return self._policy.stall_timeout if self._policy is not None else 120.0
+
+    def _start_channel(self, record: _Transfer, *, sender: bool) -> None:
+        from . import _channel
+
+        if not self._channel_live(record):
+            return
+        if sender:
+            self._spawn(_channel.run_sender(self, record))
+        else:
+            self._spawn(_channel.run_receiver(self, record))
+
+    def _start_channel_failed(self, record: _Transfer, reason: str) -> None:
+        """Claim a channel transfer's lifetime failure and hand off its cleanup."""
+        if not self._channel_live(record) or record.publishing:
+            return
+        if record.incoming:
+            self._start_fail_incoming(
+                record,
+                reason,
+                None,
+                result=("failed", reason, False),
+            )
+        else:
+            self._start_fail_outgoing(record, reason)
+
+    async def _expire_accepted_channel(self, record: _Transfer) -> None:
+        """Expire an accepted channel transfer that never received a Ready."""
+        if record.state is TransferState.ACCEPTED:
+            self._start_expire(record, tell=True)
 
     # -- helpers ------------------------------------------------------------
 
@@ -1418,13 +2046,6 @@ class Engine:
                 f"transfer {record.offer_id} is {word}, not waiting for a decision"
             )
         record.pending_decision = kind
-
-    def _end_declined(self, record: _Transfer, reason: str, note: str) -> None:
-        record.pending_decision = ""
-        record.state = TransferState.DECLINED
-        record.reason = reason
-        record.decline_note = note
-        self._emit(FileEventKind.DECLINED, record)
 
     def _restore_offer_timer(self, record: _Transfer) -> None:
         """Put the offer's expiry back after a decision that never happened."""
@@ -1454,18 +2075,18 @@ class Engine:
                 record.state is not TransferState.OFFERED
                 or record.pending_decision != "decline"
             ):
-                await self._give_up(record, "decision")
+                self._give_up(record, "decision")
                 return
             if _now() + delay > deadline:
-                await self._give_up(record, "decision")
+                self._give_up(record, "decision")
                 return
             await _sleep(delay)
             error = await self._attempt(record, message, message_id)
             if error is None:
-                self._end_declined(record, "declined", note)
+                self._start_declined(record, "declined", note)
                 return
             if not _retryable(error):
-                await self._definite(record, error, "decision")
+                self._definite(record, error, "decision")
                 return
             delay = min(delay * 2, RESEND_CAP)
 
@@ -1542,6 +2163,12 @@ class Engine:
             raise
         except BaseException as exc:
             self._logger.warning("file event report failed: %s", exc)
+
+    def _emit_terminal(self, kind: FileEventKind, record: _Transfer) -> None:
+        if record.terminal_emitted:
+            return
+        record.terminal_emitted = True
+        self._emit(kind, record)
 
     def _emit(self, kind: FileEventKind, record: _Transfer) -> None:
         if record.state in _TERMINAL and record.finished_at is None:
@@ -1675,14 +2302,42 @@ def _sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _discard_task(task: asyncio.Future[Any]) -> None:
+    """Retrieve a task's outcome so a cancelled wait is not reported."""
+    if not task.cancelled():
+        task.exception()
+
+
 def _release_resources(
-    part: _part.Part | None, directory: _recvdir.ReceiveDir | None
+    part: _part.Part | None,
+    directory: _recvdir.ReceiveDir | None,
+    lock: threading.Lock | None = None,
 ) -> None:
-    """Delete a part file and close its directory in one worker call."""
-    if part is not None:
-        part.abort()
-    if directory is not None:
-        directory.close()
+    """Delete a part file and close its directory in one worker call.
+
+    The transfer's operation lock is taken first, so an in-flight read or
+    write finishes before the descriptors close.
+    """
+
+    def release() -> None:
+        if part is not None:
+            part.abort()
+        if directory is not None:
+            directory.close()
+
+    if lock is None:
+        release()
+        return
+    with lock:
+        release()
+
+
+def _locked(
+    lock: threading.Lock, function: Callable[..., Any], *args: Any, **kwargs: Any
+) -> Any:
+    """Run *function* under the transfer's file-operation lock."""
+    with lock:
+        return function(*args, **kwargs)
 
 
 def _receiving_dir_error(directory: str, cause: str) -> InvalidArgumentError:

@@ -998,3 +998,15 @@ def test_close_is_idempotent(tmp_path: Path) -> None:
     )
     source.close()
     source.close()
+
+
+def test_read_block_after_close_is_refused(tmp_path: Path) -> None:
+    file = tmp_path / "channel.bin"
+    file.write_bytes(b"c" * 800_000)
+    source = open_source(
+        policy(), str(file), work_dir=str(tmp_path), note="", report=lambda k, d: None
+    )
+    source.hash()
+    source.close()
+    with pytest.raises(SourceChanged):
+        source.read_block(0, 65536)

@@ -22,10 +22,16 @@ from grpclib.exceptions import GRPCError
 
 from peers._errors import InvalidArgumentError, NotFoundError, QuotaExceededError
 from peers._localpb import local_grpc, local_pb2
-from peers._transfer import _engine, _part, _quota, _recvdir
+from peers._transfer import _engine, _part, _quota, _recvdir, _seal, _source
 from peers._transfer._engine import Engine, _Transfer
 from peers._types import FileEventKind, Transfer, TransferState
-from peers.testing import FakeBroker, Handlers, broker_refusal, file_policy_answer
+from peers.testing import (
+    FakeBroker,
+    Handlers,
+    broker_refusal,
+    file_policy_answer,
+    transfer_splice,
+)
 
 SENDER_FP = "a" * 64
 RECEIVER_FP = "b" * 64
@@ -43,7 +49,9 @@ class FakeClock:
 
     def __init__(self) -> None:
         self.time = 0.0
-        self._sleepers: list[tuple[float, asyncio.Future[None]]] = []
+        self._sleepers: list[
+            tuple[float, asyncio.Future[None], asyncio.Task[Any] | None]
+        ] = []
 
     def now(self) -> float:
         return self.time
@@ -52,15 +60,17 @@ class FakeClock:
         if delay <= 0:
             return
         future: asyncio.Future[None] = asyncio.get_running_loop().create_future()
-        self._sleepers.append((self.time + delay, future))
+        self._sleepers.append((self.time + delay, future, asyncio.current_task()))
         await future
 
     def advance(self, amount: float) -> None:
         self.time += amount
-        ready = [future for deadline, future in self._sleepers if deadline <= self.time]
+        ready = [
+            future for deadline, future, _ in self._sleepers if deadline <= self.time
+        ]
         self._sleepers = [
-            (deadline, future)
-            for deadline, future in self._sleepers
+            (deadline, future, task)
+            for deadline, future, task in self._sleepers
             if deadline > self.time
         ]
         for future in ready:
@@ -71,19 +81,25 @@ class FakeClock:
         """Advance to the earliest pending sleep and wake it."""
         if not self._sleepers:
             return False
-        deadline = min(deadline for deadline, _ in self._sleepers)
+        deadline = min(deadline for deadline, _, _ in self._sleepers)
         if deadline > self.time:
             self.time = deadline
-        ready = [future for deadline, future in self._sleepers if deadline <= self.time]
+        ready = [
+            future for deadline, future, _ in self._sleepers if deadline <= self.time
+        ]
         self._sleepers = [
-            (deadline, future)
-            for deadline, future in self._sleepers
+            (deadline, future, task)
+            for deadline, future, task in self._sleepers
             if deadline > self.time
         ]
         for future in ready:
             if not future.done():
                 future.set_result(None)
         return True
+
+    def deadlines(self) -> list[float]:
+        """The deadlines of the sleeps the clock is waiting on."""
+        return [deadline for deadline, _, _ in self._sleepers]
 
 
 def install_clock(monkeypatch: pytest.MonkeyPatch) -> FakeClock:
@@ -189,6 +205,16 @@ class Harness:
             await self.deliver(self.sent.pop(0))
         raise AssertionError("the harness did not settle")
 
+    async def drive(self, condition: Callable[[], bool], rounds: int = 4000) -> None:
+        """Deliver queued messages until *condition* holds, with live streams."""
+        for index in range(rounds):
+            while self.sent:
+                await self.deliver(self.sent.pop(0))
+            if condition():
+                return
+            await asyncio.sleep(0 if index % 20 else 0.001)
+        raise AssertionError("the transfer did not settle")
+
     @staticmethod
     def kinds(
         events: list[tuple[FileEventKind, Transfer]],
@@ -211,6 +237,7 @@ async def harness(
         Callable[[local_pb2.FileEventRequest], Awaitable[local_pb2.FileEventResponse]]
         | None
     ) = None,
+    transfer: Callable[[Any], Awaitable[None]] | None = None,
 ) -> AsyncIterator[Harness]:
     sent: list[local_pb2.SendRequest] = []
     history: list[local_pb2.SendRequest] = []
@@ -252,6 +279,7 @@ async def harness(
             send=send,
             get_file_policy=answer_policy,
             report_file_event=report,
+            transfer=transfer or transfer_splice(),
         )
     ) as fake:
         sender_channel = grpclib.client.Channel(path=fake.socket_path)
@@ -292,6 +320,13 @@ async def harness(
             await receiver.close()
             sender_channel.close()
             receiver_channel.close()
+
+
+def published_files(directory: str) -> list[Path]:
+    """The published files directly in a receiving directory."""
+    return [
+        entry for entry in Path(directory).iterdir() if entry.name.startswith("peers-")
+    ]
 
 
 def write_file(tmp_path: Path, name: str, content: bytes) -> Path:
@@ -431,9 +466,7 @@ async def test_an_engine_without_a_handler_declines_not_supported(
         assert h.receiver_events == []
 
 
-async def test_an_incoming_channel_offer_is_declined_not_supported(
-    tmp_path: Path,
-) -> None:
+async def test_an_incoming_channel_offer_is_offered(tmp_path: Path) -> None:
     async with harness(tmp_path) as h:
         offer = valid_offer(size=800_000, delivery="channel", key=b"k" * 32)
         offer_id = str(uuid.uuid4())
@@ -443,10 +476,11 @@ async def test_an_incoming_channel_offer_is_declined_not_supported(
         )
         answer = await h.receiver.handle_delivery(h.delivery(request))
         await answer()
-        decline = [r for r in h.history if r.file.HasField("decline")]
-        assert decline[0].file.decline.reason == "not_supported"
-        assert h.receiver.transfers().incoming == []
-        assert h.receiver_events == []
+        assert not [r for r in h.history if r.file.HasField("decline")]
+        incoming = h.receiver.transfers().incoming
+        assert [transfer.offer_id for transfer in incoming] == [offer_id]
+        assert incoming[0].delivery == "channel"
+        assert h.receiver_events[0][0] is FileEventKind.OFFERED
 
 
 async def test_an_invalid_offer_is_declined_invalid_argument(
@@ -560,12 +594,63 @@ async def test_second_accept_and_unknown_ids(tmp_path: Path) -> None:
             await h.sender.cancel_transfer(unknown)
 
 
-async def test_a_file_over_the_inline_limit_is_refused(tmp_path: Path) -> None:
+async def test_a_file_over_the_inline_limit_offers_a_channel(
+    tmp_path: Path,
+) -> None:
     async with harness(tmp_path) as h:
         path = write_file(tmp_path, "big.bin", b"x" * 750_001)
-        with pytest.raises(InvalidArgumentError) as raised:
-            await h.sender.send_file(RECEIVER_ADDR, str(path))
-        assert raised.value.message == "channel delivery is not available yet"
+        offer = await h.sender.send_file(RECEIVER_ADDR, str(path))
+        assert offer.delivery == "channel"
+        assert offer.size == 750_001
+        await h.settle()
+        offers = [r for r in h.history if r.file.HasField("offer")]
+        assert len(offers[0].file.offer.key) == 32
+        assert h.receiver.transfers().incoming[0].state is TransferState.OFFERED
+
+
+async def test_a_channel_file_is_sent_and_received(tmp_path: Path) -> None:
+    size = 750_001
+    async with harness(tmp_path) as h:
+        path = write_file(tmp_path, "big.bin", b"x" * size)
+        offer = await h.sender.send_file(RECEIVER_ADDR, str(path))
+        await h.settle()
+        directory = await h.receiver.accept_file(offer.offer_id)
+        await h.drive(
+            lambda: (
+                h.sender.transfers().outgoing[0].state is TransferState.COMPLETED
+                and h.receiver.transfers().incoming[0].state is TransferState.COMPLETED
+            )
+        )
+        files = published_files(directory)
+        assert len(files) == 1
+        assert files[0].read_bytes() == b"x" * size
+        assert h.receiver.transfers().incoming[0].local_path == str(files[0])
+
+
+async def test_close_during_a_channel_transfer_sends_cancelled(
+    tmp_path: Path,
+) -> None:
+    async with harness(tmp_path) as h:
+        path = write_file(tmp_path, "big.bin", b"x" * 750_001)
+        offer = await h.sender.send_file(RECEIVER_ADDR, str(path))
+        await h.settle()
+        await h.receiver.accept_file(offer.offer_id)
+        while h.sent:
+            await h.deliver(h.sent.pop(0))
+        await until(
+            lambda: h.sender.transfers().outgoing[0].state is TransferState.TRANSFERRING
+        )
+        await asyncio.wait_for(h.sender.close(), 2.0)
+        cancelled = [
+            request
+            for request in h.history
+            if request.file.HasField("result")
+            and request.file.result.outcome == "cancelled"
+        ]
+        assert cancelled
+        await h.drive(
+            lambda: h.receiver.transfers().incoming[0].state is TransferState.CANCELLED
+        )
 
 
 async def test_quota_short_declines_quota(tmp_path: Path) -> None:
@@ -2042,6 +2127,7 @@ async def test_a_cancelled_decline_leaves_the_offer_to_expire(
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
+        block.set()
         assert h.receiver.transfers().incoming[0].state is TransferState.OFFERED
         await pump()
         clock.advance(0.06)
@@ -2296,6 +2382,7 @@ async def test_a_cancel_during_release_closes_the_directory(
         release.set()
         with pytest.raises(asyncio.CancelledError):
             await task
+        await h.receiver.wait_settled()
         assert part_files(str(tmp_path / "received")) == []
         if sys.platform == "linux":
             assert not any(
@@ -2848,3 +2935,745 @@ async def test_a_second_close_waits_for_the_first(
             assert not any(
                 target == str(tmp_path / "received") for target in fd_targets()
             )
+
+
+async def test_a_cancelled_caller_leaves_the_cancel_cleanup_running(
+    tmp_path: Path,
+) -> None:
+    entered = asyncio.Event()
+    gate = asyncio.Event()
+    completed = False
+
+    async def send(request: local_pb2.SendRequest) -> local_pb2.SendResponse:
+        nonlocal completed
+        if (
+            request.file.HasField("result")
+            and request.file.result.outcome == "cancelled"
+        ):
+            entered.set()
+            await gate.wait()
+            completed = True
+        return local_pb2.SendResponse()
+
+    async with harness(tmp_path, send_handler=send) as h:
+        offer_id = await offer_and_accept(h)
+        task = asyncio.create_task(h.receiver.cancel_transfer(offer_id))
+        await until(lambda: entered.is_set())
+        task.cancel()
+        await pump(20)
+        done_before_gate = task.done()
+        # The caller's cancellation reached only the caller; the engine's
+        # cleanup still sends the result and then emits the event.
+        assert not completed
+        assert FileEventKind.CANCELLED not in h.kinds(h.receiver_events)
+        gate.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert done_before_gate
+        await until(lambda: completed)
+        await h.receiver.wait_settled()
+        assert h.receiver.transfers().incoming[0].state is TransferState.CANCELLED
+        assert FileEventKind.CANCELLED in h.kinds(h.receiver_events)
+        assert any(
+            request.file.HasField("result")
+            and request.file.result.outcome == "cancelled"
+            for request in h.history
+        )
+
+
+async def test_an_accept_overtaken_by_a_cancel_releases_its_part(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entered = threading.Event()
+    release = threading.Event()
+    original = _part.create_part
+
+    def blocked(directory: Any, reservation: Any) -> Any:
+        entered.set()
+        release.wait(2)
+        return original(directory, reservation)
+
+    monkeypatch.setattr(_part, "create_part", blocked)
+    async with harness(tmp_path) as h:
+        path = write_file(tmp_path, "report.txt", b"data")
+        await h.sender.send_file(RECEIVER_ADDR, str(path))
+        await h.settle()
+        offer_id = h.receiver.transfers().incoming[0].offer_id
+        task = asyncio.create_task(h.receiver.accept_file(offer_id))
+        await asyncio.to_thread(entered.wait, 2)
+        assert h.receiver.transfers().incoming[0].state is TransferState.OFFERED
+        await h.receiver.cancel_transfer(offer_id)
+        release.set()
+        with pytest.raises(InvalidArgumentError):
+            await task
+        record = h.receiver._transfers[offer_id]
+        assert h.receiver.transfers().incoming[0].state is TransferState.CANCELLED
+        assert record.part is None
+        assert record.directory is None
+        assert part_files(str(tmp_path / "received")) == []
+        if sys.platform == "linux":
+            assert not any(
+                target == str(tmp_path / "received") for target in fd_targets()
+            )
+
+
+async def test_a_decline_overtaken_by_a_cancel_keeps_the_cancel(
+    tmp_path: Path,
+) -> None:
+    entered = asyncio.Event()
+    gate = asyncio.Event()
+
+    async def send(request: local_pb2.SendRequest) -> local_pb2.SendResponse:
+        if request.file.HasField("decline"):
+            entered.set()
+            await gate.wait()
+        return local_pb2.SendResponse()
+
+    async with harness(tmp_path, send_handler=send) as h:
+        path = write_file(tmp_path, "report.txt", b"data")
+        await h.sender.send_file(RECEIVER_ADDR, str(path))
+        await h.settle()
+        offer_id = h.receiver.transfers().incoming[0].offer_id
+        decline = asyncio.create_task(h.receiver.decline_file(offer_id, note="no"))
+        await until(lambda: entered.is_set())
+        await h.receiver.cancel_transfer(offer_id)
+        gate.set()
+        await decline
+        incoming = h.receiver.transfers().incoming[0]
+        assert incoming.state is TransferState.CANCELLED
+        events = h.kinds(h.receiver_events)
+        assert FileEventKind.CANCELLED in events
+        assert FileEventKind.DECLINED not in events
+
+
+def _gate_first_close_channel(
+    monkeypatch: pytest.MonkeyPatch, engine: Engine
+) -> tuple[asyncio.Event, asyncio.Event]:
+    entered = asyncio.Event()
+    gate = asyncio.Event()
+    original = engine._close_channel
+    calls = {"count": 0}
+
+    async def slow_close(*args: Any, **kwargs: Any) -> None:
+        calls["count"] += 1
+        if calls["count"] == 1:
+            entered.set()
+            await gate.wait()
+        await original(*args, **kwargs)
+
+    monkeypatch.setattr(engine, "_close_channel", slow_close)
+    return entered, gate
+
+
+async def test_close_does_not_cancel_the_caller_of_cancel_transfer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = install_clock(monkeypatch)
+    async with harness(tmp_path) as h:
+        offer_id = await offer_and_accept(h)
+        entered, gate = _gate_first_close_channel(monkeypatch, h.receiver)
+        task = asyncio.create_task(h.receiver.cancel_transfer(offer_id))
+        await until(lambda: entered.is_set())
+        record = h.receiver._transfers[offer_id]
+        assert record.cleanup_done is not None
+        close_task = asyncio.create_task(h.receiver.close())
+        await pump(20)
+        clock.advance(_engine.CLOSE_TIMEOUT)
+        await pump(20)
+        gate.set()
+        await asyncio.wait_for(asyncio.gather(task, close_task), 2)
+        assert record.state is TransferState.CANCELLED
+
+
+async def test_close_does_not_cancel_accept_file_awaiting_its_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = install_clock(monkeypatch)
+
+    async def send(request: local_pb2.SendRequest) -> local_pb2.SendResponse:
+        if request.file.HasField("accept"):
+            raise broker_refusal(local_pb2.ERROR_CODE_BUSY, "busy")
+        return local_pb2.SendResponse()
+
+    async with harness(tmp_path, send_handler=send) as h:
+        path = write_file(tmp_path, "report.txt", b"data")
+        await h.sender.send_file(RECEIVER_ADDR, str(path))
+        await h.settle()
+        offer_id = h.receiver.transfers().incoming[0].offer_id
+        entered, gate = _gate_first_close_channel(monkeypatch, h.receiver)
+        task = asyncio.create_task(h.receiver.accept_file(offer_id))
+        await until(lambda: entered.is_set())
+        record = h.receiver._transfers[offer_id]
+        assert record.state is TransferState.EXPIRED
+        assert record.cleanup_done is not None
+        close_task = asyncio.create_task(h.receiver.close())
+        await pump(20)
+        clock.advance(_engine.CLOSE_TIMEOUT)
+        await pump(20)
+        gate.set()
+        directory = await asyncio.wait_for(task, 2)
+        assert directory == str(tmp_path / "received")
+        await asyncio.wait_for(close_task, 2)
+        assert record.state is TransferState.EXPIRED
+
+
+async def test_close_does_not_cancel_decline_file_awaiting_its_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = install_clock(monkeypatch)
+
+    async def send(request: local_pb2.SendRequest) -> local_pb2.SendResponse:
+        if request.file.HasField("decline"):
+            raise broker_refusal(local_pb2.ERROR_CODE_BUSY, "busy")
+        return local_pb2.SendResponse()
+
+    async with harness(tmp_path, send_handler=send) as h:
+        path = write_file(tmp_path, "report.txt", b"data")
+        await h.sender.send_file(RECEIVER_ADDR, str(path))
+        await h.settle()
+        offer_id = h.receiver.transfers().incoming[0].offer_id
+        entered, gate = _gate_first_close_channel(monkeypatch, h.receiver)
+        task = asyncio.create_task(h.receiver.decline_file(offer_id, note="no"))
+        await until(lambda: entered.is_set())
+        record = h.receiver._transfers[offer_id]
+        assert record.state is TransferState.EXPIRED
+        assert record.cleanup_done is not None
+        close_task = asyncio.create_task(h.receiver.close())
+        await pump(20)
+        clock.advance(_engine.CLOSE_TIMEOUT)
+        await pump(20)
+        gate.set()
+        await asyncio.wait_for(task, 2)
+        await asyncio.wait_for(close_task, 2)
+        assert record.state is TransferState.EXPIRED
+
+
+async def test_close_does_not_cancel_the_handler_awaiting_result_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = install_clock(monkeypatch)
+    async with harness(tmp_path) as h:
+        path = write_file(tmp_path, "report.txt", b"data")
+        offer = await h.sender.send_file(RECEIVER_ADDR, str(path))
+        await h.settle()
+        record = h.sender._transfers[offer.offer_id]
+        entered, gate = _gate_first_close_channel(monkeypatch, h.sender)
+        result = local_pb2.FileMessage(
+            offer_id=offer.offer_id,
+            result=local_pb2.FileResult(outcome="cancelled", reason="cancelled"),
+        )
+        request = local_pb2.SendRequest(
+            agent_id=RECEIVER_ID, to_address=SENDER_ADDR, file=result
+        )
+        task = asyncio.create_task(h.sender.handle_delivery(h.delivery(request)))
+        await until(lambda: entered.is_set())
+        assert record.state is TransferState.CANCELLED
+        assert record.cleanup_done is not None
+        close_task = asyncio.create_task(h.sender.close())
+        await pump(20)
+        clock.advance(_engine.CLOSE_TIMEOUT)
+        await pump(20)
+        gate.set()
+        answer = await asyncio.wait_for(task, 2)
+        await answer()
+        await asyncio.wait_for(close_task, 2)
+        assert record.state is TransferState.CANCELLED
+
+
+async def test_an_accept_overtaken_by_a_cancel_closes_its_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entered = threading.Event()
+    release = threading.Event()
+    original = _part.create_part
+    keys: list[Any] = []
+    original_generate = _seal.EphemeralKey.generate
+
+    def blocked(directory: Any, reservation: Any) -> Any:
+        entered.set()
+        release.wait(2)
+        return original(directory, reservation)
+
+    def generate(cls: Any) -> Any:
+        key = original_generate()
+        keys.append(key)
+        return key
+
+    monkeypatch.setattr(_part, "create_part", blocked)
+    monkeypatch.setattr(_seal.EphemeralKey, "generate", classmethod(generate))
+    async with harness(tmp_path) as h:
+        path = write_file(tmp_path, "big.bin", b"x" * 800_000)
+        await h.sender.send_file(RECEIVER_ADDR, str(path))
+        await h.settle()
+        offer_id = h.receiver.transfers().incoming[0].offer_id
+        keys.clear()
+        task = asyncio.create_task(h.receiver.accept_file(offer_id))
+        await asyncio.to_thread(entered.wait, 2)
+        await h.receiver.cancel_transfer(offer_id)
+        release.set()
+        with pytest.raises(InvalidArgumentError):
+            await task
+        assert len(keys) == 1
+        with pytest.raises(_seal.SealError):
+            keys[0].shared_secret(b"k" * 32)
+
+
+@pytest.mark.parametrize(
+    "outcome, reason, state, event",
+    [
+        ("completed", "", TransferState.COMPLETED, FileEventKind.COMPLETED),
+        (
+            "failed",
+            "connection_lost",
+            TransferState.FAILED,
+            FileEventKind.FAILED,
+        ),
+    ],
+)
+async def test_a_result_ends_through_the_engine_cleanup(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: str,
+    reason: str,
+    state: TransferState,
+    event: FileEventKind,
+) -> None:
+    async with harness(tmp_path) as h:
+        path = write_file(tmp_path, "report.txt", b"data")
+        offer = await h.sender.send_file(RECEIVER_ADDR, str(path))
+        await h.settle()
+        record = h.sender._transfers[offer.offer_id]
+        entered, gate = _gate_first_close_channel(monkeypatch, h.sender)
+        result = local_pb2.FileMessage(
+            offer_id=offer.offer_id,
+            result=local_pb2.FileResult(outcome=outcome, reason=reason, bytes=4),
+        )
+        request = local_pb2.SendRequest(
+            agent_id=RECEIVER_ID, to_address=SENDER_ADDR, file=result
+        )
+        task = asyncio.create_task(h.sender.handle_delivery(h.delivery(request)))
+        await until(lambda: entered.is_set())
+        assert record.state is state
+        assert record.cleanup_done is not None
+        assert not record.cleanup_done.done()
+        assert not task.done()
+        gate.set()
+        answer = await asyncio.wait_for(task, 2)
+        await answer()
+        await record.cleanup_done
+        assert event in h.kinds(h.sender_events)
+
+
+async def _accepted_inline_offer(
+    h: Any, tmp_path: Path, content: bytes
+) -> tuple[str, bytes]:
+    path = write_file(tmp_path, "report.txt", content)
+    await h.sender.send_file(RECEIVER_ADDR, str(path))
+    await h.settle()
+    offer_id = h.receiver.transfers().incoming[0].offer_id
+    await h.receiver.accept_file(offer_id)
+    accept = next(r for r in h.history if r.file.HasField("accept"))
+    return offer_id, bytes(accept.file.accept.token)
+
+
+def _content_request(offer_id: str, token: bytes, raw: bytes) -> local_pb2.SendRequest:
+    return local_pb2.SendRequest(
+        agent_id=SENDER_ID,
+        to_address=RECEIVER_ADDR,
+        file=local_pb2.FileMessage(
+            offer_id=offer_id,
+            content=local_pb2.FileContent(
+                token=token,
+                raw=raw,
+                name="report.txt",
+                media_type="text/plain",
+            ),
+        ),
+    )
+
+
+def _receiver_results(h: Any, outcome: str) -> list[local_pb2.SendRequest]:
+    return [
+        request
+        for request in h.history
+        if request.agent_id == RECEIVER_ID
+        and request.file.HasField("result")
+        and request.file.result.outcome == outcome
+    ]
+
+
+async def test_an_inline_completion_result_is_sent_by_the_answer(
+    tmp_path: Path,
+) -> None:
+    async with harness(tmp_path) as h:
+        offer_id, token = await _accepted_inline_offer(h, tmp_path, b"hello")
+        request = _content_request(offer_id, token, b"hello")
+        answer = await h.receiver.handle_delivery(h.delivery(request))
+        await pump(50)
+        assert h.receiver.transfers().incoming[0].state is TransferState.COMPLETED
+        assert _receiver_results(h, "completed") == []
+        await answer()
+        await until(lambda: bool(_receiver_results(h, "completed")))
+        assert FileEventKind.RECEIVED in h.kinds(h.receiver_events)
+
+
+async def test_a_token_rejected_result_is_sent_by_the_answer(
+    tmp_path: Path,
+) -> None:
+    async with harness(tmp_path) as h:
+        offer_id, _token = await _accepted_inline_offer(h, tmp_path, b"hello")
+        request = _content_request(offer_id, b"x" * 32, b"hello")
+        answer = await h.receiver.handle_delivery(h.delivery(request))
+        await pump(50)
+        assert h.receiver.transfers().incoming[0].state is TransferState.FAILED
+        assert _receiver_results(h, "failed") == []
+        await answer()
+        await until(lambda: bool(_receiver_results(h, "failed")))
+        result = _receiver_results(h, "failed")[0].file.result
+        assert result.reason == "token_rejected"
+        assert result.security_warning
+        assert any(
+            report.kind == local_pb2.AUDIT_EVENT_KIND_FILE_TOKEN_REJECTED
+            for report in h.audits
+        )
+
+
+async def test_a_size_mismatch_result_is_sent_by_the_answer(
+    tmp_path: Path,
+) -> None:
+    async with harness(tmp_path) as h:
+        offer_id, token = await _accepted_inline_offer(h, tmp_path, b"hello")
+        request = _content_request(offer_id, token, b"too long")
+        answer = await h.receiver.handle_delivery(h.delivery(request))
+        await pump(50)
+        assert h.receiver.transfers().incoming[0].state is TransferState.FAILED
+        assert _receiver_results(h, "failed") == []
+        await answer()
+        await until(lambda: bool(_receiver_results(h, "failed")))
+        result = _receiver_results(h, "failed")[0].file.result
+        assert result.reason == "size_mismatch"
+        assert result.security_warning
+        assert any(
+            report.kind == local_pb2.AUDIT_EVENT_KIND_FILE_CONTENT_MISMATCH
+            for report in h.audits
+        )
+
+
+@pytest.mark.parametrize(
+    "failure, reason, security",
+    [
+        ("write", "write_failed", False),
+        ("checksum", "checksum_mismatch", True),
+    ],
+)
+async def test_an_inline_failure_result_is_sent_by_the_answer(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: str,
+    reason: str,
+    security: bool,
+) -> None:
+    if failure == "write":
+
+        def fail_write(self: Any, offset: int, data: bytes) -> None:
+            raise _part.WriteFailed("the disk refused the write")
+
+        monkeypatch.setattr(_part.Part, "write_at", fail_write)
+    else:
+
+        def fail_finish(self: Any, sha256: str) -> str:
+            raise _part.ChecksumMismatch("the content differs")
+
+        monkeypatch.setattr(_part.Part, "finish", fail_finish)
+    async with harness(tmp_path) as h:
+        offer_id, token = await _accepted_inline_offer(h, tmp_path, b"hello")
+        request = _content_request(offer_id, token, b"hello")
+        answer = await h.receiver.handle_delivery(h.delivery(request))
+        await pump(50)
+        transfer = h.receiver.transfers().incoming[0]
+        assert transfer.state is TransferState.FAILED
+        assert transfer.reason == reason
+        assert _receiver_results(h, "failed") == []
+        await answer()
+        await until(lambda: bool(_receiver_results(h, "failed")))
+        result = _receiver_results(h, "failed")[0].file.result
+        assert result.reason == reason
+        assert result.security_warning is security
+
+
+async def test_a_bad_accept_key_result_is_sent_by_the_answer(
+    tmp_path: Path,
+) -> None:
+    async with harness(tmp_path) as h:
+        path = write_file(tmp_path, "big.bin", b"x" * 800_000)
+        offer = await h.sender.send_file(RECEIVER_ADDR, str(path))
+        await h.settle()
+        accept = local_pb2.FileMessage(
+            offer_id=offer.offer_id,
+            accept=local_pb2.FileAccept(token=b"t" * 32, key=b"short"),
+        )
+        request = local_pb2.SendRequest(
+            agent_id=RECEIVER_ID, to_address=SENDER_ADDR, file=accept
+        )
+        answer = await h.sender.handle_delivery(h.delivery(request))
+        await pump(50)
+        record = h.sender._transfers[offer.offer_id]
+        assert record.state is TransferState.FAILED
+        assert record.reason == "protocol_error"
+        assert [
+            sent
+            for sent in h.history
+            if sent.agent_id == SENDER_ID and sent.file.HasField("result")
+        ] == []
+        await answer()
+        await until(
+            lambda: any(
+                sent.agent_id == SENDER_ID
+                and sent.file.HasField("result")
+                and sent.file.result.outcome == "failed"
+                and sent.file.result.reason == "protocol_error"
+                for sent in h.history
+            )
+        )
+
+
+async def test_close_claims_a_hashing_transfer_as_cancelled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entered = threading.Event()
+    release = threading.Event()
+    original = _source.Source.hash
+
+    def blocked(self: Any) -> None:
+        entered.set()
+        release.wait(2)
+        original(self)
+
+    monkeypatch.setattr(_source.Source, "hash", blocked)
+    async with harness(tmp_path) as h:
+        path = write_file(tmp_path, "report.txt", b"data")
+        offer = await h.sender.send_file(RECEIVER_ADDR, str(path))
+        await asyncio.to_thread(entered.wait, 2)
+        record = h.sender._transfers[offer.offer_id]
+        assert record.state is TransferState.HASHING
+        close_task = asyncio.create_task(h.sender.close())
+        await pump(20)
+        state: Any = record.state
+        cleanup = record.cleanup_done
+        release.set()
+        await asyncio.wait_for(close_task, 2)
+        assert state is TransferState.CANCELLED
+        assert cleanup is not None
+        final_state: Any = record.state
+        assert final_state is TransferState.CANCELLED
+        assert record.ended is not None
+        assert not [r for r in h.history if r.file.HasField("offer")]
+        assert not [r for r in h.history if r.file.HasField("result")]
+        assert not h.sender._tasks
+        assert not h.sender._cleanups
+        assert not h.sender._timers
+
+
+async def test_deliver_sends_nothing_after_close(tmp_path: Path) -> None:
+    async with harness(tmp_path) as h:
+        await h.sender.close()
+        record = _Transfer(
+            offer_id=str(uuid.uuid4()),
+            peer=RECEIVER_ADDR,
+            incoming=False,
+            state=TransferState.OFFERED,
+            size=4,
+        )
+        message = local_pb2.FileMessage(
+            offer_id=record.offer_id, offer=valid_offer(size=4)
+        )
+        sent = await h.sender._deliver(
+            record,
+            message,
+            "closed-message",
+            kind="offer",
+            deadline=_engine._now() + 10,
+        )
+        assert sent is False
+        assert not [r for r in h.history if r.message_id == "closed-message"]
+
+
+async def test_close_returns_within_bound_while_hashing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entered = threading.Event()
+    release = threading.Event()
+    original = _source.Source.hash
+
+    def blocked(self: Any) -> None:
+        entered.set()
+        release.wait(5)
+        original(self)
+
+    monkeypatch.setattr(_source.Source, "hash", blocked)
+    clock = install_clock(monkeypatch)
+    try:
+        async with harness(tmp_path) as h:
+            path = write_file(tmp_path, "report.txt", b"data")
+            offer = await h.sender.send_file(RECEIVER_ADDR, str(path))
+            await asyncio.to_thread(entered.wait, 2)
+            record = h.sender._transfers[offer.offer_id]
+            close_task = asyncio.create_task(h.sender.close())
+            await pump(20)
+            clock.advance(_engine.CLOSE_TIMEOUT)
+            await pump(20)
+            done = close_task.done()
+            open_during = sys.platform != "linux" or str(path) in fd_targets()
+            release.set()
+            await asyncio.wait_for(close_task, 2)
+            await until(lambda: record.source is None)
+            assert done
+            assert open_during
+            assert record.state is TransferState.CANCELLED
+            if sys.platform == "linux":
+                assert not any(target == str(path) for target in fd_targets())
+    finally:
+        release.set()
+
+
+async def test_close_takes_over_an_unanswered_inline_completion_answer(
+    tmp_path: Path,
+) -> None:
+    async with harness(tmp_path) as h:
+        offer_id, token = await _accepted_inline_offer(h, tmp_path, b"hello")
+        request = _content_request(offer_id, token, b"hello")
+        answer = await h.receiver.handle_delivery(h.delivery(request))
+        assert _receiver_results(h, "completed") == []
+        await h.receiver.close()
+        completed = _receiver_results(h, "completed")
+        assert len(completed) == 1
+        await answer()
+        assert len(_receiver_results(h, "completed")) == 1
+
+
+@pytest.mark.parametrize("mismatch", ["token", "size"])
+async def test_lost_content_claims_send_no_failed_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mismatch: str
+) -> None:
+    entered = threading.Event()
+    release = threading.Event()
+    original = _part.Part.finish
+
+    def blocked(self: _part.Part, sha256: str) -> str:
+        entered.set()
+        release.wait(5)
+        return original(self, sha256)
+
+    monkeypatch.setattr(_part.Part, "finish", blocked)
+    async with harness(tmp_path) as h:
+        offer_id, token = await _accepted_inline_offer(h, tmp_path, b"hello")
+        first = _content_request(offer_id, token, b"hello")
+
+        async def deliver_first() -> None:
+            answer = await h.receiver.handle_delivery(h.delivery(first))
+            await answer()
+
+        task = asyncio.create_task(deliver_first())
+        await asyncio.to_thread(entered.wait, 2)
+        record = h.receiver._transfers[offer_id]
+        assert record.publishing
+        if mismatch == "token":
+            second = _content_request(offer_id, b"x" * 32, b"hello")
+        else:
+            second = _content_request(offer_id, token, b"toolong")
+        answer = await h.receiver.handle_delivery(h.delivery(second))
+        release.set()
+        await task
+        await answer()
+        await h.receiver.wait_settled()
+        assert _receiver_results(h, "failed") == []
+        assert len(_receiver_results(h, "completed")) == 1
+
+
+async def test_cancelling_a_hash_worker_after_close_keeps_the_source_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entered = threading.Event()
+    release = threading.Event()
+    original = _source.Source.hash
+
+    def blocked(self: Any) -> None:
+        entered.set()
+        release.wait(5)
+        original(self)
+
+    monkeypatch.setattr(_source.Source, "hash", blocked)
+    try:
+        async with harness(tmp_path) as h:
+            path = write_file(tmp_path, "report.txt", b"data")
+            offer = await h.sender.send_file(RECEIVER_ADDR, str(path))
+            await asyncio.to_thread(entered.wait, 2)
+            record = h.sender._transfers[offer.offer_id]
+            await asyncio.wait_for(h.sender.close(), 2)
+            worker = record.hash_worker
+            assert worker is not None
+            assert not worker.done()
+            worker.cancel()
+            await pump(50)
+            open_after_cancel = sys.platform != "linux" or str(path) in fd_targets()
+            release.set()
+            await until(lambda: record.source is None)
+            assert open_after_cancel
+            if sys.platform == "linux":
+                assert str(path) not in fd_targets()
+    finally:
+        release.set()
+
+
+async def test_a_channel_accept_answer_starts_no_timer_after_a_cancel(
+    tmp_path: Path,
+) -> None:
+    async with harness(tmp_path) as h:
+        path = write_file(tmp_path, "big.bin", b"x" * 800_000)
+        offer = await h.sender.send_file(RECEIVER_ADDR, str(path))
+        await h.settle()
+        key = _seal.EphemeralKey.generate()
+        accept = local_pb2.FileMessage(
+            offer_id=offer.offer_id,
+            accept=local_pb2.FileAccept(token=b"t" * 32, key=key.public_bytes),
+        )
+        key.close()
+        request = local_pb2.SendRequest(
+            agent_id=RECEIVER_ID, to_address=SENDER_ADDR, file=accept
+        )
+        answer = await h.sender.handle_delivery(h.delivery(request))
+        record = h.sender._transfers[offer.offer_id]
+        await h.sender.cancel_transfer(offer.offer_id)
+        await answer()
+        assert record.state is TransferState.CANCELLED
+        assert record.timer is None
+        assert not h.sender._timers
+
+
+async def test_send_file_rechecks_closing_after_opening_the_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entered = threading.Event()
+    release = threading.Event()
+    original = _source.open_source
+
+    def blocked(*args: Any, **kwargs: Any) -> Any:
+        entered.set()
+        release.wait(5)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(_source, "open_source", blocked)
+    try:
+        async with harness(tmp_path) as h:
+            path = write_file(tmp_path, "report.txt", b"data")
+            task = asyncio.create_task(h.sender.send_file(RECEIVER_ADDR, str(path)))
+            await asyncio.to_thread(entered.wait, 2)
+            await h.sender.close()
+            release.set()
+            with pytest.raises(InvalidArgumentError):
+                await task
+            assert h.sender.transfers().outgoing == []
+            if sys.platform == "linux":
+                assert str(path) not in fd_targets()
+    finally:
+        release.set()

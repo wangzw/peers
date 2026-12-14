@@ -164,6 +164,8 @@ class Part:
 
     def write_at(self, offset: int, data: bytes) -> None:
         """Write *data* at *offset*, allocating the segment it reaches."""
+        if self._closed:
+            raise WriteFailed("the part file is closed")
         if offset + len(data) > self._size:
             raise SizeMismatch(
                 f"the content would end at {offset + len(data)}, "
@@ -180,6 +182,8 @@ class Part:
 
     def finish(self, sha256: str) -> str:
         """Run the end check, sync and publish; return the published path."""
+        if self._closed:
+            raise WriteFailed("the part file is closed")
         if self._verified != self._size:
             raise SizeMismatch(f"the file holds {self._verified} of {self._size} bytes")
         if self._hasher.hexdigest() != sha256:
@@ -284,8 +288,10 @@ class Part:
         if self._closed:
             return
         self._closed = True
+        fd = self._fd
+        self._fd = -1
         try:
-            os.close(self._fd)
+            os.close(fd)
         finally:
             _quota.unregister_inode(self._key, self._device, self._inode)
 

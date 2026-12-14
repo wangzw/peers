@@ -560,3 +560,54 @@ def test_a_locked_part_file_is_kept(tmp_path: Path) -> None:
             child.terminate()
             child.wait(timeout=10)
     directory.close()
+
+
+def test_a_closed_part_refuses_writes_and_finish(
+    tmp_path: Path,
+) -> None:
+    from peers._transfer import _part, _policy, _recvdir
+
+    policy = _policy.Policy(
+        receive_dir=str(tmp_path / "r"),
+        receive_quota_mib=1024,
+        min_free_mib=0,
+        no_write_dirs=[],
+        never_send=[],
+        offer_lifetime=30.0,
+        resume_window=5.0,
+        stall_timeout=2.0,
+    )
+    directory = _recvdir.open_receive_dir(
+        policy, work_dir=str(tmp_path), create=True, report=lambda k, d: None
+    )
+    try:
+        reservation = directory.reserve(4, policy)
+        part = directory.create_part(reservation)
+        part.abort()
+        with pytest.raises(_part.WriteFailed):
+            part.write_at(0, b"x")
+        with pytest.raises(_part.WriteFailed):
+            part.finish("0" * 64)
+    finally:
+        directory.close()
+
+
+def test_a_write_after_abort_does_not_reach_a_reused_descriptor(
+    tmp_path: Path,
+) -> None:
+    directory = opened(tmp_path)
+    part = make_part(directory, 8)
+    old_fd = part._fd
+    part.abort()
+    probes = [open(tmp_path / f"p{i}", "w+b") for i in range(8)]
+    try:
+        assert old_fd in [probe.fileno() for probe in probes]
+        try:
+            part.write_at(0, b"zzzz")
+        except _part.WriteFailed:
+            pass
+        for probe in probes:
+            assert probe.read() == b""
+    finally:
+        for probe in probes:
+            probe.close()
