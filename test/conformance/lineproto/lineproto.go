@@ -41,6 +41,15 @@ type Command struct {
 	Cond        string   `json:"cond,omitempty"`
 	Broker      string   `json:"broker,omitempty"`
 	FilterName  string   `json:"filter_name,omitempty"`
+
+	FileHandler string `json:"file_handler,omitempty"`
+	Path        string `json:"path,omitempty"`
+	Note        string `json:"note,omitempty"`
+	OfferID     string `json:"offer_id,omitempty"`
+	Peer        string `json:"peer,omitempty"`
+	Plan        string `json:"plan,omitempty"`
+	DropAfter   int64  `json:"drop_after,omitempty"`
+	PauseMS     int    `json:"pause_ms,omitempty"`
 }
 
 // Event is one output line. Every event carries "event"; a result carries the
@@ -76,6 +85,39 @@ type Event struct {
 	From      string `json:"from,omitempty"`
 	Text      string `json:"text,omitempty"`
 	Handler   string `json:"handler,omitempty"`
+
+	OfferID         string          `json:"offer_id,omitempty"`
+	Delivery        string          `json:"delivery,omitempty"`
+	Directory       string          `json:"directory,omitempty"`
+	Kind            string          `json:"kind,omitempty"`
+	Peer            string          `json:"peer,omitempty"`
+	Name            string          `json:"name,omitempty"`
+	SHA256          string          `json:"sha256,omitempty"`
+	Size            int64           `json:"size,omitempty"`
+	Bytes           int64           `json:"bytes,omitempty"`
+	State           string          `json:"state,omitempty"`
+	Reason          string          `json:"reason,omitempty"`
+	LocalPath       string          `json:"local_path,omitempty"`
+	SecurityWarning bool            `json:"security_warning,omitempty"`
+	Notice          string          `json:"notice,omitempty"`
+	Incoming        []TransferInfo  `json:"incoming,omitempty"`
+	Outgoing        []TransferInfo  `json:"outgoing,omitempty"`
+	ReadyOffsets    []uint64        `json:"ready_offsets,omitempty"`
+	Result          json.RawMessage `json:"result,omitempty"`
+}
+
+// TransferInfo is one transfer of a transfers result or a file event.
+type TransferInfo struct {
+	OfferID         string `json:"offer_id"`
+	Peer            string `json:"peer"`
+	Name            string `json:"name"`
+	SHA256          string `json:"sha256"`
+	Size            int64  `json:"size"`
+	Bytes           int64  `json:"bytes"`
+	State           string `json:"state"`
+	Reason          string `json:"reason"`
+	LocalPath       string `json:"local_path"`
+	SecurityWarning bool   `json:"security_warning"`
 }
 
 // AgentInfo is one agent of a list_agents result.
@@ -203,6 +245,11 @@ var eventMembers = map[string]bool{
 	"topics": true, "topic": true, "joined": true, "done": true,
 	"self": true, "self_unique": true, "agents": true, "public": true, "results": true,
 	"message_id": true, "from": true, "text": true, "handler": true,
+	"offer_id": true, "delivery": true, "directory": true, "kind": true,
+	"peer": true, "name": true, "sha256": true, "size": true, "bytes": true,
+	"state": true, "reason": true, "local_path": true, "security_warning": true,
+	"notice": true, "incoming": true, "outgoing": true,
+	"ready_offsets": true, "result": true,
 }
 
 // decodeEvent decodes exactly one JSON object and no other value.
