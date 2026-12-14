@@ -14,7 +14,7 @@ import (
 // set and reads it back unchanged.
 func TestCommandNamesRoundTrip(t *testing.T) {
 	commands := []Command{
-		{Cmd: "register", ID: "1", Agent: "b", Name: "worker", StableID: "sid", Status: "idle", Topics: []string{"t1"}, Handler: "accept", HandlerMS: 5, Store: "file", StorePath: "/store.json"},
+		{Cmd: "register", ID: "1", Agent: "b", Name: "worker", StableID: "sid", Status: "idle", Topics: []string{"t1"}, Handler: "accept", HandlerMS: 5, Store: "file", StorePath: "/store.json", FileHandler: "record"},
 		{Cmd: "wait_registered", ID: "2", Agent: "b", TimeoutMS: 100},
 		{Cmd: "state", ID: "3", Agent: "b"},
 		{Cmd: "send", ID: "4", Agent: "b", To: "worker@hostB", Text: "hi", TimeoutMS: 200},
@@ -31,6 +31,12 @@ func TestCommandNamesRoundTrip(t *testing.T) {
 		{Cmd: "client_close", ID: "15"},
 		{Cmd: "check_name", ID: "16", Name: "worker"},
 		{Cmd: "exit", ID: "17"},
+		{Cmd: "send_file", ID: "18", Agent: "b", To: "worker@hostB", Path: "/work/report.txt", Note: "the report", TimeoutMS: 200},
+		{Cmd: "accept_file", ID: "19", Agent: "b", OfferID: "7c1e9a21-4b8d-4c3e-9f2a-6d5b1e0c8a47", TimeoutMS: 200},
+		{Cmd: "decline_file", ID: "20", Agent: "b", OfferID: "7c1e9a21-4b8d-4c3e-9f2a-6d5b1e0c8a47", Note: "no thanks", TimeoutMS: 200},
+		{Cmd: "cancel_transfer", ID: "21", Agent: "b", OfferID: "7c1e9a21-4b8d-4c3e-9f2a-6d5b1e0c8a47", TimeoutMS: 200},
+		{Cmd: "transfers", ID: "22", Agent: "b"},
+		{Cmd: "raw_transfer", ID: "23", Agent: "b", OfferID: "7c1e9a21-4b8d-4c3e-9f2a-6d5b1e0c8a47", Peer: "worker@hostB", Path: "/work/report.txt", Plan: "drop", DropAfter: 4_194_304, PauseMS: 25},
 	}
 	for _, want := range commands {
 		t.Run(want.Cmd, func(t *testing.T) {
@@ -67,6 +73,15 @@ func TestEventNamesRoundTrip(t *testing.T) {
 		{Event: "dropped", Agent: "b", Topic: "t1", Sentinel: "not_found", Error: "e"},
 		{Event: "message", Agent: "b", MessageID: "m", From: "f", Text: "hi", Handler: "accept"},
 		{Event: "fatal", Error: "bad line"},
+		{Event: "result", ID: "18", OK: true, OfferID: "7c1e9a21-4b8d-4c3e-9f2a-6d5b1e0c8a47", Delivery: "channel", Size: 1_048_576, State: "hashing"},
+		{Event: "result", ID: "19", OK: true, Directory: "/work/.peers-received"},
+		{Event: "result", ID: "20", OK: true, Bytes: 1_048_576, ReadyOffsets: []uint64{0, 4_194_304}, Result: json.RawMessage(`{"state":"checksum_mismatch","reason":"checksum_mismatch","security_warning":true}`)},
+		{Event: "result", ID: "22", OK: true, ReadyOffsets: []uint64{0}, Result: json.RawMessage("null")},
+		{Event: "result", ID: "21", OK: true,
+			Incoming: []TransferInfo{{OfferID: "o1", Peer: "p1", Name: "n1", SHA256: "s1", Size: 700, Bytes: 700, State: "completed", Reason: "", LocalPath: "/work/.peers-received/peers-x", SecurityWarning: false}},
+			Outgoing: []TransferInfo{{OfferID: "o2", Peer: "p2", Name: "n2", SHA256: "s2", Size: 900_000, Bytes: 65_536, State: "failed", Reason: "connection_lost", LocalPath: "", SecurityWarning: true}},
+		},
+		{Event: "file", Agent: "b", Kind: "offered", OfferID: "7c1e9a21-4b8d-4c3e-9f2a-6d5b1e0c8a47", Peer: "p", Name: "report.txt", SHA256: "abc", Size: 1_048_576, Bytes: 0, State: "offered", Reason: "note", LocalPath: "/work/x", SecurityWarning: true, Notice: "file transfer: notice"},
 	}
 	for _, want := range events {
 		t.Run(want.Event, func(t *testing.T) {
