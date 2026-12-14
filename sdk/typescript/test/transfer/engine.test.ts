@@ -42,12 +42,14 @@ import { NoSpaceError } from "../../src/transfer/quota.js";
 import { MAX_TIMEOUT_MS } from "../../src/transfer/timers.js";
 import type { Logger } from "../../src/topics.js";
 import { QuotaExceededError } from "../../src/errors.js";
-import { ErrorStatus, FakeBroker, type Call } from "../../src/testing.js";
+import { ErrorStatus, FakeBroker, type Call, type TransferHandler } from "../../src/testing.js";
 
 const FINGERPRINT_A = "a".repeat(64);
 const FINGERPRINT_B = "b".repeat(64);
 const UNIQUE_A = `alice [3f2a1c]@${FINGERPRINT_A}`;
 const UNIQUE_B = `bob [4e5d6c]@${FINGERPRINT_B}`;
+/** The receiver's full unique address as the accept delivery names it. */
+const ACCEPT_UNIQUE = `bob [7a8b9c]@${"c".repeat(64)}`;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 const silent = { debug() {}, warn() {}, error() {} };
@@ -302,6 +304,47 @@ function declineMessage(offerId: string, reason: string): FileMessage {
   });
 }
 
+function acceptMessage(
+  offerId: string,
+  token: Uint8Array,
+  key?: Uint8Array,
+): FileMessage {
+  return create(FileMessageSchema, {
+    offerId,
+    kind: {
+      case: "accept",
+      value: create(FileAcceptSchema, {
+        token: new Uint8Array(token),
+        key: new Uint8Array(key ?? new Uint8Array(0)),
+      }),
+    },
+  });
+}
+
+function fileSendOfKind(broker: FileBroker, from: Harness, kind: string): Call | undefined {
+  return broker.fileSends(from).find(
+    (call) => (call.request as { file?: FileMessage }).file?.kind.case === kind,
+  );
+}
+
+/** A transfer handler that records each TransferOpen's peer and then stops the stream. */
+function recordingTransferOpens(opens: string[]): TransferHandler {
+  return (requests) => {
+    const iterator = requests[Symbol.asyncIterator]();
+    return {
+      [Symbol.asyncIterator]: () => ({
+        next: async () => {
+          const first = await iterator.next();
+          if (!first.done && first.value.msg.case === "open") {
+            opens.push(first.value.msg.value.peerAddress);
+          }
+          throw new ConnectError("the test stopped the stream", ConnectCode.Unavailable);
+        },
+      }),
+    };
+  };
+}
+
 function resultMessage(
   offerId: string,
   outcome: string,
@@ -464,6 +507,78 @@ describe("the file-transfer engine", () => {
       expect(UUID.test(id)).toBe(true);
     }
     expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it("addresses later messages by the accept's sender unique address", async () => {
+    const { broker, work, a } = await setup();
+    broker.dropKind = "content";
+    const offer = await a.engine.sendFile(
+      UNIQUE_B,
+      await sourceFile(work, "accept-address.txt", "abc"),
+    );
+    await waitFor(() => a.events.some((event) => event.kind === "offer_sent"), "the offer");
+    await broker.deliver(a, acceptMessage(offer.offerId, randomBytes(32)), ACCEPT_UNIQUE, true);
+    await waitFor(() => fileSendOfKind(broker, a, "content") !== undefined, "the content");
+    const content = fileSendOfKind(broker, a, "content")!.request as unknown as { toAddress: string };
+    expect(content.toAddress).toBe(ACCEPT_UNIQUE);
+    expect(a.engine.transfers().outgoing[0]?.peer).toBe(ACCEPT_UNIQUE);
+  });
+
+  it("keeps the sendFile address when the accept carries no sender unique address", async () => {
+    const { broker, work, a } = await setup();
+    broker.dropKind = "content";
+    const offer = await a.engine.sendFile(
+      UNIQUE_B,
+      await sourceFile(work, "accept-no-address.txt", "abc"),
+    );
+    await waitFor(() => a.events.some((event) => event.kind === "offer_sent"), "the offer");
+    await broker.deliver(a, acceptMessage(offer.offerId, randomBytes(32)), "", true);
+    await waitFor(() => fileSendOfKind(broker, a, "content") !== undefined, "the content");
+    const content = fileSendOfKind(broker, a, "content")!.request as unknown as { toAddress: string };
+    expect(content.toAddress).toBe(UNIQUE_B);
+    expect(a.engine.transfers().outgoing[0]?.peer).toBe(UNIQUE_B);
+  });
+
+  it("opens the Transfer stream with the accept's sender unique address", async () => {
+    const { broker, work, a } = await setup();
+    const opens: string[] = [];
+    broker.fake.handlers.transfer = recordingTransferOpens(opens);
+    const offer = await a.engine.sendFile(
+      UNIQUE_B,
+      await sourceFile(work, "accept-channel.bin", "x".repeat(750_001)),
+    );
+    expect(offer.delivery).toBe("channel");
+    await waitFor(() => a.events.some((event) => event.kind === "offer_sent"), "the offer");
+    const key = ephemeralKeyPair();
+    await broker.deliver(
+      a,
+      acceptMessage(offer.offerId, randomBytes(32), key.publicKey),
+      ACCEPT_UNIQUE,
+      true,
+    );
+    await waitFor(() => opens.length > 0, "the TransferOpen");
+    expect(opens[0]).toBe(ACCEPT_UNIQUE);
+  });
+
+  it("opens the Transfer stream with the sendFile address when the accept carries none", async () => {
+    const { broker, work, a } = await setup();
+    const opens: string[] = [];
+    broker.fake.handlers.transfer = recordingTransferOpens(opens);
+    const offer = await a.engine.sendFile(
+      UNIQUE_B,
+      await sourceFile(work, "accept-channel-none.bin", "x".repeat(750_001)),
+    );
+    expect(offer.delivery).toBe("channel");
+    await waitFor(() => a.events.some((event) => event.kind === "offer_sent"), "the offer");
+    const key = ephemeralKeyPair();
+    await broker.deliver(
+      a,
+      acceptMessage(offer.offerId, randomBytes(32), key.publicKey),
+      "",
+      true,
+    );
+    await waitFor(() => opens.length > 0, "the TransferOpen");
+    expect(opens[0]).toBe(UNIQUE_B);
   });
 
   it("declines an offer that fails the offer check, sending nothing", async () => {

@@ -731,7 +731,7 @@ export class Engine {
     return undefined;
   }
 
-  private handleAccept(_delivery: IncomingDelivery, message: FileMessage): FileAnswer | undefined {
+  private handleAccept(delivery: IncomingDelivery, message: FileMessage): FileAnswer | undefined {
     if (message.kind.case !== "accept") {
       return undefined;
     }
@@ -741,6 +741,13 @@ export class Engine {
     }
     const accept = message.kind.value;
     record.token = new Uint8Array(accept.token);
+    // The accept delivery names the receiving agent by its unique address
+    // with its Broker's full fingerprint, the form the Broker holds for the
+    // offer, so later messages and the Transfer stream use it.
+    const peer = delivery.senderUniqueAddress ?? "";
+    if (peer !== "") {
+      record.peer = peer;
+    }
     record.state = "accepted";
     if (record.delivery === "channel") {
       const senderKey = record.senderKey;
