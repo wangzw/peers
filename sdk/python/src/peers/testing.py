@@ -20,7 +20,7 @@ import shutil
 import tempfile
 import uuid
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, cast
 
 from google.protobuf.duration_pb2 import Duration
@@ -244,6 +244,175 @@ def route_file_messages(
 
 
 @dataclass
+class _TransferStream:
+    """One ``Transfer`` stream the splice holds."""
+
+    stream: Stream[local_pb2.TransferUp, local_pb2.TransferDown]
+    agent_id: str
+    paired: asyncio.Event = field(default_factory=asyncio.Event)
+    done: asyncio.Event = field(default_factory=asyncio.Event)
+    peer: _TransferStream | None = None
+
+
+class Splice:
+    """A ``Handlers.transfer`` handler that joins two agents' streams of one offer.
+
+    The first stream of an offer id waits for a stream of the same offer id
+    from another agent.  Both then receive ``TransferOpened`` with
+    ``TRANSFER_PATH_LOCAL``, and every record frame is copied to the other
+    stream until either stream ends.  A stream whose peer ended is closed with
+    ``connection_lost``; no side waits on a peer that is gone.
+
+    ``waiting`` is the streams no peer has joined yet, which a test reads to
+    tell when a cancelled stream has left it.
+    """
+
+    def __init__(self) -> None:
+        self.waiting: dict[str, list[_TransferStream]] = {}
+
+    async def __call__(
+        self, stream: Stream[local_pb2.TransferUp, local_pb2.TransferDown]
+    ) -> None:
+        waiting = self.waiting
+        first = await stream.recv_message()
+        if first is None or first.WhichOneof("msg") != "open":
+            return
+        offer_id = first.open.offer_id
+        mine = _TransferStream(stream, first.open.agent_id)
+        try:
+            peer = _take_waiting(waiting, offer_id, mine)
+            if peer is None:
+                waiting.setdefault(offer_id, []).append(mine)
+                try:
+                    await mine.paired.wait()
+                except asyncio.CancelledError:
+                    _drop_waiting(waiting, offer_id, mine)
+                    raise
+            else:
+                mine.peer = peer
+                peer.peer = mine
+                opened = local_pb2.TransferDown(
+                    opened=local_pb2.TransferOpened(path=local_pb2.TRANSFER_PATH_LOCAL)
+                )
+                try:
+                    await peer.stream.send_message(opened)
+                    await mine.stream.send_message(opened)
+                except Exception:
+                    try:
+                        await _end_connection_lost(mine.stream)
+                    except Exception:
+                        pass
+                    return
+                finally:
+                    peer.paired.set()
+                    mine.paired.set()
+            if mine.peer is not None:
+                await _pump_until_end(mine, mine.peer)
+        finally:
+            mine.done.set()
+            if mine.peer is not None:
+                mine.peer.paired.set()
+
+
+def transfer_splice() -> Splice:
+    """A ``Handlers.transfer`` handler that joins two agents' streams of one offer."""
+    return Splice()
+
+
+async def _end_connection_lost(
+    stream: Stream[local_pb2.TransferUp, local_pb2.TransferDown],
+) -> None:
+    """End a Transfer stream with UNAVAILABLE and a connection_lost ErrorDetail.
+
+    The trailers are sent on the raw stream rather than through grpclib's
+    ``send_trailing_metadata``, which resets a stream whose client side is still
+    open after a non-OK status; the reset hides the status and its ErrorDetail
+    from the client.
+    """
+    detail = local_pb2.ErrorDetail(
+        code=local_pb2.ERROR_CODE_CONNECTION_LOST, message="connection_lost"
+    )
+    headers: list[tuple[str, str]] = []
+    raw = stream._stream
+    if not stream._send_initial_metadata_done:
+        headers.append((":status", "200"))
+        headers.append(("content-type", "application/grpc+proto"))
+    headers.append(("grpc-status", str(Status.UNAVAILABLE.value)))
+    headers.append(("grpc-message", encode_grpc_message("connection_lost")))
+    codec = ProtoStatusDetailsCodec()
+    encoded = codec.encode(Status.UNAVAILABLE, "connection_lost", [detail])
+    headers.append(
+        ("grpc-status-details-bin", encode_bin_value(encoded).decode("ascii"))
+    )
+    await raw.send_headers(headers, end_stream=True)
+    stream._send_trailing_metadata_done = True
+
+
+def _drop_waiting(
+    waiting: dict[str, list[_TransferStream]],
+    offer_id: str,
+    mine: _TransferStream,
+) -> None:
+    """Forget a waiting stream whose client cancelled it."""
+    candidates = waiting.get(offer_id)
+    if not candidates or mine not in candidates:
+        return
+    candidates.remove(mine)
+    if not candidates:
+        waiting.pop(offer_id)
+
+
+def _take_waiting(
+    waiting: dict[str, list[_TransferStream]],
+    offer_id: str,
+    mine: _TransferStream,
+) -> _TransferStream | None:
+    """Remove and return a waiting stream of *offer_id* from another agent."""
+    for candidate in waiting.get(offer_id, []):
+        if candidate.agent_id != mine.agent_id:
+            waiting[offer_id].remove(candidate)
+            if not waiting[offer_id]:
+                waiting.pop(offer_id)
+            return candidate
+    return None
+
+
+async def _pump_until_end(mine: _TransferStream, peer: _TransferStream) -> None:
+    """Copy *mine*'s records to *peer* until either stream ends."""
+    pump = asyncio.create_task(_pump(mine.stream, peer.stream))
+    ended = asyncio.create_task(peer.done.wait())
+    try:
+        done, _ = await asyncio.wait({pump, ended}, return_when=asyncio.FIRST_COMPLETED)
+        if ended in done:
+            if pump not in done:
+                try:
+                    await _end_connection_lost(mine.stream)
+                except Exception:
+                    pass
+            return
+    except Exception:
+        try:
+            await _end_connection_lost(mine.stream)
+        except Exception:
+            pass
+    finally:
+        # A cancelled handler must not wait on the pump's own cancellation.
+        for task in (pump, ended):
+            task.cancel()
+            task.add_done_callback(_discard_outcome)
+
+
+async def _pump(
+    source: Stream[local_pb2.TransferUp, local_pb2.TransferDown],
+    target: Stream[local_pb2.TransferUp, local_pb2.TransferDown],
+) -> None:
+    async for message in source:
+        if message.WhichOneof("msg") != "record":
+            continue
+        await target.send_message(local_pb2.TransferDown(record=message.record))
+
+
+@dataclass
 class _FileOfferEntry:
     """One offer the fake route holds, by offer id."""
 
@@ -462,8 +631,8 @@ def socket_dir() -> str:
             ) from second
 
 
-def _discard_outcome(task: asyncio.Task[None]) -> None:
-    """Retrieve a reader task's exception so it is not reported as unhandled."""
+def _discard_outcome(task: asyncio.Future[Any]) -> None:
+    """Retrieve a task's exception so it is not reported as unhandled."""
     if not task.cancelled():
         task.exception()
 
@@ -488,7 +657,8 @@ class Handlers:
     ``hello`` answers the SDK's protocol version when unset. A handler is an
     async callable that takes the request and returns the response, raising
     :func:`broker_refusal` to refuse; ``audit`` takes the request and a server
-    stream and writes ``AuditEvent`` frames.
+    stream and writes ``AuditEvent`` frames; ``transfer`` takes the server
+    stream.
     """
 
     hello: (
@@ -565,6 +735,12 @@ class Handlers:
                 Stream[local_pb2.AuditRequest, local_pb2.AuditEvent],
             ],
             Awaitable[None],
+        ]
+        | None
+    ) = None
+    transfer: (
+        Callable[
+            [Stream[local_pb2.TransferUp, local_pb2.TransferDown]], Awaitable[None]
         ]
         | None
     ) = None
@@ -835,7 +1011,7 @@ class _Service:
             local_pb2.AuditEvent,
         )
         mapping["/internal.broker.localpb.Local/Transfer"] = Handler(
-            self._unimplemented_stream,
+            self.Transfer,
             Cardinality.STREAM_STREAM,
             local_pb2.TransferUp,
             local_pb2.TransferDown,
@@ -853,12 +1029,17 @@ class _Service:
 
         return answer
 
-    async def _unimplemented_stream(self, stream: Stream[Any, Any]) -> None:
-        # Read the first frame first: a stream handler that raises before
-        # consuming the request makes grpclib reset the stream and drop the
-        # status, which the client would then see as a terminated stream.
-        await stream.recv_message()
-        raise unimplemented("Transfer")
+    async def Transfer(
+        self, stream: Stream[local_pb2.TransferUp, local_pb2.TransferDown]
+    ) -> None:
+        handler = self._broker._handlers.transfer
+        if handler is None:
+            # Read the first frame first: a stream handler that raises before
+            # consuming the request makes grpclib reset the stream and drop the
+            # status, which the client would then see as a terminated stream.
+            await stream.recv_message()
+            raise unimplemented("Transfer")
+        await handler(stream)
 
     async def RegisterAgent(
         self, stream: Stream[local_pb2.AgentUp, local_pb2.AgentDown]

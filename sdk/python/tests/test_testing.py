@@ -1,18 +1,22 @@
 """Tests of the fake Local server in peers.testing."""
 
+from __future__ import annotations
+
 import asyncio
 import errno
 import hashlib
+import inspect
 import os
 import shutil
 import socket
 import stat
 import tempfile
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Any, cast
 
 import grpclib.client
+import grpclib.protocol
 import grpclib.server
 import pytest
 from google.protobuf.duration_pb2 import Duration
@@ -31,6 +35,7 @@ from peers.testing import (
     file_policy_answer,
     route_file_messages,
     socket_dir,
+    transfer_splice,
     unimplemented,
 )
 
@@ -51,6 +56,28 @@ async def agent_stream(
 ) -> AsyncIterator[Stream[local_pb2.AgentUp, local_pb2.AgentDown]]:
     """An open RegisterAgent stream that is cancelled however the test ends."""
     stream = stub.RegisterAgent.open()
+    await stream.__aenter__()
+    try:
+        yield stream
+    finally:
+        try:
+            await asyncio.wait_for(stream.cancel(), 2.0)
+        except Exception:
+            # The stream may already be ended; nothing is left to cancel.
+            pass
+        try:
+            await stream.__aexit__(None, None, None)
+        except Exception:
+            # The server's ending status, or an unfinished outgoing side.
+            pass
+
+
+@asynccontextmanager
+async def transfer_stream(
+    stub: local_grpc.LocalStub,
+) -> AsyncIterator[Stream[local_pb2.TransferUp, local_pb2.TransferDown]]:
+    """An open Transfer stream that is cancelled however the test ends."""
+    stream = stub.Transfer.open()
     await stream.__aenter__()
     try:
         yield stream
@@ -684,6 +711,282 @@ async def test_file_transfer_calls_answer_unimplemented(
                 await stream.recv_message()
         assert raised.value.status is Status.UNIMPLEMENTED
         assert raised.value.message == "peerstest: Transfer not implemented"
+
+
+async def test_transfer_splice_pairs_two_streams_and_copies_records(
+    channel_factory: Callable[[str], grpclib.client.Channel],
+) -> None:
+    async with FakeBroker(Handlers(transfer=transfer_splice())) as fake:
+        stub = local_grpc.LocalStub(channel_factory(fake.socket_path))
+        async with stub.Transfer.open() as first, stub.Transfer.open() as second:
+            await first.send_message(
+                local_pb2.TransferUp(
+                    open=local_pb2.TransferOpen(
+                        agent_id="a", offer_id=CANONICAL_OFFER, peer_address="b"
+                    )
+                )
+            )
+            await second.send_message(
+                local_pb2.TransferUp(
+                    open=local_pb2.TransferOpen(
+                        agent_id="b", offer_id=CANONICAL_OFFER, peer_address="a"
+                    )
+                )
+            )
+            opened_first = await asyncio.wait_for(first.recv_message(), 5)
+            opened_second = await asyncio.wait_for(second.recv_message(), 5)
+            assert opened_first is not None
+            assert opened_second is not None
+            assert opened_first.opened.path == local_pb2.TRANSFER_PATH_LOCAL
+            assert opened_second.opened.path == local_pb2.TRANSFER_PATH_LOCAL
+
+            await first.send_message(local_pb2.TransferUp(record=b"from-first"))
+            copied = await asyncio.wait_for(second.recv_message(), 5)
+            assert copied is not None
+            assert copied.record == b"from-first"
+            await second.send_message(local_pb2.TransferUp(record=b"from-second"))
+            answer = await asyncio.wait_for(first.recv_message(), 5)
+            assert answer is not None
+            assert answer.record == b"from-second"
+            await first.end()
+            await second.end()
+
+
+async def test_transfer_splice_waits_for_the_other_stream(
+    channel_factory: Callable[[str], grpclib.client.Channel],
+) -> None:
+    async with FakeBroker(Handlers(transfer=transfer_splice())) as fake:
+        stub = local_grpc.LocalStub(channel_factory(fake.socket_path))
+        async with stub.Transfer.open() as first, stub.Transfer.open() as second:
+            await first.send_message(
+                local_pb2.TransferUp(
+                    open=local_pb2.TransferOpen(agent_id="a", offer_id=CANONICAL_OFFER)
+                )
+            )
+            waiting = asyncio.ensure_future(first.recv_message())
+            _, pending = await asyncio.wait({waiting}, timeout=0.2)
+            assert not waiting.done()
+            assert pending == {waiting}
+
+            await second.send_message(
+                local_pb2.TransferUp(
+                    open=local_pb2.TransferOpen(agent_id="b", offer_id=CANONICAL_OFFER)
+                )
+            )
+            pinned = await asyncio.wait_for(waiting, 5)
+            assert pinned is not None
+            assert pinned.opened.path == local_pb2.TRANSFER_PATH_LOCAL
+            paired = await asyncio.wait_for(second.recv_message(), 5)
+            assert paired is not None
+            assert paired.opened.path == local_pb2.TRANSFER_PATH_LOCAL
+            await first.end()
+            await second.end()
+
+
+async def test_transfer_splice_ends_the_peer_with_connection_lost(
+    channel_factory: Callable[[str], grpclib.client.Channel],
+) -> None:
+    async with FakeBroker(Handlers(transfer=transfer_splice())) as fake:
+        stub = local_grpc.LocalStub(channel_factory(fake.socket_path))
+        async with transfer_stream(stub) as first, transfer_stream(stub) as second:
+            await first.send_message(
+                local_pb2.TransferUp(
+                    open=local_pb2.TransferOpen(agent_id="a", offer_id=CANONICAL_OFFER)
+                )
+            )
+            await second.send_message(
+                local_pb2.TransferUp(
+                    open=local_pb2.TransferOpen(agent_id="b", offer_id=CANONICAL_OFFER)
+                )
+            )
+            assert await asyncio.wait_for(first.recv_message(), 5) is not None
+            assert await asyncio.wait_for(second.recv_message(), 5) is not None
+
+            await first.end()
+            assert await asyncio.wait_for(second.recv_message(), 5) is None
+            await second.end()
+            with pytest.raises(GRPCError) as raised:
+                await second.recv_trailing_metadata()
+            assert raised.value.status is Status.UNAVAILABLE
+            assert await asyncio.wait_for(first.recv_message(), 5) is None
+            await first.recv_trailing_metadata()
+
+
+async def test_transfer_splice_ends_the_peer_when_a_stream_is_cancelled(
+    channel_factory: Callable[[str], grpclib.client.Channel],
+) -> None:
+    async with FakeBroker(Handlers(transfer=transfer_splice())) as fake:
+        stub = local_grpc.LocalStub(channel_factory(fake.socket_path))
+        async with transfer_stream(stub) as first, transfer_stream(stub) as second:
+            await first.send_message(
+                local_pb2.TransferUp(
+                    open=local_pb2.TransferOpen(agent_id="a", offer_id=CANONICAL_OFFER)
+                )
+            )
+            await second.send_message(
+                local_pb2.TransferUp(
+                    open=local_pb2.TransferOpen(agent_id="b", offer_id=CANONICAL_OFFER)
+                )
+            )
+            assert await asyncio.wait_for(first.recv_message(), 5) is not None
+            assert await asyncio.wait_for(second.recv_message(), 5) is not None
+
+            await first.cancel()
+            assert await asyncio.wait_for(second.recv_message(), 5) is None
+            await second.end()
+            with pytest.raises(GRPCError) as raised:
+                await second.recv_trailing_metadata()
+            assert raised.value.status is Status.UNAVAILABLE
+
+
+async def test_transfer_splice_drops_a_cancelled_waiting_stream(
+    channel_factory: Callable[[str], grpclib.client.Channel],
+) -> None:
+    handler = transfer_splice()
+    async with FakeBroker(Handlers(transfer=handler)) as fake:
+        stub = local_grpc.LocalStub(channel_factory(fake.socket_path))
+        async with transfer_stream(stub) as stale:
+            await stale.send_message(
+                local_pb2.TransferUp(
+                    open=local_pb2.TransferOpen(
+                        agent_id="stale", offer_id=CANONICAL_OFFER
+                    )
+                )
+            )
+            await wait_until(lambda: bool(handler.waiting.get(CANONICAL_OFFER)))
+            await stale.cancel()
+        await wait_until(lambda: not handler.waiting.get(CANONICAL_OFFER))
+
+        async with transfer_stream(stub) as one, transfer_stream(stub) as two:
+            await one.send_message(
+                local_pb2.TransferUp(
+                    open=local_pb2.TransferOpen(
+                        agent_id="one", offer_id=CANONICAL_OFFER
+                    )
+                )
+            )
+            await two.send_message(
+                local_pb2.TransferUp(
+                    open=local_pb2.TransferOpen(
+                        agent_id="two", offer_id=CANONICAL_OFFER
+                    )
+                )
+            )
+            opened_one = await asyncio.wait_for(one.recv_message(), 5)
+            opened_two = await asyncio.wait_for(two.recv_message(), 5)
+            assert opened_one is not None
+            assert opened_two is not None
+            assert opened_one.opened.path == local_pb2.TRANSFER_PATH_LOCAL
+            assert opened_two.opened.path == local_pb2.TRANSFER_PATH_LOCAL
+
+
+class _SpliceWire:
+    """The raw stream attributes the splice writes its trailers on."""
+
+    def __init__(self) -> None:
+        self.headers: list[tuple[str, str]] | None = None
+
+    async def send_headers(
+        self, headers: list[tuple[str, str]], *, end_stream: bool = False
+    ) -> None:
+        self.headers = headers
+
+
+class _SpliceStream:
+    """A minimal Transfer stream for the splice handler's own failure paths."""
+
+    def __init__(
+        self, open_message: local_pb2.TransferUp, *, fail_send: bool = False
+    ) -> None:
+        self._incoming: asyncio.Queue[local_pb2.TransferUp] = asyncio.Queue()
+        self._incoming.put_nowait(open_message)
+        self.sent: list[local_pb2.TransferDown] = []
+        self._stream = _SpliceWire()
+        self._send_initial_metadata_done = False
+        self._send_trailing_metadata_done = False
+        self._fail_send = fail_send
+
+    async def recv_message(self) -> local_pb2.TransferUp:
+        return await self._incoming.get()
+
+    async def send_message(self, message: local_pb2.TransferDown) -> None:
+        if self._fail_send:
+            raise RuntimeError("the stream is gone")
+        self.sent.append(message)
+        self._send_initial_metadata_done = True
+
+    def __aiter__(self) -> _SpliceStream:
+        return self
+
+    async def __anext__(self) -> local_pb2.TransferUp:
+        return await self.recv_message()
+
+    @property
+    def status(self) -> str | None:
+        headers = self._stream.headers
+        return None if headers is None else dict(headers).get("grpc-status")
+
+
+def _splice_stream(agent_id: str, *, fail_send: bool = False) -> _SpliceStream:
+    return _SpliceStream(
+        local_pb2.TransferUp(
+            open=local_pb2.TransferOpen(agent_id=agent_id, offer_id=CANONICAL_OFFER)
+        ),
+        fail_send=fail_send,
+    )
+
+
+def _run_splice(
+    handler: Callable[
+        [grpclib.server.Stream[local_pb2.TransferUp, local_pb2.TransferDown]],
+        Awaitable[None],
+    ],
+    stream: _SpliceStream,
+) -> asyncio.Future[None]:
+    faked = cast(
+        "grpclib.server.Stream[local_pb2.TransferUp, local_pb2.TransferDown]", stream
+    )
+    return asyncio.ensure_future(handler(faked))
+
+
+async def test_splice_ends_the_waiter_when_the_pairing_side_fails_to_open() -> None:
+    handler = transfer_splice()
+    waiter = _splice_stream("a", fail_send=True)
+    pairing = _splice_stream("b")
+    waiter_task = _run_splice(handler, waiter)
+    await asyncio.sleep(0)
+    pairing_task = _run_splice(handler, pairing)
+
+    await asyncio.wait_for(asyncio.gather(waiter_task, pairing_task), 5)
+    assert waiter.status == str(Status.UNAVAILABLE.value)
+
+
+async def test_splice_ends_the_pairing_side_when_the_waiter_is_cancelled() -> None:
+    handler = transfer_splice()
+    waiter = _splice_stream("a")
+    pairing = _splice_stream("b")
+    waiter_task = _run_splice(handler, waiter)
+    await asyncio.sleep(0)
+    pairing_task = _run_splice(handler, pairing)
+
+    for _ in range(500):
+        if waiter.sent:
+            break
+        await asyncio.sleep(0.01)
+    assert waiter.sent
+
+    waiter_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiter_task
+    await asyncio.wait_for(pairing_task, 5)
+    assert pairing.status == str(Status.UNAVAILABLE.value)
+
+
+def test_the_connection_lost_ending_depends_on_these_grpclib_internals() -> None:
+    assert "self._stream = stream" in inspect.getsource(grpclib.server.Stream.__init__)
+    assert hasattr(grpclib.server.Stream, "_send_initial_metadata_done")
+    assert hasattr(grpclib.server.Stream, "_send_trailing_metadata_done")
+    assert hasattr(grpclib.protocol.Stream, "send_headers")
 
 
 def test_default_file_policy_matches_the_defaults() -> None:
