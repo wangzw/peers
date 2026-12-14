@@ -884,6 +884,46 @@ func TestEmbeddedFullTierList(t *testing.T) {
 	}
 }
 
+// TestWorkflowMatrixMatchesTable checks that the CI e2e job matrix names every
+// shard in the table and no other name.
+func TestWorkflowMatrixMatchesTable(t *testing.T) {
+	shards, err := parseTable(tableText)
+	if err != nil {
+		t.Fatalf("parseTable: %v", err)
+	}
+	path := filepath.Join(moduleRoot(t), ".github", "workflows", "ci.yml")
+	if err := verifyWorkflowMatrix(shards, path); err != nil {
+		t.Fatalf("verifyWorkflowMatrix: %v", err)
+	}
+}
+
+// TestCheckRejectsWorkflowMatrixMismatch checks that a CI matrix missing a
+// shard or naming an unknown shard fails the check.
+func TestCheckRejectsWorkflowMatrixMismatch(t *testing.T) {
+	shards, err := parseTable(tableText)
+	if err != nil {
+		t.Fatalf("parseTable: %v", err)
+	}
+	names := shardNames(shards)
+	duplicateNames := append(append([]string(nil), names...), names[0])
+	for name, workflow := range map[string]string{
+		"missing":    "      matrix:\n        shard: [top-a, top-b]\n",
+		"unexpected": "      matrix:\n        shard: [top-a, top-b, extra-shard]\n",
+		"duplicate":  "      matrix:\n        shard: [" + strings.Join(duplicateNames, ", ") + "]\n",
+		"none":       "      matrix:\n        other: [top-a]\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "ci.yml")
+			if err := os.WriteFile(path, []byte(workflow), 0o644); err != nil {
+				t.Fatalf("writing workflow: %v", err)
+			}
+			if err := verifyWorkflowMatrix(shards, path); err == nil {
+				t.Fatal("verifyWorkflowMatrix accepted a mismatched workflow")
+			}
+		})
+	}
+}
+
 // runMake runs make in dir and returns its combined output and exit code. A
 // non-zero exit is returned as a code, not a test failure, so a test can assert
 // the guard's exit 2. The make variables the root Makefile assigns are dropped

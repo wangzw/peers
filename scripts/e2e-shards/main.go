@@ -84,7 +84,8 @@ type fullTierEntry struct {
 func main() {
 	name := flag.String("shard", "", "shard name")
 	print := flag.String("print", "", "print the shard's packages or -run regex, or the gate -skip regex")
-	check := flag.Bool("check", false, "check that the table covers every package and test exactly once, and that the full-tier list is valid")
+	list := flag.Bool("list", false, "print the shard names, one per line")
+	check := flag.Bool("check", false, "check that the table covers every package and test exactly once, that the full-tier list is valid, and that the CI matrix names the shards")
 	balanceShards := flag.Bool("balance", false, "report each shard's time predicted from the duration record, and fail when the slowest exceeds balanceRatio times the mean or a shard exceeds balanceBudget")
 	execEvery := flag.Bool(flagExec, false, "run every shard with the command after --")
 	jobs := flag.Int(flagJobs, 0, "number of shards to run at once with -exec")
@@ -97,6 +98,10 @@ func main() {
 	}
 
 	switch {
+	case *list:
+		for _, shardName := range shardNames(shards) {
+			_, _ = fmt.Println(shardName)
+		}
 	case *check:
 		if err := runCheck(shards); err != nil {
 			fail(err)
@@ -697,6 +702,13 @@ func compile(names []string) *regexp.Regexp {
 }
 
 func runCheck(shards []shard) error {
+	workflowPath, err := findCIWorkflow()
+	if err != nil {
+		return err
+	}
+	if err := verifyWorkflowMatrix(shards, workflowPath); err != nil {
+		return err
+	}
 	l := realLister{}
 	all, err := l.packages("./test/e2e/...")
 	if err != nil {
@@ -775,6 +787,93 @@ func runCheck(shards []shard) error {
 	_, _ = fmt.Printf("e2e-shards: ok: %d packages and %d top-level tests are assigned exactly once across %d shards, %d of them full-tier\n",
 		len(all), total, len(expanded), len(entries))
 	return nil
+}
+
+// findCIWorkflow returns the path of the CI workflow above the working
+// directory, so -check finds it whether run from the repository root or its
+// scripts directory.
+func findCIWorkflow() (string, error) {
+	dir, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	for {
+		path := filepath.Join(dir, ".github", "workflows", "ci.yml")
+		if info, err := os.Stat(path); err == nil && !info.IsDir() {
+			return path, nil
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", fmt.Errorf("no .github/workflows/ci.yml above %s", dir)
+		}
+		dir = parent
+	}
+}
+
+// workflowShardNames returns the shard names the e2e job matrix in workflow
+// lists.
+func workflowShardNames(workflow string) ([]string, error) {
+	re := regexp.MustCompile(`(?m)^\s*shard:\s*\[([^\]]*)\]\s*(?:#.*)?$`)
+	matches := re.FindAllStringSubmatch(workflow, -1)
+	if len(matches) != 1 {
+		return nil, fmt.Errorf("the CI workflow has %d e2e matrix shard lines, want 1", len(matches))
+	}
+	var names []string
+	for _, field := range strings.Split(matches[0][1], ",") {
+		name := strings.TrimSpace(field)
+		if name == "" {
+			return nil, fmt.Errorf("the CI workflow's e2e matrix shard list has an empty name")
+		}
+		names = append(names, name)
+	}
+	return names, nil
+}
+
+// compareShardNames reports how the workflow's matrix names differ from the
+// shard table's names.
+func compareShardNames(want, got []string) error {
+	wantSet := map[string]bool{}
+	for _, name := range want {
+		wantSet[name] = true
+	}
+	gotSet := map[string]bool{}
+	for _, name := range got {
+		if gotSet[name] {
+			return fmt.Errorf("the CI workflow's e2e matrix names shard %s twice", name)
+		}
+		gotSet[name] = true
+	}
+	var missing, unexpected []string
+	for _, name := range want {
+		if !gotSet[name] {
+			missing = append(missing, name)
+		}
+	}
+	for _, name := range got {
+		if !wantSet[name] {
+			unexpected = append(unexpected, name)
+		}
+	}
+	if len(missing) == 0 && len(unexpected) == 0 {
+		return nil
+	}
+	sort.Strings(missing)
+	sort.Strings(unexpected)
+	return fmt.Errorf("the CI workflow's e2e matrix differs from e2e-shards -list: missing %v, unexpected %v", missing, unexpected)
+}
+
+// verifyWorkflowMatrix fails when the CI workflow's e2e job matrix does not
+// name exactly the shards of the table.
+func verifyWorkflowMatrix(shards []shard, path string) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("reading the CI workflow: %w", err)
+	}
+	got, err := workflowShardNames(string(data))
+	if err != nil {
+		return err
+	}
+	return compareShardNames(shardNames(shards), got)
 }
 
 // verify checks that every package is listed by at least one shard and that
