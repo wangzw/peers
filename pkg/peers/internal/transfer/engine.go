@@ -30,12 +30,15 @@ type EngineConfig struct {
 	Log *slog.Logger
 	// OnEvent receives each report in order, with no engine lock held.
 	OnEvent func(Event)
+	// clock supplies the engine's time and timers; nil uses the system clock.
+	clock clock
 }
 
 // Engine is one agent's table of file transfers.
 type Engine struct {
 	cfg    EngineConfig
 	log    *slog.Logger
+	clock  clock
 	ctx    context.Context
 	cancel context.CancelFunc
 
@@ -120,6 +123,15 @@ type entry struct {
 	sha256 string
 	// expires is when the offer's lifetime ends, if the engine holds it.
 	expires time.Time
+	// resumeWindow is the policy's files.resume_window for this transfer.
+	resumeWindow time.Duration
+	// progress is the time of the last verified progress, or of the accept
+	// before any; it anchors the resume window.
+	progress time.Time
+	// offerTimer is the timer of the offer's lifetime; nil when not armed.
+	offerTimer timer
+	// resumeTimer is the timer of the resume window; nil when not armed.
+	resumeTimer timer
 
 	srcInfo   *SourceInfo
 	localInfo *LocalInfo
@@ -131,9 +143,14 @@ func NewEngine(cfg EngineConfig) *Engine {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
+	clock := cfg.clock
+	if clock == nil {
+		clock = realClock{}
+	}
 	e := &Engine{
 		cfg:        cfg,
 		log:        log,
+		clock:      clock,
 		entries:    make(map[string]*entry),
 		reportWake: make(chan struct{}, 1),
 		reportStop: make(chan struct{}),
@@ -209,6 +226,7 @@ func (e *Engine) Close() {
 	e.closed = true
 	finished := make([]*entry, 0, len(e.entries))
 	for _, ent := range e.entries {
+		e.stopTimersLocked(ent)
 		if !ent.state.terminal() {
 			ent.state = StateCancelled
 		}
@@ -364,8 +382,11 @@ func (e *Engine) transitionLocked(ent *entry, state State, kind EventKind) {
 		return
 	}
 	ent.state = state
-	if state.terminal() && ent.ended.IsZero() {
-		ent.ended = time.Now()
+	if state.terminal() {
+		if ent.ended.IsZero() {
+			ent.ended = e.clock.now()
+		}
+		e.stopTimersLocked(ent)
 	}
 	if kind != 0 {
 		e.enqueueReport(e.eventLocked(ent, kind))

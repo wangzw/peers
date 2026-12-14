@@ -61,16 +61,18 @@ func (e *Engine) SendFile(ctx context.Context, to, path string, o Options) (Offe
 	size := int64(src.size)
 	delivery := src.delivery
 	ent := &entry{
-		offerID:  id,
-		peer:     to,
-		name:     src.name,
-		source:   src,
-		size:     size,
-		delivery: delivery,
-		state:    StateHashing,
-		expires:  time.Now().Add(policy.OfferLifetime),
+		offerID:      id,
+		peer:         to,
+		name:         src.name,
+		source:       src,
+		size:         size,
+		delivery:     delivery,
+		state:        StateHashing,
+		expires:      e.clock.now().Add(policy.OfferLifetime),
+		resumeWindow: policy.ResumeWindow,
 	}
 	e.addLocked(ent)
+	e.armOfferBoundLocked(ent)
 	// Add while the table lock is held and the engine is open, so Close cannot
 	// start its Wait between the check and the Add.
 	e.bg.Add(1)
@@ -407,7 +409,7 @@ func (e *Engine) handleOffer(ev *localpb.Delivery) func() {
 		e.emitPolicyDecline(fm.GetOffer(), peer, offerID, "policy_unavailable", time.Time{})
 		return e.declineFunc(peer, offerID, "policy_unavailable", "")
 	}
-	expires := incomingExpiry(fm.GetOffer(), policy)
+	expires := e.incomingExpiry(fm.GetOffer(), policy)
 	if !ev.GetSenderAllowed() {
 		return e.declineFunc(peer, offerID, "sender_not_allowed", "")
 	}
@@ -465,6 +467,7 @@ func (e *Engine) handleOffer(ev *localpb.Delivery) func() {
 		return e.declineFunc(peer, offerID, "invalid_argument", "")
 	}
 	e.addLocked(ent)
+	e.armOfferBoundLocked(ent)
 	e.transitionLocked(ent, StateOffered, KindOffered)
 	e.mu.Unlock()
 	return nil
@@ -495,6 +498,8 @@ func (e *Engine) handleAccept(ev *localpb.Delivery) func() {
 		return nil
 	}
 	ent.token = ev.File.GetAccept().GetToken()
+	e.stopOfferBoundLocked(ent)
+	e.markProgressLocked(ent)
 	e.transitionLocked(ent, StateAccepted, KindAccepted)
 	e.mu.Unlock()
 	return func() { e.sendInlineContent(ent) }
@@ -629,6 +634,9 @@ func (e *Engine) AcceptFile(ctx context.Context, offerID string) (string, error)
 	ent.acceptMsgID = randomUUID()
 	ent.deciding = false
 	msgID := ent.acceptMsgID
+	ent.resumeWindow = policy.ResumeWindow
+	e.stopOfferBoundLocked(ent)
+	e.markProgressLocked(ent)
 	e.transitionLocked(ent, StateAccepted, 0)
 	e.mu.Unlock()
 
@@ -697,12 +705,15 @@ func (e *Engine) DeclineFile(ctx context.Context, offerID, note string) error {
 
 // declineFunc returns a closure that sends one decline.
 func (e *Engine) declineFunc(peer, offerID, reason, note string) func() {
-	return func() {
-		msgID := randomUUID()
-		fm := &localpb.FileMessage{OfferId: offerID, Kind: &localpb.FileMessage_Decline{Decline: &localpb.FileDecline{Reason: reason, Note: note}}}
-		if err := e.sendFileMessage(e.ctx, peer, fm, msgID); err != nil {
-			e.log.Warn("adapter: sending a file decline failed", "offer_id", offerID, "reason", reason, "error", err)
-		}
+	return func() { e.sendDecline(peer, offerID, reason, note) }
+}
+
+// sendDecline sends one decline; a failure is logged and changes no transfer.
+func (e *Engine) sendDecline(peer, offerID, reason, note string) {
+	msgID := randomUUID()
+	fm := &localpb.FileMessage{OfferId: offerID, Kind: &localpb.FileMessage_Decline{Decline: &localpb.FileDecline{Reason: reason, Note: note}}}
+	if err := e.sendFileMessage(e.ctx, peer, fm, msgID); err != nil {
+		e.log.Warn("adapter: sending a file decline failed", "offer_id", offerID, "reason", reason, "error", err)
 	}
 }
 
@@ -762,8 +773,8 @@ func sourceInfoFromOffer(offer *localpb.FileOffer, sender string, expires time.T
 
 // incomingExpiry returns the earlier of the offer's own lifetime and the
 // receiver's files.offer_lifetime, counted from arrival.
-func incomingExpiry(offer *localpb.FileOffer, p Policy) time.Time {
-	now := time.Now()
+func (e *Engine) incomingExpiry(offer *localpb.FileOffer, p Policy) time.Time {
+	now := e.clock.now()
 	exp := now.Add(p.OfferLifetime)
 	if ms := offer.GetExpiresInMs(); ms > 0 {
 		if remote := now.Add(time.Duration(ms) * time.Millisecond); remote.Before(exp) {
@@ -892,6 +903,7 @@ func (e *Engine) handleContent(ev *localpb.Delivery) func() {
 	size := ent.size
 	sha := ent.sha256
 	peer := ent.peer
+	e.markProgressLocked(ent)
 	e.transitionLocked(ent, StateTransferring, 0)
 	e.mu.Unlock()
 

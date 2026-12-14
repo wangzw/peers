@@ -1,0 +1,149 @@
+package transfer
+
+import "time"
+
+// clock supplies the engine's time and timers; tests replace it.
+type clock interface {
+	now() time.Time
+	afterFunc(d time.Duration, f func()) timer
+}
+
+// timer is one scheduled callback.
+type timer interface {
+	stop()
+}
+
+// realClock is the system clock.
+type realClock struct{}
+
+func (realClock) now() time.Time { return time.Now() }
+
+func (realClock) afterFunc(d time.Duration, f func()) timer {
+	return realTimer{t: time.AfterFunc(d, f)}
+}
+
+// realTimer is a time.Timer.
+type realTimer struct{ t *time.Timer }
+
+func (t realTimer) stop() { t.t.Stop() }
+
+// armOfferBoundLocked schedules the entry's offer lifetime; the caller holds
+// e.mu.
+func (e *Engine) armOfferBoundLocked(ent *entry) {
+	e.stopOfferBoundLocked(ent)
+	if ent.expires.IsZero() {
+		return
+	}
+	d := ent.expires.Sub(e.clock.now())
+	if d < 0 {
+		d = 0
+	}
+	ent.offerTimer = e.clock.afterFunc(d, func() { e.offerExpired(ent) })
+}
+
+// stopOfferBoundLocked stops the entry's offer lifetime; the caller holds e.mu.
+func (e *Engine) stopOfferBoundLocked(ent *entry) {
+	if ent.offerTimer != nil {
+		ent.offerTimer.stop()
+		ent.offerTimer = nil
+	}
+}
+
+// armResumeBoundLocked schedules the entry's resume window from its progress;
+// the caller holds e.mu.
+func (e *Engine) armResumeBoundLocked(ent *entry) {
+	if ent.resumeTimer != nil {
+		ent.resumeTimer.stop()
+		ent.resumeTimer = nil
+	}
+	if ent.resumeWindow <= 0 || ent.progress.IsZero() {
+		return
+	}
+	d := ent.progress.Add(ent.resumeWindow).Sub(e.clock.now())
+	if d < 0 {
+		d = 0
+	}
+	ent.resumeTimer = e.clock.afterFunc(d, func() { e.resumeExpired(ent) })
+}
+
+// markProgressLocked records verified progress and restarts the resume window;
+// the caller holds e.mu.
+func (e *Engine) markProgressLocked(ent *entry) {
+	ent.progress = e.clock.now()
+	e.armResumeBoundLocked(ent)
+}
+
+// stopTimersLocked stops every timer an entry holds; the caller holds e.mu.
+func (e *Engine) stopTimersLocked(ent *entry) {
+	e.stopOfferBoundLocked(ent)
+	if ent.resumeTimer != nil {
+		ent.resumeTimer.stop()
+		ent.resumeTimer = nil
+	}
+}
+
+// offerExpired ends a waiting offer when its lifetime passes.
+func (e *Engine) offerExpired(ent *entry) {
+	var peer, offerID string
+	var decline bool
+	var part *Part
+	var dir *ReceiveDir
+	var src *Source
+
+	e.mu.Lock()
+	ent.offerTimer = nil
+	if e.closed || (ent.state != StateHashing && ent.state != StateOffered) {
+		e.mu.Unlock()
+		return
+	}
+	if ent.deciding {
+		// The agent's decision is being delivered; its own bound ends the offer.
+		e.mu.Unlock()
+		return
+	}
+	ent.reason = "expired"
+	if ent.incoming {
+		peer, offerID, decline = ent.peer, ent.offerID, true
+	}
+	e.transitionLocked(ent, StateExpired, KindExpired)
+	part, dir, src = takeResourcesLocked(ent)
+	e.mu.Unlock()
+
+	releaseResources(ent, part, dir, src)
+	if decline {
+		e.sendDecline(peer, offerID, "expired", "")
+	}
+}
+
+// resumeExpired ends a transfer whose resume window passed without verified
+// progress: an issued token nobody presented expires, and an accepted transfer
+// fails as connection_lost.
+func (e *Engine) resumeExpired(ent *entry) {
+	var peer, offerID, outcome, reason, msgID string
+	var part *Part
+	var dir *ReceiveDir
+	var src *Source
+
+	e.mu.Lock()
+	ent.resumeTimer = nil
+	if e.closed || ent.state.terminal() || ent.publishing {
+		e.mu.Unlock()
+		return
+	}
+	ent.resultMsgID = randomUUID()
+	msgID = ent.resultMsgID
+	peer, offerID = ent.peer, ent.offerID
+	if ent.incoming && ent.state == StateAccepted {
+		ent.reason = "expired"
+		outcome, reason = "expired", "expired"
+		e.transitionLocked(ent, StateExpired, KindExpired)
+	} else {
+		outcome, reason = "failed", "connection_lost"
+		e.failLocked(ent, "connection_lost", KindFailed)
+	}
+	part, dir, src = takeResourcesLocked(ent)
+	e.mu.Unlock()
+
+	releaseResources(ent, part, dir, src)
+	e.sendResult(peer, offerID, outcome, reason, 0, false, msgID)
+}
