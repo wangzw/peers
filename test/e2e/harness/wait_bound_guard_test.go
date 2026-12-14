@@ -294,6 +294,8 @@ func boundGuardSkipAt(file, function, callee string, ordinal int, reason string)
 // static states the hand-checked conclusion in the form "bound is not static:
 // ... checked by hand".
 var boundGuardExpectedSkips = []boundGuardSkipRecord{
+	boundGuardSkipAt("file_path_test.go", "filePathWaitCondition", "EventuallyPoll", 1, "bound is not static: the helper's bound parameter is checked at every caller's site, which the walk does; checked by hand"),
+	boundGuardSkipAt("file_path_test.go", "filePathAwaitCompleted", "filePathWaitCondition", 1, "bound is not static: the helper's bound parameter is checked at every caller's site, which the walk does; checked by hand"),
 	boundGuardSkipAt("adapter_remote_test.go", "TestAdapterAcrossHosts", "srWaitConnected", 1, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("adapter_remote_test.go", "TestAdapterAcrossHosts", "srWaitConnected", 2, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("adapter_remote_test.go", "TestAdapterRemoteSendFaults", "srWaitConnected", 1, "the callback polls no statically resolvable tool"),
