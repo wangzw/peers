@@ -156,7 +156,6 @@ class ScriptedTransfer:
         self.gate_each_after = gate_each_after
         self.hold_receiver_from = hold_receiver_from
         self.resume = asyncio.Event()
-        self.resume.set()
         self.gate = asyncio.Event()
         self.release_ready = asyncio.Event()
         self.gated = 0
