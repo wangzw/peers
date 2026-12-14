@@ -391,6 +391,7 @@ func (e *Engine) handleOffer(ev *localpb.Delivery) func() {
 	}
 
 	e.mu.Lock()
+	e.pruneFinishedLocked(e.clock.now())
 	_, taken := e.entries[offerID]
 	closed := e.closed
 	e.mu.Unlock()

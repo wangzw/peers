@@ -323,6 +323,7 @@ func (e *Engine) cleanupEntry(ent *entry) {
 // Transfers returns the agent's transfers, newest first.
 func (e *Engine) Transfers() List {
 	e.mu.Lock()
+	e.pruneFinishedLocked(e.clock.now())
 	list := make([]transferSnapshot, 0, len(e.entries))
 	for _, ent := range e.entries {
 		list = append(list, transferSnapshot{seq: ent.seq, incoming: ent.incoming, t: snapshot(ent)})
