@@ -803,6 +803,16 @@ func (s *localSession) tools(t testing.TB) []node.ToolInfo {
 	return tools
 }
 
+func (s *localSession) instructions(t testing.TB) string {
+	t.Helper()
+	text, err := s.session.Instructions()
+	if err != nil {
+		t.Fatalf("harness: session %s: reading the initialize instructions: %v", s.name, err)
+		return ""
+	}
+	return text
+}
+
 func (s *localSession) stopMCP(t testing.TB, sig syscall.Signal) int {
 	t.Helper()
 	code, err := s.session.StopMCP(sig)

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -186,6 +187,11 @@ type ToolInfo struct {
 	// Annotations is the annotations block tools/list returned, or nil when the
 	// server sent none. A nil block carries no hints, so ReadOnly reports false.
 	Annotations *ToolAnnotations `json:"annotations,omitempty"`
+	// Parameters lists the input schema's property names, sorted. It is empty
+	// when the schema declares none.
+	Parameters []string `json:"parameters,omitempty"`
+	// Required lists the input schema's required property names, sorted.
+	Required []string `json:"required,omitempty"`
 }
 
 // ToolAnnotations carries the tool annotations this harness reads; the product
@@ -334,9 +340,47 @@ func (s *Session) Tools(ctx context.Context) ([]ToolInfo, error) {
 		if tool.Annotations != nil {
 			info.Annotations = &ToolAnnotations{ReadOnlyHint: tool.Annotations.ReadOnlyHint}
 		}
+		info.Parameters, info.Required = toolInputNames(tool.InputSchema)
 		tools = append(tools, info)
 	}
 	return tools, nil
+}
+
+// toolInputNames returns the property names and the required names of one
+// tool's input schema, sorted. A schema of another shape yields no names.
+func toolInputNames(schema any) (parameters, required []string) {
+	object, ok := schema.(map[string]any)
+	if !ok {
+		return nil, nil
+	}
+	if properties, ok := object["properties"].(map[string]any); ok {
+		for name := range properties {
+			parameters = append(parameters, name)
+		}
+	}
+	if items, ok := object["required"].([]any); ok {
+		for _, item := range items {
+			if name, ok := item.(string); ok {
+				required = append(required, name)
+			}
+		}
+	}
+	sort.Strings(parameters)
+	sort.Strings(required)
+	return parameters, required
+}
+
+// Instructions returns the instructions the server declared in its initialize
+// result, or the empty string when it declared none.
+func (s *Session) Instructions() (string, error) {
+	proc, err := s.currentProc()
+	if err != nil {
+		return "", err
+	}
+	if result := proc.client.InitializeResult(); result != nil {
+		return result.Instructions, nil
+	}
+	return "", nil
 }
 
 // Call invokes a tool on the current MCP server process, under the session's

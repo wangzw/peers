@@ -229,7 +229,7 @@ func TestSessionCallResults(t *testing.T) {
 	s := startStubSession(t, sessionTestEnv(t), SessionSpec{Name: "results"})
 	defer func() { _ = s.End() }()
 
-	ok, err := s.Call(ctx, "echo_env", nil)
+	ok, err := s.Call(ctx, "echo_env", map[string]any{"note": "hello"})
 	if err != nil {
 		t.Fatalf("calling echo_env: %v", err)
 	}
@@ -268,6 +268,24 @@ func TestSessionCallResults(t *testing.T) {
 		if got, want := tool.Description, wantDescriptions[tool.Name]; got != want {
 			t.Errorf("%s description = %q, want %q", tool.Name, got, want)
 		}
+	}
+	for _, tool := range tools {
+		wantParameters, wantRequired := []string(nil), []string(nil)
+		if tool.Name == "echo_env" {
+			wantParameters = []string{"note"}
+		}
+		if !slices.Equal(tool.Parameters, wantParameters) || !slices.Equal(tool.Required, wantRequired) {
+			t.Errorf("%s parameters = %v required = %v, want %v and %v",
+				tool.Name, tool.Parameters, tool.Required, wantParameters, wantRequired)
+		}
+	}
+
+	instructions, err := s.Instructions()
+	if err != nil {
+		t.Fatalf("reading the instructions: %v", err)
+	}
+	if got, want := instructions, "stub instructions"; got != want {
+		t.Errorf("instructions = %q, want %q", got, want)
 	}
 }
 

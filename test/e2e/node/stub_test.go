@@ -47,14 +47,21 @@ type stubEchoOut struct {
 	Args []string          `json:"args"`
 }
 
+// stubEchoIn gives echo_env one declared parameter, so a test can read an
+// input schema through ToolInfo.
+type stubEchoIn struct {
+	Note string `json:"note,omitempty" jsonschema:"an optional note"`
+}
+
 func runMCPStub() int {
 	watchStubSignals()
 
-	server := mcp.NewServer(&mcp.Implementation{Name: "e2e-node-stub", Version: "0"}, nil)
-	mcp.AddTool[any, stubEchoOut](
+	server := mcp.NewServer(&mcp.Implementation{Name: "e2e-node-stub", Version: "0"},
+		&mcp.ServerOptions{Instructions: "stub instructions"})
+	mcp.AddTool[stubEchoIn, stubEchoOut](
 		server,
 		&mcp.Tool{Name: "echo_env", Description: "Returns the arguments, environment and working directory of the server process."},
-		func(context.Context, *mcp.CallToolRequest, any) (*mcp.CallToolResult, stubEchoOut, error) {
+		func(context.Context, *mcp.CallToolRequest, stubEchoIn) (*mcp.CallToolResult, stubEchoOut, error) {
 			env := make(map[string]string)
 			for _, entry := range os.Environ() {
 				name, value, _ := strings.Cut(entry, "=")
