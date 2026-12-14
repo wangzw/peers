@@ -193,3 +193,46 @@ func TestTestEnvHooksInstalled(t *testing.T) {
 		t.Errorf("homeDirSource() = %q, want %q", got, home)
 	}
 }
+
+// TestTestAcceptFromMinPrefix checks that PEERS_TEST_ACCEPT_FROM_MIN_PREFIX, a
+// number from 1 to 11, lowers the shortest fingerprint prefix files.accept_from
+// accepts and that any other value leaves 12.
+func TestTestAcceptFromMinPrefix(t *testing.T) {
+	old := acceptFromMinPrefix
+	t.Cleanup(func() { acceptFromMinPrefix = old })
+
+	for _, tc := range []struct {
+		value string
+		want  int
+	}{
+		{"", 12},
+		{"1", 1},
+		{"2", 2},
+		{"11", 11},
+		{"0", 12},
+		{"12", 12},
+		{"-1", 12},
+		{"x", 12},
+	} {
+		t.Run("value "+tc.value, func(t *testing.T) {
+			acceptFromMinPrefix = 12
+			t.Setenv("PEERS_TEST_ACCEPT_FROM_MIN_PREFIX", tc.value)
+			applyTestAcceptFromMinPrefix()
+			if acceptFromMinPrefix != tc.want {
+				t.Errorf("acceptFromMinPrefix with PEERS_TEST_ACCEPT_FROM_MIN_PREFIX=%q = %d, want %d", tc.value, acceptFromMinPrefix, tc.want)
+			}
+		})
+	}
+
+	t.Setenv("PEERS_TEST_ACCEPT_FROM_MIN_PREFIX", "2")
+	applyTestAcceptFromMinPrefix()
+	if err := checkAcceptFromEntry("*@ab"); err != nil {
+		t.Errorf("a 2-digit prefix was refused with the variable at 2: %v", err)
+	}
+
+	t.Setenv("PEERS_TEST_ACCEPT_FROM_MIN_PREFIX", "")
+	applyTestAcceptFromMinPrefix()
+	if err := checkAcceptFromEntry("*@ab"); err == nil {
+		t.Error("a 2-digit prefix passed the form check without the variable")
+	}
+}

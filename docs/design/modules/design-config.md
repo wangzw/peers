@@ -703,6 +703,14 @@ The conventions below are details the design does not fix and the implementation
 - Each platform's `defaultRouteAddresses` has a smoke test that calls it directly and asserts only `err == nil`; the macOS IPv4 and IPv6 route fixtures come from real `route -n get default` output collected on a macOS runner in CI run 44329785438: IPv4 is a normal route description with `gateway: 192.168.64.1` and `interface: en0`; IPv6 has no default route and its output is `route: writing to routing socket: not in table` with exit code zero; there is also a test for the `ifconfig` failure branch. On Linux the two package variables `routeReadFile` and `routeInterfaceAddrs` are the injection point the `peers_testenv` build replaces to serve the `PEERS_TEST_NET_DIR` view; a release build keeps them at `os.ReadFile` and `interfaceAddresses`.
 - The `peers_testenv` build replaces the MiB unit of `log.audit_max_mib` with KiB when `PEERS_TEST_LOG_SIZE_KIB=1`, so that an end-to-end test rotates an audit file quickly; a release build contains none of this code, and a testenv build without the variable behaves as a release build.
 
+### Test Hooks
+
+A binary built with the `peers_testenv` build tag reads these environment variables; a release build contains none of them:
+
+| Variable | Effect | For |
+|---|---|---|
+| `PEERS_TEST_ACCEPT_FROM_MIN_PREFIX` | A number from 1 to 11 replaces 12 as the shortest fingerprint prefix a `files.accept_from` entry may hold, so a test can pair peers whose fingerprints share such a prefix; `internal/config` reads it, so `Set` and a loaded file accept the lowered minimum | `REQ-file-transfer-020` |
+
 ## Error and Failure Semantics
 
 | Situation | Behaviour |
