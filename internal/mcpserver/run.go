@@ -31,6 +31,10 @@ type Options struct {
 	// passed to localclient.ConnectorOptions.EmbeddedDial and no Broker is
 	// selected, while nil selects one through Find.
 	EmbeddedDial func(ctx context.Context) (net.Conn, error)
+	// NeverSend holds absolute paths every agent of this process never sends,
+	// beside the Broker's files.never_send; cmd/peers sets the embedded Broker's
+	// persistence directory.
+	NeverSend []string
 	// AgentType is the --agent-type value naming the agent program this server
 	// adapts. It is required; an empty value is accepted only when
 	// emptyAgentType is set, which tests use.
@@ -127,7 +131,7 @@ func Run(ctx context.Context, opts Options) error {
 		ProtocolVersion: opts.LocalProtocolVersion,
 		EmbeddedDial:    opts.EmbeddedDial,
 	})
-	set := newRegistrationSet(spec, log, peers.NewClient(peers.ClientOptions{Connector: connector, Logger: log}), sessionTopics,
+	set := newRegistrationSet(spec, log, peers.NewClient(peers.ClientOptions{Connector: connector, Logger: log, NeverSend: opts.NeverSend}), sessionTopics,
 		&onDemandConn{connector: connector}, env, opts.topicWait)
 
 	h := &handlers{

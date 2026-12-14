@@ -157,6 +157,9 @@ type mcpRunOptions struct {
 	LocalProtocolVersion uint32
 	// AgentType is the parsed --agent-type value.
 	AgentType string
+	// NeverSend is the embedded Broker's persistence directory, which the
+	// session's agents never send; nil without one.
+	NeverSend []string
 }
 
 // mcpEmbeddedBroker is a started embedded Broker as the mcp command uses it.
