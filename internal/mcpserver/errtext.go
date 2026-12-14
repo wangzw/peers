@@ -206,6 +206,12 @@ func codeName(c localpb.ErrorCode) string {
 		return "broker_degraded"
 	case localpb.ErrorCode_ERROR_CODE_RELAY_FAILED:
 		return "relay_failed"
+	case localpb.ErrorCode_ERROR_CODE_CONNECTION_LOST:
+		return "connection_lost"
+	case localpb.ErrorCode_ERROR_CODE_REFUSED:
+		return "refused"
+	case localpb.ErrorCode_ERROR_CODE_BUSY:
+		return "busy"
 	default:
 		return "internal"
 	}

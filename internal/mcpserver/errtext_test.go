@@ -457,6 +457,27 @@ func TestRPCError(t *testing.T) {
 			wantPrefix: "Not sent:",
 		},
 		{
+			name:      "file connection lost",
+			tool:      "send_file",
+			kind:      callGeneric,
+			err:       detailStatus(codes.Unavailable, &localpb.ErrorDetail{Code: localpb.ErrorCode_ERROR_CODE_CONNECTION_LOST, Message: "the other side stopped"}),
+			wantExact: "send_file failed: the other side stopped (code: connection_lost)",
+		},
+		{
+			name:      "file refused",
+			tool:      "accept_file",
+			kind:      callGeneric,
+			err:       detailStatus(codes.FailedPrecondition, &localpb.ErrorDetail{Code: localpb.ErrorCode_ERROR_CODE_REFUSED, Message: "the offer was withdrawn"}),
+			wantExact: "accept_file failed: the offer was withdrawn (code: refused)",
+		},
+		{
+			name:      "file busy",
+			tool:      "send_file",
+			kind:      callGeneric,
+			err:       detailStatus(codes.ResourceExhausted, &localpb.ErrorDetail{Code: localpb.ErrorCode_ERROR_CODE_BUSY, Message: "the receiver holds too many offers"}),
+			wantExact: "send_file failed: the receiver holds too many offers (code: busy)",
+		},
+		{
 			name:       "connect pairing rejected",
 			tool:       "connect_broker",
 			kind:       callConnect,
@@ -832,9 +853,12 @@ func TestCodeName(t *testing.T) {
 		{localpb.ErrorCode_ERROR_CODE_BROKER_OFFLINE, "broker_offline"},
 		{localpb.ErrorCode_ERROR_CODE_BROKER_DEGRADED, "broker_degraded"},
 		{localpb.ErrorCode_ERROR_CODE_RELAY_FAILED, "relay_failed"},
+		{localpb.ErrorCode_ERROR_CODE_CONNECTION_LOST, "connection_lost"},
+		{localpb.ErrorCode_ERROR_CODE_REFUSED, "refused"},
+		{localpb.ErrorCode_ERROR_CODE_BUSY, "busy"},
 	}
-	if len(tests) != 18 {
-		t.Fatalf("covered %d enum values, want 18", len(tests))
+	if len(tests) != 21 {
+		t.Fatalf("covered %d enum values, want 21", len(tests))
 	}
 	for _, tt := range tests {
 		if got := codeName(tt.code); got != tt.want {
