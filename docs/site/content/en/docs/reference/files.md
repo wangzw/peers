@@ -86,6 +86,13 @@ The chat directory is `~/.peers/chat/` in the home directory of the account that
 | `<id>/run.lock` | Empty; locked by the program running the session and by `rename` and `delete` while they act, mode `0600`. |
 
 A session being created or deleted also has a `.creating-<id>/` or `.deleting-<id>/` directory, mode `0700`; it is never listed, and the next `new` or `delete` removes a leftover one.
+
+## Received files
+
+Files an agent receives are written under the receiving directory: `files.receive_dir`, resolved against the session's working directory when it is relative, or `.peers-received` in that directory when the key is empty. The directory is created with mode `0700` at the first accept. It must be owned by the receiving account, give no write permission to group or others and grant no other account write through its ACL, not be a symbolic link, and not sit on a memory-backed file system or under a `files.no_write_dirs` entry; otherwise the accept fails with the reason.
+
+A received file is published under a random name `peers-<id2>` with mode `0600`, owned by the receiving account. Nothing is replaced, and the sender's offered name, path, permission bits and owner are never applied. While a transfer runs, its bytes go into a part file `.peers-part-<id1>` with mode `0600` and the offered size, and the part file becomes the published file only after the size and SHA-256 match the offer. `<id1>` and `<id2>` are independent 26-character values of `a`–`z` and `2`–`7`, so the part file's name reveals nothing of the published name. A failed or cancelled transfer deletes its part file. An engine removes the part files of a process that died when it opens the directory and before each quota scan; a part file locked by a live transfer stays.
+
 ## Relay service
 
 The relay service keeps its own files, with no path shared with the Broker service. The installer writes the configuration file and the users and keys file from templates when they do not exist and never changes an existing one; the relay creates the runtime files.
