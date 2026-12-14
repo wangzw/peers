@@ -304,10 +304,11 @@ func (e *Engine) channelEnded(ent *entry, state State, kind EventKind) {
 	} else {
 		ent.reason = "expired"
 	}
-	e.transitionLocked(ent, state, kind)
+	ev := e.endLocked(ent, state, kind)
 	part, dir, src = takeResourcesLocked(ent)
 	e.mu.Unlock()
 	releaseResources(ent, part, dir, src)
+	e.enqueueEvent(ev)
 }
 
 // startChannelSend starts the sender's channel work for an accepted transfer.
@@ -746,10 +747,11 @@ func (e *Engine) abortEnd(ent *entry, reason string) {
 		e.mu.Unlock()
 		return
 	}
-	e.failLocked(ent, reason, KindFailed)
+	ev := e.failLocked(ent, reason, KindFailed)
 	part, dir, src = takeResourcesLocked(ent)
 	e.mu.Unlock()
 	releaseResources(ent, part, dir, src)
+	e.enqueueEvent(ev)
 }
 
 // lateReady closes a sender's stream on which no Ready arrived within
