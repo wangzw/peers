@@ -1,10 +1,7 @@
 package broker
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -26,9 +23,7 @@ func checkStatement(uid uint32, name, stableID, inboxSocketPath string) (id Agen
 		return "", "", err
 	}
 	if inboxSocketPath == "" {
-		input := "acct/" + strconv.FormatUint(uint64(uid), 10) + "/" + stableID
-		sum := sha256.Sum256([]byte("session:" + input))
-		id = AgentID(hex.EncodeToString(sum[:]))
+		id = AgentIDForStable(uid, stableID)
 	} else {
 		if err := checkInboxSocketPath(inboxSocketPath, stableID); err != nil {
 			return "", "", err

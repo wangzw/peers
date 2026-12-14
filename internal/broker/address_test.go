@@ -58,6 +58,26 @@ func TestAgentIDForRejectsRelativeAndDotDot(t *testing.T) {
 	}
 }
 
+// TestAgentIDForStable pins the identifier a stable identifier derives and
+// checks that a statement without an inbox socket uses the same one.
+func TestAgentIDForStable(t *testing.T) {
+	const want = AgentID("4bd840b9e062d471968e4462c6d15067e107582b9e95669e37fe2e83299d35df")
+	const stableID = "codex:11111111-2222-4333-8444-555555555555"
+	if got := AgentIDForStable(1000, stableID); got != want {
+		t.Fatalf("AgentIDForStable = %q, want the known digest %q", got, want)
+	}
+	id, socketPath, err := checkStatement(1000, "alpha", stableID, "")
+	if err != nil {
+		t.Fatalf("checkStatement: %v", err)
+	}
+	if socketPath != "" {
+		t.Fatalf("socket path = %q, want empty", socketPath)
+	}
+	if id != want {
+		t.Fatalf("statement id = %q, want the known digest %q", id, want)
+	}
+}
+
 func makeTestID(prefix string) AgentID {
 	if len(prefix) > 64 {
 		panic("prefix longer than an agent ID")

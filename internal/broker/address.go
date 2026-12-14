@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -52,6 +53,15 @@ func AgentIDFor(socketPath string) (AgentID, string, error) {
 	p := filepath.Clean(socketPath)
 	sum := sha256.Sum256([]byte("session:" + p))
 	return AgentID(hex.EncodeToString(sum[:])), p, nil
+}
+
+// AgentIDForStable derives the agent ID for a stable identifier of an adapter
+// that names no inbox socket, such as a Codex thread: the SHA-256 of
+// "session:acct/<uid>/<stableID>".
+func AgentIDForStable(uid uint32, stableID string) AgentID {
+	input := "acct/" + strconv.FormatUint(uint64(uid), 10) + "/" + stableID
+	sum := sha256.Sum256([]byte("session:" + input))
+	return AgentID(hex.EncodeToString(sum[:]))
 }
 
 // ComputeRefs returns a disambiguation ref for every unique ID in ids. The ref
