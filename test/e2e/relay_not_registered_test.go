@@ -24,12 +24,16 @@ const (
 	rtnObservationSlack = 250 * time.Millisecond
 	// rtnRelayName is the entry name in both Brokers' configurations.
 	rtnRelayName = "r"
-	// rtnHeldWindow holds A's re-registration long enough to cover several of
-	// B's relay rounds: under FastTimers B dials about every 100 ms.
-	rtnHeldWindow = 1500 * time.Millisecond
-	// rtnSeveralRounds is how many dials B's rounds must produce inside the held
-	// window for it to cover several rounds, not one.
+	// rtnSeveralRounds is how many dial rounds B must send while A's
+	// re-registration is held, so the test sees it redial repeatedly and not
+	// once.
 	rtnSeveralRounds = 3
+	// rtnRedialBound is how long the test waits for those rounds. Each round
+	// waits at most link.reconnect_max before the next and its dial can take up
+	// to link.dial_timeout, both from FastTimers, and EventTimeout is the margin
+	// a wait adds beyond a product timer. The bound follows the retry schedule,
+	// so a slow runner makes the wait longer rather than the dial count smaller.
+	rtnRedialBound = rtnSeveralRounds*(harness.FastReconnectMax+harness.FastDialTimeout) + harness.EventTimeout
 	// rtnMaxDialsToUnreachable is how many dial requests B may send between A's
 	// stop and the first unreachable observation: one round answers the dial as
 	// not registered and makes the peer unreachable at once.
@@ -130,11 +134,13 @@ func TestRelayTargetNotRegistered(t *testing.T) {
 	rweWaitConnected(t, hostB, "hostA.peer")
 
 	// Restart the relay with A running, holding A's re-registration on its dial
-	// proxy so that the window covers several of B's rounds. B's link to A goes
-	// down with the restart; while A cannot register, B's dials are answered
-	// that A is not registered at the relay, and B must hold A as reconnecting
-	// throughout and never as unreachable, because the restart, not a stopped
-	// target, is why the peer is unregistered.
+	// proxy. B's link to A goes down with the restart; while A cannot register,
+	// B's dials are answered that A is not registered at the relay, and B must
+	// hold A as reconnecting throughout and never as unreachable, because the
+	// restart, not a stopped target, is why the peer is unregistered. The test
+	// counts the dials B sends through the relay and waits for several rounds
+	// rather than sampling a count at a fixed time, so a slow runner makes the
+	// wait longer rather than the count smaller.
 	proxyA := c.DialProxy(t, "hostA")
 	holdA := proxyA.AddRule(harness.DialRule{Targets: []string{relay.Address()}, Action: "hold"})
 	relay.Restart(t)
@@ -144,10 +150,10 @@ func TestRelayTargetNotRegistered(t *testing.T) {
 		t.Fatalf("counting B's dials before the held window: %v", err)
 	}
 	sawNotRegistered := false
-	for windowEnd := time.Now().Add(rtnHeldWindow); time.Now().Before(windowEnd); time.Sleep(50 * time.Millisecond) {
-		peer, err := rtnListPeers(t, opB, time.Now().Add(harness.EventTimeout), "hostA.peer")
+	harness.EventuallyPoll(t, rtnRedialBound, "B redials A several rounds while A's re-registration is held", func(deadline time.Time) (bool, string) {
+		peer, err := rtnListPeers(t, opB, deadline, "hostA.peer")
 		if err != nil {
-			t.Fatalf("listing the peer while A is held from registering: %v", err)
+			return false, "listing the peer while A is held from registering: " + err.Error()
 		}
 		if peer.reachability == "unreachable" {
 			t.Fatalf("%s is held unreachable while A's re-registration is held; only a stopped target is unreachable (status %s, detail %q)", "hostA.peer", peer.status, peer.detail)
@@ -155,14 +161,15 @@ func TestRelayTargetNotRegistered(t *testing.T) {
 		if strings.Contains(peer.detail, "target not registered") {
 			sawNotRegistered = true
 		}
-	}
+		dialsNow, err := rtnDialCount(relay.Gateway())
+		if err != nil {
+			return false, "counting B's dials during the held window: " + err.Error()
+		}
+		rounds := dialsNow - dialsBefore
+		return rounds >= rtnSeveralRounds, fmt.Sprintf("B sent %d dials during the held window, want several rounds (at least %d)", rounds, rtnSeveralRounds)
+	})
 	if !sawNotRegistered {
 		t.Fatal("B never stated that A is not registered at the relay while its re-registration was held")
-	}
-	if dialsAfter, err := rtnDialCount(relay.Gateway()); err != nil {
-		t.Fatalf("counting B's dials during the held window: %v", err)
-	} else if rounds := dialsAfter - dialsBefore; rounds < rtnSeveralRounds {
-		t.Fatalf("B sent %d dials during the held window, want several rounds (at least %d)", rounds, rtnSeveralRounds)
 	}
 
 	// Release A's re-registration: the link returns, still with no user action.
