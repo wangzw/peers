@@ -148,7 +148,7 @@ Every adapter MUST enforce the parts of the [file policy](../../glossary.md) of 
 
 - **Acceptance**: While the adapters run, add a path to `files.never_send`: the next send of a file under it is refused, with no restart. With the Broker made to fail the policy request through the `peers_testenv` injection point, `send_file` fails with `file policy unavailable` and an incoming offer is declined with `policy_unavailable`, and the receiving agent receives a one-line notice saying so.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_limits_test.go` `TestREQFileTransfer014_PolicyAppliedAndFailingSafe`
 
 ### REQ-file-transfer-015
 
@@ -156,7 +156,7 @@ A system Broker MUST apply one file policy to the agents of every account it ser
 
 - **Acceptance**: On a system Broker, an account without read permission on the configuration file sends a file under an entry the Broker's `files.never_send` holds: the send is refused naming the entry. The same account's agent receives an offer while the Broker's `files.receive_quota_mib` is smaller than the offered size: the offer is declined with `quota`.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/system/file_limits_test.go` `TestREQFileTransfer015_SystemBrokerPolicy`
 
 ### REQ-file-transfer-016
 
@@ -228,7 +228,7 @@ A pending offer MUST expire at the earlier of the lifetime the sending side gave
 
 - **Acceptance**: With B's `files.offer_lifetime` at 1 minute, an unanswered offer expires no earlier than 60 seconds and within 70 seconds after its arrival: B receives a short notice, A a notice giving `expired`, and a later `accept_file` fails. With A's at 1 minute and B's at 30 minutes, the offer expires within the same bounds.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_limits_test.go` `TestREQFileTransfer025_OfferLifetime`
 
 ### REQ-file-transfer-026
 
@@ -236,7 +236,7 @@ When the receiving adapter exits or its agent's registration ends, the sending a
 
 - **Acceptance**: B's session ends with one pending offer and one transfer in progress: within 2 seconds A receives `receiver_gone` for the offer and `cancelled` for the transfer. When B's adapter is killed instead, A's offer fails at its expiry and A's transfer after `files.resume_window`.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_limits_test.go` `TestREQFileTransfer026_ReceiverGoneAndResume`
 
 ### REQ-file-transfer-027
 
@@ -244,7 +244,7 @@ An agent MUST have at most 64 open offers in each direction, an open offer being
 
 - **Acceptance**: An agent with 64 pending outgoing offers makes a 65th: it is refused, and the agent is told `busy`. An agent with 60 pending outgoing offers and 4 accepted ones whose receivers send nothing makes another: it is refused with `busy`. Agents of 8 peers send B 8 offers each without B answering: a 65th offer, from a ninth peer, is refused, and its sending agent is told `busy`.
 - **Status**: Implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_limits_test.go` `TestREQFileTransfer027_OpenOfferCapsPerAgent`
 
 ### REQ-file-transfer-028
 
@@ -284,7 +284,7 @@ Content or a file-transfer connection that presents the token of a transfer that
 
 - **Acceptance**: Through the `peers_testenv` injection point, A's adapter sends inline content again after the transfer completed: A receives the completed result, B's receiving directory holds one file, and the audit log gains no record.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_limits_test.go` `TestREQFileTransfer032_ResendCompletedOutcome`
 
 ### REQ-file-transfer-033
 
@@ -324,7 +324,7 @@ The file's content MUST be read only by the sending agent's adapter and written 
 
 - **Acceptance**: With a system Broker running as root, alice sends a file of mode 0600 to bob's agent on another host: the received file is owned by bob's account, and at no point during the transfer does either Broker process hold an open descriptor of the sent or the received file.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/system/file_limits_test.go` `TestREQFileTransfer037_ContentUnderEachAccount`
 
 ### REQ-file-transfer-038
 
@@ -388,7 +388,7 @@ Partial data an adapter left in a receiving directory when it was killed MUST be
 
 - **Acceptance**: Kill B's adapter during a transfer and start a new session in the same working directory: the partial data is gone once the new adapter has started.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_limits_test.go` `TestREQFileTransfer045_PartialDataCleanup`
 
 ### REQ-file-transfer-046
 
@@ -508,7 +508,7 @@ The receiving side MUST decline with `quota` an offer whose size, added to the a
 
 - **Acceptance**: With `files.receive_quota_mib` at 10 and 8 MiB of files in the receiving directory, a 3 MiB offer is declined with `quota`; after a file leaves the directory, the same offer is accepted.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_limits_test.go` `TestREQFileTransfer060_ReceiveQuota`
 
 ### REQ-file-transfer-061
 
@@ -516,7 +516,7 @@ The receiving side MUST decline with `no_space` an offer whose size plus `files.
 
 - **Acceptance**: Through the `peers_testenv` injection point, the space available on B's receiving directory's volume is set to 64 MiB, with `files.min_free_mib` at 16: an offer of 50 MiB is declined with `no_space`, and an offer of 40 MiB is accepted. With it set to 256 MiB and `files.min_free_mib` at 16, after an offer of 200 MiB is accepted from a test sending adapter that sends nothing, an offer of 50 MiB is declined with `no_space`.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_limits_test.go` `TestREQFileTransfer061_NoSpaceOfferChecks`
 
 ### REQ-file-transfer-062
 
@@ -540,7 +540,7 @@ The Broker's audit log MUST record `file_token_rejected` for content refused und
 
 - **Acceptance**: Build each case: `peers-broker audit` shows one record of the matching event.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_limits_test.go` `TestREQFileTransfer064_AuditFileSecurityEvents`
 
 ### REQ-file-transfer-065
 
@@ -548,7 +548,7 @@ Declines, expiry, `source_changed`, a lost connection and refusals for the quota
 
 - **Acceptance**: Build each case: the audit log gains no record, and the count of `REQ-file-transfer-068` is unchanged.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_limits_test.go` `TestREQFileTransfer065_NonSecurityEventsUnrecorded`
 
 ### REQ-file-transfer-066
 
@@ -572,7 +572,7 @@ Records of one file security event for one account, one peer and one reason with
 
 - **Acceptance**: On a system Broker with one security event of alice's and two of bob's, an account with read permission sees 3 and the first ending; bob sees 2 and the second ending.
 - **Status**: Implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/system/file_limits_test.go` `TestREQFileTransfer068_StatusFileSecurityCount`
 
 ### REQ-file-transfer-069
 
@@ -580,7 +580,7 @@ The Broker's run log MUST record one line per transfer giving the offer id, the 
 
 - **Acceptance**: After a completed and a failed transfer, the run log holds one such line for each, and neither the offered name, the sender's path, the receiving directory nor any content occurs in the run log.
 - **Status**: Implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_limits_test.go` `TestREQFileTransfer069_RunLogTransferLines`
 
 ### REQ-file-transfer-070
 
@@ -700,7 +700,7 @@ The receiving side MUST count an accepted file's size against the receiving dire
 
 - **Acceptance**: Through the `peers_testenv` injection point, the space available on B's receiving directory's volume is set to 512 MiB, with `files.min_free_mib` at 16: an offer of 400 MiB accepted from a test sending adapter that sends nothing leaves a part file whose allocated size is at most 64 MiB, and a second offer of 100 MiB, which fits the available space but not the available space less the first offer's unwritten size, is declined with `no_space`. After the test sending adapter sends 100 MiB, the part file's allocated size is at most 164 MiB.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_limits_test.go` `TestREQFileTransfer084_AllocationBound`
 
 ### REQ-file-transfer-085
 
@@ -708,7 +708,7 @@ A transfer that runs out of space on the receiving directory's volume MUST fail 
 
 - **Acceptance**: Through the `peers_testenv` injection point, B's writes fail with no space left after half of a 10 MiB transfer: both agents receive a failure notice with `no_space`, and B's receiving directory holds no file of the transfer.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_limits_test.go` `TestREQFileTransfer085_NoSpaceFailure`
 
 ### REQ-file-transfer-086
 
@@ -748,7 +748,7 @@ A Broker MUST have at most 8 open incoming offers from one sending Broker to one
 
 - **Acceptance**: Agents of A's Broker send 9 offers to B without B answering: the 9th is refused, and its sending agent is told `busy`. B accepts 8 offers of test sending adapters of A's Broker that then send nothing: a 9th offer from A's Broker is refused with `busy`.
 - **Status**: Implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_limits_test.go` `TestREQFileTransfer090_IncomingCapPerSendingBroker`
 
 ### REQ-file-transfer-091
 
@@ -756,7 +756,7 @@ A Broker MUST have at most 256 open incoming offers from one peer Broker, and an
 
 - **Acceptance**: Agents of A's Broker send 8 offers to each of 32 agents of B's Broker without answers, then one more to a 33rd agent: the last is refused, and its sending agent is told `busy`.
 - **Status**: Implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_limits_test.go` `TestREQFileTransfer091_PeerIncomingCap`
 
 ### REQ-file-transfer-092
 
@@ -764,7 +764,7 @@ A Broker MUST have at most 4096 open offers in all, an offer between two agents 
 
 - **Acceptance**: Through the `peers_testenv` injection point that lowers the limit to 4, a fifth pending offer through B's Broker is refused, and its sending agent is told `busy`; with the same limit, four pending offers between two agents of B's Broker leave room for no further offer.
 - **Status**: Implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_limits_test.go` `TestREQFileTransfer092_OfferTableTotalCap`
 
 ### REQ-file-transfer-093
 
@@ -772,7 +772,7 @@ An offer refused under a limit on open offers other than the Broker's total (`RE
 
 - **Acceptance**: After A's Broker reached its limit of `REQ-file-transfer-090` toward B, an offer to B from an agent of another peer reaches B. On a system Broker, after one account reached its limit of `REQ-file-transfer-113`, an agent of another account still receives an offer from a peer and still makes one.
 - **Status**: Implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_limits_test.go` `TestREQFileTransfer093_LimitIsolation`; `test/e2e/system/file_limits_test.go` `TestREQFileTransfer093_SystemAccountLimit`
 
 ### REQ-file-transfer-094
 
@@ -780,15 +780,15 @@ Each record of `REQ-file-transfer-064` MUST name the local agent in a member of 
 
 - **Acceptance**: In each case of `REQ-file-transfer-064`, the record gives these members, and no record holds the offered name, the sender's path or any content. A test peer sends an offer with an invalid file name and an offer id that is not a valid id to B: the `file_transfer_refused` record names B as the local agent, leaves the actor and the account empty, and holds neither the name nor the id.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_limits_test.go` `TestREQFileTransfer094_AuditRecordMembers`
 
 ### REQ-file-transfer-095
 
 `peers-broker status --json` MUST give `file_security_events` with the count of `REQ-file-transfer-068` and the start of its period.
 
-- **Acceptance**: In the case of `REQ-file-transfer-068`, the JSON document gives 3 for the account with read permission and 2 for bob, with the start of the last 24 hours.
+- **Acceptance**: In the case of `REQ-file-transfer-068`, the JSON document gives 3 for the account with read permission and 2 for bob, and `since` is the later of 24 hours ago and the Broker's start.
 - **Status**: Implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/system/file_limits_test.go` `TestREQFileTransfer095_StatusJSONFileSecurityEvents`
 
 ### REQ-file-transfer-096
 
@@ -796,7 +796,7 @@ Each record of `REQ-file-transfer-064` MUST name the local agent in a member of 
 
 - **Acceptance**: Each call returns within its time limit while a 4 GiB file is being hashed and another transfer runs.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_limits_test.go` `TestREQFileTransfer096_ToolTimeLimits`
 
 ### REQ-file-transfer-097
 
@@ -804,7 +804,7 @@ A finished transfer MUST stay listed by `list_transfers` for 1 hour, and at most
 
 - **Acceptance**: A finished transfer leaves the list no earlier than 1 hour after it finished, and of 101 finished transfers the oldest is not listed.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_limits_test.go` `TestREQFileTransfer097_FinishedRetentionAndLimit`
 
 ### REQ-file-transfer-098
 
@@ -842,9 +842,9 @@ The receiving side MUST refuse with `invalid_argument` an offer whose id equals 
 
 Every notice of file transfer, and every `list_transfers` result, MUST be at most 1 000 000 bytes once escaped (`REQ-agent-messaging-026`), a string from the other side being truncated, and marked as truncated, where that bound needs it.
 
-- **Acceptance**: A test peer sends offers whose name, paths, owner name, media type and note each reach their limits in control characters: B's offer notice is one line of at most 1 000 000 bytes. With 64 such offers pending and 100 such transfers finished, B's `list_transfers` result is at most 1 000 000 bytes, and each truncated string is marked.
+- **Acceptance**: A test peer sends offers whose note, paths and owner name reach their limits, with control characters in the note and, where the path rules allow, the paths, and whose name and media type reach their limits in the characters their rules admit: B's offer notice is one line of at most 1 000 000 bytes. With 64 such offers pending and 100 such transfers finished, B's `list_transfers` result is at most 1 000 000 bytes, and each truncated string is marked.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_limits_test.go` `TestREQFileTransfer102_NoticeAndListBounds`
 
 ### REQ-file-transfer-103
 
@@ -924,7 +924,7 @@ A Broker MUST have at most 256 open outgoing offers to one peer Broker, and an o
 
 - **Acceptance**: Through the `peers_testenv` injection point that lifts B's Broker's limits on incoming offers, agents of A's Broker make 256 offers to agents of B's Broker that are not answered, then one more: it is refused by A's Broker, and its sending agent is told `busy`.
 - **Status**: Implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_limits_test.go` `TestREQFileTransfer112_OutgoingCapPerPeer`
 
 ### REQ-file-transfer-113
 
@@ -932,7 +932,7 @@ A Broker MUST have at most 256 open offers charged to one account, an offer bein
 
 - **Acceptance**: On a system Broker, 32 agents of one account make 256 offers among themselves and to an agent of another account, none answered: that account's next offer is refused with `busy`, while an offer from a peer to an agent of the other account, and that other account's own offer, are made.
 - **Status**: Implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/system/file_limits_test.go` `TestREQFileTransfer113_SystemAccountCap`
 
 ### REQ-file-transfer-114
 
@@ -940,7 +940,7 @@ A Broker MUST limit the file transfer messages one of its agents sends to anothe
 
 - **Acceptance**: An agent sends offers to another agent of the same Broker as fast as it can: beyond the limit its sends fail with an explicit failure, and offers to the same target from a third agent of the Broker are made.
 - **Status**: Implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_limits_test.go` `TestREQFileTransfer114_LocalMessageLimit`
 
 ### REQ-file-transfer-115
 
@@ -948,7 +948,7 @@ A Broker MUST apply `files.accept_from` itself, and MUST NOT give its entries to
 
 - **Acceptance**: On a system Broker whose `files.accept_from` names one peer, a test adapter of an account without read permission on the configuration file requests the file policy: the answer holds no entry of `files.accept_from`, and an offer from another peer to that account's agent is declined with `sender_not_allowed`.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/system/file_limits_test.go` `TestREQFileTransfer115_SystemBrokerAcceptFrom`
 
 ### REQ-file-transfer-116
 
