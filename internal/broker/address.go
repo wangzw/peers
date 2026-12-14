@@ -402,6 +402,17 @@ func FormatUnique(name, ref string, fp [32]byte) string {
 	return name + " [" + ref + "]@" + FingerprintPrefix(fp)
 }
 
+// FormatUniqueFull renders the unique address with fp's full 64-digit
+// fingerprint, the form the local interface's sender_unique_address carries on a
+// file message. Like FormatUnique it never cleans or shortens the name and
+// panics on an invalid ref.
+func FormatUniqueFull(name, ref string, fp [32]byte) string {
+	if !validRef(ref) {
+		panic("broker: FormatUniqueFull: ref must be 6 to 12 lowercase hex characters")
+	}
+	return name + " [" + ref + "]@" + hex.EncodeToString(fp[:])
+}
+
 // FormatSender renders the sender field: the display address, "#" and fp's
 // 12-character fingerprint prefix. Like FormatDisplay it cleans the name and,
 // when the result does not fit MaxAddressRunes or MaxAddressBytes, shortens the

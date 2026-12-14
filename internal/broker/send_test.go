@@ -1764,8 +1764,8 @@ func TestSendFileLocalOffer(t *testing.T) {
 	if !proto.Equal(got.File, offer) {
 		t.Fatalf("delivery file = %v, want the offer", got.File)
 	}
-	if got.SenderUniqueAddress != sender.Address {
-		t.Fatalf("sender unique address = %q, want %q", got.SenderUniqueAddress, sender.Address)
+	if want := FormatUniqueFull(sender.Name, sender.Ref, [32]byte(f.peers.self)); got.SenderUniqueAddress != want {
+		t.Fatalf("sender unique address = %q, want the full-fingerprint %q", got.SenderUniqueAddress, want)
 	}
 	if got.SenderFingerprint != [32]byte(f.peers.self) {
 		t.Fatalf("sender fingerprint = %x, want this Broker's %x", got.SenderFingerprint, [32]byte(f.peers.self))

@@ -1075,8 +1075,14 @@ func TestAdapterDeliveryFileOffer(t *testing.T) {
 	if delivery.GetText() != "" {
 		t.Fatalf("file delivery text = %q, want empty", delivery.GetText())
 	}
-	if got := delivery.GetSenderUniqueAddress(); got != callerComplete.GetAgentUniqueAddress() {
-		t.Fatalf("sender_unique_address = %q, want %q", got, callerComplete.GetAgentUniqueAddress())
+	callerAddr, err := ParseAddress(callerComplete.GetAgentUniqueAddress())
+	if err != nil {
+		t.Fatalf("parsing the caller's unique address: %v", err)
+	}
+	// The delivery's peer view reports fingerprint 0x08 as this Broker's own;
+	// the field still carries all 64 digits, as the local interface requires.
+	if got, want := delivery.GetSenderUniqueAddress(), FormatUniqueFull(callerAddr.Name, callerAddr.Ref, [32]byte{0x08}); got != want {
+		t.Fatalf("sender_unique_address = %q, want the full-fingerprint %q", got, want)
 	}
 	if !delivery.GetSenderAllowed() {
 		t.Fatal("sender_allowed is false on an offer")

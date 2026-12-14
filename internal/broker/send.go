@@ -425,7 +425,7 @@ func (d *delivery) sendFileLocal(ctx context.Context, caller, target agentView, 
 		Sig:                 sig,
 		MessageID:           msgID,
 		File:                file,
-		SenderUniqueAddress: caller.Address,
+		SenderUniqueAddress: FormatUniqueFull(caller.Name, caller.Ref, [32]byte(d.deps.Brokers.Self())),
 		SenderFingerprint:   [32]byte(d.deps.Brokers.Self()),
 		SenderID:            caller.ID,
 	}

@@ -298,7 +298,7 @@ func (d *delivery) processFileDeliver(ctx context.Context, peer peerID, req deli
 		Sig:                 sig,
 		MessageID:           req.MessageID,
 		File:                file,
-		SenderUniqueAddress: FormatUnique(req.SenderName, req.SenderRef, [32]byte(peer)),
+		SenderUniqueAddress: FormatUniqueFull(req.SenderName, req.SenderRef, [32]byte(peer)),
 		SenderFingerprint:   [32]byte(peer),
 		SenderID:            req.SenderID,
 	}

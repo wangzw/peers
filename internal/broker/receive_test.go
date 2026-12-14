@@ -1338,8 +1338,8 @@ func TestReceiveFileOffer(t *testing.T) {
 	if !proto.Equal(got.File, offer) {
 		t.Fatalf("delivery file = %v, want the offer", got.File)
 	}
-	if want := FormatUnique("sender", "222222", [32]byte(f.peer)); got.SenderUniqueAddress != want {
-		t.Fatalf("sender_unique_address = %q, want %q", got.SenderUniqueAddress, want)
+	if want := FormatUniqueFull("sender", "222222", [32]byte(f.peer)); got.SenderUniqueAddress != want {
+		t.Fatalf("sender_unique_address = %q, want the full-fingerprint %q", got.SenderUniqueAddress, want)
 	}
 	if got.SenderFingerprint != [32]byte(f.peer) {
 		t.Fatalf("sender_fingerprint = %x, want the link's fingerprint %x", got.SenderFingerprint, [32]byte(f.peer))
@@ -1384,6 +1384,38 @@ func TestReceiveFileMalformed(t *testing.T) {
 	}
 	if !strings.Contains(ev.Detail, "name") || strings.Contains(ev.Detail, "a/b") {
 		t.Fatalf("detail = %q, want the member name and not its value", ev.Detail)
+	}
+}
+
+// TestReceiveFileOfferCarriesTheFullFingerprint checks that the file delivery
+// hands the adapter the sender's unique address with the link's full 64-digit
+// fingerprint, the form the adapter's offer check requires, not the 12-digit
+// prefix a display address carries.
+func TestReceiveFileOfferCarriesTheFullFingerprint(t *testing.T) {
+	f, target, hand, _ := newFileReceiveFixture(t)
+	id := "11111111-2222-4333-8444-555555555555"
+	senderID := "222222" + strings.Repeat("0", 58)
+	offer := fullOffer(id)
+	frame := f.fileDeliverFrame(t, remoteMember{Name: "sender", Ref: "222222"}, senderID, target, offer, receiveMsgID)
+	reply := f.d.handleDeliver(context.Background(), f.peer, frame)
+	if detail, err := decodeDeliverResult(reply); err != nil || detail != nil {
+		t.Fatalf("offer reply = %v %v, want delivered", detail, err)
+	}
+	calls := hand.FileCalls()
+	if len(calls) != 1 {
+		t.Fatalf("adapter took %d file deliveries, want 1", len(calls))
+	}
+	address := calls[0].Msg.SenderUniqueAddress
+	at := strings.LastIndexByte(address, '@')
+	if at < 0 {
+		t.Fatalf("sender_unique_address = %q, want a unique address", address)
+	}
+	suffix := address[at+1:]
+	if len(suffix) != 64 || strings.Trim(suffix, "0123456789abcdef") != "" {
+		t.Fatalf("sender_unique_address = %q ends in %d characters, want the full 64-digit fingerprint", address, len(suffix))
+	}
+	if want := fmt.Sprintf("%x", [32]byte(f.peer)); suffix != want {
+		t.Fatalf("sender_unique_address = %q, want the link's full fingerprint %s", address, want)
 	}
 }
 
