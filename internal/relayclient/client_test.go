@@ -572,10 +572,14 @@ func TestLiveProbeKeepsStreamRunning(t *testing.T) {
 	// Stall the stream before any advance, so no heartbeat can move the silence
 	// deadline once the clock moves; the registered event is the last stream
 	// event, at the clock's start. The keepalive the advance starts proves the
-	// registration live.
+	// registration live. The count is taken before the advance, not after: the
+	// advance fires the client's heartbeat timer synchronously on this clock,
+	// and the keepalive it starts can reach the relay before the test next reads
+	// the count, so a count taken after the advance can hold the very keepalive
+	// it waits for and no further keepalive comes until the clock moves again.
 	r.StallRegistrations()
-	clk.Advance(heartbeat)
 	beforeKeepalive := countPath(r, "POST", "/v2/registrations/")
+	clk.Advance(heartbeat)
 	waitFor(t, time.Second, "a keepalive after the stall", func() bool {
 		return countPath(r, "POST", "/v2/registrations/") > beforeKeepalive
 	})
