@@ -470,3 +470,142 @@ func routeUUIDValid(id string) bool {
 	}
 	return true
 }
+
+// TransferSplice returns a Handlers.Transfer answer that pairs the two agents'
+// streams of one offer id, answers each with TRANSFER_PATH_LOCAL once both are
+// open, and copies records one to one in both directions until either ends.
+func TransferSplice() func(localpb.Local_TransferServer) error {
+	s := &transferSplice{pending: make(map[string]*spliceHalf)}
+	return s.serve
+}
+
+// transferSplice holds the halves that wait for a partner.
+type transferSplice struct {
+	mu      sync.Mutex
+	pending map[string]*spliceHalf
+}
+
+// spliceHalf is one side of a paired transfer stream.
+type spliceHalf struct {
+	stream  localpb.Local_TransferServer
+	partner *spliceHalf
+	joined  chan *spliceHalf
+	// opened is closed once this half sent its Opened answer, so neither side
+	// forwards a record before the destination saw Opened.
+	opened chan struct{}
+	done   chan struct{}
+	once   sync.Once
+	// sendMu guards the writes to this half's stream: its own Opened and the
+	// partner's forwarded records.
+	sendMu sync.Mutex
+	// endCode is the status this half ends with when the pair stops.
+	endCode codes.Code
+}
+
+// send writes one message on this half's stream, one writer at a time.
+func (h *spliceHalf) send(msg *localpb.TransferDown) error {
+	h.sendMu.Lock()
+	defer h.sendMu.Unlock()
+	return h.stream.Send(msg)
+}
+
+// finish tells the other half that this one ended.
+func (h *spliceHalf) finish() { h.once.Do(func() { close(h.done) }) }
+
+// serve joins one stream to its partner and copies both directions.
+func (s *transferSplice) serve(stream localpb.Local_TransferServer) error {
+	first, err := stream.Recv()
+	if err != nil {
+		return err
+	}
+	open := first.GetOpen()
+	if open == nil {
+		return status.Error(codes.InvalidArgument, "peerstest: a Transfer stream must open first")
+	}
+	key := open.GetOfferId()
+	half := &spliceHalf{stream: stream, joined: make(chan *spliceHalf, 1), opened: make(chan struct{}), done: make(chan struct{})}
+
+	s.mu.Lock()
+	partner := s.pending[key]
+	if partner == nil {
+		s.pending[key] = half
+		s.mu.Unlock()
+		select {
+		case partner = <-half.joined:
+		case <-stream.Context().Done():
+			s.mu.Lock()
+			if s.pending[key] == half {
+				delete(s.pending, key)
+			}
+			s.mu.Unlock()
+			return stream.Context().Err()
+		}
+		half.partner = partner
+		return half.copy()
+	}
+	delete(s.pending, key)
+	partner.partner = half
+	half.partner = partner
+	s.mu.Unlock()
+	partner.joined <- half
+	return half.copy()
+}
+
+// copy sends Opened, waits for the partner's Opened, then forwards each record
+// to the partner until either side ends.
+func (h *spliceHalf) copy() error {
+	if err := h.send(&localpb.TransferDown{Msg: &localpb.TransferDown_Opened{
+		Opened: &localpb.TransferOpened{Path: localpb.TransferPath_TRANSFER_PATH_LOCAL},
+	}}); err != nil {
+		h.finish()
+		return err
+	}
+	close(h.opened)
+	select {
+	case <-h.partner.opened:
+	case <-h.partner.done:
+		h.finish()
+		return status.Error(codes.Unavailable, "peerstest: the other side ended before it opened")
+	}
+	type recvResult struct {
+		msg *localpb.TransferUp
+		err error
+	}
+	recs := make(chan recvResult, 1)
+	go func() {
+		for {
+			up, err := h.stream.Recv()
+			select {
+			case recs <- recvResult{msg: up, err: err}:
+			case <-h.done:
+				return
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	for {
+		select {
+		case <-h.partner.done:
+			h.finish()
+			code := h.endCode
+			if code == codes.OK {
+				code = codes.Unavailable
+			}
+			return status.Error(code, "peerstest: the other side of the transfer stream ended")
+		case r := <-recs:
+			if r.err != nil {
+				h.finish()
+				return r.err
+			}
+			if r.msg.GetRecord() == nil {
+				continue
+			}
+			if err := h.partner.send(&localpb.TransferDown{Msg: &localpb.TransferDown_Record{Record: r.msg.GetRecord()}}); err != nil {
+				h.finish()
+				return err
+			}
+		}
+	}
+}
