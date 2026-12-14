@@ -1,7 +1,7 @@
 ---
 title: Uninstall
 linkTitle: Uninstall
-weight: 14
+weight: 24
 description: "peers uninstall removes a user or system installation, asks whether to keep the data and leaves removing only the service to peers-broker remove and peers-relay remove."
 ---
 

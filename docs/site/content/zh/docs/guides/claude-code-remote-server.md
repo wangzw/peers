@@ -1,7 +1,7 @@
 ---
 title: 在远程服务器上使用 Claude Code 并与笔记本协作
 linkTitle: 远程服务器
-weight: 19
+weight: 11
 faq: true
 description: "通过 SSH 在远程 Linux 服务器上运行 Claude Code，并让它经 peers 与笔记本上的 Agent 交换任务，链路走 VPN 直连或经中继。"
 ---

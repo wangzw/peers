@@ -4,7 +4,7 @@ weight: 4
 description: "消息是 peers 里 Agent 之间通信的方式：接收方看到的信封、回复、发送结果的含义，以及两个 Broker 之间传什么。"
 ---
 
-在 peers 里，Agent 之间靠消息通信。Agent 之间的通信是点对点的：一个 Agent 把一条纯文本消息发给另一个 Agent。
+在 peers 里，Agent 之间靠消息交换文本。一条消息是点对点的：一个 Agent 把一条纯文本消息发给另一个 Agent。文件不放进消息，而是走[文件传输]({{< relref "/docs/concepts/file-transfer" >}})。
 
 一个 Agent 只有和另一个 Agent 至少同处一个 topic，并且登记在同一个 Broker，或者它的 Broker 把对方 Agent 的 Broker 记为已连接或重连中时，才能和它互发消息；谁能看见谁、如何加入 topic，见 [topic]({{< relref "/docs/concepts/topics" >}})。一次发送从发送方会话的 MCP 适配器交给本机 Broker；目标在另一台主机上时，它以投递请求的形式经[链路]({{< relref "/docs/concepts/links" >}})送到目标 Broker，对端 Broker 再把文本交给目标的适配器。端到端的路径见[简介]({{< relref "/docs" >}}#怎么工作)。两个 Broker 无法直接连接时承载链路的服务，见[中继]({{< relref "/docs/concepts/relay" >}})。
 
@@ -44,7 +44,7 @@ body
 
 链路上，两个 Broker 还会交换双方共有的 topic 的成员名单和持有的目录记录（例如 Broker 名片与公开 topic），从而知道这些 topic 里对方有哪些 Agent，以及对方知道哪些公开 topic。消息以投递请求的形式传输，请求里写明消息标识、发送方的名字和消歧标识、目标和剩余预算，正文放在消息体里。这些内容都在链路的 TLS 里传输。
 
-消息只含纯文本，不带文件，也不带会话上下文。途中不保存任何消息：链路把消息送到对端 Broker，对端 Broker 要么交给目标 Agent 的适配器，要么报告失败；peers 不为没有运行的会话排队保存消息。上面说的信封由接收方的适配器在写入时加上，不随链路传输。[已知限制]({{< relref "/docs/limitations" >}})列出了消息不能携带的内容。
+一条消息只含纯文本，不带文件，也不带会话上下文。文件改走[文件传输]({{< relref "/docs/concepts/file-transfer" >}})。途中不保存任何消息：链路把消息送到对端 Broker，对端 Broker 要么交给目标 Agent 的适配器，要么报告失败；peers 不为没有运行的会话排队保存消息。上面说的信封由接收方的适配器在写入时加上，不随链路传输。[已知限制]({{< relref "/docs/limitations" >}})列出了消息不能携带的内容。
 
 ## peers 与 Agent 通信协议
 

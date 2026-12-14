@@ -216,8 +216,7 @@ languages:
               There is no central server and no central registry; messages pass
               only between the paired Brokers.
             - >-
-              Messages are plain text only; files and session context are not
-              shared.
+              Messages are plain text; session context is not shared.
     menus:
       main:
         - name: Documentation
@@ -267,7 +266,7 @@ languages:
             - Broker 能直接连接时直接连接；两台主机互相无法连接时，例如都在 NAT 之后，经过双方选用的中继连接。
             - 链路的 TLS 在两个 Broker 之间端到端运行，中继只转送加密的字节，读不到、改不了，也无法冒充消息。
             - 没有中心服务器，也没有集中式注册中心；消息只在已配对的 Broker 之间传递。
-            - 消息只传纯文本，不发送文件，也不共享会话上下文。
+            - 消息只传纯文本，不共享会话上下文。
     menus:
       main:
         - name: 文档

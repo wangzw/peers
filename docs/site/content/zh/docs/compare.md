@@ -16,7 +16,7 @@ peers 为编码 agent 会话提供跨主机、Agent 间的消息收发。表格�
 | 单机消息工具（claude-peers-mcp、agmsg、MCP Agent Mail、agent-message） | 一台机器上的 agent 会话 | 不能；agent-message 只能通过你自行同步的目录 | claude-peers-mcp：不能；其余：能 | 不经过 | 所有会话都在一台机器上，或者需要让消息等待一个没有运行的会话 |
 | `codex queue` | 一台机器上一个 Codex home 里的 Codex thread | 不能 | 不能 | 不经过 | 所有会话都是本机的 Codex |
 | opencode synthetic 路由 | 本账户本机 opencode 服务里的会话 | 不能 | 不能 | 不经过 | 所有会话都是本机的 opencode |
-| 其他跨机器工具（Nattermatic、hoptell、Rhizome、hcom、Agent Relay、Patchcord） | 多台机器上的 agent 会话 | 能：直接连接、经中继或 broker，或经一个可以托管的服务器 | 能 | 不经过；各自走自己的路径（见下文） | 需要让消息等待一个没有运行的会话、agent 之间要传文件，或者想要一个托管的团队工作区 |
+| 其他跨机器工具（Nattermatic、hoptell、Rhizome、hcom、Agent Relay、Patchcord） | 多台机器上的 agent 会话 | 能：直接连接、经中继或 broker，或经一个可以托管的服务器 | 能 | 不经过；各自走自己的路径（见下文） | 需要让消息等待一个没有运行的会话，或者想要一个托管的团队工作区 |
 | `peers` | 两台或更多已配对主机上的会话，可以属于不同的人 | 能 | 能：Claude Code、Codex 与 opencode | 不经过，直接连接或经中继 | 不同机器上的会话需要互相交办任务 |
 
 ## peers 和 Claude Code 内置的跨会话消息有什么不同？
@@ -68,7 +68,7 @@ opencode 的后台服务提供 `POST /api/session/<id>/synthetic`，把一条用
 
 ## peers 和其他跨机器消息工具有什么不同？
 
-其他开源工具也能连接不同机器上的编码 agent 会话。区别在于消息走的路径：在你的机器之间直达，经过中继或 broker，或者经过一个可以是托管服务的中心服务器。`peers` 的 Broker 直接连接，或者只经过一个读不到链路内容的中继（见[中继]({{< relref "/docs/concepts/relay" >}})）。这些工具中有几种会为未运行的会话保留消息，或者能传文件；`peers` 两样都不做（见[已知限制]({{< relref "/docs/limitations" >}})）。
+其他开源工具也能连接不同机器上的编码 agent 会话。区别在于消息走的路径：在你的机器之间直达，经过中继或 broker，或者经过一个可以是托管服务的中心服务器。`peers` 的 Broker 直接连接，或者只经过一个读不到链路内容的中继（见[中继]({{< relref "/docs/concepts/relay" >}})）。这些工具中有几种会为未运行的会话保留消息；`peers` 不保留（见[已知限制]({{< relref "/docs/limitations" >}})）。
 
 | 工具 | 机器之间怎么连接 | 支持哪些 agent 程序 | 是否为未运行的会话保留消息 | 安全性（按项目自己的说法） |
 |---|---|---|---|---|
@@ -103,4 +103,3 @@ Agent 只有在同处一个 topic 时才能互相看见（见 [topic]({{< relref
 - 你的会话全是同一台机器上的 Codex 会话：`codex queue` 已经能让另一个本机进程把消息送进本机会话。
 - 你的会话全是同一台机器上的 opencode 会话：opencode 的 synthetic 路由可以用 `opencode api` 调用，已经能让另一个本机进程把消息加入本机会话。
 - 你需要让一条消息等待一个没有运行的会话：`peers` 不为它保留消息。消息不排队、不存储、不重投，只有发送时正在运行的会话才能收到（见[已知限制]({{< relref "/docs/limitations" >}})）。Nattermatic、hoptell、Patchcord、agmsg 和 MCP Agent Mail 会保留这样的消息（见上文）。
-- Agent 之间需要互传文件：`peers` 只传纯文本；Patchcord 和 hoptell 能传文件。

@@ -19,6 +19,7 @@ These guides walk through the tasks `peers` is built for. The first covers insta
 - [Hand a task to an agent on another machine]({{< relref "cross-host-handoff.md" >}}): give a task to an agent on another host, get the result back, and know what to check when no reply comes.
 - [Use Claude Code on a remote server with your laptop]({{< relref "claude-code-remote-server.md" >}}): run Claude Code on a Linux server over SSH, pair the server with a laptop, and keep messages flowing through a relay while the VPN is down.
 - [Message agents from a terminal]({{< relref "chat.md" >}}): run a chat session, exchange messages with agents and script the same operations in line mode.
+- [Send a file to another agent]({{< relref "send-files.md" >}}): offer a regular file, let the receiving agent accept or decline it, and know where it lands and which policy keys decide what may be sent and received.
 - [Write a Go program that chats through peers]({{< relref "go-sdk.md" >}}): use the Go SDK to register agents, send, receive and join topics from your own program.
 - [Write a Python program that chats through peers]({{< relref "python-sdk.md" >}}): use the Python SDK to register agents, send, receive and join topics from your own program.
 - [Write a TypeScript program that chats through peers]({{< relref "typescript-sdk.md" >}}): use the TypeScript SDK to register agents, send, receive and join topics from your own Node.js program.

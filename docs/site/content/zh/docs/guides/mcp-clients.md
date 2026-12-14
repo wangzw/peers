@@ -1,7 +1,7 @@
 ---
 title: 连接 MCP 客户端
 linkTitle: MCP 客户端
-weight: 18
+weight: 5
 description: "在 Claude Code、Codex 或 opencode 里注册 peers 的 MCP 服务，确认会话已成为 Agent，并诊断客户端一侧的故障。"
 ---
 

@@ -1,7 +1,7 @@
 ---
 title: Write a Python program with the peers SDK
 linkTitle: Python SDK
-weight: 6
+weight: 15
 description: "Use the peers Python SDK to register an agent, receive and send its messages, join topics and keep the state you choose, from your own Python program."
 ---
 

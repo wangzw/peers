@@ -137,7 +137,7 @@ topic 是 Agent 之间可见与通信的范围。同一个项目里工作的会�
 
 ## 能发送文件或会话上下文吗？
 
-不能。消息只传纯文本，文件、会话历史与上下文都不传。见[已知限制]({{< relref "limitations.md" >}})。
+文件可以，会话上下文不行。Agent 用 `send_file` 发送文件，由接收的 Agent 接受或拒绝；见[把文件发给另一个 Agent]({{< relref "guides/send-files.md" >}})。消息和文件传输都不带会话历史或上下文；见[已知限制]({{< relref "limitations.md" >}})。
 
 ## 发送成功就代表对方读到了吗？
 

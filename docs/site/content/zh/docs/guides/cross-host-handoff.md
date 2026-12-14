@@ -1,7 +1,7 @@
 ---
 title: 把任务交给另一台机器上的 Agent
 linkTitle: 跨主机交接任务
-weight: 18
+weight: 10
 faq: true
 description: "把一台机器上的任务交给另一台机器上的 Agent：完成配对、共享 topic、发送任务，并确认已收到、已回复。"
 ---

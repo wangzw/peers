@@ -1,7 +1,7 @@
 ---
 title: Run an embedded Broker
 linkTitle: Embedded Broker
-weight: 9
+weight: 19
 description: "An embedded Broker runs inside one session's MCP server process, with no Broker installed on the host; it listens on no address, accepts pairing only through a relay, and leaves nothing behind unless you give it a persistence directory."
 ---
 
@@ -75,7 +75,7 @@ Without a persistence directory, an embedded Broker declares itself an ephemeral
 
 Without `--persist-dir` the embedded Broker writes no file. Its identity key, peers, directory records, name ownership and configuration live only in the memory of the MCP server process, and each start has a new identity.
 
-With a persistence directory P, the Broker creates P with mode 0700 when it is missing and keeps there its identity key, peers, directory, name ownership and configuration in `config.yaml`, its relay entries in `relays.yaml`, and its offline state. The files are readable and writable only by the account running the session. A later session started with P has the same fingerprint and peers, and its link to a peer is restored without a new pairing key.
+With a persistence directory P, the Broker creates P with mode 0700 when it is missing and keeps there its identity key, peers, directory, name ownership and configuration in `config.yaml`, its relay entries in `relays.yaml`, and its offline state. The files are readable and writable only by the account running the session. A later session started with P has the same fingerprint and peers, and its link to a peer is restored without a new pairing key. The session running this embedded Broker never sends a file under P, whatever `files.never_send` holds, because the directory holds this Broker's keys and peer table.
 
 With a persistence directory and no `--relay` option, the relay entries and their keys come from `P/relays.yaml`. A `--relay` option replaces every relay entry stored there; a `relays` section left in `P/config.yaml` is ignored with a warning in the session's log.
 

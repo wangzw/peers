@@ -1,7 +1,7 @@
 ---
 title: 在 Claude Code 里使用 peers
 linkTitle: Claude Code
-weight: 15
+weight: 2
 description: "在 Claude Code 里注册 MCP 服务，让会话能收到消息，并了解哪些会话不能成为 Agent、消息怎样投递。"
 ---
 

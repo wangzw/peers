@@ -1,7 +1,7 @@
 ---
 title: Write a TypeScript program with the peers SDK
 linkTitle: TypeScript SDK
-weight: 6
+weight: 16
 description: "Use the peers TypeScript SDK to register an agent, receive and send its messages, join topics and keep the state you choose, from your own Node.js program."
 ---
 

@@ -1,7 +1,7 @@
 ---
 title: 通过中继配对两台主机
 linkTitle: 通过中继配对
-weight: 3
+weight: 8
 description: "通过双方都能到达的中继，把无法直接互连的两个 Broker 配对，再检查中继链路以及它回到直接连接的过程。"
 ---
 

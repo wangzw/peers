@@ -1,12 +1,17 @@
 ---
 title: Known limitations
 weight: 9
-description: "peers sends plain-text messages only, queues nothing for a session that is not running, cannot talk to external A2A agents and relies on interfaces of the agent programs that they may change."
+description: "peers sends plain-text messages and transfers one regular file per offer between two agents, queues nothing for a session that is not running, cannot talk to external A2A agents and relies on interfaces of the agent programs that they may change."
 ---
 
 Some things you might expect `peers` to do, it does not.
 
-- **Send files or share a session's context.** Messages carry plain text only. See [Agents]({{< relref "concepts/agents.md" >}}).
+- **Share a session's context.** A message carries text and a file transfer carries one file; neither carries session history or context. See [Messages]({{< relref "concepts/messages.md" >}}).
+- **Resume a file transfer after a restart.** A transfer resumes a dropped network connection only while both adapter processes live; restarting an agent session, its adapter or a Broker ends it. See [File transfer]({{< relref "concepts/file-transfer.md" >}}).
+- **Send a directory or several files in one offer.** One offer carries one regular file; the agent packs a directory into one file first.
+- **Transfer a file without the receiver's confirmation.** Every offer waits for the receiving agent to accept it, whatever the sender.
+- **Use a different file policy per account on a system Broker.** One file policy applies to every account the system Broker serves. See [File transfer]({{< relref "concepts/file-transfer.md" >}}).
+- **Transfer files with a Broker of an earlier release.** Both Brokers and both adapters must support file transfer; one that does not cannot take part.
 - **Hold a message for a session that is not running.** `peers` queues nothing: a message reaches only a session that is running when it is sent, and the sending agent decides whether to try again. See [Links]({{< relref "concepts/links.md" >}}).
 - **Run on native Windows.** `peers` runs on macOS and Linux, on amd64 and arm64. See the [security model]({{< relref "security.md" >}}).
 - **Use the Python SDK on any platform.** The Python SDK runs only on Linux and macOS, needs CPython 3.11 or later, and offers only an asyncio API. See [Write a Python program with the peers SDK]({{< relref "guides/python-sdk.md" >}}).

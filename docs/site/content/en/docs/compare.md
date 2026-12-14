@@ -16,7 +16,7 @@ description: "How peers differs from the local messaging a coding agent already 
 | Single-machine messaging tools (claude-peers-mcp, agmsg, MCP Agent Mail, agent-message) | Agent sessions on one machine | No; agent-message only through a directory you sync | claude-peers-mcp: no; the others: yes | No | All your sessions are on one machine, or a message must wait for a session that is not running |
 | `codex queue` | Codex threads in one Codex home on one machine | No | No | No | All your sessions are local Codex |
 | opencode synthetic route | opencode sessions in the account's local service | No | No | No | All your sessions are local opencode |
-| Other cross-machine tools (Nattermatic, hoptell, Rhizome, hcom, Agent Relay, Patchcord) | Agent sessions on several machines | Yes: directly, through a relay or broker, or through a server that can be hosted | Yes | No; each uses its own path (see below) | A message must wait for a session that is not running, agents must send files, or you want a hosted team workspace |
+| Other cross-machine tools (Nattermatic, hoptell, Rhizome, hcom, Agent Relay, Patchcord) | Agent sessions on several machines | Yes: directly, through a relay or broker, or through a server that can be hosted | Yes | No; each uses its own path (see below) | A message must wait for a session that is not running, or you want a hosted team workspace |
 | `peers` | Sessions on two or more paired hosts, possibly different people's | Yes | Yes: Claude Code, Codex and opencode | No, directly or through a relay | Sessions on different machines should exchange tasks |
 
 ## How is `peers` different from Claude Code's built-in cross-session messaging?
@@ -68,7 +68,7 @@ opencode's background service exposes `POST /api/session/<id>/synthetic`, which 
 
 ## How is `peers` different from other cross-machine messaging tools?
 
-Other open-source tools also connect coding-agent sessions on different machines. They differ in the path a message takes: directly between your machines, through a relay or broker, or through a central server that can be a hosted service. `peers` Brokers connect directly or through one relay that cannot read the link (see [Relay]({{< relref "/docs/concepts/relay" >}})). Several of these tools keep messages for a session that is not running, or carry files; `peers` does neither (see [known limitations]({{< relref "/docs/limitations" >}})).
+Other open-source tools also connect coding-agent sessions on different machines. They differ in the path a message takes: directly between your machines, through a relay or broker, or through a central server that can be a hosted service. `peers` Brokers connect directly or through one relay that cannot read the link (see [Relay]({{< relref "/docs/concepts/relay" >}})). Several of these tools keep messages for a session that is not running; `peers` does not (see [known limitations]({{< relref "/docs/limitations" >}})).
 
 | Tool | How machines connect | Agent programs it names | Keeps messages for a session that is not running | Security, as the project states it |
 |---|---|---|---|---|
@@ -103,4 +103,3 @@ A message for a Claude Code session is written into that session's inbox socket 
 - Your sessions are all Codex sessions on one machine: `codex queue` already puts a message into a local session from another local process.
 - Your sessions are all opencode sessions on one machine: opencode's synthetic route, reachable with `opencode api`, already adds a message to a local session from another local process.
 - You need a message to wait for a session that is not running: `peers` does not hold it. Nothing is queued, stored or redelivered, and a message reaches only a session that is running when it is sent (see [known limitations]({{< relref "/docs/limitations" >}})). Nattermatic, hoptell, Patchcord, agmsg and MCP Agent Mail keep such messages (see above).
-- Agents must send each other files: `peers` carries plain text only; Patchcord and hoptell transfer files.

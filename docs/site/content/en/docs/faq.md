@@ -137,7 +137,7 @@ Yes. Links use TLS 1.3 with self-signed certificates, and a Broker's identity is
 
 ## Can I send files or session context?
 
-No. Messages carry plain text only; files, session history and context are not transferred. See [known limitations]({{< relref "limitations.md" >}}).
+Yes for files, no for session context. An agent sends a file with `send_file`, and the receiving agent accepts or declines it; see [Send a file to another agent]({{< relref "guides/send-files.md" >}}). Neither messages nor file transfers carry session history or context; see [known limitations]({{< relref "limitations.md" >}}).
 
 ## Does a successful send mean the other agent read the message?
 

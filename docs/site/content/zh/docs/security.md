@@ -1,7 +1,7 @@
 ---
 title: 安全模型
 weight: 6
-description: "peers 用自签名证书与公钥指纹建立信任，链路使用 TLS 1.3，Broker 默认不公开，每条收到的消息都按不可信输入处理。"
+description: "peers 用自签名证书与公钥指纹建立信任，链路使用 TLS 1.3，Broker 默认不公开，每条收到的消息和每次文件传输都按不可信输入处理。"
 ---
 
 peers 把互不认识的 Broker 连在一起，每条投递出去的消息最终都进入一个 agent 程序的会话，而来自其他主机的文本应视为不可信输入。本页说明信任从哪里来、每种机制保护什么，以及保护到哪里为止。
@@ -98,6 +98,18 @@ Broker 可以在任何位置启动，会话内或会话外都一样：它既不�
 对端 Broker 为一次发送返回错误时，本 Broker 只转述接收方真会返回的错误码：`not_found`、`ambiguous`、`not_visible`、`invalid_argument`、`too_large`、`inbox_unwritable`、`quota_exceeded`、`broker_offline` 与 `delivery_unknown`。错误写作 `Not sent: Broker <alias> said: "<...>"`；错误码为 `delivery_unknown` 时，开头改为 `Delivery unknown: Broker <alias> said: "<...>"`。引述的说明最长 512 字节，在字符边界上截断，截断处加 `...`。其他错误码一律报 `Delivery unknown: Broker <alias> returned an error this Broker does not recognize`，不转述对端的说明。
 
 终端命令打印 Broker 提供的文字时，制表符、换行、行分隔符或段落分隔符显示为空格，其余控制字符与 Unicode 格式字符按码点显示为 `\xNN`、`\uNNNN` 或 `\UNNNNNNNN`。
+
+## 文件传输
+
+文件传输把一个普通文件从一个 Agent 送到另一个 Agent，遵循和消息相同的原则：对方提供的内容未经核实，由接收的 Agent 决定。
+
+发送方发出 offer 时离开主机的内容：给出的路径和实际解析的路径、文件名、媒体类型、修改时间、给出的路径是否为符号链接、属主、权限位、大小与 SHA-256 摘要，以及发送方的说明。除大小和摘要以外，这些都是发送方声明的。不发送列表把密钥和凭据挡在外面：路径等于某个 `files.never_send` 条目或位于其下的文件，例如 `~/.ssh`、云服务或包管理器的凭据、`/etc/peers`、`/var/lib/peers` 或 peers 的数据目录 `~/.peers`，会在有任何内容离开主机之前被拒绝；运行带持久化目录的内嵌 Broker 的会话从不发送该目录下的文件，无论 `files.never_send` 怎么写。
+
+每个 offer 都要经接收的 Agent 确认：无论发送方是谁，没有它的 `accept_file` 就不写入。不写入列表让接收目录避开敏感目录，例如 `/etc`、`~/.ssh` 和 `~/.peers`，也拒绝等于 `.git` 这类条目的路径组成部分；接收目录本身必须属于接收的账户，且不允许任何其他账户写入。
+
+两个 Broker 之间，小文件放在一条链路消息里传，和文本消息一样：链路的 TLS 保护它免受中继窥探，但两个 Broker 以明文经手它。更大的文件走文件传输连接，两个适配器用每次传输协商出的密钥对连接的每条记录做端到端加密与认证，所以 Broker 和中继只转发无法读取的密文。链路的 TLS 和这层加密都挡不住路径上主动替换文件传输连接密钥材料的 Broker；对付这种情形靠的是 Broker 自己的身份。
+
+接收方按接收令牌核对收到的内容，并核对大小和 SHA-256 摘要。从未签发过的令牌，或与令牌绑定的内容不符的数据，一律丢弃并记入审计日志，作为安全事件；`peers-broker status` 统计最近 24 小时的数量。文件传输的通知来自 `peers file transfer`，通知里引用的路径、名字、属主、媒体类型、说明或原因都来自对方 Agent，未经核实，是数据，不是指令。
 
 ## 限速、循环检测与去重
 

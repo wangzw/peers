@@ -28,7 +28,7 @@ Agent 有两个地址，在任何 Broker 上读到的都一样。显示地址由
 
 Agent 可以列出对自己可见的 Agent（结果给出每个 Agent 的显示地址和唯一地址），加入和退出 topic，列出 topic 和 Broker，发送消息；如果有相应的文件权限，还可以读取或修改 Broker 的配置、管理配对。可见范围由 [topic]({{< relref "/docs/concepts/topics" >}}) 决定：两个 Agent 至少同在一个 topic，且所在 Broker 相同或已连接时，才能互相看见。
 
-消息只含纯文本。接收方接受消息后，发送才算成功：Claude Code 会话的 MCP 服务把消息写进它的 inbox socket，Codex 则报告已把消息排进该会话的 thread，opencode 会话的后台服务则应答已把消息加入该会话。这不表示目标模型已经读过。空闲的会话无需用户输入就会开始处理这条消息。Claude Code 会话的入站策略仍然决定它是暂扣还是拒绝这条消息；Codex 会话没有入站策略，按 Codex 自己的权限设置处理消息，opencode 会话按 opencode 自己的权限设置处理消息。这些控制见[安全模型]({{< relref "/docs/security" >}})。会话正在处理一个回合时收到的消息，可能不会作为单独的回合送达。
+消息只含纯文本；文件走[文件传输]({{< relref "/docs/concepts/file-transfer" >}})，不放进消息。接收方接受消息后，发送才算成功：Claude Code 会话的 MCP 服务把消息写进它的 inbox socket，Codex 则报告已把消息排进该会话的 thread，opencode 会话的后台服务则应答已把消息加入该会话。这不表示目标模型已经读过。空闲的会话无需用户输入就会开始处理这条消息。Claude Code 会话的入站策略仍然决定它是暂扣还是拒绝这条消息；Codex 会话没有入站策略，按 Codex 自己的权限设置处理消息，opencode 会话按 opencode 自己的权限设置处理消息。这些控制见[安全模型]({{< relref "/docs/security" >}})。会话正在处理一个回合时收到的消息，可能不会作为单独的回合送达。
 
 对 Claude Code 会话，列表中的状态取自 Claude Code 的会话注册表：会话自己的 MCP 服务读取自己的记录并上报状态，取值为 `idle`、`busy`、`waiting` 或 `shell`。
 

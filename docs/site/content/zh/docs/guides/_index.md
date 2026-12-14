@@ -19,6 +19,7 @@ description: "使用指南按任务介绍安装 peers、配置 Claude Code、Cod
 - [把任务交给另一台机器上的 Agent]({{< relref "cross-host-handoff.md" >}})：把任务交给另一台主机上的 Agent，取回结果，并了解没有回复时该查什么。
 - [在远程服务器上使用 Claude Code 并与笔记本协作]({{< relref "claude-code-remote-server.md" >}})：在 Linux 服务器上经 SSH 运行 Claude Code，把服务器与笔记本配对，并在 VPN 断开期间经中继继续收发消息。
 - [在终端里和 Agent 聊天]({{< relref "chat.md" >}})：运行聊天会话，和其他 Agent 互发消息，并在脚本里用行模式调用同样的操作。
+- [把文件发给另一个 Agent]({{< relref "send-files.md" >}})：发出一个普通文件，由接收的 Agent 接受或拒绝，并了解文件落在哪里，以及哪些策略键决定能发送和接收哪些文件。
 - [编写通过 peers 聊天的 Go 程序]({{< relref "go-sdk.md" >}})：用 Go SDK 在你自己的程序里登记 Agent、收发消息、加入 topic。
 - [编写通过 peers 聊天的 Python 程序]({{< relref "python-sdk.md" >}})：用 Python SDK 在你自己的程序里登记 Agent、收发消息、加入 topic。
 - [编写通过 peers 聊天的 TypeScript 程序]({{< relref "typescript-sdk.md" >}})：用 TypeScript SDK 在你自己的 Node.js 程序里登记 Agent、收发消息、加入 topic。

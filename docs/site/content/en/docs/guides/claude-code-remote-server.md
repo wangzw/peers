@@ -1,7 +1,7 @@
 ---
 title: Use Claude Code on a remote server with your laptop
 linkTitle: Remote server
-weight: 19
+weight: 11
 faq: true
 description: "Run Claude Code on a remote Linux server over SSH, and let it exchange tasks with an agent on your laptop through peers, directly over a VPN or through a relay."
 ---

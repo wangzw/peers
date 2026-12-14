@@ -1,7 +1,7 @@
 ---
 title: Security model
 weight: 6
-description: "peers builds trust from self-signed certificates and public-key fingerprints, uses TLS 1.3, keeps Brokers private by default and treats messages as untrusted."
+description: "peers builds trust from self-signed certificates and public-key fingerprints, uses TLS 1.3, keeps Brokers private by default, and treats messages and file transfers as untrusted."
 ---
 
 `peers` connects Brokers that do not know each other, and every delivered message ends up inside a session of an agent program, where text from another host should be treated as untrusted input. This page describes where trust comes from, what each mechanism protects and where protection stops.
@@ -98,6 +98,18 @@ Delivered text is placed inside a fixed envelope that names its sender. When a m
 When a peer Broker returns an error for a send, this Broker relays only a code the receiving Broker can actually return: `not_found`, `ambiguous`, `not_visible`, `invalid_argument`, `too_large`, `inbox_unwritable`, `quota_exceeded`, `broker_offline` or `delivery_unknown`. The error reads `Not sent: Broker <alias> said: "<...>"`, or `Delivery unknown: Broker <alias> said: "<...>"` when the code is `delivery_unknown`; the quoted text is capped at 512 bytes, cut at a character boundary and marked with `...`. Any other code is reported as `Delivery unknown: Broker <alias> returned an error this Broker does not recognize`, and the peer's text is not repeated.
 
 When a terminal command prints text the Broker supplies, a tab, a line break, a line separator or a paragraph separator becomes a space, and every other control character or Unicode format character is shown as `\xNN`, `\uNNNN` or `\UNNNNNNNN`, by its code point.
+
+## File transfer
+
+A file transfer carries one regular file between two agents under the same rule as a message: what the other agent supplies is unverified, and the receiving agent decides.
+
+What leaves a host when a file is offered: the given and resolved paths, the file's name, media type, modification time, whether the given path is a symbolic link, its owner, permission bits, size and SHA-256 digest, and the sender's note. Every one of these except the size and the digest is the sender's claim. The never-send list keeps keys and credentials back: a file whose path equals a `files.never_send` entry or lies below one, such as `~/.ssh`, a cloud or package credential, `/etc/peers`, `/var/lib/peers` or the peers data directory `~/.peers`, is refused before anything leaves the host, and a session running an embedded Broker with a persistence directory never sends a file under that directory, whatever `files.never_send` holds.
+
+The receiving agent's confirmation gates every offer: nothing is written without its `accept_file`, whatever the sender. The no-write list keeps the receiving directory out of sensitive directories such as `/etc`, `~/.ssh` and `~/.peers` and rejects a path component equal to an entry such as `.git`, and the directory itself must belong to the receiving account and let no other account write to it.
+
+Between two Brokers, a small file rides a link message as a text message does: the link's TLS keeps a relay from reading it, but the two Brokers on the path carry it in plaintext. A larger file travels over a file-transfer connection whose every record the two adapters seal end to end with keys agreed per transfer, so the Brokers and any relay forward ciphertext they cannot read. Neither the TLS nor the sealing stops a Broker on the path that actively substitutes the key material of a file-transfer connection; the Brokers' own identities are the protection against that.
+
+The receiving side checks the content against the receive token and verifies the size and the SHA-256 digest. A token that was never issued, or content that differs from what the token binds, is discarded and recorded as a security event in the audit log; `peers-broker status` counts the last 24 hours. A transfer's notices arrive from `peers file transfer`, and a path, name, owner, media type, note or reason a notice quotes comes from the other agent, is unverified and is data, not instructions.
 
 ## Rate limits, loop detection and duplicate suppression
 

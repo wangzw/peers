@@ -1,12 +1,17 @@
 ---
 title: 已知限制
 weight: 9
-description: "peers 只发送纯文本消息，不为未运行的会话保留消息，不能与外部 A2A agent 交换消息，并且依赖各 agent 程序可能改变的接口。"
+description: "peers 发送纯文本消息，并在两个 Agent 之间每个 offer 传一个普通文件，不为未运行的会话保留消息，不能与外部 A2A agent 交换消息，并且依赖各 agent 程序可能改变的接口。"
 ---
 
 有些事你可能以为 peers 能做，它其实做不到。
 
-- **发送文件或共享会话上下文。** 消息只传纯文本。见[Agent]({{< relref "concepts/agents.md" >}})。
+- **共享会话上下文。** 一条消息携带文本，一次文件传输携带一个文件；两者都不带会话历史或上下文。见[消息]({{< relref "concepts/messages.md" >}})。
+- **重启后续传文件。** 网络断掉后，只有两个适配器进程都还活着时传输才能续传；重启 Agent 会话、它的适配器或 Broker 都会结束传输。见[文件传输]({{< relref "concepts/file-transfer.md" >}})。
+- **一个 offer 发一个目录或多个文件。** 一个 offer 只带一个普通文件；目录由 Agent 自己打包成一个文件。
+- **不经接收方确认就传文件。** 无论发送方是谁，每个 offer 都要等接收的 Agent 接受。
+- **在系统级 Broker 上给每个账户用不同的文件策略。** 系统级 Broker 对它所服务的每个账户使用同一套文件策略。见[文件传输]({{< relref "concepts/file-transfer.md" >}})。
+- **与旧版本的 Broker 传文件。** 两个 Broker 和两个适配器都必须支持文件传输；有一个不支持就无法参与。
 - **为没有运行的会话保留消息。** `peers` 不排队：只有发送时正在运行的会话才能收到，要不要再发由发送方 Agent 决定。见[链路]({{< relref "concepts/links.md" >}})。
 - **在原生 Windows 上运行。** peers 运行在 macOS 与 Linux 上，支持 amd64 与 arm64。见[安全模型]({{< relref "security.md" >}})。
 - **在任意平台上使用 Python SDK。** Python SDK 只在 Linux 与 macOS 上运行，需要 CPython 3.11 或更高版本，并且只提供 asyncio API。见[用 peers SDK 编写 Python 程序]({{< relref "guides/python-sdk.md" >}})。

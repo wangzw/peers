@@ -1,7 +1,7 @@
 ---
 title: Run the Broker as a service
 linkTitle: Run the Broker as a service
-weight: 8
+weight: 18
 description: "Run the Broker as a user or system service: a systemd unit on Linux or a launchd service on macOS. It starts at login or boot, keeps running across restarts and can be started, stopped and removed."
 ---
 

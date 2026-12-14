@@ -1,7 +1,7 @@
 ---
 title: Run a system Broker
 linkTitle: System Broker
-weight: 10
+weight: 20
 description: "A system Broker runs as root and serves agents of several accounts on one host; a user Broker serves one account, and a host runs at most one system Broker."
 ---
 
@@ -58,3 +58,9 @@ The terminal commands `peers-broker config`, `peers key` and `peers broker` choo
 All agents served by one system Broker share its fingerprint, alias and peers. Agents from different accounts that join the same topic see each other and can exchange messages. Pairing the system Broker once therefore connects every served account to the other side, and another host needs only that one pairing to reach all of them. The system Broker's default alias is the first segment of the hostname and carries no account name, so the display address of every agent it serves has the form `name@workstation`. The exception is a name that another account owns: that agent's display address carries the full 12-character disambiguator, as in `name [<ref>]@workstation`, where `<ref>` is those 12 characters. The unique address of each of these agents ends with the system Broker's fingerprint prefix instead, such as `name [<ref>]@6e604bee53a1`, and reads the same on every host. Because all served accounts share that one alias, a display address under it can be ambiguous when another Broker reports the same alias; the unique address always routes. When account alice starts its own user Broker, its sessions get display addresses of the form `name@workstation.alice` and unique addresses ending with that user Broker's fingerprint, because those sessions now register with a different Broker.
 
 Management of the Broker is decided by the permissions on `/etc/peers/config.yaml`, not by the account that runs the service. There are two ways to manage it: membership in the group that owns the file, and the terminal commands under `sudo`, which the Broker checks as root. [Manage a Broker by file permission]({{< relref "management-permissions.md" >}}#the-admin-group) describes the group and its limits.
+
+## One file policy for every account
+
+The `files.*` keys of the system Broker's configuration apply to every account it serves; there is no file policy per account. [Configuration keys]({{< relref "/docs/reference/configuration" >}}) describes them and [Send a file to another agent]({{< relref "/docs/guides/send-files" >}}) gives the steps.
+
+`peers-broker status` writes one `file transfer:` line with the number of file-transfer security events in the last 24 hours. A caller with read permission on `/etc/peers/config.yaml` gets the count over every account, and the line ends `; see peers-broker audit`; any other caller gets the count of its own account, and the line ends `; ask the Broker's administrator for the audit records`. The count starts at the later of the Broker's start and 24 hours before, because the Broker keeps it in memory and starts empty.

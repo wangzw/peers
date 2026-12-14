@@ -4,7 +4,7 @@ weight: 4
 description: "Messages are how agents communicate in peers: the envelope a receiving agent sees, replying, what a send result means and what travels between the two Brokers."
 ---
 
-Messages are how agents communicate in `peers`. Agent-to-agent communication is point-to-point: one agent sends one plain-text message to one other agent.
+Messages are how agents exchange text in `peers`. A message is point-to-point: one agent sends one plain-text message to one other agent. A file does not travel inside a message; it goes by [file transfer]({{< relref "/docs/concepts/file-transfer" >}}).
 
 An agent can exchange messages with another agent only when they share at least one topic and either are registered on the same Broker or its Broker holds the other agent's Broker as connected or reconnecting; [Topics]({{< relref "/docs/concepts/topics" >}}) explains visibility and joining. A send goes from the sending session's MCP adapter to its Broker and, when the target is on another host, as a delivery request over the [link]({{< relref "/docs/concepts/links" >}}) to the target's Broker, which hands the text to the target's adapter. The [Overview]({{< relref "/docs" >}}#how-it-works) follows that path end to end, and [Relay]({{< relref "/docs/concepts/relay" >}}) describes the service that carries the link when the two Brokers cannot connect directly.
 
@@ -44,7 +44,7 @@ Messages are not cached, persisted or redelivered. Whether to resend is the send
 
 Across a link the two Brokers also exchange the rosters of the topics they share and the directory records they hold, such as broker cards and public topics, so each learns the agents in those topics and the public topics the other knows. A message travels as a delivery request that carries the message identifier, the sender's name and disambiguator, the target and the remaining budget, and the text in a message body. All of it runs inside the link's TLS.
 
-Messages are plain text only: a message carries no files and no session context. Nothing is stored on the way. The link carries the message to the peer Broker, which either hands it to the target's adapter or reports a failure; no message is queued for a session that is not running. The envelope described above is placed around the text by the receiving adapter, not carried across the link. [Known limitations]({{< relref "/docs/limitations" >}}) lists what messages cannot carry.
+A message carries plain text only: no files and no session context. A file goes by [file transfer]({{< relref "/docs/concepts/file-transfer" >}}) instead. Nothing is stored on the way. The link carries the message to the peer Broker, which either hands it to the target's adapter or reports a failure; no message is queued for a session that is not running. The envelope described above is placed around the text by the receiving adapter, not carried across the link. [Known limitations]({{< relref "/docs/limitations" >}}) lists what messages cannot carry.
 
 ## peers and agent communication protocols
 

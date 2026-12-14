@@ -537,7 +537,7 @@ peers mcp --agent-type <claude-code|codex|opencode> [--embedded-broker [--persis
 
 - `--agent-type` 必填，指明这个服务适配的 agent 程序。它的值是 `claude-code`、`codex` 和 `opencode`。不带这个选项，或它的值不受支持时，命令会打印一条指出受支持值的错误，并以退出码 2 结束。
 - `--embedded-broker` 在本进程内运行一个嵌入式 Broker，取代对本账户用户级或系统级 Broker 的选择。这个 Broker 不监听任何 TCP 地址，也没有本地套接字。
-- `--persist-dir` 指定嵌入式 Broker 的持久化目录，必须是绝对路径。不给出时，嵌入式 Broker 把所有记录都留在内存里。
+- `--persist-dir` 指定嵌入式 Broker 的持久化目录，必须是绝对路径。不给出时，嵌入式 Broker 把所有记录都留在内存里。运行嵌入式 Broker 的会话从不发送持久化目录下的文件，无论 `files.never_send` 怎么写。
 - `--relay` 为嵌入式 Broker 添加一个中继条目，写作 `<name>=<address>`，后面可选跟 `[,register=<true|false>]` 与 `[,trust_self_signed=<true|false>]`。这个选项可以重复给出；选项顺序就是条目顺序，`register` 默认为 true，`trust_self_signed` 默认为 false。
 
 嵌入式 Broker 从中继 API 密钥环境变量 `PEERS_RELAY_API_KEY_<NAME>` 读取条目的密钥，其中 `<NAME>` 是条目名的大写形式，`-` 换成 `_`：条目 `ci-relay` 读取 `PEERS_RELAY_API_KEY_CI_RELAY`。这些变量在启动时读取一次，随后从进程环境里删除，子进程不会继承它们；密钥也绝不出现在命令行上，因为主机上每个账户都能在进程列表里看到命令行。不带 `--embedded-broker` 时，不读取也不删除任何这类变量。

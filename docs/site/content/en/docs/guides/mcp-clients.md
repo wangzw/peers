@@ -1,7 +1,7 @@
 ---
 title: Connect an MCP client
 linkTitle: MCP clients
-weight: 18
+weight: 5
 description: "Register the peers MCP server in Claude Code, Codex or opencode, check that a session became an agent, and diagnose a client-side failure."
 ---
 

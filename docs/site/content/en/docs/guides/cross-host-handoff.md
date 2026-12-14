@@ -1,7 +1,7 @@
 ---
 title: Hand a task to an agent on another machine
 linkTitle: Cross-host handoff
-weight: 18
+weight: 10
 faq: true
 description: "Hand a task from a session on one machine to an agent on another: pair the hosts, share a topic, send the task and check that it was received and answered."
 ---

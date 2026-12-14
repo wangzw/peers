@@ -1,7 +1,7 @@
 ---
 title: 两台主机配对
 linkTitle: 两台主机配对
-weight: 2
+weight: 7
 description: "在接受方主机创建一次性配对密钥，从另一台主机发起连接并检查链路，完成两个 Broker 的配对，让两台机器上同处一个 topic 的会话能够互相发现、互发消息。"
 ---
 

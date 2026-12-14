@@ -1,7 +1,7 @@
 ---
 title: 用 peers SDK 编写 Python 程序
 linkTitle: Python SDK
-weight: 6
+weight: 15
 description: "用 peers Python SDK 在你自己的 Python 程序里登记 Agent、收发它的消息、加入 topic，并按你的选择保存状态。"
 ---
 

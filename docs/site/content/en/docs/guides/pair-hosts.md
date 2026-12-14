@@ -1,7 +1,7 @@
 ---
 title: Pair two hosts
 linkTitle: Pair two hosts
-weight: 2
+weight: 7
 description: "Pair two Brokers by creating a one-time key on the accepting host, connecting from the other host and checking that the link is up, so sessions on the two machines that share a topic can find and message each other."
 ---
 

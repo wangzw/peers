@@ -1,7 +1,7 @@
 ---
 title: 用 peers SDK 编写 TypeScript 程序
 linkTitle: TypeScript SDK
-weight: 6
+weight: 16
 description: "用 peers TypeScript SDK 在你自己的 Node.js 程序里登记 Agent、收发它的消息、加入 topic，并按你的选择保存状态。"
 ---
 

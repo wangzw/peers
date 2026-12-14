@@ -1,7 +1,7 @@
 ---
 title: Pair two hosts through a relay
 linkTitle: Pair through a relay
-weight: 3
+weight: 8
 description: "Pair two Brokers that cannot reach each other directly by joining them through a relay both can reach, then check the relayed link and its return to direct."
 ---
 

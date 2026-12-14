@@ -1,7 +1,7 @@
 ---
 title: 让 Claude Code 与 Codex、opencode 协作
 linkTitle: Claude Code、Codex 和 opencode
-weight: 20
+weight: 6
 description: "让 Claude Code、Codex 和 opencode 的会话在同一台主机上或跨主机互相交接任务。"
 ---
 
@@ -43,4 +43,4 @@ Codex 或 opencode Agent 不上报状态，所以即使它正在工作，列表�
 
 ## 限制
 
-`peers` 只传纯文本，也不为没有运行的会话保留消息。会话只有在已登记时才能收到消息：Codex 或 opencode 会话在第一次调用 `peers` 工具时登记，由私有服务器提供服务的 opencode 会话不能登记。退出 Codex 或关掉 opencode 终端不会立刻结束 Agent：它一直保留登记，直到 MCP 服务进程退出；这段时间里投递的消息仍会送达，Codex 的排在 thread 上直到会话恢复，opencode 的由后台服务起一轮。回落到 `codex queue` 时，超过 131 071 字节的信封会被拒绝；其他情况下，消息受 `peers` 统一设定的消息大小上限约束。见[已知限制]({{< relref "/docs/limitations" >}})和每种程序的指南。
+消息只含纯文本，文件走[文件传输]({{< relref "/docs/concepts/file-transfer" >}})，不放进消息。`peers` 也不为没有运行的会话保留消息。会话只有在已登记时才能收到消息：Codex 或 opencode 会话在第一次调用 `peers` 工具时登记，由私有服务器提供服务的 opencode 会话不能登记。退出 Codex 或关掉 opencode 终端不会立刻结束 Agent：它一直保留登记，直到 MCP 服务进程退出；这段时间里投递的消息仍会送达，Codex 的排在 thread 上直到会话恢复，opencode 的由后台服务起一轮。回落到 `codex queue` 时，超过 131 071 字节的信封会被拒绝；其他情况下，消息受 `peers` 统一设定的消息大小上限约束。见[已知限制]({{< relref "/docs/limitations" >}})和每种程序的指南。
