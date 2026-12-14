@@ -103,6 +103,9 @@ func (a *app) mcpCmd(ctx context.Context, args []string) int {
 	if embedded != nil {
 		runOptions.EmbeddedDial = embedded.DialLocal
 	}
+	if embeddedOpts.Enabled && embeddedOpts.PersistDir != "" {
+		runOptions.NeverSend = []string{embeddedOpts.PersistDir}
+	}
 	if err := a.deps.runMCP(ctx, runOptions); err != nil {
 		_, _ = fmt.Fprintf(a.stderr, "peers mcp: %s\n", err)
 		return exitFailure

@@ -691,6 +691,39 @@ func (b recordingEmbeddedBroker) DialLocal(context.Context) (net.Conn, error) {
 
 func (b recordingEmbeddedBroker) Stop() { *b.events = append(*b.events, "stop") }
 
+// TestMCPPersistDirIsNeverSend checks that --persist-dir P reaches the MCP
+// server as NeverSend holding P, and that no persistence directory yields none.
+func TestMCPPersistDirIsNeverSend(t *testing.T) {
+	t.Run("with a persistence directory", func(t *testing.T) {
+		stub := &stubDeps{}
+		a, _, stderr := newMCPApp(stub)
+		if got := a.mcpCmd(context.Background(), []string{"--agent-type", "claude-code", "--embedded-broker", "--persist-dir", "/p"}); got != exitOK {
+			t.Fatalf("mcpCmd returned %d, want %d (stderr %q)", got, exitOK, stderr.String())
+		}
+		if len(stub.mcpRunOptions) != 1 {
+			t.Fatalf("runMCP called %d times, want 1", len(stub.mcpRunOptions))
+		}
+		got := stub.mcpRunOptions[0].NeverSend
+		if len(got) != 1 || got[0] != "/p" {
+			t.Errorf("NeverSend = %v, want [/p]", got)
+		}
+	})
+
+	t.Run("without one", func(t *testing.T) {
+		stub := &stubDeps{}
+		a, _, stderr := newMCPApp(stub)
+		if got := a.mcpCmd(context.Background(), []string{"--agent-type", "claude-code", "--embedded-broker"}); got != exitOK {
+			t.Fatalf("mcpCmd returned %d, want %d (stderr %q)", got, exitOK, stderr.String())
+		}
+		if len(stub.mcpRunOptions) != 1 {
+			t.Fatalf("runMCP called %d times, want 1", len(stub.mcpRunOptions))
+		}
+		if got := stub.mcpRunOptions[0].NeverSend; len(got) != 0 {
+			t.Errorf("NeverSend = %v, want none", got)
+		}
+	})
+}
+
 // TestMCPWithoutEmbeddedBrokerStartsNoBroker checks that the plain server
 // selects a Broker: nothing is started and the dialer handed to the server is
 // nil.

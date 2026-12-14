@@ -452,6 +452,54 @@ func TestRunToolErrorsWhenBrokerIsUnavailable(t *testing.T) {
 	}
 }
 
+// TestRunNeverSendChecksThePersistenceDirectory checks that Options.NeverSend
+// reaches the transfer engine: a file under it is refused while the Broker's
+// own files.never_send is empty.
+func TestRunNeverSendChecksThePersistenceDirectory(t *testing.T) {
+	sock := peerstest.SocketPath(t)
+	policy := peerstest.DefaultFilePolicy()
+	policy.NeverSend = nil
+	srv := peerstest.Start(t, sock, peerstest.Handlers{
+		ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
+			return &localpb.ListAgentsResponse{SelfAddress: "me@b"}, nil
+		},
+		GetFilePolicy:   peerstest.FilePolicyAnswer(policy),
+		ReportFileEvent: peerstest.FileEventAnswer(),
+		Send: func(context.Context, *localpb.SendRequest) (*localpb.SendResponse, error) {
+			return &localpb.SendResponse{}, nil
+		},
+	})
+
+	_, env := runSession(t, "API Worker", "idle")
+	opts := runTestOptions(t, env)
+	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
+	dir := t.TempDir()
+	opts.NeverSend = []string{dir}
+	h := startRunClient(t, opts)
+
+	conn := runNextAgent(t, srv)
+	if err := conn.Complete("agent-1", "me@b", false); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	runWaitRegistered(t, h.cs)
+
+	path := filepath.Join(dir, "secret.txt")
+	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+		t.Fatalf("writing the file: %v", err)
+	}
+	res := callTool(t, h.cs, "send_file", map[string]any{"to": "bob@hostB", "path": path})
+	if !res.IsError {
+		t.Fatal("send_file succeeded for a file under NeverSend")
+	}
+	text := textContent(t, res)
+	if !strings.Contains(text, "is under the never-send entry") {
+		t.Errorf("send_file error = %q, want the never-send text", text)
+	}
+	if !strings.Contains(text, dir) {
+		t.Errorf("send_file error = %q, want it to name %q", text, dir)
+	}
+}
+
 // TestRunShowsReceiverNoticeOnceInAToolResult drives a writer's receiver notice
 // through the registration's writer and the server's middleware: the remedy is
 // appended once to the registration's next tool result, and a registration
