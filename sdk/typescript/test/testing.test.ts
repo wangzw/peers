@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import net from "node:net";
 import { tmpdir } from "node:os";
@@ -15,12 +16,14 @@ import { createGrpcTransport } from "@connectrpc/connect-node";
 import { describe, expect, it } from "vitest";
 
 import { create } from "@bufbuild/protobuf";
+import { DurationSchema } from "@bufbuild/protobuf/wkt";
 import {
   AgentDownSchema,
   AgentStatus,
   AgentUpSchema,
   FileMessageSchema,
   FileOfferSchema,
+  FileAcceptSchema,
   AuditEventKind,
   ErrorCode,
   ErrorDetailSchema,
@@ -31,6 +34,7 @@ import {
   TransferPath,
   TransferUpSchema,
   type TransferDown,
+  type TransferUp,
 } from "../src/gen/pkg/peers/localpb/local_pb.js";
 import {
   Client as PeersClient,
@@ -43,6 +47,9 @@ import {
   type Store,
   type Topic,
 } from "../src/index.js";
+import { ephemeralKeyPair, agreeSecret, SealSession } from "../src/transfer/seal.js";
+import { Engine } from "../src/transfer/engine.js";
+import { marshalRecord, unmarshalRecord } from "../src/transfer/records.js";
 import {
   DEFAULT_NEVER_SEND,
   DEFAULT_NO_WRITE_DIRS,
@@ -52,6 +59,7 @@ import {
   filePolicyAnswer,
   socketDir,
   transferSplice,
+  type TransferHandler,
 } from "../src/testing.js";
 
 type AgentUpInit = MessageInitShape<typeof AgentUpSchema>;
@@ -1314,3 +1322,708 @@ describe("the transfer splice keeps offer ids apart", () => {
     }
   });
 });
+
+describe("a channel file transfer between two real agents", () => {
+  it("sends and receives a file larger than the inline maximum", { timeout: 20_000 }, async () => {
+    const work = await mkdtemp(join(tmpdir(), "peers-channel-e2e-"));
+    const receiveDir = join(work, "received");
+    const policy = defaultFilePolicy();
+    policy.minFreeMib = 0n;
+    policy.noWriteDirs = [];
+    policy.receiveDir = receiveDir;
+    interface PeerRecord {
+      receiverKey?: { privateKey: Uint8Array };
+      offer?: { key: Uint8Array };
+    }
+    let receiverEngine: { records?: Map<string, PeerRecord> } | undefined;
+    interface ObservedStream {
+      agentId: string;
+      offerId: string;
+      records: Uint8Array[];
+      ending: "unfinished" | "done" | "error" | "returned" | "thrown";
+      error?: unknown;
+    }
+    const observed: ObservedStream[] = [];
+    const senderNonces = new Map<string, Uint8Array>();
+    const readyNonces = new Map<string, Uint8Array>();
+    const secrets = new Map<string, Uint8Array>();
+    const baseSplice = transferSplice();
+    const observeSplice: TransferHandler = (requests, context) => {
+      const entry: ObservedStream = {
+        agentId: "",
+        offerId: "",
+        records: [],
+        ending: "unfinished",
+      };
+      observed.push(entry);
+      const tapped: AsyncIterable<TransferUp> = {
+        [Symbol.asyncIterator]() {
+          const iterator = requests[Symbol.asyncIterator]();
+          return {
+            next: async () => {
+              try {
+                const step = await iterator.next();
+                if (step.done) {
+                  if (entry.ending === "unfinished") {
+                    entry.ending = "done";
+                  }
+                  return step;
+                }
+                const message = step.value;
+                if (message.msg.case === "open") {
+                  entry.agentId = message.msg.value.agentId;
+                  entry.offerId = message.msg.value.offerId;
+                } else if (message.msg.case === "record") {
+                  const bytes = message.msg.value;
+                  entry.records.push(bytes);
+                  const parsed = unmarshalRecord(bytes);
+                  if (parsed.record.case === "start") {
+                    senderNonces.set(parsed.record.value.offerId, parsed.record.value.nonce);
+                  } else if (parsed.record.case === "ready") {
+                    readyNonces.set(entry.offerId, parsed.record.value.nonce);
+                    const record = receiverEngine?.records?.get(entry.offerId);
+                    if (record?.receiverKey !== undefined && record.offer !== undefined) {
+                      secrets.set(
+                        entry.offerId,
+                        agreeSecret(record.receiverKey.privateKey, record.offer.key),
+                      );
+                    }
+                  }
+                }
+                return step;
+              } catch (error) {
+                if (entry.ending === "unfinished") {
+                  entry.ending = "error";
+                  entry.error = error;
+                }
+                throw error;
+              }
+            },
+            return: async (value?: unknown) => {
+              if (entry.ending === "unfinished") {
+                entry.ending = "returned";
+              }
+              if (iterator.return !== undefined) {
+                return iterator.return(value);
+              }
+              return { value: undefined, done: true };
+            },
+            throw: async (error?: unknown) => {
+              if (entry.ending === "unfinished") {
+                entry.ending = "thrown";
+                entry.error = error;
+              }
+              if (iterator.throw !== undefined) {
+                return iterator.throw(error);
+              }
+              throw error;
+            },
+          };
+        },
+      };
+      return baseSplice(tapped, context);
+    };
+    const fake = await FakeBroker.start({
+      getFilePolicy: filePolicyAnswer(policy),
+      transfer: observeSplice,
+    });
+    fake.relayFiles();
+    const client = new PeersClient({ socketPath: fake.socketPath });
+    try {
+      const bytes = Buffer.alloc(800_001);
+      for (let i = 0; i < bytes.length; i += 1) {
+        bytes[i] = i % 251;
+      }
+      const path = join(work, "large.bin");
+      await writeFile(path, bytes);
+      const received: FileEvent[] = [];
+      const sent: FileEvent[] = [];
+      const agentA = await client.register(
+        {
+          name: "alice",
+          stableId: "a-1",
+          fileHandler: (event: FileEvent) => {
+            sent.push(event);
+          },
+        },
+        () => "accepted",
+      );
+      const connA = await fake.nextAgent();
+      await connA.complete("agent-a", "alice@hostA");
+      await agentA.waitRegistered();
+      const agentB = await client.register(
+        {
+          name: "bob",
+          stableId: "b-1",
+          fileHandler: (event: FileEvent) => {
+            received.push(event);
+            if (event.kind === "offered") {
+              void agentB.acceptFile(event.transfer.offerId);
+            }
+          },
+        },
+        () => "accepted",
+      );
+      receiverEngine = (agentB as unknown as { engine: { records: Map<string, PeerRecord> } })
+        .engine;
+      const connB = await fake.nextAgent();
+      await connB.complete("agent-b", "bob@hostB");
+      await agentB.waitRegistered();
+
+      const offer = await agentA.sendFile(connB.uniqueAddress, path);
+      expect(offer.delivery).toBe("channel");
+      const deadline = performance.now() + 12_000;
+      while (
+        !received.some(
+          (event) => event.kind === "received" && event.transfer.localPath !== "",
+        )
+      ) {
+        if (performance.now() > deadline) {
+          throw new Error("the file did not arrive");
+        }
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      const delivered = received.find((event) => event.kind === "received");
+      expect(delivered?.transfer.state).toBe("completed");
+      expect(delivered?.transfer.size).toBe(bytes.length);
+      const written = await readFile(delivered!.transfer.localPath);
+      expect(written.equals(bytes)).toBe(true);
+      const receiverStream = observed.find((entry) => entry.agentId === "agent-b");
+      expect(receiverStream).toBeDefined();
+      const streamDeadline = performance.now() + 5000;
+      while (receiverStream!.ending === "unfinished") {
+        if (performance.now() > streamDeadline) {
+          throw new Error("the receiver's request stream did not end");
+        }
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      const offerId = receiverStream!.offerId;
+      const secret = secrets.get(offerId);
+      const senderNonce = senderNonces.get(offerId);
+      const readyNonce = readyNonces.get(offerId);
+      expect(secret).toBeDefined();
+      expect(senderNonce).toBeDefined();
+      expect(readyNonce).toBeDefined();
+      const session = new SealSession(secret!, offerId, senderNonce!, readyNonce!, true);
+      const bodies: string[] = [];
+      for (const raw of receiverStream!.records) {
+        const record = unmarshalRecord(raw);
+        if (record.record.case === "sealed") {
+          bodies.push(session.openSealed(record.record.value).body.case ?? "none");
+        } else if (record.record.case === "ready") {
+          session.openSealed(record.record.value.resume);
+          bodies.push("ready");
+        } else {
+          bodies.push(record.record.case ?? "none");
+        }
+      }
+      const lastAck = bodies.lastIndexOf("ack");
+      expect(lastAck).toBeGreaterThanOrEqual(0);
+      expect(bodies.slice(lastAck + 1)).toEqual(["done"]);
+      expect(receiverStream!.ending).toBe("done");
+      expect(receiverStream!.error).toBeUndefined();
+      const engine = (
+        agentB as unknown as {
+          engine: {
+            records: Map<
+              string,
+              {
+                senderKey?: unknown;
+                receiverKey?: unknown;
+                resumeTimer?: unknown;
+                totalTimer?: unknown;
+              }
+            >;
+          };
+        }
+      ).engine;
+      const rec = engine.records.get(offer.offerId);
+      if (rec === undefined) {
+        throw new Error("the record was pruned");
+      }
+      expect(rec.senderKey).toBeUndefined();
+      expect(rec.receiverKey).toBeUndefined();
+      expect(rec.resumeTimer).toBeUndefined();
+      expect(rec.totalTimer).toBeUndefined();
+      await agentA.close();
+      await agentB.close();
+    } finally {
+      await client.close();
+      await fake.close();
+      await rm(work, { recursive: true, force: true });
+    }
+  });
+});
+describe("the engine's channel lifetime", () => {
+  it("expires an accepted channel transfer that never gets a Ready", { timeout: 15_000 }, async () => {
+    const work = await mkdtemp(join(tmpdir(), "peers-chan-life-"));
+    const policy = defaultFilePolicy();
+    policy.minFreeMib = 0n;
+    policy.noWriteDirs = [];
+    policy.receiveDir = join(work, "received");
+    policy.resumeWindow = create(DurationSchema, { seconds: 0n, nanos: 300_000_000 });
+    const fake = await FakeBroker.start({
+      getFilePolicy: filePolicyAnswer(policy),
+      send: () => ({}),
+      transfer: async function* (requests) {
+        const iterator = requests[Symbol.asyncIterator]();
+        await iterator.next();
+        yield { msg: { case: "opened", value: { path: TransferPath.LOCAL } } };
+      },
+    });
+    const client = new PeersClient({ socketPath: fake.socketPath });
+    try {
+      const events: FileEvent[] = [];
+      const agent = await client.register(
+        {
+          name: "alice",
+          stableId: "a-1",
+          fileHandler: (event: FileEvent) => {
+            events.push(event);
+          },
+        },
+        () => "accepted",
+      );
+      const conn = await fake.nextAgent();
+      await conn.complete("agent-a", "alice@hostA");
+      await agent.waitRegistered();
+      const path = join(work, "big.bin");
+      await writeFile(path, "a".repeat(800_001));
+      const offer = await agent.sendFile("bob@hostB", path);
+      const deadline = performance.now() + 8000;
+      while (!events.some((event) => event.kind === "offer_sent")) {
+        if (performance.now() > deadline) {
+          throw new Error("the offer was not sent");
+        }
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      await conn.deliver({
+        deliveryId: 1n,
+        messageId: "00000000-0000-4000-8000-000000000002",
+        sender: "",
+        text: "",
+        timeLimitMs: 3000,
+        senderUniqueAddress: "bob@hostB",
+        senderAllowed: true,
+        file: create(FileMessageSchema, {
+          offerId: offer.offerId,
+          kind: {
+            case: "accept",
+            value: create(FileAcceptSchema, {
+              token: randomBytes(32),
+              key: ephemeralKeyPair().publicKey,
+            }),
+          },
+        }),
+      });
+      while (!events.some((event) => event.kind === "expired")) {
+        if (performance.now() > deadline) {
+          throw new Error("the transfer did not expire");
+        }
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      expect(events.find((event) => event.kind === "expired")?.transfer.state).toBe("expired");
+      expectRecordCleared(agent, offer.offerId);
+      await agent.close();
+    } finally {
+      await client.close();
+      await fake.close();
+      await rm(work, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("the engine's channel stall", () => {
+  it("fails connection_lost when a transferring stream makes no progress", { timeout: 15_000 }, async () => {
+    const work = await mkdtemp(join(tmpdir(), "peers-chan-stall-"));
+    const policy = defaultFilePolicy();
+    policy.minFreeMib = 0n;
+    policy.noWriteDirs = [];
+    policy.receiveDir = join(work, "received");
+    policy.resumeWindow = create(DurationSchema, { seconds: 0n, nanos: 300_000_000 });
+    policy.stallTimeout = create(DurationSchema, { seconds: 30n, nanos: 0 });
+    const receiverKey = ephemeralKeyPair();
+    let senderPublic: Uint8Array | undefined;
+    const fake = await FakeBroker.start({
+      getFilePolicy: filePolicyAnswer(policy),
+      send: (request) => {
+        const file = request.file;
+        if (file?.kind.case === "offer") {
+          senderPublic = new Uint8Array(file.kind.value.key);
+        }
+        return {};
+      },
+      transfer: async function* (requests) {
+        const iterator = requests[Symbol.asyncIterator]();
+        await iterator.next();
+        yield { msg: { case: "opened", value: { path: TransferPath.LOCAL } } };
+        const step = await iterator.next();
+        if (senderPublic === undefined || step.done || step.value.msg.case !== "record") {
+          return;
+        }
+        const start = unmarshalRecord(step.value.msg.value);
+        if (start.record.case !== "start") {
+          return;
+        }
+        const secret = agreeSecret(receiverKey.privateKey, senderPublic);
+        const readyNonce = randomBytes(16);
+        const session = new SealSession(
+          secret,
+          start.record.value.offerId,
+          start.record.value.nonce,
+          readyNonce,
+          false,
+        );
+        yield {
+          msg: {
+            case: "record",
+            value: marshalRecord({
+              record: {
+                case: "ready",
+                value: {
+                  nonce: readyNonce,
+                  resume: session.sealBody({ body: { case: "resume", value: { offset: 0n } } }),
+                },
+              },
+            }),
+          },
+        };
+      },
+    });
+    const client = new PeersClient({ socketPath: fake.socketPath });
+    try {
+      const events: FileEvent[] = [];
+      const agent = await client.register(
+        {
+          name: "alice",
+          stableId: "a-1",
+          fileHandler: (event: FileEvent) => {
+            events.push(event);
+          },
+        },
+        () => "accepted",
+      );
+      const conn = await fake.nextAgent();
+      await conn.complete("agent-a", "alice@hostA");
+      await agent.waitRegistered();
+      const path = join(work, "big.bin");
+      await writeFile(path, "a".repeat(800_001));
+      const offer = await agent.sendFile("bob@hostB", path);
+      const deadline = performance.now() + 12_000;
+      while (!events.some((event) => event.kind === "offer_sent")) {
+        if (performance.now() > deadline) {
+          throw new Error("the offer was not sent");
+        }
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      await conn.deliver({
+        deliveryId: 1n,
+        messageId: "00000000-0000-4000-8000-000000000003",
+        sender: "",
+        text: "",
+        timeLimitMs: 3000,
+        senderUniqueAddress: "bob@hostB",
+        senderAllowed: true,
+        file: create(FileMessageSchema, {
+          offerId: offer.offerId,
+          kind: {
+            case: "accept",
+            value: create(FileAcceptSchema, {
+              token: randomBytes(32),
+              key: receiverKey.publicKey,
+            }),
+          },
+        }),
+      });
+      while (!events.some((event) => event.kind === "failed")) {
+        if (performance.now() > deadline) {
+          throw new Error("the transfer did not fail");
+        }
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      expect(events.find((event) => event.kind === "failed")?.transfer.reason).toBe(
+        "connection_lost",
+      );
+      expectRecordCleared(agent, offer.offerId);
+      await agent.close();
+    } finally {
+      await client.close();
+      await fake.close();
+      await rm(work, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("the engine's channel accept checks", () => {
+  async function offerChannel() {
+    const work = await mkdtemp(join(tmpdir(), "peers-chan-accept-"));
+    const policy = defaultFilePolicy();
+    policy.minFreeMib = 0n;
+    policy.noWriteDirs = [];
+    policy.receiveDir = join(work, "received");
+    const fake = await FakeBroker.start({
+      getFilePolicy: filePolicyAnswer(policy),
+      send: () => ({}),
+      transfer: async function* (requests) {
+        const iterator = requests[Symbol.asyncIterator]();
+        await iterator.next();
+        yield { msg: { case: "opened", value: { path: TransferPath.LOCAL } } };
+        await new Promise(() => undefined);
+      },
+    });
+    const client = new PeersClient({ socketPath: fake.socketPath });
+    const events: FileEvent[] = [];
+    const agent = await client.register(
+      {
+        name: "alice",
+        stableId: "a-1",
+        fileHandler: (event: FileEvent) => {
+          events.push(event);
+        },
+      },
+      () => "accepted",
+    );
+    const conn = await fake.nextAgent();
+    await conn.complete("agent-a", "alice@hostA");
+    await agent.waitRegistered();
+    const path = join(work, "big.bin");
+    await writeFile(path, "a".repeat(800_001));
+    const offer = await agent.sendFile("bob@hostB", path);
+    const deadline = performance.now() + 8000;
+    while (!events.some((event) => event.kind === "offer_sent")) {
+      if (performance.now() > deadline) {
+        throw new Error("the offer was not sent");
+      }
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    return { work, fake, client, events, agent, conn, offer, deadline };
+  }
+
+  it("fails an accept whose key is not 32 bytes", { timeout: 15_000 }, async () => {
+    const context = await offerChannel();
+    try {
+      await context.conn.deliver({
+        deliveryId: 1n,
+        messageId: "00000000-0000-4000-8000-0000000000a1",
+        sender: "",
+        text: "",
+        timeLimitMs: 3000,
+        senderUniqueAddress: "bob@hostB",
+        senderAllowed: true,
+        file: create(FileMessageSchema, {
+          offerId: context.offer.offerId,
+          kind: {
+            case: "accept",
+            value: create(FileAcceptSchema, { token: randomBytes(32), key: new Uint8Array(31) }),
+          },
+        }),
+      });
+      while (!context.events.some((event) => event.kind === "failed")) {
+        if (performance.now() > context.deadline) {
+          throw new Error("the transfer did not fail");
+        }
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      expect(context.events.find((event) => event.kind === "failed")?.transfer.reason).toBe(
+        "protocol_error",
+      );
+      await context.agent.close();
+    } finally {
+      await context.client.close();
+      await context.fake.close();
+      await rm(context.work, { recursive: true, force: true });
+    }
+  });
+
+  it("cancels an accepted channel transfer", { timeout: 15_000 }, async () => {
+    const context = await offerChannel();
+    try {
+      await context.conn.deliver({
+        deliveryId: 1n,
+        messageId: "00000000-0000-4000-8000-0000000000a2",
+        sender: "",
+        text: "",
+        timeLimitMs: 3000,
+        senderUniqueAddress: "bob@hostB",
+        senderAllowed: true,
+        file: create(FileMessageSchema, {
+          offerId: context.offer.offerId,
+          kind: {
+            case: "accept",
+            value: create(FileAcceptSchema, {
+              token: randomBytes(32),
+              key: ephemeralKeyPair().publicKey,
+            }),
+          },
+        }),
+      });
+      while (!context.events.some((event) => event.kind === "accepted")) {
+        if (performance.now() > context.deadline) {
+          throw new Error("the accept was not seen");
+        }
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      await context.agent.cancelTransfer(context.offer.offerId);
+      expect(context.agent.transfers().outgoing.some((t) => t.state === "cancelled")).toBe(true);
+      expectRecordCleared(context.agent, context.offer.offerId);
+      await context.agent.close();
+    } finally {
+      await context.client.close();
+      await context.fake.close();
+      await rm(context.work, { recursive: true, force: true });
+    }
+  });
+});
+
+
+describe("finishClose and an already-aborted channel record", () => {
+  it("sends no extra cancelled result", { timeout: 15_000 }, async () => {
+    const work = await mkdtemp(join(tmpdir(), "peers-close-abort-"));
+    const policy = defaultFilePolicy();
+    policy.minFreeMib = 0n;
+    policy.noWriteDirs = [];
+    policy.receiveDir = join(work, "received");
+    const peer = ephemeralKeyPair();
+    const results: string[] = [];
+    let offerKey: Uint8Array | undefined;
+    const fake = await FakeBroker.start({
+      getFilePolicy: filePolicyAnswer(policy),
+      send: (request) => {
+        const file = request.file;
+        if (file?.kind.case === "offer" && file.kind.value.key.length === 32) {
+          offerKey = new Uint8Array(file.kind.value.key);
+        }
+        if (file?.kind.case === "result") {
+          results.push(file.offerId);
+        }
+        return {};
+      },
+      transfer: transferSplice(),
+    });
+    const client = clientFor(fake.socketPath);
+    const controller = new AbortController();
+    const engine = new Engine(
+      {
+        local: () => client,
+        agentId: () => "a",
+        logger: { warn: () => undefined } as never,
+        workDir: work,
+        signal: controller.signal,
+        fileEvent: () => undefined,
+        securityEvent: () => undefined,
+      },
+      { hasFileHandler: true },
+    );
+    try {
+      const path = join(work, "big.bin");
+      await writeFile(path, "a".repeat(800_001));
+      const offer = await engine.sendFile("b@host", path);
+      const deadline = performance.now() + 10000;
+      while (offerKey === undefined) {
+        if (performance.now() > deadline) {
+          throw new Error("the offer was not sent");
+        }
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      // The peer opens the other stream of the offer, then the accept starts the
+      // sender's stream so both join.
+      const peerRun = openTransfer(clientFor(fake.socketPath), {
+        agentId: "b",
+        offerId: offer.offerId,
+        peerAddress: "a",
+      });
+      await engine.deliverFile(
+        {
+          file: create(FileMessageSchema, {
+            offerId: offer.offerId,
+            kind: {
+              case: "accept",
+              value: create(FileAcceptSchema, { token: randomBytes(32), key: peer.publicKey }),
+            },
+          }),
+          senderUniqueAddress: "b@host",
+          senderAllowed: true,
+        } as never,
+        controller.signal,
+      );
+      await peerRun.down.next();
+      const start = await peerRun.down.next();
+      if (start.value?.msg.case !== "record") {
+        throw new Error("the sender did not send Start");
+      }
+      const parsed = unmarshalRecord(start.value.msg.value);
+      if (parsed.record.case !== "start") {
+        throw new Error("not a Start");
+      }
+      const startRecord = parsed.record.value;
+      const readyNonce = randomBytes(16);
+      const session = new SealSession(
+        agreeSecret(peer.privateKey, offerKey!),
+        startRecord.offerId,
+        startRecord.nonce,
+        readyNonce,
+        false,
+      );
+      peerRun.up.send({
+        msg: {
+          case: "record",
+          value: marshalRecord({
+            record: {
+              case: "ready",
+              value: {
+                nonce: readyNonce,
+                resume: session.sealBody({ body: { case: "resume", value: { offset: 0n } } }),
+              },
+            },
+          }),
+        },
+      });
+      peerRun.up.send({
+        msg: {
+          case: "record",
+          value: marshalRecord({
+            record: {
+              case: "sealed",
+              value: session.sealBody({
+                body: { case: "abort", value: { reason: "bogus", detail: "" } },
+              }),
+            },
+          }),
+        },
+      });
+      while (!engine.transfers().outgoing.some((t) => t.state === "failed")) {
+        if (performance.now() > deadline) {
+          throw new Error("the transfer did not fail");
+        }
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      while (results.filter((offerId) => offerId === offer.offerId).length === 0) {
+        if (performance.now() > deadline) {
+          throw new Error("the failed result was not sent");
+        }
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      await engine.close();
+      // The failed result was sent when the transfer failed; closing adds none.
+      expect(results.filter((offerId) => offerId === offer.offerId)).toHaveLength(1);
+    } finally {
+      await engine.close().catch(() => undefined);
+      await fake.close();
+      await rm(work, { recursive: true, force: true });
+    }
+  });
+});
+
+function expectRecordCleared(agent: unknown, offerId: string): void {
+  const engine = (agent as { engine?: { records?: Map<string, Record<string, unknown>> } }).engine;
+  if (engine?.records === undefined) {
+    throw new Error("the agent's engine is not reachable");
+  }
+  const record = engine.records.get(offerId);
+  if (record === undefined) {
+    throw new Error(`no record for ${offerId}`);
+  }
+  for (const key of ["senderKey", "receiverKey", "resumeTimer", "totalTimer"]) {
+    expect(record[key]).toBeUndefined();
+  }
+}

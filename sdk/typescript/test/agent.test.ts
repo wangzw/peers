@@ -38,7 +38,6 @@ import {
 } from "../src/gen/pkg/peers/localpb/local_pb.js";
 import {
   Client,
-  InvalidArgumentError as PublicInvalidArgumentError,
   NotFoundError as PublicNotFoundError,
   type Agent,
   type AgentOptions,
@@ -2011,14 +2010,9 @@ describe("the agent's file transfers", () => {
 
       const large = join(work, "large.bin");
       await writeFile(large, "a".repeat(750_001));
-      const channel = await agent
-        .sendFile("bob@hostB", large)
-        .catch((error: unknown) => error);
-      expect(channel).toBeInstanceOf(PublicInvalidArgumentError);
-      expect((channel as PublicInvalidArgumentError).text).toBe(
-        "channel delivery is not available yet",
-      );
-      expect(agent.transfers()).toEqual({ incoming: [], outgoing: [] });
+      const channel = await agent.sendFile("bob@hostB", large);
+      expect(channel.delivery).toBe("channel");
+      expect(channel.size).toBe(750_001);
     } finally {
       await client.close();
       await broker.close();

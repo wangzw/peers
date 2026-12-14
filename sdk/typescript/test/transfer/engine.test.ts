@@ -1,5 +1,5 @@
 import { create } from "@bufbuild/protobuf";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { DurationSchema, type Duration } from "@bufbuild/protobuf/wkt";
 import {
   Code as ConnectCode,
@@ -20,17 +20,26 @@ import type { FileEventKind, Transfer } from "../../src/agent.js";
 import {
   AuditEventKind,
   ErrorCode,
+  FileAcceptSchema,
   FileMessageSchema,
   FileOfferSchema,
   FilePolicySchema,
   Local,
+  TransferDownSchema,
+  TransferPath,
   type FileMessage,
   type FilePolicy,
+  type TransferDown,
+  type TransferUp,
 } from "../../src/gen/pkg/peers/localpb/local_pb.js";
+import type { LocalClient } from "../../src/localclient/connector.js";
 import { Engine, type EngineOptions } from "../../src/transfer/engine.js";
 import type { Part } from "../../src/transfer/part.js";
+import { BLOCK_SIZE, marshalRecord, unmarshalRecord } from "../../src/transfer/records.js";
+import { SealSession, agreeSecret, ephemeralKeyPair } from "../../src/transfer/seal.js";
 import { Source, SourceChangedError } from "../../src/transfer/source.js";
 import { NoSpaceError } from "../../src/transfer/quota.js";
+import { MAX_TIMEOUT_MS } from "../../src/transfer/timers.js";
 import type { Logger } from "../../src/topics.js";
 import { QuotaExceededError } from "../../src/errors.js";
 import { ErrorStatus, FakeBroker, type Call } from "../../src/testing.js";
@@ -481,7 +490,7 @@ describe("the file-transfer engine", () => {
     expect(b.engine.transfers().incoming).toHaveLength(0);
   });
 
-  it("declines a channel offer not_supported while channel delivery is unavailable", async () => {
+  it("offers a channel offer rather than declining it", async () => {
     const { broker, b } = await setup();
     await broker.deliver(
       b,
@@ -489,17 +498,19 @@ describe("the file-transfer engine", () => {
       UNIQUE_A,
       true,
     );
-    expect(await waitDecline(broker, b)).toBe("not_supported");
-    expect(b.events).toHaveLength(0);
+    await waitFor(() => b.events.length === 1);
+    expect(b.events[0]?.kind).toBe("offered");
+    expect(b.engine.transfers().incoming).toHaveLength(1);
+    expect(b.engine.transfers().incoming[0]?.delivery).toBe("channel");
   });
 
-  it("refuses to send a file above the inline maximum", async () => {
+  it("sends a file above the inline maximum over a channel offer", async () => {
     const { work, a } = await setup();
     const path = await sourceFile(work, "large.bin", "a".repeat(750_001));
-    const failure = await a.engine.sendFile(UNIQUE_B, path).catch((error: unknown) => error);
-    expect((failure as Error).message).toBe(
-      "invalid_argument: channel delivery is not available yet",
-    );
+    const offer = await a.engine.sendFile(UNIQUE_B, path);
+    expect(offer.delivery).toBe("channel");
+    expect(offer.size).toBe(750_001);
+    expect(offer.state).toBe("hashing");
   });
 
   it("declines every offer and refuses to send without the addon's file functions", async () => {
@@ -1784,3 +1795,927 @@ describe("the engine's failures, lifetimes and ordering", () => {
   });
 });
 
+
+/** Queues the frames one fake receiver hands to the sender's Transfer stream. */
+class PeerDownQueue {
+  private readonly frames: TransferDown[] = [];
+  private readonly waiters: ((result: IteratorResult<TransferDown>) => void)[] = [];
+  private ended = false;
+
+  push(frame: TransferDown): void {
+    const waiter = this.waiters.shift();
+    if (waiter === undefined) {
+      this.frames.push(frame);
+    } else {
+      waiter({ value: frame, done: false });
+    }
+  }
+
+  close(): void {
+    this.ended = true;
+    for (const waiter of this.waiters.splice(0)) {
+      waiter({ value: undefined, done: true });
+    }
+  }
+
+  next(): Promise<IteratorResult<TransferDown>> {
+    const frame = this.frames.shift();
+    if (frame !== undefined) {
+      return Promise.resolve({ value: frame, done: false });
+    }
+    if (this.ended) {
+      return Promise.resolve({ value: undefined, done: true });
+    }
+    return new Promise((resolve) => this.waiters.push(resolve));
+  }
+}
+
+/** Yields the loop until condition holds, letting async I/O settle under fake timers. */
+async function flushUntil(condition: () => boolean, what: string): Promise<void> {
+  for (let turn = 0; turn < 5000; turn += 1) {
+    if (condition()) {
+      return;
+    }
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  throw new Error(`${what} did not happen`);
+}
+
+/** Lets pending microtasks and promises run without moving the fake clock. */
+async function settle(turns = 20): Promise<void> {
+  for (let turn = 0; turn < turns; turn += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+
+describe("the channel's total lifetime", () => {
+  it("ends the sender connection_lost at the total lifetime, not the resume window", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const work = await mkdtemp(join(tmpdir(), "peers-transfer-total-"));
+    cleanups.push(() => rm(work, { recursive: true, force: true }));
+
+    // A channel file of 750001 bytes has 11 full blocks, so its total lifetime
+    // is 11 s of block time plus the resume window.
+    const size = 750_001;
+    const resumeWindowMs = 6_000;
+    const expectedTotalMs = Math.floor(size / BLOCK_SIZE) * 1000 + resumeWindowMs;
+    expect(expectedTotalMs).toBe(17_000);
+    const path = join(work, "total.bin");
+    await writeFile(path, Buffer.alloc(size, 7));
+
+    const receiverKey = ephemeralKeyPair();
+    const readyNonce = randomBytes(16);
+    const token = randomBytes(32);
+    const down = new PeerDownQueue();
+    let offerId = "";
+    let secret: Uint8Array | undefined;
+    let session: SealSession | undefined;
+    let sentBytes = 0;
+    let endSeen = false;
+
+    const acknowledge = (offset: number): void => {
+      const active = session;
+      if (active === undefined) {
+        throw new Error("the receiver has no sealed session yet");
+      }
+      down.push(
+        create(TransferDownSchema, {
+          msg: {
+            case: "record",
+            value: marshalRecord({
+              record: {
+                case: "sealed",
+                value: active.sealBody({ body: { case: "ack", value: { offset: BigInt(offset) } } }),
+              },
+            }),
+          },
+        }),
+      );
+    };
+
+    async function* serve(requests: AsyncIterable<TransferUp>): AsyncGenerator<TransferDown> {
+      const iterator = requests[Symbol.asyncIterator]();
+      const first = await iterator.next();
+      if (first.done) {
+        return;
+      }
+      const opened = first.value;
+      if (opened.msg.case !== "open") {
+        return;
+      }
+      yield create(TransferDownSchema, {
+        msg: { case: "opened", value: { path: TransferPath.LOCAL } },
+      });
+      for (;;) {
+        const next = await iterator.next();
+        if (next.done) {
+          return;
+        }
+        const frame = next.value;
+        if (frame.msg.case !== "record") {
+          continue;
+        }
+        const record = unmarshalRecord(frame.msg.value);
+        if (record.record.case !== "start") {
+          continue;
+        }
+        const shared = secret;
+        if (shared === undefined) {
+          return;
+        }
+        session = new SealSession(shared, opened.msg.value.offerId, record.record.value.nonce, readyNonce, false);
+        const resume = session.sealBody({ body: { case: "resume", value: { offset: 0n } } });
+        down.push(
+          create(TransferDownSchema, {
+            msg: {
+              case: "record",
+              value: marshalRecord({
+                record: { case: "ready", value: { nonce: readyNonce, resume } },
+              }),
+            },
+          }),
+        );
+        break;
+      }
+      void (async () => {
+        for (;;) {
+          const next = await iterator.next();
+          if (next.done) {
+            return;
+          }
+          const frame = next.value;
+          if (frame.msg.case !== "record") {
+            continue;
+          }
+          const active = session;
+          if (active === undefined) {
+            return;
+          }
+          const record = unmarshalRecord(frame.msg.value);
+          if (record.record.case !== "sealed") {
+            continue;
+          }
+          const body = active.openSealed(record.record.value);
+          if (body.body.case === "data") {
+            sentBytes = Number(body.body.value.offset) + body.body.value.data.length;
+          } else if (body.body.case === "end") {
+            endSeen = true;
+          }
+        }
+      })();
+      try {
+        for (;;) {
+          const next = await down.next();
+          if (next.done) {
+            return;
+          }
+          yield next.value;
+        }
+      } finally {
+        void iterator.return?.(undefined);
+      }
+    }
+
+    const policy = testPolicy({ resumeWindowMs });
+    const local = {
+      getFilePolicy: async () => policy,
+      send: async (request: { file?: FileMessage }) => {
+        const file = request.file;
+        if (file?.kind.case === "offer") {
+          offerId = file.offerId;
+          secret = agreeSecret(receiverKey.privateKey, file.kind.value.key);
+        }
+        return {};
+      },
+      transfer: (requests: AsyncIterable<TransferUp>) => serve(requests),
+    } as unknown as LocalClient;
+
+    const events: RecordedEvent[] = [];
+    const engine = new Engine(
+      {
+        local: () => local,
+        agentId: () => "agent-a",
+        logger: silent,
+        workDir: work,
+        signal: new AbortController().signal,
+        fileEvent: (kind, transfer, notice) => events.push({ kind, transfer, notice }),
+        securityEvent: () => {},
+      },
+      { now: () => Date.now() },
+    );
+    try {
+      await engine.sendFile(UNIQUE_B, path);
+      await flushUntil(() => secret !== undefined && offerId !== "", "the offer");
+      const totalStart = Date.now();
+      await engine.deliverFile(
+        {
+          deliveryId: 1n,
+          messageId: "00000000-0000-4000-8000-000000000001",
+          sender: "",
+          text: "",
+          timeLimitMs: 30_000,
+          file: create(FileMessageSchema, {
+            offerId,
+            kind: {
+              case: "accept",
+              value: create(FileAcceptSchema, { token, key: receiverKey.publicKey }),
+            },
+          }),
+          senderUniqueAddress: UNIQUE_B,
+          senderAllowed: true,
+        },
+        new AbortController().signal,
+      );
+
+      await flushUntil(() => endSeen, "the sender's End");
+      expect(sentBytes).toBe(size);
+
+      // Progress every 5 s keeps the 6 s resume window alive; the Ack cap allows
+      // exactly these three.
+      await vi.advanceTimersByTimeAsync(5000);
+      acknowledge(1);
+      await settle();
+
+      await vi.advanceTimersByTimeAsync(5000);
+      acknowledge(2);
+      await settle();
+
+      await vi.advanceTimersByTimeAsync(5000);
+      acknowledge(3);
+      await settle();
+
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(events.some((event) => event.kind === "failed")).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1);
+      const failed = events.find((event) => event.kind === "failed");
+      expect(failed?.transfer.reason).toBe("connection_lost");
+      expect(failed?.transfer.ended?.getTime()).toBe(totalStart + expectedTotalMs);
+    } finally {
+      down.close();
+      vi.useRealTimers();
+      await engine.close().catch(() => undefined);
+    }
+  });
+});
+
+describe("the engine's close during a channel finish", () => {
+  it("sends one completed result and emits no event after close begins", async () => {
+    const work = await mkdtemp(join(tmpdir(), "peers-finish-close-"));
+    cleanups.push(() => rm(work, { recursive: true, force: true }));
+    const senderKey = ephemeralKeyPair();
+    const senderNonce = randomBytes(16);
+    const offerId = "b0000000-0000-4000-8000-000000000003";
+    const size = 750_001;
+    const sent: FileMessage[] = [];
+    const events: RecordedEvent[] = [];
+    let closing: Promise<void> | undefined;
+    let eventsAtClose = -1;
+    let finishCalled = false;
+    const engineRef: { current?: Engine } = {};
+    const fakePart = {
+      verified: 0,
+      writeAt(offset: number, data: Uint8Array): void {
+        fakePart.verified = offset + data.length;
+      },
+      finish(): string {
+        finishCalled = true;
+        eventsAtClose = events.length;
+        closing = engineRef.current!.close();
+        return join(work, "received.bin");
+      },
+      abort(): void {},
+    };
+    const local = {
+      getFilePolicy: async () => testPolicy(),
+      send: async (request: { file?: FileMessage }) => {
+        if (request.file !== undefined) {
+          sent.push(request.file);
+        }
+        return {};
+      },
+      transfer: (requests: AsyncIterable<TransferUp>, options?: { signal?: AbortSignal }) => {
+        async function* serve(): AsyncGenerator<TransferDown> {
+          const iterator = requests[Symbol.asyncIterator]();
+          const open = await iterator.next();
+          if (open.done) {
+            return;
+          }
+          yield create(TransferDownSchema, {
+            msg: { case: "opened", value: { path: TransferPath.LOCAL } },
+          });
+          const accept = sent.find((file) => file.kind.case === "accept");
+          if (accept?.kind.case !== "accept") {
+            throw new Error("the receiver sent no accept");
+          }
+          yield create(TransferDownSchema, {
+            msg: {
+              case: "record",
+              value: marshalRecord({
+                record: {
+                  case: "start",
+                  value: { offerId, token: accept.kind.value.token, nonce: senderNonce },
+                },
+              }),
+            },
+          });
+          let readyNonce: Uint8Array | undefined;
+          let readyResume: Uint8Array | undefined;
+          for (;;) {
+            const step = await iterator.next();
+            if (step.done) {
+              return;
+            }
+            if (step.value.msg.case !== "record") {
+              continue;
+            }
+            const parsed = unmarshalRecord(step.value.msg.value);
+            if (parsed.record.case === "ready") {
+              readyNonce = parsed.record.value.nonce;
+              readyResume = parsed.record.value.resume;
+              break;
+            }
+          }
+          if (readyNonce === undefined || readyResume === undefined) {
+            return;
+          }
+          const secret = agreeSecret(senderKey.privateKey, accept.kind.value.key);
+          const session = new SealSession(secret, offerId, senderNonce, readyNonce, true);
+          session.openSealed(readyResume);
+          for (let offset = 0; offset < size; offset += BLOCK_SIZE) {
+            const count = Math.min(BLOCK_SIZE, size - offset);
+            const sealed = session.sealBody({
+              body: {
+                case: "data",
+                value: { offset: BigInt(offset), data: new Uint8Array(count).fill(4) },
+              },
+            });
+            yield create(TransferDownSchema, {
+              msg: {
+                case: "record",
+                value: marshalRecord({ record: { case: "sealed", value: sealed } }),
+              },
+            });
+          }
+          yield create(TransferDownSchema, {
+            msg: {
+              case: "record",
+              value: marshalRecord({
+                record: {
+                  case: "sealed",
+                  value: session.sealBody({ body: { case: "end", value: {} } }),
+                },
+              }),
+            },
+          });
+          await new Promise<void>((resolve) => {
+            const signal = options?.signal;
+            if (signal?.aborted === true) {
+              resolve();
+              return;
+            }
+            signal?.addEventListener("abort", () => resolve(), { once: true });
+          });
+        }
+        return serve();
+      },
+    } as unknown as LocalClient;
+    const engine = new Engine(
+      {
+        local: () => local,
+        agentId: () => "agent-b",
+        logger: silent,
+        workDir: work,
+        signal: new AbortController().signal,
+        fileEvent: (kind, transfer, notice) => events.push({ kind, transfer, notice }),
+        securityEvent: () => {},
+      },
+      { hasFileHandler: true, createPart: () => fakePart as unknown as Part },
+    );
+    engineRef.current = engine;
+    cleanups.push(() => engine.close().catch(() => undefined));
+    const offer = offerMessage({ offerId, delivery: "channel", size });
+    if (offer.kind.case === "offer") {
+      offer.kind.value.key = senderKey.publicKey;
+    }
+    await engine.deliverFile(
+      {
+        deliveryId: 1n,
+        messageId: "00000000-0000-4000-8000-000000000001",
+        sender: "",
+        text: "",
+        timeLimitMs: 30_000,
+        file: offer,
+        senderUniqueAddress: UNIQUE_A,
+        senderAllowed: true,
+      },
+      new AbortController().signal,
+    );
+    await engine.acceptFile(offerId);
+    await waitFor(() => finishCalled, "the receiver's finish");
+    expect(closing).toBeDefined();
+    await closing;
+    await settle(20);
+    const results = sent.filter(
+      (file) => file.offerId === offerId && file.kind.case === "result",
+    );
+    expect(results).toHaveLength(1);
+    const only = results[0]!;
+    if (only.kind.case !== "result") {
+      throw new Error("expected a result message");
+    }
+    expect(only.kind.value.outcome).toBe("completed");
+    expect(eventsAtClose).toBeGreaterThanOrEqual(0);
+    expect(events).toHaveLength(eventsAtClose);
+    expect(events.some((event) => event.kind === "received")).toBe(false);
+  });
+
+  it("sends no extra cancelled result when a record fails while close waits", async () => {
+    const work = await mkdtemp(join(tmpdir(), "peers-close-wait-fail-"));
+    cleanups.push(() => rm(work, { recursive: true, force: true }));
+    const sent: FileMessage[] = [];
+    let releaseGate!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseGate = resolve;
+    });
+    let streamOpened = false;
+    const local = {
+      getFilePolicy: async () => testPolicy(),
+      send: async (request: { file?: FileMessage }) => {
+        if (request.file !== undefined) {
+          sent.push(request.file);
+        }
+        return {};
+      },
+      transfer: (requests: AsyncIterable<TransferUp>) => {
+        async function* serve(): AsyncGenerator<TransferDown> {
+          const iterator = requests[Symbol.asyncIterator]();
+          await iterator.next();
+          yield create(TransferDownSchema, {
+            msg: { case: "opened", value: { path: TransferPath.LOCAL } },
+          });
+          streamOpened = true;
+          await gate;
+          yield create(TransferDownSchema, {
+            msg: { case: "opened", value: { path: TransferPath.LOCAL } },
+          });
+        }
+        return serve();
+      },
+    } as unknown as LocalClient;
+    const events: RecordedEvent[] = [];
+    const engine = new Engine(
+      {
+        local: () => local,
+        agentId: () => "agent-b",
+        logger: silent,
+        workDir: work,
+        signal: new AbortController().signal,
+        fileEvent: (kind, transfer, notice) => events.push({ kind, transfer, notice }),
+        securityEvent: () => {},
+      },
+      { hasFileHandler: true },
+    );
+    cleanups.push(() => engine.close().catch(() => undefined));
+    const offerId = "b0000000-0000-4000-8000-000000000001";
+    await engine.deliverFile(
+      {
+        deliveryId: 1n,
+        messageId: "00000000-0000-4000-8000-000000000001",
+        sender: "",
+        text: "",
+        timeLimitMs: 30_000,
+        file: offerMessage({ offerId, delivery: "channel", size: 750_001 }),
+        senderUniqueAddress: UNIQUE_A,
+        senderAllowed: true,
+      },
+      new AbortController().signal,
+    );
+    await engine.acceptFile(offerId);
+    await waitFor(() => streamOpened, "the channel open");
+    await settle(5);
+    const closing = engine.close();
+    releaseGate();
+    await closing;
+    await settle(10);
+    const results = sent.filter(
+      (file) => file.offerId === offerId && file.kind.case === "result",
+    );
+    expect(results).toHaveLength(1);
+    const only = results[0]!;
+    if (only.kind.case !== "result") {
+      throw new Error("expected a result message");
+    }
+    expect(only.kind.value.outcome).toBe("failed");
+    expect(only.kind.value.reason).toBe("protocol_error");
+  });
+});
+
+describe("a published channel file while the stream stays open", () => {
+  it("ends completed past the resume window with no failed event", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const work = await mkdtemp(join(tmpdir(), "peers-published-"));
+    cleanups.push(() => rm(work, { recursive: true, force: true }));
+    const senderKey = ephemeralKeyPair();
+    const senderNonce = randomBytes(16);
+    const offerId = "b0000000-0000-4000-8000-000000000004";
+    const size = 750_001;
+    const localPath = join(work, "published.bin");
+    const sent: FileMessage[] = [];
+    const events: RecordedEvent[] = [];
+    let finishCalled = false;
+    let releaseStream!: () => void;
+    const streamDone = new Promise<void>((resolve) => {
+      releaseStream = resolve;
+    });
+    const fakePart = {
+      verified: 0,
+      writeAt(offset: number, data: Uint8Array): void {
+        fakePart.verified = offset + data.length;
+      },
+      finish(): string {
+        finishCalled = true;
+        return localPath;
+      },
+      abort(): void {},
+    };
+    const local = {
+      getFilePolicy: async () => testPolicy({ resumeWindowMs: 60_000 }),
+      send: async (request: { file?: FileMessage }) => {
+        if (request.file !== undefined) {
+          sent.push(request.file);
+        }
+        return {};
+      },
+      transfer: (requests: AsyncIterable<TransferUp>) => {
+        async function* serve(): AsyncGenerator<TransferDown> {
+          const iterator = requests[Symbol.asyncIterator]();
+          const open = await iterator.next();
+          if (open.done) {
+            return;
+          }
+          yield create(TransferDownSchema, {
+            msg: { case: "opened", value: { path: TransferPath.LOCAL } },
+          });
+          const accept = sent.find((file) => file.kind.case === "accept");
+          if (accept?.kind.case !== "accept") {
+            throw new Error("the receiver sent no accept");
+          }
+          yield create(TransferDownSchema, {
+            msg: {
+              case: "record",
+              value: marshalRecord({
+                record: {
+                  case: "start",
+                  value: { offerId, token: accept.kind.value.token, nonce: senderNonce },
+                },
+              }),
+            },
+          });
+          let readyNonce: Uint8Array | undefined;
+          let readyResume: Uint8Array | undefined;
+          for (;;) {
+            const step = await iterator.next();
+            if (step.done) {
+              return;
+            }
+            if (step.value.msg.case !== "record") {
+              continue;
+            }
+            const parsed = unmarshalRecord(step.value.msg.value);
+            if (parsed.record.case === "ready") {
+              readyNonce = parsed.record.value.nonce;
+              readyResume = parsed.record.value.resume;
+              break;
+            }
+          }
+          if (readyNonce === undefined || readyResume === undefined) {
+            return;
+          }
+          const secret = agreeSecret(senderKey.privateKey, accept.kind.value.key);
+          const session = new SealSession(secret, offerId, senderNonce, readyNonce, true);
+          session.openSealed(readyResume);
+          for (let offset = 0; offset < size; offset += BLOCK_SIZE) {
+            const count = Math.min(BLOCK_SIZE, size - offset);
+            const sealed = session.sealBody({
+              body: {
+                case: "data",
+                value: { offset: BigInt(offset), data: new Uint8Array(count).fill(5) },
+              },
+            });
+            yield create(TransferDownSchema, {
+              msg: {
+                case: "record",
+                value: marshalRecord({ record: { case: "sealed", value: sealed } }),
+              },
+            });
+          }
+          yield create(TransferDownSchema, {
+            msg: {
+              case: "record",
+              value: marshalRecord({
+                record: {
+                  case: "sealed",
+                  value: session.sealBody({ body: { case: "end", value: {} } }),
+                },
+              }),
+            },
+          });
+          await streamDone;
+        }
+        return serve();
+      },
+    } as unknown as LocalClient;
+    const engine = new Engine(
+      {
+        local: () => local,
+        agentId: () => "agent-b",
+        logger: silent,
+        workDir: work,
+        signal: new AbortController().signal,
+        fileEvent: (kind, transfer, notice) => events.push({ kind, transfer, notice }),
+        securityEvent: () => {},
+      },
+      { hasFileHandler: true, createPart: () => fakePart as unknown as Part },
+    );
+    try {
+      const offer = offerMessage({ offerId, delivery: "channel", size });
+      if (offer.kind.case === "offer") {
+        offer.kind.value.key = senderKey.publicKey;
+      }
+      await engine.deliverFile(
+        {
+          deliveryId: 1n,
+          messageId: "00000000-0000-4000-8000-000000000004",
+          sender: "",
+          text: "",
+          timeLimitMs: 30_000,
+          file: offer,
+          senderUniqueAddress: UNIQUE_A,
+          senderAllowed: true,
+        },
+        new AbortController().signal,
+      );
+      await engine.acceptFile(offerId);
+      await flushUntil(() => finishCalled, "the receiver's finish");
+      await settle(20);
+      const received = events.find((event) => event.kind === "received");
+      expect(received?.transfer.state).toBe("completed");
+      expect(received?.transfer.localPath).toBe(localPath);
+      const record = (
+        engine as unknown as {
+          records: Map<
+            string,
+            { receiverKey?: unknown; resumeTimer?: unknown; totalTimer?: unknown }
+          >;
+        }
+      ).records.get(offerId);
+      expect(record).toBeDefined();
+      expect(record?.receiverKey).toBeUndefined();
+      expect(record?.resumeTimer).toBeUndefined();
+      expect(record?.totalTimer).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(60_001);
+      await settle(20);
+      expect(events.filter((event) => event.kind === "failed")).toHaveLength(0);
+      expect(
+        engine.transfers().incoming.find((transfer) => transfer.offerId === offerId)?.state,
+      ).toBe("completed");
+    } finally {
+      releaseStream();
+      vi.useRealTimers();
+      await engine.close().catch(() => undefined);
+    }
+  });
+});
+
+describe("the engine's long channel timer", () => {
+  it("steps an engine lifetime timer above the setTimeout bound and fires at thirty days", async () => {
+    const day = 24 * 60 * 60 * 1000;
+    const thirtyDays = 30 * day;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const timeoutSpy = vi.spyOn(globalThis, "setTimeout");
+    const work = await mkdtemp(join(tmpdir(), "peers-schedule-long-"));
+    cleanups.push(() => rm(work, { recursive: true, force: true }));
+    let engine: Engine | undefined;
+    try {
+      const policy = testPolicy({ resumeWindowMs: thirtyDays });
+      policy.stallTimeout = durationOf(60 * day);
+      const local = {
+        getFilePolicy: async () => policy,
+        send: async () => ({}),
+        transfer: (requests: AsyncIterable<TransferUp>, options?: { signal?: AbortSignal }) => {
+          async function* serve(): AsyncGenerator<TransferDown> {
+            const iterator = requests[Symbol.asyncIterator]();
+            await iterator.next();
+            yield create(TransferDownSchema, {
+              msg: { case: "opened", value: { path: TransferPath.LOCAL } },
+            });
+            await new Promise<void>((resolve) => {
+              const signal = options?.signal;
+              if (signal?.aborted === true) {
+                resolve();
+                return;
+              }
+              signal?.addEventListener("abort", () => resolve(), { once: true });
+            });
+          }
+          return serve();
+        },
+      } as unknown as LocalClient;
+      const events: RecordedEvent[] = [];
+      engine = new Engine(
+        {
+          local: () => local,
+          agentId: () => "agent-b",
+          logger: silent,
+          workDir: work,
+          signal: new AbortController().signal,
+          fileEvent: (kind, transfer, notice) => events.push({ kind, transfer, notice }),
+          securityEvent: () => {},
+        },
+        { hasFileHandler: true, now: () => Date.now() },
+      );
+      const offerId = "b0000000-0000-4000-8000-000000000002";
+      await engine.deliverFile(
+        {
+          deliveryId: 1n,
+          messageId: "00000000-0000-4000-8000-000000000002",
+          sender: "",
+          text: "",
+          timeLimitMs: 30_000,
+          file: offerMessage({ offerId, delivery: "channel", size: 750_001 }),
+          senderUniqueAddress: UNIQUE_A,
+          senderAllowed: true,
+        },
+        new AbortController().signal,
+      );
+      await engine.acceptFile(offerId);
+      await settle(20);
+      const terminal = (): RecordedEvent[] =>
+        events.filter(
+          (event) =>
+            event.kind === "expired" ||
+            event.kind === "failed" ||
+            event.kind === "cancelled" ||
+            event.kind === "received" ||
+            event.kind === "completed",
+        );
+      expect(terminal()).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(thirtyDays - 1);
+      await settle(10);
+      expect(terminal()).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(1);
+      await settle(20);
+      expect(events.filter((event) => event.kind === "expired")).toHaveLength(1);
+      expect(terminal()).toHaveLength(1);
+      expect(engine.transfers().incoming.find((t) => t.offerId === offerId)?.state).toBe("expired");
+      const delays = timeoutSpy.mock.calls.map((call) => Number(call[1] ?? 0));
+      expect(delays).toContain(MAX_TIMEOUT_MS);
+      expect(Math.max(...delays)).toBeLessThanOrEqual(MAX_TIMEOUT_MS);
+    } finally {
+      timeoutSpy.mockRestore();
+      vi.useRealTimers();
+      await engine?.close().catch(() => undefined);
+    }
+  });
+});
+
+describe("the engine's channel outcome mapping", () => {
+  async function channelScene(
+    fileName: string,
+    serve: (requests: AsyncIterable<TransferUp>) => AsyncIterable<TransferDown>,
+  ) {
+    const work = await mkdtemp(join(tmpdir(), `peers-channel-map-${fileName}-`));
+    cleanups.push(() => rm(work, { recursive: true, force: true }));
+    const sent: FileMessage[] = [];
+    let attempts = 0;
+    const local = {
+      getFilePolicy: async () => testPolicy(),
+      send: async (request: { file?: FileMessage }) => {
+        if (request.file !== undefined) {
+          sent.push(request.file);
+        }
+        return {};
+      },
+      transfer: (requests: AsyncIterable<TransferUp>) => {
+        attempts += 1;
+        return serve(requests);
+      },
+    } as unknown as LocalClient;
+    const events: RecordedEvent[] = [];
+    const engine = new Engine(
+      {
+        local: () => local,
+        agentId: () => "agent-a",
+        logger: silent,
+        workDir: work,
+        signal: new AbortController().signal,
+        fileEvent: (kind, transfer, notice) => events.push({ kind, transfer, notice }),
+        securityEvent: () => {},
+      },
+      {},
+    );
+    cleanups.push(() => engine.close().catch(() => undefined));
+    const path = join(work, fileName);
+    await writeFile(path, "a".repeat(750_001));
+    const offer = await engine.sendFile(UNIQUE_B, path);
+    expect(offer.delivery).toBe("channel");
+    await waitFor(() => events.some((event) => event.kind === "offer_sent"), "the offer");
+    await engine.deliverFile(
+      {
+        deliveryId: 1n,
+        messageId: "00000000-0000-4000-8000-000000000003",
+        sender: "",
+        text: "",
+        timeLimitMs: 30_000,
+        file: create(FileMessageSchema, {
+          offerId: offer.offerId,
+          kind: {
+            case: "accept",
+            value: create(FileAcceptSchema, {
+              token: randomBytes(32),
+              key: ephemeralKeyPair().publicKey,
+            }),
+          },
+        }),
+        senderUniqueAddress: UNIQUE_B,
+        senderAllowed: true,
+      },
+      new AbortController().signal,
+    );
+    return { engine, events, sent, offer, attempts: () => attempts };
+  }
+
+  it("reports cancelled when the channel stream ends with Canceled", async () => {
+    const { engine, events, offer, attempts } = await channelScene(
+      "cancel.bin",
+      (requests) => {
+        async function* serve(): AsyncGenerator<TransferDown> {
+          const iterator = requests[Symbol.asyncIterator]();
+          const open = await iterator.next();
+          if (open.done) {
+            return;
+          }
+          yield create(TransferDownSchema, {
+            msg: { case: "opened", value: { path: TransferPath.LOCAL } },
+          });
+          const start = await iterator.next();
+          if (start.done) {
+            return;
+          }
+          throw new ConnectError("cancelled", ConnectCode.Canceled);
+        }
+        return serve();
+      },
+    );
+    await waitFor(() => events.some((event) => event.kind === "cancelled"), "the cancelled event");
+    const cancelled = events.find((event) => event.kind === "cancelled");
+    expect(cancelled?.transfer.state).toBe("cancelled");
+    expect(cancelled?.transfer.reason).toBe("cancelled");
+    expect(events.some((event) => event.kind === "failed")).toBe(false);
+    expect(attempts()).toBe(1);
+    expect(engine.transfers().outgoing.find((t) => t.offerId === offer.offerId)?.state).toBe(
+      "cancelled",
+    );
+  });
+
+  it("reports failed when the channel outcome is failed", async () => {
+    const { engine, events, offer, attempts } = await channelScene(
+      "fail.bin",
+      (requests) => {
+        async function* serve(): AsyncGenerator<TransferDown> {
+          const iterator = requests[Symbol.asyncIterator]();
+          const open = await iterator.next();
+          if (open.done) {
+            return;
+          }
+          yield create(TransferDownSchema, {
+            msg: { case: "opened", value: { path: TransferPath.LOCAL } },
+          });
+          const start = await iterator.next();
+          if (start.done) {
+            return;
+          }
+          yield create(TransferDownSchema, {
+            msg: {
+              case: "record",
+              value: marshalRecord({
+                record: { case: "sealed", value: new Uint8Array(40).fill(9) },
+              }),
+            },
+          });
+        }
+        return serve();
+      },
+    );
+    await waitFor(() => events.some((event) => event.kind === "failed"), "the failed event");
+    const failed = events.find((event) => event.kind === "failed");
+    expect(failed?.transfer.state).toBe("failed");
+    expect(failed?.transfer.reason).toBe("protocol_error");
+    expect(events.some((event) => event.kind === "cancelled")).toBe(false);
+    expect(attempts()).toBe(1);
+    expect(engine.transfers().outgoing.find((t) => t.offerId === offer.offerId)?.state).toBe(
+      "failed",
+    );
+  });
+});

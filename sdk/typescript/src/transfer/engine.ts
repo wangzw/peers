@@ -51,12 +51,21 @@ import { fileNotice, quoteUntrusted, type NoticeLocal, type NoticeSource } from 
 import { checkOffer, validOfferId } from "./offerCheck.js";
 import { SizeMismatchError, ChecksumMismatchError } from "./part.js";
 import type { Part } from "./part.js";
-import { INLINE_MAX, MAX_NOTE_BYTES, TransferError, parsePolicy, type Policy } from "./policy.js";
+import { MAX_NOTE_BYTES, TransferError, parsePolicy, type Policy } from "./policy.js";
 import { NoSpaceError, QuotaError } from "./quota.js";
 import { DirError, openReceiveDir, type ReceiveDir, type Reservation } from "./recvDir.js";
 import { Source, openSource } from "./source.js";
 import { systemCause } from "./systemError.js";
-import { delay } from "./timers.js";
+import {
+  channelOpener,
+  runReceiver,
+  runSender,
+  type ChannelOutcome,
+  type OpenChannel,
+} from "./channel.js";
+import { agreeSecret, ephemeralKeyPair, type EphemeralKey } from "./seal.js";
+import { BLOCK_SIZE } from "./records.js";
+import { MAX_TIMEOUT_MS, delay } from "./timers.js";
 
 /** The wait before a file message's first resend, in milliseconds. */
 export const RESEND_BASE_MS = 1000;
@@ -75,9 +84,6 @@ export const CLOSE_TIMEOUT_MS = 2000;
 
 /** The bound on `sendFile`'s policy and path checks, in milliseconds. */
 export const SEND_CHECK_BOUND_MS = 30_000;
-
-/** The text of a send of a file above the inline maximum while channel delivery is unavailable. */
-export const CHANNEL_UNAVAILABLE_TEXT = "channel delivery is not available yet";
 
 /** The text of a send on an installation without the addon's file functions. */
 export const NO_FILE_FUNCTIONS_TEXT =
@@ -160,6 +166,11 @@ export interface EngineOptions {
   now?: () => number;
 }
 
+/** One scheduled callback that can be cancelled. */
+interface Scheduled {
+  cancel(): void;
+}
+
 /** One transfer's public fields and the engine's private state. */
 interface Record {
   offerId: string;
@@ -188,6 +199,11 @@ interface Record {
   completed?: { outcome: string; reason: string; security: boolean };
   finishedAt?: number;
   seq: number;
+  senderKey?: EphemeralKey;
+  receiverKey?: EphemeralKey;
+  channelAbort?: AbortController;
+  resumeTimer?: Scheduled;
+  totalTimer?: Scheduled;
 }
 
 /** The answer a file delivery sends after its report; absent when none. */
@@ -206,8 +222,10 @@ export class Engine {
   private readonly clock: () => number;
   private readonly records = new Map<string, Record>();
   private readonly tasks = new Set<Promise<void>>();
+  private readonly channelRuns = new Set<Promise<void>>();
   private readonly stop = new AbortController();
   private readonly waitSignal: AbortSignal;
+  private readonly opener: OpenChannel;
   private policy: Policy | undefined;
   private seq = 0;
   private closing = false;
@@ -223,6 +241,10 @@ export class Engine {
     this.createPart = options.createPart;
     this.clock = options.now ?? (() => Date.now());
     this.waitSignal = AbortSignal.any([host.signal, this.stop.signal]);
+    this.opener = channelOpener(
+      () => this.host.local(),
+      () => this.host.agentId(),
+    );
   }
 
   // -- public API ---------------------------------------------------------
@@ -261,10 +283,6 @@ export class Engine {
       });
     } catch (error) {
       throw mapEngineError(error);
-    }
-    if (source.delivery === "channel") {
-      source.close();
-      throw invalidArgument(CHANNEL_UNAVAILABLE_TEXT);
     }
     const offerId = randomUUID();
     const record: Record = {
@@ -361,6 +379,9 @@ export class Engine {
       record.receiveDir = directory.path;
       record.part = part;
       record.token = randomBytes(32);
+      if (record.delivery === "channel") {
+        record.receiverKey = ephemeralKeyPair();
+      }
       record.state = "accepted";
       this.startTimer(policy.resumeWindow, () => {
         if (record.state === "accepted") {
@@ -369,7 +390,13 @@ export class Engine {
       });
       const message = create(FileMessageSchema, {
         offerId,
-        kind: { case: "accept", value: create(FileAcceptSchema, { token: record.token }) },
+        kind: {
+          case: "accept",
+          value: create(FileAcceptSchema, {
+            token: record.token,
+            ...(record.receiverKey === undefined ? {} : { key: record.receiverKey.publicKey }),
+          }),
+        },
       });
       const messageId = randomUUID();
       record.messageId = messageId;
@@ -381,6 +408,9 @@ export class Engine {
         this.now() + policy.offerLifetime,
         options,
       );
+      if (record.delivery === "channel" && record.receiverKey !== undefined) {
+        this.startChannelRecv(record);
+      }
       return directory.path;
     } finally {
       record.deciding = false;
@@ -496,6 +526,16 @@ export class Engine {
 
   private async finishClose(): Promise<void> {
     this.closing = true;
+    // Stop the channels first, so a publication in progress can finish before
+    // any result is sent and a channel that was still running ends first.
+    const active = [...this.records.values()].filter((record) => ACTIVE.has(record.state));
+    for (const record of this.records.values()) {
+      record.channelAbort?.abort();
+      this.stopChannelLife(record);
+    }
+    if (this.channelRuns.size > 0) {
+      await withTimeout(Promise.allSettled([...this.channelRuns]), CLOSE_TIMEOUT_MS);
+    }
     const sends: Promise<void>[] = [];
     for (const record of [...this.records.values()]) {
       if (record.incoming && record.state === "offered") {
@@ -508,20 +548,26 @@ export class Engine {
             }),
           ),
         );
-      } else if (ACTIVE.has(record.state)) {
-        sends.push(
-          this.bestEffort(
-            record.peer,
-            create(FileMessageSchema, {
-              offerId: record.offerId,
-              kind: {
-                case: "result",
-                value: create(FileResultSchema, { outcome: "cancelled", reason: "cancelled" }),
-              },
-            }),
-          ),
-        );
+        continue;
       }
+      // Tell cancelled only for a transfer that was active when the close began
+      // and did not already end completed, failed or expired.
+      const cancel = active.includes(record) && (record.state === "cancelled" || ACTIVE.has(record.state));
+      if (!cancel) {
+        continue;
+      }
+      sends.push(
+        this.bestEffort(
+          record.peer,
+          create(FileMessageSchema, {
+            offerId: record.offerId,
+            kind: {
+              case: "result",
+              value: create(FileResultSchema, { outcome: "cancelled", reason: "cancelled" }),
+            },
+          }),
+        ),
+      );
     }
     if (sends.length > 0) {
       await withTimeout(Promise.allSettled(sends), CLOSE_TIMEOUT_MS);
@@ -645,9 +691,6 @@ export class Engine {
       return this.declineAnswer(sender, message.offerId, reason);
     }
     directory.close();
-    if (offer.delivery === "channel") {
-      return this.declineAnswer(sender, message.offerId, "not_supported");
-    }
     if (!this.hasFileHandler) {
       return this.declineAnswer(sender, message.offerId, "not_supported");
     }
@@ -696,8 +739,26 @@ export class Engine {
     if (record === undefined || record.incoming || record.state !== "offered") {
       return undefined;
     }
-    record.token = new Uint8Array(message.kind.value.token);
+    const accept = message.kind.value;
+    record.token = new Uint8Array(accept.token);
     record.state = "accepted";
+    if (record.delivery === "channel") {
+      const senderKey = record.senderKey;
+      let secret: Uint8Array;
+      try {
+        if (senderKey === undefined) {
+          throw new Error("the sender has no key pair");
+        }
+        secret = agreeSecret(senderKey.privateKey, accept.key);
+      } catch {
+        this.failOutgoing(record, "protocol_error");
+        void this.tellResult(record, "failed", "protocol_error", false);
+        return undefined;
+      }
+      this.emit("accepted", record);
+      this.startChannelSend(record, secret);
+      return undefined;
+    }
     this.emit("accepted", record);
     // An accepted transfer without verified progress ends failed within the
     // resume window counted from the accept.
@@ -916,10 +977,12 @@ export class Engine {
       return;
     }
     const offer = source.offer();
-    if (offer.size > BigInt(INLINE_MAX) || offer.delivery === "channel") {
-      // The file grew past the inline limit while it was hashed.
-      this.failOutgoing(record, "source_changed");
-      return;
+    if (offer.delivery === "channel") {
+      // The offer carries the sender's ephemeral public key; the shared secret
+      // waits for the accept's receiver key.
+      const pair = ephemeralKeyPair();
+      record.senderKey = pair;
+      offer.key = pair.publicKey;
     }
     offer.expiresInMs = BigInt(Math.max(0, Math.floor(policy.offerLifetime)));
     record.offer = offer;
@@ -1226,8 +1289,309 @@ export class Engine {
     record.reason = reason;
   }
 
+  // -- channel transfers --------------------------------------------------
+
+  private startChannelSend(record: Record, secret: Uint8Array): void {
+    const source = record.source;
+    if (source === undefined) {
+      this.failOutgoing(record, "protocol_error");
+      void this.tellResult(record, "failed", "protocol_error", false);
+      return;
+    }
+    this.startChannelLife(record);
+    const controller = new AbortController();
+    record.channelAbort = controller;
+    const signal = AbortSignal.any([controller.signal, this.waitSignal]);
+    const run = this.spawn(async () => {
+      const outcome = await runSender({
+        offerId: record.offerId,
+        peer: record.peer,
+        size: record.size,
+        token: record.token,
+        secret,
+        open: this.opener,
+        signal,
+        readBlock: (offset, buffer) => source.readBlock(offset, buffer),
+        unchanged: () => {
+          try {
+            source.unchanged();
+            return true;
+          } catch {
+            return false;
+          }
+        },
+        now: () => this.now(),
+        resumeWindowMs: this.resume(),
+        stallTimeoutMs: this.stall(),
+        onTransferring: () => {
+          if (record.state === "accepted") {
+            record.state = "transferring";
+          }
+        },
+        onProgress: (acknowledged) => {
+          this.markChannelProgress(record);
+          if (!TERMINAL.has(record.state)) {
+            record.bytes = Math.min(acknowledged, record.size);
+          }
+        },
+      });
+      this.finishChannelSend(record, outcome);
+    });
+    this.channelRuns.add(run);
+    void run.finally(() => this.channelRuns.delete(run));
+  }
+
+  private finishChannelSend(record: Record, outcome: ChannelOutcome): void {
+    if (TERMINAL.has(record.state)) {
+      return;
+    }
+    switch (outcome.state) {
+      case "completed":
+        this.finishRecord(record);
+        record.state = "completed";
+        record.bytes = record.size;
+        this.emit("completed", record);
+        break;
+      case "aborted":
+        // The receiver ended it with an Abort; a result of its own reason would
+        // not come from this side, so none is sent.
+        record.securityWarning = SECURITY_REASONS.has(outcome.reason);
+        this.failOutgoing(record, outcome.reason);
+        break;
+      case "failed":
+        this.failOutgoing(record, outcome.reason);
+        void this.tellResult(record, "failed", outcome.reason, false);
+        break;
+      case "cancelled":
+        this.endLocal(record, "cancelled", "cancelled");
+        this.emit("cancelled", record);
+        break;
+      case "expired":
+        this.endLocal(record, "expired", "expired");
+        this.emit("expired", record);
+        break;
+    }
+  }
+
+  private startChannelRecv(record: Record): void {
+    const part = record.part;
+    const senderPublic = record.offer?.key;
+    if (
+      part === undefined ||
+      record.receiverKey === undefined ||
+      senderPublic === undefined ||
+      senderPublic.length !== 32
+    ) {
+      void this.failIncoming(record, "protocol_error", undefined, false);
+      return;
+    }
+    this.startChannelLife(record);
+    const controller = new AbortController();
+    record.channelAbort = controller;
+    const signal = AbortSignal.any([controller.signal, this.waitSignal]);
+    const run = this.spawn(async () => {
+      const outcome = await runReceiver({
+        offerId: record.offerId,
+        peer: record.peer,
+        size: record.size,
+        sha256: record.sha256,
+        token: record.token,
+        privateKey: record.receiverKey!.privateKey,
+        senderPublic,
+        open: this.opener,
+        signal,
+        now: () => this.now(),
+        resumeWindowMs: this.resume(),
+        stallTimeoutMs: this.stall(),
+        partAvailable: () => record.part !== undefined,
+        verified: () => part.verified,
+        writeAt: (offset, data) => {
+          part.writeAt(offset, data);
+        },
+        finish: () => part.finish(record.sha256),
+        report: (kind) => {
+          this.host.securityEvent(
+            kind === "token_rejected"
+              ? AuditEventKind.FILE_TOKEN_REJECTED
+              : AuditEventKind.FILE_CONTENT_MISMATCH,
+            "",
+            record.offerId,
+          );
+        },
+        onTransferring: () => {
+          if (record.state === "accepted") {
+            record.state = "transferring";
+          }
+        },
+        onProgress: (verifiedBytes) => {
+          this.markChannelProgress(record);
+          if (!TERMINAL.has(record.state)) {
+            record.bytes = verifiedBytes;
+          }
+        },
+        onCompleted: (localPath) => {
+          this.completeChannelRecv(record, localPath);
+        },
+      });
+      this.finishChannelRecv(record, outcome);
+    });
+    this.channelRuns.add(run);
+    void run.finally(() => this.channelRuns.delete(run));
+  }
+
+  /**
+   * Schedules an accepted channel transfer's total lifetime and its resume
+   * window, the latter restarted by each verified progress.
+   */
+  private startChannelLife(record: Record): void {
+    this.stopChannelLife(record);
+    this.armResumeTimer(record);
+    const totalMs = Math.floor(record.size / BLOCK_SIZE) * 1000 + this.resume();
+    record.totalTimer = this.schedule(totalMs, () => {
+      if (TERMINAL.has(record.state) || this.closedOrClosing()) {
+        return;
+      }
+      record.channelAbort?.abort();
+      this.channelLost(record);
+    });
+  }
+
+  /** Re-arms the resume window from the current time. */
+  private markChannelProgress(record: Record): void {
+    if (TERMINAL.has(record.state)) {
+      return;
+    }
+    this.armResumeTimer(record);
+  }
+
+  private armResumeTimer(record: Record): void {
+    record.resumeTimer?.cancel();
+    record.resumeTimer = this.schedule(this.resume(), () => {
+      if (TERMINAL.has(record.state) || this.closedOrClosing()) {
+        return;
+      }
+      record.channelAbort?.abort();
+      if (record.state === "accepted") {
+        // A token nobody presented, or a channel sender with no Ready.
+        record.reason = "expired";
+        this.finishRecord(record);
+        record.state = "expired";
+        this.emit("expired", record);
+        void this.tellResult(record, "expired", "expired", false);
+        return;
+      }
+      this.channelLost(record);
+    });
+  }
+
+  private channelLost(record: Record): void {
+    if (record.incoming) {
+      void this.failIncoming(record, "connection_lost", undefined, false);
+    } else {
+      this.failOutgoing(record, "connection_lost");
+    }
+    void this.tellResult(record, "failed", "connection_lost", false);
+  }
+
+  private stopChannelLife(record: Record): void {
+    record.resumeTimer?.cancel();
+    record.resumeTimer = undefined;
+    record.totalTimer?.cancel();
+    record.totalTimer = undefined;
+  }
+
+  /** Runs action after ms, stepping so any positive duration works. */
+  private schedule(ms: number, action: () => void): Scheduled {
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let remaining = Math.max(0, ms);
+    const step = (): void => {
+      if (cancelled) {
+        return;
+      }
+      if (remaining <= MAX_TIMEOUT_MS) {
+        timer = setTimeout(() => {
+          if (!cancelled) {
+            action();
+          }
+        }, remaining);
+        return;
+      }
+      remaining -= MAX_TIMEOUT_MS;
+      timer = setTimeout(step, MAX_TIMEOUT_MS);
+    };
+    step();
+    return {
+      cancel(): void {
+        cancelled = true;
+        if (timer !== undefined) {
+          clearTimeout(timer);
+        }
+      },
+    };
+  }
+
+  /** Ends the incoming transfer completed once its file is published. */
+  private completeChannelRecv(record: Record, localPath: string): void {
+    if (TERMINAL.has(record.state)) {
+      return;
+    }
+    record.part = undefined;
+    record.directory?.close();
+    record.directory = undefined;
+    this.stopChannelLife(record);
+    record.senderKey = undefined;
+    record.receiverKey = undefined;
+    record.state = "completed";
+    record.bytes = record.size;
+    record.localPath = localPath;
+    record.completed = { outcome: "completed", reason: "", security: false };
+    this.emit("received", record);
+    void this.tellResult(record, "completed", "", false);
+  }
+
+  private finishChannelRecv(record: Record, outcome: ChannelOutcome): void {
+    if (outcome.state === "completed") {
+      this.completeChannelRecv(record, outcome.localPath);
+      this.finishRecord(record);
+      return;
+    }
+    if (TERMINAL.has(record.state)) {
+      return;
+    }
+    switch (outcome.state) {
+      case "aborted":
+        // The sender ended it with an Abort; the receiver sends no result.
+        void this.failIncoming(record, outcome.reason, undefined, SECURITY_REASONS.has(outcome.reason));
+        break;
+      case "failed": {
+        const reason = outcome.reason;
+        void this.failIncoming(record, reason, undefined, SECURITY_REASONS.has(reason));
+        void this.tellResult(record, "failed", reason, SECURITY_REASONS.has(reason));
+        break;
+      }
+      case "cancelled":
+        this.endLocal(record, "cancelled", "cancelled");
+        this.emit("cancelled", record);
+        break;
+      case "expired":
+        this.endLocal(record, "expired", "expired");
+        this.emit("expired", record);
+        break;
+    }
+  }
+
+  private stall(): number {
+    return this.policy?.stallTimeout ?? 120_000;
+  }
+
   /** Closes the source descriptor, the part file and the receiving directory. */
   private finishRecord(record: Record): void {
+    record.channelAbort?.abort();
+    record.channelAbort = undefined;
+    this.stopChannelLife(record);
+    record.senderKey = undefined;
+    record.receiverKey = undefined;
     this.abortParts(record);
     if (record.source !== undefined) {
       record.source.close();
@@ -1510,7 +1874,7 @@ export class Engine {
     });
   }
 
-  private spawn(task: () => Promise<void>): void {
+  private spawn(task: () => Promise<void>): Promise<void> {
     const running = task().catch((error: unknown) => {
       if (!this.closedOrClosing()) {
         this.host.logger.warn("a file transfer task failed", { error });
@@ -1518,6 +1882,7 @@ export class Engine {
     });
     this.tasks.add(running);
     void running.finally(() => this.tasks.delete(running));
+    return running;
   }
 
   private pruneFinished(): void {
