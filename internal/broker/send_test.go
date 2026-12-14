@@ -1819,6 +1819,103 @@ func TestSendFileLocalAcceptAndResult(t *testing.T) {
 	}
 }
 
+// TestSendFileSenderCancelsUnansweredOffer checks that a sender's cancellation
+// of an offer the receiver has not answered reaches the receiver, ends both
+// entries, writes no audit record and one run log line.
+func TestSendFileSenderCancelsUnansweredOffer(t *testing.T) {
+	f, audit := newFileSendFixture(t)
+	offerer := f.addHandTarget("api-worker", newScriptedHandoff())
+	receiverHand := newScriptedHandoff()
+	receiver := f.addHandTarget("frontend", receiverHand)
+	f.share(offerer.ID, "t1")
+	f.share(receiver.ID, "t1")
+
+	id := "11111111-2222-4333-8444-555555555555"
+	if err := f.sendFile(offerer, "frontend@hostA", fullOffer(id), fileSendMsgID); err != nil {
+		t.Fatalf("offer: %v", err)
+	}
+	cancel := resultMsg(id, "cancelled", "cancelled")
+	if err := f.sendFile(offerer, "frontend@hostA", cancel, "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6c"); err != nil {
+		t.Fatalf("cancel of an unanswered offer: %v", err)
+	}
+	calls := receiverHand.FileCalls()
+	if len(calls) != 2 {
+		t.Fatalf("the receiver took %d file hand-offs, want the offer and the cancellation", len(calls))
+	}
+	if got := calls[1].Msg.File; !proto.Equal(got, cancel) {
+		t.Fatalf("the receiver got %v, want the cancelled result", got)
+	}
+	if len(audit.Events()) != 0 {
+		t.Fatalf("a valid cancellation wrote %d audit records", len(audit.Events()))
+	}
+	if _, ok := f.delivery.deps.Offers.entryFor(AgentID(offerer.ID), id); ok {
+		t.Fatal("the offering entry survived the cancellation")
+	}
+	if _, ok := f.delivery.deps.Offers.entryFor(AgentID(receiver.ID), id); ok {
+		t.Fatal("the receiving entry survived the cancellation")
+	}
+	wantCancelledOnce(t, f.log, "a sender's cancellation")
+}
+
+// TestSendFileExpiredResultEndsOffered checks that an expired result from the
+// sender ends an offer the receiver has not answered.
+func TestSendFileExpiredResultEndsOffered(t *testing.T) {
+	f, audit := newFileSendFixture(t)
+	offerer := f.addHandTarget("api-worker", newScriptedHandoff())
+	receiver := f.addHandTarget("frontend", newScriptedHandoff())
+	f.share(offerer.ID, "t1")
+	f.share(receiver.ID, "t1")
+
+	id := "11111111-2222-4333-8444-555555555555"
+	if err := f.sendFile(offerer, "frontend@hostA", fullOffer(id), fileSendMsgID); err != nil {
+		t.Fatalf("offer: %v", err)
+	}
+	if err := f.sendFile(offerer, "frontend@hostA", resultMsg(id, "expired", "expired"), "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6c"); err != nil {
+		t.Fatalf("expired result on an offered entry: %v", err)
+	}
+	if len(audit.Events()) != 0 {
+		t.Fatalf("an expired result wrote %d audit records", len(audit.Events()))
+	}
+	if _, ok := f.delivery.deps.Offers.entryFor(AgentID(offerer.ID), id); ok {
+		t.Fatal("the offering entry survived the expired result")
+	}
+	if _, ok := f.delivery.deps.Offers.entryFor(AgentID(receiver.ID), id); ok {
+		t.Fatal("the receiving entry survived the expired result")
+	}
+	if got := bytes.Count(f.log.Bytes(), []byte(EvFileTransferFinished)); got != 1 {
+		t.Fatalf("run log lines = %d, want 1", got)
+	}
+}
+
+// TestSendFileCompletedResultOnOfferedRefused checks that a completion for an
+// offer the receiver has not accepted is refused, audited and leaves the entry.
+func TestSendFileCompletedResultOnOfferedRefused(t *testing.T) {
+	f, audit := newFileSendFixture(t)
+	offerer := f.addHandTarget("api-worker", newScriptedHandoff())
+	receiver := f.addHandTarget("frontend", newScriptedHandoff())
+	f.share(offerer.ID, "t1")
+	f.share(receiver.ID, "t1")
+
+	id := "11111111-2222-4333-8444-555555555555"
+	if err := f.sendFile(offerer, "frontend@hostA", fullOffer(id), fileSendMsgID); err != nil {
+		t.Fatalf("offer: %v", err)
+	}
+	err := f.sendFile(receiver, "api-worker@hostA", resultMsg(id, "completed", ""), "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6c")
+	if e, ok := err.(*Error); !ok || e.Code != localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT {
+		t.Fatalf("completed on an offered entry = %v, want invalid_argument", err)
+	}
+	events := audit.Events()
+	if len(events) != 1 || events[0].Event != config.EventFileTransferRefused {
+		t.Fatalf("audit events = %v, want one file_transfer_refused", events)
+	}
+	if got, ok := f.delivery.deps.Offers.entryFor(AgentID(receiver.ID), id); !ok || got.state != offerStateOffered {
+		t.Fatalf("the receiving entry = %v %v, want offered", got, ok)
+	}
+	if got := bytes.Count(f.log.Bytes(), []byte(EvFileTransferFinished)); got != 0 {
+		t.Fatalf("a refused result wrote %d run log lines", got)
+	}
+}
+
 // TestSendFileCheckFailureAudited checks that a malformed offer is refused with
 // invalid_argument, audited, and never handed over.
 func TestSendFileCheckFailureAudited(t *testing.T) {
