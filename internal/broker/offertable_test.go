@@ -540,8 +540,84 @@ func TestOfferTableStateRules(t *testing.T) {
 	}
 	f2 := newOfferTableFixture(t)
 	o2 := offered(f2, id)
-	if _, err := f2.table.apply(o2.key, resultMsg(id, "cancelled", "cancelled"), incoming, f2.now); err == nil || offerRuleMember(err) != "offer" {
-		t.Fatalf("a result in offered = %v, want offer", err)
+	if _, err := f2.table.apply(o2.key, resultMsg(id, "cancelled", "cancelled"), incoming, f2.now); err != nil {
+		t.Fatalf("a cancelled result in offered = %v, want accepted", err)
+	}
+	if _, ok := f2.table.entryFor(offerTestB, id); ok {
+		t.Fatal("the offered entry survived the cancelled result")
+	}
+}
+
+// TestOfferTableResultStates checks which results each state accepts: a
+// cancellation, an expiry or the sending side's failure before content ends an
+// offered entry, while a completion or a receiver's failure needs an accepted
+// one.
+func TestOfferTableResultStates(t *testing.T) {
+	id := "11111111-2222-4333-8444-555555555555"
+	peer := "peer [cccccc]@f"
+	addOffered := func(t *testing.T, dir offerDir) (*offerTableFixture, offerEntry) {
+		t.Helper()
+		f := newOfferTableFixture(t)
+		e := f.peerEntry(id, peer)
+		e.key.dir = dir
+		if err := f.table.admit(e, f.now); err != nil {
+			t.Fatalf("admit: %v", err)
+		}
+		return f, e
+	}
+
+	ends := []struct {
+		name    string
+		outcome string
+		reason  string
+		dir     offerDir
+	}{
+		{"cancelled", "cancelled", "cancelled", incoming},
+		{"expired", "expired", "expired", incoming},
+		{"failed with connection_lost", "failed", "connection_lost", incoming},
+		{"failed with protocol_error", "failed", "protocol_error", incoming},
+		{"failed with source_changed from the sender", "failed", "source_changed", outgoing},
+	}
+	for _, tc := range ends {
+		t.Run(tc.name+" ends an offered entry", func(t *testing.T) {
+			f, e := addOffered(t, tc.dir)
+			if _, err := f.table.apply(e.key, resultMsg(id, tc.outcome, tc.reason), tc.dir, f.now); err != nil {
+				t.Fatalf("result = %v, want accepted", err)
+			}
+			if _, ok := f.table.entryFor(offerTestB, id); ok {
+				t.Fatal("the offered entry survived the result")
+			}
+			if got := bytes.Count(f.logs.Bytes(), []byte(EvFileTransferFinished)); got != 1 {
+				t.Fatalf("run log lines = %d, want 1", got)
+			}
+		})
+	}
+
+	refused := []struct {
+		name    string
+		outcome string
+		reason  string
+	}{
+		{"completed", "completed", ""},
+		{"failed with token_rejected", "failed", "token_rejected"},
+		{"failed with size_mismatch", "failed", "size_mismatch"},
+		{"failed with checksum_mismatch", "failed", "checksum_mismatch"},
+		{"failed with write_failed", "failed", "write_failed"},
+		{"failed with no_space", "failed", "no_space"},
+	}
+	for _, tc := range refused {
+		t.Run(tc.name+" needs an accepted entry", func(t *testing.T) {
+			f, e := addOffered(t, incoming)
+			if _, err := f.table.apply(e.key, resultMsg(id, tc.outcome, tc.reason), incoming, f.now); err == nil || offerRuleMember(err) != "offer" {
+				t.Fatalf("result = %v, want offer", err)
+			}
+			if _, ok := f.table.entryFor(offerTestB, id); !ok {
+				t.Fatal("the refused result ended the offered entry")
+			}
+			if got := bytes.Count(f.logs.Bytes(), []byte(EvFileTransferFinished)); got != 0 {
+				t.Fatalf("a refused result wrote %d run log lines", got)
+			}
+		})
 	}
 }
 
