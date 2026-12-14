@@ -657,6 +657,18 @@ func (e *Engine) AcceptFile(ctx context.Context, offerID string) (string, error)
 		release()
 		return "", &Error{Code: "invalid_argument", Text: "cannot issue receive token: " + rndErr.Error()}
 	}
+	var priv *ecdh.PrivateKey
+	var pub []byte
+	if offer.GetDelivery() == deliveryChannel {
+		priv, pub, err = newEphemeralKey()
+		if err != nil {
+			_ = part.Abort()
+			_ = dir.Close()
+			release()
+			return "", &Error{Code: "invalid_argument", Text: "cannot make the receive key: " + err.Error()}
+		}
+	}
+
 	e.mu.Lock()
 	if e.closed || ent.state != StateOffered {
 		state := ent.state
@@ -671,17 +683,19 @@ func (e *Engine) AcceptFile(ctx context.Context, offerID string) (string, error)
 	ent.token = token
 	ent.part = part
 	ent.dir = dir
+	ent.privateKey = priv
 	ent.acceptMsgID = randomUUID()
 	ent.deciding = false
 	msgID := ent.acceptMsgID
 	ent.resumeWindow = policy.ResumeWindow
+	ent.stallTimeout = policy.StallTimeout
 	e.stopOfferBoundLocked(ent)
 	e.markProgressLocked(ent)
 	e.armTotalBoundLocked(ent)
 	e.transitionLocked(ent, StateAccepted, 0)
 	e.mu.Unlock()
 
-	fm := &localpb.FileMessage{OfferId: offerID, Kind: &localpb.FileMessage_Accept{Accept: &localpb.FileAccept{Token: token}}}
+	fm := &localpb.FileMessage{OfferId: offerID, Kind: &localpb.FileMessage_Accept{Accept: &localpb.FileAccept{Token: token, Key: pub}}}
 	err = e.sendFileMessage(ctx, peer, fm, msgID)
 
 	e.mu.Lock()
@@ -693,9 +707,14 @@ func (e *Engine) AcceptFile(ctx context.Context, offerID string) (string, error)
 	case sendOK:
 		// The transfer stays accepted.
 		e.mu.Unlock()
+		e.afterAcceptSent(ent)
 	case sendRetryable:
 		e.mu.Unlock()
-		e.startResend(e.acceptResend(ent, token, msgID), err)
+		if ent.delivery == deliveryChannel {
+			e.startResend(e.acceptResendChannel(ent, token, pub, msgID), err)
+		} else {
+			e.startResend(e.acceptResend(ent, token, msgID), err)
+		}
 	default:
 		ent.reason = "expired"
 		e.transitionLocked(ent, StateExpired, KindExpired)
