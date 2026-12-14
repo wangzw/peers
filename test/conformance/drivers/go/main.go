@@ -12,17 +12,30 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
+	"os/user"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
+	"syscall"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
+	"github.com/wangzw/peers/internal/testkit/transfertest"
 	"github.com/wangzw/peers/pkg/peers"
 	"github.com/wangzw/peers/pkg/peers/envelope"
 	"github.com/wangzw/peers/pkg/peers/localclient"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 // command is one input line.
@@ -47,6 +60,15 @@ type command struct {
 	Cond        string   `json:"cond,omitempty"`
 	Broker      string   `json:"broker,omitempty"`
 	FilterName  string   `json:"filter_name,omitempty"`
+
+	FileHandler string `json:"file_handler,omitempty"`
+	Path        string `json:"path,omitempty"`
+	Note        string `json:"note,omitempty"`
+	OfferID     string `json:"offer_id,omitempty"`
+	Peer        string `json:"peer,omitempty"`
+	Plan        string `json:"plan,omitempty"`
+	DropAfter   int64  `json:"drop_after,omitempty"`
+	PauseMS     int    `json:"pause_ms,omitempty"`
 }
 
 // event is one output line.
@@ -81,6 +103,46 @@ type event struct {
 	From      string `json:"from,omitempty"`
 	Text      string `json:"text,omitempty"`
 	Handler   string `json:"handler,omitempty"`
+
+	OfferID         string         `json:"offer_id,omitempty"`
+	Delivery        string         `json:"delivery,omitempty"`
+	Directory       string         `json:"directory,omitempty"`
+	Kind            string         `json:"kind,omitempty"`
+	Peer            string         `json:"peer,omitempty"`
+	Name            string         `json:"name,omitempty"`
+	SHA256          string         `json:"sha256,omitempty"`
+	Size            int64          `json:"size,omitempty"`
+	Bytes           int64          `json:"bytes,omitempty"`
+	State           string         `json:"state,omitempty"`
+	Reason          string         `json:"reason,omitempty"`
+	LocalPath       string         `json:"local_path,omitempty"`
+	SecurityWarning bool           `json:"security_warning,omitempty"`
+	Notice          string         `json:"notice,omitempty"`
+	Incoming        []transferInfo `json:"incoming,omitempty"`
+	Outgoing        []transferInfo `json:"outgoing,omitempty"`
+	ReadyOffsets    []uint64       `json:"ready_offsets,omitempty"`
+	Result          any            `json:"result,omitempty"`
+}
+
+// rawTransferResult is the receiver's FileResult in a raw_transfer answer.
+type rawTransferResult struct {
+	State           string `json:"state"`
+	Reason          string `json:"reason"`
+	SecurityWarning bool   `json:"security_warning"`
+}
+
+// transferInfo is one transfer of a transfers result.
+type transferInfo struct {
+	OfferID         string `json:"offer_id"`
+	Peer            string `json:"peer"`
+	Name            string `json:"name"`
+	SHA256          string `json:"sha256"`
+	Size            int64  `json:"size"`
+	Bytes           int64  `json:"bytes"`
+	State           string `json:"state"`
+	Reason          string `json:"reason"`
+	LocalPath       string `json:"local_path"`
+	SecurityWarning bool   `json:"security_warning"`
 }
 
 type agentInfo struct {
@@ -197,6 +259,18 @@ func (d *driver) handle(line []byte) bool {
 		d.result(cmd, nil, nil)
 	case "check_name":
 		d.result(cmd, envelope.CheckName(cmd.Name), nil)
+	case "send_file":
+		d.sendFile(cmd)
+	case "accept_file":
+		d.acceptFile(cmd)
+	case "decline_file":
+		d.declineFile(cmd)
+	case "cancel_transfer":
+		d.cancelTransfer(cmd)
+	case "transfers":
+		d.transfers(cmd)
+	case "raw_transfer":
+		d.rawTransfer(cmd)
 	case "exit":
 		d.result(cmd, nil, nil)
 		return false
@@ -253,6 +327,12 @@ func (d *driver) register(cmd command) {
 		d.result(cmd, fmt.Errorf("unknown store %q", cmd.Store), nil)
 		return
 	}
+	switch cmd.FileHandler {
+	case "", "none", "record":
+	default:
+		d.result(cmd, fmt.Errorf("unknown file handler %q", cmd.FileHandler), nil)
+		return
+	}
 
 	opts := peers.AgentOptions{
 		Name:     cmd.Name,
@@ -276,26 +356,14 @@ func (d *driver) register(cmd command) {
 	for _, name := range cmd.Topics {
 		opts.Topics = append(opts.Topics, peers.Topic{Name: name})
 	}
-	handler := peers.HandlerFunc(func(ctx context.Context, m peers.Message) peers.Outcome {
-		d.out.write(event{Event: "message", Agent: key, MessageID: m.ID, From: m.From, Text: m.Text, Handler: mode})
-		switch mode {
-		case "refuse":
-			return peers.NotAccepted
-		case "uncertain":
-			return peers.Uncertain
-		case "slow":
-			time.Sleep(time.Duration(cmd.HandlerMS) * time.Millisecond)
-			return peers.Accepted
-		case "late":
-			<-ctx.Done()
-			time.Sleep(time.Second)
-			return peers.Accepted
-		case "raise":
-			panic("conformance: the raise handler panics")
-		default:
-			return peers.Accepted
-		}
-	})
+	var handler peers.Handler
+	if cmd.FileHandler == "record" {
+		handler = fileHandler{d: d, key: key, mode: mode, handlerMS: cmd.HandlerMS}
+	} else {
+		handler = peers.HandlerFunc(func(ctx context.Context, m peers.Message) peers.Outcome {
+			return d.deliverMessage(ctx, key, mode, cmd.HandlerMS, m)
+		})
+	}
 
 	inst, err := d.ensureClient().Register(opts, handler)
 	if err != nil {
@@ -307,6 +375,61 @@ func (d *driver) register(cmd command) {
 	}
 	d.agents[key] = inst
 	d.result(cmd, nil, nil)
+}
+
+// fileHandler is the program's Handler when its file_handler is record: it
+// treats messages as the mode says and writes a file event for every FileEvent.
+type fileHandler struct {
+	d         *driver
+	key       string
+	mode      string
+	handlerMS int
+}
+
+func (h fileHandler) Deliver(ctx context.Context, m peers.Message) peers.Outcome {
+	return h.d.deliverMessage(ctx, h.key, h.mode, h.handlerMS, m)
+}
+
+func (h fileHandler) HandleFile(_ context.Context, e peers.FileEvent) {
+	t := e.Transfer
+	h.d.out.write(event{
+		Event:           "file",
+		Agent:           h.key,
+		Kind:            e.Kind.String(),
+		OfferID:         t.OfferID,
+		Peer:            t.Peer,
+		Name:            t.Name,
+		SHA256:          t.SHA256,
+		Size:            t.Size,
+		Bytes:           t.Bytes,
+		State:           t.State.String(),
+		Reason:          t.Reason,
+		LocalPath:       t.LocalPath,
+		SecurityWarning: t.SecurityWarning,
+		Notice:          e.Notice,
+	})
+}
+
+// deliverMessage answers one message delivery in the registered mode.
+func (d *driver) deliverMessage(ctx context.Context, key, mode string, handlerMS int, m peers.Message) peers.Outcome {
+	d.out.write(event{Event: "message", Agent: key, MessageID: m.ID, From: m.From, Text: m.Text, Handler: mode})
+	switch mode {
+	case "refuse":
+		return peers.NotAccepted
+	case "uncertain":
+		return peers.Uncertain
+	case "slow":
+		time.Sleep(time.Duration(handlerMS) * time.Millisecond)
+		return peers.Accepted
+	case "late":
+		<-ctx.Done()
+		time.Sleep(time.Second)
+		return peers.Accepted
+	case "raise":
+		panic("conformance: the raise handler panics")
+	default:
+		return peers.Accepted
+	}
 }
 
 func (d *driver) waitRegistered(cmd command) {
@@ -480,6 +603,97 @@ func (d *driver) listTopics(cmd command) {
 	})
 }
 
+func (d *driver) sendFile(cmd command) {
+	inst := d.agents[agentKey(cmd)]
+	if inst == nil {
+		d.result(cmd, fmt.Errorf("no agent %q", agentKey(cmd)), nil)
+		return
+	}
+	ctx, cancel := deadline(cmd.TimeoutMS)
+	defer cancel()
+	offer, err := inst.SendFile(ctx, cmd.To, cmd.Path, peers.FileOptions{Note: cmd.Note})
+	if err != nil {
+		d.result(cmd, err, nil)
+		return
+	}
+	d.result(cmd, nil, func(ev *event) {
+		ev.OfferID = offer.OfferID
+		ev.Delivery = offer.Delivery
+		ev.Size = offer.Size
+		ev.State = offer.State.String()
+	})
+}
+
+func (d *driver) acceptFile(cmd command) {
+	inst := d.agents[agentKey(cmd)]
+	if inst == nil {
+		d.result(cmd, fmt.Errorf("no agent %q", agentKey(cmd)), nil)
+		return
+	}
+	ctx, cancel := deadline(cmd.TimeoutMS)
+	defer cancel()
+	dir, err := inst.AcceptFile(ctx, cmd.OfferID)
+	if err != nil {
+		d.result(cmd, err, nil)
+		return
+	}
+	d.result(cmd, nil, func(ev *event) { ev.Directory = dir })
+}
+
+func (d *driver) declineFile(cmd command) {
+	inst := d.agents[agentKey(cmd)]
+	if inst == nil {
+		d.result(cmd, fmt.Errorf("no agent %q", agentKey(cmd)), nil)
+		return
+	}
+	ctx, cancel := deadline(cmd.TimeoutMS)
+	defer cancel()
+	d.result(cmd, inst.DeclineFile(ctx, cmd.OfferID, cmd.Note), nil)
+}
+
+func (d *driver) cancelTransfer(cmd command) {
+	inst := d.agents[agentKey(cmd)]
+	if inst == nil {
+		d.result(cmd, fmt.Errorf("no agent %q", agentKey(cmd)), nil)
+		return
+	}
+	ctx, cancel := deadline(cmd.TimeoutMS)
+	defer cancel()
+	d.result(cmd, inst.CancelTransfer(ctx, cmd.OfferID), nil)
+}
+
+func (d *driver) transfers(cmd command) {
+	inst := d.agents[agentKey(cmd)]
+	if inst == nil {
+		d.result(cmd, fmt.Errorf("no agent %q", agentKey(cmd)), nil)
+		return
+	}
+	list := inst.Transfers()
+	d.result(cmd, nil, func(ev *event) {
+		ev.Incoming = transferInfos(list.Incoming)
+		ev.Outgoing = transferInfos(list.Outgoing)
+	})
+}
+
+func transferInfos(list []peers.Transfer) []transferInfo {
+	out := make([]transferInfo, 0, len(list))
+	for _, t := range list {
+		out = append(out, transferInfo{
+			OfferID:         t.OfferID,
+			Peer:            t.Peer,
+			Name:            t.Name,
+			SHA256:          t.SHA256,
+			Size:            t.Size,
+			Bytes:           t.Bytes,
+			State:           t.State.String(),
+			Reason:          t.Reason,
+			LocalPath:       t.LocalPath,
+			SecurityWarning: t.SecurityWarning,
+		})
+	}
+	return out
+}
+
 // withAgent runs one typed operation on the command's agent and answers it.
 func (d *driver) withAgent(cmd command, f func(*peers.Agent) error) {
 	inst := d.agents[agentKey(cmd)]
@@ -641,6 +855,916 @@ func topicNames(topics []peers.Topic) []string {
 		names[i] = t.Name
 	}
 	return names
+}
+
+var rawPlans = map[string]bool{
+	"honest":                true,
+	"drop":                  true,
+	"wrong_size":            true,
+	"wrong_hash":            true,
+	"excess":                true,
+	"short_data":            true,
+	"stall":                 true,
+	"bad_tag":               true,
+	"pause_before_end":      true,
+	"bad_offset_and_length": true,
+	"unparseable_body":      true,
+}
+
+// rawTransfer offers one file to peer as a raw sending side of its own agent
+// and follows plan on the Transfer stream. It exercises the receiving SDK with
+// records the SDK's own sender would not send.
+func (d *driver) rawTransfer(cmd command) {
+	if !rawPlans[cmd.Plan] {
+		d.result(cmd, fmt.Errorf("raw_transfer: unknown plan %q", cmd.Plan), nil)
+		return
+	}
+	if cmd.OfferID == "" {
+		d.result(cmd, errors.New("raw_transfer: offer_id is required"), nil)
+		return
+	}
+	if cmd.Path == "" {
+		d.result(cmd, errors.New("raw_transfer: path is required"), nil)
+		return
+	}
+	if cmd.Peer == "" {
+		d.result(cmd, errors.New("raw_transfer: peer is required"), nil)
+		return
+	}
+	inst := d.agents[agentKey(cmd)]
+	if inst == nil {
+		d.result(cmd, fmt.Errorf("no agent %q", agentKey(cmd)), nil)
+		return
+	}
+	local := inst.Local()
+	if local == nil {
+		d.result(cmd, errors.New("raw_transfer: the agent is not registered"), nil)
+		return
+	}
+	raw, err := loadRawFile(cmd.Path)
+	if err != nil {
+		d.result(cmd, err, nil)
+		return
+	}
+	if raw.delivery != "channel" {
+		d.result(cmd, fmt.Errorf("raw_transfer: %s is %d bytes, an inline delivery; raw_transfer needs a file larger than 750000 bytes", raw.name, raw.size), nil)
+		return
+	}
+	ctx, cancel := deadline(cmd.TimeoutMS)
+	if cmd.TimeoutMS <= 0 {
+		cancel()
+		ctx, cancel = context.WithTimeout(context.Background(), 25*time.Second)
+	}
+	defer cancel()
+
+	keys, err := transfertest.NewKeys()
+	if err != nil {
+		d.result(cmd, fmt.Errorf("raw_transfer: drawing a key pair: %w", err), nil)
+		return
+	}
+	topics, err := inst.ListTopics(ctx)
+	if err != nil {
+		d.result(cmd, err, nil)
+		return
+	}
+	ra, err := startRawAgent(ctx, local, rawAgentName(cmd.OfferID), "raw-"+cmd.OfferID)
+	if err != nil {
+		d.result(cmd, err, nil)
+		return
+	}
+	defer ra.close()
+	for _, topic := range topics.Joined {
+		if _, err := local.JoinTopic(ctx, &localpb.JoinTopicRequest{AgentId: ra.id, Name: topic}); err != nil {
+			d.result(cmd, fmt.Errorf("raw_transfer: joining topic %q: %w", topic, err), nil)
+			return
+		}
+	}
+	policy, err := local.GetFilePolicy(ctx, &localpb.FilePolicyRequest{AgentId: ra.id})
+	if err != nil {
+		d.result(cmd, fmt.Errorf("raw_transfer: getting the file policy: %w", err), nil)
+		return
+	}
+	expiresMS := uint64(defaultOfferLifetime / time.Millisecond)
+	if d := policy.GetOfferLifetime(); d != nil {
+		if v := d.AsDuration(); v > 0 {
+			expiresMS = uint64(v / time.Millisecond)
+		}
+	}
+	messageID, err := randomRawUUID()
+	if err != nil {
+		d.result(cmd, fmt.Errorf("raw_transfer: drawing a message id: %w", err), nil)
+		return
+	}
+	offer := &localpb.FileMessage{
+		OfferId: cmd.OfferID,
+		Kind: &localpb.FileMessage_Offer{Offer: &localpb.FileOffer{
+			Path:        raw.path,
+			RealPath:    raw.realPath,
+			Name:        raw.name,
+			PathType:    raw.pathType,
+			Size:        raw.size,
+			Sha256:      raw.sha256,
+			Mode:        raw.mode,
+			Owner:       &localpb.FileOwner{Uid: raw.uid, Name: raw.ownerName},
+			Modified:    raw.modified,
+			Delivery:    raw.delivery,
+			Key:         keys.Public,
+			ExpiresInMs: expiresMS,
+			MediaType:   raw.mediaType,
+		}},
+	}
+	if _, err := local.Send(ctx, &localpb.SendRequest{
+		AgentId:   ra.id,
+		ToAddress: cmd.Peer,
+		File:      offer,
+		MessageId: messageID,
+	}); err != nil {
+		d.result(cmd, fmt.Errorf("raw_transfer: sending the offer: %w", err), nil)
+		return
+	}
+	var accept *localpb.FileAccept
+	select {
+	case accept = <-ra.accepts:
+	case decline := <-ra.declines:
+		d.result(cmd, fmt.Errorf("raw_transfer: the receiver declined with %q", decline.GetReason()), nil)
+		return
+	case <-ra.done:
+		d.result(cmd, fmt.Errorf("raw_transfer: the raw agent's stream ended: %v", ra.getErr()), nil)
+		return
+	case <-ctx.Done():
+		d.result(cmd, fmt.Errorf("raw_transfer: waiting for the accept: %w", ctx.Err()), nil)
+		return
+	}
+	state := &rawPlanState{}
+	bytesSent, err := runRawPlan(ctx, local, ra, cmd, raw.content, keys, accept, state)
+	if err != nil {
+		d.result(cmd, err, nil)
+		return
+	}
+	d.result(cmd, nil, func(ev *event) {
+		ev.Bytes = bytesSent
+		ev.ReadyOffsets = state.readyOffsets
+		if state.result == nil {
+			ev.Result = json.RawMessage("null")
+			return
+		}
+		ev.Result = rawTransferResult{
+			State:           state.result.GetOutcome(),
+			Reason:          state.result.GetReason(),
+			SecurityWarning: state.result.GetSecurityWarning(),
+		}
+	})
+}
+
+const defaultOfferLifetime = 30 * time.Minute
+
+// rawFile holds the values raw_transfer offers for one file.
+type rawFile struct {
+	path, realPath, name, pathType, mediaType, modified, sha256, delivery string
+	size                                                                  uint64
+	mode, uid                                                             uint32
+	ownerName                                                             string
+	content                                                               []byte
+}
+
+func loadRawFile(path string) (*rawFile, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("raw_transfer: making %q absolute: %w", path, err)
+	}
+	linfo, err := os.Lstat(abs)
+	if err != nil {
+		return nil, fmt.Errorf("raw_transfer: %w", err)
+	}
+	pathType := "file"
+	if linfo.Mode()&os.ModeSymlink != 0 {
+		pathType = "symlink"
+	}
+	realPath := abs
+	if pathType == "symlink" {
+		if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+			realPath = resolved
+		}
+	}
+	f, err := os.Open(abs)
+	if err != nil {
+		return nil, fmt.Errorf("raw_transfer: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("raw_transfer: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("raw_transfer: %q is not a regular file", path)
+	}
+	content, err := io.ReadAll(f)
+	if err != nil {
+		return nil, fmt.Errorf("raw_transfer: reading %q: %w", path, err)
+	}
+	sum := sha256.Sum256(content)
+	mode := uint32(info.Mode().Perm())
+	if info.Mode()&os.ModeSetuid != 0 {
+		mode |= 0o4000
+	}
+	if info.Mode()&os.ModeSetgid != 0 {
+		mode |= 0o2000
+	}
+	if info.Mode()&os.ModeSticky != 0 {
+		mode |= 0o1000
+	}
+	var uid uint32
+	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		uid = st.Uid
+	}
+	ownerName := ""
+	if u, err := user.LookupId(strconv.FormatUint(uint64(uid), 10)); err == nil {
+		ownerName = u.Username
+		if len(ownerName) > 256 {
+			ownerName = ""
+		}
+	}
+	name := filepath.Base(abs)
+	delivery := "channel"
+	if len(content) <= 750_000 {
+		delivery = "inline"
+	}
+	return &rawFile{
+		path:      abs,
+		realPath:  realPath,
+		name:      name,
+		pathType:  pathType,
+		mediaType: guessMediaType(name),
+		modified:  info.ModTime().UTC().Truncate(time.Second).Format(time.RFC3339),
+		sha256:    hex.EncodeToString(sum[:]),
+		delivery:  delivery,
+		size:      uint64(len(content)),
+		mode:      mode,
+		uid:       uid,
+		ownerName: ownerName,
+		content:   content,
+	}, nil
+}
+
+var mediaTypes = map[string]string{
+	"avif": "image/avif",
+	"css":  "text/css",
+	"csv":  "text/csv",
+	"gif":  "image/gif",
+	"gz":   "application/gzip",
+	"htm":  "text/html",
+	"html": "text/html",
+	"ico":  "image/vnd.microsoft.icon",
+	"jpeg": "image/jpeg",
+	"jpg":  "image/jpeg",
+	"js":   "text/javascript",
+	"mjs":  "text/javascript",
+	"json": "application/json",
+	"md":   "text/markdown",
+	"mp3":  "audio/mpeg",
+	"mp4":  "video/mp4",
+	"ogg":  "audio/ogg",
+	"pdf":  "application/pdf",
+	"png":  "image/png",
+	"svg":  "image/svg+xml",
+	"tar":  "application/x-tar",
+	"toml": "application/toml",
+	"txt":  "text/plain",
+	"wav":  "audio/wav",
+	"webm": "video/webm",
+	"webp": "image/webp",
+	"xml":  "application/xml",
+	"yaml": "application/yaml",
+	"yml":  "application/yaml",
+	"zip":  "application/zip",
+}
+
+func guessMediaType(name string) string {
+	base := filepath.Base(name)
+	dot := strings.LastIndexByte(base, '.')
+	if dot <= 0 || dot == len(base)-1 {
+		return "application/octet-stream"
+	}
+	ext := make([]byte, 0, len(base)-dot-1)
+	for i := dot + 1; i < len(base); i++ {
+		c := base[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		ext = append(ext, c)
+	}
+	if t, ok := mediaTypes[string(ext)]; ok {
+		return t
+	}
+	return "application/octet-stream"
+}
+
+func rawAgentName(offerID string) string {
+	var b strings.Builder
+	for _, c := range strings.ToLower(offerID) {
+		if c >= 'a' && c <= 'z' || c >= '0' && c <= '9' {
+			b.WriteRune(c)
+		}
+	}
+	name := "raw" + b.String()
+	if name == "raw" {
+		name = "rawagent"
+	}
+	if len(name) > 100 {
+		name = name[:100]
+	}
+	return name
+}
+
+func randomRawUUID() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
+}
+
+// rawAgent is the registration stream raw_transfer opens on the SDK's local
+// client, outside the SDK agent, to send its offer and read the deliveries.
+type rawAgent struct {
+	local  localpb.LocalClient
+	stream localpb.Local_RegisterAgentClient
+	cancel context.CancelFunc
+	sendMu sync.Mutex
+	id     string
+
+	accepts  chan *localpb.FileAccept
+	declines chan *localpb.FileDecline
+	results  chan *localpb.FileResult
+	done     chan struct{}
+
+	mu  sync.Mutex
+	err error
+}
+
+func startRawAgent(parent context.Context, local localpb.LocalClient, name, stableID string) (*rawAgent, error) {
+	ctx, cancel := context.WithCancel(parent)
+	stream, err := local.RegisterAgent(ctx)
+	if err != nil {
+		cancel()
+		return nil, fmt.Errorf("raw_transfer: opening the raw agent stream: %w", err)
+	}
+	if err := stream.Send(&localpb.AgentUp{Event: &localpb.AgentUp_Registration{Registration: &localpb.Registration{
+		Name:     name,
+		StableId: stableID,
+	}}}); err != nil {
+		cancel()
+		return nil, fmt.Errorf("raw_transfer: registering the raw agent: %w", err)
+	}
+	a := &rawAgent{
+		local:    local,
+		stream:   stream,
+		cancel:   cancel,
+		accepts:  make(chan *localpb.FileAccept, 1),
+		declines: make(chan *localpb.FileDecline, 1),
+		results:  make(chan *localpb.FileResult, 1),
+		done:     make(chan struct{}),
+	}
+	complete := make(chan *localpb.RegistrationComplete, 1)
+	go a.read(complete)
+	select {
+	case c := <-complete:
+		a.id = c.GetAgentId()
+		return a, nil
+	case <-a.done:
+		return nil, fmt.Errorf("raw_transfer: registering the raw agent: %v", a.getErr())
+	case <-ctx.Done():
+		cancel()
+		return nil, ctx.Err()
+	}
+}
+
+func (a *rawAgent) read(complete chan<- *localpb.RegistrationComplete) {
+	defer close(a.done)
+	for {
+		down, err := a.stream.Recv()
+		if err != nil {
+			a.mu.Lock()
+			a.err = err
+			a.mu.Unlock()
+			return
+		}
+		switch ev := down.Event.(type) {
+		case *localpb.AgentDown_RegistrationComplete:
+			select {
+			case complete <- ev.RegistrationComplete:
+			default:
+			}
+		case *localpb.AgentDown_Delivery:
+			d := ev.Delivery
+			report := &localpb.AgentUp{Event: &localpb.AgentUp_DeliveryReport{DeliveryReport: &localpb.DeliveryReport{
+				DeliveryId: d.GetDeliveryId(),
+				Outcome:    localpb.DeliveryOutcome_DELIVERY_OUTCOME_ACCEPTED,
+			}}}
+			a.sendMu.Lock()
+			_ = a.stream.Send(report)
+			a.sendMu.Unlock()
+			fm := d.GetFile()
+			if fm == nil {
+				continue
+			}
+			switch k := fm.GetKind().(type) {
+			case *localpb.FileMessage_Accept:
+				select {
+				case a.accepts <- k.Accept:
+				default:
+				}
+			case *localpb.FileMessage_Decline:
+				select {
+				case a.declines <- k.Decline:
+				default:
+				}
+			case *localpb.FileMessage_Result:
+				select {
+				case a.results <- k.Result:
+				default:
+				}
+			}
+		}
+	}
+}
+
+func (a *rawAgent) getErr() error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.err
+}
+
+func (a *rawAgent) close() { a.cancel() }
+
+// rawConn is one opened connection of a plan.
+type rawConn struct {
+	st      *transfertest.Stream
+	session *transfertest.Session
+	offset  uint64
+	watch   *rawWatch
+}
+
+// rawWatch reads what the receiver sends on one connection, opening the bodies
+// in counter order and recording the acknowledged offset, Done and any Abort.
+type rawWatch struct {
+	done chan struct{}
+	mu   sync.Mutex
+
+	acked       uint64
+	doneSeen    bool
+	abortReason string
+	err         error
+}
+
+func startRawWatch(st *transfertest.Stream, session *transfertest.Session) *rawWatch {
+	w := &rawWatch{done: make(chan struct{})}
+	go func() {
+		defer close(w.done)
+		for {
+			rawRecord, err := st.Recv()
+			if err != nil {
+				w.mu.Lock()
+				w.err = err
+				w.mu.Unlock()
+				return
+			}
+			rec, err := transfertest.Decode(rawRecord)
+			if err != nil {
+				continue
+			}
+			if ab := rec.GetAbort(); ab != nil {
+				w.mu.Lock()
+				w.abortReason = ab.GetReason()
+				w.mu.Unlock()
+				continue
+			}
+			if rec.GetSealed() == nil {
+				continue
+			}
+			body, err := session.Open(rawRecord)
+			if err != nil {
+				continue
+			}
+			switch {
+			case body.GetAck() != nil:
+				off := body.GetAck().GetOffset()
+				w.mu.Lock()
+				if off > w.acked {
+					w.acked = off
+				}
+				w.mu.Unlock()
+			case body.GetDone() != nil:
+				w.mu.Lock()
+				w.doneSeen = true
+				w.mu.Unlock()
+			case body.GetAbort() != nil:
+				w.mu.Lock()
+				w.abortReason = body.GetAbort().GetReason()
+				w.mu.Unlock()
+			}
+		}
+	}()
+	return w
+}
+
+func (w *rawWatch) ackedOffset() uint64 {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.acked
+}
+
+func waitRawAck(w *rawWatch, want uint64, ctx context.Context, timeout time.Duration) error {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if w.ackedOffset() >= want {
+			return nil
+		}
+		select {
+		case <-w.done:
+			if w.ackedOffset() >= want {
+				return nil
+			}
+			return fmt.Errorf("the stream ended before the Ack at %d", want)
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+			return fmt.Errorf("no Ack at %d within %s", want, timeout)
+		case <-ticker.C:
+		}
+	}
+}
+
+func openRawConn(ctx context.Context, local localpb.LocalClient, agentID, offerID, peer string, token, acceptKey []byte, keys transfertest.Keys) (*rawConn, error) {
+	var st *transfertest.Stream
+	var err error
+	for {
+		st, _, err = transfertest.Open(ctx, local, agentID, offerID, peer)
+		if err == nil {
+			break
+		}
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("raw_transfer: opening the Transfer stream: %w", err)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("raw_transfer: opening the Transfer stream: %w", ctx.Err())
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+	startNonce := make([]byte, 16)
+	if _, err := rand.Read(startNonce); err != nil {
+		_ = st.Close()
+		return nil, fmt.Errorf("raw_transfer: drawing a Start nonce: %w", err)
+	}
+	if err := st.Send(transfertest.Start(offerID, token, startNonce)); err != nil {
+		_ = st.Close()
+		return nil, fmt.Errorf("raw_transfer: sending Start: %w", err)
+	}
+	var ready *localpb.TransferReady
+	for {
+		rawRecord, err := st.Recv()
+		if err != nil {
+			_ = st.Close()
+			return nil, fmt.Errorf("raw_transfer: waiting for Ready: %w", err)
+		}
+		rec, err := transfertest.Decode(rawRecord)
+		if err != nil {
+			_ = st.Close()
+			return nil, fmt.Errorf("raw_transfer: decoding a record: %w", err)
+		}
+		if ab := rec.GetAbort(); ab != nil {
+			_ = st.Close()
+			return nil, fmt.Errorf("raw_transfer: the receiver ended the connection with %q", ab.GetReason())
+		}
+		if r := rec.GetReady(); r != nil {
+			ready = r
+			break
+		}
+	}
+	if len(ready.GetNonce()) != 16 {
+		_ = st.Close()
+		return nil, errors.New("raw_transfer: the Ready nonce is not 16 bytes")
+	}
+	session, err := transfertest.NewSession(keys, acceptKey, offerID, startNonce, ready.GetNonce(), true)
+	if err != nil {
+		_ = st.Close()
+		return nil, fmt.Errorf("raw_transfer: deriving the connection's keys: %w", err)
+	}
+	resumeRecord, err := proto.Marshal(&localpb.TransferRecord{Record: &localpb.TransferRecord_Sealed{Sealed: ready.GetResume()}})
+	if err != nil {
+		_ = st.Close()
+		return nil, fmt.Errorf("raw_transfer: wrapping the resume body: %w", err)
+	}
+	body, err := session.Open(resumeRecord)
+	if err != nil {
+		_ = st.Close()
+		return nil, fmt.Errorf("raw_transfer: opening the Ready resume: %w", err)
+	}
+	resume := body.GetResume()
+	if resume == nil {
+		_ = st.Close()
+		return nil, errors.New("raw_transfer: the Ready carries no resume body")
+	}
+	return &rawConn{st: st, session: session, offset: resume.GetOffset(), watch: startRawWatch(st, session)}, nil
+}
+
+func writeRawData(st *transfertest.Stream, session *transfertest.Session, off uint64, data []byte) error {
+	record, err := session.Seal(&localpb.SealedBody{Body: &localpb.SealedBody_Data{Data: &localpb.TransferData{Offset: off, Data: data}}})
+	if err != nil {
+		return err
+	}
+	return st.Send(record)
+}
+
+func writeRawEnd(st *transfertest.Stream, session *transfertest.Session) error {
+	record, err := session.Seal(&localpb.SealedBody{Body: &localpb.SealedBody_End{End: &localpb.TransferEnd{}}})
+	if err != nil {
+		return err
+	}
+	return st.Send(record)
+}
+
+func waitRawResult(ctx context.Context, ra *rawAgent, timeout time.Duration) *localpb.FileResult {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case res := <-ra.results:
+		return res
+	case <-ctx.Done():
+		return nil
+	case <-timer.C:
+		return nil
+	}
+}
+
+// rawPlanState collects what the raw_transfer answer reports besides bytes.
+type rawPlanState struct {
+	readyOffsets []uint64
+	result       *localpb.FileResult
+}
+
+func runRawPlan(ctx context.Context, local localpb.LocalClient, ra *rawAgent, cmd command, content []byte, keys transfertest.Keys, accept *localpb.FileAccept, state *rawPlanState) (int64, error) {
+	token := accept.GetToken()
+	acceptKey := accept.GetKey()
+	if len(token) != 32 || len(acceptKey) != 32 {
+		return 0, errors.New("raw_transfer: the accept carries no 32-byte token and key")
+	}
+	size := uint64(len(content))
+	open := func() (*rawConn, error) {
+		conn, err := openRawConn(ctx, local, ra.id, cmd.OfferID, cmd.Peer, token, acceptKey, keys)
+		if err != nil {
+			return nil, err
+		}
+		state.readyOffsets = append(state.readyOffsets, conn.offset)
+		return conn, nil
+	}
+	finish := func(c *rawConn) {
+		state.result = waitRawResult(ctx, ra, 20*time.Second)
+		_ = c.st.Close()
+	}
+
+	switch cmd.Plan {
+	case "drop":
+		if cmd.DropAfter < 0 {
+			return 0, errors.New("raw_transfer: drop_after is negative")
+		}
+		first, err := open()
+		if err != nil {
+			return 0, err
+		}
+		dropAt := uint64(cmd.DropAfter)
+		off := first.offset
+		sent := uint64(0)
+		for off < size && sent < dropAt {
+			n := uint64(65536)
+			if size-off < n {
+				n = size - off
+			}
+			if err := writeRawData(first.st, first.session, off, content[off:off+n]); err != nil {
+				_ = first.st.Close()
+				return 0, fmt.Errorf("raw_transfer: sending data: %w", err)
+			}
+			off += n
+			sent += n
+		}
+		if dropAt > 0 && dropAt%(4<<20) == 0 {
+			if err := waitRawAck(first.watch, dropAt, ctx, 5*time.Second); err != nil {
+				_ = first.st.Close()
+				return 0, fmt.Errorf("raw_transfer: %w", err)
+			}
+		}
+		_ = first.st.Close()
+		second, err := open()
+		if err != nil {
+			return 0, err
+		}
+		off = second.offset
+		if off > size {
+			_ = second.st.Close()
+			return 0, fmt.Errorf("raw_transfer: the receiver resumed at %d, past the size %d", off, size)
+		}
+		for off < size {
+			n := uint64(65536)
+			if size-off < n {
+				n = size - off
+			}
+			if err := writeRawData(second.st, second.session, off, content[off:off+n]); err != nil {
+				_ = second.st.Close()
+				return 0, fmt.Errorf("raw_transfer: sending data: %w", err)
+			}
+			off += n
+		}
+		if err := writeRawEnd(second.st, second.session); err != nil {
+			_ = second.st.Close()
+			return 0, fmt.Errorf("raw_transfer: sending End: %w", err)
+		}
+		finish(second)
+		return int64(size), nil
+
+	case "stall":
+		conn, err := open()
+		if err != nil {
+			return 0, err
+		}
+		state.result = waitRawResult(ctx, ra, 20*time.Second)
+		_ = conn.st.Close()
+		return 0, nil
+	}
+
+	conn, err := open()
+	if err != nil {
+		return 0, err
+	}
+	off := conn.offset
+	if off > size {
+		_ = conn.st.Close()
+		return 0, fmt.Errorf("raw_transfer: the receiver resumed at %d, past the size %d", off, size)
+	}
+	fail := func(err error) (int64, error) {
+		_ = conn.st.Close()
+		return 0, err
+	}
+
+	switch cmd.Plan {
+	case "honest":
+		for off < size {
+			n := uint64(65536)
+			if size-off < n {
+				n = size - off
+			}
+			if err := writeRawData(conn.st, conn.session, off, content[off:off+n]); err != nil {
+				return fail(fmt.Errorf("raw_transfer: sending data: %w", err))
+			}
+			off += n
+		}
+		if err := writeRawEnd(conn.st, conn.session); err != nil {
+			return fail(fmt.Errorf("raw_transfer: sending End: %w", err))
+		}
+		finish(conn)
+		return int64(size), nil
+
+	case "pause_before_end":
+		for off < size {
+			n := uint64(65536)
+			if size-off < n {
+				n = size - off
+			}
+			if err := writeRawData(conn.st, conn.session, off, content[off:off+n]); err != nil {
+				return fail(fmt.Errorf("raw_transfer: sending data: %w", err))
+			}
+			off += n
+		}
+		if cmd.PauseMS > 0 {
+			select {
+			case <-time.After(time.Duration(cmd.PauseMS) * time.Millisecond):
+			case <-ctx.Done():
+				return fail(ctx.Err())
+			}
+		}
+		if err := writeRawEnd(conn.st, conn.session); err != nil {
+			return fail(fmt.Errorf("raw_transfer: sending End: %w", err))
+		}
+		finish(conn)
+		return int64(size), nil
+
+	case "wrong_size":
+		if size-off > 65536 {
+			if err := writeRawData(conn.st, conn.session, off, content[off:off+65536]); err != nil {
+				return fail(fmt.Errorf("raw_transfer: sending data: %w", err))
+			}
+			off += 65536
+		}
+		if err := writeRawEnd(conn.st, conn.session); err != nil {
+			return fail(fmt.Errorf("raw_transfer: sending End: %w", err))
+		}
+		finish(conn)
+		return int64(off), nil
+
+	case "wrong_hash":
+		for off < size {
+			n := uint64(65536)
+			if size-off < n {
+				n = size - off
+			}
+			data := content[off : off+n]
+			if off+n == size {
+				changed := append([]byte(nil), data...)
+				changed[len(changed)-1] ^= 0x01
+				data = changed
+			}
+			if err := writeRawData(conn.st, conn.session, off, data); err != nil {
+				return fail(fmt.Errorf("raw_transfer: sending data: %w", err))
+			}
+			off += n
+		}
+		if err := writeRawEnd(conn.st, conn.session); err != nil {
+			return fail(fmt.Errorf("raw_transfer: sending End: %w", err))
+		}
+		finish(conn)
+		return int64(size), nil
+
+	case "excess":
+		for off+65536 <= size {
+			if err := writeRawData(conn.st, conn.session, off, content[off:off+65536]); err != nil {
+				return fail(fmt.Errorf("raw_transfer: sending data: %w", err))
+			}
+			off += 65536
+		}
+		block := make([]byte, 65536)
+		if off < size {
+			copy(block, content[off:size])
+		}
+		if err := writeRawData(conn.st, conn.session, off, block); err != nil {
+			return fail(fmt.Errorf("raw_transfer: sending excess data: %w", err))
+		}
+		off += 65536
+		finish(conn)
+		return int64(off), nil
+
+	case "short_data":
+		n := uint64(1024)
+		if n >= size-off {
+			if size-off <= 1 {
+				return fail(errors.New("raw_transfer: the file is too short for short_data"))
+			}
+			n = size - off - 1
+		}
+		if err := writeRawData(conn.st, conn.session, off, content[off:off+n]); err != nil {
+			return fail(fmt.Errorf("raw_transfer: sending a short Data record: %w", err))
+		}
+		off += n
+		finish(conn)
+		return int64(off), nil
+
+	case "bad_tag":
+		n := uint64(65536)
+		if size-off < n {
+			n = size - off
+		}
+		record, err := conn.session.Seal(&localpb.SealedBody{Body: &localpb.SealedBody_Data{Data: &localpb.TransferData{Offset: off, Data: content[off : off+n]}}})
+		if err != nil {
+			return fail(fmt.Errorf("raw_transfer: sealing data: %w", err))
+		}
+		record[len(record)-1] ^= 0x01
+		if err := conn.st.Send(record); err != nil {
+			return fail(fmt.Errorf("raw_transfer: sending an altered tag: %w", err))
+		}
+		off += n
+		finish(conn)
+		return int64(off), nil
+
+	case "bad_offset_and_length":
+		// The offset is past the verified offset and the bytes are longer than
+		// the record rules allow; the receiver checks the offset first.
+		data := make([]byte, 65537)
+		for i := range data {
+			data[i] = byte(i % 251)
+		}
+		if err := writeRawData(conn.st, conn.session, off+1, data); err != nil {
+			return fail(fmt.Errorf("raw_transfer: sending the bad Data record: %w", err))
+		}
+		finish(conn)
+		return int64(len(data)), nil
+
+	case "unparseable_body":
+		record, err := conn.session.SealPlaintext([]byte{0xff, 0xff, 0xff})
+		if err != nil {
+			return fail(fmt.Errorf("raw_transfer: sealing plaintext: %w", err))
+		}
+		if err := conn.st.Send(record); err != nil {
+			return fail(fmt.Errorf("raw_transfer: sending the unparseable body: %w", err))
+		}
+		finish(conn)
+		return 0, nil
+	}
+	_ = conn.st.Close()
+	return 0, fmt.Errorf("raw_transfer: unknown plan %q", cmd.Plan)
 }
 
 // storeDocument is the file store's language-neutral JSON document.
