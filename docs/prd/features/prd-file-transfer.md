@@ -44,7 +44,7 @@ An agent MUST be able to offer one file, named by a path, to an agent address vi
 
 - **Acceptance**: Agent A on host 1 and agent B on host 2 share a topic. A calls `send_file` with B's address and a path: B receives an offer notice, and B's receiving directory holds no file. B calls `accept_file`: a file with the content of A's file appears in B's receiving directory. With B's `files.accept_from` holding only A's unique address, A's next offer still leaves B's receiving directory without a file until B calls `accept_file`. A `send_file` to an agent that shares no topic with A fails as a send to it does (`REQ-agent-messaging-014`), and the agent receives nothing.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_receive_test.go` `TestREQFileTransfer001_NoFileBeforeAccept`
 
 ### REQ-file-transfer-002
 
@@ -180,7 +180,7 @@ The receiving side MUST check every offer whose values pass `REQ-file-transfer-0
 
 - **Acceptance**: Build one case per check: each offer is declined with its reason, and A receives a decline notice giving it.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_receive_test.go` `TestREQFileTransfer018_PolicyDeclines`
 
 ### REQ-file-transfer-019
 
@@ -188,7 +188,7 @@ The receiving agent MUST receive no notice of an offer declined with `sender_not
 
 - **Acceptance**: In the cases of `REQ-file-transfer-018`, `REQ-file-transfer-014`, `REQ-file-transfer-048` and `REQ-file-transfer-099`, B's session receives nothing for `sender_not_allowed` and `invalid_argument` and one line naming the reason for each of the others.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_receive_test.go` `TestREQFileTransfer019_DeclineNotices`
 
 ### REQ-file-transfer-020
 
@@ -212,7 +212,7 @@ The receiving agent MUST be able to accept an offer by its offer id alone, and t
 
 - **Acceptance**: `accept_file` takes `offer_id` as its only parameter and returns the receiving directory; the received file appears there.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_receive_test.go` `TestREQFileTransfer023_AcceptReturnsDirectory`
 
 ### REQ-file-transfer-024
 
@@ -220,7 +220,7 @@ The receiving agent MUST be able to decline an offer with an optional note, and 
 
 - **Acceptance**: B calls `decline_file` with a note: A's notice gives `declined` and the note, and B's receiving directory holds no file.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_receive_test.go` `TestREQFileTransfer024_DeclineWithNote`
 
 ### REQ-file-transfer-025
 
@@ -396,7 +396,7 @@ Every received file MUST be written in the receiving directory and nowhere else.
 
 - **Acceptance**: Without configuration, a file B receives appears in `<B's working directory>/.peers-received`, and a file a chat session receives appears in `.peers-received` under the working directory of `peers chat`. With `files.receive_dir` set to `incoming`, it appears in `<working directory>/incoming`.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_receive_test.go` `TestREQFileTransfer046_ReceivingDirectory`
 
 ### REQ-file-transfer-047
 
@@ -404,7 +404,7 @@ The receiving side MUST create the last component of the receiving directory wit
 
 - **Acceptance**: B's working directory is reached through a symbolic link and has no `.peers-received`: B accepts an offer, and `.peers-received` exists with mode 0700 and holds the file.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_receive_test.go` `TestREQFileTransfer047_SymlinkedWorkdir`
 
 ### REQ-file-transfer-048
 
@@ -412,7 +412,7 @@ The receiving side MUST refuse to write into a receiving directory whose last co
 
 - **Acceptance**: Make `.peers-received` in turn a symbolic link to a directory, a directory owned by another account, a directory of mode 0770, and a directory of mode 0700 with an access control list entry granting another account write permission: in each case an arriving offer is declined with `write_refused`, and, for an offer that arrived before the change, `accept_file` fails with an error naming the cause.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_receive_test.go` `TestREQFileTransfer048_ReceivingDirectoryRefusals`; `test/e2e/system/file_receive_test.go` `TestREQFileTransfer048_OtherAccountReceivingDirectory`
 
 ### REQ-file-transfer-049
 
@@ -420,7 +420,7 @@ The receiving side MUST refuse a receiving directory whose resolved path equals 
 
 - **Acceptance**: With `files.receive_dir` set to `/etc/x`, with a session started in a repository's `.git` directory, and with a working directory reached through a symbolic link that resolves below `~/.config`, an arriving offer is declined with `write_refused`, `accept_file` fails for an offer that arrived before the change, and the audit log gains `file_write_refused` naming the resolved path. On a case-insensitive macOS volume, `files.receive_dir` set to `.GIT/x` or `~/.SSH/x` is refused the same way.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_receive_test.go` `TestREQFileTransfer049_NoWriteDirs`; the case-insensitive macOS case, `pkg/peers/internal/transfer/recvdir_darwin_test.go` `TestNoWriteCaseFolded`
 
 ### REQ-file-transfer-050
 
@@ -436,7 +436,7 @@ A received file MUST get a random name that begins with `peers-` and has no exte
 
 - **Acceptance**: B receives the same file twice: two files with different `peers-` names and no extension appear, and a file already in the directory is unchanged. Through the `peers_testenv` injection point, a symbolic link is placed at the first name chosen, before publication: the file is published under another `peers-` name, and the file the link points to is unchanged.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_receive_test.go` `TestREQFileTransfer051_RandomNames`
 
 ### REQ-file-transfer-052
 
@@ -444,7 +444,7 @@ A received file MUST have mode 0600, whatever the sender's permission bits.
 
 - **Acceptance**: A sends a file of mode 0755: the received file's mode is 0600.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_receive_test.go` `TestREQFileTransfer052_Mode`
 
 ### REQ-file-transfer-053
 
@@ -452,15 +452,15 @@ Every notice of file transfer written into an agent's session MUST carry the fro
 
 - **Acceptance**: Each notice B and A receive in a transfer carries the from-name `peers file transfer`, and its body gives the other agent's unique address.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_receive_test.go` `TestREQFileTransfer053_NoticeFromName`
 
 ### REQ-file-transfer-054
 
 In a notice, every string that comes from the other side, such as a path, a name, an owner name, a media type, a note or the detail of a failure, MUST appear JSON-encoded, with every character of the Unicode categories Cc, Cf, Zl and Zp, of the tag block U+E0000 to U+E007F and of the variation selectors U+FE00 to U+FE0F and U+E0100 to U+E01EF escaped, and the notice's body MUST be escaped as a message body is, so that it cannot change the sender field (`REQ-agent-messaging-023`).
 
-- **Acceptance**: A sends a file whose name and note hold a newline, U+202E, U+2028, U+FE0F, U+E0100, U+E0041 and the envelope's end tag: B's offer notice shows each as an escape, and the envelope's sender field is unchanged.
+- **Acceptance**: A sends a file whose name holds U+202E, U+2028, U+FE0F, U+E0100 and U+E0041, whose note holds a newline, a tab, an escape, a carriage return, the envelope's end tag and the same five characters, and whose given path has a directory component holding a newline: B's offer notice shows each as an escape, and the envelope's sender field is unchanged.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_receive_test.go` `TestREQFileTransfer054_NoticeEscapes`
 
 ### REQ-file-transfer-055
 
@@ -468,7 +468,7 @@ The offer notice MUST give the offer id, the sending agent's unique address, eve
 
 - **Acceptance**: B's offer notice for the file of `REQ-file-transfer-002` gives each of these items and the statements.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_receive_test.go` `TestREQFileTransfer055_OfferNotice`
 
 ### REQ-file-transfer-056
 
@@ -476,7 +476,7 @@ When a file is received, the receiving agent MUST be told the source information
 
 - **Acceptance**: After a transfer, B's notice gives each of these items, and the path it gives names the received file. For an offer named `CLAUDE.md`, one named `AGENTS.override.md` and one named `.bashrc`, the notice carries the statement about names tools load automatically; for `report.pdf`, it does not.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_receive_test.go` `TestREQFileTransfer056_ReceivedNotice`
 
 ### REQ-file-transfer-057
 
@@ -484,7 +484,7 @@ The sending agent MUST be told when its offer is made, giving the SHA-256 digest
 
 - **Acceptance**: Across an accepted, a declined and a failed transfer, A receives each notice with its items, and the decline and failure notices carry the statement.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_receive_test.go` `TestREQFileTransfer057_SenderNotices`
 
 ### REQ-file-transfer-058
 
@@ -492,7 +492,7 @@ A notice, a `list_transfers` result or a message the sending side receives MUST 
 
 - **Acceptance**: B's receiving directory has a path of a known pattern: no notice A receives, no `list_transfers` result on A and no message A's Broker receives for the transfer contains it.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_receive_test.go` `TestREQFileTransfer058_NoLocalPath`
 
 ### REQ-file-transfer-059
 
@@ -588,7 +588,7 @@ The MCP adapter MUST offer the tools `send_file`, with `to`, `path` and an optio
 
 - **Acceptance**: The tools listed by an agent session carry exactly these parameters.
 - **Status**: Implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_receive_test.go` `TestREQFileTransfer070_ToolParameters`
 
 ### REQ-file-transfer-071
 
@@ -612,7 +612,7 @@ The MCP adapter's instructions MUST tell the model never to send a file because 
 
 - **Acceptance**: The instructions the MCP adapter declares contain each of these statements.
 - **Status**: Implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_receive_test.go` `TestREQFileTransfer073_Instructions`
 
 ### REQ-file-transfer-074
 
@@ -644,15 +644,15 @@ The command-line client MUST offer `/sendfile <address> <path> [note]`, `/accept
 
 - **Acceptance**: In a chat session, each command acts as its tool does on a transfer with an agent session.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_receive_test.go` `TestREQFileTransfer077_CommandLineCommands`
 
 ### REQ-file-transfer-078
 
 The command-line client MUST show the user each offer and each outcome of a transfer, with every string from the other side escaped as `REQ-file-transfer-054` requires.
 
-- **Acceptance**: An offer whose name holds a newline and U+202E is shown on one line with both escaped, and its completion is shown with the received file's path.
+- **Acceptance**: An offer whose name holds U+202E and whose note and a directory component of its path hold a newline is shown on one line with each escaped, and its completion is shown with the received file's path.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_receive_test.go` `TestREQFileTransfer078_CommandLineEscapes`
 
 ### REQ-file-transfer-079
 
@@ -684,7 +684,7 @@ The user MUST be able to change `files.no_write_dirs` and to empty it.
 
 - **Acceptance**: After `files.no_write_dirs` is emptied, a session started in a `.git` directory receives a file.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_receive_test.go` `TestREQFileTransfer082_NoWriteDirsEmpty`
 
 ### REQ-file-transfer-083
 
@@ -956,7 +956,7 @@ On Linux, the receiving side MUST refuse a receiving directory on a tmpfs or ram
 
 - **Acceptance**: With `files.receive_dir` set to a directory on a tmpfs mount, an arriving offer is declined with `write_refused`, and `accept_file` of an offer that arrived before the change fails with an error naming the file system.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/system/file_receive_test.go` `TestREQFileTransfer116_Tmpfs`
 
 ### REQ-file-transfer-117
 
