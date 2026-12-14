@@ -14,7 +14,7 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { FileEventKind, Transfer } from "../../src/agent.js";
 import {
@@ -29,7 +29,9 @@ import {
 } from "../../src/gen/pkg/peers/localpb/local_pb.js";
 import { Engine, type EngineOptions } from "../../src/transfer/engine.js";
 import type { Part } from "../../src/transfer/part.js";
+import { Source, SourceChangedError } from "../../src/transfer/source.js";
 import { NoSpaceError } from "../../src/transfer/quota.js";
+import type { Logger } from "../../src/topics.js";
 import { QuotaExceededError } from "../../src/errors.js";
 import { ErrorStatus, FakeBroker, type Call } from "../../src/testing.js";
 
@@ -40,6 +42,21 @@ const UNIQUE_B = `bob [4e5d6c]@${FINGERPRINT_B}`;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 const silent = { debug() {}, warn() {}, error() {} };
+
+/** A logger that records the warnings the engine writes, so a test can read them. */
+function recordingLogger(): { logger: Logger; warnings: string[] } {
+  const warnings: string[] = [];
+  return {
+    logger: {
+      debug() {},
+      warn(message: string) {
+        warnings.push(message);
+      },
+      error() {},
+    },
+    warnings,
+  };
+}
 
 function durationOf(ms: number): Duration {
   const nanos = BigInt(Math.round(ms)) * 1_000_000n;
@@ -93,6 +110,7 @@ interface AgentSpec {
   files?: null;
   hasFileHandler?: boolean;
   engineOptions?: EngineOptions;
+  logger?: Logger;
 }
 
 /** A fake Broker that routes file messages between the engines under test. */
@@ -166,7 +184,7 @@ class FileBroker {
       {
         local: () => client,
         agentId: () => spec.agentId,
-        logger: silent,
+        logger: spec.logger ?? silent,
         workDir: spec.workDir,
         signal: aborter.signal,
         fileEvent: (kind, transfer, notice) => events.push({ kind, transfer, notice }),
@@ -1675,6 +1693,75 @@ describe("the engine's failures, lifetimes and ordering", () => {
     );
     expect(b.events.some((event) => event.kind === "offered")).toBe(false);
     expect(b.engine.transfers().incoming).toHaveLength(0);
+    await closing;
+  });
+
+  it("closes while a transfer is hashing without a failure, source_changed or a warning", async () => {
+    const work = await mkdtemp(join(tmpdir(), "peers-transfer-hash-close-"));
+    const broker = await FileBroker.start();
+    cleanups.push(async () => {
+      await broker.stop();
+      await rm(work, { recursive: true, force: true });
+    });
+    const { logger, warnings } = recordingLogger();
+    const a = broker.register({
+      agentId: "agent-a",
+      uniqueAddress: UNIQUE_A,
+      workDir: work,
+      logger,
+    });
+    broker.register({ agentId: "agent-b", uniqueAddress: UNIQUE_B, workDir: work });
+    // Hashing a file after the engine closes rejects with the change a real
+    // hash reports, so the test controls exactly when the hash fails.
+    let failHash: (() => void) | undefined;
+    const hash = vi.spyOn(Source.prototype, "hash").mockImplementation(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          failHash = () => reject(new SourceChangedError());
+        }),
+    );
+    cleanups.push(() => hash.mockRestore());
+    const offer = await a.engine.sendFile(UNIQUE_B, await sourceFile(work, "hashing-close.bin", "abc"));
+    expect(offer.state).toBe("hashing");
+    const closing = a.engine.close();
+    failHash!();
+    await closing;
+    const transfer = a.engine
+      .transfers()
+      .outgoing.find((candidate) => candidate.offerId === offer.offerId);
+    expect(a.events.some((event) => event.kind === "failed")).toBe(false);
+    expect(transfer?.reason).not.toBe("source_changed");
+    expect(transfer?.state).not.toBe("failed");
+    expect(warnings.some((message) => message.includes("file could not be hashed"))).toBe(false);
+  });
+
+  it("declines receiver_gone when an offer's check throws after close began", async () => {
+    const { broker, b } = await setup();
+    const offer = offerMessage({ offerId: "a0000000-0000-4000-8000-00000000000d" });
+    let fail: ((reason: Error) => void) | undefined;
+    broker.fake.handlers.getFilePolicy = () =>
+      new Promise((_resolve, reject) => {
+        fail = (reason) => reject(reason);
+      });
+    const delivering = broker.deliver(b, offer, UNIQUE_A, true);
+    await waitFor(() => fail !== undefined, "the policy request");
+    const closing = b.engine.close();
+    fail!(new Error("the policy request failed"));
+    await delivering;
+    expect(b.engine.transfers().incoming).toHaveLength(0);
+    await waitFor(
+      () =>
+        broker.fileSends(b).some((call) => {
+          const file = (call.request as { file?: FileMessage }).file;
+          return file?.kind.case === "decline";
+        }),
+      "the decline",
+    );
+    const decline = broker
+      .fileSends(b)
+      .map((call) => (call.request as { file?: FileMessage }).file)
+      .find((file) => file?.kind.case === "decline");
+    expect(decline?.kind.case === "decline" ? decline.kind.value.reason : "").toBe("receiver_gone");
     await closing;
   });
 
