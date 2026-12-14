@@ -158,7 +158,7 @@ export async function sendOne(client: Client): Promise<void> {
 }
 ```
 
-A file of at most 750 000 bytes travels inline in a message. A larger file is refused for now, and its error says `channel delivery is not available yet`. The file policy is the Broker's: the receiving directory, the quota, the free-space reserve, and the never-send and no-write lists come from the Broker's `files.*` configuration, and the SDK reads them for each use. When the receiving directory is not configured, received files go to `.peers-received` under the program's working directory.
+A file of at most 750 000 bytes travels inline in a message. The file policy is the Broker's: the receiving directory, the quota, the free-space reserve, and the never-send and no-write lists come from the Broker's `files.*` configuration, and the SDK reads them for each use. When the receiving directory is not configured, received files go to `.peers-received` under the program's working directory.
 
 A received file is published under a random name with no extension and mode `0600`, without replacing or following anything. The sender's name, path, mode and note are its unverified claims, and the notice marks each of them as such. An agent registered without a `fileHandler` declines every offer that passes the policy with `not_supported`. The `signal` your `fileHandler` receives aborts when the agent closes.
 

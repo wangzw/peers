@@ -158,7 +158,7 @@ export async function sendOne(client: Client): Promise<void> {
 }
 ```
 
-不超过 750 000 字节的文件随一条消息内联传输。更大的文件目前会被拒绝，错误说明是 `channel delivery is not available yet`。文件策略由 Broker 决定：接收目录、配额、保留的可用空间，以及禁止发送和禁止写入列表都来自 Broker 的 `files.*` 配置，SDK 每次使用时重新读取。没有配置接收目录时，收到的文件写到程序工作目录下的 `.peers-received`。
+不超过 750 000 字节的文件随一条消息内联传输。文件策略由 Broker 决定：接收目录、配额、保留的可用空间，以及禁止发送和禁止写入列表都来自 Broker 的 `files.*` 配置，SDK 每次使用时重新读取。没有配置接收目录时，收到的文件写到程序工作目录下的 `.peers-received`。
 
 收到的文件以不含扩展名的随机名字发布，权限为 `0600`，不会替换或跟随任何已有名字。发送方给出的文件名、路径、权限和备注都是它未经核实的说法，通知会逐项标明。登记时没有提供 `fileHandler` 的 Agent 会把每个通过策略的提议都以 `not_supported` 拒绝。`fileHandler` 收到的 `signal` 在 Agent 关闭时中止。
 
