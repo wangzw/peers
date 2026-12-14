@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "peers-sdk"
 dynamic = ["version"]
-description = "The peers SDK for Python programs: registration, messages, topics and the store over the local interface"
+description = "The peers SDK for Python programs: registration, messages, topics, files and the store over the local interface"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"

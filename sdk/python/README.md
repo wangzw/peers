@@ -1,7 +1,8 @@
 # peers-sdk
 
 The peers SDK for Python programs: registration with a peers Broker, message
-handling, topics and an optional store, over the Broker's local interface.
+handling, file transfer, topics and an optional store, over the Broker's local
+interface.
 
 ## Install
 
