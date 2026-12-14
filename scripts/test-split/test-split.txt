@@ -83,6 +83,7 @@ part linux 1 github.com/wangzw/peers/pkg/relay/relayaddr  # 1.0s
 part linux 1 github.com/wangzw/peers/internal/testkit/relaylinktest  # 1.0s
 part linux 1 github.com/wangzw/peers/pkg/peers/localpb  # 1.0s
 part linux 1 github.com/wangzw/peers/pkg/peers/internal/transfer  # 0.1s
+part linux 1 github.com/wangzw/peers/internal/testkit/transfertest  # 0.1s
 part linux 1 github.com/wangzw/peers/scripts/check-tmp-writes  # 1.0s
 part linux 1 github.com/wangzw/peers/scripts/relay-load  # 1.0s
 part linux 1 github.com/wangzw/peers/internal/mcpserver/pairingprompt  # 1.0s
@@ -269,6 +270,7 @@ part macos 3 github.com/wangzw/peers/test/e2e/darwinservice/sysrole  # no test f
 part macos 3 github.com/wangzw/peers/test/e2e/fakecodex  # no test files
 part macos 3 github.com/wangzw/peers/test/realagent  # no test files
 part macos 3 github.com/wangzw/peers/test/realagent/driver  # 0.0s
+part macos 3 github.com/wangzw/peers/internal/testkit/transfertest  # 0.1s
 part macos 3 github.com/wangzw/peers/test/conformance/lineproto  # 0.0s
 part macos 3 github.com/wangzw/peers/test/conformance/drivers/go  # 17.2s
 part macos 3 github.com/wangzw/peers/test/realagent/opencodeproxy  # no test files
