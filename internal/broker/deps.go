@@ -39,6 +39,10 @@ type Member struct {
 	Account string
 	// RefRequired means this member must be addressed by its ref, not a bare name.
 	RefRequired bool
+	// ID is the agent's full ID, the AgentID of the publishing Broker. It is
+	// empty for an entry from a Broker of an earlier release, which publishes
+	// none.
+	ID string
 }
 
 // VisibleAgent is one agent visible to a local agent: the local agent itself

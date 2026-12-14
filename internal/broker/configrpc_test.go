@@ -244,6 +244,9 @@ func TestSetConfigRelayKeysRejected(t *testing.T) {
 			tb.cfg.parseErr = fmt.Errorf("%w: %s: invalid", config.ErrInvalidValue, tc.key)
 			tb.cfg.setErr = relayReadOnlyError{text: tc.text}
 			ctx := auditCallerContext(uint32(os.Geteuid()), "alice")
+			// New reads files.accept_from once at startup; the relay-key path must
+			// add no read of its own.
+			before := tb.cfg.getCalls
 
 			_, err := tb.b.SetConfig(ctx, &localpb.SetConfigRequest{Key: tc.key, Value: "[unterminated"})
 			detail := errorDetailOf(t, err)
@@ -253,8 +256,8 @@ func TestSetConfigRelayKeysRejected(t *testing.T) {
 			if got, want := detail.GetMessage(), tc.text; got != want {
 				t.Errorf("message = %q, want config's refusal %q", got, want)
 			}
-			if tb.cfg.getCalls != 0 {
-				t.Errorf("Get calls = %d, want 0", tb.cfg.getCalls)
+			if tb.cfg.getCalls != before {
+				t.Errorf("Get calls increased by %d, want 0", tb.cfg.getCalls-before)
 			}
 			if tb.cfg.parseCalls != 0 {
 				t.Errorf("ParseValue calls = %d, want 0", tb.cfg.parseCalls)

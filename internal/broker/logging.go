@@ -38,6 +38,11 @@ const (
 	EvDeliveryRefusedOwner          = "delivery_refused_owner"
 	// EvFileTransferFinished is the run log line of one finished transfer.
 	EvFileTransferFinished = "file_transfer_finished"
+	// EvFilesAcceptFromUnresolved is the run log line of a files.accept_from
+	// entry that does not resolve; EvFilesAcceptFromResolved is the line of one
+	// that does, with its resolved form.
+	EvFilesAcceptFromUnresolved = "files_accept_from_unresolved"
+	EvFilesAcceptFromResolved   = "files_accept_from_resolved"
 )
 
 // Event names of the local interface limits.

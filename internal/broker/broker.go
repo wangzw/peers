@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 
+	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/runlog"
 	"github.com/wangzw/peers/internal/update"
 	"github.com/wangzw/peers/pkg/peers/localpb"
@@ -59,6 +60,9 @@ type Broker struct {
 
 	// offers is the file-transfer offer table, with its own mutex.
 	offers *offerTable
+
+	// acceptFrom is the resolved files.accept_from list with its own mutex.
+	acceptFrom *acceptFromPolicy
 }
 
 // New assembles the Broker. Deps.Topics and Deps.Config are required; the
@@ -154,6 +158,14 @@ func New(deps Deps) (*Broker, error) {
 	offerCfg := offerSettings{cfg: deps.Config}
 	b.offers = newOfferTable(func() time.Time { return b.deps.Clock.Now() }, offerCfg.resumeWindow, offerCfg.offerLifetime, deps.Logger, b.offerPath)
 	b.onUnregister(func(id AgentID) { b.offers.endAgent(id, b.deps.Clock.Now()) })
+	// Load runs before New, so the current value is readable here and Subscribe
+	// covers a reloaded file and every later Set. A read failure admits nobody
+	// until a value loads.
+	b.acceptFrom = newAcceptFromPolicy(b.acceptFromLookup(), deps.Logger)
+	b.acceptFrom.loadCurrent()
+	deps.Config.Subscribe("files.accept_from", func(_, newVal config.Value) {
+		b.acceptFrom.load(newVal.Strings)
+	})
 	localpb.RegisterLocalServer(b.grpc, b)
 	return b, nil
 }

@@ -102,6 +102,7 @@ func memberFromTopic(m topic.Member) Member {
 		PrevName:    m.PrevName,
 		Account:     m.Account,
 		RefRequired: m.RefRequired,
+		ID:          m.ID,
 	}
 }
 

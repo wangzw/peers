@@ -192,7 +192,7 @@ func TestConfigComponentRegistersListenValidator(t *testing.T) {
 	if hasAlias {
 		t.Error("registered a broker.alias validator, which belongs to the pairing unit")
 	}
-	if want := []string{"broker.listen", "broker.alias"}; !reflect.DeepEqual(keys, want) {
+	if want := []string{"files.accept_from", "broker.listen", "broker.alias"}; !reflect.DeepEqual(keys, want) {
 		t.Errorf("subscribed keys = %v, want %v", keys, want)
 	}
 }
