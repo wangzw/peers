@@ -68,9 +68,10 @@ func (c *core) rejectReloadedLowPort(old, next Value) bool {
 // CheckLowPort reports an error when the loaded configuration's broker.listen
 // names a port below 1024 while the configuration file is not writable by root
 // alone: its owner is not root, it is a symbolic link, the group or others can
-// write it, it carries an ACL on Darwin, or its permissions cannot be verified.
-// A refused port returns an error wrapping ErrLowPortDenied; a startup --listen
-// override and user mode are exempt, and before Load it returns ErrNotLoaded.
+// write it, its access control list grants another account write or delete, or
+// its permissions cannot be verified. A refused port returns an error wrapping
+// ErrLowPortDenied; a startup --listen override and user mode are exempt, and
+// before Load it returns ErrNotLoaded.
 func CheckLowPort() error {
 	c := currentCore()
 	if c == nil {
