@@ -53,6 +53,8 @@ import {
   SendResponseSchema,
   SetConfigResponseSchema,
   StatusResponseSchema,
+  TransferDownSchema,
+  TransferPath,
   UpdateStatusResponseSchema,
   type AgentUp,
   type AuditRequest,
@@ -73,6 +75,7 @@ import {
   type SendRequest,
   type SetConfigRequest,
   type StatusRequest,
+  type TransferUp,
   type UpdateStatusRequest,
 } from "./gen/pkg/peers/localpb/local_pb.js";
 
@@ -139,6 +142,16 @@ type Handler<Request, ResponseSchema extends DescMessage> = (
 ) => MessageInitShape<ResponseSchema> | Promise<MessageInitShape<ResponseSchema>>;
 
 /**
+ * Serves one Transfer stream: the frames the caller sends and the frames to
+ * answer with. {@link transferSplice} returns one that relays two agents'
+ * streams to each other.
+ */
+export type TransferHandler = (
+  requests: AsyncIterable<TransferUp>,
+  context: HandlerContext,
+) => AsyncIterable<MessageInitShape<typeof TransferDownSchema>>;
+
+/**
  * Optional per-RPC behaviour. An unset method answers Unimplemented, except
  * `hello`, which answers the SDK's protocol version.
  */
@@ -186,6 +199,12 @@ export interface Handlers {
     request: AuditRequest,
     context: HandlerContext,
   ) => AsyncIterable<MessageInitShape<typeof AuditEventSchema>>;
+  /**
+   * Serves Transfer. The server ends the stream when the iterable ends or it
+   * throws. {@link transferSplice} returns a handler that relays two agents'
+   * streams to each other.
+   */
+  transfer?: TransferHandler;
 }
 
 interface AgentWaiter {
@@ -526,11 +545,7 @@ export class FakeBroker {
           request,
           context,
         ),
-      transfer: () => ({
-        [Symbol.asyncIterator]: () => ({
-          next: () => Promise.reject(unimplemented("Transfer")),
-        }),
-      }),
+      transfer: (requests, context) => this.serveTransfer(requests, context),
     };
   }
 
@@ -598,6 +613,21 @@ export class FakeBroker {
       throw unimplemented("Audit");
     }
     yield* handler(request, context);
+  }
+
+  private serveTransfer(
+    requests: AsyncIterable<TransferUp>,
+    context: HandlerContext,
+  ): AsyncIterable<MessageInitShape<typeof TransferDownSchema>> {
+    const handler = this.handlers.transfer;
+    if (handler === undefined) {
+      return {
+        [Symbol.asyncIterator]: () => ({
+          next: () => Promise.reject(unimplemented("Transfer")),
+        }),
+      };
+    }
+    return handler(requests, context);
   }
 }
 
@@ -975,6 +1005,217 @@ function unimplemented(method: string): ConnectError {
     `peerstest: ${method} not implemented`,
     Code.Unimplemented,
   );
+}
+
+type DownFrame = MessageInitShape<typeof TransferDownSchema>;
+
+function openedFrame(): DownFrame {
+  return { msg: { case: "opened", value: { path: TransferPath.LOCAL } } };
+}
+
+function recordFrame(bytes: Uint8Array): DownFrame {
+  return { msg: { case: "record", value: bytes } };
+}
+
+function transferEnded(): ConnectError {
+  return ErrorStatus(
+    ErrorCode.CONNECTION_LOST,
+    "the other side of the transfer stream ended",
+  );
+}
+
+/** Queues the frames of one Transfer stream for its generator to yield. */
+class DownQueue {
+  private readonly frames: DownFrame[] = [];
+  private readonly waiters: {
+    resolve: (result: IteratorResult<DownFrame>) => void;
+    reject: (error: ConnectError) => void;
+  }[] = [];
+  private ended = false;
+  private failure: ConnectError | undefined;
+
+  push(frame: DownFrame): void {
+    if (this.ended) {
+      return;
+    }
+    const waiter = this.waiters.shift();
+    if (waiter !== undefined) {
+      waiter.resolve({ value: frame, done: false });
+    } else {
+      this.frames.push(frame);
+    }
+  }
+
+  close(): void {
+    if (this.ended) {
+      return;
+    }
+    this.ended = true;
+    for (const waiter of this.waiters.splice(0)) {
+      waiter.resolve({ value: undefined, done: true });
+    }
+  }
+
+  fail(error: ConnectError): void {
+    if (this.ended) {
+      return;
+    }
+    this.ended = true;
+    this.failure = error;
+    for (const waiter of this.waiters.splice(0)) {
+      waiter.reject(error);
+    }
+  }
+
+  next(): Promise<IteratorResult<DownFrame>> {
+    const frame = this.frames.shift();
+    if (frame !== undefined) {
+      return Promise.resolve({ value: frame, done: false });
+    }
+    if (this.failure !== undefined) {
+      return Promise.reject(this.failure);
+    }
+    if (this.ended) {
+      return Promise.resolve({ value: undefined, done: true });
+    }
+    return new Promise((resolveNext, rejectNext) =>
+      this.waiters.push({ resolve: resolveNext, reject: rejectNext }),
+    );
+  }
+}
+
+interface SpliceSide {
+  readonly queue: DownQueue;
+  readonly backlog: Uint8Array[];
+  readonly agentId: string;
+  partner?: SpliceSide;
+  ended: boolean;
+}
+
+/**
+ * Returns a `transfer` handler that relays two agents' Transfer streams to each
+ * other. The stream whose `TransferOpen` carries an offer id waits for the
+ * other agent's stream of that id; once both are open each gets a
+ * `TransferOpened` with `TRANSFER_PATH_LOCAL`, records are copied one to one,
+ * and when one side ends the other ends with `connection_lost`. It opens no
+ * connection and dials nothing.
+ */
+export function transferSplice(): TransferHandler {
+  const waiting = new Map<string, SpliceSide>();
+  return (requests) => splice(requests, waiting);
+}
+
+async function* splice(
+  requests: AsyncIterable<TransferUp>,
+  waiting: Map<string, SpliceSide>,
+): AsyncGenerator<DownFrame> {
+  const iterator = requests[Symbol.asyncIterator]();
+  let first: IteratorResult<TransferUp>;
+  try {
+    first = await iterator.next();
+  } catch {
+    return;
+  }
+  if (first.done) {
+    return;
+  }
+  const firstFrame = first.value;
+  if (firstFrame.msg.case !== "open") {
+    throw ErrorStatus(
+      ErrorCode.INVALID_ARGUMENT,
+      "the first Transfer message is not a TransferOpen",
+    );
+  }
+  const open = firstFrame.msg.value;
+  const side: SpliceSide = {
+    queue: new DownQueue(),
+    backlog: [],
+    agentId: open.agentId,
+    ended: false,
+  };
+
+  const endLocal = (failure: ConnectError | undefined): void => {
+    if (side.ended) {
+      return;
+    }
+    side.ended = true;
+    if (side.partner === undefined && waiting.get(open.offerId) === side) {
+      waiting.delete(open.offerId);
+    }
+    const partner = side.partner;
+    if (partner !== undefined && !partner.ended) {
+      partner.ended = true;
+      partner.queue.fail(transferEnded());
+    }
+    if (failure === undefined) {
+      side.queue.close();
+    } else {
+      side.queue.fail(failure);
+    }
+  };
+
+  const existing = waiting.get(open.offerId);
+  if (existing !== undefined && existing.agentId !== side.agentId) {
+    waiting.delete(open.offerId);
+    side.partner = existing;
+    existing.partner = side;
+    existing.queue.push(openedFrame());
+    side.queue.push(openedFrame());
+    for (const bytes of existing.backlog.splice(0)) {
+      side.queue.push(recordFrame(bytes));
+    }
+    for (const bytes of side.backlog.splice(0)) {
+      existing.queue.push(recordFrame(bytes));
+    }
+  } else {
+    waiting.set(open.offerId, side);
+  }
+
+  const pump = async (): Promise<void> => {
+    for (;;) {
+      let result: IteratorResult<TransferUp>;
+      try {
+        result = await iterator.next();
+      } catch {
+        endLocal(undefined);
+        return;
+      }
+      if (result.done) {
+        endLocal(undefined);
+        return;
+      }
+      const next = result.value;
+      if (next.msg.case !== "record") {
+        endLocal(
+          ErrorStatus(
+            ErrorCode.INVALID_ARGUMENT,
+            "a Transfer stream sent more than one open",
+          ),
+        );
+        return;
+      }
+      const partner = side.partner;
+      if (partner === undefined) {
+        side.backlog.push(next.msg.value);
+      } else if (!partner.ended) {
+        partner.queue.push(recordFrame(next.msg.value));
+      }
+    }
+  };
+  void pump();
+
+  try {
+    for (;;) {
+      const result = await side.queue.next();
+      if (result.done) {
+        return;
+      }
+      yield result.value;
+    }
+  } finally {
+    side.ended = true;
+    void iterator.return?.(undefined);
+  }
 }
 
 function ignoreMissing(error: unknown): void {

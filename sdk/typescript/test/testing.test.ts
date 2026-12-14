@@ -28,7 +28,9 @@ import {
   DeliveryOutcome,
   NotRegisteredReason,
   RegisterRequestSchema,
+  TransferPath,
   TransferUpSchema,
+  type TransferDown,
 } from "../src/gen/pkg/peers/localpb/local_pb.js";
 import {
   Client as PeersClient,
@@ -49,6 +51,7 @@ import {
   defaultFilePolicy,
   filePolicyAnswer,
   socketDir,
+  transferSplice,
 } from "../src/testing.js";
 
 type AgentUpInit = MessageInitShape<typeof AgentUpSchema>;
@@ -1121,6 +1124,193 @@ describe("the fake Broker's file relay", () => {
       await client.close();
       await fake.close();
       await rm(work, { recursive: true, force: true });
+    }
+  });
+});
+
+interface TransferRun {
+  readonly down: AsyncIterator<TransferDown>;
+  readonly up: Channel<MessageInitShape<typeof TransferUpSchema>>;
+}
+
+function openTransfer(
+  client: Client<typeof Local>,
+  open: { agentId: string; offerId: string; peerAddress: string },
+): TransferRun {
+  const up = channel<MessageInitShape<typeof TransferUpSchema>>();
+  const down = client.transfer(up.frames)[Symbol.asyncIterator]();
+  up.send({ msg: { case: "open", value: open } });
+  return { down, up };
+}
+
+function recordFrame(bytes: Uint8Array): MessageInitShape<typeof TransferUpSchema> {
+  return { msg: { case: "record", value: bytes } };
+}
+
+describe("the fake Broker's transfer splice", () => {
+  it("opens both streams with TRANSFER_PATH_LOCAL once both have opened", async () => {
+    const fake = await FakeBroker.start({ transfer: transferSplice() });
+    try {
+      const client = clientFor(fake.socketPath);
+      const a = openTransfer(client, { agentId: "a", offerId: "o1", peerAddress: "b" });
+      const b = openTransfer(client, { agentId: "b", offerId: "o1", peerAddress: "a" });
+      const [aOpened, bOpened] = await Promise.all([a.down.next(), b.down.next()]);
+      expect(aOpened.done).toBe(false);
+      expect(bOpened.done).toBe(false);
+      const aMsg = aOpened.value?.msg;
+      const bMsg = bOpened.value?.msg;
+      expect(aMsg?.case).toBe("opened");
+      expect(bMsg?.case).toBe("opened");
+      if (aMsg?.case === "opened") {
+        expect(aMsg.value.path).toBe(TransferPath.LOCAL);
+      }
+      if (bMsg?.case === "opened") {
+        expect(bMsg.value.path).toBe(TransferPath.LOCAL);
+      }
+      a.up.end();
+      b.up.end();
+      await a.down.return?.(undefined);
+      await b.down.return?.(undefined);
+    } finally {
+      await fake.close();
+    }
+  });
+
+  it("copies records from each stream to the other", async () => {
+    const fake = await FakeBroker.start({ transfer: transferSplice() });
+    try {
+      const client = clientFor(fake.socketPath);
+      const a = openTransfer(client, { agentId: "a", offerId: "o2", peerAddress: "b" });
+      const b = openTransfer(client, { agentId: "b", offerId: "o2", peerAddress: "a" });
+      await Promise.all([a.down.next(), b.down.next()]);
+
+      const fromA = new Uint8Array([1, 2, 3]);
+      a.up.send(recordFrame(fromA));
+      const atB = await b.down.next();
+      expect(atB.value?.msg.case).toBe("record");
+      if (atB.value?.msg.case === "record") {
+        expect(atB.value.msg.value).toEqual(fromA);
+      }
+
+      const fromB = new Uint8Array([4, 5, 6]);
+      b.up.send(recordFrame(fromB));
+      const atA = await a.down.next();
+      expect(atA.value?.msg.case).toBe("record");
+      if (atA.value?.msg.case === "record") {
+        expect(atA.value.msg.value).toEqual(fromB);
+      }
+
+      a.up.end();
+      b.up.end();
+      await a.down.return?.(undefined);
+      await b.down.return?.(undefined);
+    } finally {
+      await fake.close();
+    }
+  });
+
+  it("ends the partner with connection_lost when one stream ends", async () => {
+    const fake = await FakeBroker.start({ transfer: transferSplice() });
+    try {
+      const client = clientFor(fake.socketPath);
+      const a = openTransfer(client, { agentId: "a", offerId: "o3", peerAddress: "b" });
+      const b = openTransfer(client, { agentId: "b", offerId: "o3", peerAddress: "a" });
+      await Promise.all([a.down.next(), b.down.next()]);
+
+      a.up.end();
+      const aEnd = await a.down.next();
+      expect(aEnd.done).toBe(true);
+
+      const failure = await b.down.next().catch((reason: unknown) => reason);
+      expect(failure).toBeInstanceOf(ConnectError);
+      const connectError = failure as ConnectError;
+      expect(connectError.code).toBe(ConnectCode.Unavailable);
+      const [detail] = connectError.findDetails(ErrorDetailSchema);
+      expect(detail?.code).toBe(ErrorCode.CONNECTION_LOST);
+    } finally {
+      await fake.close();
+    }
+  });
+
+  it("delivers a queued record before the partner's ending", async () => {
+    const fake = await FakeBroker.start({ transfer: transferSplice() });
+    try {
+      const client = clientFor(fake.socketPath);
+      const a = openTransfer(client, { agentId: "a", offerId: "o5", peerAddress: "b" });
+      const b = openTransfer(client, { agentId: "b", offerId: "o5", peerAddress: "a" });
+      await Promise.all([a.down.next(), b.down.next()]);
+
+      a.up.send(recordFrame(new Uint8Array([9])));
+      a.up.end();
+      const atB = await b.down.next();
+      expect(atB.value?.msg.case).toBe("record");
+      if (atB.value?.msg.case === "record") {
+        expect(Array.from(atB.value.msg.value)).toEqual([9]);
+      }
+      const after = await b.down.next().catch((reason: unknown) => reason);
+      expect(after).toBeInstanceOf(ConnectError);
+      expect((after as ConnectError).code).toBe(ConnectCode.Unavailable);
+    } finally {
+      await fake.close();
+    }
+  });
+
+  it("leaves a lone stream open and clears it when it ends", async () => {
+    const fake = await FakeBroker.start({ transfer: transferSplice() });
+    try {
+      const client = clientFor(fake.socketPath);
+      const lone = openTransfer(client, { agentId: "a", offerId: "o4", peerAddress: "b" });
+      lone.up.end();
+      const end = await lone.down.next();
+      expect(end.done).toBe(true);
+      expect(end.value).toBeUndefined();
+
+      // The ended lone stream left no waiting entry: a later pair still opens.
+      const a = openTransfer(client, { agentId: "a", offerId: "o4", peerAddress: "b" });
+      const b = openTransfer(client, { agentId: "b", offerId: "o4", peerAddress: "a" });
+      const [aOpened, bOpened] = await Promise.all([a.down.next(), b.down.next()]);
+      expect(aOpened.value?.msg.case).toBe("opened");
+      expect(bOpened.value?.msg.case).toBe("opened");
+      a.up.end();
+      b.up.end();
+      await a.down.return?.(undefined);
+      await b.down.return?.(undefined);
+    } finally {
+      await fake.close();
+    }
+  });
+});
+
+describe("the transfer splice keeps offer ids apart", () => {
+  it("pairs each offer id with its own partner", async () => {
+    const fake = await FakeBroker.start({ transfer: transferSplice() });
+    try {
+      const client = clientFor(fake.socketPath);
+      const a1 = openTransfer(client, { agentId: "a", offerId: "o-a", peerAddress: "b" });
+      const a2 = openTransfer(client, { agentId: "a", offerId: "o-b", peerAddress: "b" });
+      const b1 = openTransfer(client, { agentId: "b", offerId: "o-a", peerAddress: "a" });
+      const b2 = openTransfer(client, { agentId: "b", offerId: "o-b", peerAddress: "a" });
+      const opened = await Promise.all([a1.down.next(), a2.down.next(), b1.down.next(), b2.down.next()]);
+      for (const frame of opened) {
+        expect(frame.value?.msg.case).toBe("opened");
+      }
+      a1.up.send(recordFrame(new Uint8Array([1])));
+      a2.up.send(recordFrame(new Uint8Array([2])));
+      const [one, two] = await Promise.all([b1.down.next(), b2.down.next()]);
+      expect(one.value?.msg.case).toBe("record");
+      expect(two.value?.msg.case).toBe("record");
+      if (one.value?.msg.case === "record") {
+        expect(Array.from(one.value.msg.value)).toEqual([1]);
+      }
+      if (two.value?.msg.case === "record") {
+        expect(Array.from(two.value.msg.value)).toEqual([2]);
+      }
+      for (const run of [a1, a2, b1, b2]) {
+        run.up.end();
+        await run.down.return?.(undefined);
+      }
+    } finally {
+      await fake.close();
     }
   });
 });
