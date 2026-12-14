@@ -247,6 +247,120 @@ func TestManualMode(t *testing.T) {
 	}
 }
 
+// TestManualModeCloseWithoutAnswerEndsWithNoResponse checks that a manual
+// exchange the test closes without answering ends with no response. The relay
+// must not turn the unanswered request into the server's implicit 200, which
+// would also let a request that ends with its context answer itself.
+func TestManualModeCloseWithoutAnswerEndsWithNoResponse(t *testing.T) {
+	t.Parallel()
+	r := New(t, Options{Manual: true})
+	c := client(t, r)
+	done := make(chan error, 1)
+	go func() {
+		resp, err := c.Get("https://" + r.Addr() + relayproto.PathMe)
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		done <- err
+	}()
+	rr := r.Next(t) // the test does not answer
+	rr.Close()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("the unanswered manual exchange ended with a response, want an error")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the exchange did not end after Close")
+	}
+}
+
+// TestManualModeHijack checks that a manual exchange can take over the
+// connection and that closing it afterwards leaves the hijacked connection
+// alone.
+func TestManualModeHijack(t *testing.T) {
+	t.Parallel()
+	r := New(t, Options{Manual: true})
+	c := client(t, r)
+	status := make(chan int, 1)
+	go func() {
+		resp, err := c.Get("https://" + r.Addr() + relayproto.PathMe)
+		if err != nil {
+			status <- -1
+			return
+		}
+		defer func() { _ = resp.Body.Close() }()
+		status <- resp.StatusCode
+	}()
+	rr := r.Next(t)
+	hj, ok := rr.Response().(http.Hijacker)
+	if !ok {
+		t.Fatal("the manual writer is not a hijacker")
+	}
+	conn, _, err := hj.Hijack()
+	if err != nil {
+		t.Fatalf("hijack: %v", err)
+	}
+	_, _ = conn.Write([]byte("HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n"))
+	rr.Close()
+	select {
+	case code := <-status:
+		if code != http.StatusNoContent {
+			t.Fatalf("status = %d, want 204", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the hijacked answer did not reach the client")
+	}
+	_ = conn.Close()
+}
+
+// TestManualModeFlush checks that a manual exchange can flush a partial answer
+// before Close and that http.ResponseController reaches the wrapped writer.
+func TestManualModeFlush(t *testing.T) {
+	t.Parallel()
+	r := New(t, Options{Manual: true})
+	c := client(t, r)
+	type got struct {
+		status int
+		line   string
+		err    error
+	}
+	answer := make(chan got, 1)
+	go func() {
+		resp, err := c.Get("https://" + r.Addr() + relayproto.PathMe)
+		if err != nil {
+			answer <- got{err: err}
+			return
+		}
+		defer func() { _ = resp.Body.Close() }()
+		line, err := bufio.NewReader(resp.Body).ReadString('\n')
+		answer <- got{status: resp.StatusCode, line: line, err: err}
+	}()
+	rr := r.Next(t)
+	fl, ok := rr.Response().(http.Flusher)
+	if !ok {
+		t.Fatal("the manual writer is not a flusher")
+	}
+	if err := http.NewResponseController(rr.Response()).SetWriteDeadline(time.Now().Add(time.Minute)); err != nil {
+		t.Fatalf("set a write deadline through the response controller: %v", err)
+	}
+	rr.Response().WriteHeader(http.StatusOK)
+	_, _ = rr.Response().Write([]byte("partial\n"))
+	fl.Flush()
+	select {
+	case g := <-answer:
+		if g.err != nil {
+			t.Fatalf("read the flushed answer: %v", g.err)
+		}
+		if g.status != http.StatusOK || g.line != "partial\n" {
+			t.Fatalf("flushed answer = %d %q, want 200 %q", g.status, g.line, "partial\n")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the flushed answer did not reach the client")
+	}
+	rr.Close()
+}
+
 // TestSelfSigned checks that a self-signed relay serves a leaf signed by its own
 // key and exposes no root pool.
 func TestSelfSigned(t *testing.T) {

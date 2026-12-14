@@ -161,7 +161,9 @@ func (r *RawRequest) Request() *http.Request { return r.req }
 // Response returns the writer that answers the request.
 func (r *RawRequest) Response() http.ResponseWriter { return r.w }
 
-// Close ends the exchange, whether or not an answer was written.
+// Close ends the exchange, whether or not an answer was written. When no
+// answer was written, the exchange ends with no response rather than the
+// server's implicit 200.
 func (r *RawRequest) Close() {
 	r.once.Do(func() { close(r.done) })
 }

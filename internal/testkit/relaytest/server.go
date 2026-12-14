@@ -1,6 +1,7 @@
 package relaytest
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/ecdsa"
@@ -452,6 +453,50 @@ func (r *recordingSink) Event(ev relay.Event) {
 	r.events = append(r.events, ev)
 }
 
+// answeredWriter records whether a manual exchange was answered through it, so
+// the handler can tell an answered exchange from one the test left open.
+type answeredWriter struct {
+	http.ResponseWriter
+	answered bool
+}
+
+func (w *answeredWriter) WriteHeader(code int) {
+	w.answered = true
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *answeredWriter) Write(b []byte) (int, error) {
+	w.answered = true
+	return w.ResponseWriter.Write(b)
+}
+
+// Flush passes the flush through and counts it as an answer: flushing commits
+// the response, so the exchange can no longer end without one.
+func (w *answeredWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		w.answered = true
+		f.Flush()
+	}
+}
+
+// Hijack passes the connection to the test and counts the exchange as answered:
+// the test owns the connection from then on, so Close must not abort it.
+func (w *answeredWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	h, ok := w.ResponseWriter.(http.Hijacker)
+	if !ok {
+		return nil, nil, errors.New("relaytest: the response writer is not a hijacker")
+	}
+	conn, rw, err := h.Hijack()
+	if err == nil {
+		w.answered = true
+	}
+	return conn, rw, err
+}
+
+// Unwrap exposes the wrapped writer so http.ResponseController can reach the
+// optional interfaces this type does not forward itself.
+func (w *answeredWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
 // middleware runs the scripting in front of the engine.
 type middleware struct {
 	srv    *relayServer
@@ -462,16 +507,23 @@ func (m *middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s := m.srv
 	s.record(r)
 	if s.opts.Manual {
-		rr := &RawRequest{req: r, w: w, done: make(chan struct{}), served: make(chan struct{})}
+		aw := &answeredWriter{ResponseWriter: w}
+		rr := &RawRequest{req: r, w: aw, done: make(chan struct{}), served: make(chan struct{})}
 		defer rr.finish()
 		select {
 		case s.manualCh <- rr:
 		case <-r.Context().Done():
-			return
+			panic(http.ErrAbortHandler)
 		}
 		select {
 		case <-rr.done:
 		case <-r.Context().Done():
+		}
+		if !aw.answered {
+			// An unanswered exchange ends with no response. Returning here
+			// would let the server answer it with its implicit 200, so a
+			// request that ends with its context would answer itself.
+			panic(http.ErrAbortHandler)
 		}
 		return
 	}
