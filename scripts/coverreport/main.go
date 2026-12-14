@@ -470,7 +470,255 @@ func goCommand(dir string, args ...string) ([]byte, error) {
 	return stdout.Bytes(), nil
 }
 
+// covdataBatchLimit bounds the -i= argument of one go tool covdata textfmt
+// call, the two-character flag name and "=" included. Linux caps a single
+// execve argument at 128 KiB, and batching at 32 KiB keeps the call well below
+// that limit on every supported platform.
+const covdataBatchLimit = 32 * 1024
+
+const covdataInputArgPrefix = "-i="
+
+var (
+	covdataMetaFileRE    = regexp.MustCompile(`^covmeta\.(\S+)$`)
+	covdataCounterFileRE = regexp.MustCompile(`^covcounters\.(\S+)\.(\d+)\.(\d+)$`)
+)
+
+// batchInputDirs splits inputs into order-preserving batches whose -i=
+// argument, prefix included, is at most limit bytes. A single input that does
+// not fit forms a batch of its own.
+func batchInputDirs(inputs []string, limit int) [][]string {
+	budget := max(limit-len(covdataInputArgPrefix), 1)
+	var batches [][]string
+	var cur []string
+	curLen := 0
+	for _, dir := range inputs {
+		add := len(dir)
+		if len(cur) > 0 {
+			add++
+		}
+		if len(cur) > 0 && curLen+add > budget {
+			batches = append(batches, cur)
+			cur = nil
+			curLen = 0
+			add = len(dir)
+		}
+		cur = append(cur, dir)
+		curLen += add
+	}
+	if len(cur) > 0 {
+		batches = append(batches, cur)
+	}
+	return batches
+}
+
+// scanMetaFiles returns the first covmeta.* file seen for each meta-data tag,
+// in input directory order, matching the canonical meta-data file pods uses
+// when the same tag appears in several directories. Two files with one tag but
+// different contents are an error: covdata keeps only the first file for a
+// tag, so letting a later batch use its own copy would make the result depend
+// on how the inputs were batched.
+func scanMetaFiles(inputs []string) (map[string]string, error) {
+	type metaFile struct {
+		path string
+		data []byte
+	}
+	first := map[string]metaFile{}
+	for _, dir := range inputs {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return nil, fmt.Errorf("scan coverage input directory %s: %v", dir, err)
+		}
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			m := covdataMetaFileRE.FindStringSubmatch(e.Name())
+			if m == nil {
+				continue
+			}
+			tag := m[1]
+			path := filepath.Join(dir, e.Name())
+			prev, ok := first[tag]
+			if !ok {
+				first[tag] = metaFile{path: path}
+				continue
+			}
+			if prev.data == nil {
+				prev.data, err = os.ReadFile(prev.path)
+				if err != nil {
+					return nil, fmt.Errorf("read meta-data %s: %v", prev.path, err)
+				}
+				first[tag] = prev
+			}
+			cur, err := os.ReadFile(path)
+			if err != nil {
+				return nil, fmt.Errorf("read meta-data %s: %v", path, err)
+			}
+			if !bytes.Equal(prev.data, cur) {
+				return nil, fmt.Errorf("conflicting covmeta files for meta-data tag %s: %s and %s differ", tag, prev.path, path)
+			}
+		}
+	}
+	paths := make(map[string]string, len(first))
+	for tag, m := range first {
+		paths[tag] = m.path
+	}
+	return paths, nil
+}
+
+func readMetaHeader(path string) ([metaFileHeaderSize]byte, error) {
+	var hdr [metaFileHeaderSize]byte
+	f, err := os.Open(path)
+	if err != nil {
+		return hdr, err
+	}
+	defer func() { _ = f.Close() }()
+	if _, err := io.ReadFull(f, hdr[:]); err != nil {
+		return hdr, err
+	}
+	return hdr, nil
+}
+
+func covdataModeString(mode byte) string {
+	switch mode {
+	case 1:
+		return "set"
+	case 2:
+		return "count"
+	case 3:
+		return "atomic"
+	case 4:
+		return "regonly"
+	case 5:
+		return "testmain"
+	}
+	return "<invalid>"
+}
+
+func covdataGranularityString(gran byte) string {
+	switch gran {
+	case 1:
+		return "perblock"
+	case 2:
+		return "perfunc"
+	}
+	return "<invalid>"
+}
+
+// checkMetaMergeConflicts reports the counter mode or granularity clash that
+// covdata diagnoses when input meta-data files disagree, in the pod order
+// covdata visits them.
+func checkMetaMergeConflicts(first map[string]string) error {
+	paths := make([]string, 0, len(first))
+	for _, p := range first {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	var prevMode, prevGran byte
+	have := false
+	for _, p := range paths {
+		hdr, err := readMetaHeader(p)
+		if err != nil {
+			return fmt.Errorf("read meta-data %s: %v", p, err)
+		}
+		mode, gran := hdr[48], hdr[49]
+		if !have {
+			prevMode, prevGran, have = mode, gran, true
+			continue
+		}
+		if prevGran != gran {
+			return fmt.Errorf("go tool covdata textfmt: %q",
+				fmt.Sprintf("error: counter granularity clash while reading meta-data file %s: previous file had %s, new file has %s",
+					p, covdataGranularityString(prevGran), covdataGranularityString(gran)))
+		}
+		if prevMode != mode {
+			return fmt.Errorf("go tool covdata textfmt: %q",
+				fmt.Sprintf("error: counter mode clash while reading meta-data file %s: previous file had %s, new file has %s",
+					p, covdataModeString(prevMode), covdataModeString(mode)))
+		}
+	}
+	return nil
+}
+
+// stagedBatchInputDirs splits inputs for a staged multi-batch run, leaving
+// room in every -i= argument for the comma before metaDir and for metaDir
+// itself, which is appended to each batch.
+func stagedBatchInputDirs(inputs []string, metaDir string) [][]string {
+	limit := max(covdataBatchLimit-len(metaDir)-1, 1)
+	return batchInputDirs(inputs, limit)
+}
+
+// stageMetaDir makes a directory of symlinks to the canonical covmeta file of
+// every tag. Passing it in each batch keeps pods whose meta-data and counters
+// were split across batches mergeable.
+func stageMetaDir(first map[string]string) (string, error) {
+	dir, err := os.MkdirTemp("", "coverreport-meta-*")
+	if err != nil {
+		return "", err
+	}
+	tags := make([]string, 0, len(first))
+	for tag := range first {
+		tags = append(tags, tag)
+	}
+	sort.Strings(tags)
+	for _, tag := range tags {
+		path, err := filepath.Abs(first[tag])
+		if err != nil {
+			_ = os.RemoveAll(dir)
+			return "", err
+		}
+		if err := os.Symlink(path, filepath.Join(dir, "covmeta."+tag)); err != nil {
+			_ = os.RemoveAll(dir)
+			return "", err
+		}
+	}
+	return dir, nil
+}
+
 func covdataTextfmt(inputs []string) (string, error) {
+	first, err := scanMetaFiles(inputs)
+	if err != nil {
+		return "", err
+	}
+	batches := batchInputDirs(inputs, covdataBatchLimit)
+	if len(batches) <= 1 {
+		var batch []string
+		if len(batches) == 1 {
+			batch = batches[0]
+		}
+		return covdataTextfmtBatch(inputs, batch)
+	}
+
+	if err := checkMetaMergeConflicts(first); err != nil {
+		return "", err
+	}
+	metaDir, err := stageMetaDir(first)
+	if err != nil {
+		return "", fmt.Errorf("stage coverage meta-data: %v", err)
+	}
+	defer func() { _ = os.RemoveAll(metaDir) }()
+
+	batches = stagedBatchInputDirs(inputs, metaDir)
+	texts := make([]string, 0, len(batches))
+	for _, batch := range batches {
+		args := make([]string, 0, len(batch)+1)
+		args = append(args, batch...)
+		args = append(args, metaDir)
+		text, err := covdataTextfmtBatch(inputs, args)
+		if err != nil {
+			return "", err
+		}
+		texts = append(texts, text)
+	}
+	// A counter disagreement spanning two batches does not fail either batch's
+	// covdata run, so check the combined merge order across batches.
+	if err := checkCrossBatchCounterConflict(inputs, batches); err != nil {
+		return "", err
+	}
+	return mergeTextProfiles(texts)
+}
+
+func covdataTextfmtBatch(allInputs, batch []string) (string, error) {
 	tmp, err := os.CreateTemp("", "coverreport-*.txt")
 	if err != nil {
 		return "", err
@@ -479,7 +727,7 @@ func covdataTextfmt(inputs []string) (string, error) {
 	_ = tmp.Close()
 	defer func() { _ = os.Remove(name) }()
 
-	cmd := exec.Command("go", "tool", "covdata", "textfmt", "-i="+strings.Join(inputs, ","), "-o="+name)
+	cmd := exec.Command("go", "tool", "covdata", "textfmt", "-i="+strings.Join(batch, ","), "-o="+name)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
@@ -492,7 +740,7 @@ func covdataTextfmt(inputs []string) (string, error) {
 		// function or file. Recover the detail from the data files so the
 		// failure states its cause instead of leaving an operator to guess.
 		if strings.Contains(msg, "merging counters") {
-			if detail := explainCounterConflict(inputs); detail != nil {
+			if detail := explainCounterConflict(allInputs); detail != nil {
 				return "", detail
 			}
 		}
@@ -503,6 +751,240 @@ func covdataTextfmt(inputs []string) (string, error) {
 		return "", fmt.Errorf("read merged profile: %v", err)
 	}
 	return string(data), nil
+}
+
+type batchCounterFile struct {
+	path string
+	tag  string
+}
+
+type counterFuncKey struct {
+	hash string
+	pkg  uint32
+	fn   uint32
+}
+
+// collectBatchCounterFiles lists the counter files in each batch in the order
+// pods reads them: directory order, then sorted file names within a directory.
+func collectBatchCounterFiles(batches [][]string) ([][]batchCounterFile, error) {
+	out := make([][]batchCounterFile, len(batches))
+	for bi, batch := range batches {
+		for _, dir := range batch {
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				return nil, err
+			}
+			for _, e := range entries {
+				if e.IsDir() {
+					continue
+				}
+				m := covdataCounterFileRE.FindStringSubmatch(e.Name())
+				if m == nil {
+					continue
+				}
+				out[bi] = append(out[bi], batchCounterFile{
+					path: filepath.Join(dir, e.Name()),
+					tag:  m[1],
+				})
+			}
+		}
+	}
+	return out, nil
+}
+
+// checkCrossBatchCounterConflict reports a counter-count disagreement that
+// appears only when the batches' counter files are merged in covdata's order.
+// Within one batch covdata already accepted the files; across batches a later
+// batch's first counter file for a function may be shorter than the length the
+// earlier batches grew to, which makes one combined covdata call fail with
+// "merging counters" even though every batch run succeeded. Covdata grows a
+// shorter array when a longer file follows, so a later longer file is not a
+// conflict. Only tags whose counter files span more than one batch need to be
+// read.
+func checkCrossBatchCounterConflict(inputs []string, batches [][]string) error {
+	files, err := collectBatchCounterFiles(batches)
+	if err != nil {
+		return fmt.Errorf("scan coverage input directories: %v", err)
+	}
+	tagFirstBatch := map[string]int{}
+	multi := map[string]bool{}
+	for bi, fs := range files {
+		for _, f := range fs {
+			if prev, ok := tagFirstBatch[f.tag]; ok {
+				if prev != bi {
+					multi[f.tag] = true
+				}
+				continue
+			}
+			tagFirstBatch[f.tag] = bi
+		}
+	}
+	if len(multi) == 0 {
+		return nil
+	}
+	type span struct {
+		first uint32
+		last  uint32
+	}
+	merged := map[counterFuncKey]uint32{}
+	for _, fs := range files {
+		batch := map[counterFuncKey]span{}
+		for _, f := range fs {
+			if !multi[f.tag] {
+				continue
+			}
+			cd, err := parseCounterFile(f.path)
+			if err != nil {
+				continue
+			}
+			for _, en := range cd.entries {
+				k := counterFuncKey{hash: cd.hash, pkg: en.pkg, fn: en.fn}
+				s, ok := batch[k]
+				if !ok {
+					batch[k] = span{first: en.nc, last: en.nc}
+					continue
+				}
+				if en.nc > s.last {
+					s.last = en.nc
+					batch[k] = s
+				}
+			}
+		}
+		keys := make([]counterFuncKey, 0, len(batch))
+		for k := range batch {
+			keys = append(keys, k)
+		}
+		sort.Slice(keys, func(i, j int) bool {
+			a, b := keys[i], keys[j]
+			if a.hash != b.hash {
+				return a.hash < b.hash
+			}
+			if a.pkg != b.pkg {
+				return a.pkg < b.pkg
+			}
+			return a.fn < b.fn
+		})
+		for _, k := range keys {
+			s := batch[k]
+			if current, ok := merged[k]; ok && current > s.first {
+				if detail := explainCounterConflict(inputs); detail != nil {
+					return detail
+				}
+				return fmt.Errorf("go tool covdata textfmt: %q",
+					fmt.Sprintf("merging counters: len(dst)=%d len(src)=%d", current, s.first))
+			}
+			if s.last > merged[k] {
+				merged[k] = s.last
+			}
+		}
+	}
+	return nil
+}
+
+const maxCoverageCount = int64(1<<32 - 1)
+
+func addCoverageCount(a, b int64) int64 {
+	if a < 0 {
+		a = 0
+	}
+	if b < 0 {
+		b = 0
+	}
+	if a > maxCoverageCount {
+		a = maxCoverageCount
+	}
+	if b > maxCoverageCount {
+		b = maxCoverageCount
+	}
+	if a > maxCoverageCount-b {
+		return maxCoverageCount
+	}
+	return a + b
+}
+
+// mergeTextProfiles combines text profiles from several covdata textfmt runs
+// by taking the union of their blocks and accumulating identical blocks the
+// way covdata does: saturating addition for count and atomic modes, boolean
+// union for set mode. Blocks that share a position but not a statement count
+// are distinct meta-data entries and both survive.
+func mergeTextProfiles(texts []string) (string, error) {
+	type profileKey struct {
+		file      string
+		startLine int
+		startCol  int
+		endLine   int
+		endCol    int
+		numStmt   int
+	}
+	mode := ""
+	counts := map[profileKey]int64{}
+	for _, text := range texts {
+		if text == "" {
+			continue
+		}
+		line, _, _ := strings.Cut(text, "\n")
+		if !strings.HasPrefix(line, "mode: ") {
+			return "", fmt.Errorf("merge coverage profiles: profile lacks a mode line")
+		}
+		m := strings.TrimPrefix(line, "mode: ")
+		if mode == "" {
+			mode = m
+		} else if mode != m {
+			return "", fmt.Errorf("merge coverage profiles: counter mode clash: %s and %s", mode, m)
+		}
+		blocks, err := parseProfile(strings.NewReader(text))
+		if err != nil {
+			return "", fmt.Errorf("merge coverage profiles: %v", err)
+		}
+		for _, b := range blocks {
+			k := profileKey{b.file, b.startLine, b.startCol, b.endLine, b.endCol, b.numStmt}
+			prev, ok := counts[k]
+			if !ok {
+				counts[k] = b.count
+				continue
+			}
+			if mode == "set" {
+				if prev != 0 || b.count != 0 {
+					counts[k] = 1
+				}
+			} else {
+				counts[k] = addCoverageCount(prev, b.count)
+			}
+		}
+	}
+	if mode == "" {
+		return "", nil
+	}
+	keys := make([]profileKey, 0, len(counts))
+	for k := range counts {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		a, b := keys[i], keys[j]
+		if a.file != b.file {
+			return a.file < b.file
+		}
+		if a.startLine != b.startLine {
+			return a.startLine < b.startLine
+		}
+		if a.startCol != b.startCol {
+			return a.startCol < b.startCol
+		}
+		if a.endLine != b.endLine {
+			return a.endLine < b.endLine
+		}
+		if a.endCol != b.endCol {
+			return a.endCol < b.endCol
+		}
+		return a.numStmt < b.numStmt
+	})
+	var buf bytes.Buffer
+	_, _ = fmt.Fprintf(&buf, "mode: %s\n", mode)
+	for _, k := range keys {
+		_, _ = fmt.Fprintf(&buf, "%s:%d.%d,%d.%d %d %d\n",
+			k.file, k.startLine, k.startCol, k.endLine, k.endCol, k.numStmt, counts[k])
+	}
+	return buf.String(), nil
 }
 
 var profileLineRE = regexp.MustCompile(`^(.+):([0-9]+)\.([0-9]+),([0-9]+)\.([0-9]+) ([0-9]+) ([0-9]+)$`)

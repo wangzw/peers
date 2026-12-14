@@ -1232,3 +1232,504 @@ func TestParseProfileRejectsMalformedLines(t *testing.T) {
 		t.Fatalf("blocks = %+v", blocks)
 	}
 }
+
+// TestCovdataTextfmtLargeInputSet checks that covdataTextfmt accepts an input
+// set whose comma-joined directory list exceeds Linux's 128 KiB per-argument
+// limit and that the merged profile accounts for every directory's counters.
+func TestCovdataTextfmtLargeInputSet(t *testing.T) {
+	base := t.TempDir()
+	const dirCount = 700
+	dirs := make([]string, 0, dirCount)
+	for i := range dirCount {
+		dir := filepath.Join(base, fmt.Sprintf("%03d-%s", i, strings.Repeat("d", 180)))
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeCraftedCovdata(t, dir, map[int]int{1: 5})
+		dirs = append(dirs, dir)
+	}
+	if joined := strings.Join(dirs, ","); len(joined) <= 128*1024 {
+		t.Fatalf("test input joined length %d does not exceed the 128 KiB argument limit", len(joined))
+	}
+
+	baseline, err := covdataTextfmt([]string{dirs[0]})
+	if err != nil {
+		t.Fatalf("covdataTextfmt over one directory: %v", err)
+	}
+	baseBlocks, err := parseProfile(strings.NewReader(baseline))
+	if err != nil {
+		t.Fatalf("parse baseline profile: %v", err)
+	}
+	if len(baseBlocks) == 0 {
+		t.Fatal("baseline profile has no blocks")
+	}
+
+	text, err := covdataTextfmt(dirs)
+	if err != nil {
+		t.Fatalf("covdataTextfmt over %d directories: %v", dirCount, err)
+	}
+	got, err := parseProfile(strings.NewReader(text))
+	if err != nil {
+		t.Fatalf("parse merged profile: %v", err)
+	}
+	type blockPos struct {
+		file      string
+		startLine int
+		startCol  int
+		endLine   int
+		endCol    int
+		numStmt   int
+	}
+	want := map[blockPos]int64{}
+	for _, b := range baseBlocks {
+		k := blockPos{b.file, b.startLine, b.startCol, b.endLine, b.endCol, b.numStmt}
+		want[k] += b.count * dirCount
+	}
+	if len(got) != len(want) {
+		t.Fatalf("merged profile has %d blocks, want %d", len(got), len(want))
+	}
+	for _, b := range got {
+		k := blockPos{b.file, b.startLine, b.startCol, b.endLine, b.endCol, b.numStmt}
+		if b.count != want[k] {
+			t.Errorf("block %s count = %d, want %d", k.file, b.count, want[k])
+		}
+		delete(want, k)
+	}
+	for k := range want {
+		t.Errorf("block %s missing from merged profile", k.file)
+	}
+}
+
+func TestBatchInputDirs(t *testing.T) {
+	cases := []struct {
+		name   string
+		inputs []string
+		limit  int
+		want   [][]string
+	}{
+		{"fits", []string{"aa", "bb", "cc"}, 100, [][]string{{"aa", "bb", "cc"}}},
+		{"split", []string{"aaaa", "bbbb", "cccc", "dddd"}, 12, [][]string{{"aaaa", "bbbb"}, {"cccc", "dddd"}}},
+		{"prefix counts", []string{"aaaaa", "bbbbb"}, 12, [][]string{{"aaaaa"}, {"bbbbb"}}},
+		{"oversized input alone", []string{strings.Repeat("x", 20), "a"}, 9, [][]string{{strings.Repeat("x", 20)}, {"a"}}},
+		{"empty", nil, 9, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := batchInputDirs(tc.inputs, tc.limit)
+			if len(got) != len(tc.want) {
+				t.Fatalf("batchInputDirs = %q, want %q", got, tc.want)
+			}
+			for i := range got {
+				if strings.Join(got[i], ",") != strings.Join(tc.want[i], ",") || len(got[i]) != len(tc.want[i]) {
+					t.Errorf("batch %d = %q, want %q", i, got[i], tc.want[i])
+				}
+				if len(covdataInputArgPrefix+strings.Join(got[i], ",")) > tc.limit && len(got[i]) > 1 {
+					t.Errorf("batch %d argument exceeds limit %d: %q", i, tc.limit, got[i])
+				}
+			}
+		})
+	}
+}
+
+func TestStagedBatchInputDirsFitsMetaDir(t *testing.T) {
+	metaDir := strings.Repeat("m", 100)
+	inputs := []string{strings.Repeat("a", 16000), strings.Repeat("b", 16700)}
+	batches := stagedBatchInputDirs(inputs, metaDir)
+	if len(batches) != 2 {
+		t.Fatalf("stagedBatchInputDirs made %d batches, want 2 so metaDir fits in each -i= argument", len(batches))
+	}
+	for i, batch := range batches {
+		args := append(append([]string(nil), batch...), metaDir)
+		arg := covdataInputArgPrefix + strings.Join(args, ",")
+		if len(arg) > covdataBatchLimit {
+			t.Errorf("batch %d staged -i= argument length %d exceeds %d", i, len(arg), covdataBatchLimit)
+		}
+	}
+}
+
+func TestCheckMetaMergeConflicts(t *testing.T) {
+	base := t.TempDir()
+	write := func(name, tag string, meta []byte) string {
+		dir := filepath.Join(base, name)
+		writeCraftedMetaFile(t, dir, tag, meta)
+		return filepath.Join(dir, "covmeta."+tag)
+	}
+	atomicPath := write("0-atomic", "aaa", craftedMetaMode(5, 3, 1))
+	setPath := write("1-set", "bbb", craftedMetaMode(5, 1, 1))
+	perfuncPath := write("2-perfunc", "ccc", craftedMetaMode(5, 3, 2))
+	atomic2Path := write("3-atomic2", "ddd", craftedMetaMode(5, 3, 1))
+
+	t.Run("consistent", func(t *testing.T) {
+		first := map[string]string{"aaa": atomicPath, "ddd": atomic2Path}
+		if err := checkMetaMergeConflicts(first); err != nil {
+			t.Fatalf("checkMetaMergeConflicts consistent metas: %v", err)
+		}
+	})
+	t.Run("mode clash", func(t *testing.T) {
+		first := map[string]string{"aaa": atomicPath, "bbb": setPath}
+		err := checkMetaMergeConflicts(first)
+		if err == nil {
+			t.Fatal("checkMetaMergeConflicts accepted an atomic and a set meta")
+		}
+		for _, want := range []string{
+			"counter mode clash while reading meta-data file " + setPath,
+			"previous file had atomic, new file has set",
+		} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error %q does not mention %q", err.Error(), want)
+			}
+		}
+	})
+	t.Run("granularity clash", func(t *testing.T) {
+		first := map[string]string{"aaa": atomicPath, "ccc": perfuncPath}
+		err := checkMetaMergeConflicts(first)
+		if err == nil {
+			t.Fatal("checkMetaMergeConflicts accepted perblock and perfunc metas")
+		}
+		for _, want := range []string{
+			"counter granularity clash while reading meta-data file " + perfuncPath,
+			"previous file had perblock, new file has perfunc",
+		} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error %q does not mention %q", err.Error(), want)
+			}
+		}
+	})
+}
+
+func TestMergeTextProfiles(t *testing.T) {
+	atomic, err := mergeTextProfiles([]string{
+		"mode: atomic\nm/a.go:1.1,2.2 2 3\n",
+		"mode: atomic\nm/a.go:1.1,2.2 2 4\nm/b.go:3.3,4.4 1 1\n",
+	})
+	if err != nil {
+		t.Fatalf("mergeTextProfiles atomic: %v", err)
+	}
+	blocks, err := parseProfile(strings.NewReader(atomic))
+	if err != nil {
+		t.Fatalf("parse merged atomic profile: %v", err)
+	}
+	counts := map[string]int64{}
+	for _, b := range blocks {
+		counts[b.file] = b.count
+	}
+	if counts["m/a.go"] != 7 || counts["m/b.go"] != 1 {
+		t.Errorf("atomic merged counts = %v, want m/a.go 7 and m/b.go 1", counts)
+	}
+
+	set, err := mergeTextProfiles([]string{
+		"mode: set\nm/a.go:1.1,2.2 2 1\n",
+		"mode: set\nm/a.go:1.1,2.2 2 1\n",
+	})
+	if err != nil {
+		t.Fatalf("mergeTextProfiles set: %v", err)
+	}
+	setBlocks, err := parseProfile(strings.NewReader(set))
+	if err != nil {
+		t.Fatalf("parse merged set profile: %v", err)
+	}
+	if len(setBlocks) != 1 || setBlocks[0].count != 1 {
+		t.Errorf("set merged blocks = %+v, want one block counting 1", setBlocks)
+	}
+
+	// Blocks that differ in statement count are different meta blocks and
+	// must both survive so the later merge reports the disagreement.
+	disjoint, err := mergeTextProfiles([]string{
+		"mode: atomic\nm/a.go:1.1,2.2 2 1\n",
+		"mode: atomic\nm/a.go:1.1,2.2 3 1\n",
+	})
+	if err != nil {
+		t.Fatalf("mergeTextProfiles disjoint blocks: %v", err)
+	}
+	disjointBlocks, err := parseProfile(strings.NewReader(disjoint))
+	if err != nil {
+		t.Fatalf("parse disjoint profile: %v", err)
+	}
+	if len(disjointBlocks) != 2 {
+		t.Errorf("disjoint merged blocks = %+v, want both blocks", disjointBlocks)
+	}
+
+	if _, err := mergeTextProfiles([]string{"mode: atomic\nm/a.go:1.1,2.2 2 1\n", "mode: set\nm/a.go:1.1,2.2 2 1\n"}); err == nil {
+		t.Error("mergeTextProfiles accepted profiles with different counter modes")
+	}
+}
+
+func TestAddCoverageCountSaturates(t *testing.T) {
+	cases := []struct {
+		a, b, want int64
+	}{
+		{1, 2, 3},
+		{maxCoverageCount, 1, maxCoverageCount},
+		{maxCoverageCount - 5, 10, maxCoverageCount},
+		{maxCoverageCount, maxCoverageCount, maxCoverageCount},
+	}
+	for _, tc := range cases {
+		if got := addCoverageCount(tc.a, tc.b); got != tc.want {
+			t.Errorf("addCoverageCount(%d, %d) = %d, want %d", tc.a, tc.b, got, tc.want)
+		}
+	}
+	text, err := mergeTextProfiles([]string{
+		fmt.Sprintf("mode: atomic\nm/a.go:1.1,2.2 2 %d\n", maxCoverageCount),
+		"mode: atomic\nm/a.go:1.1,2.2 2 10\n",
+	})
+	if err != nil {
+		t.Fatalf("mergeTextProfiles: %v", err)
+	}
+	blocks, err := parseProfile(strings.NewReader(text))
+	if err != nil {
+		t.Fatalf("parse merged profile: %v", err)
+	}
+	if len(blocks) != 1 || blocks[0].count != maxCoverageCount {
+		t.Errorf("saturated merged blocks = %+v, want one block counting %d", blocks, maxCoverageCount)
+	}
+}
+
+func writeCraftedMetaFile(t *testing.T, dir, tag string, meta []byte) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "covmeta."+tag), meta, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeCraftedTaggedCovdata(t *testing.T, dir, tag string, meta []byte, counters map[int]int) {
+	t.Helper()
+	writeCraftedMetaFile(t, dir, tag, meta)
+	for pid, nc := range counters {
+		name := "covcounters." + tag + "." + itoa(pid) + ".1000"
+		if err := os.WriteFile(filepath.Join(dir, name), craftedCounter(pid, nc), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func craftedMetaMode(units int, mode, gran byte) []byte {
+	b := craftedMeta(units)
+	b[48] = mode
+	b[49] = gran
+	return b
+}
+
+func longBatchInputDirs(t *testing.T, count int, write func(dir string, i int)) []string {
+	t.Helper()
+	base := t.TempDir()
+	dirs := make([]string, 0, count)
+	for i := range count {
+		dir := filepath.Join(base, fmt.Sprintf("%03d-%s", i, strings.Repeat("d", 200)))
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if write != nil {
+			write(dir, i)
+		}
+		dirs = append(dirs, dir)
+	}
+	if got := len(covdataInputArgPrefix) + len(strings.Join(dirs, ",")); got <= covdataBatchLimit {
+		t.Fatalf("test input argument length %d does not exceed batch limit %d", got, covdataBatchLimit)
+	}
+	if batches := batchInputDirs(dirs, covdataBatchLimit); len(batches) < 2 {
+		t.Fatalf("test input fits in one batch, want several")
+	}
+	return dirs
+}
+
+func TestCovdataTextfmtDuplicateMetaContentConflict(t *testing.T) {
+	tag := fmt.Sprintf("%x", craftedMetaHash)
+	meta5 := craftedMeta(5)
+	meta6 := craftedMeta(6)
+	check := func(t *testing.T, err error, a, b string) {
+		t.Helper()
+		if err == nil {
+			t.Fatal("covdataTextfmt succeeded over duplicate meta-data tags with different contents")
+		}
+		for _, want := range []string{"conflicting covmeta files for meta-data tag", tag, a, b, "differ"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error %q does not mention %q", err.Error(), want)
+			}
+		}
+	}
+
+	t.Run("single batch", func(t *testing.T) {
+		a := t.TempDir()
+		b := t.TempDir()
+		writeCraftedTaggedCovdata(t, a, tag, meta5, map[int]int{1: 5})
+		writeCraftedTaggedCovdata(t, b, tag, meta6, map[int]int{2: 6})
+		_, err := covdataTextfmt([]string{a, b})
+		check(t, err, a, b)
+	})
+	t.Run("cross batch", func(t *testing.T) {
+		dirs := longBatchInputDirs(t, 180, func(dir string, i int) {
+			switch i {
+			case 0:
+				writeCraftedTaggedCovdata(t, dir, tag, meta5, map[int]int{1: 5})
+			case 179:
+				writeCraftedTaggedCovdata(t, dir, tag, meta6, map[int]int{2: 6})
+			}
+		})
+		_, err := covdataTextfmt(dirs)
+		check(t, err, dirs[0], dirs[len(dirs)-1])
+	})
+}
+
+func TestCovdataTextfmtCrossBatchModeClash(t *testing.T) {
+	tagAtomic := strings.Repeat("a", 32)
+	tagSet := strings.Repeat("b", 32)
+	dirs := longBatchInputDirs(t, 180, func(dir string, i int) {
+		if i == 179 {
+			writeCraftedMetaFile(t, dir, tagSet, craftedMetaMode(5, 1, 1))
+			return
+		}
+		writeCraftedMetaFile(t, dir, tagAtomic, craftedMetaMode(5, 3, 1))
+	})
+	_, err := covdataTextfmt(dirs)
+	if err == nil {
+		t.Fatal("covdataTextfmt succeeded over a counter mode clash split across batches")
+	}
+	setMetaPath := filepath.Join(dirs[len(dirs)-1], "covmeta."+tagSet)
+	for _, want := range []string{
+		"counter mode clash while reading meta-data file " + setMetaPath,
+		"previous file had atomic, new file has set",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not mention %q", err.Error(), want)
+		}
+	}
+	if strings.Contains(err.Error(), "coverreport-meta-") {
+		t.Errorf("error names the staged meta directory instead of the input meta file: %q", err.Error())
+	}
+}
+
+func TestCovdataTextfmtCrossBatchGranularityClash(t *testing.T) {
+	tagBlock := strings.Repeat("a", 32)
+	tagFunc := strings.Repeat("b", 32)
+	dirs := longBatchInputDirs(t, 180, func(dir string, i int) {
+		if i == 179 {
+			writeCraftedMetaFile(t, dir, tagFunc, craftedMetaMode(5, 3, 2))
+			return
+		}
+		writeCraftedMetaFile(t, dir, tagBlock, craftedMetaMode(5, 3, 1))
+	})
+	_, err := covdataTextfmt(dirs)
+	if err == nil {
+		t.Fatal("covdataTextfmt succeeded over a counter granularity clash split across batches")
+	}
+	funcMetaPath := filepath.Join(dirs[len(dirs)-1], "covmeta."+tagFunc)
+	for _, want := range []string{
+		"counter granularity clash while reading meta-data file " + funcMetaPath,
+		"previous file had perblock, new file has perfunc",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not mention %q", err.Error(), want)
+		}
+	}
+	if strings.Contains(err.Error(), "coverreport-meta-") {
+		t.Errorf("error names the staged meta directory instead of the input meta file: %q", err.Error())
+	}
+}
+
+func TestCovdataTextfmtCrossBatchCounterConflict(t *testing.T) {
+	tag := fmt.Sprintf("%x", craftedMetaHash)
+	meta := craftedMeta(5)
+	t.Run("longer first conflicts", func(t *testing.T) {
+		dirs := longBatchInputDirs(t, 180, func(dir string, i int) {
+			switch i {
+			case 0:
+				writeCraftedTaggedCovdata(t, dir, tag, meta, map[int]int{1: 44})
+			case 179:
+				writeCraftedTaggedCovdata(t, dir, tag, meta, map[int]int{2: 5})
+			}
+		})
+		_, err := covdataTextfmt(dirs)
+		if err == nil {
+			t.Fatal("covdataTextfmt succeeded over a counter conflict split across batches")
+		}
+		for _, want := range []string{"example.com/fx.F", "44", "5", "counters"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error %q does not mention %q", err.Error(), want)
+			}
+		}
+		if strings.Contains(err.Error(), "go tool covdata textfmt") {
+			t.Errorf("error reports covdata's opaque message instead of the cause: %q", err.Error())
+		}
+	})
+	t.Run("shorter first merges", func(t *testing.T) {
+		dirs := longBatchInputDirs(t, 180, func(dir string, i int) {
+			switch i {
+			case 0:
+				writeCraftedTaggedCovdata(t, dir, tag, meta, map[int]int{1: 5})
+			case 179:
+				writeCraftedTaggedCovdata(t, dir, tag, meta, map[int]int{2: 44})
+			}
+		})
+		baseline, err := covdataTextfmt([]string{dirs[0]})
+		if err != nil {
+			t.Fatalf("covdataTextfmt single directory: %v", err)
+		}
+		baseBlocks, err := parseProfile(strings.NewReader(baseline))
+		if err != nil {
+			t.Fatalf("parse baseline: %v", err)
+		}
+		text, err := covdataTextfmt(dirs)
+		if err != nil {
+			t.Fatalf("covdataTextfmt over shorter-then-longer counters: %v", err)
+		}
+		blocks, err := parseProfile(strings.NewReader(text))
+		if err != nil {
+			t.Fatalf("parse merged profile: %v", err)
+		}
+		if len(blocks) != len(baseBlocks) || len(blocks) == 0 {
+			t.Fatalf("merged blocks = %+v, want %d blocks", blocks, len(baseBlocks))
+		}
+		for i, b := range blocks {
+			if b.count != baseBlocks[i].count*2 {
+				t.Errorf("block %d count = %d, want %d", i, b.count, baseBlocks[i].count*2)
+			}
+		}
+	})
+}
+
+func TestCovdataTextfmtLargeInputStagedMeta(t *testing.T) {
+	tag := fmt.Sprintf("%x", craftedMetaHash)
+	const dirCount = 180
+	meta := craftedMeta(5)
+	counter := craftedCounter(1, 5)
+	dirs := longBatchInputDirs(t, dirCount, func(dir string, i int) {
+		if i == 0 {
+			writeCraftedTaggedCovdata(t, dir, tag, meta, map[int]int{1: 5})
+			return
+		}
+		name := "covcounters." + tag + ".2.1000"
+		if err := os.WriteFile(filepath.Join(dir, name), counter, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	})
+	baseline, err := covdataTextfmt([]string{dirs[0]})
+	if err != nil {
+		t.Fatalf("covdataTextfmt over meta-bearing directory: %v", err)
+	}
+	baseBlocks, err := parseProfile(strings.NewReader(baseline))
+	if err != nil {
+		t.Fatalf("parse baseline: %v", err)
+	}
+	if len(baseBlocks) == 0 {
+		t.Fatal("baseline profile has no blocks")
+	}
+	text, err := covdataTextfmt(dirs)
+	if err != nil {
+		t.Fatalf("covdataTextfmt over counter-only batches: %v", err)
+	}
+	blocks, err := parseProfile(strings.NewReader(text))
+	if err != nil {
+		t.Fatalf("parse merged profile: %v", err)
+	}
+	if len(blocks) != len(baseBlocks) {
+		t.Fatalf("merged profile has %d blocks, want %d", len(blocks), len(baseBlocks))
+	}
+	for i, b := range blocks {
+		if b.count != baseBlocks[i].count*dirCount {
+			t.Errorf("block %d count = %d, want %d", i, b.count, baseBlocks[i].count*dirCount)
+		}
+	}
+}
