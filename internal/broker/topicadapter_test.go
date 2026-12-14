@@ -155,7 +155,7 @@ func TestTopicAdapterJoinLeave(t *testing.T) {
 	if got.Local != "ag2" || got.Peer != ([32]byte{}) {
 		t.Fatalf("VisibleAgents(ag1)[0] = Local %q Peer %x, want ag2 and no peer", got.Local, got.Peer)
 	}
-	want := Member{Name: "front", Ref: "ref2", Status: "busy", PrevName: "old", Account: "bob", RefRequired: true}
+	want := Member{Name: "front", Ref: "ref2", Status: "busy", PrevName: "old", Account: "bob", RefRequired: true, ID: "ag2"}
 	if got.Member != want {
 		t.Fatalf("VisibleAgents(ag1)[0].Member = %+v, want %+v", got.Member, want)
 	}

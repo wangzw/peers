@@ -169,7 +169,7 @@ func TestConfigWiringUsesCardIssuer(t *testing.T) {
 }
 
 // TestConfigComponentRegistersListenValidator checks that Start registers only
-// the broker.listen validator and subscribes the two keys.
+// the broker.listen validator and subscribes the two keys and files.accept_from.
 func TestConfigComponentRegistersListenValidator(t *testing.T) {
 	tb := newTestBroker(t)
 	deps := &Deps{Config: tb.cfg}
@@ -192,7 +192,7 @@ func TestConfigComponentRegistersListenValidator(t *testing.T) {
 	if hasAlias {
 		t.Error("registered a broker.alias validator, which belongs to the pairing unit")
 	}
-	if want := []string{"broker.listen", "broker.alias"}; !reflect.DeepEqual(keys, want) {
+	if want := []string{"broker.listen", "broker.alias", "files.accept_from"}; !reflect.DeepEqual(keys, want) {
 		t.Errorf("subscribed keys = %v, want %v", keys, want)
 	}
 }

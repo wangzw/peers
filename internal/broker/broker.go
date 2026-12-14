@@ -59,6 +59,9 @@ type Broker struct {
 
 	// offers is the file-transfer offer table, with its own mutex.
 	offers *offerTable
+
+	// acceptFrom is the resolved files.accept_from list with its own mutex.
+	acceptFrom *acceptFromPolicy
 }
 
 // New assembles the Broker. Deps.Topics and Deps.Config are required; the
@@ -154,6 +157,11 @@ func New(deps Deps) (*Broker, error) {
 	offerCfg := offerSettings{cfg: deps.Config}
 	b.offers = newOfferTable(func() time.Time { return b.deps.Clock.Now() }, offerCfg.resumeWindow, offerCfg.offerLifetime, deps.Logger, b.offerPath)
 	b.onUnregister(func(id AgentID) { b.offers.endAgent(id, b.deps.Clock.Now()) })
+	// The policy stays empty until the configuration component starts it after
+	// Load, which resolves the list and subscribes to later changes. New itself
+	// neither reads nor subscribes, so a Broker built before Load, as an update
+	// probe is, is safe.
+	b.acceptFrom = newAcceptFromPolicy(b.acceptFromLookup(), deps.Logger)
 	localpb.RegisterLocalServer(b.grpc, b)
 	return b, nil
 }

@@ -86,6 +86,9 @@ func (c *configComponent) Start(_ context.Context, b *Broker) error {
 	c.log = b.Logger()
 	c.cfg.Validate("broker.listen", listenProbeCheck(c.cfg.ProbeListen))
 	subscribeConfigChanges(c.cfg, preReadyLink{linkControl: c.link, comp: c}, c.cards, b, b.Logger(), &c.stopped)
+	// Load has run before the components start, so the files.accept_from policy
+	// resolves here and follows each reload; nothing subscribes before Load.
+	b.startAcceptFrom()
 	return nil
 }
 
