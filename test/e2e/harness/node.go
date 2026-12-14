@@ -837,6 +837,19 @@ func (s *Session) Tools(t testing.TB) []node.ToolInfo {
 	return s.impl.tools(t)
 }
 
+// Instructions returns the instructions the session's MCP server declared in
+// its initialize result. It fails the test for a session in a container, whose
+// control protocol does not carry them.
+func (s *Session) Instructions(t testing.TB) string {
+	t.Helper()
+	provider, ok := s.impl.(interface{ instructions(t testing.TB) string })
+	if !ok {
+		t.Fatalf("harness: session %s: reading the initialize instructions is not supported for a session in a container", s.name)
+		return ""
+	}
+	return provider.instructions(t)
+}
+
 // StopMCP sends sig to the current MCP server process, escalates to SIGTERM
 // and SIGKILL, and returns the process exit code.
 func (s *Session) StopMCP(t testing.TB, sig syscall.Signal) int {
