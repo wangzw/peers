@@ -159,9 +159,39 @@ func fileSendNoNotice(t *testing.T, s *harness.Session) {
 // name accessor, so this keeps messages readable without one.
 func sName(*harness.Session) string { return "the session" }
 
+// fileSendWaitVisible waits until observer lists an agent at address, either
+// its display or its unique address. Cross-Broker topic membership arrives
+// after join_topic returns, so a send issued before the peer's roster is
+// applied is refused not_visible.
+func fileSendWaitVisible(t *testing.T, observer *harness.Session, address string) {
+	t.Helper()
+	harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "the agent "+address+" is visible", func(deadline time.Time) (bool, string) {
+		out, state := pollDecode[mcpserver.ListAgentsOut](t, deadline, observer, "list_agents", nil)
+		if state != "" {
+			return false, state
+		}
+		for _, agent := range out.Agents {
+			if agent.Address == address || agent.UniqueAddress == address {
+				return true, ""
+			}
+		}
+		return false, address + " is not listed"
+	})
+}
+
+// fileSendWaitMutualVisible waits until sender and receiver list each other, so
+// each Broker's topic record holds the other's membership before an offer is
+// sent.
+func fileSendWaitMutualVisible(t *testing.T, sender *harness.Session, senderOut mcpserver.ListAgentsOut, receiver *harness.Session, receiverOut mcpserver.ListAgentsOut) {
+	t.Helper()
+	fileSendWaitVisible(t, sender, receiverOut.SelfUniqueAddress)
+	fileSendWaitVisible(t, receiver, senderOut.SelfUniqueAddress)
+}
+
 // fileSendSend calls send_file and returns the successful result.
 func fileSendSend(t *testing.T, s *harness.Session, to, path, note string) mcpserver.SendFileOut {
 	t.Helper()
+	fileSendWaitVisible(t, s, to)
 	args := map[string]any{"to": to, "path": path}
 	if note != "" {
 		args["note"] = note
@@ -292,8 +322,9 @@ func TestREQFileTransfer021_AcceptFromDefault(t *testing.T) {
 
 	senderWorkspace := fileSendWorkspace(t, a)
 	receiverWorkspace := fileSendWorkspace(t, b)
-	sender, _ := fileSendWorker(t, a, "alpha", senderWorkspace, nil)
+	sender, senderOut := fileSendWorker(t, a, "alpha", senderWorkspace, nil)
 	receiver, receiverOut := fileSendWorker(t, b, "beta", receiverWorkspace, nil)
+	fileSendWaitMutualVisible(t, sender, senderOut, receiver, receiverOut)
 
 	path := filepath.Join(senderWorkspace, "hello.txt")
 	fileSendWrite(t, a, path, []byte("hello, receiver\n"), 0o644)
@@ -430,8 +461,9 @@ func TestREQFileTransfer004_SourceReadableAndUnreadable(t *testing.T) {
 		t.Skip("root can read a mode-0000 file; this case needs an unprivileged account")
 	}
 	a, b, _, _ := fileSendPair(t, "", "")
-	sender, _, _ := fileSendSender(t, a, "alpha", nil)
+	sender, senderOut, _ := fileSendSender(t, a, "alpha", nil)
 	receiver, receiverOut, receiverWorkdir := fileSendReceiver(t, b, "beta")
+	fileSendWaitMutualVisible(t, sender, senderOut, receiver, receiverOut)
 
 	// A readable file outside the sender's working directory is received.
 	outside := filepath.Join(a.AccountHome(), "outside", "readable.txt")
@@ -465,8 +497,9 @@ func TestREQFileTransfer004_SourceReadableAndUnreadable(t *testing.T) {
 func TestREQFileTransfer012_OfferSizeLimits(t *testing.T) {
 	t.Parallel()
 	a, b, _, _ := fileSendPair(t, "", "")
-	sender, _, senderWorkdir := fileSendSender(t, a, "alpha", nil)
+	sender, senderOut, senderWorkdir := fileSendSender(t, a, "alpha", nil)
 	receiver, receiverOut, _ := fileSendReceiver(t, b, "beta")
+	fileSendWaitMutualVisible(t, sender, senderOut, receiver, receiverOut)
 
 	path := filepath.Join(senderWorkdir, "note.txt")
 	fileSendWrite(t, a, path, []byte("note file\n"), 0o644)
@@ -531,8 +564,9 @@ func fileSendNumber(t *testing.T, object map[string]any, key string) int64 {
 func TestREQFileTransfer002_OfferContents(t *testing.T) {
 	t.Parallel()
 	a, b, _, _ := fileSendPair(t, "", "")
-	sender, _, senderWorkdir := fileSendSender(t, a, "alpha", nil)
+	sender, senderOut, senderWorkdir := fileSendSender(t, a, "alpha", nil)
 	receiver, receiverOut, _ := fileSendReceiver(t, b, "beta")
+	fileSendWaitMutualVisible(t, sender, senderOut, receiver, receiverOut)
 
 	realDir := filepath.Join(a.AccountHome(), "srv-data")
 	real := filepath.Join(realDir, "real.txt")
@@ -659,8 +693,9 @@ func TestREQFileTransfer002_OfferContents(t *testing.T) {
 func TestREQFileTransfer005_OnlyRegularFiles(t *testing.T) {
 	t.Parallel()
 	a, b, _, _ := fileSendPair(t, "files:\n  never_send: []", "")
-	sender, _, senderWorkdir := fileSendSender(t, a, "alpha", nil)
+	sender, senderOut, senderWorkdir := fileSendSender(t, a, "alpha", nil)
 	receiver, receiverOut, _ := fileSendReceiver(t, b, "beta")
+	fileSendWaitMutualVisible(t, sender, senderOut, receiver, receiverOut)
 
 	dir := filepath.Join(senderWorkdir, "a-directory")
 	if err := os.Mkdir(dir, 0o755); err != nil {
@@ -736,8 +771,9 @@ func TestREQFileTransfer006_NeverSendDefault(t *testing.T) {
 	t.Parallel()
 	a, b, _, _ := fileSendPair(t, "", "")
 	sendHome := fileSendChildHome(t, a)
-	sender, _, senderWorkdir := fileSendSender(t, a, "alpha", nil)
+	sender, senderOut, senderWorkdir := fileSendSender(t, a, "alpha", nil)
 	receiver, receiverOut, _ := fileSendReceiver(t, b, "beta")
+	fileSendWaitMutualVisible(t, sender, senderOut, receiver, receiverOut)
 
 	secret := filepath.Join(sendHome, ".ssh", "id_ed25519")
 	fileSendWrite(t, a, secret, []byte("PRIVATE KEY\n"), 0o600)
@@ -798,8 +834,9 @@ func TestREQFileTransfer007_HardLinks(t *testing.T) {
 	t.Run("hard link to a secret", func(t *testing.T) {
 		a, b, _, _ := fileSendPair(t, "", "")
 		sendHome := fileSendChildHome(t, a)
-		sender, _, senderWorkdir := fileSendSender(t, a, "alpha", nil)
+		sender, senderOut, senderWorkdir := fileSendSender(t, a, "alpha", nil)
 		receiver, receiverOut, _ := fileSendReceiver(t, b, "beta")
+		fileSendWaitMutualVisible(t, sender, senderOut, receiver, receiverOut)
 
 		secret := filepath.Join(sendHome, ".ssh", "id_ed25519")
 		fileSendWrite(t, a, secret, []byte("PRIVATE KEY\n"), 0o600)
@@ -812,8 +849,9 @@ func TestREQFileTransfer007_HardLinks(t *testing.T) {
 
 	t.Run("incomplete check is logged once", func(t *testing.T) {
 		a, b, _, _ := fileSendPair(t, "", "")
-		sender, _, senderWorkdir := fileSendSender(t, a, "alpha", nil)
+		sender, senderOut, senderWorkdir := fileSendSender(t, a, "alpha", nil)
 		receiver, receiverOut, _ := fileSendReceiver(t, b, "beta")
+		fileSendWaitMutualVisible(t, sender, senderOut, receiver, receiverOut)
 
 		bigDir := filepath.Join(a.AccountHome(), "big-entry")
 		if err := os.MkdirAll(bigDir, 0o700); err != nil {
@@ -853,8 +891,9 @@ const fileSend4GiBZeroSHA256 = "8479e43911dc45e89f934fe48d01297e16f51d17aa561d4d
 func TestREQFileTransfer013_SendReturnsBeforeHashing(t *testing.T) {
 	t.Parallel()
 	a, b, _, _ := fileSendPair(t, "", "")
-	sender, _, senderWorkdir := fileSendSender(t, a, "alpha", nil)
+	sender, senderOut, senderWorkdir := fileSendSender(t, a, "alpha", nil)
 	receiver, receiverOut, _ := fileSendReceiver(t, b, "beta")
+	fileSendWaitMutualVisible(t, sender, senderOut, receiver, receiverOut)
 
 	sparse := filepath.Join(senderWorkdir, "four-gib.bin")
 	f, err := os.OpenFile(sparse, os.O_CREATE|os.O_WRONLY, 0o644)
@@ -970,10 +1009,11 @@ func fileSendConfigValue(t *testing.T, s *harness.Session, key string) string {
 func TestREQFileTransfer016_ProjectConfigIgnored(t *testing.T) {
 	t.Parallel()
 	a, b, _, _ := fileSendPair(t, "", "")
-	sender, _, senderWorkdir := fileSendSender(t, a, "alpha", nil)
+	sender, senderOut, senderWorkdir := fileSendSender(t, a, "alpha", nil)
 	projectYAML := "files:\n  accept_from: []\n  receive_dir: incoming\n"
 	receiverWorkdir := b.Workspace(t, "project", "https://github.com/org/repo", projectYAML)
 	receiver, receiverOut := fileSendWorker(t, b, "beta", receiverWorkdir, nil)
+	fileSendWaitMutualVisible(t, sender, senderOut, receiver, receiverOut)
 
 	if got := fileSendConfigValue(t, receiver, "files.accept_from"); got != `["*"]` {
 		t.Fatalf("get_config files.accept_from = %q, want the Broker's [\"*\"]", got)
@@ -1007,8 +1047,9 @@ func TestREQFileTransfer017_SetConfigKeys(t *testing.T) {
 	a, b, _, _ := fileSendPair(t, "", "")
 
 	t.Run("files.accept_from", func(t *testing.T) {
-		sender, _, senderWorkdir := fileSendSender(t, a, "alpha", nil)
+		sender, senderOut, senderWorkdir := fileSendSender(t, a, "alpha", nil)
 		receiver, receiverOut, _ := fileSendReceiver(t, b, "beta")
+		fileSendWaitMutualVisible(t, sender, senderOut, receiver, receiverOut)
 		fileSendResetPolicy(t, receiver)
 		receiver.Call(t, "set_config", map[string]any{"key": "files.accept_from", "value": "[]"}).MustOK(t)
 
@@ -1025,8 +1066,9 @@ func TestREQFileTransfer017_SetConfigKeys(t *testing.T) {
 	})
 
 	t.Run("files.no_write_dirs", func(t *testing.T) {
-		sender, _, senderWorkdir := fileSendSender(t, a, "alpha", nil)
+		sender, senderOut, senderWorkdir := fileSendSender(t, a, "alpha", nil)
 		receiver, receiverOut, receiverWorkdir := fileSendReceiver(t, b, "beta")
+		fileSendWaitMutualVisible(t, sender, senderOut, receiver, receiverOut)
 		fileSendResetPolicy(t, receiver)
 		receiver.Call(t, "set_config", map[string]any{"key": "files.no_write_dirs", "value": "['" + receiverWorkdir + "']"}).MustOK(t)
 
@@ -1044,7 +1086,8 @@ func TestREQFileTransfer017_SetConfigKeys(t *testing.T) {
 
 	t.Run("files.never_send", func(t *testing.T) {
 		sender, senderOut, _ := fileSendSender(t, a, "alpha", nil)
-		receiver, _, receiverWorkdir := fileSendReceiver(t, b, "beta")
+		receiver, receiverOut, receiverWorkdir := fileSendReceiver(t, b, "beta")
+		fileSendWaitMutualVisible(t, sender, senderOut, receiver, receiverOut)
 		fileSendResetPolicy(t, receiver)
 
 		sensitive := filepath.Join(receiverWorkdir, "sensitive-dir")
@@ -1065,8 +1108,9 @@ func TestREQFileTransfer017_SetConfigKeys(t *testing.T) {
 	})
 
 	t.Run("files.receive_dir", func(t *testing.T) {
-		sender, _, senderWorkdir := fileSendSender(t, a, "alpha", nil)
+		sender, senderOut, senderWorkdir := fileSendSender(t, a, "alpha", nil)
 		receiver, receiverOut, receiverWorkdir := fileSendReceiver(t, b, "beta")
+		fileSendWaitMutualVisible(t, sender, senderOut, receiver, receiverOut)
 		fileSendResetPolicy(t, receiver)
 		receiver.Call(t, "set_config", map[string]any{"key": "files.receive_dir", "value": "incoming"}).MustOK(t)
 
@@ -1092,8 +1136,9 @@ func TestREQFileTransfer079_NeverSendEditable(t *testing.T) {
 	t.Parallel()
 	a, b, _, _ := fileSendPair(t, "", "")
 	sendHome := fileSendChildHome(t, a)
-	sender, _, _ := fileSendSender(t, a, "alpha", nil)
+	sender, senderOut, _ := fileSendSender(t, a, "alpha", nil)
 	receiver, receiverOut, _ := fileSendReceiver(t, b, "beta")
+	fileSendWaitMutualVisible(t, sender, senderOut, receiver, receiverOut)
 
 	config := filepath.Join(sendHome, ".ssh", "config")
 	data := []byte("Host example\n")
@@ -1213,8 +1258,10 @@ func TestREQFileTransfer020_SenderFilter(t *testing.T) {
 	t.Parallel()
 	a, b, fpA, fpB := fileSendPair(t, "", "")
 	sender, senderOut, senderWorkdir := fileSendSender(t, a, "alpha", nil)
-	other, _, otherWorkdir := fileSendSender(t, a, "other", nil)
+	other, otherOut, otherWorkdir := fileSendSender(t, a, "other", nil)
 	receiver, receiverOut, _ := fileSendReceiver(t, b, "beta")
+	fileSendWaitMutualVisible(t, sender, senderOut, receiver, receiverOut)
+	fileSendWaitMutualVisible(t, other, otherOut, receiver, receiverOut)
 
 	// alpha's full identifier, derived by the Broker's own rule from the inbox
 	// socket the session registered with.
@@ -1288,7 +1335,8 @@ func TestREQFileTransfer020_SenderFilter(t *testing.T) {
 	fileSendWaitPeerFP(t, b, fpC)
 	opB.End(t)
 	opC.End(t)
-	cSender, _, cWorkdir := fileSendSender(t, c, "alpha", nil)
+	cSender, cSenderOut, cWorkdir := fileSendSender(t, c, "alpha", nil)
+	fileSendWaitMutualVisible(t, cSender, cSenderOut, receiver, receiverOut)
 	receiver.Call(t, "set_config", map[string]any{"key": "files.accept_from", "value": "['" + entry + "']"}).MustOK(t)
 	cPath := filepath.Join(cWorkdir, "copycat.txt")
 	fileSendWrite(t, c, cPath, []byte("from a copycat\n"), 0o644)
@@ -1353,9 +1401,11 @@ func TestREQFileTransfer020_SenderFilter(t *testing.T) {
 		opA.End(t)
 		opC.End(t)
 
-		senderA, _, workA := fileSendSender(t, a2, "alpha", nil)
-		senderC, _, workC := fileSendSender(t, c2, "alpha", nil)
+		senderA, senderAOut, workA := fileSendSender(t, a2, "alpha", nil)
+		senderC, senderCOut, workC := fileSendSender(t, c2, "alpha", nil)
 		receiverB, receiverBOut, _ := fileSendReceiver(t, b2, "beta")
+		fileSendWaitMutualVisible(t, senderA, senderAOut, receiverB, receiverBOut)
+		fileSendWaitMutualVisible(t, senderC, senderCOut, receiverB, receiverBOut)
 
 		r := receiverB.Call(t, "set_config", map[string]any{"key": "files.accept_from", "value": "['*@" + prefix2 + "']"})
 		if !r.IsError || !strings.Contains(r.Text, "names more than one Broker; give a longer fingerprint prefix") {
@@ -1407,8 +1457,9 @@ func TestREQFileTransfer020_SenderFilter(t *testing.T) {
 		opB.End(t)
 		opA.End(t)
 
-		senderA, _, workA := fileSendSender(t, a3, "alpha", nil)
+		senderA, senderAOut, workA := fileSendSender(t, a3, "alpha", nil)
 		receiverB, receiverBOut, _ := fileSendReceiver(t, b3, "beta")
+		fileSendWaitMutualVisible(t, senderA, senderAOut, receiverB, receiverBOut)
 		path := filepath.Join(workA, "loaded.txt")
 		fileSendWrite(t, a3, path, []byte("admitted by the loaded prefix\n"), 0o644)
 		offer := fileSendSend(t, senderA, receiverBOut.Self, path, "")
