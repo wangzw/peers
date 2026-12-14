@@ -54,6 +54,29 @@ func (h *eventRecorder) next(t *testing.T) FileEvent {
 	}
 }
 
+// nextKind waits for the next event of kind. A FileOfferSent may precede it: a
+// decline that reaches the engine while the offer's send is still in flight
+// ends the transfer before that send can report offer_sent, so the engine may
+// report the decline alone.
+func (h *eventRecorder) nextKind(t *testing.T, kind FileEventKind) FileEvent {
+	t.Helper()
+	deadline := time.After(10 * time.Second)
+	for {
+		select {
+		case e := <-h.ch:
+			if e.Kind == kind {
+				return e
+			}
+			if e.Kind != FileOfferSent {
+				t.Fatalf("file event = %v, want %v", e.Kind, kind)
+			}
+		case <-deadline:
+			t.Fatalf("file event %v did not arrive", kind)
+			return FileEvent{}
+		}
+	}
+}
+
 type sdkFixture struct {
 	s              *peerstest.Server
 	client         *Client
@@ -235,9 +258,8 @@ func TestSDKOfferWithoutFileHandlerDeclined(t *testing.T) {
 	if _, err := f.sender.SendFile(context.Background(), sdkReceiverUnique, path, FileOptions{}); err != nil {
 		t.Fatalf("SendFile: %v", err)
 	}
-	// offer_sent then declined not_supported.
-	_ = f.senderEvents.next(t)
-	dec := f.senderEvents.next(t)
+	// declined not_supported, which may arrive without a preceding offer_sent.
+	dec := f.senderEvents.nextKind(t, FileDeclined)
 	if dec.Kind != FileDeclined || dec.Transfer.Reason != "not_supported" {
 		t.Fatalf("sender event = %v/%q, want declined/not_supported", dec.Kind, dec.Transfer.Reason)
 	}
@@ -483,8 +505,7 @@ func TestSDKDeclineFile(t *testing.T) {
 	if err := f.receiver.DeclineFile(context.Background(), offered.Transfer.OfferID, "no thanks"); err != nil {
 		t.Fatalf("DeclineFile: %v", err)
 	}
-	_ = f.senderEvents.next(t) // offer_sent
-	dec := f.senderEvents.next(t)
+	dec := f.senderEvents.nextKind(t, FileDeclined)
 	if dec.Kind != FileDeclined || dec.Transfer.Reason != "declined" {
 		t.Fatalf("sender report = %v/%q, want declined/declined", dec.Kind, dec.Transfer.Reason)
 	}
