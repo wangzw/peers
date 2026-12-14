@@ -170,6 +170,101 @@ func TestTransfersNewestFirst(t *testing.T) {
 	}
 }
 
+// awaitPause waits for the test Broker to report the forwarded-record count a
+// paused channel transfer stopped at.
+func awaitPause(t *testing.T, paused <-chan int) int {
+	t.Helper()
+	select {
+	case n := <-paused:
+		return n
+	case <-time.After(5 * time.Second):
+		t.Fatal("the channel transfer did not reach a pause")
+		return 0
+	}
+}
+
+// awaitBytes waits until the engine's one transfer in the chosen direction
+// reports want bytes.
+func awaitBytes(t *testing.T, e *Engine, outgoing bool, want int64) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		got := int64(-1)
+		list := e.Transfers()
+		from := list.Incoming
+		if outgoing {
+			from = list.Outgoing
+		}
+		if len(from) == 1 {
+			got = from[0].Bytes
+		}
+		if got == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("bytes = %d, want %d (outgoing=%v)", got, want, outgoing)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// TestTransfersReportChannelProgressMidway checks that a channel transfer that
+// is underway reports the bytes each side verified: the receiver's verified
+// offset and the sender's acknowledged offset, not zero until it ends.
+func TestTransfersReportChannelProgressMidway(t *testing.T) {
+	clock := newFakeClock()
+	paused := make(chan int, 2)
+	proceed := make(chan struct{}, 2)
+	stop := make(chan struct{})
+	t.Cleanup(func() { close(stop) })
+	gate := func(agent string, n int) {
+		// Only the sender's direction is paused, and only after the first and
+		// the third Data record; the receiver's Acks must keep flowing.
+		if agent != "a" || (n != 2 && n != 4) {
+			return
+		}
+		paused <- n
+		select {
+		case <-proceed:
+		case <-stop:
+		}
+	}
+	p := newChannelPair(t, clock, newScriptedSplice(&spliceOptions{gate: gate}))
+	_, _, content := p.startChannelTransfer(t)
+
+	// Start and one Data record reached the receiver, which verified the first
+	// block.
+	if got := awaitPause(t, paused); got != 2 {
+		t.Fatalf("the transfer paused after %d forwarded records, want 2", got)
+	}
+	awaitBytes(t, p.bEng, false, BlockSize)
+	// One Ack interval moves the sender's acknowledged offset up to the
+	// receiver's verified offset.
+	clock.advance(ackInterval)
+	awaitBytes(t, p.aEng, true, BlockSize)
+
+	// Two more blocks reach the receiver, and a second Ack moves the sender; both
+	// sides' counts rise.
+	proceed <- struct{}{}
+	if got := awaitPause(t, paused); got != 4 {
+		t.Fatalf("the transfer paused after %d forwarded records, want 4", got)
+	}
+	awaitBytes(t, p.bEng, false, 3*BlockSize)
+	clock.advance(ackInterval)
+	awaitBytes(t, p.aEng, true, 3*BlockSize)
+
+	proceed <- struct{}{}
+	p.awaitBoth(t)
+
+	want := int64(len(content))
+	if incoming := p.bEng.Transfers().Incoming; len(incoming) != 1 || incoming[0].Bytes != want {
+		t.Fatalf("incoming = %+v, want one completed transfer with %d bytes", incoming, want)
+	}
+	if outgoing := p.aEng.Transfers().Outgoing; len(outgoing) != 1 || outgoing[0].Bytes != want {
+		t.Fatalf("outgoing = %+v, want one completed transfer with %d bytes", outgoing, want)
+	}
+}
+
 func TestCloseDropsLaterReports(t *testing.T) {
 	sink := newReportSink(1)
 	e := newTestEngine(sink.onEvent)

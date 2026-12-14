@@ -275,6 +275,10 @@ type spliceOptions struct {
 	dropped chan struct{}
 	// refused receives once for each refused pair.
 	refused chan struct{}
+	// gate, when non-nil, runs after a half forwards one record and may block
+	// that direction; it receives the half's agent id and the number of records
+	// that half forwarded so far.
+	gate func(agent string, n int)
 }
 
 // scriptSplice is a test Broker that pairs Transfer streams and can refuse,
@@ -431,6 +435,9 @@ func (s *scriptSplice) copyHalf(h *scriptHalf) error {
 			if err := h.partner.stream.Send(&localpb.TransferDown{Msg: &localpb.TransferDown_Record{Record: r.msg.GetRecord()}}); err != nil {
 				h.finish()
 				return err
+			}
+			if s.opts.gate != nil {
+				s.opts.gate(h.agent, forwarded)
 			}
 		}
 	}
