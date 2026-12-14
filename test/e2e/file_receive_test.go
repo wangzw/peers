@@ -3,7 +3,9 @@
 package e2e
 
 import (
+	"bytes"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -23,6 +25,7 @@ import (
 	"github.com/wangzw/peers/internal/testkit/socktest"
 	"github.com/wangzw/peers/pkg/peers/envelope"
 	"github.com/wangzw/peers/pkg/peers/localpb"
+	"github.com/wangzw/peers/test/conformance/lineproto"
 	"github.com/wangzw/peers/test/e2e/harness"
 	"github.com/wangzw/peers/test/e2e/node"
 )
@@ -546,8 +549,8 @@ func fileRecvSinglePolicyNotice(t *testing.T, s *harness.Session, before int, wa
 }
 
 // TestREQFileTransfer019_DeclineNotices checks that the receiving session gets
-// no notice for sender_not_allowed and one notice naming the reason for
-// write_refused, quota, no_space and policy_unavailable.
+// no notice for sender_not_allowed, busy and invalid_argument and one notice
+// naming the reason for write_refused, quota, no_space and policy_unavailable.
 func TestREQFileTransfer019_DeclineNotices(t *testing.T) {
 	t.Parallel()
 
@@ -567,6 +570,56 @@ func TestREQFileTransfer019_DeclineNotices(t *testing.T) {
 		if frames := receiver.Fake().Frames(); len(frames) != 0 {
 			t.Fatalf("the receiving session has %d frames, want none", len(frames))
 		}
+	})
+
+	t.Run("busy", func(t *testing.T) {
+		a, b, _, _ := fileSendPair(t, "", "")
+		sender, _, senderWorkdir := fileSendSender(t, a, "alpha", nil)
+		receiver, receiverOut, _ := fileSendReceiver(t, b, "beta")
+
+		path := fileRecvWrite(t, a, senderWorkdir, "filling.txt", []byte("filling the cap\n"), 0o644)
+		for i := 0; i < 8; i++ {
+			fileSendSend(t, sender, receiverOut.SelfUniqueAddress, path, "")
+			fileSendNoticeEvent(t, receiver, "offered")
+		}
+		before := len(receiver.Fake().Frames())
+		fileSendSend(t, sender, receiverOut.SelfUniqueAddress, path, "")
+		_, declined := fileRecvAwaitNotice(t, sender, "declined", 2*fileSendOfferBound)
+		if got, _ := declined["reason"].(string); got != "busy" {
+			t.Fatalf("the sending side's decline reason is %q, want busy", got)
+		}
+		if got := len(receiver.Fake().Frames()); got != before {
+			t.Fatalf("the receiving session has %d frames after the busy offer, want %d", got, before)
+		}
+		fileSendNoNotice(t, receiver)
+	})
+
+	t.Run("invalid_argument", func(t *testing.T) {
+		host, listen, _ := fileHostileStartNode(t, "file-recv-019-invalid", "fileB", "",
+			map[string]string{"PEERS_TEST_NO_OFFER_CHECK": "1"})
+		receiver, receiverOut, _ := fileSendReceiver(t, host, "beta")
+		receiverName, receiverRef := fileHostileTarget(t, receiverOut)
+		f, _ := fileHostilePairPeer(t, host, listen)
+		fileHostilePublish(t, receiver, f, fileSendTopic, "alpha", "abcdef")
+
+		before := len(receiver.Fake().Frames())
+		if before != 0 {
+			t.Fatalf("the fresh receiving session has %d frames, want none", before)
+		}
+		offerID := "66666666-6666-4666-8666-666666666666"
+		spec := fileHostileOffer(offerID, "../conftest.py", 1, fileSendSHA256([]byte("x")))
+		sent := fileHostileSendFile(t, f, "alpha", "abcdef", receiverName, receiverRef, spec)
+		if !sent.Delivered {
+			t.Fatalf("the Broker refused the offer before the adapter saw it: delivered=%v code=%q message=%q", sent.Delivered, sent.Code, sent.Message)
+		}
+		decline := f.WaitFileMessageKind(t, "peers.file.decline", fileHostileNoticeBound)
+		if decline.OfferID != offerID || len(decline.Parts) == 0 || decline.Parts[0].Data["reason"] != "invalid_argument" {
+			t.Fatalf("the receiving adapter's decline = %+v, want invalid_argument for offer %s", decline, offerID)
+		}
+		if got := len(receiver.Fake().Frames()); got != before {
+			t.Fatalf("the receiving session has %d frames after the invalid_argument offer, want none", got)
+		}
+		fileSendNoNotice(t, receiver)
 	})
 
 	t.Run("write_refused", func(t *testing.T) {
@@ -1801,8 +1854,9 @@ func TestREQFileTransfer057_SenderNotices(t *testing.T) {
 }
 
 // TestREQFileTransfer058_NoLocalPath checks that the receiving host's path
-// occurs in no notice the sending agent receives and in no list_transfers
-// result on the sending side.
+// occurs in no notice the sending agent receives, in no list_transfers result
+// on the sending side and in no file message the sending side's Broker
+// receives.
 func TestREQFileTransfer058_NoLocalPath(t *testing.T) {
 	t.Parallel()
 	a, b, _, _ := fileSendPair(t, "", "")
@@ -1856,6 +1910,281 @@ func TestREQFileTransfer058_NoLocalPath(t *testing.T) {
 	if strings.Contains(result.Text, marker) {
 		t.Fatalf("the sender's list_transfers text names the receiving host's path: %s", result.Text)
 	}
+
+	t.Run("broker messages", func(t *testing.T) {
+		host, listen, _ := fileHostileStartNode(t, "file-recv-058-broker", "fileB", "", nil)
+		marker := "recv-path-marker-" + chatMark("m")
+		workdir := filepath.Join(host.AccountHome(), marker)
+		if err := os.MkdirAll(workdir, 0o700); err != nil {
+			t.Fatalf("creating the marked working directory: %v", err)
+		}
+		receiver := host.StartSession(t, harness.SessionSpec{Name: "beta", StartMCP: true, Workdir: workdir})
+		receiverOut := chatWaitRegistered(t, receiver, "beta")
+		chatJoinTopic(t, receiver, fileSendTopic)
+		receiverName, receiverRef := fileHostileTarget(t, receiverOut)
+		f, _ := fileHostilePairPeer(t, host, listen)
+		fileHostilePublish(t, receiver, f, fileSendTopic, "alpha", "abcdef")
+
+		data := []byte("the local path stays local\n")
+		offerID := "77777777-7777-4777-8777-777777777777"
+		sent := fileHostileSendFile(t, f, "alpha", "abcdef", receiverName, receiverRef,
+			fileHostileOffer(offerID, "local.txt", len(data), fileSendSHA256(data)))
+		fileHostileReqOutcome(t, sent, true, "")
+		fileHostileWaitNotice(t, receiver, "offered", offerID)
+		fileSendAccept(t, receiver, offerID)
+		acceptMsg := f.WaitFileMessageKind(t, "peers.file.accept", fileHostileNoticeBound)
+		if acceptMsg.OfferID != offerID || len(acceptMsg.Parts) == 0 {
+			t.Fatalf("the peer's accept message = %+v, want offer %s", acceptMsg, offerID)
+		}
+		tokenText, _ := acceptMsg.Parts[0].Data["token"].(string)
+		token, err := base64.RawURLEncoding.DecodeString(tokenText)
+		if err != nil {
+			t.Fatalf("the accept token %q is not base64url: %v", tokenText, err)
+		}
+		sent = fileHostileSendFile(t, f, "alpha", "abcdef", receiverName, receiverRef, map[string]any{
+			"kind": "content", "offer_id": offerID, "token": token,
+			"raw": data, "name": "local.txt", "media_type": "text/plain",
+		})
+		fileHostileReqOutcome(t, sent, true, "")
+		fileHostileWaitNotice(t, receiver, "received", offerID)
+		resultMsg := f.WaitFileMessageKind(t, "peers.file.result", fileHostileNoticeBound)
+		if resultMsg.OfferID != offerID {
+			t.Fatalf("the peer's result message names offer %q, want %s", resultMsg.OfferID, offerID)
+		}
+
+		foundReceiverPath := false
+		for _, frame := range receiver.Fake().Frames() {
+			if frame.FromName == envelope.FileNoticeSender && strings.Contains(frame.Content, marker) {
+				foundReceiverPath = true
+			}
+		}
+		if !foundReceiverPath {
+			t.Fatal("the receiving session's notices do not name its receiving directory, so the marker check is vacuous")
+		}
+
+		f.mu.Lock()
+		var messages []fakePeerWire
+		for _, event := range f.events {
+			if event.Event == "file_message" {
+				messages = append(messages, event.fakePeerWire)
+			}
+		}
+		f.mu.Unlock()
+		if len(messages) < 2 {
+			t.Fatalf("the peer received %d file messages, want at least the accept and the result", len(messages))
+		}
+		for _, message := range messages {
+			encoded, err := json.Marshal(message)
+			if err != nil {
+				t.Fatalf("encoding the peer's file message: %v", err)
+			}
+			if strings.Contains(string(encoded), marker) {
+				t.Fatalf("the file message %s for offer %s names the receiving host's path: %.200s", message.Kind, message.OfferID, encoded)
+			}
+		}
+	})
+}
+
+// fileRecvAwaitDriverFile waits for the Go driver's file event of kind for
+// offerID.
+func fileRecvAwaitDriverFile(t *testing.T, driver *harness.Chat, kind, offerID string) sdkEvent {
+	t.Helper()
+	return sdkAwait(t, driver, fileSendOfferBound, "the Go driver's "+kind+" file event for "+offerID, func(ev sdkEvent) bool {
+		return ev.Event == "file" && ev.Kind == kind && ev.OfferID == offerID
+	})
+}
+
+// fileRecvWaitDriverSees waits until the Go driver lists an agent at address.
+func fileRecvWaitDriverSees(t *testing.T, driver *harness.Chat, address string) {
+	t.Helper()
+	harness.Eventually(t, harness.EventTimeout, "the Go driver lists "+address, func() (bool, string) {
+		list := sdkMustOK(t, sdkOp(t, driver, lineproto.Command{Cmd: "list_agents"}))
+		for _, info := range list.Agents {
+			if info.UniqueAddress == address || info.Address == address {
+				return true, ""
+			}
+		}
+		return false, address + " is not listed"
+	})
+}
+
+// fileRecvFindDriverTransfer returns offerID's entry from a driver listing.
+func fileRecvFindDriverTransfer(list []lineproto.TransferInfo, offerID string) (lineproto.TransferInfo, bool) {
+	for _, entry := range list {
+		if entry.OfferID == offerID {
+			return entry, true
+		}
+	}
+	return lineproto.TransferInfo{}, false
+}
+
+// TestREQFileTransfer074_GoProgram checks that a Go program using the Go SDK
+// sends a file to a Claude Code session's agent and receives one from it, and
+// that an offer from a sender files.accept_from excludes never reaches it as a
+// file event.
+func TestREQFileTransfer074_GoProgram(t *testing.T) {
+	t.Parallel()
+
+	t.Run("send and receive", func(t *testing.T) {
+		a, b, _, _ := fileSendPair(t, "", "")
+		driverBin := sdkDriverBinary(t)
+		driverWork := fileSendWorkspace(t, a)
+		driver := sdkStartIn(t, a, driverBin, driverWork, nil)
+		sdkMustOK(t, sdkOp(t, driver, lineproto.Command{
+			Cmd: "register", Name: "alpha", StableID: "go-074-1",
+			Topics: []string{fileSendTopic}, Handler: "accept", FileHandler: "record",
+		}))
+		alpha := sdkWaitPhase(t, driver, "registered")
+		if alpha.UniqueAddress == "" {
+			t.Fatalf("the Go driver's registered state carries no unique address: %+v", alpha)
+		}
+		receiverWork := fileSendWorkspace(t, b)
+		receiver, receiverOut := fileSendWorker(t, b, "beta", receiverWork, nil)
+		fileSendWaitVisible(t, receiver, alpha.UniqueAddress)
+		fileRecvWaitDriverSees(t, driver, receiverOut.SelfUniqueAddress)
+
+		data := []byte("from the Go SDK program\n")
+		path := fileRecvWrite(t, a, driverWork, "from-go.txt", data, 0o644)
+		offer := sdkMustOK(t, sdkOp(t, driver, lineproto.Command{
+			Cmd: "send_file", To: receiverOut.SelfUniqueAddress, Path: path, TimeoutMS: 60000,
+		}))
+		if offer.OfferID == "" {
+			t.Fatalf("send_file returned no offer id: %+v", offer)
+		}
+		offerSent := fileRecvAwaitDriverFile(t, driver, "offer_sent", offer.OfferID)
+		if offerSent.Name != "from-go.txt" || offerSent.Size != int64(len(data)) {
+			t.Fatalf("the Go driver's offer_sent event = %+v, want from-go.txt of %d bytes", offerSent, len(data))
+		}
+		offered := fileSendNoticeEvent(t, receiver, "offered")
+		if got, _ := offered["offer_id"].(string); got != offer.OfferID {
+			t.Fatalf("the session's offered notice names offer %q, want %q", got, offer.OfferID)
+		}
+		_, got := fileSendReceive(t, receiver, b, offer.OfferID)
+		if !bytes.Equal(got, data) {
+			t.Fatalf("the session received %q, want %q", got, data)
+		}
+		accepted := fileRecvAwaitDriverFile(t, driver, "accepted", offer.OfferID)
+		if accepted.State != "accepted" {
+			t.Fatalf("the Go driver's accepted event state = %q, want accepted", accepted.State)
+		}
+		completed := fileRecvAwaitDriverFile(t, driver, "completed", offer.OfferID)
+		if completed.State != "completed" || completed.Bytes != int64(len(data)) || completed.SHA256 != fileSendSHA256(data) {
+			t.Fatalf("the Go driver's completed event = %+v, want %d bytes with the offer's digest", completed, len(data))
+		}
+		listing := sdkMustOK(t, sdkOp(t, driver, lineproto.Command{Cmd: "transfers"}))
+		outgoing, ok := fileRecvFindDriverTransfer(listing.Outgoing, offer.OfferID)
+		if !ok || outgoing.State != "completed" || outgoing.Bytes != int64(len(data)) || outgoing.LocalPath != "" {
+			t.Fatalf("the Go driver's outgoing listing = %+v, want the completed offer %s with no local path", listing.Outgoing, offer.OfferID)
+		}
+
+		receiveData := []byte("from the Claude Code session\n")
+		receivePath := fileRecvWrite(t, b, receiverWork, "to-go.txt", receiveData, 0o644)
+		incomingOffer := fileSendSend(t, receiver, alpha.UniqueAddress, receivePath, "for alpha")
+		offeredToDriver := fileRecvAwaitDriverFile(t, driver, "offered", incomingOffer.OfferID)
+		if offeredToDriver.Name != "to-go.txt" || offeredToDriver.Size != int64(len(receiveData)) {
+			t.Fatalf("the Go driver's offered event = %+v, want to-go.txt of %d bytes", offeredToDriver, len(receiveData))
+		}
+		acceptedFile := sdkMustOK(t, sdkOp(t, driver, lineproto.Command{
+			Cmd: "accept_file", OfferID: incomingOffer.OfferID, TimeoutMS: 15000,
+		}))
+		if want := filepath.Join(driverWork, ".peers-received"); acceptedFile.Directory != want {
+			t.Fatalf("accept_file returned directory %q, want %q", acceptedFile.Directory, want)
+		}
+		received := fileRecvAwaitDriverFile(t, driver, "received", incomingOffer.OfferID)
+		if received.State != "completed" || received.Bytes != int64(len(receiveData)) || received.LocalPath == "" {
+			t.Fatalf("the Go driver's received event = %+v, want a completed %d-byte file", received, len(receiveData))
+		}
+		if got := a.ReadFile(t, received.LocalPath); !bytes.Equal(got, receiveData) {
+			t.Fatalf("the Go driver's file holds %q, want %q", got, receiveData)
+		}
+		fileRecvAwaitNotice(t, receiver, "completed", 2*fileSendOfferBound)
+		listing = sdkMustOK(t, sdkOp(t, driver, lineproto.Command{Cmd: "transfers"}))
+		incoming, ok := fileRecvFindDriverTransfer(listing.Incoming, incomingOffer.OfferID)
+		if !ok || incoming.State != "completed" || incoming.LocalPath != received.LocalPath {
+			t.Fatalf("the Go driver's incoming listing = %+v, want the completed offer %s naming %q", listing.Incoming, incomingOffer.OfferID, received.LocalPath)
+		}
+	})
+
+	t.Run("offer from excluded sender", func(t *testing.T) {
+		a, b, _, _ := fileSendPair(t, "files:\n  accept_from: []\n", "")
+		driverBin := sdkDriverBinary(t)
+		driverWork := fileSendWorkspace(t, a)
+		driver := sdkStartIn(t, a, driverBin, driverWork, nil)
+		sdkMustOK(t, sdkOp(t, driver, lineproto.Command{
+			Cmd: "register", Name: "alpha", StableID: "go-074-2",
+			Topics: []string{fileSendTopic}, Handler: "accept", FileHandler: "record",
+		}))
+		alpha := sdkWaitPhase(t, driver, "registered")
+		receiverWork := fileSendWorkspace(t, b)
+		receiver, _ := fileSendWorker(t, b, "beta", receiverWork, nil)
+		path := fileRecvWrite(t, b, receiverWork, "excluded.txt", []byte("not for alpha\n"), 0o644)
+		offer := fileSendSend(t, receiver, alpha.UniqueAddress, path, "")
+		_, declined := fileRecvAwaitNotice(t, receiver, "declined", 2*fileSendOfferBound)
+		if got, _ := declined["reason"].(string); got != "sender_not_allowed" {
+			t.Fatalf("the sending session's decline reason is %q, want sender_not_allowed", got)
+		}
+		harness.Consistently(t, fileSendStableWindow, "the Go driver receives no file event for the excluded offer", func() (bool, string) {
+			for _, line := range driver.Lines() {
+				var ev sdkEvent
+				if json.Unmarshal([]byte(line), &ev) != nil {
+					continue
+				}
+				if ev.Event == "file" {
+					return false, "the Go driver received a file event: " + line
+				}
+			}
+			return true, ""
+		})
+		listing := sdkMustOK(t, sdkOp(t, driver, lineproto.Command{Cmd: "transfers"}))
+		if _, ok := fileRecvFindDriverTransfer(listing.Incoming, offer.OfferID); ok {
+			t.Fatalf("the Go driver lists incoming offer %s, want the policy applied before the program learns of it", offer.OfferID)
+		}
+		if _, ok := fileRecvFindDriverTransfer(listing.Outgoing, offer.OfferID); ok {
+			t.Fatalf("the Go driver lists outgoing offer %s", offer.OfferID)
+		}
+		fileRecvRequireEmpty(t, filepath.Join(driverWork, ".peers-received"))
+	})
+}
+
+// TestREQFileTransfer075_GoProgramNoHandler checks that a Go program that
+// registers no handling of offers has the sender told not_supported and
+// nothing written.
+func TestREQFileTransfer075_GoProgramNoHandler(t *testing.T) {
+	t.Parallel()
+	a, b, _, _ := fileSendPair(t, "", "")
+	driverBin := sdkDriverBinary(t)
+	driverWork := fileSendWorkspace(t, a)
+	driver := sdkStartIn(t, a, driverBin, driverWork, nil)
+	sdkMustOK(t, sdkOp(t, driver, lineproto.Command{
+		Cmd: "register", Name: "alpha", StableID: "go-075-1",
+		Topics: []string{fileSendTopic}, Handler: "accept", FileHandler: "none",
+	}))
+	alpha := sdkWaitPhase(t, driver, "registered")
+	receiverWork := fileSendWorkspace(t, b)
+	receiver, _ := fileSendWorker(t, b, "beta", receiverWork, nil)
+	path := fileRecvWrite(t, b, receiverWork, "unhandled.txt", []byte("unhandled\n"), 0o644)
+	offer := fileSendSend(t, receiver, alpha.UniqueAddress, path, "")
+	_, declined := fileRecvAwaitNotice(t, receiver, "declined", 2*fileSendOfferBound)
+	if got, _ := declined["reason"].(string); got != "not_supported" {
+		t.Fatalf("the sending session's decline reason is %q, want not_supported", got)
+	}
+	entry := fileRecvTransfer(t, receiver, offer.OfferID)
+	if entry.State != "declined" || entry.Reason != "not_supported" {
+		t.Fatalf("the sending session lists the transfer as %+v, want declined with reason not_supported", entry)
+	}
+	fileRecvRequireEmpty(t, filepath.Join(driverWork, ".peers-received"))
+	harness.Consistently(t, fileSendStableWindow, "the Go driver without a file handler writes no file event", func() (bool, string) {
+		for _, line := range driver.Lines() {
+			var ev sdkEvent
+			if json.Unmarshal([]byte(line), &ev) != nil {
+				continue
+			}
+			if ev.Event == "file" {
+				return false, "the Go driver wrote a file event: " + line
+			}
+		}
+		return true, ""
+	})
 }
 
 // fileRecvChatLineFrom waits for a line at or after mark that match accepts.

@@ -49,7 +49,9 @@
 # TestChatTerminalEnter from their own go test runs, and their three serial
 # marks. The 12 GiB duration, 247.83 s, includes hashing the all-zero source,
 # writing and preallocating 12 GiB on the receiving volume and verifying the
-# received file's digest, so it depends on that host's cores and disk.
+# received file's digest, so it depends on that host's cores and disk. The
+# two Go-program tests added later, and the updated receive-notice and
+# no-local-path measurements, come from that same host.
 #
 # relay-reg: tests 37, skipped 0, CI fixed 6.53s
 # relay-reg-b: tests 53, skipped 0, CI fixed 8.18s
@@ -212,7 +214,7 @@ github.com/wangzw/peers/test/e2e TestREQFileTransfer013_SendReturnsBeforeHashing
 github.com/wangzw/peers/test/e2e TestREQFileTransfer016_ProjectConfigIgnored 3.45
 github.com/wangzw/peers/test/e2e TestREQFileTransfer017_SetConfigKeys 6.31
 github.com/wangzw/peers/test/e2e TestREQFileTransfer018_PolicyDeclines 10.37
-github.com/wangzw/peers/test/e2e TestREQFileTransfer019_DeclineNotices 13.46
+github.com/wangzw/peers/test/e2e TestREQFileTransfer019_DeclineNotices 16.59
 github.com/wangzw/peers/test/e2e TestREQFileTransfer020_SenderFilter 11.37
 github.com/wangzw/peers/test/e2e TestREQFileTransfer021_AcceptFromDefault 3.46
 github.com/wangzw/peers/test/e2e TestREQFileTransfer023_AcceptReturnsDirectory 4.58
@@ -245,7 +247,7 @@ github.com/wangzw/peers/test/e2e TestREQFileTransfer054_NoticeEscapes 4.36
 github.com/wangzw/peers/test/e2e TestREQFileTransfer055_OfferNotice 3.10
 github.com/wangzw/peers/test/e2e TestREQFileTransfer056_ReceivedNotice 4.59
 github.com/wangzw/peers/test/e2e TestREQFileTransfer057_SenderNotices 4.50
-github.com/wangzw/peers/test/e2e TestREQFileTransfer058_NoLocalPath 4.12
+github.com/wangzw/peers/test/e2e TestREQFileTransfer058_NoLocalPath 5.64
 github.com/wangzw/peers/test/e2e TestREQFileTransfer059_FailureWarnings 1.82
 github.com/wangzw/peers/test/e2e TestREQFileTransfer062_TwelveGiB 247.83
 github.com/wangzw/peers/test/e2e TestREQFileTransfer063_BrokerBandwidth 64.74
@@ -255,6 +257,8 @@ github.com/wangzw/peers/test/e2e TestREQFileTransfer070_ToolParameters 2.74
 github.com/wangzw/peers/test/e2e TestREQFileTransfer071_CancelEverywhere 4.35
 github.com/wangzw/peers/test/e2e TestREQFileTransfer072_ListTransfersStates 13.07
 github.com/wangzw/peers/test/e2e TestREQFileTransfer073_Instructions 2.74
+github.com/wangzw/peers/test/e2e TestREQFileTransfer074_GoProgram 6.98
+github.com/wangzw/peers/test/e2e TestREQFileTransfer075_GoProgramNoHandler 5.58
 github.com/wangzw/peers/test/e2e TestREQFileTransfer077_CommandLineCommands 3.76
 github.com/wangzw/peers/test/e2e TestREQFileTransfer078_CommandLineEscapes 3.16
 github.com/wangzw/peers/test/e2e TestREQFileTransfer079_NeverSendEditable 4.43

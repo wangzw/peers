@@ -186,9 +186,9 @@ The receiving side MUST check every offer whose values pass `REQ-file-transfer-0
 
 The receiving agent MUST receive no notice of an offer declined with `sender_not_allowed` or refused with `invalid_argument`, and a one-line notice of an offer declined with `quota`, `no_space`, `policy_unavailable` or `write_refused`.
 
-- **Acceptance**: In the cases of `REQ-file-transfer-018`, `REQ-file-transfer-014`, `REQ-file-transfer-048` and `REQ-file-transfer-099`, B's session receives nothing for `sender_not_allowed` and `invalid_argument` and one line naming the reason for each of the others.
+- **Acceptance**: In the cases of `REQ-file-transfer-018`, `REQ-file-transfer-014`, `REQ-file-transfer-048` and `REQ-file-transfer-099`, B's session receives nothing for `sender_not_allowed`, `busy` (which the receiving Broker refuses before the adapter sees the offer) and `invalid_argument`, and one line naming the reason for each of `quota`, `no_space`, `policy_unavailable` and `write_refused`.
 - **Status**: Not implemented
-- **E2E test**: `test/e2e/file_receive_test.go` `TestREQFileTransfer019_DeclineNotices`; the busy and invalid_argument cases are not implemented yet
+- **E2E test**: `test/e2e/file_receive_test.go` `TestREQFileTransfer019_DeclineNotices`
 
 ### REQ-file-transfer-020
 
@@ -492,7 +492,7 @@ A notice, a `list_transfers` result or a message the sending side receives MUST 
 
 - **Acceptance**: B's receiving directory has a path of a known pattern: no notice A receives, no `list_transfers` result on A and no message A's Broker receives for the transfer contains it.
 - **Status**: Not implemented
-- **E2E test**: `test/e2e/file_receive_test.go` `TestREQFileTransfer058_NoLocalPath`; the Broker-message part is not implemented yet
+- **E2E test**: `test/e2e/file_receive_test.go` `TestREQFileTransfer058_NoLocalPath`
 
 ### REQ-file-transfer-059
 
@@ -620,7 +620,7 @@ A Go program MUST be able, through the Go SDK, to offer a file, accept, decline 
 
 - **Acceptance**: A program sends a file to a Claude Code session's agent and receives one from it; an offer from a sender `files.accept_from` excludes never reaches the program.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_receive_test.go` `TestREQFileTransfer074_GoProgram`
 
 ### REQ-file-transfer-075
 
@@ -628,7 +628,7 @@ A program that does not handle offers MUST decline every offer that passes the f
 
 - **Acceptance**: A Go program that registers no handling of offers receives an offer: the sender receives a decline with `not_supported`, and nothing is written.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_receive_test.go` `TestREQFileTransfer075_GoProgramNoHandler`
 
 ### REQ-file-transfer-076
 
