@@ -81,6 +81,13 @@ func CoverOverride(hostDir string, services []string, extraVolumes map[string][]
 		if err := os.Chmod(dir, 0o777); err != nil {
 			return nil, fmt.Errorf("setting the mode of the coverage directory for service %s: %w", name, err)
 		}
+		// Mark the directory as one the harness created on the host, so the
+		// processes inside the container write into it rather than each create a
+		// directory a container account owns and this account cannot chmod in the
+		// round's cleanup.
+		if err := node.MarkCoverShared(dir); err != nil {
+			return nil, fmt.Errorf("marking the coverage directory for service %s as shared: %w", name, err)
+		}
 		volumes := []string{dir + ":" + CoverMountPath}
 		volumes = append(volumes, extraVolumes[name]...)
 		doc.Services[name] = serviceOverride{

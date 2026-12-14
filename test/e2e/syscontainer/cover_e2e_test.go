@@ -115,9 +115,17 @@ func TestCommandPropagatesCoverageDir(t *testing.T) {
 		t.Fatalf("GOCOVERDIR without coverage = %q, want it absent", got)
 	}
 
-	t.Setenv(harness.CoverageDirEnv, "/e2e-cover")
-	if got := envValue(Command(account, nil, "true").Env, "GOCOVERDIR"); got != "/e2e-cover" {
-		t.Fatalf("GOCOVERDIR under coverage = %q, want /e2e-cover", got)
+	root := t.TempDir()
+	t.Setenv(harness.CoverageDirEnv, root)
+	got := envValue(Command(account, nil, "true").Env, "GOCOVERDIR")
+	if !strings.HasPrefix(got, root+string(os.PathSeparator)) {
+		t.Fatalf("GOCOVERDIR under coverage = %q, want a directory beneath %s", got, root)
+	}
+	if info, err := os.Stat(got); err != nil || !info.IsDir() {
+		t.Fatalf("GOCOVERDIR %q is not a created directory: %v", got, err)
+	}
+	if again := envValue(Command(account, nil, "true").Env, "GOCOVERDIR"); again == got {
+		t.Fatalf("two commands share the coverage directory %q", got)
 	}
 
 	explicit := []string{"GOCOVERDIR=/explicit"}

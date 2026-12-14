@@ -865,11 +865,15 @@ func (a *Agent) startBroker(spec AgentBrokerSpec) StartResult {
 		binary = spec.Path
 		release = ""
 	}
+	brokerEnv, perr := a.env.ProcessEnv(spec.Env)
+	if perr != nil {
+		a.tb.Fatalf("node: %v", perr)
+	}
 	proc, result, err := StartBroker(context.Background(), BrokerSpec{
 		Path:    binary,
 		Args:    spec.Args,
 		Release: release,
-		Env:     a.env.Build(spec.Env),
+		Env:     brokerEnv,
 		LogPath: logPath,
 		Socket:  a.brokerSock,
 	}, spec.Bound)
@@ -2338,7 +2342,11 @@ func (a *Agent) exec(argv []string, program string, env map[string]string, timeo
 		cmd = exec.CommandContext(ctx, argv[0], argv[1:]...)
 	}
 	cmd.Dir = a.env.Home
-	cmd.Env = a.env.Build(env)
+	processEnv, perr := a.env.ProcessEnv(env)
+	if perr != nil {
+		a.tb.Fatalf("node: %v", perr)
+	}
+	cmd.Env = processEnv
 	var stdout, stderr strings.Builder
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

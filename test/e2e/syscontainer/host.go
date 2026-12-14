@@ -325,8 +325,9 @@ func runCommandProgram(t *testing.T, account string, env []string, name, prog st
 // Command builds a command that runs as account with the account's home as
 // working directory. The environment starts empty: HOME, USER and LOGNAME come
 // from the account, PATH is the fixed accountPath, and env entries follow and
-// override those defaults; under coverage the coverage directory is added as
-// GOCOVERDIR unless env already names one. The credential is set from the
+// override those defaults; under coverage a directory of this process's own
+// beneath the coverage root is added as GOCOVERDIR unless env already names
+// one. The credential is set from the
 // account database and left alone when the target account is the current one,
 // because changing the group list then fails.
 //
@@ -345,7 +346,19 @@ func Command(account string, env []string, name string, args ...string) *exec.Cm
 		"PATH=" + accountPath,
 	}, env...)
 	if coverDir := harness.CoverageDir(); coverDir != "" && !hasEnv(env, "GOCOVERDIR") {
-		cmd.Env = append(cmd.Env, "GOCOVERDIR="+coverDir)
+		// Give this process a directory of its own beneath the coverage root:
+		// Go names a counter file after the meta-data hash, the pid and the
+		// nanosecond, and a container reuses pids, so two runs that share the
+		// directory can interleave into a corrupt counter file. The harness
+		// pre-created the directories on the host, so this claims one rather
+		// than create one a container account would own. coverreport recurses
+		// into the directories beneath an input, so they merge. A failure fails
+		// the run rather than fall back to the shared root.
+		sub, err := node.ProcessCoverDir(coverDir)
+		if err != nil {
+			panic(fmt.Sprintf("syscontainer: claiming a per-process coverage directory beneath %q: %v", coverDir, err))
+		}
+		cmd.Env = append(cmd.Env, "GOCOVERDIR="+sub)
 	}
 	if euid := os.Geteuid(); uint32(euid) != uid {
 		if euid != 0 {

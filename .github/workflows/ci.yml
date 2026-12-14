@@ -931,9 +931,10 @@ jobs:
           if-no-files-found: warn
           retention-days: 1
       # A single directory path publishes its contents at the artifact root,
-      # so the download leaves the host's covdata at coverage-e2e-<shard> and
-      # each container's counters in a service directory one level below it,
-      # rather than a second e2e/ level.
+      # so the download leaves each process's counters beneath
+      # coverage-e2e-<shard>, one level for a host process and two for a
+      # container process under its service directory, rather than a second
+      # e2e/ level.
       - name: Upload the end-to-end coverage
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
@@ -1013,6 +1014,9 @@ jobs:
               [ -n "$(find "$1" -maxdepth 1 -type f -name 'covcounters.*' -print -quit)" ]
           }
           counters() {
+            # A coverage file sits one level below the shard directory: a
+            # container writes into its service's directory and a host process
+            # into a proc-NNN directory, so the bound reaches that one level.
             find "$1" -mindepth 1 -maxdepth 2 -type f \
               \( -name 'covmeta.*' -o -name 'covcounters.*' \) -print -quit
           }

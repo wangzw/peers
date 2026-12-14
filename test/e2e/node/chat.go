@@ -88,7 +88,11 @@ type ChatProc struct {
 func StartChat(env BaseEnv, command ChatCommand, spec ChatSpec) (*ChatProc, error) {
 	argv := append(append([]string{}, command.Args...), spec.Args...)
 	cmd := exec.Command(command.Path, argv...)
-	cmd.Env = env.Build(spec.Env)
+	processEnv, err := env.ProcessEnv(spec.Env)
+	if err != nil {
+		return nil, err
+	}
+	cmd.Env = processEnv
 	if spec.Workdir != "" {
 		cmd.Dir = spec.Workdir
 	} else {

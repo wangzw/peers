@@ -537,7 +537,11 @@ func (s *Session) startMCP(ctx context.Context) (*MCPProc, error) {
 	}
 	cmd := exec.Command(path, args...)
 	cmd.Dir = s.workdir
-	cmd.Env = s.env.Build(more)
+	processEnv, perr := s.env.ProcessEnv(more)
+	if perr != nil {
+		return nil, perr
+	}
+	cmd.Env = processEnv
 	cmd.Stderr = logFile
 	cmd.SysProcAttr = &syscall.SysProcAttr{}
 	setDeathSignal(cmd.SysProcAttr)
