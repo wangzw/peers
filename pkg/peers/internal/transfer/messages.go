@@ -878,6 +878,13 @@ func (e *Engine) sendInlineContent(ent *entry) {
 		Name:      name,
 		MediaType: mediaType,
 	}}}
+	e.mu.Lock()
+	if e.closed || ent.state != StateTransferring {
+		e.mu.Unlock()
+		return
+	}
+	ent.contentMsg = fm
+	e.mu.Unlock()
 	if err := e.sendFileMessage(e.ctx, peer, fm, msgID); err != nil {
 		if classifySend(err) == sendRetryable {
 			// The transfer stays transferring while the content is sent again.
@@ -926,11 +933,12 @@ func (e *Engine) handleContent(ev *localpb.Delivery) func() {
 		sha := ent.sha256
 		peer := ent.peer
 		bytes := ent.bytes
-		storedID := ent.resultMsgID
 		e.mu.Unlock()
 		ent.opMu.Unlock()
 		if contentMatches(content, token, size, sha) {
-			return func() { e.sendResult(ent, peer, offerID, "completed", "", bytes, false, storedID) }
+			// The answer is a new message, so the Broker's deduplication of the
+			// original result does not stand in for it.
+			return func() { e.sendResult(ent, peer, offerID, "completed", "", bytes, false, randomUUID()) }
 		}
 		// A used token with content that differs from the completed file is the
 		// token_rejected row; the state stays completed and nothing is reported
@@ -1097,6 +1105,8 @@ func (e *Engine) handleResult(ev *localpb.Delivery) func() {
 	var part *Part
 	var dir *ReceiveDir
 	var src *Source
+	var resend *localpb.FileMessage
+	var resendMsgID, resendPeer string
 	switch res.GetOutcome() {
 	case "completed":
 		if ent.incoming {
@@ -1105,6 +1115,9 @@ func (e *Engine) handleResult(ev *localpb.Delivery) func() {
 			return nil
 		}
 		ent.bytes = int64(res.GetBytes())
+		if testResendInline() && ent.contentMsg != nil {
+			resend, resendMsgID, resendPeer = ent.contentMsg, ent.contentMsgID, ent.peer
+		}
 		e.transitionLocked(ent, StateCompleted, KindCompleted)
 		part, dir, src = takeResourcesLocked(ent)
 	case "failed":
@@ -1124,7 +1137,30 @@ func (e *Engine) handleResult(ev *localpb.Delivery) func() {
 	// releaseResources waits for an in-flight write to finish, then frees the
 	// part file and the source, so a result and a write never race.
 	releaseResources(ent, part, dir, src)
+	if resend != nil {
+		e.sendHookContent(resendPeer, resend, resendMsgID)
+	}
 	return nil
+}
+
+// sendHookContent sends the test hook's repeated content in the background with
+// a bound, so a stuck send never holds the delivery or the agent's close.
+func (e *Engine) sendHookContent(peer string, fm *localpb.FileMessage, msgID string) {
+	e.mu.Lock()
+	if e.closed {
+		e.mu.Unlock()
+		return
+	}
+	e.bg.Add(1)
+	e.mu.Unlock()
+	go func() {
+		defer e.bg.Done()
+		ctx, cancel := context.WithTimeout(e.ctx, closingBound)
+		defer cancel()
+		if err := e.sendFileMessage(ctx, peer, fm, msgID); err != nil {
+			e.log.Warn("adapter: sending the test hook's repeated content failed", "error", err)
+		}
+	}()
 }
 
 // CancelTransfer cancels one transfer and tells the other side.

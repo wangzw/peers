@@ -1392,7 +1392,7 @@ func TestAcceptNoWriteReportsAndClosesDir(t *testing.T) {
 	}
 }
 
-func TestCompletedResultResentWithSameID(t *testing.T) {
+func TestCompletedResultRepeatedWithNewID(t *testing.T) {
 	aSink := newReportSink(3)
 	bSink := newReportSink(2)
 	dir := filepath.Join(t.TempDir(), "inbox")
@@ -1436,10 +1436,14 @@ func TestCompletedResultResentWithSameID(t *testing.T) {
 	}
 	sends := bLocal.recordedSends()
 	if len(sends) != before+1 {
-		t.Fatalf("got %d sends, want one resent result", len(sends)-before)
+		t.Fatalf("got %d sends, want one repeated result", len(sends)-before)
 	}
-	if got := sends[before].GetMessageId(); got != completedID {
-		t.Errorf("resent result message id = %q, want the stored %q", got, completedID)
+	got := sends[before].GetMessageId()
+	if got == completedID {
+		t.Errorf("the repeated result reused message id %q, want a new one", got)
+	}
+	if !ValidOfferID(got) {
+		t.Errorf("repeated result message id %q is not canonical", got)
 	}
 	if got := len(bSink.events()); got != events {
 		t.Errorf("repeated content reported %d events", got-events)
@@ -1693,6 +1697,43 @@ func TestDeclineFileSetsReason(t *testing.T) {
 	}
 	if got.Ended.IsZero() {
 		t.Error("declined transfer Ended is zero, want the terminal time")
+	}
+}
+
+func TestCompletedContentRepeatLeavesOneFileAndNoReports(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "inbox")
+	e, local, sink := newAcceptedReceiver(t, dir)
+	defer e.Close()
+	offerID, token, _ := acceptIncoming(t, e)
+	sink.next(t) // offered
+
+	content := &localpb.FileMessage{OfferId: offerID, Kind: &localpb.FileMessage_Content{Content: &localpb.FileContent{Token: token, Raw: []byte("hello")}}}
+	if after := e.Dispatch(&localpb.Delivery{File: content, SenderUniqueAddress: "alice@" + testFingerprint}); after != nil {
+		after()
+	}
+	sink.next(t) // received
+	before := len(local.recordedSends())
+
+	repeat := &localpb.FileMessage{OfferId: offerID, Kind: &localpb.FileMessage_Content{Content: &localpb.FileContent{Token: token, Raw: []byte("hello")}}}
+	if after := e.Dispatch(&localpb.Delivery{File: repeat, SenderUniqueAddress: "alice@" + testFingerprint}); after != nil {
+		after()
+	}
+	sends := local.recordedSends()
+	if len(sends) != before+1 {
+		t.Fatalf("got %d new sends, want one stored result", len(sends)-before)
+	}
+	if r := sends[len(sends)-1].GetFile().GetResult(); r == nil || r.GetOutcome() != "completed" {
+		t.Fatalf("answer = %+v, want the completed result again", sends[len(sends)-1].GetFile())
+	}
+	if got := len(local.recordedReports()); got != 0 {
+		t.Errorf("the repeated content made %d FileEvent reports, want none", got)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("reading the receiving directory: %v", err)
+	}
+	if len(entries) != 1 {
+		t.Errorf("receiving directory holds %d entries, want one file", len(entries))
 	}
 }
 

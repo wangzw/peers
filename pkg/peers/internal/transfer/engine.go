@@ -113,6 +113,9 @@ type entry struct {
 	source *Source
 	// inline is the outgoing hashed buffer for an inline delivery.
 	inline []byte
+	// contentMsg is the inline content message this transfer sent, kept for the
+	// test hook that repeats it; nil otherwise.
+	contentMsg *localpb.FileMessage
 	// dir is the receiving directory opened for this transfer.
 	dir *ReceiveDir
 	// reservation is the counted size before the part file exists.
@@ -402,6 +405,8 @@ func (e *Engine) transitionLocked(ent *entry, state State, kind EventKind) {
 			ent.ended = e.clock.now()
 		}
 		e.stopTimersLocked(ent)
+		// The inline content is kept only until the transfer ends.
+		ent.contentMsg = nil
 	}
 	if kind != 0 {
 		e.enqueueReport(e.eventLocked(ent, kind))
