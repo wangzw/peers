@@ -587,7 +587,7 @@ func snapshot(ent *entry) Transfer {
 		Delivery:        ent.delivery,
 		Incoming:        ent.incoming,
 		Size:            ent.size,
-		Bytes:           ent.bytes,
+		Bytes:           transferredBytes(ent),
 		SHA256:          ent.sha256,
 		Reason:          ent.reason,
 		LocalPath:       ent.localPath,
@@ -595,6 +595,21 @@ func snapshot(ent *entry) Transfer {
 		Ended:           ent.ended,
 		SecurityWarning: ent.securityWarning,
 	}
+}
+
+// transferredBytes is the transfer's progress: the receiver's verified offset
+// or, on the sender, the acknowledged offset, the highest one the receiver
+// confirmed. An inline delivery reports only its completed size, and a finished
+// transfer reports the size its result carried. The caller holds e.mu.
+func transferredBytes(ent *entry) int64 {
+	progress := ent.acked
+	if ent.incoming {
+		progress = ent.verified
+	}
+	if b := int64(progress); b > ent.bytes {
+		return b
+	}
+	return ent.bytes
 }
 
 // eventLocked builds the report for one transition; the caller holds e.mu.

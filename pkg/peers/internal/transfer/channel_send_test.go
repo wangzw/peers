@@ -275,6 +275,12 @@ type spliceOptions struct {
 	dropped chan struct{}
 	// refused receives once for each refused pair.
 	refused chan struct{}
+	// gate, when non-nil, runs after a half forwards one record and may block
+	// that direction; it receives the half's agent id and the number of records
+	// that half forwarded so far. While a gate holds a half, its reader keeps
+	// draining the stream into recs below so the sender's flow control never
+	// blocks its send loop.
+	gate func(agent string, n int)
 }
 
 // scriptSplice is a test Broker that pairs Transfer streams and can refuse,
@@ -367,7 +373,15 @@ func (s *scriptSplice) copyHalf(h *scriptHalf) error {
 		msg *localpb.TransferUp
 		err error
 	}
-	recs := make(chan recvResult, 1)
+	// A half held in a gate stops forwarding but must keep reading its stream:
+	// otherwise the sender's writes fill the gRPC flow-control window and its
+	// send loop never returns to drain the receiver's Ack from incoming. A deep
+	// queue lets the reader drain the whole test transfer while the gate holds.
+	queue := 1
+	if s.opts.gate != nil {
+		queue = 256
+	}
+	recs := make(chan recvResult, queue)
 	go func() {
 		for {
 			up, err := h.stream.Recv()
@@ -431,6 +445,9 @@ func (s *scriptSplice) copyHalf(h *scriptHalf) error {
 			if err := h.partner.stream.Send(&localpb.TransferDown{Msg: &localpb.TransferDown_Record{Record: r.msg.GetRecord()}}); err != nil {
 				h.finish()
 				return err
+			}
+			if s.opts.gate != nil {
+				s.opts.gate(h.agent, forwarded)
 			}
 		}
 	}
