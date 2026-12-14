@@ -35,6 +35,27 @@ type fakeLocal struct {
 	sendFn   func(*localpb.SendRequest) error
 	ctxFn    func(context.Context, *localpb.SendRequest) error
 	policyFn func(*localpb.FilePolicyRequest) (*localpb.FilePolicy, error)
+
+	transferClient localpb.LocalClient
+	recordSink     *recordSink
+}
+
+func (f *fakeLocal) Transfer(ctx context.Context, opts ...grpc.CallOption) (localpb.Local_TransferClient, error) {
+	f.mu.Lock()
+	real := f.transferClient
+	sink := f.recordSink
+	f.mu.Unlock()
+	if real == nil {
+		return nil, status.Error(codes.Unimplemented, "transfer unavailable")
+	}
+	stream, err := real.Transfer(ctx, opts...)
+	if err != nil {
+		return nil, err
+	}
+	if sink == nil {
+		return stream, nil
+	}
+	return &recordingStream{Local_TransferClient: stream, sink: sink}, nil
 }
 
 func (f *fakeLocal) Send(ctx context.Context, req *localpb.SendRequest, _ ...grpc.CallOption) (*localpb.SendResponse, error) {
@@ -78,6 +99,12 @@ func (f *fakeLocal) GetFilePolicy(ctx context.Context, req *localpb.FilePolicyRe
 func (f *fakeLocal) setPolicy(fn func(*localpb.FilePolicyRequest) (*localpb.FilePolicy, error)) {
 	f.mu.Lock()
 	f.policyFn = fn
+	f.mu.Unlock()
+}
+
+func (f *fakeLocal) setTransferClient(c localpb.LocalClient) {
+	f.mu.Lock()
+	f.transferClient = c
 	f.mu.Unlock()
 }
 
@@ -223,17 +250,30 @@ func TestSendFileInlineReturnsHashing(t *testing.T) {
 	}
 }
 
-func TestSendFileRefusesChannel(t *testing.T) {
+func TestSendFileChannelReturnsHashing(t *testing.T) {
 	sink := newReportSink(1)
 	local := &fakeLocal{}
 	e := newSendEngine(local, "agent-1", sink)
 	defer e.Close()
 
 	path := writeFile(t, InlineMax+1)
-	_, err := e.SendFile(context.Background(), "bob@hostB", path, Options{})
-	var ee *Error
-	if !errors.As(err, &ee) || ee.Code != "invalid_argument" || ee.Text != channelUnavailableText {
-		t.Fatalf("error = %v, want invalid_argument %q", err, channelUnavailableText)
+	offer, err := e.SendFile(context.Background(), "bob@hostB", path, Options{})
+	if err != nil {
+		t.Fatalf("SendFile: %v", err)
+	}
+	if offer.Delivery != deliveryChannel || offer.State != StateHashing {
+		t.Fatalf("offer = %+v, want a channel transfer in hashing", offer)
+	}
+	if ev := sink.next(t); ev.Kind != KindOfferSent || ev.Transfer.Delivery != deliveryChannel {
+		t.Fatalf("report = %v/%q, want offer_sent/channel", ev.Kind, ev.Transfer.Delivery)
+	}
+	sends := local.recordedSends()
+	if len(sends) != 1 {
+		t.Fatalf("got %d sends, want one offer", len(sends))
+	}
+	sent := sends[0].GetFile().GetOffer()
+	if sent.GetDelivery() != deliveryChannel || len(sent.GetKey()) != 32 {
+		t.Errorf("offer delivery/key = %q/%d, want channel with a 32-byte key", sent.GetDelivery(), len(sent.GetKey()))
 	}
 }
 
@@ -570,7 +610,7 @@ func TestHandleOfferWriteRefused(t *testing.T) {
 	}
 }
 
-func TestHandleOfferChannelNotSupported(t *testing.T) {
+func TestHandleOfferAdmitsChannel(t *testing.T) {
 	sink := newReportSink(1)
 	dir := filepath.Join(t.TempDir(), "inbox")
 	local := &fakeLocal{policyFn: func(*localpb.FilePolicyRequest) (*localpb.FilePolicy, error) {
@@ -580,19 +620,15 @@ func TestHandleOfferChannelNotSupported(t *testing.T) {
 	defer e.Close()
 
 	offerID := "55555555-5555-4555-8555-555555555555"
-	after := e.Dispatch(offerDelivery(makeOffer(offerID, InlineMax+1, deliveryChannel), true))
-	if after == nil {
-		t.Fatal("no decline returned")
+	if after := e.Dispatch(offerDelivery(makeOffer(offerID, InlineMax+1, deliveryChannel), true)); after != nil {
+		t.Fatal("a channel offer was declined instead of reported")
 	}
-	after()
-	if got := local.recordedSends()[0].GetFile().GetDecline().GetReason(); got != "not_supported" {
-		t.Errorf("decline reason = %q, want not_supported", got)
+	ev := sink.next(t)
+	if ev.Kind != KindOffered || ev.Transfer.Delivery != deliveryChannel {
+		t.Fatalf("report = %v/%q, want offered/channel", ev.Kind, ev.Transfer.Delivery)
 	}
-	if len(sink.events()) != 0 {
-		t.Errorf("channel offer reported: %v", sink.events())
-	}
-	if n := len(e.Transfers().Incoming); n != 0 {
-		t.Errorf("channel offer listed %d transfers", n)
+	if n := len(e.Transfers().Incoming); n != 1 {
+		t.Errorf("channel offer listed %d transfers, want 1", n)
 	}
 }
 

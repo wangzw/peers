@@ -66,11 +66,32 @@ func (e *Engine) armResumeBoundLocked(ent *entry) {
 	ent.resumeTimer = e.clock.afterFunc(d, func() { e.resumeExpired(ent) })
 }
 
-// markProgressLocked records verified progress and restarts the resume window;
-// the caller holds e.mu.
+// markProgressLocked records verified progress and restarts the resume window
+// and the open stream's stall window; the caller holds e.mu.
 func (e *Engine) markProgressLocked(ent *entry) {
 	ent.progress = e.clock.now()
 	e.armResumeBoundLocked(ent)
+	if ent.conn != nil {
+		e.armStallLocked(ent)
+	}
+}
+
+// armTotalBoundLocked schedules an accepted transfer's total lifetime; the
+// caller holds e.mu.
+func (e *Engine) armTotalBoundLocked(ent *entry) {
+	if ent.totalTimer != nil {
+		ent.totalTimer.stop()
+		ent.totalTimer = nil
+	}
+	if ent.delivery != deliveryChannel || ent.resumeWindow <= 0 {
+		return
+	}
+	seconds := time.Duration(uint64(ent.size)/BlockSize) * time.Second
+	d := seconds + ent.resumeWindow
+	if d < 0 {
+		d = 0
+	}
+	ent.totalTimer = e.clock.afterFunc(d, func() { e.totalExpired(ent) })
 }
 
 // stopTimersLocked stops every timer an entry holds; the caller holds e.mu.
@@ -79,6 +100,17 @@ func (e *Engine) stopTimersLocked(ent *entry) {
 	if ent.resumeTimer != nil {
 		ent.resumeTimer.stop()
 		ent.resumeTimer = nil
+	}
+	if ent.totalTimer != nil {
+		ent.totalTimer.stop()
+		ent.totalTimer = nil
+	}
+	if ent.channelTimer != nil {
+		ent.channelTimer.stop()
+		ent.channelTimer = nil
+	}
+	if ent.conn != nil {
+		e.stopConnTimersLocked(ent.conn)
 	}
 	for _, tm := range ent.resendTimers {
 		tm.t.stop()
@@ -138,11 +170,18 @@ func (e *Engine) resumeExpired(ent *entry) {
 	ent.resultMsgID = randomUUID()
 	msgID = ent.resultMsgID
 	peer, offerID = ent.peer, ent.offerID
-	if ent.incoming && ent.state == StateAccepted {
+	switch {
+	case ent.incoming && ent.state == StateAccepted:
+		// A token nobody presented expires.
 		ent.reason = "expired"
 		outcome, reason = "expired", "expired"
 		e.transitionLocked(ent, StateExpired, KindExpired)
-	} else {
+	case !ent.incoming && ent.state == StateAccepted && ent.delivery == deliveryChannel:
+		// An accepted channel transfer with no Ready yet expires.
+		ent.reason = "expired"
+		outcome, reason = "expired", "expired"
+		e.transitionLocked(ent, StateExpired, KindExpired)
+	default:
 		outcome, reason = "failed", "connection_lost"
 		e.failLocked(ent, "connection_lost", KindFailed)
 	}
@@ -151,4 +190,28 @@ func (e *Engine) resumeExpired(ent *entry) {
 
 	releaseResources(ent, part, dir, src)
 	e.sendResult(ent, peer, offerID, outcome, reason, 0, false, msgID)
+}
+
+// totalExpired ends an accepted transfer whose total lifetime passed.
+func (e *Engine) totalExpired(ent *entry) {
+	var peer, offerID, msgID string
+	var part *Part
+	var dir *ReceiveDir
+	var src *Source
+
+	e.mu.Lock()
+	ent.totalTimer = nil
+	if e.closed || ent.state.terminal() || ent.publishing {
+		e.mu.Unlock()
+		return
+	}
+	ent.resultMsgID = randomUUID()
+	msgID = ent.resultMsgID
+	peer, offerID = ent.peer, ent.offerID
+	e.failLocked(ent, "connection_lost", KindFailed)
+	part, dir, src = takeResourcesLocked(ent)
+	e.mu.Unlock()
+
+	releaseResources(ent, part, dir, src)
+	e.sendResult(ent, peer, offerID, "failed", "connection_lost", 0, false, msgID)
 }
