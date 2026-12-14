@@ -35,6 +35,8 @@ type fakePeerWire struct {
 	Reason      string               `json:"reason"`
 	Message     string               `json:"message"`
 	Sender      string               `json:"sender"`
+	SenderRef   string               `json:"sender_ref"`
+	SenderID    string               `json:"sender_id"`
 	Target      string               `json:"target"`
 	Address     string               `json:"address"`
 	Digests     []string             `json:"digests"`
@@ -48,6 +50,23 @@ type fakePeerWire struct {
 	Version     uint64               `json:"version"`
 	Members     []fakePeerWireMember `json:"members"`
 	Records     []fakePeerWireRecord `json:"records"`
+	MessageID   string               `json:"message_id"`
+	Role        string               `json:"role"`
+	OfferID     string               `json:"offer_id"`
+	Delivered   bool                 `json:"delivered"`
+	Code        string               `json:"code"`
+	Parts       []fakePeerWirePart   `json:"parts"`
+}
+
+// fakePeerWirePart is one A2A Part a file_message event reports.
+type fakePeerWirePart struct {
+	Content   string         `json:"content"`
+	Text      string         `json:"text"`
+	Raw       []byte         `json:"raw"`
+	URL       string         `json:"url"`
+	Data      map[string]any `json:"data"`
+	Filename  string         `json:"filename"`
+	MediaType string         `json:"media_type"`
 }
 
 type fakePeerWireRecord struct {
@@ -75,9 +94,10 @@ type fakePeerEvent struct {
 }
 
 type fakePeer struct {
-	cmd    *exec.Cmd
-	stdin  io.WriteCloser
-	stderr lockedBuffer
+	cmd         *exec.Cmd
+	stdin       io.WriteCloser
+	stderr      lockedBuffer
+	fingerprint string
 
 	once bool
 
@@ -151,11 +171,13 @@ func startFakePeerWithKey(t *testing.T, staticKey string) *fakePeer {
 	if ready.Fingerprint == "" {
 		t.Fatal("the fake peer's ready event carries no fingerprint")
 	}
+	f.fingerprint = ready.Fingerprint
 	return f
 }
 
 func (f *fakePeer) read(r io.Reader) {
 	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 0, 64<<10), 32<<20)
 	for scanner.Scan() {
 		var wire fakePeerWire
 		if err := json.Unmarshal(scanner.Bytes(), &wire); err != nil {
@@ -240,6 +262,85 @@ func (f *fakePeer) WaitLinked(t *testing.T, bound time.Duration) string {
 func (f *fakePeer) WaitDelivered(t *testing.T, bound time.Duration) *fakePeerEvent {
 	t.Helper()
 	return f.waitEvent(t, "delivered", bound)
+}
+
+// FileSend sends one file_send command built from fields and returns its
+// file_sent event.
+func (f *fakePeer) FileSend(t *testing.T, fields map[string]any) *fakePeerWire {
+	t.Helper()
+	command := make(map[string]any, len(fields)+1)
+	for key, value := range fields {
+		command[key] = value
+	}
+	command["cmd"] = "file_send"
+	f.send(t, command)
+	event := f.waitEvent(t, "file_sent", fakePeerCommandBound)
+	wire := event.fakePeerWire
+	return &wire
+}
+
+// WaitFileMessage waits for the next file message the fake peer received,
+// whatever its kind.
+func (f *fakePeer) WaitFileMessage(t *testing.T, bound time.Duration) *fakePeerWire {
+	t.Helper()
+	event := f.waitEvent(t, "file_message", bound)
+	wire := event.fakePeerWire
+	return &wire
+}
+
+// WaitFileMessageKind waits for the next received file message whose data part
+// type is kind; empty matches every kind.
+func (f *fakePeer) WaitFileMessageKind(t *testing.T, kind string, bound time.Duration) *fakePeerWire {
+	t.Helper()
+	deadline := time.Now().Add(bound)
+	for {
+		f.mu.Lock()
+		for _, event := range f.events {
+			if event.consumed {
+				continue
+			}
+			if event.Event == "error" {
+				message := event.Message
+				f.mu.Unlock()
+				t.Fatalf("the fake peer reported an error: %s", message)
+				return nil
+			}
+			if event.Event == "file_message" && (kind == "" || event.Kind == kind) {
+				event.consumed = true
+				wire := event.fakePeerWire
+				f.mu.Unlock()
+				return &wire
+			}
+		}
+		f.mu.Unlock()
+		if !time.Now().Before(deadline) {
+			f.mu.Lock()
+			seen := make([]string, 0, len(f.events))
+			for _, event := range f.events {
+				if event.Event == "file_message" {
+					seen = append(seen, event.Kind)
+				}
+			}
+			f.mu.Unlock()
+			t.Fatalf("the fake peer received no %q file message within %s (seen kinds: %v; stderr: %s)", kind, bound, seen, f.stderr.String())
+			return nil
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// FileMessageCount returns how many file messages of kind (or all when kind is
+// empty) the fake peer has received.
+func (f *fakePeer) FileMessageCount(kind string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	count := 0
+	for _, event := range f.events {
+		if event.Event == "file_message" && (kind == "" || event.Kind == kind) {
+			count++
+		}
+	}
+	return count
 }
 
 func (f *fakePeer) Records(t *testing.T, records ...*directorypb.Record) {

@@ -4,6 +4,25 @@
 // through pairing and serves directory records the test supplies. Commands
 // arrive as one JSON object per line on stdin and events go out one JSON object
 // per line on stdout.
+//
+// Commands: listen starts the link listen address; advertise sets the
+// advertised address list; drop cuts a link; pair pairs with a Broker; records
+// answers directory requests; dial_unpaired runs a raw link handshake;
+// echo_digests, digests, roster and roster_delta send topic records.
+//
+// File-message mode: file_send builds one A2A file message (an offer, accept,
+// decline, content or result, with every member of its kind or with data and
+// file-part overrides that break a rule) and sends it as a delivery request to
+// a target local agent; the command reports its delivery result as the event
+// file_sent. Every file message the fake peer receives is decoded as an A2A
+// 1.0.0 Message and reported as the event file_message, carrying the role and
+// each part's content, filename, media type and data members, so a test can
+// inspect both the message and whether a value occurred in it.
+//
+// Events: ready, error, linked, paired, listening, advertised, dropped,
+// records_set, record_list, served, delivered, closed, topic_digests, digests_sent,
+// topic_roster, roster_sent, topic_roster_delta, roster_delta_sent, echoed,
+// file_sent and file_message.
 package main
 
 import (
@@ -473,6 +492,17 @@ type command struct {
 	Addresses  []wireAddress `json:"addresses"`
 	Peer       string        `json:"peer"`
 	Once       bool          `json:"once"`
+
+	// File-message commands.
+	File      *fileSendSpec `json:"file"`
+	Parts     []wirePart    `json:"parts"`
+	MessageID string        `json:"message_id"`
+	Sender    string        `json:"sender"`
+	SenderRef string        `json:"sender_ref"`
+	SenderID  string        `json:"sender_id"`
+	Target    string        `json:"target"`
+	TargetRef string        `json:"target_ref"`
+	Role      string        `json:"role"`
 }
 
 type wireRecord struct {
@@ -575,7 +605,7 @@ func run() error {
 		}
 		return link.Frame{Kind: directorypb.KindRecords, Payload: marshal(records)}
 	})
-	l.HandleRequest(link.FrameKind(deliverpb.KindDeliver), func(_ context.Context, _ link.Fingerprint, f link.Frame) link.Frame {
+	l.HandleRequest(link.FrameKind(deliverpb.KindDeliver), func(_ context.Context, peer link.Fingerprint, f link.Frame) link.Frame {
 		req := new(deliverpb.DeliverRequest)
 		result := &deliverpb.DeliverResult{
 			Result: &deliverpb.DeliverResult_Delivered{Delivered: &deliverpb.Delivered{}},
@@ -587,6 +617,8 @@ func run() error {
 					Message: err.Error(),
 				},
 			}}
+		} else if isFileBody(req.GetBody()) {
+			e.emit(decodeFileEvent(peer, req))
 		} else {
 			text := ""
 			for _, part := range req.GetBody().GetParts() {
@@ -642,9 +674,10 @@ func run() error {
 
 	e.emit(readyEvent{Event: "ready", Fingerprint: p.Fingerprint().String()})
 
-	// A 64 KiB record is about 87 KiB in base64, above the scanner's default limit.
+	// A 64 KiB record is about 87 KiB in base64, and a broken offer can carry
+	// a media type of 3 MiB whose JSON control escapes are six times as long.
 	scanner := bufio.NewScanner(os.Stdin)
-	scanner.Buffer(make([]byte, 0, 64<<10), 1<<20)
+	scanner.Buffer(make([]byte, 0, 64<<10), 32<<20)
 	for scanner.Scan() {
 		handleCommand(scanner.Bytes(), p, l, settings, set, established, topics, e)
 	}
@@ -779,6 +812,8 @@ func handleCommand(line []byte, p *pairing.Pairing, l *link.Link, settings *adve
 		topics.sendRoster(l, cmd.Digest, cmd.Members, e)
 	case "roster_delta":
 		topics.sendRosterDelta(l, p.Fingerprint(), cmd, e)
+	case "file_send":
+		handleFileSend(cmd, p.Fingerprint().String(), l, established, e)
 	default:
 		e.emit(errorEvent{Event: "error", Message: "unknown command"})
 	}
