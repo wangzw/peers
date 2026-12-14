@@ -1404,13 +1404,15 @@ func TestNoTopicNotice(t *testing.T) {
 		ts := setupTestSession(t, true, []string{"d1"},
 			adapter.DefaultTopicsResult{Topics: []string{"d1"}, Settled: true}, broker)
 		completeSessionRegistration(t, ts, "agent-1", "alice@hostA", true)
-		waitForSession(t, "the default topic to reach the stored membership", func() bool {
-			return len(ts.running.Session().Topics) == 1
+		// The adapter saves the stored membership before its membership hook
+		// updates the engine's topic memory, so wait for both: a completion run
+		// in between would read the memory as empty and write the notice this
+		// test forbids.
+		waitForSession(t, "the default topic to reach the stored membership and the engine's topic memory", func() bool {
+			return len(ts.running.Session().Topics) == 1 && len(ts.s.memoryTopics()) == 1
 		})
-		// Run the first completion again synchronously: the topic memory is
-		// already non-empty, so this call joins nothing and its check runs after
-		// the completion's own check. The assertion below therefore cannot run
-		// before a notice that check would write.
+		// Run the first completion again synchronously. The topic memory holds
+		// d1, so this call joins nothing and its check writes no notice.
 		ts.s.onComplete(context.Background(), nil, true, true)
 		if got := ts.front.snapshotNoTopics(); len(got) != 0 {
 			t.Fatalf("notices = %v, want none after the default topic was joined", got)
