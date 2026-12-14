@@ -1341,8 +1341,11 @@ func TestReceiveFileOffer(t *testing.T) {
 	if want := FormatUnique("sender", "222222", [32]byte(f.peer)); got.SenderUniqueAddress != want {
 		t.Fatalf("sender_unique_address = %q, want %q", got.SenderUniqueAddress, want)
 	}
-	if !got.SenderAllowed {
-		t.Fatal("sender_allowed is false on an offer")
+	if got.SenderFingerprint != [32]byte(f.peer) {
+		t.Fatalf("sender_fingerprint = %x, want the link's fingerprint %x", got.SenderFingerprint, [32]byte(f.peer))
+	}
+	if got.SenderID != senderID {
+		t.Fatalf("sender_id = %q, want %q", got.SenderID, senderID)
 	}
 	if len(audit.Events()) != 0 {
 		t.Fatalf("a valid offer wrote %d audit records", len(audit.Events()))
@@ -1705,7 +1708,8 @@ func TestReceiveFileDeclineLogsOnce(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			f, target, _, _ := newFileReceiveFixture(t)
-			f.setHand(target.ID, newScriptedHandoff(tc.hand))
+			hand := newScriptedHandoff(tc.hand)
+			f.setHand(target.ID, hand)
 			logs := &bytes.Buffer{}
 			f.d.deps.Offers = newOfferTable(
 				func() time.Time { return time.Now() },
@@ -1743,6 +1747,9 @@ func TestReceiveFileDeclineLogsOnce(t *testing.T) {
 				}
 			} else if detail == nil || detail.GetCode() != tc.code {
 				t.Fatalf("decline = %v, want %v", detail, tc.code)
+			}
+			if calls := hand.FileCalls(); len(calls) > 0 && calls[0].Msg.SenderAllowed {
+				t.Error("sender_allowed is true on a non-offer file message")
 			}
 			if got := bytes.Count(logs.Bytes(), []byte(EvFileTransferFinished)); got != 1 {
 				t.Fatalf("run log lines = %d, want 1", got)

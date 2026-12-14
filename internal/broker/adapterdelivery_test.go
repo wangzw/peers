@@ -3,6 +3,7 @@ package broker
 import (
 	"context"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"google.golang.org/grpc/peer"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/link"
 	"github.com/wangzw/peers/pkg/peers/envelope"
 	"github.com/wangzw/peers/pkg/peers/localpb"
@@ -1041,6 +1043,8 @@ func TestAdapterDeliveryDoesNotCountTowardEventBacklog(t *testing.T) {
 // sender_allowed.
 func TestAdapterDeliveryFileOffer(t *testing.T) {
 	tb := newTestBroker(t)
+	tb.cfg.setValue("files.accept_from", config.Value{Kind: config.KindStringList, Strings: []string{"*"}})
+	tb.b.startAcceptFrom()
 	d := attachTestDelivery(t, tb, adapterSettings())
 	d.deps.Offers = newOfferTable(
 		func() time.Time { return time.Now() },
@@ -1106,5 +1110,98 @@ func TestSendRPCFileExclusive(t *testing.T) {
 		if err == nil {
 			t.Fatalf("case %d was accepted", i)
 		}
+	}
+}
+
+// TestAdapterDeliveryFileOfferDenied checks that the hand-off evaluates
+// files.accept_from and puts its refusal on Delivery.sender_allowed.
+func TestAdapterDeliveryFileOfferDenied(t *testing.T) {
+	tb := newTestBroker(t)
+	d := attachTestDelivery(t, tb, adapterSettings())
+	d.deps.Offers = newOfferTable(
+		func() time.Time { return time.Now() },
+		func() time.Duration { return 5 * time.Minute },
+		func() time.Duration { return 30 * time.Minute },
+		nil,
+		func(offerSide) string { return "direct" },
+	)
+	// Only agents of another Broker are admitted, so this Broker's sender is
+	// refused.
+	tb.cfg.setValue("files.accept_from", config.Value{
+		Kind:    config.KindStringList,
+		Strings: []string{"*@" + strings.Repeat("f", 64)},
+	})
+	tb.b.startAcceptFrom()
+	_, callerComplete := registerAdapter(t, tb, &localpb.Registration{Name: "api-worker", StableId: "caller-1"})
+	target, targetComplete := registerAdapter(t, tb, &localpb.Registration{Name: "frontend", StableId: "target-1"})
+	joinSameTopic(t, tb, callerComplete.GetAgentId(), targetComplete.GetAgentId())
+
+	offer := fullOffer("11111111-2222-4333-8444-555555555555")
+	errs := make(chan error, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
+		defer cancel()
+		_, err := tb.client.Send(ctx, &localpb.SendRequest{
+			AgentId: callerComplete.GetAgentId(), ToAddress: "frontend@hostA",
+			File: offer, MessageId: fileSendMsgID,
+		})
+		errs <- err
+	}()
+	delivery := target.delivery(eventTimeout)
+	if delivery.GetSenderAllowed() {
+		t.Fatal("sender_allowed is true for an offer the list does not admit")
+	}
+	if delivery.GetFile() == nil {
+		t.Fatal("the refused offer was not handed to the adapter")
+	}
+	target.sendDeliveryReport(delivery.GetDeliveryId(), localpb.DeliveryOutcome_DELIVERY_OUTCOME_ACCEPTED, "")
+	if err := <-errs; err != nil {
+		t.Fatalf("Send = %v, want success", err)
+	}
+}
+
+// TestAdapterDeliveryFileNonOfferNotAllowed checks that a non-offer file message
+// reaches the adapter with sender_allowed false even when the list admits every
+// sender, so the hand-off evaluates the list only for an offer.
+func TestAdapterDeliveryFileNonOfferNotAllowed(t *testing.T) {
+	tb := newTestBroker(t)
+	tb.cfg.setValue("files.accept_from", config.Value{Kind: config.KindStringList, Strings: []string{"*"}})
+	tb.b.startAcceptFrom()
+	attachTestDelivery(t, tb, adapterSettings())
+	target, complete := registerAdapter(t, tb, &localpb.Registration{Name: "frontend", StableId: "target-1"})
+	snap, ok := tb.b.lookupAgent(AgentID(complete.GetAgentId()))
+	if !ok {
+		t.Fatal("the target is not in the agent table")
+	}
+	fh, ok := snap.Hand.(fileHandoff)
+	if !ok {
+		t.Fatal("the target's hand-off does not take file messages")
+	}
+	msg := fileHandoffMessage{
+		MessageID:         fileSendMsgID,
+		File:              declineMsg("11111111-2222-4333-8444-555555555555"),
+		SenderFingerprint: [32]byte{1},
+		SenderID:          strings.Repeat("d", 64),
+	}
+	results := make(chan handResult, 1)
+	go func() { results <- fh.HandFile(context.Background(), msg, eventTimeout) }()
+	delivery := target.delivery(eventTimeout)
+	if delivery.GetSenderAllowed() {
+		t.Fatal("sender_allowed is true on a non-offer file message")
+	}
+	target.sendDeliveryReport(delivery.GetDeliveryId(), localpb.DeliveryOutcome_DELIVERY_OUTCOME_ACCEPTED, "")
+	if got := <-results; got != handWritten {
+		t.Fatalf("HandFile = %v, want written", got)
+	}
+}
+
+// TestSenderAllowedWithoutPolicy checks that a hand-off without a policy admits
+// nobody.
+func TestSenderAllowedWithoutPolicy(t *testing.T) {
+	if (adapterHandoff{broker: &Broker{}}).senderAllowed([32]byte{1}, "sender") {
+		t.Error("a Broker without a policy admitted a sender")
+	}
+	if (adapterHandoff{}).senderAllowed([32]byte{1}, "sender") {
+		t.Error("a hand-off without a Broker admitted a sender")
 	}
 }

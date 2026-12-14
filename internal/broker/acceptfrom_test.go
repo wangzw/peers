@@ -3,13 +3,17 @@ package broker
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
+	"os"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/pairing"
 	"github.com/wangzw/peers/internal/runlog"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 // acceptFromFixture supplies the tables an accept_from policy resolves against.
@@ -688,6 +692,161 @@ func TestAcceptFromValueChangedBeforeSubscribe(t *testing.T) {
 	}
 	if b.acceptFrom.allows([32]byte(fingerprintFromHex(self)), "sender") {
 		t.Error("the decision followed the value read before Subscribe")
+	}
+}
+
+// asyncSetConfig updates the stored value but holds its notifications until the
+// test delivers them, as the real configuration's asynchronous notifier does.
+type asyncSetConfig struct {
+	*fakeConfig
+	pendingMu sync.Mutex
+	pending   []func()
+}
+
+func (c *asyncSetConfig) Set(actor config.Actor, key string, v config.Value) (config.Value, error) {
+	c.mu.Lock()
+	old, ok := c.values[key]
+	if !ok {
+		c.mu.Unlock()
+		return config.Value{}, fmt.Errorf("%w: %s", config.ErrUnknownKey, key)
+	}
+	c.values[key] = v
+	callbacks := append([]func(old, new config.Value){}, c.subscribers[key]...)
+	c.mu.Unlock()
+
+	c.pendingMu.Lock()
+	for _, cb := range callbacks {
+		cb := cb
+		newValue := v
+		c.pending = append(c.pending, func() { cb(old, newValue) })
+	}
+	c.pendingMu.Unlock()
+	return old, nil
+}
+
+func (c *asyncSetConfig) deliverFirst() {
+	c.pendingMu.Lock()
+	if len(c.pending) == 0 {
+		c.pendingMu.Unlock()
+		return
+	}
+	fn := c.pending[0]
+	c.pending = c.pending[1:]
+	c.pendingMu.Unlock()
+	fn()
+}
+
+// TestAcceptFromSetFollowedByDecision checks that a set_config whose change
+// notification has not arrived yet is applied by the next decision, because the
+// configuration dispatches notifications asynchronously.
+func TestAcceptFromSetFollowedByDecision(t *testing.T) {
+	self := strings.Repeat("a", 64)
+	other := strings.Repeat("b", 64)
+	cfg := newFakeConfig(t.TempDir())
+	cfg.setValueQuietly("files.accept_from", config.Value{Kind: config.KindStringList, Strings: []string{"*@" + self}})
+	async := &asyncSetConfig{fakeConfig: cfg}
+	b, err := New(Deps{Config: async, Topics: newFakeTopics(), Logger: quietLogger()})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	b.startAcceptFrom()
+	selfFP := [32]byte(fingerprintFromHex(self))
+	otherFP := [32]byte(fingerprintFromHex(other))
+	if !b.acceptFrom.allows(selfFP, "sender") {
+		t.Fatal("the loaded list did not admit the Broker it names")
+	}
+
+	ctx := auditCallerContext(uint32(os.Geteuid()), "alice")
+	if _, err := b.SetConfig(ctx, &localpb.SetConfigRequest{
+		Key:   "files.accept_from",
+		Value: "['*@" + other + "']",
+	}); err != nil {
+		t.Fatalf("SetConfig: %v", err)
+	}
+
+	// The notification is still pending.
+	if b.acceptFrom.allows(selfFP, "sender") {
+		t.Error("a decision right after set_config used the old list")
+	}
+	if !b.acceptFrom.allows(otherFP, "sender") {
+		t.Error("a decision right after set_config did not use the new list")
+	}
+
+	// A second set changes the stored value before the first notification is
+	// delivered, so the notification announces a value the configuration no longer
+	// holds.
+	third := strings.Repeat("c", 64)
+	thirdFP := [32]byte(fingerprintFromHex(third))
+	if _, err := b.SetConfig(ctx, &localpb.SetConfigRequest{
+		Key:   "files.accept_from",
+		Value: "['*@" + third + "']",
+	}); err != nil {
+		t.Fatalf("SetConfig: %v", err)
+	}
+	async.deliverFirst()
+	if b.acceptFrom.allows(otherFP, "sender") {
+		t.Error("a stale notification installed the older list")
+	}
+	if !b.acceptFrom.allows(thirdFP, "sender") {
+		t.Error("a stale notification did not follow the current value")
+	}
+	if b.acceptFrom.allows(selfFP, "sender") {
+		t.Error("a stale notification admitted the first list")
+	}
+}
+
+// TestAcceptFromLateNotificationDoesNotReapply checks that a change notification
+// whose value a decision already applied is a no-op: it does not re-resolve a
+// short entry, so the entry keeps the agent that held the name at the apply even
+// if the name is released and registered again before the notification, and the
+// resolution is not logged twice.
+func TestAcceptFromLateNotificationDoesNotReapply(t *testing.T) {
+	self := mustFP(t, strings.Repeat("a", 64))
+	peer := mustFP(t, strings.Repeat("b", 64))
+	tb := newTestBroker(t, func(d *Deps) {
+		d.Pairing = &fingerprintPairing{
+			fakePairing: &fakePairing{peers: []pairing.Peer{peerRef("hostB", peer)}},
+			fingerprint: self,
+		}
+	})
+	tb.cfg.setValue("files.accept_from", config.Value{Kind: config.KindStringList, Strings: []string{"*"}})
+	tb.b.startAcceptFrom()
+	baseline := strings.Count(tb.logs.String(), EvFilesAcceptFromResolved)
+
+	firstID := "123456" + strings.Repeat("1", 58)
+	secondID := "123456" + strings.Repeat("2", 58)
+	tb.topics.mu.Lock()
+	tb.topics.remote[[32]byte(peer)] = []Member{{Name: "bob", Ref: "123456", ID: firstID}}
+	tb.topics.mu.Unlock()
+
+	// A reload changes the stored value; its notification has not arrived yet.
+	oldValue := config.Value{Kind: config.KindStringList, Strings: []string{"*"}}
+	newValue := config.Value{Kind: config.KindStringList, Strings: []string{"bob@" + peer.String()[:12]}}
+	tb.cfg.setValueQuietly("files.accept_from", newValue)
+
+	// The next decision applies the reloaded list and resolves the entry to the
+	// agent that holds the name now.
+	if !tb.b.acceptFrom.allows([32]byte(peer), firstID) {
+		t.Fatal("the decision did not resolve the reloaded entry to its holder")
+	}
+	if got := strings.Count(tb.logs.String(), EvFilesAcceptFromResolved); got != baseline+1 {
+		t.Fatalf("resolution records after the decision = %d, want %d", got, baseline+1)
+	}
+
+	// The name is released and registered again before the notification arrives.
+	tb.topics.mu.Lock()
+	tb.topics.remote[[32]byte(peer)] = []Member{{Name: "bob", Ref: "123456", ID: secondID}}
+	tb.topics.mu.Unlock()
+	tb.cfg.fireKey("files.accept_from", oldValue, newValue)
+
+	if !tb.b.acceptFrom.allows([32]byte(peer), firstID) {
+		t.Error("a late notification rebound the entry to the new holder")
+	}
+	if tb.b.acceptFrom.allows([32]byte(peer), secondID) {
+		t.Error("a late notification moved the entry to the agent registered after the apply")
+	}
+	if got := strings.Count(tb.logs.String(), EvFilesAcceptFromResolved); got != baseline+1 {
+		t.Errorf("resolution records after the late notification = %d, want %d", got, baseline+1)
 	}
 }
 

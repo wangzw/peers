@@ -346,12 +346,17 @@ func (p *acceptFromPolicy) resolveSet(raw []string) ([]string, *Error) {
 
 // allows reports whether the resolved list admits an offer from the agent whose
 // Broker has fingerprint senderFP and whose full ID is senderID. Both must match,
-// because a peer reports the sending agent's ID itself. An entry that did not
-// resolve at load is resolved again here, once a roster or a registration its
-// lookup needs may have arrived; an entry already resolved keeps the stored value.
+// because a peer reports the sending agent's ID itself. Before matching it applies
+// a change of the configuration whose notification has not arrived yet, so the
+// decision follows the current value. An entry that did not resolve at load is
+// resolved again here, once a roster or a registration its lookup needs may have
+// arrived; an entry already resolved keeps the stored value.
 func (p *acceptFromPolicy) allows(senderFP [32]byte, senderID string) bool {
 	p.mu.Lock()
-	var logs []acceptFromLog
+	// A set or reload whose notification has not arrived yet has already changed
+	// the stored value; apply it here under the same lock, with the comparison a
+	// change notification uses, so this decision follows it.
+	logs, readErr, _ := p.syncCurrentLocked()
 	for i := range p.entries {
 		if p.entries[i].resolved {
 			continue
@@ -381,6 +386,9 @@ func (p *acceptFromPolicy) allows(senderFP [32]byte, senderID string) bool {
 		}
 	}
 	p.mu.Unlock()
+	if readErr != nil {
+		p.log.Error(evConfigRead, "key", "files.accept_from", "error", readErr)
+	}
 	p.emit(logs)
 	return allowed
 }
