@@ -832,7 +832,7 @@ func TestVerifyFullTierRejectsShardWhoseTestsAreAllFullTier(t *testing.T) {
 }
 
 // TestEmbeddedFullTierList checks the list embedded in the binary: it parses,
-// holds the 75 names the necessity report selects, and the -skip regex that
+// holds the 76 names the necessity report selects, and the -skip regex that
 // -print skip prints matches each of them and no test the shard table names
 // outside the list.
 func TestEmbeddedFullTierList(t *testing.T) {
@@ -840,8 +840,8 @@ func TestEmbeddedFullTierList(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parseFullTier: %v", err)
 	}
-	if len(entries) != 75 {
-		t.Fatalf("full-tier list has %d entries, want 75", len(entries))
+	if len(entries) != 76 {
+		t.Fatalf("full-tier list has %d entries, want 76", len(entries))
 	}
 	shards, err := parseTable(tableText)
 	if err != nil {
