@@ -369,8 +369,9 @@ func (r *Relay) Close() {
 // Registered reports whether a registration for the rendezvous id is live.
 func (r *Relay) Registered(id string) bool { return r.srv.isRegistered(id) }
 
-// WaitRegistered waits until the rendezvous id has a live registration. It
-// fails t after 30 seconds.
+// WaitRegistered waits until the rendezvous id has a live registration. The
+// relay reports the registration once the engine has answered its stream, so a
+// dial sent after this returns finds it. It fails t after 30 seconds.
 func (r *Relay) WaitRegistered(t testing.TB, id string) {
 	t.Helper()
 	deadline := time.Now().Add(30 * time.Second)

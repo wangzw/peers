@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync"
@@ -488,6 +489,60 @@ func TestRegistrationStream(t *testing.T) {
 		t.Fatalf("first event = %q, want registered", event)
 	}
 	r.WaitRegistered(t, rendezvous)
+}
+
+// TestServeStreamMarksRegistrationWhenTheEngineAnswers checks that the relay
+// reports a registration as live only once the engine has answered its stream.
+// A test that waits for Registered and then dials otherwise races the engine's
+// own recording: the request has arrived, so the stream exists, but the engine
+// has not installed the registration yet and answers the dial not registered.
+func TestServeStreamMarksRegistrationWhenTheEngineAnswers(t *testing.T) {
+	t.Parallel()
+	s := newRelayServer(t, Options{})
+	t.Cleanup(s.close)
+	const rendezvous = "rendezvous-id"
+	payload, err := json.Marshal(relayproto.RegistrationRequest{RendezvousID: rendezvous})
+	if err != nil {
+		t.Fatalf("encode the registration: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, relayproto.PathRegistrations, bytes.NewReader(payload))
+
+	processing := make(chan struct{})
+	answered := make(chan struct{})
+	release := make(chan struct{})
+	hold := make(chan struct{})
+	engine := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		close(processing)
+		<-release
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		close(answered)
+		<-hold
+	})
+	var releaseOnce, holdOnce sync.Once
+	releaseEngine := func() { releaseOnce.Do(func() { close(release) }) }
+	releaseStream := func() { holdOnce.Do(func() { close(hold) }) }
+	t.Cleanup(func() { releaseEngine(); releaseStream() })
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.serveStream(httptest.NewRecorder(), req, nil, engine)
+	}()
+	<-processing
+	if s.isRegistered(rendezvous) {
+		t.Fatal("the relay reported the registration as live before the engine answered the stream")
+	}
+	releaseEngine()
+	<-answered
+	if !s.isRegistered(rendezvous) {
+		t.Fatal("the relay did not report the registration as live after the engine answered the stream")
+	}
+	releaseStream()
+	<-done
+	if s.isRegistered(rendezvous) {
+		t.Fatal("the relay kept the registration live after the stream ended")
+	}
 }
 
 // TestManualClockHeartbeat checks that with Options.Clock the engine sends a

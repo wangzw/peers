@@ -615,19 +615,17 @@ func (s *relayServer) serveStream(w http.ResponseWriter, r *http.Request, sc *sc
 	}
 	s.mu.Lock()
 	s.streams[sw] = struct{}{}
-	if rendezvous != "" {
-		s.registered[rendezvous]++
-	}
 	s.mu.Unlock()
 	defer func() {
 		// Mark the stream dead under its lock before the handler returns, so an
 		// in-flight injection finishes before net/http finishes the response.
 		sw.mu.Lock()
 		sw.dead = true
+		live := sw.marked
 		sw.mu.Unlock()
 		s.mu.Lock()
 		delete(s.streams, sw)
-		if rendezvous != "" {
+		if live {
 			s.registered[rendezvous]--
 			if s.registered[rendezvous] <= 0 {
 				delete(s.registered, rendezvous)
@@ -832,6 +830,8 @@ type streamWriter struct {
 	stalled      bool
 	dead         bool
 	headerSent   bool
+	// marked records that the stream's registration has been counted as live.
+	marked bool
 }
 
 func newStreamWriter(srv *relayServer, w http.ResponseWriter, rendezvous string) *streamWriter {
@@ -843,8 +843,24 @@ func (w *streamWriter) Header() http.Header { return w.w.Header() }
 func (w *streamWriter) WriteHeader(status int) {
 	w.mu.Lock()
 	w.headerSent = true
+	w.markAnsweredLocked(status)
 	w.mu.Unlock()
 	w.w.WriteHeader(status)
+}
+
+// markAnsweredLocked counts the stream's registration as live once the engine
+// has answered it with its registered event, which the engine writes only after
+// it installs the registration. Counting the request instead would let a test
+// that waits for the registration dial while the engine has not recorded it.
+func (w *streamWriter) markAnsweredLocked(status int) {
+	if w.marked || w.rendezvous == "" || status != http.StatusOK ||
+		w.Header().Get("Content-Type") != "text/event-stream" {
+		return
+	}
+	w.marked = true
+	w.srv.mu.Lock()
+	w.srv.registered[w.rendezvous]++
+	w.srv.mu.Unlock()
 }
 
 func (w *streamWriter) Write(p []byte) (int, error) {
@@ -918,6 +934,7 @@ func (w *streamWriter) Flush() {
 	if !w.headerSent {
 		w.w.WriteHeader(http.StatusOK)
 		w.headerSent = true
+		w.markAnsweredLocked(http.StatusOK)
 	}
 	if f, ok := w.w.(http.Flusher); ok {
 		f.Flush()
