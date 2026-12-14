@@ -24,6 +24,11 @@ Claude Code、Codex 或 opencode 会话经名为 `peer` 的 MCP 服务使用 pee
 | `get_config` | 读取本 Broker 的配置。 | `key`（字符串，可选）：一个键，例如 `broker.alias`；省略则返回全部键。 | 读 |
 | `set_config` | 修改一个配置键；不能修改 relay 条目。 | `key`（字符串，必填）。`value`（字符串，必填）：新值的文本形式，例如 `10m`、`true` 或 `[a, b]`。 | 写 |
 | `set_broker_online` | 设置本 Broker 是否接受其他主机发来的消息；链路和本 Broker 发出的消息不受影响。 | `online`（布尔，必填）：`true` 接受，`false` 拒绝。 | 写 |
+| `send_file` | 向一个 Agent 发送文件；给出的路径和实际解析的路径、属主、权限位、大小与 SHA-256 摘要都会交给接收方，只发送普通文件，并检查不发送列表。 | `to`（字符串，必填）：接收方的 Agent 地址。`path`（字符串，必填）：文件路径，相对本进程的工作目录，或以 `~/` 开头。`note`（字符串，可选）：随文件一起发送的简短说明。 | 无 |
+| `accept_file` | 接受一个收到的 offer；文件写入接收目录。 | `offer_id`（字符串，必填）：要接受的 offer。 | 无 |
+| `decline_file` | 拒绝一个收到的 offer。 | `offer_id`（字符串，必填）：要拒绝的 offer。`note`（字符串，可选）：给发送方的说明。 | 无 |
+| `cancel_transfer` | 取消任一方向、任一状态的传输。 | `offer_id`（字符串，必填）：要取消的传输。 | 无 |
+| `list_transfers` | 列出本会话收到和发出的文件传输。 | 无。 | 无 |
 
 ## 返回结果
 
@@ -44,6 +49,8 @@ Broker 在运行时的两种拒绝各有自己的报错。Broker 拒绝本会话
 | `list_agents` | 10 秒 |
 | `send_message` | 30 秒 |
 | `connect_broker` | 50 秒 |
+| `send_file`、`accept_file`、`decline_file`、`cancel_transfer` | 30 秒 |
+| `list_transfers` | 10 秒 |
 
 这些时限是 MCP 服务里的固定值，不随 `send.request_timeout`、`link.dial_timeout` 等配置键变化；把其中任一配置调到超过对应时限，工具会先返回；`send.request_timeout` 例外，Broker 会在 `send_message` 时限到达前一秒结束这次发送，并返回自己的结果。工具调用的截止时间同样作用于 Broker，工具放弃时 Broker 侧的处理随之停止；超时前已发出的部分可能已经生效，消息可能已送达、配对可能已完成，核实办法见消息与 Broker 两节。超时时，`send_message` 返回 `Delivery unknown`，错误码为 `delivery_unknown`；`connect_broker` 返回 `Not connected`；其余工具返回 `<tool> failed: the Broker did not answer: <error> (code: internal)`，不带名字的 `join_topic` 或 `leave_topic` 会列出已处理的 topic 和出错的那个，写作 `join_topic failed: joined "<a>", "<b>"; joining "<topic>" failed: the Broker did not answer: <error> (code: internal)` 或 `leave_topic failed: left "<a>", "<b>"; leaving "<topic>" failed: the Broker did not answer: <error> (code: internal)`，没有已处理的 topic 时省略这一段。这两个工具的完整原文见消息与 Broker 两节。
 

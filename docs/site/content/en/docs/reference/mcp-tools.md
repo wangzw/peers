@@ -24,6 +24,11 @@ A Claude Code, Codex or opencode session reaches `peers` through the MCP server 
 | `get_config` | Reads this Broker's configuration. | `key` (string, optional): one key such as `broker.alias`; omit it for every key. | Read |
 | `set_config` | Changes one configuration key; relay entries cannot be changed. | `key` (string, required). `value` (string, required): the new value as text, such as `10m`, `true` or `[a, b]`. | Write |
 | `set_broker_online` | Sets whether this Broker accepts messages from other hosts; links and messages sent from this Broker are not affected. | `online` (boolean, required): `true` accepts them, `false` refuses them. | Write |
+| `send_file` | Offers a file to an agent; the given and resolved paths, owner, permission bits, size and SHA-256 digest go to the receiver, only a regular file is sent, and the never-send list applies. | `to` (string, required): the recipient's agent address. `path` (string, required): the file's path, relative to this process's working directory or beginning with `~/`. `note` (string, optional): a short note sent with the offer. | None |
+| `accept_file` | Accepts one incoming offer; the file is written in the receiving directory. | `offer_id` (string, required): the offer to accept. | None |
+| `decline_file` | Declines one incoming offer. | `offer_id` (string, required): the offer to decline. `note` (string, optional): a note for the sender. | None |
+| `cancel_transfer` | Cancels a transfer in either direction and any state. | `offer_id` (string, required): the transfer to cancel. | None |
+| `list_transfers` | Lists this session's incoming and outgoing file transfers. | None. | None |
 
 ## Results
 
@@ -44,6 +49,8 @@ Every tool call that reaches the Broker has a fixed limit, and the MCP server re
 | `list_agents` | 10 seconds |
 | `send_message` | 30 seconds |
 | `connect_broker` | 50 seconds |
+| `send_file`, `accept_file`, `decline_file`, `cancel_transfer` | 30 seconds |
+| `list_transfers` | 10 seconds |
 
 The limits are fixed values in the MCP server. They do not follow `send.request_timeout`, `link.dial_timeout` or any other configuration key, so setting one of those past the matching limit makes the tool return first, except for `send.request_timeout`: the Broker ends a send one second before the `send_message` limit and returns its own result. The call's deadline also applies to the Broker, so the Broker stops its handling when the tool gives up, and whatever was sent before then may already have taken effect: the message may have been delivered or the pairing may have completed, and the Messages and Brokers sections say how to check. On timeout, `send_message` returns `Delivery unknown` with the code `delivery_unknown`, and `connect_broker` returns `Not connected`; every other tool returns `<tool> failed: the Broker did not answer: <error> (code: internal)`, except that a nameless `join_topic` or `leave_topic` names the topics it handled and the one it stopped at, as `join_topic failed: joined "<a>", "<b>"; joining "<topic>" failed: the Broker did not answer: <error> (code: internal)` or `leave_topic failed: left "<a>", "<b>"; leaving "<topic>" failed: the Broker did not answer: <error> (code: internal)`, and leaves out the handled part when it handled none. The Messages and Brokers sections give the full text for those two tools.
 
