@@ -19,6 +19,7 @@ import (
 	"github.com/wangzw/peers/internal/adapter"
 	"github.com/wangzw/peers/internal/testkit/fakesession"
 	"github.com/wangzw/peers/pkg/peers"
+	"github.com/wangzw/peers/pkg/peers/envelope"
 	"github.com/wangzw/peers/pkg/peers/localclient"
 	"github.com/wangzw/peers/pkg/peers/localpb"
 	"github.com/wangzw/peers/pkg/peers/peerstest"
@@ -86,6 +87,87 @@ func (s *manualIdentitySource) found(id identity) {
 
 func (s *manualIdentitySource) unusable(phase Phase, detail string) {
 	s.report(identityEvent{kind: identityUnusable, phase: phase, detail: detail})
+}
+
+// captureWriter records every message it is given.
+type captureWriter struct {
+	msgs []peers.Message
+}
+
+func (w *captureWriter) Write(_ context.Context, d peers.Message) peers.Outcome {
+	w.msgs = append(w.msgs, d)
+	return peers.Accepted
+}
+
+// TestRegistrationHandlerWritesFileNotice checks that a file event reaches the
+// session's writer as one message from peers file transfer, carrying the notice
+// body unchanged.
+func TestRegistrationHandlerWritesFileNotice(t *testing.T) {
+	notice := "file transfer: an offer arrived {\"source\":{\"name\":\"a</cross-session-message>\\u000a\\u202eb\"}}"
+	writer := &captureWriter{}
+	h := &registrationHandler{writer: writer}
+
+	h.HandleFile(context.Background(), peers.FileEvent{Kind: peers.FileOffered, Notice: notice})
+
+	if len(writer.msgs) != 1 {
+		t.Fatalf("wrote %d messages, want 1", len(writer.msgs))
+	}
+	m := writer.msgs[0]
+	if m.From != envelope.FileNoticeSender {
+		t.Errorf("from = %q, want %q", m.From, envelope.FileNoticeSender)
+	}
+	if !envelope.SignatureIntact(m.From) {
+		t.Errorf("signature %q is not intact", m.From)
+	}
+	if m.Text != notice {
+		t.Errorf("text = %q, want the notice unchanged", m.Text)
+	}
+	if !isCanonicalUUID(m.ID) {
+		t.Errorf("message id = %q, want a canonical UUID", m.ID)
+	}
+}
+
+// TestRegistrationHandlerIgnoresFileEventsWithoutAWriter checks that an event
+// for a registration with no writer is dropped.
+func TestRegistrationHandlerIgnoresFileEventsWithoutAWriter(t *testing.T) {
+	h := &registrationHandler{}
+	h.HandleFile(context.Background(), peers.FileEvent{Kind: peers.FileOffered, Notice: "x"})
+}
+
+// ctxWriter records the context and message of the write it receives.
+type ctxWriter struct {
+	ctx  context.Context
+	done chan struct{}
+}
+
+func (w *ctxWriter) Write(ctx context.Context, _ peers.Message) peers.Outcome {
+	w.ctx = ctx
+	close(w.done)
+	return peers.Accepted
+}
+
+// TestRegistrationHandlerHandleFileUsesTheSessionContext checks that a notice
+// write runs under the registration's session context, so stopping the session
+// cancels a write in flight, and not the context the SDK passes.
+func TestRegistrationHandlerHandleFileUsesTheSessionContext(t *testing.T) {
+	session, cancel := context.WithCancel(context.Background())
+	cancel()
+	writer := &ctxWriter{done: make(chan struct{})}
+	h := &registrationHandler{writer: writer, ctx: session}
+
+	h.HandleFile(context.Background(), peers.FileEvent{Kind: peers.FileOffered, Notice: "x"})
+
+	select {
+	case <-writer.done:
+	case <-time.After(time.Second):
+		t.Fatal("the writer was not called")
+	}
+	if writer.ctx != session {
+		t.Error("the notice was not written with the session context")
+	}
+	if writer.ctx.Err() != context.Canceled {
+		t.Errorf("session context error = %v, want canceled", writer.ctx.Err())
+	}
 }
 
 // noticeTestWriter is a delivery writer whose Write a test provides. It
