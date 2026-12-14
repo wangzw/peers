@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/wangzw/peers/pkg/peers/localpb"
 )
@@ -535,4 +537,430 @@ func TestFileRouteContentDuringAcceptHandoff(t *testing.T) {
 	if err := <-acceptDone; err != nil {
 		t.Fatalf("accept: %v", err)
 	}
+}
+
+func TestTransferSplicePairsAndCopies(t *testing.T) {
+	path := SocketPath(t)
+	Start(t, path, Handlers{Transfer: TransferSplice()})
+	cc := dial(t, path)
+	a := sendTransferOpen(t, cc, "a", "offer-1", "b@hostB")
+	b := sendTransferOpen(t, cc, "b", "offer-1", "a@hostA")
+	recvOpened(t, a)
+	recvOpened(t, b)
+
+	if err := a.Send(&localpb.TransferUp{Msg: &localpb.TransferUp_Record{Record: []byte("a-to-b")}}); err != nil {
+		t.Fatalf("a send: %v", err)
+	}
+	if got := recvRecord(t, b); string(got) != "a-to-b" {
+		t.Errorf("b received %q, want a-to-b", got)
+	}
+	if err := b.Send(&localpb.TransferUp{Msg: &localpb.TransferUp_Record{Record: []byte("b-to-a")}}); err != nil {
+		t.Fatalf("b send: %v", err)
+	}
+	if got := recvRecord(t, a); string(got) != "b-to-a" {
+		t.Errorf("a received %q, want b-to-a", got)
+	}
+}
+
+func TestTransferSpliceOneEndEndsTheOther(t *testing.T) {
+	path := SocketPath(t)
+	Start(t, path, Handlers{Transfer: TransferSplice()})
+	cc := dial(t, path)
+	a := sendTransferOpen(t, cc, "a", "offer-2", "b@hostB")
+	b := sendTransferOpen(t, cc, "b", "offer-2", "a@hostA")
+	recvOpened(t, a)
+	recvOpened(t, b)
+
+	if err := a.CloseSend(); err != nil {
+		t.Fatalf("a close: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		for {
+			_, err := b.Recv()
+			if err != nil {
+				done <- err
+				return
+			}
+		}
+	}()
+	select {
+	case err := <-done:
+		if status.Code(err) != codes.Unavailable {
+			t.Errorf("b's stream ended with %v, want Unavailable", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("one side's end did not end the other")
+	}
+}
+
+// sendTransferOpen opens one Transfer stream and sends its open message.
+func sendTransferOpen(t *testing.T, cc *grpc.ClientConn, agentID, offerID, peer string) localpb.Local_TransferClient {
+	t.Helper()
+	ctx, cancel := waitContext(t)
+	t.Cleanup(cancel)
+	stream, err := localpb.NewLocalClient(cc).Transfer(ctx)
+	if err != nil {
+		t.Fatalf("Transfer: %v", err)
+	}
+	if err := stream.Send(&localpb.TransferUp{Msg: &localpb.TransferUp_Open{Open: &localpb.TransferOpen{
+		AgentId: agentID, OfferId: offerID, PeerAddress: peer,
+	}}}); err != nil {
+		t.Fatalf("sending open: %v", err)
+	}
+	return stream
+}
+
+// recvOpened reads the Opened answer of a joined stream.
+func recvOpened(t *testing.T, stream localpb.Local_TransferClient) {
+	t.Helper()
+	down, err := stream.Recv()
+	if err != nil {
+		t.Fatalf("receiving opened: %v", err)
+	}
+	if got := down.GetOpened().GetPath(); got != localpb.TransferPath_TRANSFER_PATH_LOCAL {
+		t.Fatalf("opened path = %v, want LOCAL", got)
+	}
+}
+
+// recvRecord receives one record from a Transfer stream.
+func recvRecord(t *testing.T, stream localpb.Local_TransferClient) []byte {
+	t.Helper()
+	down, err := stream.Recv()
+	if err != nil {
+		t.Fatalf("receiving a record: %v", err)
+	}
+	return down.GetRecord()
+}
+
+func TestTransferSpliceRefusesAStreamThatDoesNotOpen(t *testing.T) {
+	path := SocketPath(t)
+	Start(t, path, Handlers{Transfer: TransferSplice()})
+	ctx, cancel := waitContext(t)
+	defer cancel()
+	stream, err := localpb.NewLocalClient(dial(t, path)).Transfer(ctx)
+	if err != nil {
+		t.Fatalf("Transfer: %v", err)
+	}
+	if err := stream.Send(&localpb.TransferUp{Msg: &localpb.TransferUp_Record{Record: []byte("x")}}); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	if _, err := stream.Recv(); err == nil {
+		t.Fatal("a stream that did not open was served")
+	}
+}
+
+func TestTransferSpliceDropsAnUnpairedStreamOnCancel(t *testing.T) {
+	path := SocketPath(t)
+	Start(t, path, Handlers{Transfer: TransferSplice()})
+	ctx, cancel := waitContext(t)
+	stream, err := localpb.NewLocalClient(dial(t, path)).Transfer(ctx)
+	if err != nil {
+		t.Fatalf("Transfer: %v", err)
+	}
+	if err := stream.Send(&localpb.TransferUp{Msg: &localpb.TransferUp_Open{Open: &localpb.TransferOpen{
+		AgentId: "a", OfferId: "offer-cancel", PeerAddress: "b@hostB",
+	}}}); err != nil {
+		t.Fatalf("sending open: %v", err)
+	}
+	cancel()
+	if _, err := stream.Recv(); err == nil {
+		t.Fatal("the unpaired stream did not end on cancel")
+	}
+}
+
+func TestTransferSpliceIgnoresASecondOpen(t *testing.T) {
+	path := SocketPath(t)
+	Start(t, path, Handlers{Transfer: TransferSplice()})
+	cc := dial(t, path)
+	a := sendTransferOpen(t, cc, "a", "offer-3", "b@hostB")
+	b := sendTransferOpen(t, cc, "b", "offer-3", "a@hostA")
+	recvOpened(t, a)
+	recvOpened(t, b)
+	if err := a.Send(&localpb.TransferUp{Msg: &localpb.TransferUp_Open{Open: &localpb.TransferOpen{
+		AgentId: "a", OfferId: "offer-3", PeerAddress: "b@hostB",
+	}}}); err != nil {
+		t.Fatalf("second open: %v", err)
+	}
+	if err := a.Send(&localpb.TransferUp{Msg: &localpb.TransferUp_Record{Record: []byte("after")}}); err != nil {
+		t.Fatalf("record send: %v", err)
+	}
+	if got := recvRecord(t, b); string(got) != "after" {
+		t.Errorf("b received %q, want after", got)
+	}
+}
+
+func TestTransferSpliceDeliversAQueuedRecordBeforeTheEnd(t *testing.T) {
+	path := SocketPath(t)
+	Start(t, path, Handlers{Transfer: TransferSplice()})
+	cc := dial(t, path)
+	a := sendTransferOpen(t, cc, "a", "offer-4", "b@hostB")
+	b := sendTransferOpen(t, cc, "b", "offer-4", "a@hostA")
+	recvOpened(t, a)
+	recvOpened(t, b)
+	if err := a.Send(&localpb.TransferUp{Msg: &localpb.TransferUp_Record{Record: []byte("queued")}}); err != nil {
+		t.Fatalf("record send: %v", err)
+	}
+	if err := a.CloseSend(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	if got := recvRecord(t, b); string(got) != "queued" {
+		t.Errorf("b received %q, want the queued record", got)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := b.Recv()
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if status.Code(err) != codes.Unavailable {
+			t.Errorf("b's stream ended with %v, want Unavailable", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("the queued record was not followed by the stream's end")
+	}
+}
+
+func TestTransferSpliceDoesNotCrossOffers(t *testing.T) {
+	path := SocketPath(t)
+	Start(t, path, Handlers{Transfer: TransferSplice()})
+	cc := dial(t, path)
+	a1 := sendTransferOpen(t, cc, "a", "offer-5", "b@hostB")
+	b1 := sendTransferOpen(t, cc, "b", "offer-5", "a@hostA")
+	a2 := sendTransferOpen(t, cc, "a", "offer-6", "b@hostB")
+	b2 := sendTransferOpen(t, cc, "b", "offer-6", "a@hostA")
+	recvOpened(t, a1)
+	recvOpened(t, b1)
+	recvOpened(t, a2)
+	recvOpened(t, b2)
+	if err := a1.Send(&localpb.TransferUp{Msg: &localpb.TransferUp_Record{Record: []byte("one")}}); err != nil {
+		t.Fatalf("send one: %v", err)
+	}
+	if err := a2.Send(&localpb.TransferUp{Msg: &localpb.TransferUp_Record{Record: []byte("two")}}); err != nil {
+		t.Fatalf("send two: %v", err)
+	}
+	if got := recvRecord(t, b1); string(got) != "one" {
+		t.Errorf("b1 received %q, want one", got)
+	}
+	if got := recvRecord(t, b2); string(got) != "two" {
+		t.Errorf("b2 received %q, want two", got)
+	}
+}
+
+func TestTransferSpliceSendsOpenedOnceToEachSide(t *testing.T) {
+	path := SocketPath(t)
+	Start(t, path, Handlers{Transfer: TransferSplice()})
+	cc := dial(t, path)
+	a := sendTransferOpen(t, cc, "a", "offer-7", "b@hostB")
+	b := sendTransferOpen(t, cc, "b", "offer-7", "a@hostA")
+	recvOpened(t, a)
+	recvOpened(t, b)
+	// A record from b reaches a only after a's own Opened, and b receives no
+	// second Opened.
+	if err := b.Send(&localpb.TransferUp{Msg: &localpb.TransferUp_Record{Record: []byte("later")}}); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	down, err := a.Recv()
+	if err != nil {
+		t.Fatalf("a recv: %v", err)
+	}
+	if down.GetOpened() != nil {
+		t.Fatal("a received a second Opened")
+	}
+	if got := down.GetRecord(); string(got) != "later" {
+		t.Errorf("a received %q, want later", got)
+	}
+}
+
+func TestUpdateStatusAnswers(t *testing.T) {
+	path := SocketPath(t)
+	Start(t, path, Handlers{
+		UpdateStatus: UpdateStatusAnswer("1.2.3"),
+	})
+	client := localpb.NewLocalClient(dial(t, path))
+	ctx, cancel := waitContext(t)
+	defer cancel()
+	resp, err := client.UpdateStatus(ctx, &localpb.UpdateStatusRequest{})
+	if err != nil {
+		t.Fatalf("UpdateStatus: %v", err)
+	}
+	if resp.GetCurrentVersion() != "1.2.3" {
+		t.Errorf("current version = %q, want 1.2.3", resp.GetCurrentVersion())
+	}
+
+	path2 := SocketPath(t)
+	Start(t, path2, Handlers{UpdateStatus: UpdateStatusFailure(codes.PermissionDenied, "not allowed")})
+	client2 := localpb.NewLocalClient(dial(t, path2))
+	if _, err := client2.UpdateStatus(ctx, &localpb.UpdateStatusRequest{}); status.Code(err) != codes.PermissionDenied {
+		t.Errorf("UpdateStatus failure = %v, want PermissionDenied", err)
+	}
+}
+
+func TestListBrokersAnswer(t *testing.T) {
+	path := SocketPath(t)
+	Start(t, path, Handlers{ListBrokers: ListBrokersAnswer(ListedBroker{Alias: "hostB", IsPeer: true})})
+	client := localpb.NewLocalClient(dial(t, path))
+	ctx, cancel := waitContext(t)
+	defer cancel()
+	resp, err := client.ListBrokers(ctx, &localpb.ListBrokersRequest{})
+	if err != nil {
+		t.Fatalf("ListBrokers: %v", err)
+	}
+	if len(resp.GetBrokers()) != 1 || resp.GetBrokers()[0].GetAlias() != "hostB" {
+		t.Errorf("brokers = %v, want hostB", resp.GetBrokers())
+	}
+}
+
+func TestEveryHandlerCanAnswer(t *testing.T) {
+	path := SocketPath(t)
+	s := Start(t, path, Handlers{
+		ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
+			return &localpb.ListAgentsResponse{}, nil
+		},
+		JoinTopic: func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+			return &localpb.JoinTopicResponse{}, nil
+		},
+		LeaveTopic: func(context.Context, *localpb.LeaveTopicRequest) (*localpb.LeaveTopicResponse, error) {
+			return &localpb.LeaveTopicResponse{}, nil
+		},
+		ListTopics: func(context.Context, *localpb.ListTopicsRequest) (*localpb.ListTopicsResponse, error) {
+			return &localpb.ListTopicsResponse{}, nil
+		},
+		Connect: func(context.Context, *localpb.ConnectRequest) (*localpb.ConnectResponse, error) {
+			return &localpb.ConnectResponse{}, nil
+		},
+		Disconnect: func(context.Context, *localpb.DisconnectRequest) (*localpb.DisconnectResponse, error) {
+			return &localpb.DisconnectResponse{}, nil
+		},
+		CreatePairingKey: func(context.Context, *localpb.CreatePairingKeyRequest) (*localpb.CreatePairingKeyResponse, error) {
+			return &localpb.CreatePairingKeyResponse{}, nil
+		},
+		GetConfig: func(context.Context, *localpb.GetConfigRequest) (*localpb.GetConfigResponse, error) {
+			return &localpb.GetConfigResponse{}, nil
+		},
+		SetConfig: func(context.Context, *localpb.SetConfigRequest) (*localpb.SetConfigResponse, error) {
+			return &localpb.SetConfigResponse{}, nil
+		},
+		Status: func(context.Context, *localpb.StatusRequest) (*localpb.StatusResponse, error) {
+			return &localpb.StatusResponse{}, nil
+		},
+		Audit: func(*localpb.AuditRequest, localpb.Local_AuditServer) error { return nil },
+	})
+	if s.Path() != path {
+		t.Errorf("Path = %q, want %q", s.Path(), path)
+	}
+	client := localpb.NewLocalClient(dial(t, path))
+	ctx, cancel := waitContext(t)
+	defer cancel()
+	if _, err := client.ListAgents(ctx, &localpb.ListAgentsRequest{}); err != nil {
+		t.Errorf("ListAgents: %v", err)
+	}
+	if _, err := client.JoinTopic(ctx, &localpb.JoinTopicRequest{}); err != nil {
+		t.Errorf("JoinTopic: %v", err)
+	}
+	if _, err := client.LeaveTopic(ctx, &localpb.LeaveTopicRequest{}); err != nil {
+		t.Errorf("LeaveTopic: %v", err)
+	}
+	if _, err := client.ListTopics(ctx, &localpb.ListTopicsRequest{}); err != nil {
+		t.Errorf("ListTopics: %v", err)
+	}
+	if _, err := client.Connect(ctx, &localpb.ConnectRequest{}); err != nil {
+		t.Errorf("Connect: %v", err)
+	}
+	if _, err := client.Disconnect(ctx, &localpb.DisconnectRequest{}); err != nil {
+		t.Errorf("Disconnect: %v", err)
+	}
+	if _, err := client.CreatePairingKey(ctx, &localpb.CreatePairingKeyRequest{}); err != nil {
+		t.Errorf("CreatePairingKey: %v", err)
+	}
+	if _, err := client.GetConfig(ctx, &localpb.GetConfigRequest{}); err != nil {
+		t.Errorf("GetConfig: %v", err)
+	}
+	if _, err := client.SetConfig(ctx, &localpb.SetConfigRequest{}); err != nil {
+		t.Errorf("SetConfig: %v", err)
+	}
+	if _, err := client.Status(ctx, &localpb.StatusRequest{}); err != nil {
+		t.Errorf("Status: %v", err)
+	}
+	audit, err := client.Audit(ctx, &localpb.AuditRequest{})
+	if err != nil {
+		t.Fatalf("Audit: %v", err)
+	}
+	if err := audit.CloseSend(); err != nil {
+		t.Errorf("Audit close: %v", err)
+	}
+}
+
+func TestTransferSpliceSendsOpenedBeforeAQueuedRecord(t *testing.T) {
+	path := SocketPath(t)
+	Start(t, path, Handlers{Transfer: TransferSplice()})
+	for i := 0; i < 100; i++ {
+		offerID := "offer-order-" + string(rune('a'+i%26)) + string(rune('a'+(i/26)%26))
+		cc := dial(t, path)
+		a, err := localpb.NewLocalClient(cc).Transfer(context.Background())
+		if err != nil {
+			t.Fatalf("Transfer: %v", err)
+		}
+		b, err := localpb.NewLocalClient(cc).Transfer(context.Background())
+		if err != nil {
+			t.Fatalf("Transfer: %v", err)
+		}
+		if err := a.Send(&localpb.TransferUp{Msg: &localpb.TransferUp_Open{Open: &localpb.TransferOpen{
+			AgentId: "a", OfferId: offerID, PeerAddress: "b@hostB",
+		}}}); err != nil {
+			t.Fatalf("a open: %v", err)
+		}
+		if err := a.Send(&localpb.TransferUp{Msg: &localpb.TransferUp_Record{Record: []byte("queued")}}); err != nil {
+			t.Fatalf("a record: %v", err)
+		}
+		if err := b.Send(&localpb.TransferUp{Msg: &localpb.TransferUp_Open{Open: &localpb.TransferOpen{
+			AgentId: "b", OfferId: offerID, PeerAddress: "a@hostA",
+		}}}); err != nil {
+			t.Fatalf("b open: %v", err)
+		}
+		for _, stream := range []localpb.Local_TransferClient{a, b} {
+			down, err := stream.Recv()
+			if err != nil {
+				t.Fatalf("recv: %v", err)
+			}
+			if down.GetOpened() == nil {
+				t.Fatalf("iteration %d: a record arrived before Opened", i)
+			}
+		}
+	}
+}
+
+func TestTransferSpliceLeavesAnUnpairedStreamUnopened(t *testing.T) {
+	path := SocketPath(t)
+	Start(t, path, Handlers{Transfer: TransferSplice()})
+	ctx, cancel := waitContext(t)
+	stream, err := localpb.NewLocalClient(dial(t, path)).Transfer(ctx)
+	if err != nil {
+		t.Fatalf("Transfer: %v", err)
+	}
+	if err := stream.Send(&localpb.TransferUp{Msg: &localpb.TransferUp_Open{Open: &localpb.TransferOpen{
+		AgentId: "a", OfferId: "offer-alone", PeerAddress: "b@hostB",
+	}}}); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	short, shortCancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer shortCancel()
+	done := make(chan *localpb.TransferDown, 1)
+	go func() {
+		down, _ := stream.Recv()
+		done <- down
+	}()
+	select {
+	case down := <-done:
+		if down != nil {
+			t.Fatalf("an unpaired stream received %v before any partner", down)
+		}
+	case <-short.Done():
+	}
+	cancel()
 }
