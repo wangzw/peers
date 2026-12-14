@@ -912,7 +912,8 @@ message TransferOpen {
   string agent_id = 1;
   // offer_id names the offer this stream carries.
   string offer_id = 2;
-  // peer_address is the other agent's unique address.
+  // peer_address names the other agent; any address form the local interface
+  // accepts is resolved like to and matched to the accepted offer.
   string peer_address = 3;
 }
 

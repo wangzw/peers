@@ -860,6 +860,94 @@ func routeFunc(dst *Engine, senderAddr string, allowed bool) func(*localpb.SendR
 	}
 }
 
+// TestAcceptUsesSenderAddressFromAccept checks that the sender takes the
+// receiving agent's full-fingerprint unique address from the accept delivery and
+// addresses its later messages there, not to the address the offer went to.
+func TestAcceptUsesSenderAddressFromAccept(t *testing.T) {
+	sink := newReportSink(4)
+	local := &fakeLocal{}
+	e := newSendEngine(local, "agent-1", sink)
+	defer e.Close()
+
+	path := writeFile(t, 16)
+	offer, err := e.SendFile(context.Background(), "bob@hostB", path, Options{})
+	if err != nil {
+		t.Fatalf("SendFile: %v", err)
+	}
+	if ev := sink.next(t); ev.Kind != KindOfferSent {
+		t.Fatalf("report = %v, want offer_sent", ev.Kind)
+	}
+	receiver := "bob [bbbbbb]@" + testFingerprint
+	accept := &localpb.FileMessage{OfferId: offer.OfferID, Kind: &localpb.FileMessage_Accept{Accept: &localpb.FileAccept{Token: make([]byte, 32)}}}
+	if after := e.Dispatch(&localpb.Delivery{File: accept, SenderUniqueAddress: receiver}); after != nil {
+		after()
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		sends := local.recordedSends()
+		if len(sends) >= 2 && sends[len(sends)-1].GetFile().GetContent() != nil {
+			if got := sends[0].GetToAddress(); got != "bob@hostB" {
+				t.Errorf("offer to_address = %q, want bob@hostB", got)
+			}
+			if got := sends[len(sends)-1].GetToAddress(); got != receiver {
+				t.Fatalf("content to_address = %q, want the accept's sender unique address %q", got, receiver)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("content was not sent after the accept: %+v", sends)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// TestAcceptOpensTransferWithAcceptSenderAddress checks that a channel sender
+// opens its Transfer stream naming the receiving agent by the full-fingerprint
+// unique address the accept delivery carried.
+func TestAcceptOpensTransferWithAcceptSenderAddress(t *testing.T) {
+	clock := newFakeClock()
+	policy := policyAt(filepath.Join(t.TempDir(), "inbox"), 30*time.Minute, 24*time.Hour)
+	policy.StallTimeout = durationpb.New(30 * time.Minute)
+	recvPriv, recvPub := channelKeyPair(t)
+	client := &fakeTransferClient{receiverPriv: recvPriv, receiverPub: recvPub, status: status.Error(codes.Canceled, "cancelled"), policy: policy}
+	sink := newReportSink(8)
+	e := NewEngine(EngineConfig{
+		Local:   func() (localpb.LocalClient, string, bool) { return client, "a", true },
+		clock:   clock,
+		OnEvent: sink.onEvent,
+	})
+	t.Cleanup(e.Close)
+	path, _ := writePatternFile(t, InlineMax+50_000)
+	offer, err := e.SendFile(context.Background(), "bob@hostB", path, Options{})
+	if err != nil {
+		t.Fatalf("SendFile: %v", err)
+	}
+	sink.next(t) // offer_sent
+	e.mu.Lock()
+	client.senderPub = e.entries[offer.OfferID].privateKey.PublicKey().Bytes()
+	e.mu.Unlock()
+	receiver := "bob [bbbbbb]@" + testFingerprint
+	accept := &localpb.FileMessage{OfferId: offer.OfferID, Kind: &localpb.FileMessage_Accept{Accept: &localpb.FileAccept{Token: make([]byte, 32), Key: recvPub}}}
+	if after := e.Dispatch(&localpb.Delivery{File: accept, SenderUniqueAddress: receiver}); after != nil {
+		after()
+	}
+	sink.next(t) // accepted
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		peers := client.openPeerAddresses()
+		if len(peers) > 0 {
+			if peers[0] != receiver {
+				t.Fatalf("TransferOpen peer_address = %q, want the accept's sender unique address %q", peers[0], receiver)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the sender opened no Transfer stream after the accept")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 func TestInlineTransferCompletes(t *testing.T) {
 	aSink := newReportSink(3)
 	bSink := newReportSink(2)

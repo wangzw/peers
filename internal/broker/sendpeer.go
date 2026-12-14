@@ -111,7 +111,7 @@ func (d *delivery) sendToPeer(ctx context.Context, r peerSend) (err error) {
 			}
 			if r.File != nil {
 				matched := cands[idx]
-				other := FormatUnique(matched.Name, matched.Ref, [32]byte(r.Peer))
+				other := FormatUniqueFull(matched.Name, matched.Ref, [32]byte(r.Peer))
 				var ferr *fileApplyError
 				// A send to a peer has no local target to lose, so a definite
 				// refusal restores the entry rather than cancelling the transfer.

@@ -2465,7 +2465,8 @@ export type TransferOpen = Message<"internal.broker.localpb.TransferOpen"> & {
   offerId: string;
 
   /**
-   * peer_address is the other agent's unique address.
+   * peer_address names the other agent; any address form the local interface
+   * accepts is resolved like to and matched to the accepted offer.
    *
    * @generated from field: string peer_address = 3;
    */

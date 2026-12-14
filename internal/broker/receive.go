@@ -355,7 +355,7 @@ func (d *delivery) prepareIncomingFile(peer peerID, req deliverRequest, target a
 			local:        AgentID(target.ID),
 			localAddress: target.Address,
 			accountKey:   d.accountKey(target.UID),
-			other:        FormatUnique(req.SenderName, req.SenderRef, [32]byte(peer)),
+			other:        FormatUniqueFull(req.SenderName, req.SenderRef, [32]byte(peer)),
 			delivery:     offer.GetDelivery(),
 			size:         offer.GetSize(),
 			name:         offer.GetName(),
@@ -375,7 +375,7 @@ func (d *delivery) prepareIncomingFile(peer peerID, req deliverRequest, target a
 		return discard, discard, nil, nil
 	}
 
-	other := FormatUnique(req.SenderName, req.SenderRef, [32]byte(peer))
+	other := FormatUniqueFull(req.SenderName, req.SenderRef, [32]byte(peer))
 	kind := answerKindName(file)
 	if d.deps.Offers.resumableAnswer(AgentID(target.ID), file.GetOfferId(), other, req.MessageID, kind) {
 		return nil, nil, nil, nil

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -278,8 +277,23 @@ func (s *fakeTransferStream) Send(m *localpb.TransferDown) error {
 
 func (s *fakeTransferStream) Recv() (*localpb.TransferUp, error) { return nil, io.EOF }
 
+// peerAddress records a visible remote member and returns its full unique
+// address.
+func peerAddress(t *testing.T, tb *testBroker, fp pairing.Fingerprint, name, ref string) string {
+	t.Helper()
+	tb.topics.SetRemote([32]byte(fp),
+		[]Member{{Name: name, Ref: ref}},
+		map[string][]string{name: {"file-transfer-test"}})
+	return FormatUniqueFull(name, ref, [32]byte(fp))
+}
+
 func acceptPeerEntry(t *testing.T, b *Broker, side offerSide, dir offerDir, local AgentID, localAddress, other, offerID string) *offerEntry {
 	t.Helper()
+	if addr, err := ParseAddress(other); err == nil && validRef(addr.Ref) {
+		if fp, ok := parseOfferSide(side); ok {
+			other = FormatUniqueFull(addr.Name, addr.Ref, [32]byte(fp))
+		}
+	}
 	now := b.deps.Clock.Now()
 	e := offerEntry{
 		key:            offerKey{side: side, sender: string(local), offerID: offerID, dir: dir},
@@ -304,7 +318,7 @@ func acceptPeerEntry(t *testing.T, b *Broker, side offerSide, dir offerDir, loca
 // TestFileConnHandleDataOpenRefusesUnknownOffer checks that a peer's connection
 // for an offer the table does not hold is refused and audited with no target.
 func TestFileConnHandleDataOpenRefusesUnknownOffer(t *testing.T) {
-	tb := newTestBroker(t)
+	tb := newTransferBroker(t)
 	dc := newFakeDataConn(fp(7), transferTestOffer, "")
 	if err := tb.b.handleDataOpen(context.Background(), dc); err == nil {
 		t.Fatal("the unknown offer was admitted")
@@ -325,7 +339,7 @@ func TestFileConnHandleDataOpenRefusesUnknownOffer(t *testing.T) {
 // stream does not open within the handler's context is refused and names the
 // local agent.
 func TestFileConnHandleDataOpenWaitsForStream(t *testing.T) {
-	tb := newTestBroker(t)
+	tb := newTransferBroker(t)
 	acceptPeerEntry(t, tb.b, offerSide(fp(7).String()), incoming, "agent-b", "b@peer", "a@peer", transferTestOffer)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -342,7 +356,7 @@ func TestFileConnHandleDataOpenWaitsForStream(t *testing.T) {
 // TestFileConnHandleDataOpenDeliversToStream checks that the decision reserves
 // the waiting stream and the accepted callback delivers the connection to it.
 func TestFileConnHandleDataOpenDeliversToStream(t *testing.T) {
-	tb := newTestBroker(t)
+	tb := newTransferBroker(t)
 	entry := acceptPeerEntry(t, tb.b, offerSide(fp(7).String()), incoming, "agent-b", "b@peer", "a@peer", transferTestOffer)
 	key := peerJoinKey{side: offerSide(fp(7).String()), offerID: transferTestOffer}
 	if _, ok := tb.b.offers.transfers.publishPeer(key, entry.local, entry.other); !ok {
@@ -392,14 +406,14 @@ func testPeerRecordsFlow(t *testing.T, senderIsDialer, lost, entryEnd bool) {
 	defer dl.Close()
 	defer al.Close()
 
-	dialerTB := newTestBroker(t, func(d *Deps) {
+	dialerTB := newTransferBroker(t, func(d *Deps) {
 		d.Pairing = &fakePairing{
 			peers:       []pairing.Peer{{Fingerprint: ap.Fingerprint(), Role: pairing.RoleDialer, Alias: "acceptor"}},
 			fingerprint: dp.Fingerprint(),
 		}
 		d.PeerLinks = peerLinkAdapter{l: dl}
 	})
-	acceptorTB := newTestBroker(t, func(d *Deps) {
+	acceptorTB := newTransferBroker(t, func(d *Deps) {
 		d.Pairing = &fakePairing{
 			peers:       []pairing.Peer{{Fingerprint: dp.Fingerprint(), Role: pairing.RoleAcceptor, Alias: "dialer"}},
 			fingerprint: ap.Fingerprint(),
@@ -418,6 +432,17 @@ func testPeerRecordsFlow(t *testing.T, senderIsDialer, lost, entryEnd bool) {
 
 	a := registerAgentAs(t, dialerTB, nil, "alice")
 	b := registerAgentAs(t, acceptorTB, nil, "bob")
+	setRemote := func(tb *testBroker, peerFP pairing.Fingerprint, name, unique string) {
+		addr, err := ParseAddress(unique)
+		if err != nil {
+			t.Fatalf("ParseAddress(%q): %v", unique, err)
+		}
+		tb.topics.SetRemote([32]byte(peerFP),
+			[]Member{{Name: name, Ref: addr.Ref}},
+			map[string][]string{name: {"file-transfer-test"}})
+	}
+	setRemote(dialerTB, ap.Fingerprint(), "bob", b.uniqueAddress)
+	setRemote(acceptorTB, dp.Fingerprint(), "alice", a.uniqueAddress)
 
 	// The sender's Broker holds an outgoing entry; the receiver's holds an
 	// incoming one.
@@ -585,6 +610,22 @@ func admitLocalPair(t *testing.T, b *Broker, sender, receiver AgentID, senderAdd
 
 func admitLocalPairSize(t *testing.T, b *Broker, sender, receiver AgentID, senderAddr, receiverAddr, offerID string, size uint64) {
 	t.Helper()
+	full := func(unique string) string {
+		addr, err := ParseAddress(unique)
+		if err != nil {
+			t.Fatalf("ParseAddress(%q): %v", unique, err)
+		}
+		fp, ok := b.selfFingerprint()
+		if !ok {
+			t.Fatal("the test Broker has no fingerprint")
+		}
+		return FormatUniqueFull(addr.Name, addr.Ref, [32]byte(fp))
+	}
+	for _, id := range []AgentID{sender, receiver} {
+		if err := b.deps.Topics.Join(id, "file-transfer-test"); err != nil {
+			t.Fatalf("Join(%s): %v", id, err)
+		}
+	}
 	now := b.deps.Clock.Now()
 	base := func(dir offerDir, local AgentID, localAddr, other string, paired AgentID) offerEntry {
 		return offerEntry{
@@ -603,10 +644,10 @@ func admitLocalPairSize(t *testing.T, b *Broker, sender, receiver AgentID, sende
 			pairedLocal:    paired,
 		}
 	}
-	if err := b.offers.admit(base(outgoing, sender, senderAddr, receiverAddr, receiver), now); err != nil {
+	if err := b.offers.admit(base(outgoing, sender, senderAddr, full(receiverAddr), receiver), now); err != nil {
 		t.Fatalf("admit outgoing: %v", err)
 	}
-	if err := b.offers.admit(base(incoming, receiver, receiverAddr, senderAddr, sender), now); err != nil {
+	if err := b.offers.admit(base(incoming, receiver, receiverAddr, full(senderAddr), sender), now); err != nil {
 		t.Fatalf("admit incoming: %v", err)
 	}
 }
@@ -650,7 +691,7 @@ func startRecv(stream localpb.Local_TransferClient) <-chan receivedRecord {
 // TestFileSpliceLocalStreams checks that two local streams of an accepted offer
 // are joined, each side gets TransferOpened local, and records pass both ways.
 func TestFileSpliceLocalStreams(t *testing.T) {
-	tb := newTestBroker(t)
+	tb := newTransferBroker(t)
 	a := registerAgentAs(t, tb, nil, "alice")
 	b := registerAgentAs(t, tb, nil, "bob")
 	admitLocalPair(t, tb.b, a.id, b.id, a.uniqueAddress, b.uniqueAddress, transferTestOffer)
@@ -689,7 +730,7 @@ func TestFileSpliceLocalStreams(t *testing.T) {
 // TestFileSpliceReceivingDirectionBandwidth checks that the content direction
 // is charged before a record is written onward.
 func TestFileSpliceReceivingDirectionBandwidth(t *testing.T) {
-	tb := newTestBroker(t)
+	tb := newTransferBroker(t)
 	tb.cfg.setValue("files.bandwidth", config.Value{Kind: config.KindInt, Int: 1 << 20})
 	a := registerAgentAs(t, tb, nil, "alice")
 	b := registerAgentAs(t, tb, nil, "bob")
@@ -738,7 +779,7 @@ func TestFileSpliceReceivingDirectionBandwidth(t *testing.T) {
 // TestFileSplicePartnerTimeout checks that the first stream ends peer_unreachable
 // when the other agent never opens its stream.
 func TestFileSplicePartnerTimeout(t *testing.T) {
-	tb := newTestBroker(t)
+	tb := newTransferBroker(t)
 	tb.cfg.setValue("link.dial_timeout", config.Value{Kind: config.KindDuration, Duration: 5 * time.Second})
 	a := registerAgentAs(t, tb, nil, "alice")
 	b := registerAgentAs(t, tb, nil, "bob")
@@ -770,7 +811,7 @@ func TestFileSplicePartnerTimeout(t *testing.T) {
 // TestFileSpliceIdleCloses checks that a joined local transfer closes after 120
 // seconds with no record.
 func TestFileSpliceIdleCloses(t *testing.T) {
-	tb := newTestBroker(t)
+	tb := newTransferBroker(t)
 	a := registerAgentAs(t, tb, nil, "alice")
 	b := registerAgentAs(t, tb, nil, "bob")
 	// A large file keeps the entry's own deadline beyond the idle window.
@@ -807,7 +848,7 @@ func TestFileSpliceIdleCloses(t *testing.T) {
 // TestFileSpliceRejectsSecondOpen checks that a second TransferOpen on a joined
 // stream ends it invalid_argument.
 func TestFileSpliceRejectsSecondOpen(t *testing.T) {
-	tb := newTestBroker(t)
+	tb := newTransferBroker(t)
 	a := registerAgentAs(t, tb, nil, "alice")
 	b := registerAgentAs(t, tb, nil, "bob")
 	admitLocalPair(t, tb.b, a.id, b.id, a.uniqueAddress, b.uniqueAddress, transferTestOffer)
@@ -907,7 +948,7 @@ func openLocalSpliceSize(t *testing.T, tb *testBroker, offerID string, size uint
 // TestFileConnRegistryEmptyAfterCancelledHandler checks that a handler whose
 // context ends without a waiting stream leaves no rendezvous entry behind.
 func TestFileConnRegistryEmptyAfterCancelledHandler(t *testing.T) {
-	tb := newTestBroker(t)
+	tb := newTransferBroker(t)
 	acceptPeerEntry(t, tb.b, offerSide(fp(7).String()), incoming, "agent-b", "b@peer", "a@peer", transferTestOffer)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -919,12 +960,12 @@ func TestFileConnRegistryEmptyAfterCancelledHandler(t *testing.T) {
 // that waits for the peer's connection ends the stream peer_unreachable at
 // link.dial_timeout plus ten seconds and not before.
 func TestFileConnPeerAcceptorWaitTimesOut(t *testing.T) {
-	tb := newTestBroker(t, func(d *Deps) {
+	tb := newTransferBroker(t, func(d *Deps) {
 		d.Pairing = &fakePairing{peers: []pairing.Peer{{Fingerprint: fp(7), Role: pairing.RoleAcceptor}}}
 	})
 	tb.cfg.setValue("link.dial_timeout", config.Value{Kind: config.KindDuration, Duration: 5 * time.Second})
 	a := registerAgentAs(t, tb, nil, "alice")
-	other := "bob@" + strings.Repeat("ab", 32)
+	other := peerAddress(t, tb, fp(7), "bob", "bbbbbb")
 	now := tb.clock.Now()
 	admitTransferEntry(t, tb, offerEntry{
 		key:            offerKey{side: offerSide(fp(7).String()), sender: string(a.id), offerID: transferTestOffer, dir: outgoing},
@@ -973,7 +1014,7 @@ func assertPeerUnreachable(t *testing.T, next <-chan receivedRecord) {
 // TestFileConnSecondStreamBusy checks that a second stream for the same offer
 // and direction is refused with busy.
 func TestFileConnSecondStreamBusy(t *testing.T) {
-	tb := newTestBroker(t)
+	tb := newTransferBroker(t)
 	a := registerAgentAs(t, tb, nil, "alice")
 	b := registerAgentAs(t, tb, nil, "bob")
 	admitLocalPair(t, tb.b, a.id, b.id, a.uniqueAddress, b.uniqueAddress, transferTestOffer)
@@ -1000,9 +1041,9 @@ func TestFileConnSecondStreamBusy(t *testing.T) {
 // offer entry ends through a cancel, an unregister or expiry.
 func TestFileSpliceEntryEndsTransfer(t *testing.T) {
 	t.Run("cancelled result", func(t *testing.T) {
-		tb := newTestBroker(t)
+		tb := newTransferBroker(t)
 		a, b, aStream, bStream := openLocalSplice(t, tb, transferTestOffer)
-		_, _, finish, failed := tb.b.offers.prepareAnswer(b.id, transferTestOffer, a.uniqueAddress, resultMsg(transferTestOffer, "cancelled", ""), true, "m-cancel", tb.clock.Now())
+		_, _, finish, failed := tb.b.offers.prepareAnswer(b.id, transferTestOffer, fullUniqueAddress(t, tb, a.uniqueAddress), resultMsg(transferTestOffer, "cancelled", ""), true, "m-cancel", tb.clock.Now())
 		if failed != "" {
 			t.Fatalf("prepareAnswer: %s", failed)
 		}
@@ -1013,14 +1054,14 @@ func TestFileSpliceEntryEndsTransfer(t *testing.T) {
 		assertRegistryEmpty(t, tb.b)
 	})
 	t.Run("endAgent", func(t *testing.T) {
-		tb := newTestBroker(t)
+		tb := newTransferBroker(t)
 		a, _, aStream, bStream := openLocalSplice(t, tb, transferTestOffer)
 		tb.b.offers.endAgent(a.id, tb.clock.Now())
 		assertStreamsEndGRPC(t, aStream, bStream, codes.Unavailable)
 		assertRegistryEmpty(t, tb.b)
 	})
 	t.Run("expiry", func(t *testing.T) {
-		tb := newTestBroker(t)
+		tb := newTransferBroker(t)
 		tb.cfg.setValue("files.resume_window", config.Value{Kind: config.KindDuration, Duration: time.Minute})
 		_, _, aStream, bStream := openLocalSplice(t, tb, transferTestOffer)
 		// The deadline's timer ends the streams; no record or lookup triggers it.
@@ -1028,7 +1069,7 @@ func TestFileSpliceEntryEndsTransfer(t *testing.T) {
 		assertStreamsEndGRPC(t, aStream, bStream, codes.DeadlineExceeded)
 	})
 	t.Run("broker close", func(t *testing.T) {
-		tb := newTestBroker(t)
+		tb := newTransferBroker(t)
 		_, _, aStream, bStream := openLocalSplice(t, tb, transferTestOffer)
 		tb.b.Stop()
 		assertStreamsEndGRPC(t, aStream, bStream, codes.Unavailable)
@@ -1059,7 +1100,7 @@ func assertStreamsEndGRPC(t *testing.T, first, second localpb.Local_TransferClie
 // window the progress bound does not run during the wait, so a transfer with
 // several records completes on the injected clock inside its total bound.
 func TestFileSpliceBandwidthWaitIsActivity(t *testing.T) {
-	tb := newTestBroker(t)
+	tb := newTransferBroker(t)
 	tb.cfg.setValue("files.bandwidth", config.Value{Kind: config.KindInt, Int: 1})
 	const records = 3
 	// The total bound leaves room for all three 64 KiB charges.
@@ -1086,7 +1127,7 @@ func TestFileSpliceBandwidthWaitIsActivity(t *testing.T) {
 // TestFileSpliceFilesBandwidthHotReload checks that a changed files.bandwidth
 // applies to the next charge of a running transfer.
 func TestFileSpliceFilesBandwidthHotReload(t *testing.T) {
-	tb := newTestBroker(t)
+	tb := newTransferBroker(t)
 	tb.cfg.setValue("files.bandwidth", config.Value{Kind: config.KindInt, Int: 1 << 20})
 	_, _, aStream, bStream := openLocalSplice(t, tb, transferTestOffer)
 
@@ -1126,7 +1167,7 @@ func TestFileSpliceFilesBandwidthHotReload(t *testing.T) {
 // TestFileSpliceTwoTransfersKeepSeparateBuckets checks that two transfers do
 // not share a bandwidth bucket.
 func TestFileSpliceTwoTransfersKeepSeparateBuckets(t *testing.T) {
-	tb := newTestBroker(t)
+	tb := newTransferBroker(t)
 	tb.cfg.setValue("files.bandwidth", config.Value{Kind: config.KindInt, Int: 1 << 20})
 	a := registerAgentAs(t, tb, nil, "alice")
 	b := registerAgentAs(t, tb, nil, "bob")
@@ -1217,7 +1258,7 @@ func TestFileLocalDirectionsMeterContent(t *testing.T) {
 // nor a record ends invalid_argument rather than forwarding a zero-length
 // record.
 func TestFileSpliceRejectsEmptyRecord(t *testing.T) {
-	tb := newTestBroker(t)
+	tb := newTransferBroker(t)
 	_, _, aStream, _ := openLocalSplice(t, tb, transferTestOffer)
 	if err := aStream.Send(&localpb.TransferUp{}); err != nil {
 		t.Fatalf("send the empty message: %v", err)
@@ -1238,7 +1279,7 @@ func TestFileSpliceCancelEitherEnd(t *testing.T) {
 			name = "cancel receiver"
 		}
 		t.Run(name, func(t *testing.T) {
-			tb := newTestBroker(t)
+			tb := newTransferBroker(t)
 			a := registerAgentAs(t, tb, nil, "alice")
 			b := registerAgentAs(t, tb, nil, "bob")
 			admitLocalPair(t, tb.b, a.id, b.id, a.uniqueAddress, b.uniqueAddress, transferTestOffer)
@@ -1256,7 +1297,7 @@ func TestFileSpliceCancelEitherEnd(t *testing.T) {
 		})
 	}
 	t.Run("cancel at the join", func(t *testing.T) {
-		tb := newTestBroker(t)
+		tb := newTransferBroker(t)
 		a := registerAgentAs(t, tb, nil, "alice")
 		b := registerAgentAs(t, tb, nil, "bob")
 		admitLocalPair(t, tb.b, a.id, b.id, a.uniqueAddress, b.uniqueAddress, transferTestOffer)
@@ -1342,11 +1383,11 @@ func TestFileCopyDoesNotWaitForBlockedWrite(t *testing.T) {
 // peer_unreachable instead of Canceled.
 func TestFileTransferEndedEntryAtJoin(t *testing.T) {
 	t.Run("local", func(t *testing.T) {
-		tb := newTestBroker(t)
+		tb := newTransferBroker(t)
 		a := registerAgentAs(t, tb, nil, "alice")
 		b := registerAgentAs(t, tb, nil, "bob")
 		admitLocalPair(t, tb.b, a.id, b.id, a.uniqueAddress, b.uniqueAddress, transferTestOffer)
-		snap, ok := tb.b.offers.acceptedFor(a.id, b.uniqueAddress, transferTestOffer)
+		snap, ok := tb.b.offers.acceptedFor(a.id, fullUniqueAddress(t, tb, b.uniqueAddress), transferTestOffer)
 		if !ok {
 			t.Fatal("no accepted entry")
 		}
@@ -1356,9 +1397,9 @@ func TestFileTransferEndedEntryAtJoin(t *testing.T) {
 		}
 	})
 	t.Run("peer begin", func(t *testing.T) {
-		tb := newTestBroker(t)
+		tb := newTransferBroker(t)
 		a := registerAgentAs(t, tb, nil, "alice")
-		other := "bob@" + strings.Repeat("ab", 32)
+		other := peerAddress(t, tb, fp(7), "bob", "bbbbbb")
 		now := tb.clock.Now()
 		key := offerKey{side: offerSide(fp(7).String()), sender: string(a.id), offerID: transferTestOffer, dir: outgoing}
 		admitTransferEntry(t, tb, offerEntry{
@@ -1393,11 +1434,11 @@ func TestFileTransferEndedEntryAtJoin(t *testing.T) {
 		}
 	})
 	t.Run("peer wait", func(t *testing.T) {
-		tb := newTestBroker(t, func(d *Deps) {
+		tb := newTransferBroker(t, func(d *Deps) {
 			d.Pairing = &fakePairing{peers: []pairing.Peer{{Fingerprint: fp(7), Role: pairing.RoleAcceptor}}}
 		})
 		a := registerAgentAs(t, tb, nil, "alice")
-		other := "bob@" + strings.Repeat("ab", 32)
+		other := peerAddress(t, tb, fp(7), "bob", "bbbbbb")
 		now := tb.clock.Now()
 		key := offerKey{side: offerSide(fp(7).String()), sender: string(a.id), offerID: transferTestOffer, dir: outgoing}
 		admitTransferEntry(t, tb, offerEntry{
@@ -1440,7 +1481,7 @@ func TestFileTransferEndedEntryAtJoin(t *testing.T) {
 		}
 	})
 	t.Run("local wait", func(t *testing.T) {
-		tb := newTestBroker(t)
+		tb := newTransferBroker(t)
 		a := registerAgentAs(t, tb, nil, "alice")
 		b := registerAgentAs(t, tb, nil, "bob")
 		admitLocalPair(t, tb.b, a.id, b.id, a.uniqueAddress, b.uniqueAddress, transferTestOffer)
@@ -1456,7 +1497,7 @@ func TestFileTransferEndedEntryAtJoin(t *testing.T) {
 		if _, _, locals := tb.b.offers.transfers.sizes(); locals != 1 {
 			t.Fatal("the local stream did not register")
 		}
-		_, _, finish, member := tb.b.offers.prepareAnswer(b.id, transferTestOffer, a.uniqueAddress,
+		_, _, finish, member := tb.b.offers.prepareAnswer(b.id, transferTestOffer, fullUniqueAddress(t, tb, a.uniqueAddress),
 			resultMsg(transferTestOffer, "cancelled", "cancelled"), true, "m-cancel", tb.clock.Now())
 		if member != "" {
 			t.Fatalf("prepareAnswer: %s", member)
@@ -1482,11 +1523,11 @@ func TestFileTransferEndedEntryAtJoin(t *testing.T) {
 // accepted but could not admit ends the waiting stream as connection_lost at
 // once, and releases the reservation so the offer can be opened again.
 func TestFileConnAcceptedFailureEndsStream(t *testing.T) {
-	tb := newTestBroker(t, func(d *Deps) {
+	tb := newTransferBroker(t, func(d *Deps) {
 		d.Pairing = &fakePairing{peers: []pairing.Peer{{Fingerprint: fp(7), Role: pairing.RoleAcceptor}}}
 	})
 	a := registerAgentAs(t, tb, nil, "alice")
-	other := "bob@" + strings.Repeat("ab", 32)
+	other := peerAddress(t, tb, fp(7), "bob", "bbbbbb")
 	now := tb.clock.Now()
 	admitTransferEntry(t, tb, offerEntry{
 		key:            offerKey{side: offerSide(fp(7).String()), sender: string(a.id), offerID: transferTestOffer, dir: outgoing},
@@ -1595,7 +1636,7 @@ func TestFileCopyExpiredRecordNotForwarded(t *testing.T) {
 // covers the meter's minimum charge for each of the Start, data and End records,
 // so the transfer completes on the injected clock.
 func TestFileSpliceSingleRecordCompletesAtBandwidthOne(t *testing.T) {
-	tb := newTestBroker(t)
+	tb := newTransferBroker(t)
 	tb.cfg.setValue("files.bandwidth", config.Value{Kind: config.KindInt, Int: 1})
 	a, _, aStream, bStream := openLocalSpliceSize(t, tb, transferTestOffer, 1)
 	key := offerKey{side: localOfferSide, sender: string(a.id), offerID: transferTestOffer, dir: outgoing}
@@ -1706,7 +1747,7 @@ func pollRecord(next <-chan receivedRecord) (receivedRecord, bool) {
 // because the total bound carries the resume window as margin and the progress
 // bound moves with every record.
 func TestFileSpliceStartAfterAcceptCompletes(t *testing.T) {
-	tb := newTestBroker(t)
+	tb := newTransferBroker(t)
 	tb.cfg.setValue("files.bandwidth", config.Value{Kind: config.KindInt, Int: 32 * 1024})
 	_, _, aStream, bStream := openLocalSpliceSize(t, tb, transferTestOffer, 2<<20)
 
@@ -1737,7 +1778,7 @@ func TestFileSpliceStartAfterAcceptCompletes(t *testing.T) {
 // records stop for longer than the resume window expires, before its total bound
 // is reached.
 func TestFileSpliceProgressBoundExpires(t *testing.T) {
-	tb := newTestBroker(t)
+	tb := newTransferBroker(t)
 	tb.cfg.setValue("files.resume_window", config.Value{Kind: config.KindDuration, Duration: 2 * time.Second})
 	// The total bound is ten seconds, past the three this test advances, so only
 	// the progress bound can end the transfer.
@@ -1772,7 +1813,7 @@ func TestFileSpliceProgressBoundExpires(t *testing.T) {
 func TestFileSpliceTotalBoundExpiresProgressing(t *testing.T) {
 	// Default bandwidth: the meter forwards each small record with no token wait, so
 	// the test steps the clock itself.
-	tb := newTestBroker(t)
+	tb := newTransferBroker(t)
 	_, _, aStream, bStream := openLocalSpliceSize(t, tb, transferTestOffer, 1)
 	acceptedAt := tb.clock.Now()
 	const resumeWindow = 5 * time.Minute
@@ -1874,7 +1915,7 @@ func TestOfferTableRestoreGetsNewTransferEnd(t *testing.T) {
 		return offerKey{side: localOfferSide, sender: string(a), offerID: transferTestOffer, dir: outgoing}
 	}
 	t.Run("decline abort", func(t *testing.T) {
-		tb := newTestBroker(t)
+		tb := newTransferBroker(t)
 		a := registerAgentAs(t, tb, nil, "alice")
 		b := registerAgentAs(t, tb, nil, "bob")
 		// A local pair still offered: a decline answers it.
@@ -1897,9 +1938,10 @@ func TestOfferTableRestoreGetsNewTransferEnd(t *testing.T) {
 				t.Fatalf("admit %v: %v", dir, err)
 			}
 		}
-		admit(outgoing, a.id, a.uniqueAddress, b.uniqueAddress, b.id)
-		admit(incoming, b.id, b.uniqueAddress, a.uniqueAddress, a.id)
-		pre, paired, _, member := tb.b.offers.prepareAnswer(b.id, transferTestOffer, a.uniqueAddress, declineMsg(transferTestOffer), true, "m-decline", tb.clock.Now())
+		joinTestTopic(t, tb, a.id, b.id)
+		admit(outgoing, a.id, a.uniqueAddress, fullUniqueAddress(t, tb, b.uniqueAddress), b.id)
+		admit(incoming, b.id, b.uniqueAddress, fullUniqueAddress(t, tb, a.uniqueAddress), a.id)
+		pre, paired, _, member := tb.b.offers.prepareAnswer(b.id, transferTestOffer, fullUniqueAddress(t, tb, a.uniqueAddress), declineMsg(transferTestOffer), true, "m-decline", tb.clock.Now())
 		if member != "" {
 			t.Fatalf("prepareAnswer: %s", member)
 		}
@@ -1908,7 +1950,7 @@ func TestOfferTableRestoreGetsNewTransferEnd(t *testing.T) {
 		assertEntryEndOpen(t, tb, outKey(a.id))
 		// An accept then joins normally instead of ending the streams at once.
 		accept := &localpb.FileMessage{OfferId: transferTestOffer, Kind: &localpb.FileMessage_Accept{Accept: &localpb.FileAccept{Key: make([]byte, 32)}}}
-		if _, _, _, member := tb.b.offers.prepareAnswer(b.id, transferTestOffer, a.uniqueAddress, accept, true, "m-accept", tb.clock.Now()); member != "" {
+		if _, _, _, member := tb.b.offers.prepareAnswer(b.id, transferTestOffer, fullUniqueAddress(t, tb, a.uniqueAddress), accept, true, "m-accept", tb.clock.Now()); member != "" {
 			t.Fatalf("accept: %s", member)
 		}
 		aStream := sendTransferUp(t, tb.client, transferOpen(string(a.id), transferTestOffer, b.uniqueAddress))
@@ -1921,11 +1963,11 @@ func TestOfferTableRestoreGetsNewTransferEnd(t *testing.T) {
 		}
 	})
 	t.Run("result revoke", func(t *testing.T) {
-		tb := newTestBroker(t)
+		tb := newTransferBroker(t)
 		a := registerAgentAs(t, tb, nil, "alice")
 		b := registerAgentAs(t, tb, nil, "bob")
 		admitLocalPair(t, tb.b, a.id, b.id, a.uniqueAddress, b.uniqueAddress, transferTestOffer)
-		pre, paired, finish, member := tb.b.offers.prepareAnswer(b.id, transferTestOffer, a.uniqueAddress, resultMsg(transferTestOffer, "cancelled", "cancelled"), true, "m-result", tb.clock.Now())
+		pre, paired, finish, member := tb.b.offers.prepareAnswer(b.id, transferTestOffer, fullUniqueAddress(t, tb, a.uniqueAddress), resultMsg(transferTestOffer, "cancelled", "cancelled"), true, "m-result", tb.clock.Now())
 		if member != "" {
 			t.Fatalf("prepareAnswer: %s", member)
 		}
@@ -1974,7 +2016,7 @@ func assertEntryEndOpen(t *testing.T, tb *testBroker, key offerKey) {
 // because the restore closes the end the stream watches before installing a fresh
 // one.
 func TestOfferTableRestoreClosesOldEndForJoinedStream(t *testing.T) {
-	tb := newTestBroker(t)
+	tb := newTransferBroker(t)
 	a := registerAgentAs(t, tb, nil, "alice")
 	b := registerAgentAs(t, tb, nil, "bob")
 	now := tb.clock.Now()
@@ -1996,10 +2038,11 @@ func TestOfferTableRestoreClosesOldEndForJoinedStream(t *testing.T) {
 			t.Fatalf("admit %v: %v", dir, err)
 		}
 	}
-	admit(outgoing, a.id, a.uniqueAddress, b.uniqueAddress, b.id)
-	admit(incoming, b.id, b.uniqueAddress, a.uniqueAddress, a.id)
+	joinTestTopic(t, tb, a.id, b.id)
+	admit(outgoing, a.id, a.uniqueAddress, fullUniqueAddress(t, tb, b.uniqueAddress), b.id)
+	admit(incoming, b.id, b.uniqueAddress, fullUniqueAddress(t, tb, a.uniqueAddress), a.id)
 	accept := &localpb.FileMessage{OfferId: transferTestOffer, Kind: &localpb.FileMessage_Accept{Accept: &localpb.FileAccept{Key: make([]byte, 32)}}}
-	pre, paired, _, member := tb.b.offers.prepareAnswer(b.id, transferTestOffer, a.uniqueAddress, accept, true, "m-accept", tb.clock.Now())
+	pre, paired, _, member := tb.b.offers.prepareAnswer(b.id, transferTestOffer, fullUniqueAddress(t, tb, a.uniqueAddress), accept, true, "m-accept", tb.clock.Now())
 	if member != "" {
 		t.Fatalf("prepareAnswer: %s", member)
 	}
@@ -2038,7 +2081,7 @@ func TestOfferTableRestoreClosesOldEndForJoinedStream(t *testing.T) {
 // resending its data, completes on the injected clock, because the bound counts
 // the sender's whole cap (2*size + 64 MiB) plus a Start and an End per connection.
 func TestFileSpliceResumeCompletesAtLowBandwidth(t *testing.T) {
-	tb := newTestBroker(t)
+	tb := newTransferBroker(t)
 	tb.cfg.setValue("files.bandwidth", config.Value{Kind: config.KindInt, Int: 1})
 	a, b, aStream, bStream := openLocalSpliceSize(t, tb, transferTestOffer, 64<<10)
 	key := offerKey{side: localOfferSide, sender: string(a.id), offerID: transferTestOffer, dir: outgoing}

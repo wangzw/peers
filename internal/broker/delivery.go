@@ -18,8 +18,8 @@ type agentView struct {
 	Name      string
 	Ref       string
 	RefPinned bool
-	// Address is the agent's unique address, with this Broker's full
-	// fingerprint.
+	// Address is the agent's unique address, with this Broker's 12-digit
+	// fingerprint prefix.
 	Address string
 	// Account is the account that registered the agent.
 	Account string

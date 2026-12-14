@@ -326,6 +326,8 @@ Before step 8 no file in the directory carried a name without a leading dot from
 
 ### Sending
 
+The engine keys each transfer by the other agent's unique address with its full fingerprint, the offer id and the direction: an incoming transfer takes that address from the offer delivery's `sender_unique_address`, and an outgoing transfer takes it from the accept delivery's `sender_unique_address`, replacing the address the agent gave `SendFile`, and uses it for its later messages and `TransferOpen.peer_address`.
+
 1. Get the policy with `GetFilePolicy`; a failed call or an answer that does not parse refuses the send, and the engine never falls back to empty lists.
 2. Make the given path absolute against the process's working directory without lexical cleaning, expanding a leading `~/` only; a path that is `~` alone names a file called `~`. An lstat of this path sets `path_type`.
 3. Check the absolute given path as written and the given path with its directories resolved by the kernel against the effective never-send list, before the length checks. A hit refuses the send and is reported once with `ReportFileEvent` as `file_send_refused`.
@@ -343,7 +345,7 @@ The offer is recorded before it is sent, so an accept that arrives before the se
 
 ### Receiving an Offer
 
-The engine keys each transfer by the other agent's unique address with its full fingerprint, the offer id and the direction. It applies the checks and the policy, fetched for each offer, before the agent learns of anything; the first failing step declines the offer with the reason in brackets:
+It applies the checks and the policy, fetched for each offer, before the agent learns of anything; the first failing step declines the offer with the reason in brackets:
 
 1. The offer fails the offer check (`invalid_argument`, `REQ-file-transfer-099`); an offer whose `offer_id` is not a canonical UUID gets no answer at all, because the Brokers drop any answer naming such an id (`REQ-file-transfer-100`).
 2. The offer id is held by any of the agent's transfers in `Transfers`, in either direction and with any peer (`invalid_argument`, `REQ-file-transfer-101`).
