@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -227,7 +228,7 @@ func TestCtlSessionRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("listing tools through the control protocol: %v", err)
 	}
-	if !slices.Equal(directTools, ctlTools.Tools) {
+	if !reflect.DeepEqual(directTools, ctlTools.Tools) {
 		t.Errorf("tools through ctl = %v, direct = %v", ctlTools.Tools, directTools)
 	}
 
