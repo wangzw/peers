@@ -1,8 +1,12 @@
 package node
 
 import (
+	"crypto/ed25519"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
+	"encoding/pem"
 	"io"
 	"net"
 	"os"
@@ -637,5 +641,85 @@ func dialerWaitClosed(t *testing.T, agent *Agent) RelayDialerStatus {
 			t.Fatalf("the dialer did not record the close: open %d, records %+v", status.Open, status.Conns)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// TestRelayDialerCustomIdentityAndFrame checks that hello mode can present a
+// caller's paired TLS identity and send a chosen first link frame.
+func TestRelayDialerCustomIdentityAndFrame(t *testing.T) {
+	relay := relaytest.New(t, relaytest.Options{})
+	trustDir := writeRelayTrust(t, relay)
+	id, accepted := startRelayTestTarget(t, relay)
+	agent := newRelayDialerAgent(t, trustDir)
+
+	cert, err := NewSelfSignedCert()
+	if err != nil {
+		t.Fatalf("NewSelfSignedCert: %v", err)
+	}
+	priv, ok := cert.PrivateKey.(ed25519.PrivateKey)
+	if !ok {
+		t.Fatalf("private key is %T, want ed25519.PrivateKey", cert.PrivateKey)
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(priv)
+	if err != nil {
+		t.Fatalf("encoding the private key: %v", err)
+	}
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Certificate[0]})
+	spki, err := x509.MarshalPKIXPublicKey(priv.Public())
+	if err != nil {
+		t.Fatalf("encoding the public key: %v", err)
+	}
+	wantFP := sha256.Sum256(spki)
+
+	srv := &linkTestServer{rejectReason: linkpb.RejectReason_REJECT_REASON_NOT_A_PEER}
+	stop := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case conn := <-accepted:
+				go serveLinkServerOverConn(srv, conn)
+			case <-stop:
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() { close(stop) })
+
+	if err := agent.StartRelayDialer(RelayDialerSpec{
+		Relay: relay.Addr(), APIKey: relayTestAPIKey(), ID: id, Mode: RelayDialerHello,
+		Timeout: 20 * time.Second, KeyPEM: keyPEM, CertPEM: certPEM,
+		Purpose: "file", FirstFrame: "data_open", OfferID: "11111111-2222-4333-8444-555555555555",
+	}); err != nil {
+		t.Fatalf("StartRelayDialer: %v", err)
+	}
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		status, err := agent.RelayDialerStatus()
+		if err != nil {
+			t.Fatalf("RelayDialerStatus: %v", err)
+		}
+		if status.Done {
+			if status.Error != "" {
+				t.Fatalf("hello mode failed: %s", status.Error)
+			}
+			if want := linkpb.RejectReason_REJECT_REASON_NOT_A_PEER.String(); status.Reject != want {
+				t.Fatalf("reject = %q, want %q", status.Reject, want)
+			}
+			if status.Fingerprint != hex.EncodeToString(wantFP[:]) {
+				t.Fatalf("fingerprint = %q, want %q", status.Fingerprint, hex.EncodeToString(wantFP[:]))
+			}
+			break
+		}
+		if !time.Now().Before(deadline) {
+			t.Fatal("hello mode did not finish")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := srv.frameKindRecorded(); got != linkpb.KindDataOpen {
+		t.Fatalf("first frame kind = %d, want KindDataOpen", got)
+	}
+	if err := agent.StopRelayDialer(); err != nil {
+		t.Fatalf("StopRelayDialer: %v", err)
 	}
 }

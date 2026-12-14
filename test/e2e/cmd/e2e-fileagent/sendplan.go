@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/wangzw/peers/internal/testkit/transfertest"
 	"github.com/wangzw/peers/pkg/peers/localpb"
 )
@@ -158,6 +160,8 @@ func (a *agent) execSendPlan(ctx context.Context, o *outgoingOffer, plan string,
 		return a.sendNoTokenConnections(ctx, o, sm)
 	case "channel_honest":
 		return a.sendChannelHonest(ctx, o, sm)
+	case "corrupt_sealed_data":
+		return a.sendCorruptSealedData(ctx, o, sm)
 	case "wrong_token_connection":
 		return a.sendWrongTokenConnection(ctx, o, sm)
 	case "start_other_offer":
@@ -198,6 +202,7 @@ func (a *agent) policyResumeWindow(ctx context.Context) time.Duration {
 // sending adapter's own expiry, as a real adapter's timer does.
 func (a *agent) waitResumeWindow(ctx context.Context, o *outgoingOffer) (string, string) {
 	window := a.policyResumeWindow(ctx)
+	a.emit(event{Event: "plan_waiting", OfferID: o.offerID, Plan: "nothing_after_accept", AtMs: atMs()})
 	timer := time.NewTimer(window)
 	defer timer.Stop()
 	select {
@@ -316,6 +321,7 @@ func (a *agent) sendInlinePlan(ctx context.Context, o *outgoingOffer, plan strin
 	if err := a.sendFile(ctx, peer, fm, newUUID()); err != nil {
 		code, message := rpcError(err)
 		a.emit(event{Event: "content_sent", OfferID: o.offerID, Plan: plan, OK: false, Code: code, Message: message, Bytes: uint64(len(raw)), AtMs: atMs()})
+		a.reportSenderFailure(o, "connection_lost")
 		return "failed", firstNonEmpty(code, "invalid_argument")
 	}
 	a.emit(event{Event: "content_sent", OfferID: o.offerID, Plan: plan, OK: true, Bytes: uint64(len(raw)), AtMs: atMs()})
@@ -333,13 +339,6 @@ func (a *agent) sendInlinePlan(ctx context.Context, o *outgoingOffer, plan strin
 	return "", ""
 }
 
-func (a *agent) newTokenMatching(o *outgoingOffer) ([]byte, []byte) {
-	o.mu.Lock()
-	token := append([]byte(nil), o.token...)
-	o.mu.Unlock()
-	return token, randomStartNonce()
-}
-
 func randomStartNonce() []byte {
 	n, err := randomNonce()
 	if err != nil {
@@ -350,6 +349,22 @@ func randomStartNonce() []byte {
 
 // awaitResultAfterStream waits briefly for the result delivery after a stream
 // ended, so plan_done reports the result's reason when one arrives.
+// reportSenderFailure tells the receiving side the transfer failed when the
+// sender's connection ended before any result arrived.
+func (a *agent) reportSenderFailure(o *outgoingOffer, reason string) {
+	o.mu.Lock()
+	res := o.result
+	peer := o.peerAddr
+	if peer == "" {
+		peer = o.to
+	}
+	o.mu.Unlock()
+	if res != nil {
+		return
+	}
+	_ = a.sendResult(a.ctx, peer, o.offerID, "failed", reason, 0, false)
+}
+
 func awaitResultAfterStream(ctx context.Context, o *outgoingOffer, wait time.Duration) {
 	o.mu.Lock()
 	has := o.result != nil
@@ -390,7 +405,8 @@ func (a *agent) sendChannelHonest(ctx context.Context, o *outgoingOffer, sm *pla
 			return "failed", ab.reason
 		}
 		awaitResultAfterStream(ctx, o, 2*time.Second)
-		return "failed", streamFailureReason(err)
+		a.reportSenderFailure(o, "connection_lost")
+		return "failed", "connection_lost"
 	}
 	defer func() { _ = conn.stream.Close() }()
 	sm.Connections++
@@ -408,7 +424,8 @@ func (a *agent) sendChannelHonest(ctx context.Context, o *outgoingOffer, sm *pla
 		body := &localpb.SealedBody{Body: &localpb.SealedBody_Data{Data: &localpb.TransferData{Offset: offset, Data: data}}}
 		if err := sendBody(conn, body); err != nil {
 			awaitResultAfterStream(ctx, o, 2*time.Second)
-			return "failed", streamFailureReason(err)
+			a.reportSenderFailure(o, "connection_lost")
+			return "failed", "connection_lost"
 		}
 		sm.addPiece(n)
 		a.emit(event{Event: "piece_sent", OfferID: o.offerID, Plan: "channel_honest", Offset: offset, Bytes: uint64(n), AtMs: atMs()})
@@ -425,7 +442,8 @@ func (a *agent) sendChannelHonest(ctx context.Context, o *outgoingOffer, sm *pla
 	}
 	if err := sendBody(conn, &localpb.SealedBody{Body: &localpb.SealedBody_End{End: &localpb.TransferEnd{}}}); err != nil {
 		awaitResultAfterStream(ctx, o, 2*time.Second)
-		return "failed", streamFailureReason(err)
+		a.reportSenderFailure(o, "connection_lost")
+		return "failed", "connection_lost"
 	}
 	deadline := time.NewTimer(60 * time.Second)
 	defer deadline.Stop()
@@ -523,34 +541,32 @@ func senderConnectNamed(ctx context.Context, a *agent, o *outgoingOffer, token, 
 		_ = stream.Close()
 		return nil, err
 	}
-	for {
-		raw, err := stream.Recv()
-		if err != nil {
-			_ = stream.Close()
-			return nil, err
-		}
-		rec, err := transfertest.Decode(raw)
-		if err != nil {
-			_ = stream.Close()
-			return nil, err
-		}
-		if ab := rec.GetAbort(); ab != nil {
-			_ = stream.Close()
-			return nil, &abortError{reason: ab.GetReason(), detail: ab.GetDetail()}
-		}
-		ready := rec.GetReady()
-		if ready == nil {
-			_ = stream.Close()
-			return nil, fmt.Errorf("expected Ready")
-		}
-		session, resume, err := senderSession(keys, receiverKey, offerID, startNonce, ready)
-		if err != nil {
-			_ = stream.Close()
-			return nil, err
-		}
-		a.emit(event{Event: "ready", OfferID: offerID, Resume: resume, StreamPath: pathName(path), OK: true, AtMs: atMs()})
-		return &channelConn{stream: stream, session: session, path: path, startNonce: startNonce, readyNonce: ready.GetNonce(), resume: resume}, nil
+	raw, err := stream.Recv()
+	if err != nil {
+		_ = stream.Close()
+		return nil, err
 	}
+	rec, err := transfertest.Decode(raw)
+	if err != nil {
+		_ = stream.Close()
+		return nil, err
+	}
+	if ab := rec.GetAbort(); ab != nil {
+		_ = stream.Close()
+		return nil, &abortError{reason: ab.GetReason(), detail: ab.GetDetail()}
+	}
+	ready := rec.GetReady()
+	if ready == nil {
+		_ = stream.Close()
+		return nil, fmt.Errorf("expected Ready")
+	}
+	session, resume, err := senderSession(keys, receiverKey, offerID, startNonce, ready)
+	if err != nil {
+		_ = stream.Close()
+		return nil, err
+	}
+	a.emit(event{Event: "ready", OfferID: offerID, Resume: resume, StreamPath: pathName(path), OK: true, AtMs: atMs()})
+	return &channelConn{stream: stream, session: session, path: path, startNonce: startNonce, readyNonce: ready.GetNonce(), resume: resume}, nil
 }
 
 func (a *agent) sendStartOtherOffer(ctx context.Context, o *outgoingOffer, sm *planSummary) (string, string) {
@@ -568,7 +584,7 @@ func (a *agent) sendStartOtherOffer(ctx context.Context, o *outgoingOffer, sm *p
 		token = make([]byte, 32)
 	}
 	token[0] ^= 0xff
-	_, err := senderConnectNamed(ctx, a, o, token, randomStartNonce(), other)
+	conn, err := senderConnectNamed(ctx, a, o, token, randomStartNonce(), other)
 	if err != nil {
 		sm.StreamError = streamErrorText(err)
 		a.emit(event{Event: "stream_ended", OfferID: o.offerID, Plan: "start_other_offer", StreamError: sm.StreamError, AtMs: atMs()})
@@ -580,8 +596,66 @@ func (a *agent) sendStartOtherOffer(ctx context.Context, o *outgoingOffer, sm *p
 		awaitResultAfterStream(ctx, o, 3*time.Second)
 		return "failed", streamFailureReason(err)
 	}
-	awaitResultAfterStream(ctx, o, 5*time.Second)
-	return "failed", "protocol_error"
+	defer func() { _ = conn.stream.Close() }()
+	sm.Connections++
+	events := startSenderReader(conn)
+	return a.waitResultEvents(ctx, o, "start_other_offer", sm, events, 10*time.Second)
+}
+
+// sendCorruptSealedData opens a channel connection and sends one Data record
+// whose sealed ciphertext has one byte flipped.
+func (a *agent) sendCorruptSealedData(ctx context.Context, o *outgoingOffer, sm *planSummary) (string, string) {
+	o.mu.Lock()
+	token := append([]byte(nil), o.token...)
+	o.mu.Unlock()
+	if len(token) != 32 {
+		return "failed", "protocol_error"
+	}
+	conn, err := senderConnect(ctx, a, o, token, randomStartNonce())
+	if err != nil {
+		sm.StreamError = streamErrorText(err)
+		awaitResultAfterStream(ctx, o, 2*time.Second)
+		return "failed", streamFailureReason(err)
+	}
+	defer func() { _ = conn.stream.Close() }()
+	sm.Connections++
+	events := startSenderReader(conn)
+	n := uint64(65536)
+	if o.size < n {
+		n = o.size
+	}
+	if n == 0 {
+		n = 1
+	}
+	data, err := o.contentAt(0, int(n))
+	if err != nil {
+		return "failed", "source_changed"
+	}
+	body := &localpb.SealedBody{Body: &localpb.SealedBody_Data{Data: &localpb.TransferData{Offset: 0, Data: data}}}
+	record, err := conn.session.Seal(body)
+	if err != nil {
+		return "failed", "protocol_error"
+	}
+	var rec localpb.TransferRecord
+	if err := proto.Unmarshal(record, &rec); err != nil {
+		return "failed", "protocol_error"
+	}
+	sealed := rec.GetSealed()
+	if len(sealed) == 0 {
+		return "failed", "protocol_error"
+	}
+	sealed[len(sealed)-1] ^= 0x01
+	record, err = proto.Marshal(&rec)
+	if err != nil {
+		return "failed", "protocol_error"
+	}
+	if err := conn.stream.Send(record); err != nil {
+		awaitResultAfterStream(ctx, o, 2*time.Second)
+		return "failed", streamFailureReason(err)
+	}
+	sm.addPiece(len(data))
+	a.emit(event{Event: "piece_sent", OfferID: o.offerID, Plan: "corrupt_sealed_data", Offset: 0, Bytes: uint64(len(data)), AtMs: atMs()})
+	return a.waitResultEvents(ctx, o, "corrupt_sealed_data", sm, events, 60*time.Second)
 }
 
 func (a *agent) sendBadPiece(ctx context.Context, o *outgoingOffer, plan string, sm *planSummary) (string, string) {
@@ -628,6 +702,7 @@ func (a *agent) waitResultEvents(ctx context.Context, o *outgoingOffer, plan str
 			res := o.result
 			o.mu.Unlock()
 			if res != nil {
+				a.drainSenderAcks(o, plan, sm, events)
 				return "", ""
 			}
 			return "failed", "connection_lost"
@@ -657,6 +732,17 @@ func (a *agent) waitResultEvents(ctx context.Context, o *outgoingOffer, plan str
 				}
 				return out, reason
 			}
+		}
+	}
+}
+
+// drainSenderAcks waits for the sender reader to stop after the result
+// cancels the plan context and handles every acknowledgement it queued before
+// exiting, so a final Ack already read from the stream is not lost.
+func (a *agent) drainSenderAcks(o *outgoingOffer, plan string, sm *planSummary, events <-chan senderReaderEvent) {
+	for ev := range events {
+		if ev.ack > 0 {
+			a.handleSenderEvent(o, plan, sm, ev)
 		}
 	}
 }
@@ -694,6 +780,60 @@ func (a *agent) sendOnePastSize(ctx context.Context, o *outgoingOffer, sm *planS
 		}
 		sm.addPiece(n)
 		offset += uint64(n)
+	}
+	if optBool(o.options, "pause_before_extra") {
+		deadline := time.NewTimer(30 * time.Second)
+		for sm.LastAck < o.size {
+			select {
+			case <-ctx.Done():
+				deadline.Stop()
+				o.mu.Lock()
+				res := o.result
+				o.mu.Unlock()
+				if res != nil {
+					return "", ""
+				}
+				return "failed", "connection_lost"
+			case <-deadline.C:
+				return "failed", "connection_lost"
+			case ev, ok := <-events:
+				if !ok {
+					deadline.Stop()
+					awaitResultAfterStream(ctx, o, 2*time.Second)
+					o.mu.Lock()
+					res := o.result
+					o.mu.Unlock()
+					if res != nil {
+						return "", ""
+					}
+					return "failed", "connection_lost"
+				}
+				if stop, out, reason := a.handleSenderEvent(o, "one_past_size", sm, ev); stop {
+					deadline.Stop()
+					awaitResultAfterStream(ctx, o, 2*time.Second)
+					o.mu.Lock()
+					res := o.result
+					o.mu.Unlock()
+					if res != nil {
+						return "", ""
+					}
+					return out, reason
+				}
+			}
+		}
+		deadline.Stop()
+		a.emit(event{Event: "plan_paused", OfferID: o.offerID, Plan: "one_past_size", AtMs: atMs()})
+		select {
+		case <-ctx.Done():
+			o.mu.Lock()
+			res := o.result
+			o.mu.Unlock()
+			if res != nil {
+				return "", ""
+			}
+			return "failed", "connection_lost"
+		case <-o.release:
+		}
 	}
 	extra := make([]byte, 65536)
 	body := &localpb.SealedBody{Body: &localpb.SealedBody_Data{Data: &localpb.TransferData{Offset: o.size, Data: extra}}}
@@ -928,14 +1068,6 @@ func (a *agent) sendPaced(ctx context.Context, o *outgoingOffer, plan string, sm
 	return a.waitResultEvents(ctx, o, plan, sm, events, 120*time.Second)
 }
 
-func optBool(opts map[string]any, key string) bool {
-	if opts == nil {
-		return false
-	}
-	v, _ := opts[key].(bool)
-	return v
-}
-
 func (a *agent) sendDropReopen(ctx context.Context, o *outgoingOffer, sm *planSummary) (string, string) {
 	o.mu.Lock()
 	token := append([]byte(nil), o.token...)
@@ -944,12 +1076,10 @@ func (a *agent) sendDropReopen(ctx context.Context, o *outgoingOffer, sm *planSu
 		return "failed", "protocol_error"
 	}
 	sentFirst := false
+	var lastByteAnchorMs int64
 	interval := time.Duration(optInt(o.options, "interval_ms", 20000)) * time.Millisecond
 	ackWait := time.Duration(optInt(o.options, "ack_wait_ms", 15000)) * time.Millisecond
-	for {
-		if ctx.Err() != nil {
-			break
-		}
+	for ctx.Err() == nil {
 		conn, err := senderConnect(ctx, a, o, token, randomStartNonce())
 		if err != nil {
 			if ctx.Err() != nil {
@@ -980,12 +1110,16 @@ func (a *agent) sendDropReopen(ctx context.Context, o *outgoingOffer, sm *planSu
 					return "failed", "source_changed"
 				}
 				body := &localpb.SealedBody{Body: &localpb.SealedBody_Data{Data: &localpb.TransferData{Offset: offset, Data: data}}}
+				if offset+uint64(n) == limit {
+					lastByteAnchorMs = time.Now().UnixMilli()
+				}
 				if err := sendBody(conn, body); err != nil {
 					break
 				}
 				sm.addPiece(n)
 				offset += uint64(n)
 			}
+			a.emit(event{Event: "data_sent", OfferID: o.offerID, Plan: "drop_reopen_20s", Offset: limit, Bytes: limit, AtMs: atMs(), AtUnixMs: lastByteAnchorMs})
 			// Give the receiver's acknowledgement timer time to report the
 			// verified prefix before the connection drops.
 			wait := time.NewTimer(ackWait)
@@ -1107,6 +1241,7 @@ func (a *agent) sendRecordIncoming(ctx context.Context, o *outgoingOffer, sm *pl
 	deadline := start.Add(duration)
 	buckets := []int64{}
 	total := int64(0)
+	var readErr error
 	timer := time.NewTimer(time.Until(deadline))
 	defer timer.Stop()
 loop:
@@ -1121,7 +1256,9 @@ loop:
 				break loop
 			}
 			if ev.err != nil {
+				readErr = ev.err
 				sm.StreamError = streamErrorText(ev.err)
+				a.emit(event{Event: "stream_ended", OfferID: o.offerID, Plan: "record_incoming", StreamError: sm.StreamError, AtMs: atMs()})
 				break loop
 			}
 			sec := int(time.Since(start) / time.Second)
@@ -1138,5 +1275,15 @@ loop:
 	// Hash the arrival schedule so tests can compare exact numbers too.
 	sum := sha256.Sum256([]byte(fmt.Sprintf("%v/%d", buckets, total)))
 	sm.ReceivedSHA256 = hex.EncodeToString(sum[:])
+	if readErr != nil {
+		awaitResultAfterStream(ctx, o, 2*time.Second)
+		o.mu.Lock()
+		res := o.result
+		o.mu.Unlock()
+		if res != nil {
+			return "", ""
+		}
+		return "failed", streamFailureReason(readErr)
+	}
 	return "completed", ""
 }

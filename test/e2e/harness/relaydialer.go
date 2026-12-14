@@ -28,6 +28,15 @@ type RelayDialerSpec struct {
 	NoRedial bool
 	// Stagger delays each hold loop's first dial by its index times this value.
 	Stagger time.Duration
+	// KeyPEM and CertPEM, when set, give the identity and TLS certificate the
+	// dialer presents instead of a fresh one.
+	KeyPEM, CertPEM []byte
+	// Purpose is the dial's declared connection type: link or file.
+	Purpose string
+	// FirstFrame is the first link frame hello mode sends: hello or data_open.
+	FirstFrame string
+	// OfferID is the offer id a data_open first frame carries.
+	OfferID string
 }
 
 // RelayDialerConn is one connection a hold-mode dialer opened and how it ended.
@@ -63,15 +72,20 @@ type RelayDialerStatus struct {
 func (c *Cluster) RelayDialerStart(t testing.TB, node string, spec RelayDialerSpec) {
 	t.Helper()
 	err := c.control(node).StartRelayDialer(context.Background(), ctl.RelayDialerStartRequest{
-		Relay:     spec.Relay,
-		Name:      spec.Name,
-		APIKey:    spec.APIKey,
-		ID:        spec.ID,
-		Mode:      spec.Mode,
-		Hold:      spec.Hold,
-		TimeoutMS: spec.Timeout.Milliseconds(),
-		NoRedial:  spec.NoRedial,
-		StaggerMS: spec.Stagger.Milliseconds(),
+		Relay:      spec.Relay,
+		Name:       spec.Name,
+		APIKey:     spec.APIKey,
+		ID:         spec.ID,
+		Mode:       spec.Mode,
+		Hold:       spec.Hold,
+		TimeoutMS:  spec.Timeout.Milliseconds(),
+		NoRedial:   spec.NoRedial,
+		StaggerMS:  spec.Stagger.Milliseconds(),
+		KeyPEM:     spec.KeyPEM,
+		CertPEM:    spec.CertPEM,
+		Purpose:    spec.Purpose,
+		FirstFrame: spec.FirstFrame,
+		OfferID:    spec.OfferID,
 	})
 	if err != nil {
 		t.Fatalf("harness: node %s: starting the relay dialer: %v", node, err)

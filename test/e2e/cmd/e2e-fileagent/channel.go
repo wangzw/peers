@@ -144,37 +144,35 @@ func senderConnect(ctx context.Context, a *agent, o *outgoingOffer, token, start
 		_ = stream.Close()
 		return nil, err
 	}
-	for {
-		raw, err := stream.Recv()
-		if err != nil {
-			_ = stream.Close()
-			return nil, err
-		}
-		rec, err := transfertest.Decode(raw)
-		if err != nil {
-			_ = stream.Close()
-			return nil, err
-		}
-		if ab := rec.GetAbort(); ab != nil {
-			_ = stream.Close()
-			return nil, &abortError{reason: ab.GetReason(), detail: ab.GetDetail()}
-		}
-		ready := rec.GetReady()
-		if ready == nil {
-			_ = stream.Close()
-			return nil, fmt.Errorf("expected Ready, got %v", rec)
-		}
-		session, resume, err := senderSession(keys, receiverKey, offerID, startNonce, ready)
-		if err != nil {
-			_ = stream.Close()
-			return nil, err
-		}
-		a.emit(event{Event: "ready", OfferID: offerID, Resume: resume, StreamPath: pathName(path), OK: true, AtMs: atMs()})
-		return &channelConn{
-			stream: stream, session: session, path: path,
-			startNonce: startNonce, readyNonce: ready.GetNonce(), resume: resume,
-		}, nil
+	raw, err := stream.Recv()
+	if err != nil {
+		_ = stream.Close()
+		return nil, err
 	}
+	rec, err := transfertest.Decode(raw)
+	if err != nil {
+		_ = stream.Close()
+		return nil, err
+	}
+	if ab := rec.GetAbort(); ab != nil {
+		_ = stream.Close()
+		return nil, &abortError{reason: ab.GetReason(), detail: ab.GetDetail()}
+	}
+	ready := rec.GetReady()
+	if ready == nil {
+		_ = stream.Close()
+		return nil, fmt.Errorf("expected Ready, got %v", rec)
+	}
+	session, resume, err := senderSession(keys, receiverKey, offerID, startNonce, ready)
+	if err != nil {
+		_ = stream.Close()
+		return nil, err
+	}
+	a.emit(event{Event: "ready", OfferID: offerID, Resume: resume, StreamPath: pathName(path), OK: true, AtMs: atMs()})
+	return &channelConn{
+		stream: stream, session: session, path: path,
+		startNonce: startNonce, readyNonce: ready.GetNonce(), resume: resume,
+	}, nil
 }
 
 // receiverConnect opens a receiver stream, reads Start and sends Ready.
@@ -227,15 +225,6 @@ func sendBody(conn *channelConn, body *localpb.SealedBody) error {
 		return err
 	}
 	return conn.stream.Send(record)
-}
-
-// recvBody reads one sealed body from a connection.
-func recvBody(conn *channelConn) (*localpb.SealedBody, error) {
-	raw, err := conn.stream.Recv()
-	if err != nil {
-		return nil, err
-	}
-	return conn.session.Open(raw)
 }
 
 // streamErrorText names a stream's ending.

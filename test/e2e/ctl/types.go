@@ -1027,6 +1027,17 @@ type RelayDialerStartRequest struct {
 	StaggerMS int64 `json:"stagger_ms,omitempty"`
 	// TimeoutMS bounds one hello-mode run; zero uses 20 seconds.
 	TimeoutMS int64 `json:"timeout_ms,omitempty"`
+	// KeyPEM, when set with CertPEM, gives the identity the dialer presents
+	// instead of a fresh one.
+	KeyPEM []byte `json:"key_pem,omitempty"`
+	// CertPEM, when set with KeyPEM, is the TLS certificate the dialer presents.
+	CertPEM []byte `json:"cert_pem,omitempty"`
+	// Purpose is the dial's declared connection type: link or file.
+	Purpose string `json:"purpose,omitempty"`
+	// FirstFrame is the first link frame hello mode sends: hello or data_open.
+	FirstFrame string `json:"first_frame,omitempty"`
+	// OfferID is the offer id a data_open first frame carries.
+	OfferID string `json:"offer_id,omitempty"`
 }
 
 // RelayDialerConn is one connection a hold-mode dialer opened and how it ended.

@@ -71,12 +71,12 @@ type outgoingOffer struct {
 	keys      transfertest.Keys
 	hasKeys   bool
 
-	mu       sync.Mutex
-	token    []byte
-	recvKey  []byte
-	result   *resultInfo
-	cancel   context.CancelFunc
-	planDone bool
+	mu      sync.Mutex
+	token   []byte
+	recvKey []byte
+	result  *resultInfo
+	cancel  context.CancelFunc
+	release chan struct{}
 }
 
 // incomingOffer is one offer another agent made to this agent.
@@ -560,13 +560,6 @@ func (a *agent) handleDelivery(delivery *localpb.Delivery) func() {
 	return nil
 }
 
-// contentSource describes the bytes an outgoing offer sends.
-type contentSource struct {
-	source string
-	data   []byte
-	size   uint64
-}
-
 // contentAt returns n bytes of the offer's content at offset.
 func (o *outgoingOffer) contentAt(offset uint64, n int) ([]byte, error) {
 	if offset >= o.size {
@@ -588,7 +581,7 @@ func (o *outgoingOffer) contentAt(offset uint64, n int) ([]byte, error) {
 		}
 		defer func() { _ = f.Close() }()
 		got, err := f.ReadAt(out[:want], int64(offset))
-		if err != nil && !(err == io.EOF && uint64(got) == want) {
+		if err != nil && (err != io.EOF || uint64(got) != want) {
 			return nil, err
 		}
 		return out, nil
@@ -635,45 +628,45 @@ func contentDigest(source string, data []byte, size uint64) string {
 // is sent.
 func (a *agent) buildOfferState(cmd command) (*outgoingOffer, *localpb.FileMessage, error) {
 	offerID := cmd.OfferID
-	if offerID == "" {
+	if offerID == "" && !cmd.Raw {
 		offerID = newUUID()
 	}
 	if cmd.To == "" {
 		return nil, nil, fmt.Errorf("offer needs a destination address")
 	}
 	name := cmd.FileName
-	if name == "" {
+	if name == "" && !cmd.Raw {
 		name = "file.bin"
 	}
 	path := cmd.Path
-	if path == "" {
+	if path == "" && !cmd.Raw {
 		path = "/e2e/" + name
 	}
 	realPath := cmd.RealPath
-	if realPath == "" {
+	if realPath == "" && !cmd.Raw {
 		realPath = path
 	}
 	pathType := cmd.PathType
-	if pathType == "" {
+	if pathType == "" && !cmd.Raw {
 		pathType = "file"
 	}
 	mode := cmd.Mode
-	if mode == 0 {
+	if mode == 0 && !cmd.Raw {
 		mode = 0o644
 	}
 	ownerUID := cmd.OwnerUID
-	if cmd.OwnerName == "" && cmd.OwnerUID == 0 {
+	if cmd.OwnerName == "" && cmd.OwnerUID == 0 && !cmd.Raw {
 		ownerUID = uint32(os.Getuid())
 		if u, err := user.LookupId(strconv.Itoa(os.Getuid())); err == nil {
 			cmd.OwnerName = u.Username
 		}
 	}
 	modified := cmd.Modified
-	if modified == "" {
+	if modified == "" && !cmd.Raw {
 		modified = time.Now().UTC().Format(time.RFC3339)
 	}
 	delivery := cmd.Delivery
-	if delivery == "" {
+	if delivery == "" && !cmd.Raw {
 		if cmd.Size <= inlineMaxBytes {
 			delivery = "inline"
 		} else {
@@ -681,11 +674,11 @@ func (a *agent) buildOfferState(cmd command) (*outgoingOffer, *localpb.FileMessa
 		}
 	}
 	mediaType := cmd.MediaType
-	if mediaType == "" {
+	if mediaType == "" && !cmd.Raw {
 		mediaType = "application/octet-stream"
 	}
 	expiresIn := cmd.ExpiresInMs
-	if expiresIn == 0 {
+	if expiresIn == 0 && !cmd.Raw {
 		expiresIn = 1800000
 	}
 	var data []byte
@@ -708,25 +701,58 @@ func (a *agent) buildOfferState(cmd command) (*outgoingOffer, *localpb.FileMessa
 		mode: mode, ownerUID: ownerUID, ownerName: cmd.OwnerName, modified: modified,
 		note: cmd.Note, expiresIn: expiresIn, size: cmd.Size, sha256: sha,
 		source: cmd.Source, data: data, plan: cmd.Plan, options: cmd.Options,
+		release: make(chan struct{}, 1),
+	}
+	decodeBytes := func(field, encoded string) ([]byte, error) {
+		if encoded == "" {
+			return nil, nil
+		}
+		raw, err := base64.StdEncoding.DecodeString(encoded)
+		if err != nil {
+			return nil, fmt.Errorf("decoding %s: %v", field, err)
+		}
+		return raw, nil
+	}
+	pathBytes, err := decodeBytes("path_bytes", cmd.PathBytes)
+	if err != nil {
+		return nil, nil, err
+	}
+	realPathBytes, err := decodeBytes("real_path_bytes", cmd.RealPathBytes)
+	if err != nil {
+		return nil, nil, err
+	}
+	nameBytes, err := decodeBytes("name_bytes", cmd.NameBytes)
+	if err != nil {
+		return nil, nil, err
+	}
+	keyBytes, err := decodeBytes("key_base64", cmd.KeyBase64)
+	if err != nil {
+		return nil, nil, err
+	}
+	offer := &localpb.FileOffer{
+		Path: path, RealPath: realPath, Name: name, PathType: pathType,
+		Size: cmd.Size, Sha256: sha, Mode: mode,
+		PathBytes: pathBytes, RealPathBytes: realPathBytes, NameBytes: nameBytes,
+		Modified: modified, Delivery: delivery, ExpiresInMs: expiresIn,
+		Note: cmd.Note, MediaType: mediaType,
+	}
+	if !cmd.OmitOwner {
+		offer.Owner = &localpb.FileOwner{Uid: ownerUID, Name: cmd.OwnerName}
 	}
 	fm := &localpb.FileMessage{
 		OfferId: offerID,
-		Kind: &localpb.FileMessage_Offer{Offer: &localpb.FileOffer{
-			Path: path, RealPath: realPath, Name: name, PathType: pathType,
-			Size: cmd.Size, Sha256: sha, Mode: mode,
-			Owner:    &localpb.FileOwner{Uid: ownerUID, Name: cmd.OwnerName},
-			Modified: modified, Delivery: delivery, ExpiresInMs: expiresIn,
-			Note: cmd.Note, MediaType: mediaType,
-		}},
+		Kind:    &localpb.FileMessage_Offer{Offer: offer},
 	}
-	if delivery == "channel" {
+	if len(keyBytes) > 0 {
+		offer.Key = keyBytes
+	} else if delivery == "channel" && !cmd.Raw {
 		keys, err := transfertest.NewKeys()
 		if err != nil {
 			return nil, nil, fmt.Errorf("drawing the sender key pair: %v", err)
 		}
 		o.keys = keys
 		o.hasKeys = true
-		fm.GetOffer().Key = keys.Public
+		offer.Key = keys.Public
 	}
 	return o, fm, nil
 }
@@ -756,6 +782,22 @@ func (a *agent) commandOffer(cmd command) {
 		return
 	}
 	a.emit(event{Event: "offer_sent", OfferID: o.offerID, MessageID: msgID, Delivery: o.delivery, Size: o.size, OK: true, AtMs: atMs()})
+}
+
+// commandRelease releases a sending plan paused before its extra block.
+func (a *agent) commandRelease(cmd command) {
+	a.mu.Lock()
+	o := a.offers[cmd.OfferID]
+	a.mu.Unlock()
+	if o == nil {
+		a.emit(event{Event: "plan_released", OfferID: cmd.OfferID, OK: false, Code: "not_found", Message: "no such offer", AtMs: atMs()})
+		return
+	}
+	select {
+	case o.release <- struct{}{}:
+	default:
+	}
+	a.emit(event{Event: "plan_released", OfferID: cmd.OfferID, OK: true, AtMs: atMs()})
 }
 
 // commandOfferBatch sends count offers with fresh ids and emits one summary.
@@ -925,6 +967,9 @@ func durationString(d *durationpb.Duration) string {
 // commandReportEvent calls ReportFileEvent.
 func (a *agent) commandReportEvent(cmd command) {
 	agentID, _, _ := a.info()
+	if cmd.ReportAgentID != "" {
+		agentID = cmd.ReportAgentID
+	}
 	kind, ok := auditKindFromWord(cmd.Kind)
 	if !ok {
 		a.emit(event{Event: "event_reported", Kind: cmd.Kind, OK: false, Code: "invalid_argument", Message: "unknown event kind", AtMs: atMs()})
@@ -943,6 +988,22 @@ func (a *agent) commandReportEvent(cmd command) {
 	a.emit(event{Event: "event_reported", Kind: cmd.Kind, OfferID: cmd.OfferID, OK: true, AtMs: atMs()})
 }
 
+// commandOpenTransfer opens a Transfer stream for the named offer and closes it
+// at once.
+func (a *agent) commandOpenTransfer(cmd command) {
+	agentID, _, _ := a.info()
+	ctx, cancel := context.WithTimeout(a.ctx, 10*time.Second)
+	defer cancel()
+	stream, path, err := transfertest.Open(ctx, a.client, agentID, cmd.OfferID, cmd.Peer)
+	if err != nil {
+		code, message := rpcError(err)
+		a.emit(event{Event: "open_transfer_result", OfferID: cmd.OfferID, OK: false, Code: code, Message: message, AtMs: atMs()})
+		return
+	}
+	_ = stream.Close()
+	a.emit(event{Event: "open_transfer_result", OfferID: cmd.OfferID, StreamPath: pathName(path), OK: true, AtMs: atMs()})
+}
+
 func auditKindFromWord(word string) (localpb.AuditEventKind, bool) {
 	switch strings.ToLower(word) {
 	case "file_token_rejected":
@@ -955,10 +1016,6 @@ func auditKindFromWord(word string) (localpb.AuditEventKind, bool) {
 		return localpb.AuditEventKind_AUDIT_EVENT_KIND_FILE_WRITE_REFUSED, true
 	}
 	return localpb.AuditEventKind_AUDIT_EVENT_KIND_UNSPECIFIED, false
-}
-
-func eventDetail(ev event) string {
-	return fmt.Sprintf("%s %s", ev.Event, ev.OfferID)
 }
 
 // newUUID returns a random version 4 UUID in canonical lowercase form.

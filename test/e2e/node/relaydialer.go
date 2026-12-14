@@ -5,7 +5,9 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
+	"encoding/pem"
 	"fmt"
 	"net"
 	"sync"
@@ -62,6 +64,17 @@ type RelayDialerSpec struct {
 	// Stagger delays each hold loop's first dial until its index times this value
 	// after the dialer's start, so the connections open in a known order.
 	Stagger time.Duration
+	// KeyPEM and CertPEM, when set, give the Ed25519 identity and TLS
+	// certificate the dialer presents as a paired peer instead of a fresh one.
+	KeyPEM, CertPEM []byte
+	// Purpose is the dial's declared connection type: "link" (the default) or
+	// "file".
+	Purpose string
+	// FirstFrame is the first link frame sent on a hello-mode connection:
+	// "hello" (the default) or "data_open".
+	FirstFrame string
+	// OfferID is the offer id a "data_open" first frame carries.
+	OfferID string
 }
 
 // RelayDialerConn is one connection a hold-mode dialer opened, and how it
@@ -110,6 +123,10 @@ type relayDialer struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
+
+	customCert bool
+	cert       tls.Certificate
+	identityFP string
 
 	mu          sync.Mutex
 	conns       map[net.Conn]struct{}
@@ -205,13 +222,34 @@ func (a *Agent) newRelayDialer(spec RelayDialerSpec) *relayDialer {
 	default:
 		a.tb.Fatalf("node: unknown relay dialer mode %q", spec.Mode)
 	}
+	switch spec.Purpose {
+	case "", "link", "file":
+	default:
+		a.tb.Fatalf("node: unknown relay dialer purpose %q", spec.Purpose)
+	}
+	switch spec.FirstFrame {
+	case "", "hello", "data_open":
+	default:
+		a.tb.Fatalf("node: unknown relay dialer first frame %q", spec.FirstFrame)
+	}
 	relay, err := relayaddr.Canonical(spec.Relay)
 	if err != nil {
 		a.tb.Fatalf("node: relay dialer address %q: %v", spec.Relay, err)
 	}
-	identity, err := newRelayDialerIdentity()
-	if err != nil {
-		a.tb.Fatalf("node: creating the relay dialer identity: %v", err)
+	var (
+		identity  *relayDialerIdentity
+		cert      tls.Certificate
+		custom    bool
+		certError error
+	)
+	if len(spec.KeyPEM) > 0 || len(spec.CertPEM) > 0 {
+		custom = true
+		identity, cert, certError = newRelayDialerIdentityFromPEM(spec.KeyPEM, spec.CertPEM)
+	} else {
+		identity, certError = newRelayDialerIdentity()
+	}
+	if certError != nil {
+		a.tb.Fatalf("node: creating the relay dialer identity: %v", certError)
 	}
 	name := spec.Name
 	if name == "" {
@@ -235,11 +273,14 @@ func (a *Agent) newRelayDialer(spec RelayDialerSpec) *relayDialer {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	d := &relayDialer{
-		spec:   spec,
-		client: client,
-		ctx:    ctx,
-		cancel: cancel,
-		conns:  map[net.Conn]struct{}{},
+		spec:       spec,
+		client:     client,
+		ctx:        ctx,
+		cancel:     cancel,
+		conns:      map[net.Conn]struct{}{},
+		customCert: custom,
+		cert:       cert,
+		identityFP: fmt.Sprintf("%x", identity.fingerprint),
 	}
 	d.spec.Relay = relay
 	return d
@@ -371,7 +412,11 @@ func (d *relayDialer) runHello() {
 	ctx, cancel := context.WithTimeout(d.ctx, timeout)
 	defer cancel()
 
-	conn, err := d.client.Dial(ctx, d.spec.Relay, d.spec.ID, relayclient.PurposeLink)
+	purpose := relayclient.PurposeLink
+	if d.spec.Purpose == "file" {
+		purpose = relayclient.PurposeFile
+	}
+	conn, err := d.client.Dial(ctx, d.spec.Relay, d.spec.ID, purpose)
 	if err != nil {
 		d.finish("", "", err.Error())
 		return
@@ -380,7 +425,20 @@ func (d *relayDialer) runHello() {
 	d.track(conn)
 	defer d.untrack(conn)
 
-	reason, fingerprint, err := linkHelloOver(ctx, conn)
+	firstFrame := d.spec.FirstFrame
+	if firstFrame == "" {
+		firstFrame = "hello"
+	}
+	if !d.customCert && purpose == relayclient.PurposeLink && firstFrame == "hello" {
+		reason, fingerprint, err := linkHelloOver(ctx, conn)
+		if err != nil {
+			d.finish("", fingerprint, err.Error())
+			return
+		}
+		d.finish(reason.String(), fingerprint, "")
+		return
+	}
+	reason, fingerprint, err := linkCustomFrameOver(ctx, conn, d.cert, firstFrame, d.spec.OfferID)
 	if err != nil {
 		d.finish("", fingerprint, err.Error())
 		return
@@ -464,6 +522,50 @@ func (d *relayDialer) Close() {
 	}
 	d.client.Close()
 	d.wg.Wait()
+}
+
+// newRelayDialerIdentityFromPEM loads an Ed25519 identity key and its TLS
+// certificate in PEM form.
+func newRelayDialerIdentityFromPEM(keyPEM, certPEM []byte) (*relayDialerIdentity, tls.Certificate, error) {
+	if len(keyPEM) == 0 || len(certPEM) == 0 {
+		return nil, tls.Certificate{}, fmt.Errorf("both the key and the certificate are required")
+	}
+	keyBlock, rest := pem.Decode(keyPEM)
+	if keyBlock == nil || keyBlock.Type != "PRIVATE KEY" || len(rest) != 0 {
+		return nil, tls.Certificate{}, fmt.Errorf("the key is not a PKCS#8 PRIVATE KEY PEM block")
+	}
+	key, err := x509.ParsePKCS8PrivateKey(keyBlock.Bytes)
+	if err != nil {
+		return nil, tls.Certificate{}, fmt.Errorf("parsing the private key: %w", err)
+	}
+	priv, ok := key.(ed25519.PrivateKey)
+	if !ok {
+		return nil, tls.Certificate{}, fmt.Errorf("the private key is %T, not Ed25519", key)
+	}
+	certBlock, rest := pem.Decode(certPEM)
+	if certBlock == nil || certBlock.Type != "CERTIFICATE" || len(rest) != 0 {
+		return nil, tls.Certificate{}, fmt.Errorf("the certificate is not a CERTIFICATE PEM block")
+	}
+	leaf, err := x509.ParseCertificate(certBlock.Bytes)
+	if err != nil {
+		return nil, tls.Certificate{}, fmt.Errorf("parsing the certificate: %w", err)
+	}
+	pub, ok := leaf.PublicKey.(ed25519.PublicKey)
+	if !ok {
+		return nil, tls.Certificate{}, fmt.Errorf("the certificate key is %T, not Ed25519", leaf.PublicKey)
+	}
+	if !pub.Equal(priv.Public()) {
+		return nil, tls.Certificate{}, fmt.Errorf("the certificate does not match the private key")
+	}
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		return nil, tls.Certificate{}, fmt.Errorf("encoding the public key: %w", err)
+	}
+	return &relayDialerIdentity{
+		publicKey:   pub,
+		privateKey:  priv,
+		fingerprint: sha256.Sum256(der),
+	}, tls.Certificate{Certificate: [][]byte{certBlock.Bytes}, PrivateKey: priv, Leaf: leaf}, nil
 }
 
 // relayDialerSettings is the client settings of one dialer entry.

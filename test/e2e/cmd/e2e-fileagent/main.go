@@ -5,8 +5,10 @@
 // one JSON object per line on stdin and events go out as one JSON object per
 // line on stdout.
 //
-// Connection: the --socket flag names the Broker local socket. Without it the
-// program selects the Broker the way any local client does.
+// Connection: the --socket flag names the Broker local socket, and --system
+// marks it a system Broker (without --socket it selects /run/peers/broker.sock
+// as the system socket). Without either the program selects the Broker the way
+// any local client does.
 //
 // Commands:
 //
@@ -15,10 +17,15 @@
 //	join_topic {agent, topic}: joins a topic, emitting joined.
 //	offer {agent, to, file_name, size, sha256, delivery?, media_type?, path?,
 //	  real_path?, path_type?, mode?, owner_uid?, owner_name?, modified?, note?,
-//	  expires_in_ms?, source?, data_base64?, data?, plan?, options?}: sends a
-//	  file offer with a canonical message id, emitting offer_sent. For a
-//	  channel offer the agent draws its X25519 key pair and offers its public
-//	  key. The sending plan starts when the receiver's accept delivery arrives.
+//	  expires_in_ms?, source?, data_base64?, data?, path_bytes?,
+//	  real_path_bytes?, name_bytes?, key_base64?, raw?, omit_owner?, plan?,
+//	  options?}: sends a file offer with a canonical message id, emitting
+//	  offer_sent. For a channel offer the agent draws its X25519 key pair and
+//	  offers its public key. With raw true the offer carries the given values
+//	  verbatim, without filling empty or zero members, and key_base64 supplies
+//	  the channel key bytes instead of drawing a key; omit_owner leaves the
+//	  owner absent. The sending plan starts when the receiver's accept
+//	  delivery arrives.
 //	offer_batch {agent, to, count, ...same offer fields...}: sends count
 //	  offers with fresh ids, emitting offers_sent with the ids, made and failed
 //	  counts and the failures.
@@ -29,8 +36,13 @@
 //	decline {agent, offer_id, reason?, note?}: sends a decline, emitting
 //	  decline_sent.
 //	request_policy {agent}: calls GetFilePolicy, emitting file_policy.
-//	report_event {agent, kind, offer_id?, detail?}: calls ReportFileEvent,
-//	  emitting event_reported.
+//	report_event {agent, kind, offer_id?, detail?, report_agent_id?}: calls
+//	  ReportFileEvent, emitting event_reported. report_agent_id overrides the
+//	  agent id the report names.
+//	open_transfer {agent, offer_id, peer}: opens a Transfer stream for offer_id
+//	  to peer and reports open_transfer_result, closing the stream at once.
+//	release {agent, offer_id}: releases a sending plan paused before its extra
+//	  block, emitting plan_released.
 //
 // Sending plans (offer field "plan", options under "options"):
 //
@@ -38,15 +50,21 @@
 //	wrong_token_inline: sends the inline content with a token that is not the
 //	  receiver's.
 //	inline_plus_one, inline_minus_one, inline_bad_digest: sends one byte more,
-//	  one byte fewer, or the offered size with one byte changed.
+//	  one fewer, or the offered size with one byte changed inline.
 //	channel_honest: opens a Transfer stream, exchanges Start and Ready, sends
 //	  the file in 64 KiB blocks, then End, and waits for the result.
+//	corrupt_sealed_data: opens a channel connection and sends one Data record
+//	  whose sealed ciphertext has one byte flipped.
+//	one_byte_more, one_byte_fewer, another_digest: sends channel content one
+//	  byte more or fewer than offered, or the offered size with one byte
+//	  changed.
 //	wrong_token_connection: starts a connection presenting a wrong token.
 //	start_other_offer {other_offer_id}: starts its accepted offer's connection
 //	  naming other_offer_id with a wrong token.
 //	pieces_of_one, empty_piece: sends one piece of one byte or an empty piece.
 //	one_past_size: sends valid pieces covering the offered size and then one
-//	  more block at offset size.
+//	  more block at offset size; pause_before_extra waits for the full-size Ack
+//	  and a release command before the extra block.
 //	stall_1mib: sends 1 MiB and keeps the connection open without sending more.
 //	rate_8kib: sends one 64 KiB block every 8 seconds (8 KiB/s).
 //	pieces_64k_every_8s: sends 64 KiB blocks every 8 seconds, reporting each
@@ -58,7 +76,8 @@
 //	  20 seconds without sending more.
 //	idle_after_start: exchanges Start and Ready and then sends nothing.
 //	record_incoming {duration_ms?}: exchanges Start and Ready and records how
-//	  many bytes arrive from the receiving side in each second.
+//	  many bytes arrive from the receiving side in each second; a stream that
+//	  ends before the duration fails connection_lost.
 //
 // Receiving plans (accept field "plan"):
 //
@@ -76,16 +95,17 @@
 //	drop_reopen_20s: takes 1 MiB, acknowledges it, then drops and reopens every
 //	  20 seconds without verifying more.
 //	write_fast {duration_ms?}: exchanges Start and Ready, then sends records
-//	  toward the sender as fast as it can.
+//	  toward the sender as fast as it can, failing connection_lost if it cannot.
 //	abort_token_text {detail?}: ends the connection with a clear token_rejected
 //	  Abort carrying its own detail text.
 //	idle_after_start: exchanges Start and Ready and then sends nothing.
 //
 // Events: registered, joined, offer, offer_sent, offers_sent, accept_sent,
 // accepted, decline_sent, declined, content, result, result_sent, file_policy,
-// event_reported, stream_opened, stream_ended, ready, piece_sent, ack,
-// plan_done, error. Timing events carry at_ms, milliseconds since the process
-// started.
+// event_reported, stream_opened, stream_ended, ready, piece_sent, data_sent,
+// ack, plan_paused, plan_released, plan_waiting, plan_done, error. Timing events carry at_ms,
+// milliseconds since the process started, and at_unix_ms, the wall clock in
+// milliseconds when the event was emitted.
 package main
 
 import (
@@ -126,6 +146,9 @@ func newEmitter(w io.Writer) *emitter {
 }
 
 func (e *emitter) emit(ev event) {
+	if ev.AtMs != 0 && ev.AtUnixMs == 0 {
+		ev.AtUnixMs = time.Now().UnixMilli()
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	_ = e.enc.Encode(ev)
@@ -142,6 +165,7 @@ type event struct {
 	OfferID       string `json:"offer_id,omitempty"`
 	Plan          string `json:"plan,omitempty"`
 	AtMs          int64  `json:"at_ms,omitempty"`
+	AtUnixMs      int64  `json:"at_unix_ms,omitempty"`
 	OK            bool   `json:"ok"`
 	Code          string `json:"code,omitempty"`
 	Message       string `json:"message,omitempty"`
@@ -225,27 +249,35 @@ type command struct {
 	Plan        string         `json:"plan"`
 	Options     map[string]any `json:"options"`
 
-	FileName    string `json:"file_name"`
-	Path        string `json:"path"`
-	RealPath    string `json:"real_path"`
-	PathType    string `json:"path_type"`
-	Size        uint64 `json:"size"`
-	SHA256      string `json:"sha256"`
-	Mode        uint32 `json:"mode"`
-	OwnerUID    uint32 `json:"owner_uid"`
-	OwnerName   string `json:"owner_name"`
-	Modified    string `json:"modified"`
-	Delivery    string `json:"delivery"`
-	MediaType   string `json:"media_type"`
-	Note        string `json:"note"`
-	ExpiresInMs uint64 `json:"expires_in_ms"`
-	Source      string `json:"source"`
-	DataBase64  string `json:"data_base64"`
-	Data        string `json:"data"`
-	Count       int    `json:"count"`
+	FileName      string `json:"file_name"`
+	Path          string `json:"path"`
+	RealPath      string `json:"real_path"`
+	PathType      string `json:"path_type"`
+	Size          uint64 `json:"size"`
+	SHA256        string `json:"sha256"`
+	Mode          uint32 `json:"mode"`
+	OwnerUID      uint32 `json:"owner_uid"`
+	OwnerName     string `json:"owner_name"`
+	Modified      string `json:"modified"`
+	Delivery      string `json:"delivery"`
+	MediaType     string `json:"media_type"`
+	Note          string `json:"note"`
+	ExpiresInMs   uint64 `json:"expires_in_ms"`
+	Source        string `json:"source"`
+	DataBase64    string `json:"data_base64"`
+	Data          string `json:"data"`
+	PathBytes     string `json:"path_bytes"`
+	RealPathBytes string `json:"real_path_bytes"`
+	NameBytes     string `json:"name_bytes"`
+	KeyBase64     string `json:"key_base64"`
+	Raw           bool   `json:"raw"`
+	OmitOwner     bool   `json:"omit_owner"`
+	Count         int    `json:"count"`
 
 	Kind            string `json:"kind"`
 	Detail          string `json:"detail"`
+	Peer            string `json:"peer"`
+	ReportAgentID   string `json:"report_agent_id"`
 	Outcome         string `json:"outcome"`
 	Reason          string `json:"reason"`
 	Bytes           uint64 `json:"bytes"`
@@ -277,10 +309,19 @@ func optInt(opts map[string]any, key string, def int) int {
 	return def
 }
 
+func optBool(opts map[string]any, key string) bool {
+	if opts == nil {
+		return false
+	}
+	v, _ := opts[key].(bool)
+	return v
+}
+
 // driver holds the connection and the registered agents.
 type driver struct {
 	out    *emitter
 	socket string
+	system bool
 
 	mu     sync.Mutex
 	conn   *localclient.Conn
@@ -291,18 +332,20 @@ type driver struct {
 
 func main() {
 	socket := flag.String("socket", "", "the Broker local socket to use instead of selecting one")
+	system := flag.Bool("system", false, "use the system Broker socket")
 	flag.Parse()
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	d := &driver{
 		out:    newEmitter(os.Stdout),
 		socket: *socket,
+		system: *system,
 		agents: map[string]*agent{},
 		ctx:    ctx,
 		cancel: cancel,
 	}
 	scanner := bufio.NewScanner(os.Stdin)
-	scanner.Buffer(make([]byte, 0, 64<<10), 16<<20)
+	scanner.Buffer(make([]byte, 0, 64<<10), 32<<20)
 	for scanner.Scan() {
 		d.handleLine(scanner.Bytes())
 	}
@@ -348,9 +391,17 @@ func (d *driver) connection() (*localclient.Conn, error) {
 		return d.conn, nil
 	}
 	var connector *localclient.Connector
-	if d.socket != "" {
+	if d.socket != "" || d.system {
+		path := d.socket
+		if path == "" {
+			path = "/run/peers/broker.sock"
+		}
+		kind := localclient.KindUser
+		if d.system {
+			kind = localclient.KindSystem
+		}
 		connector = localclient.NewConnectorWith(localclient.ConnectorOptions{
-			Target: &localclient.Target{Path: d.socket, Kind: localclient.KindUser},
+			Target: &localclient.Target{Path: path, Kind: kind},
 			Caller: "e2e-fileagent",
 		})
 	} else {
@@ -453,6 +504,20 @@ func (d *driver) handle(cmd command) error {
 			return err
 		}
 		a.commandReportEvent(cmd)
+		return nil
+	case "open_transfer":
+		a, err := d.agent(cmd.Agent)
+		if err != nil {
+			return err
+		}
+		a.commandOpenTransfer(cmd)
+		return nil
+	case "release":
+		a, err := d.agent(cmd.Agent)
+		if err != nil {
+			return err
+		}
+		a.commandRelease(cmd)
 		return nil
 	default:
 		return fmt.Errorf("unknown command %q", cmd.Cmd)

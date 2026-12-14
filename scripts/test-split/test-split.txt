@@ -54,6 +54,7 @@ part linux 1 github.com/wangzw/peers/internal/testkit/relaytest  # 15.4s
 part linux 1 github.com/wangzw/peers/pkg/relay  # 14.8s
 part linux 1 github.com/wangzw/peers/scripts/check-tmpdir  # 10.5s
 part linux 1 github.com/wangzw/peers/test/e2e/cmd/e2e-node  # 9.1s
+part linux 1 github.com/wangzw/peers/test/e2e/cmd/e2e-fileagent  # no test files
 part linux 1 github.com/wangzw/peers/internal/inbox  # 7.9s
 part linux 1 github.com/wangzw/peers/internal/runlog  # 7.2s
 part linux 1 github.com/wangzw/peers/internal/directory  # 5.4s
@@ -205,6 +206,7 @@ part macos 2 github.com/wangzw/peers/scripts/check-sdk-artifacts  # 0.0s
 part macos 2 github.com/wangzw/peers/internal/broker/helper  # 13.0s
 part macos 2 github.com/wangzw/peers/internal/directory  # 9.9s
 part macos 2 github.com/wangzw/peers/test/e2e/cmd/e2e-node  # 8.3s
+part macos 2 github.com/wangzw/peers/test/e2e/cmd/e2e-fileagent  # no test files
 part macos 2 github.com/wangzw/peers/scripts/check-test-privilege  # 5.5s
 part macos 2 github.com/wangzw/peers/scripts/gen-sdk-unicode  # 1.0s
 part macos 2 github.com/wangzw/peers/scripts/tempdir-run  # 4.5s

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"hash"
+	"strings"
 	"time"
 
 	"github.com/wangzw/peers/internal/testkit/transfertest"
@@ -233,12 +234,16 @@ func (a *agent) receiveNoStart(ctx context.Context, in *incomingOffer, sm *planS
 		if ctx.Err() != nil {
 			return "failed", "connection_lost"
 		}
+		a.emit(event{Event: "stream_requested", OfferID: in.offerID, Plan: "no_start", OK: true, AtMs: atMs()})
 		stream, path, err := openConn(ctx, a, in.offerID, in.senderUnique)
 		if err != nil {
 			sm.StreamError = streamErrorText(err)
 			a.emit(event{Event: "stream_ended", OfferID: in.offerID, Plan: "no_start", StreamError: sm.StreamError, AtMs: atMs()})
 			if ctx.Err() != nil {
 				return "failed", "connection_lost"
+			}
+			if strings.Contains(sm.StreamError, "peer_unreachable") {
+				continue
 			}
 			return "failed", streamFailureReason(err)
 		}
@@ -377,7 +382,12 @@ func (a *agent) receiveAckUnsent(ctx context.Context, in *incomingOffer, sm *pla
 	defer func() { _ = conn.stream.Close() }()
 	stop := closeOnDone(ctx, conn)
 	defer stop()
-	_ = sendAckBody(conn, in.size+1, sm)
+	// Within the offered size, so only the not-yet-sent rule is broken.
+	ackOffset := uint64(optInt(in.options, "ack_offset", 1))
+	if ackOffset == 0 {
+		ackOffset = 1
+	}
+	_ = sendAckBody(conn, ackOffset, sm)
 	for {
 		if _, err := conn.stream.Recv(); err != nil {
 			sm.StreamError = streamErrorText(err)
@@ -529,17 +539,23 @@ func (a *agent) receiveAckResume0(ctx context.Context, in *incomingOffer, sm *pl
 func (a *agent) receiveDropAfterAck(ctx context.Context, in *incomingOffer, sm *planSummary) (string, string) {
 	var verified uint64
 	limit := uint64(optInt(in.options, "limit_bytes", 1<<20))
-	for i := 0; i < 25; i++ {
-		if ctx.Err() != nil {
-			break
-		}
+	for ctx.Err() == nil {
 		conn, _, err := receiverConnect(ctx, a, in, verified)
 		if err != nil {
 			if ctx.Err() != nil {
 				break
 			}
+			// The sender's resend backoff can outlast one waiting Transfer
+			// stream; open another until the sender gives the transfer up.
 			sm.StreamError = streamErrorText(err)
-			break
+			a.emit(event{Event: "stream_ended", OfferID: in.offerID, Plan: "drop_after_ack_1mib", StreamError: sm.StreamError, AtMs: atMs()})
+			timer := time.NewTimer(50 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+			case <-timer.C:
+			}
+			continue
 		}
 		sm.Connections++
 		startVerified := verified
@@ -745,14 +761,11 @@ func (a *agent) receiveWriteFast(ctx context.Context, in *incomingOffer, sm *pla
 	duration := time.Duration(optInt(in.options, "duration_ms", 5000)) * time.Millisecond
 	deadline := time.Now().Add(duration)
 	payload := make([]byte, 512)
-	for {
-		if ctx.Err() != nil || !time.Now().Before(deadline) {
-			break
-		}
+	for ctx.Err() == nil && time.Now().Before(deadline) {
 		body := &localpb.SealedBody{Body: &localpb.SealedBody_Data{Data: &localpb.TransferData{Offset: 0, Data: payload}}}
 		if err := sendBody(conn, body); err != nil {
 			sm.StreamError = streamErrorText(err)
-			break
+			return "failed", streamFailureReason(err)
 		}
 		sm.Pieces++
 		sm.Bytes += uint64(len(payload))

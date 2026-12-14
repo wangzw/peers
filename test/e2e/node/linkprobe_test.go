@@ -28,6 +28,7 @@ type linkTestServer struct {
 	mu           sync.Mutex
 	fingerprints [][sha256.Size]byte
 	hello        *linkpb.Hello
+	frameKind    uint32
 }
 
 func (s *linkTestServer) Connect(stream grpc.BidiStreamingServer[linkpb.Frame, linkpb.Frame]) error {
@@ -52,13 +53,18 @@ func (s *linkTestServer) Connect(stream grpc.BidiStreamingServer[linkpb.Frame, l
 	if err != nil {
 		return err
 	}
-	hello := &linkpb.Hello{}
-	if err := proto.Unmarshal(frame.GetPayload(), hello); err != nil {
-		return err
-	}
 	s.mu.Lock()
-	s.hello = hello
+	s.frameKind = frame.GetKind()
 	s.mu.Unlock()
+	if frame.GetKind() == linkpb.KindHello {
+		hello := &linkpb.Hello{}
+		if err := proto.Unmarshal(frame.GetPayload(), hello); err != nil {
+			return err
+		}
+		s.mu.Lock()
+		s.hello = hello
+		s.mu.Unlock()
+	}
 
 	payload, err := proto.Marshal(&linkpb.Reject{Reason: s.rejectReason})
 	if err != nil {
@@ -92,6 +98,12 @@ func (s *linkTestServer) helloCopy() *linkpb.Hello {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.hello
+}
+
+func (s *linkTestServer) frameKindRecorded() uint32 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.frameKind
 }
 
 func startLinkTestServer(t *testing.T, srv linkpb.LinkServer) string {

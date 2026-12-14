@@ -118,7 +118,7 @@ func newFixture(t *testing.T) *fixture {
 	}
 	client := localpb.NewLocalClient(cc)
 	sink := &testSink{}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	d := &driver{
 		out:    newEmitter(sink),
 		agents: map[string]*agent{},
@@ -421,7 +421,9 @@ func TestInlineSendPlans(t *testing.T) {
 		offerID, from := offerInline("nothing_after_accept", data, nil)
 		peer.nextDelivery()
 		peer.sendAccept(alpha.unique, offerID, token, nil)
-		time.Sleep(80 * time.Millisecond)
+		f.waitEvent(from, "plan_waiting", func(m map[string]any) bool {
+			return evStr(m, "event") == "plan_waiting" && evStr(m, "offer_id") == offerID
+		})
 		select {
 		case d := <-peer.deliveries:
 			t.Fatalf("peer received delivery %v, want none after the accept", d)
@@ -791,28 +793,6 @@ func offerChannelPlan(t *testing.T, f *fixture, alpha driverBinding, peer *peerA
 	return offerID, from, offer, token, keys
 }
 
-// peerReceiverHandshake opens the peer's Transfer stream for offerID and runs
-// the receiver's Start/Ready exchange.
-func peerReceiverHandshake(t *testing.T, ctx context.Context, f *fixture, peer *peerAgent, alpha driverBinding, offerID string, senderPub, token []byte, keys transfertest.Keys) (*transfertest.Stream, *transfertest.Session) {
-	t.Helper()
-	stream, _, err := transfertest.Open(ctx, f.client, peer.id, offerID, alpha.unique)
-	if err != nil {
-		t.Fatalf("peer Transfer: %v", err)
-	}
-	start, abort, err := readStart(stream)
-	if err != nil || abort != nil {
-		t.Fatalf("readStart: %v abort=%v", err, abort)
-	}
-	_ = start
-	_ = senderPub
-	nonce := make([]byte, 16)
-	// The session needs the Start record itself (it carries the sender nonce).
-	// Re-open the stream read below through receiverReady with the start.
-	// readStart returned it; unused copy above keeps the signature small.
-	_ = nonce
-	return stream, nil
-}
-
 // peerReceiverHandshakeFull reads Start and sends Ready with resume.
 func peerReceiverHandshakeFull(t *testing.T, ctx context.Context, f *fixture, peer *peerAgent, alpha driverBinding, offerID string, senderPub, token []byte, keys transfertest.Keys, resume uint64) (*transfertest.Stream, *transfertest.Session, *localpb.TransferStart) {
 	t.Helper()
@@ -824,10 +804,9 @@ func peerReceiverHandshakeFull(t *testing.T, ctx context.Context, f *fixture, pe
 	if err != nil || abort != nil {
 		t.Fatalf("readStart: %v abort=%v", err, abort)
 	}
-	if !bytes.Equal(start.GetToken(), token) {
-		// The hostile plans present another token; the test still answers with
-		// a receiver Ready so the sender's handshake completes.
-	}
+	// The hostile plans may present another token; the test still answers with a
+	// receiver Ready so the sender's handshake completes.
+	_ = token
 	readyNonce, _ := randomNonce()
 	session, ready, err := receiverReady(keys, senderPub, offerID, start, readyNonce, resume)
 	if err != nil {
@@ -986,6 +965,85 @@ func TestChannelHostileSenderPlans(t *testing.T) {
 			})
 		})
 	}
+
+	for _, tc := range []struct {
+		plan          string
+		size          int
+		wantBodies    int
+		wantEnd       bool
+		wantFirstSize int
+		wantFirstByte byte
+		reason        string
+	}{
+		{"one_byte_more", 65536, 2, false, 65536, 0, "size_mismatch"},
+		{"one_byte_fewer", 65536, 1, true, 65535, 0, "size_mismatch"},
+		{"another_digest", 65536, 1, true, 65536, 0xff, "checksum_mismatch"},
+	} {
+		tc := tc
+		t.Run(tc.plan, func(t *testing.T) {
+			f := newFixture(t)
+			alpha := f.registerDriver("alpha", "alpha")
+			peer := f.registerPeer("beta")
+			offerID, from, offer, token, keys := offerChannelPlan(t, f, alpha, peer, tc.size, tc.plan, nil)
+			ctx, cancel := context.WithCancel(f.ctx)
+			defer cancel()
+			stream, session, _ := peerReceiverHandshakeFull(t, ctx, f, peer, alpha, offerID, offer.GetKey(), token, keys, 0)
+			defer func() { _ = stream.Close() }()
+			var bodies []*localpb.SealedBody
+			var sawEnd bool
+			for len(bodies) < tc.wantBodies || (tc.wantEnd && !sawEnd) {
+				body := peerRecvBody(t, stream, session)
+				switch {
+				case body.GetData() != nil:
+					bodies = append(bodies, body)
+				case body.GetEnd() != nil:
+					sawEnd = true
+				default:
+					t.Fatalf("unexpected body %v", body)
+				}
+			}
+			if tc.wantEnd != sawEnd {
+				t.Fatalf("sawEnd = %v, want %v", sawEnd, tc.wantEnd)
+			}
+			first := bodies[0].GetData()
+			if len(bodies) != tc.wantBodies || len(first.GetData()) != tc.wantFirstSize || first.GetData()[0] != tc.wantFirstByte {
+				t.Fatalf("bodies = %v, first len %d first byte %v, want %d bodies, len %d, first byte %v",
+					len(bodies), len(first.GetData()), first.GetData()[0], tc.wantBodies, tc.wantFirstSize, tc.wantFirstByte)
+			}
+			if tc.plan == "one_byte_more" {
+				extra := bodies[1].GetData()
+				if extra.GetOffset() != 65536 || len(extra.GetData()) != 1 {
+					t.Fatalf("second body = %v, want offset 65536 with 1 byte", extra)
+				}
+			}
+			peer.sendResult(alpha.unique, offerID, "failed", tc.reason, 0, true)
+			f.waitEvent(from, "plan_done", func(m map[string]any) bool {
+				return evStr(m, "event") == "plan_done" && evStr(m, "offer_id") == offerID && evStr(m, "reason") == tc.reason
+			})
+		})
+	}
+
+	t.Run("corrupt_sealed_data", func(t *testing.T) {
+		f := newFixture(t)
+		alpha := f.registerDriver("alpha", "alpha")
+		peer := f.registerPeer("beta")
+		offerID, from, offer, token, keys := offerChannelPlan(t, f, alpha, peer, 65536, "corrupt_sealed_data", nil)
+		ctx, cancel := context.WithCancel(f.ctx)
+		defer cancel()
+		stream, session, _ := peerReceiverHandshakeFull(t, ctx, f, peer, alpha, offerID, offer.GetKey(), token, keys, 0)
+		defer func() { _ = stream.Close() }()
+		raw, err := stream.Recv()
+		if err != nil {
+			t.Fatalf("Recv corrupted record: %v", err)
+		}
+		if _, err := session.Open(raw); err == nil {
+			t.Fatal("the corrupted sealed record authenticated")
+		}
+		peer.sendResult(alpha.unique, offerID, "failed", "checksum_mismatch", 0, true)
+		f.waitEvent(from, "plan_done", func(m map[string]any) bool {
+			return evStr(m, "event") == "plan_done" && evStr(m, "offer_id") == offerID && evStr(m, "reason") == "checksum_mismatch"
+		})
+	})
 
 	t.Run("one_past_size", func(t *testing.T) {
 		f := newFixture(t)
@@ -1327,8 +1385,8 @@ func TestChannelReceivePlans(t *testing.T) {
 		stream, session, _ := peerSenderHandshake(t, ctx, f, peer, alpha, offerID, senderKeys, token, accept.GetKey(), "")
 		defer func() { _ = stream.Close() }()
 		body := peerRecvBody(t, stream, session)
-		if body.GetAck() == nil || body.GetAck().GetOffset() <= 131072 {
-			t.Fatalf("ack = %v, want an offset past the offered size", body)
+		if body.GetAck() == nil || body.GetAck().GetOffset() != 1 || body.GetAck().GetOffset() > 131072 {
+			t.Fatalf("ack = %v, want offset 1 within the offered size", body)
 		}
 		peer.sendResult(alpha.unique, offerID, "failed", "protocol_error", 0, false)
 		f.waitEvent(from, "plan_done", func(m map[string]any) bool {
@@ -1640,6 +1698,23 @@ func TestChannelReceivePlans(t *testing.T) {
 	})
 }
 
+// TestRecordIncomingEarlyEnd checks that record_incoming fails connection_lost
+// when the receiving side's stream ends before its recording duration.
+func TestRecordIncomingEarlyEnd(t *testing.T) {
+	f := newFixture(t)
+	alpha := f.registerDriver("alpha", "alpha")
+	peer := f.registerPeer("beta")
+	offerID, from, offer, token, keys := offerChannelPlan(t, f, alpha, peer, 1<<20, "record_incoming", map[string]any{"duration_ms": 5000})
+	ctx, cancel := context.WithCancel(f.ctx)
+	defer cancel()
+	stream, _, _ := peerReceiverHandshakeFull(t, ctx, f, peer, alpha, offerID, offer.GetKey(), token, keys, 0)
+	_ = stream.Close()
+	f.waitEvent(from, "record_incoming plan_done", func(m map[string]any) bool {
+		return evStr(m, "event") == "plan_done" && evStr(m, "offer_id") == offerID &&
+			evStr(m, "plan") == "record_incoming" && evStr(m, "reason") == "connection_lost"
+	})
+}
+
 // TestWriteFastAndRecordIncoming pairs the write_fast receiving plan with the
 // record_incoming sending plan between two e2e-fileagent agents.
 func TestWriteFastAndRecordIncoming(t *testing.T) {
@@ -1664,7 +1739,7 @@ func TestWriteFastAndRecordIncoming(t *testing.T) {
 	acceptFrom := f.sink.mark()
 	if err := f.d.handle(command{
 		Cmd: "accept", Agent: "beta", OfferID: offerID, Plan: "write_fast",
-		Options: map[string]any{"duration_ms": 300},
+		Options: map[string]any{"duration_ms": 1000},
 	}); err != nil {
 		t.Fatalf("accept: %v", err)
 	}
@@ -1681,5 +1756,35 @@ func TestWriteFastAndRecordIncoming(t *testing.T) {
 	}
 	f.waitEvent(from, "write_fast plan_done", func(m map[string]any) bool {
 		return evStr(m, "event") == "plan_done" && evStr(m, "offer_id") == offerID && evStr(m, "plan") == "write_fast"
+	})
+}
+
+// TestWaitResultEventsDrainsLateAck checks that a result cancelling a plan
+// waits for the sender reader to stop and handles an acknowledgement the
+// reader just read, instead of returning before it is queued.
+func TestWaitResultEventsDrainsLateAck(t *testing.T) {
+	f := newFixture(t)
+	alpha := &agent{key: "alpha", d: f.d}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cancel()
+	o := &outgoingOffer{offerID: "late-ack-offer", result: &resultInfo{Outcome: "completed"}}
+	sm := &planSummary{}
+	events := make(chan senderReaderEvent)
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		events <- senderReaderEvent{ack: 4096}
+		close(events)
+	}()
+	from := f.sink.mark()
+	outcome, reason := alpha.waitResultEvents(ctx, o, "late_ack", sm, events, testBound)
+	if outcome != "" || reason != "" {
+		t.Fatalf("waitResultEvents = %q, %q; want empty outcome and reason", outcome, reason)
+	}
+	if sm.Acks != 1 || sm.LastAck != 4096 {
+		t.Fatalf("acknowledgements = %d, last %d; want 1 and 4096", sm.Acks, sm.LastAck)
+	}
+	f.waitEvent(from, "ack event", func(m map[string]any) bool {
+		return evStr(m, "event") == "ack" && evStr(m, "offer_id") == o.offerID && evNum(m, "offset") == 4096
 	})
 }

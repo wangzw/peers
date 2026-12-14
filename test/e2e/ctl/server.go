@@ -838,15 +838,20 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 			return nil, err
 		}
 		if err := h.agent.StartRelayDialer(node.RelayDialerSpec{
-			Relay:    req.Relay,
-			Name:     req.Name,
-			APIKey:   req.APIKey,
-			ID:       req.ID,
-			Mode:     req.Mode,
-			Hold:     req.Hold,
-			Timeout:  time.Duration(req.TimeoutMS) * time.Millisecond,
-			NoRedial: req.NoRedial,
-			Stagger:  time.Duration(req.StaggerMS) * time.Millisecond,
+			Relay:      req.Relay,
+			Name:       req.Name,
+			APIKey:     req.APIKey,
+			ID:         req.ID,
+			Mode:       req.Mode,
+			Hold:       req.Hold,
+			Timeout:    time.Duration(req.TimeoutMS) * time.Millisecond,
+			NoRedial:   req.NoRedial,
+			Stagger:    time.Duration(req.StaggerMS) * time.Millisecond,
+			KeyPEM:     req.KeyPEM,
+			CertPEM:    req.CertPEM,
+			Purpose:    req.Purpose,
+			FirstFrame: req.FirstFrame,
+			OfferID:    req.OfferID,
 		}); err != nil {
 			return nil, err
 		}
