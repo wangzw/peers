@@ -4,12 +4,14 @@ import (
 	"context"
 	"fmt"
 	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/internal/pairing"
 	"github.com/wangzw/peers/pkg/peers/localpb"
 	"google.golang.org/protobuf/encoding/prototext"
 	"google.golang.org/protobuf/proto"
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestGetConfigAll checks that an empty key returns every entry in key order
@@ -553,5 +555,126 @@ func TestSetConfigLowPortDenied(t *testing.T) {
 	}
 	if len(tb.cfg.setCalls) != 1 {
 		t.Errorf("Set calls = %d, want 1", len(tb.cfg.setCalls))
+	}
+}
+
+// TestSetConfigAcceptFromResolved checks that set_config stores files.accept_from
+// in its resolved form, with full fingerprints and full agent IDs.
+func TestSetConfigAcceptFromResolved(t *testing.T) {
+	self := mustFP(t, strings.Repeat("a", 64))
+	peer := mustFP(t, strings.Repeat("b", 64))
+	tb := newTestBroker(t, func(d *Deps) {
+		d.Pairing = &fingerprintPairing{
+			fakePairing: &fakePairing{peers: []pairing.Peer{peerRef("hostB", peer)}},
+			fingerprint: self,
+		}
+	})
+	tb.cfg.setValue("files.accept_from", config.Value{Kind: config.KindStringList, Strings: []string{"*"}})
+	memberID := "123456" + strings.Repeat("c", 58)
+	tb.topics.mu.Lock()
+	tb.topics.remote[[32]byte(peer)] = []Member{{Name: "bob", Ref: "123456", ID: memberID}}
+	tb.topics.mu.Unlock()
+
+	ctx := auditCallerContext(uint32(os.Geteuid()), "alice")
+	set := func(value string) {
+		t.Helper()
+		if _, err := tb.b.SetConfig(ctx, &localpb.SetConfigRequest{Key: "files.accept_from", Value: value}); err != nil {
+			t.Fatalf("SetConfig(%q): %v", value, err)
+		}
+	}
+	stored := func() []string {
+		t.Helper()
+		resp, err := tb.b.GetConfig(ctx, &localpb.GetConfigRequest{Key: "files.accept_from"})
+		if err != nil {
+			t.Fatalf("GetConfig: %v", err)
+		}
+		return resp.GetEntries()[0].GetValue().GetStringListValue().GetValues()
+	}
+
+	set("['*@" + peer.String()[:12] + "']")
+	if got, want := stored(), []string{"*@" + peer.String()}; len(got) != 1 || got[0] != want[0] {
+		t.Errorf("stored = %v, want %v", got, want)
+	}
+
+	set("['bob [123456]@" + peer.String()[:12] + "']")
+	want := "bob [" + memberID + "]@" + peer.String()
+	if got := stored(); len(got) != 1 || got[0] != want {
+		t.Errorf("stored = %v, want [%s]", got, want)
+	}
+}
+
+// TestSetConfigAcceptFromRefused checks that an entry that resolves to no Broker
+// or agent, or to several, refuses the call with invalid_argument naming it and
+// changes nothing.
+func TestSetConfigAcceptFromRefused(t *testing.T) {
+	self := mustFP(t, strings.Repeat("a", 64))
+	sharedA := mustFP(t, "6e604bee"+strings.Repeat("1", 56))
+	sharedB := mustFP(t, "6e604bee"+strings.Repeat("2", 56))
+	tb := newTestBroker(t, func(d *Deps) {
+		d.Pairing = &fingerprintPairing{
+			fakePairing: &fakePairing{peers: []pairing.Peer{
+				peerRef("hostB", sharedA),
+				peerRef("hostC", sharedB),
+			}},
+			fingerprint: self,
+		}
+	})
+	tb.cfg.setValue("files.accept_from", config.Value{Kind: config.KindStringList, Strings: []string{"*"}})
+	setCalls := len(tb.cfg.setCalls)
+
+	cases := []struct {
+		name  string
+		value string
+		want  string
+	}{
+		{"ambiguous prefix", "['*@6e604bee']", `files.accept_from entry "*@6e604bee" names more than one Broker; give a longer fingerprint prefix`},
+		{"unknown Broker", "['*@ffff']", `files.accept_from entry "*@ffff" names no Broker this Broker knows`},
+		{"unknown agent", "['ghost@" + self.String()[:12] + "']", `files.accept_from entry "ghost@` + self.String()[:12] + `" names no agent of Broker hostA`},
+	}
+	ctx := auditCallerContext(uint32(os.Geteuid()), "alice")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := tb.b.SetConfig(ctx, &localpb.SetConfigRequest{Key: "files.accept_from", Value: tc.value})
+			detail := errorDetailOf(t, err)
+			if detail.GetCode() != localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT {
+				t.Errorf("code = %v, want INVALID_ARGUMENT", detail.GetCode())
+			}
+			if detail.GetMessage() != tc.want {
+				t.Errorf("message = %q, want %q", detail.GetMessage(), tc.want)
+			}
+		})
+	}
+	if len(tb.cfg.setCalls) != setCalls {
+		t.Errorf("Set calls = %d, want the %d before, so a refused list changed nothing", len(tb.cfg.setCalls), setCalls)
+	}
+	if got := tb.cfg.values["files.accept_from"].Strings; len(got) != 1 || got[0] != "*" {
+		t.Errorf("stored value = %v, want the unchanged *", got)
+	}
+}
+
+// TestSetConfigOtherFilesKeys checks that the other files.* keys pass through
+// set_config with no check beyond the permission the interceptor applies.
+func TestSetConfigOtherFilesKeys(t *testing.T) {
+	tb := newTestBroker(t)
+	values := map[string]config.Value{
+		"files.receive_dir":       {Kind: config.KindString, String: "/home/ana/inbox"},
+		"files.receive_quota_mib": {Kind: config.KindInt, Int: 2048},
+		"files.offer_lifetime":    {Kind: config.KindDuration, Duration: 10 * time.Minute},
+	}
+	for key, value := range values {
+		tb.cfg.setValue(key, value)
+	}
+	ctx := auditCallerContext(uint32(os.Geteuid()), "alice")
+	cases := map[string]string{
+		"files.receive_dir":       "/home/ana/inbox",
+		"files.receive_quota_mib": "2048",
+		"files.offer_lifetime":    "10m",
+	}
+	for key, text := range cases {
+		t.Run(key, func(t *testing.T) {
+			if _, err := tb.b.SetConfig(ctx, &localpb.SetConfigRequest{Key: key, Value: text}); err != nil {
+				t.Fatalf("SetConfig(%s): %v", key, err)
+			}
+		})
 	}
 }
