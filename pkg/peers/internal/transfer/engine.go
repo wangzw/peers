@@ -2,6 +2,7 @@ package transfer
 
 import (
 	"context"
+	"crypto/ecdh"
 	"crypto/rand"
 	"encoding/hex"
 	"log/slog"
@@ -142,6 +143,34 @@ type entry struct {
 	// token is the receive token: issued on the incoming side, received in the
 	// accept on the outgoing side.
 	token []byte
+	// privateKey is this side's ephemeral X25519 key of a channel transfer.
+	privateKey *ecdh.PrivateKey
+	// secret is the shared secret of the key agreement, nil before an accept or
+	// a Start supplies the other side's key.
+	secret []byte
+	// session is the sealing state of the current connection, nil between
+	// connections.
+	session *sealSession
+	// conn is the open Transfer stream of a channel transfer.
+	conn *channelConn
+	// acked is the highest offset the receiver acknowledged on the sender.
+	acked uint64
+	// sentEnd is the end of the highest Data record the sender sent.
+	sentEnd uint64
+	// verified is the receiver's verified offset, readable without opMu so the
+	// Ack timer never skips a rise.
+	verified uint64
+	// dataSent is the file data the sender sent in all, across connections.
+	dataSent uint64
+	// resumes counts the connection restarts the sender counted.
+	resumes int
+	// starts counts the Start records the sender sent.
+	starts int
+	// awaitingResult is true once the sender read Done and waits for the result.
+	awaitingResult bool
+	// lifeDone is closed when the transfer reaches a terminal state, so a
+	// channel goroutine waiting out a backoff wakes instead of sleeping on.
+	lifeDone chan struct{}
 	// The message ids of the file messages this transfer sent, kept so that a
 	// resend keeps the same id. A message not yet sent has an empty id.
 	offerMsgID   string
@@ -157,6 +186,8 @@ type entry struct {
 	expires time.Time
 	// resumeWindow is the policy's files.resume_window for this transfer.
 	resumeWindow time.Duration
+	// stallTimeout is the policy's files.stall_timeout for this transfer.
+	stallTimeout time.Duration
 	// progress is the time of the last verified progress, or of the accept
 	// before any; it anchors the resume window.
 	progress time.Time
@@ -164,6 +195,10 @@ type entry struct {
 	offerTimer timer
 	// resumeTimer is the timer of the resume window; nil when not armed.
 	resumeTimer timer
+	// totalTimer is the timer of an accepted transfer's total lifetime.
+	totalTimer timer
+	// channelTimer is the wait before a channel transfer reopens its stream.
+	channelTimer timer
 	// resendTimers are the armed retries of this transfer's file messages.
 	resendTimers []*resendTimer
 
@@ -585,8 +620,15 @@ func (e *Engine) transitionLocked(ent *entry, state State, kind EventKind) {
 			ent.ended = e.clock.now()
 		}
 		e.stopTimersLocked(ent)
-		// The inline content is kept only until the transfer ends.
+		e.endChannelConnLocked(ent)
+		// The keys and the inline content live only while the transfer does.
+		ent.privateKey = nil
+		ent.secret = nil
 		ent.contentMsg = nil
+		if ent.lifeDone != nil {
+			close(ent.lifeDone)
+			ent.lifeDone = nil
+		}
 	}
 	if kind != 0 {
 		e.enqueueReport(e.eventLocked(ent, kind))

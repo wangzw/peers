@@ -2,6 +2,7 @@ package transfer
 
 import (
 	"context"
+	"crypto/ecdh"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -19,10 +20,6 @@ import (
 
 // errEngineClosed reports a call made after the engine closed.
 var errEngineClosed = errors.New("transfer: the engine is closed")
-
-// channelUnavailableText is the refusal of a file larger than InlineMax while
-// only inline delivery is offered.
-const channelUnavailableText = "channel delivery is not available yet"
 
 // SendFile checks and opens path, returns the transfer in hashing, and hashes
 // and sends the offer in the background.
@@ -46,10 +43,6 @@ func (e *Engine) SendFile(ctx context.Context, to, path string, o Options) (Offe
 	if err != nil {
 		return Offer{}, err
 	}
-	if src.delivery != deliveryInline {
-		_ = src.Close()
-		return Offer{}, &Error{Code: "invalid_argument", Text: channelUnavailableText}
-	}
 
 	e.mu.Lock()
 	if e.closed {
@@ -69,6 +62,7 @@ func (e *Engine) SendFile(ctx context.Context, to, path string, o Options) (Offe
 		delivery:     delivery,
 		state:        StateHashing,
 		resumeWindow: policy.ResumeWindow,
+		stallTimeout: policy.StallTimeout,
 	}
 	e.addLocked(ent)
 	// Add while the table lock is held and the engine is open, so Close cannot
@@ -118,21 +112,36 @@ func (e *Engine) sendOffer(ent *entry, policy Policy) {
 		ent.opMu.Unlock()
 		return
 	}
+	openDelivery := src.delivery
 	err := src.Hash(e.ctx)
+	if err == nil && src.delivery != openDelivery {
+		// The file grew past the inline limit between its open and its hash, so
+		// the delivery chosen at open no longer matches its content.
+		err = ErrSourceChanged
+	}
 	delivery := src.delivery
 	size := int64(src.size)
 	var offer *localpb.FileOffer
 	var inline []byte
-	if err == nil && delivery == deliveryInline {
+	var priv *ecdh.PrivateKey
+	if err == nil {
 		offer = src.Offer()
 		offer.ExpiresInMs = uint64(policy.OfferLifetime.Milliseconds())
-		inline = src.Inline()
+		if delivery == deliveryInline {
+			inline = src.Inline()
+		} else {
+			var pub []byte
+			priv, pub, err = newEphemeralKey()
+			if err == nil {
+				offer.Key = pub
+			}
+		}
 	}
 	ent.opMu.Unlock()
 
-	if err != nil || delivery != deliveryInline {
-		// A file that grew past the inline limit between open and hash changed;
-		// no channel offer without a key is sent.
+	if err != nil {
+		// A hash that differs from the one the descriptor promised, or a file
+		// that grew past the inline limit, is a changed source.
 		e.mu.Lock()
 		if !e.closed && ent.state == StateHashing {
 			e.failLocked(ent, "source_changed", KindFailed)
@@ -150,6 +159,7 @@ func (e *Engine) sendOffer(ent *entry, policy Policy) {
 	ent.sha256 = offer.GetSha256()
 	ent.size = size
 	ent.inline = inline
+	ent.privateKey = priv
 	// The offer's lifetime counts from its first send, not from SendFile.
 	ent.expires = e.clock.now().Add(policy.OfferLifetime)
 	e.armOfferBoundLocked(ent)
@@ -416,10 +426,6 @@ func (e *Engine) handleOffer(ev *localpb.Delivery) func() {
 		return e.declineFunc(peer, offerID, "sender_not_allowed", "", expires)
 	}
 	offer := fm.GetOffer()
-	if offer.GetDelivery() != deliveryInline {
-		return e.declineFunc(peer, offerID, "not_supported", "", expires)
-	}
-
 	dir, derr := OpenReceiveDir(policy, e.cfg.WorkDir, false,
 		func(kind localpb.AuditEventKind, detail string) { e.reportEvent(local, agentID, kind, "", detail) })
 	if derr != nil {
@@ -446,18 +452,20 @@ func (e *Engine) handleOffer(ev *localpb.Delivery) func() {
 	}
 
 	ent := &entry{
-		offerID:   offerID,
-		peer:      peer,
-		incoming:  true,
-		name:      offer.GetName(),
-		offer:     offer,
-		size:      int64(offer.GetSize()),
-		sha256:    offer.GetSha256(),
-		delivery:  offer.GetDelivery(),
-		state:     StateOffered,
-		expires:   expires,
-		srcInfo:   sourceInfoFromOffer(offer, peer, expires),
-		localInfo: &LocalInfo{ReceiveDir: dirPath},
+		offerID:      offerID,
+		peer:         peer,
+		incoming:     true,
+		name:         offer.GetName(),
+		offer:        offer,
+		size:         int64(offer.GetSize()),
+		sha256:       offer.GetSha256(),
+		delivery:     offer.GetDelivery(),
+		state:        StateOffered,
+		expires:      expires,
+		srcInfo:      sourceInfoFromOffer(offer, peer, expires),
+		localInfo:    &LocalInfo{ReceiveDir: dirPath},
+		resumeWindow: policy.ResumeWindow,
+		stallTimeout: policy.StallTimeout,
 	}
 	e.mu.Lock()
 	if e.closed {
@@ -499,7 +507,35 @@ func (e *Engine) handleAccept(ev *localpb.Delivery) func() {
 		e.mu.Unlock()
 		return nil
 	}
-	ent.token = ev.File.GetAccept().GetToken()
+	accept := ev.File.GetAccept()
+	ent.token = accept.GetToken()
+	if ent.delivery == deliveryChannel {
+		var secret []byte
+		var keyErr error
+		if ent.privateKey != nil {
+			secret, keyErr = agreeSecret(ent.privateKey, accept.GetKey())
+		} else {
+			keyErr = errBadKey
+		}
+		if keyErr != nil {
+			e.failLocked(ent, "protocol_error", KindFailed)
+			msgID := randomUUID()
+			ent.resultMsgID = msgID
+			peer, offerID := ent.peer, ent.offerID
+			e.mu.Unlock()
+			return func() {
+				e.sendResult(ent, peer, offerID, "failed", "protocol_error", 0, false, msgID)
+				e.cleanupSource(ent)
+			}
+		}
+		ent.secret = secret
+		e.stopOfferBoundLocked(ent)
+		e.markProgressLocked(ent)
+		e.armTotalBoundLocked(ent)
+		e.transitionLocked(ent, StateAccepted, KindAccepted)
+		e.mu.Unlock()
+		return func() { e.startChannelSend(ent) }
+	}
 	e.stopOfferBoundLocked(ent)
 	e.markProgressLocked(ent)
 	e.transitionLocked(ent, StateAccepted, KindAccepted)
@@ -621,7 +657,6 @@ func (e *Engine) AcceptFile(ctx context.Context, offerID string) (string, error)
 		release()
 		return "", &Error{Code: "invalid_argument", Text: "cannot issue receive token: " + rndErr.Error()}
 	}
-
 	e.mu.Lock()
 	if e.closed || ent.state != StateOffered {
 		state := ent.state
@@ -642,6 +677,7 @@ func (e *Engine) AcceptFile(ctx context.Context, offerID string) (string, error)
 	ent.resumeWindow = policy.ResumeWindow
 	e.stopOfferBoundLocked(ent)
 	e.markProgressLocked(ent)
+	e.armTotalBoundLocked(ent)
 	e.transitionLocked(ent, StateAccepted, 0)
 	e.mu.Unlock()
 
