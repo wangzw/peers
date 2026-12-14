@@ -259,6 +259,7 @@ func (c *registrationController) openRegistration(id identity) {
 	c.regName = id.name
 	c.regStatus = identityStatus(id)
 	topics := append([]peers.Topic(nil), c.membership...)
+	stopCtx := c.stopCtx
 	c.mu.Unlock()
 
 	c.st.Update(func(st *Status) { *st = Status{Phase: PhaseStarting} })
@@ -274,10 +275,11 @@ func (c *registrationController) openRegistration(id identity) {
 		InboxSocketPath: id.inboxSocketPath,
 		Status:          peersRegistrationStatus(id.status),
 		Topics:          topics,
+		FileNoticeTools: "accept_file and decline_file",
 		OnRegistered:    c.onComplete,
 		OnMembership:    c.setMembership,
 	}
-	h := &registrationHandler{writer: writer, ctrl: c}
+	h := &registrationHandler{writer: writer, ctrl: c, ctx: stopCtx}
 	opts.OnState = h.onState
 	reg, err := c.client.Register(opts, h)
 	if err != nil {
@@ -311,7 +313,7 @@ func (c *registrationController) openRegistration(id identity) {
 	// defaults it recorded now. They stay pending until a join succeeds, so a
 	// completion that arrives while this join runs still finds them.
 	pending := append([]string(nil), c.pending...)
-	stopCtx := c.stopCtx
+	stopCtx = c.stopCtx
 	c.mu.Unlock()
 
 	h.setRegistration(reg)
@@ -757,6 +759,18 @@ func (c *registrationController) Client(ctx context.Context) (localpb.LocalClien
 	return c.onDemand.client(ctx)
 }
 
+// FileAgent returns the agent this registration holds for the file tools, or
+// nil while no registration is open.
+func (c *registrationController) FileAgent() fileAgent {
+	c.mu.Lock()
+	reg := c.reg
+	c.mu.Unlock()
+	if reg == nil {
+		return nil
+	}
+	return reg
+}
+
 func (c *registrationController) Join(ctx context.Context, name string, public bool, description string) ([]string, error) {
 	c.mu.Lock()
 	reg := c.reg
@@ -790,6 +804,9 @@ func (c *registrationController) Leave(ctx context.Context, name string) ([]stri
 type registrationHandler struct {
 	writer deliveryWriter
 	ctrl   *registrationController
+	// ctx is the process's registration context; a notice write ends with it,
+	// so stopping the session cancels a write in flight.
+	ctx context.Context
 
 	mu        sync.Mutex
 	reg       *peers.Agent
@@ -797,10 +814,27 @@ type registrationHandler struct {
 	haveState bool
 }
 
-var _ peers.Handler = (*registrationHandler)(nil)
+var (
+	_ peers.Handler     = (*registrationHandler)(nil)
+	_ peers.FileHandler = (*registrationHandler)(nil)
+)
 
 func (h *registrationHandler) Deliver(ctx context.Context, m peers.Message) peers.Outcome {
 	return h.writer.Write(ctx, m)
+}
+
+// HandleFile writes one file-transfer notice into the session through the
+// agent type's delivery writer, as a message from envelope.FileNoticeSender. A
+// file message itself never reaches the session: only the notice does. The
+// write runs under the session's context, so stopping the session cancels it.
+func (h *registrationHandler) HandleFile(ctx context.Context, e peers.FileEvent) {
+	if h.writer == nil {
+		return
+	}
+	if h.ctx != nil {
+		ctx = h.ctx
+	}
+	h.writer.Write(ctx, peers.Message{From: envelope.FileNoticeSender, Text: e.Notice, ID: newNoticeID()})
 }
 
 func (h *registrationHandler) onState(s peers.State) {
