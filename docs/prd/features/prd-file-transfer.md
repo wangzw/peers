@@ -171,7 +171,7 @@ A key of the file policy MUST NOT be taken from a [project configuration file](.
 An agent whose account may modify the Broker's configuration (`REQ-broker-config-021`) MUST be able to change every key of the file policy through `set_config`, with no restriction beyond that permission and its agent program's own permission settings.
 
 - **Acceptance**: Through `set_config`, B's agent sets `files.accept_from`, `files.no_write_dirs`, `files.never_send` and `files.receive_dir`: each call succeeds, and the next offer follows the new values.
-- **Status**: Not implemented
+- **Status**: Implemented
 - **E2E test**: Not implemented
 
 ### REQ-file-transfer-018
@@ -195,7 +195,7 @@ The receiving agent MUST receive no notice of an offer declined with `sender_not
 An entry of `files.accept_from` MUST be an agent's [unique address](../../glossary.md), or the same with the agent's full identifier in place of its disambiguator, whose Broker part is the full [fingerprint](../../glossary.md) or a prefix of it of at least 12 hexadecimal digits, `*@` followed by such a fingerprint or prefix, naming every agent of that Broker, or `*`, naming every sender. When an entry is set or the configuration is loaded, its prefix MUST be resolved to the full fingerprint of the one Broker among this Broker and its peers that it begins, and an agent's address to the full identifier of the agent it names at that moment; an entry set through `set_config` MUST be stored in that resolved form. An offer MUST be matched only against the resolved values, with the sending Broker's fingerprint as the link authenticated it and the sending agent's full identifier. An entry that resolves to no Broker or agent, or to more than one, MUST be refused by `set_config` and, in a loaded configuration, MUST match nothing.
 
 - **Acceptance**: With `files.accept_from` holding only A's unique address with A's Broker's full fingerprint, A's offer passes and an offer from another agent of A's Broker is declined with `sender_not_allowed`. With `*@` and a 12-digit prefix of that fingerprint, both pass, and reading `files.accept_from` after `set_config` gives the entries with A's Broker's full fingerprint and A's full identifier. A peer C whose alias and agent names copy A's is declined. With the shortest prefix lowered to 2 digits through the `peers_testenv` injection point and two peers whose fingerprints share a 2-digit prefix, `set_config` refuses an entry with that prefix, and the same entry in the configuration file matches neither. After A's session ends, an agent of another account on A's Broker registers under A's name with a stable identifier string chosen so that its full identifier begins with A's disambiguator, and sends an offer: it is declined with `sender_not_allowed`.
-- **Status**: Not implemented
+- **Status**: Implemented
 - **E2E test**: Not implemented
 
 ### REQ-file-transfer-021
@@ -203,7 +203,7 @@ An entry of `files.accept_from` MUST be an agent's [unique address](../../glossa
 `files.accept_from` MUST default to `*`.
 
 - **Acceptance**: Without configuration, reading `files.accept_from` gives `*`, and an offer from any visible agent reaches B as an offer notice.
-- **Status**: Not implemented
+- **Status**: Implemented
 - **E2E test**: Not implemented
 
 ### REQ-file-transfer-023
