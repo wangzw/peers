@@ -19,6 +19,7 @@ func TestConformanceLocalChecks(t *testing.T) {
 	forEachLanguage(t, "empty-topic-name", testEmptyTopicName)
 	forEachLanguage(t, "before-registration", testBeforeRegistration)
 	forEachLanguage(t, "stable-id-identity", testStableIDIdentity)
+	forEachLanguage(t, "raw-transfer-go-only", testRawTransferGoOnly)
 }
 
 func testNameVectorsThroughDriver(t *testing.T, lang *language) {
@@ -189,6 +190,28 @@ func testStableIDIdentity(t *testing.T, lang *language) {
 	if other == "" || other == first {
 		t.Errorf("a different stable identifier gave %q, the same as %q, want another unique address", other, first)
 	}
+}
+
+// testRawTransferGoOnly checks that the drivers other than the Go driver refuse
+// raw_transfer, the Go driver's own command.
+func testRawTransferGoOnly(t *testing.T, lang *language) {
+	if lang.name == "go" {
+		t.Skip("the Go driver implements raw_transfer")
+	}
+	s := newScenario(t, lang)
+	driver := s.StartDriver(lang, driverOptions{Socket: s.mode == modeHost})
+	result := driver.Do(lineproto.Command{
+		Cmd:     "raw_transfer",
+		ID:      "raw",
+		OfferID: "7c1e9a21-4b8d-4c3e-9f2a-6d5b1e0c8a47",
+		Peer:    "peer@hostB",
+		Path:    "/work/report.txt",
+		Plan:    "honest",
+	})
+	if result.OK || !strings.Contains(result.Error, "Go") {
+		t.Errorf("raw_transfer = %+v, want a refusal naming the Go driver", result)
+	}
+	driver.Exit()
 }
 
 // startAgent starts one driver, registers the agent and waits for it. The
