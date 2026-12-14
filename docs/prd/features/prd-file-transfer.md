@@ -52,7 +52,7 @@ Before any of a file's content is sent, and whatever the file's size, the offer 
 
 - **Acceptance**: In A's working directory, `link.txt` is a symbolic link to `/srv/data/real.txt`, mode 0640, owned by account `alice`. A sends `link.txt` with a note, once with a 10-byte and once with a 5 MiB file: each offer notice B receives gives `<working directory>/link.txt`, `/srv/data/real.txt`, `link.txt`, that the given path is a symbolic link, the size, the SHA-256 digest computed independently, `0640`, alice's uid and the name `alice`, the modification time and the note, while `list_transfers` on B shows the transfer as `offered`.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_send_test.go` `TestREQFileTransfer002_OfferContents`
 
 ### REQ-file-transfer-003
 
@@ -68,7 +68,7 @@ The sending side MUST send any regular file the sending adapter's account can re
 
 - **Acceptance**: A file outside A's working directory that A's account can read is sent and received. A file A's account cannot read fails with a tool error stating that permission was denied, and no offer is made.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_send_test.go` `TestREQFileTransfer004_SourceReadableAndUnreadable`
 
 ### REQ-file-transfer-005
 
@@ -76,7 +76,7 @@ The sending side MUST follow symbolic links and send only a path that resolves t
 
 - **Acceptance**: With `files.never_send` emptied, `send_file` of a directory, `/dev/null`, a FIFO, a Unix socket and, on Linux, `/proc/self/environ` each fails with such an error and makes no offer. A symbolic link to a regular file is sent with the content of the file it resolves to.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_send_test.go` `TestREQFileTransfer005_OnlyRegularFiles`
 
 ### REQ-file-transfer-006
 
@@ -84,7 +84,7 @@ The sending side MUST refuse a file whose given path or resolved path equals an 
 
 - **Acceptance**: With the default list, sending `~/.ssh/id_ed25519`, a symbolic link in the working directory that points to it, and the same file named through a symbolic link to `~/.ssh` each fails with a tool error naming `~/.ssh`, and no offer is made; `~/.sshx/file` is sent. On a case-insensitive macOS volume, `~/.SSH/id_ed25519` is refused. With `files.never_send` emptied, an adapter whose embedded Broker uses persistence directory P refuses a file under P.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_send_test.go` `TestREQFileTransfer006_NeverSendDefault`; the case-insensitive macOS case, `pkg/peers/internal/transfer/source_darwin_test.go` `TestSourceDarwinVolumeCaseInsensitive`
 
 ### REQ-file-transfer-007
 
@@ -92,7 +92,7 @@ The sending side MUST refuse a file that has more than one hard link when anothe
 
 - **Acceptance**: A hard link in the working directory to `~/.ssh/id_ed25519` is refused with a tool error naming `~/.ssh`. With an entry holding 10 001 regular files, a send of a file with two hard links records the incomplete check once in the run log.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_send_test.go` `TestREQFileTransfer007_HardLinks`
 
 ### REQ-file-transfer-008
 
@@ -108,7 +108,7 @@ When the sending adapter runs as root, an entry of the never-send list that begi
 
 - **Acceptance**: In a container, an adapter that runs as root with the default list refuses `/home/alice/.ssh/id_ed25519` and `/root/.ssh/id_ed25519`, each with a tool error naming `~/.ssh`.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/system/file_send_test.go` `TestREQFileTransfer009_RootNeverSend`
 
 ### REQ-file-transfer-010
 
@@ -116,7 +116,7 @@ The description of `send_file` MUST state that the given and resolved paths, the
 
 - **Acceptance**: The registered description of `send_file` contains each of these statements.
 - **Status**: Implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_send_test.go` `TestREQFileTransfer010_SendFileDescription`
 
 ### REQ-file-transfer-011
 
@@ -132,7 +132,7 @@ The sending side MUST refuse, before sending, a note longer than 4096 bytes and 
 
 - **Acceptance**: A note of 4096 bytes is carried in the offer; a note of 4097 bytes fails with a tool error naming 4096, and no offer is made.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_send_test.go` `TestREQFileTransfer012_OfferSizeLimits`
 
 ### REQ-file-transfer-013
 
@@ -140,7 +140,7 @@ The sending side MUST refuse, before sending, a note longer than 4096 bytes and 
 
 - **Acceptance**: A sends a 4 GiB file: the call returns within 30 seconds with the state `hashing`, and later A receives a notice that the offer was made, giving the SHA-256 digest and when the offer expires.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_send_test.go` `TestREQFileTransfer013_SendReturnsBeforeHashing`
 
 ### REQ-file-transfer-014
 
@@ -164,7 +164,7 @@ A key of the file policy MUST NOT be taken from a [project configuration file](.
 
 - **Acceptance**: The project configuration file of B's workspace sets `files.accept_from` to an empty list and `files.receive_dir` to `incoming`: an offer from A still reaches B, the file B accepts appears in `.peers-received`, and reading `files.accept_from` and `files.receive_dir` gives the Broker's values.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_send_test.go` `TestREQFileTransfer016_ProjectConfigIgnored`
 
 ### REQ-file-transfer-017
 
@@ -172,7 +172,7 @@ An agent whose account may modify the Broker's configuration (`REQ-broker-config
 
 - **Acceptance**: Through `set_config`, B's agent sets `files.accept_from`, `files.no_write_dirs`, `files.never_send` and `files.receive_dir`: each call succeeds, and the next offer follows the new values.
 - **Status**: Implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_send_test.go` `TestREQFileTransfer017_SetConfigKeys`
 
 ### REQ-file-transfer-018
 
@@ -196,7 +196,7 @@ An entry of `files.accept_from` MUST be an agent's [unique address](../../glossa
 
 - **Acceptance**: With `files.accept_from` holding only A's unique address with A's Broker's full fingerprint, A's offer passes and an offer from another agent of A's Broker is declined with `sender_not_allowed`. With `*@` and a 12-digit prefix of that fingerprint, both pass, and reading `files.accept_from` after `set_config` gives the entries with A's Broker's full fingerprint and A's full identifier. A peer C whose alias and agent names copy A's is declined. With the shortest prefix lowered to 2 digits through the `peers_testenv` injection point and two peers whose fingerprints share a 2-digit prefix, `set_config` refuses an entry with that prefix, and the same entry in the configuration file matches neither. After A's session ends, an agent of another account on A's Broker registers under A's name with a stable identifier string chosen so that its full identifier begins with A's disambiguator, and sends an offer: it is declined with `sender_not_allowed`.
 - **Status**: Implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_send_test.go` `TestREQFileTransfer020_SenderFilter`; `test/e2e/system/file_send_test.go` `TestREQFileTransfer020_SenderFilterCrossAccount`
 
 ### REQ-file-transfer-021
 
@@ -204,7 +204,7 @@ An entry of `files.accept_from` MUST be an agent's [unique address](../../glossa
 
 - **Acceptance**: Without configuration, reading `files.accept_from` gives `*`, and an offer from any visible agent reaches B as an offer notice.
 - **Status**: Implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_send_test.go` `TestREQFileTransfer021_AcceptFromDefault`
 
 ### REQ-file-transfer-023
 
@@ -660,7 +660,7 @@ The user MUST be able to change `files.never_send` and to empty it.
 
 - **Acceptance**: After `files.never_send` is emptied, a readable `~/.ssh/config` is sent; after `~/.ssh` is put back, it is refused again.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_send_test.go` `TestREQFileTransfer079_NeverSendEditable`
 
 ### REQ-file-transfer-080
 

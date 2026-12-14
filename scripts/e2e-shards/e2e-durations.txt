@@ -411,6 +411,7 @@ github.com/wangzw/peers/test/e2e/harness TestEventuallyPollLiftsBoundAndPassesDe
 github.com/wangzw/peers/test/e2e/harness TestEventuallyPollObservesSuccessJustBeforeTheDeadline 0.08
 github.com/wangzw/peers/test/e2e/harness TestEventuallyReportsLastState 0.08
 github.com/wangzw/peers/test/e2e/harness TestEventuallyReportsStateFromLastCallWithTimeLeft 0.08
+github.com/wangzw/peers/test/e2e/harness TestEventuallyStatusRetriesATransportError 0.11
 github.com/wangzw/peers/test/e2e/harness TestExecAsAccountGuardsRootAndMalformed 0.00
 github.com/wangzw/peers/test/e2e/harness TestExecAsArgsPreservesValuesAndArgv 0.00
 github.com/wangzw/peers/test/e2e/harness TestExecAsCommandCarriesAccountEnvAndArgv 0.00
@@ -498,6 +499,7 @@ github.com/wangzw/peers/test/e2e/harness TestRelayToolsFaultyRelayOverPlainHTTP 
 github.com/wangzw/peers/test/e2e/harness TestRelayToolsRelayClientOperations 0.20
 github.com/wangzw/peers/test/e2e/harness TestRemoteMCPStackIsAGoroutineDump 0.04
 github.com/wangzw/peers/test/e2e/harness TestRemoteSessionExtraMCPArgs 0.03
+github.com/wangzw/peers/test/e2e/harness TestRemoteStatusRaw 0.02
 github.com/wangzw/peers/test/e2e/harness TestRemoveRuntimeRootPathsUsesTheOwnerMarker 0.00
 github.com/wangzw/peers/test/e2e/harness TestRenderNetView 0.00
 github.com/wangzw/peers/test/e2e/harness TestRenderNetViewUnknownNetwork 0.00
@@ -764,6 +766,8 @@ github.com/wangzw/peers/test/e2e/node TestInterpretWait4ReapsRealChild 0.01
 github.com/wangzw/peers/test/e2e/node TestListeningAddrs 0.02
 github.com/wangzw/peers/test/e2e/node TestMCPArgsFollowTheRelease 0.00
 github.com/wangzw/peers/test/e2e/node TestMCPStackIsAGoroutineDump 0.06
+github.com/wangzw/peers/test/e2e/node TestMCPStackWaitExtendsToADeadline 0.00
+github.com/wangzw/peers/test/e2e/node TestMCPStackWaitsForALateDump 1.01
 github.com/wangzw/peers/test/e2e/node TestNewTestCAIsCertificateAuthority 0.00
 github.com/wangzw/peers/test/e2e/node TestOracleErrorDetail 0.00
 github.com/wangzw/peers/test/e2e/node TestOracleGetConfigAndAudit 0.00
@@ -1041,6 +1045,7 @@ github.com/wangzw/peers/test/e2e/syscontainer TestRunOptionsAsUser 0.00
 github.com/wangzw/peers/test/e2e/syscontainer TestRunOptionsDefaultAccount 0.00
 github.com/wangzw/peers/test/e2e/syscontainer TestRunOptionsRefusals 0.00
 github.com/wangzw/peers/test/e2e/syscontainer TestRunRefusesRoleOptions 0.00
+github.com/wangzw/peers/test/e2e/syscontainer TestSessionOptionsWorkdirAndMeta 0.00
 github.com/wangzw/peers/test/e2e/syscontainer TestShouldRebuildSystemd 0.00
 github.com/wangzw/peers/test/e2e/syscontainer TestStartAndWaitAcceptsAnAnsweringProcessDespiteAReusedFile 0.06
 github.com/wangzw/peers/test/e2e/syscontainer TestStartAndWaitAnsweringHelper 0.00
@@ -1438,6 +1443,7 @@ serial github.com/wangzw/peers/test/e2e/harness TestEventuallyPollLiftsBoundAndP
 serial github.com/wangzw/peers/test/e2e/harness TestEventuallyPollObservesSuccessJustBeforeTheDeadline
 serial github.com/wangzw/peers/test/e2e/harness TestEventuallyReportsLastState
 serial github.com/wangzw/peers/test/e2e/harness TestEventuallyReportsStateFromLastCallWithTimeLeft
+serial github.com/wangzw/peers/test/e2e/harness TestEventuallyStatusRetriesATransportError
 serial github.com/wangzw/peers/test/e2e/harness TestExecAsAccountGuardsRootAndMalformed
 serial github.com/wangzw/peers/test/e2e/harness TestExecAsArgsPreservesValuesAndArgv
 serial github.com/wangzw/peers/test/e2e/harness TestExecAsCommandCarriesAccountEnvAndArgv
@@ -1525,6 +1531,7 @@ serial github.com/wangzw/peers/test/e2e/harness TestRelayToolsFaultyRelayOverPla
 serial github.com/wangzw/peers/test/e2e/harness TestRelayToolsRelayClientOperations
 serial github.com/wangzw/peers/test/e2e/harness TestRemoteMCPStackIsAGoroutineDump
 serial github.com/wangzw/peers/test/e2e/harness TestRemoteSessionExtraMCPArgs
+serial github.com/wangzw/peers/test/e2e/harness TestRemoteStatusRaw
 serial github.com/wangzw/peers/test/e2e/harness TestRemoveRuntimeRootPathsUsesTheOwnerMarker
 serial github.com/wangzw/peers/test/e2e/harness TestRenderNetView
 serial github.com/wangzw/peers/test/e2e/harness TestRenderNetViewUnknownNetwork
@@ -1791,6 +1798,8 @@ serial github.com/wangzw/peers/test/e2e/node TestInterpretWait4ReapsRealChild
 serial github.com/wangzw/peers/test/e2e/node TestListeningAddrs
 serial github.com/wangzw/peers/test/e2e/node TestMCPArgsFollowTheRelease
 serial github.com/wangzw/peers/test/e2e/node TestMCPStackIsAGoroutineDump
+serial github.com/wangzw/peers/test/e2e/node TestMCPStackWaitExtendsToADeadline
+serial github.com/wangzw/peers/test/e2e/node TestMCPStackWaitsForALateDump
 serial github.com/wangzw/peers/test/e2e/node TestNewTestCAIsCertificateAuthority
 serial github.com/wangzw/peers/test/e2e/node TestOracleErrorDetail
 serial github.com/wangzw/peers/test/e2e/node TestOracleGetConfigAndAudit
@@ -1982,6 +1991,7 @@ serial github.com/wangzw/peers/test/e2e/syscontainer TestRunOptionsAsUser
 serial github.com/wangzw/peers/test/e2e/syscontainer TestRunOptionsDefaultAccount
 serial github.com/wangzw/peers/test/e2e/syscontainer TestRunOptionsRefusals
 serial github.com/wangzw/peers/test/e2e/syscontainer TestRunRefusesRoleOptions
+serial github.com/wangzw/peers/test/e2e/syscontainer TestSessionOptionsWorkdirAndMeta
 serial github.com/wangzw/peers/test/e2e/syscontainer TestShouldRebuildSystemd
 serial github.com/wangzw/peers/test/e2e/syscontainer TestStartAndWaitAcceptsAnAnsweringProcessDespiteAReusedFile
 serial github.com/wangzw/peers/test/e2e/syscontainer TestStartAndWaitAnsweringHelper
