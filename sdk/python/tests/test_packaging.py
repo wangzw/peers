@@ -48,3 +48,17 @@ def test_the_package_publishes_the_readme_and_project_urls(tmp_path: Path) -> No
             )
 
     assert not problems, "\n".join(problems)
+
+
+def test_the_wheel_requires_cryptography_within_one_major_version(
+    tmp_path: Path,
+) -> None:
+    metadata = built_metadata(tmp_path)
+    requirements = [
+        value
+        for value in metadata.get_all("Requires-Dist") or []
+        if value.startswith("cryptography")
+    ]
+    assert len(requirements) == 1, requirements
+    assert ">=51.0.1" in requirements[0]
+    assert "<52" in requirements[0]

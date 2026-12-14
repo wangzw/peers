@@ -26,6 +26,7 @@ classifiers = [
   "Typing :: Typed",
 ]
 dependencies = [
+  "cryptography>=51.0.1,<52",
   "googleapis-common-protos>=1.76.0,<2",
   "grpclib==0.4.9",
   "protobuf>=7.37.0,<8",
