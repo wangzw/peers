@@ -17,6 +17,7 @@ func TestStallWatchdogDelay(t *testing.T) {
 		"list_topics", "join_topic", "leave_topic",
 		"get_config", "set_config", "set_broker_online", "list_brokers",
 		"disconnect_broker", "create_pairing_key",
+		"send_file", "accept_file", "decline_file", "cancel_transfer", "list_transfers",
 	}
 	for _, tool := range tools {
 		bound := ToolPollBound(tool)

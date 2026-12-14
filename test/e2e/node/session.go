@@ -180,6 +180,8 @@ type CodexSpec struct {
 type ToolInfo struct {
 	// Name is the tool name.
 	Name string `json:"name"`
+	// Description is the description tools/list returned.
+	Description string `json:"description"`
 	// Annotations is the annotations block tools/list returned, or nil when the
 	// server sent none. A nil block carries no hints, so ReadOnly reports false.
 	Annotations *ToolAnnotations `json:"annotations,omitempty"`
@@ -327,7 +329,7 @@ func (s *Session) Tools(ctx context.Context) ([]ToolInfo, error) {
 	}
 	tools := make([]ToolInfo, 0, len(result.Tools))
 	for _, tool := range result.Tools {
-		info := ToolInfo{Name: tool.Name}
+		info := ToolInfo{Name: tool.Name, Description: tool.Description}
 		if tool.Annotations != nil {
 			info.Annotations = &ToolAnnotations{ReadOnlyHint: tool.Annotations.ReadOnlyHint}
 		}

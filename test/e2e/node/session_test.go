@@ -259,6 +259,16 @@ func TestSessionCallResults(t *testing.T) {
 	if want := []string{"block", "echo_env", "fail"}; !slices.Equal(names, want) {
 		t.Errorf("tools = %v, want %v", names, want)
 	}
+	wantDescriptions := map[string]string{
+		"block":    "Writes a marker to standard error and blocks until the call is cancelled.",
+		"echo_env": "Returns the arguments, environment and working directory of the server process.",
+		"fail":     "Always returns an error result.",
+	}
+	for _, tool := range tools {
+		if got, want := tool.Description, wantDescriptions[tool.Name]; got != want {
+			t.Errorf("%s description = %q, want %q", tool.Name, got, want)
+		}
+	}
 }
 
 // TestStopMCPEscalates checks that StopMCP escalates the signal until the

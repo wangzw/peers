@@ -27,6 +27,8 @@ func TestMirroredProductTimersMatch(t *testing.T) {
 		{"internal/mcpserver/handlers_brokers.go", "connectBrokerRPCTimeout", connectBrokerRPCTimeoutMirror},
 		{"internal/mcpserver/handlers_topics.go", "topicRPCTimeout", topicRPCTimeoutMirror},
 		{"internal/mcpserver/updatehint.go", "updateStatusTimeout", updateHintTimeoutMirror},
+		{"internal/mcpserver/handlers_files.go", "fileTransferRPCTimeout", fileTransferRPCTimeoutMirror},
+		{"internal/mcpserver/handlers_files.go", "listTransfersRPCTimeout", listTransfersRPCTimeoutMirror},
 		{"pkg/peers/agent.go", "registrationBackoffMax", RegistrationBackoffCap},
 	} {
 		got, ok := sourceDuration(filepath.Join(root, tc.file), tc.name)
@@ -61,6 +63,11 @@ func TestToolPollBoundsDeriveFromHandlerBound(t *testing.T) {
 		{"list_brokers", handlerRPCTimeoutMirror},
 		{"disconnect_broker", handlerRPCTimeoutMirror},
 		{"create_pairing_key", handlerRPCTimeoutMirror},
+		{"send_file", fileTransferRPCTimeoutMirror},
+		{"accept_file", fileTransferRPCTimeoutMirror},
+		{"decline_file", fileTransferRPCTimeoutMirror},
+		{"cancel_transfer", fileTransferRPCTimeoutMirror},
+		{"list_transfers", listTransfersRPCTimeoutMirror},
 	}
 	for _, tc := range tools {
 		got := ToolPollBound(tc.name)

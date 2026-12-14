@@ -47,6 +47,8 @@ const (
 	connectBrokerRPCTimeoutMirror = 50 * time.Second
 	topicRPCTimeoutMirror         = 10 * time.Second
 	updateHintTimeoutMirror       = 3 * time.Second
+	fileTransferRPCTimeoutMirror  = 30 * time.Second
+	listTransfersRPCTimeoutMirror = 10 * time.Second
 )
 
 // pollBoundMargin covers one MCP round trip and the PollInterval (50ms), so a
@@ -99,6 +101,10 @@ func ToolPollBound(tool string) time.Duration {
 		return TopicCallPollBound
 	case "get_config", "set_config", "set_broker_online", "list_brokers", "disconnect_broker", "create_pairing_key":
 		return HandlerRPCPollBound
+	case "send_file", "accept_file", "decline_file", "cancel_transfer":
+		return fileTransferRPCTimeoutMirror + updateHintTimeoutMirror + pollBoundMargin
+	case "list_transfers":
+		return listTransfersRPCTimeoutMirror + updateHintTimeoutMirror + pollBoundMargin
 	}
 	return ToolCallPollBound
 }
