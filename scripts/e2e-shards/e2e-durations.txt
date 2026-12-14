@@ -426,6 +426,7 @@ github.com/wangzw/peers/test/e2e/harness TestChatLocalCleanupKills 0.12
 github.com/wangzw/peers/test/e2e/harness TestChatLocalLines 0.13
 github.com/wangzw/peers/test/e2e/harness TestChatLocalSignal 0.12
 github.com/wangzw/peers/test/e2e/harness TestChatLocalTerminal 0.13
+github.com/wangzw/peers/test/e2e/harness TestChatLocalWriteEnter 0.22
 github.com/wangzw/peers/test/e2e/harness TestClusterConnClosed 0.10
 github.com/wangzw/peers/test/e2e/harness TestComposeCommandCarriesEveryFile 0.00
 github.com/wangzw/peers/test/e2e/harness TestComposeFilesCarryDialProxy 0.00
@@ -683,6 +684,7 @@ github.com/wangzw/peers/test/e2e/node TestChatKillReaps 0.00
 github.com/wangzw/peers/test/e2e/node TestChatPipesAreNotATerminal 0.00
 github.com/wangzw/peers/test/e2e/node TestChatSignal 0.00
 github.com/wangzw/peers/test/e2e/node TestChatTerminal 0.00
+github.com/wangzw/peers/test/e2e/node TestChatTerminalEnter 0.03
 github.com/wangzw/peers/test/e2e/node TestChatWaitDrainsTerminalOutput 0.61
 github.com/wangzw/peers/test/e2e/node TestChatWaitLineCursor 0.10
 github.com/wangzw/peers/test/e2e/node TestConnectProxyAnswersAStatus 0.00
@@ -1492,6 +1494,7 @@ serial github.com/wangzw/peers/test/e2e/harness TestChatLocalCleanupKills
 serial github.com/wangzw/peers/test/e2e/harness TestChatLocalLines
 serial github.com/wangzw/peers/test/e2e/harness TestChatLocalSignal
 serial github.com/wangzw/peers/test/e2e/harness TestChatLocalTerminal
+serial github.com/wangzw/peers/test/e2e/harness TestChatLocalWriteEnter
 serial github.com/wangzw/peers/test/e2e/harness TestClusterConnClosed
 serial github.com/wangzw/peers/test/e2e/harness TestComposeCommandCarriesEveryFile
 serial github.com/wangzw/peers/test/e2e/harness TestComposeFilesCarryDialProxy
@@ -1747,6 +1750,7 @@ serial github.com/wangzw/peers/test/e2e/node TestChatKillReaps
 serial github.com/wangzw/peers/test/e2e/node TestChatPipesAreNotATerminal
 serial github.com/wangzw/peers/test/e2e/node TestChatSignal
 serial github.com/wangzw/peers/test/e2e/node TestChatTerminal
+serial github.com/wangzw/peers/test/e2e/node TestChatTerminalEnter
 serial github.com/wangzw/peers/test/e2e/node TestChatWaitDrainsTerminalOutput
 serial github.com/wangzw/peers/test/e2e/node TestChatWaitLineCursor
 serial github.com/wangzw/peers/test/e2e/node TestConnectProxyAnswersAStatus
