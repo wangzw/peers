@@ -427,7 +427,8 @@ A Go binary built with the `peers_testenv` build tag reads these environment var
 
 | Variable | Effect | For |
 |---|---|---|
-| `PEERS_TEST_FILE_RESEND_INLINE` | Set to `1`, the sending engine sends the content message of an inline transfer once more, under a new message id, after the transfer completed | `REQ-file-transfer-032` |
+| `PEERS_TEST_FILE_RESEND_INLINE` | Set to `1`, the sending engine sends the content message of an inline transfer once more after the transfer completed, under the content message's original message id and as a resend after `delivery_unknown` does, so that the Broker answers it with the stored outcome and writes no audit record | `REQ-file-transfer-032` |
+| `PEERS_TEST_FILE_FINISHED_RETENTION` | A positive duration; replaces the hour for which the engine keeps a finished transfer in its list | `REQ-file-transfer-097` |
 | `PEERS_TEST_FILE_LINK_AT_PUBLISH` | Names a file; before publishing, the receiving engine creates a symbolic link to it at the first published name it drew | `REQ-file-transfer-051` |
 | `PEERS_TEST_FILE_NO_SPACE_AFTER` | A number of bytes; the receiving engine's writes and segment allocations of a transfer fail with `ENOSPC` once that many bytes of it were written | `REQ-file-transfer-085` |
 | `PEERS_TEST_FILE_AVAILABLE_BYTES` | A number of bytes; the receiving engine takes it, less the space its own part files in the receiving directory hold allocated, as the space available to an ordinary account on the receiving directory's volume, in place of what the file system reports | `REQ-file-transfer-061`, `REQ-file-transfer-084` |
@@ -441,4 +442,4 @@ A Go binary built with the `peers_testenv` build tag reads these environment var
 | Inline delivery | Implemented | `pkg/peers/internal/transfer/messages.go` `Engine.Dispatch`, `handleOffer`, `handleAccept`, `handleDecline`, `sendInlineContent`, `handleContent`, `contentMatches`, `handleResult`, `CancelTransfer` |
 | Records, sealing and resume over `Transfer` streams | Not implemented | — |
 | Publication, quota and part-file cleanup | Implemented | `pkg/peers/internal/transfer/part.go` `Part`, `ReceiveDir.CreatePart`; `quota.go` `ReceiveDir.Reserve`; `cleanup.go` |
-| State reports to the SDK and the list of transfers | Partially implemented | `pkg/peers/internal/transfer/engine.go` `Engine`, `eventLocked`, `transitionLocked`, `Transfers`; `pkg/peers/files.go` `Agent.handleFileEvent`; `pkg/peers/filenotice.go` `fileNotice` |
+| State reports to the SDK and the list of transfers | Implemented | `pkg/peers/internal/transfer/engine.go` `Engine`, `eventLocked`, `transitionLocked`, `Transfers`; `lifetimes.go`; `resend.go`; `list.go`; `pkg/peers/files.go` `Agent.handleFileEvent`; `pkg/peers/filenotice.go` `fileNotice` |
