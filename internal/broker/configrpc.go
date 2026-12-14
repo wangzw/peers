@@ -90,6 +90,17 @@ func (b *Broker) SetConfig(ctx context.Context, req *localpb.SetConfigRequest) (
 		return nil, toStatus(Errorf(configErrorCode(err), "%s", err.Error()))
 	}
 
+	// files.accept_from is stored resolved: an entry that resolves to no Broker
+	// or agent, or to several, refuses the whole call with invalid_argument,
+	// changing nothing.
+	if key == "files.accept_from" && b.acceptFrom != nil {
+		resolved, refusal := b.acceptFrom.resolveSet(v.Strings)
+		if refusal != nil {
+			return nil, toStatus(refusal)
+		}
+		v.Strings = resolved
+	}
+
 	old, err := cfg.Set(actor, key, v)
 	if err != nil {
 		return nil, toStatus(Errorf(configErrorCode(err), "%s", err.Error()))
