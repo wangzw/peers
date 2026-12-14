@@ -251,8 +251,8 @@ func TestRunHandshakeWithoutBroker(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = cs.Close() })
 
-	if got := len(listTools(t, cs)); got != 12 {
-		t.Fatalf("ListTools returned %d tools, want 12", got)
+	if got := len(listTools(t, cs)); got != 17 {
+		t.Fatalf("ListTools returned %d tools, want 17", got)
 	}
 }
 
@@ -1121,8 +1121,8 @@ func TestRunEmbeddedHandshakeWhileTheDialerBlocks(t *testing.T) {
 	}
 	h := startRunClient(t, opts)
 
-	if got := len(listTools(t, h.cs)); got != 12 {
-		t.Fatalf("ListTools returned %d tools, want 12", got)
+	if got := len(listTools(t, h.cs)); got != 17 {
+		t.Fatalf("ListTools returned %d tools, want 17", got)
 	}
 
 	res := callTool(t, h.cs, "get_config", map[string]any{})

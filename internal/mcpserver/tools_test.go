@@ -32,6 +32,11 @@ type stubToolSet struct {
 	getConfig        func(context.Context, GetConfigIn) (GetConfigOut, error)
 	setConfig        func(context.Context, SetConfigIn) (SetConfigOut, error)
 	setBrokerOnline  func(context.Context, SetBrokerOnlineIn) (SetBrokerOnlineOut, error)
+	sendFile         func(context.Context, SendFileIn) (SendFileOut, error)
+	acceptFile       func(context.Context, AcceptFileIn) (AcceptFileOut, error)
+	declineFile      func(context.Context, DeclineFileIn) (DeclineFileOut, error)
+	cancelTransfer   func(context.Context, CancelTransferIn) (CancelTransferOut, error)
+	listTransfers    func(context.Context, NoArgs) (ListTransfersOut, error)
 }
 
 func (s *stubToolSet) ListAgents(ctx context.Context, in ListAgentsIn) (ListAgentsOut, error) {
@@ -116,6 +121,41 @@ func (s *stubToolSet) SetBrokerOnline(ctx context.Context, in SetBrokerOnlineIn)
 		return SetBrokerOnlineOut{}, nil
 	}
 	return s.setBrokerOnline(ctx, in)
+}
+
+func (s *stubToolSet) SendFile(ctx context.Context, in SendFileIn) (SendFileOut, error) {
+	if s.sendFile == nil {
+		return SendFileOut{}, nil
+	}
+	return s.sendFile(ctx, in)
+}
+
+func (s *stubToolSet) AcceptFile(ctx context.Context, in AcceptFileIn) (AcceptFileOut, error) {
+	if s.acceptFile == nil {
+		return AcceptFileOut{}, nil
+	}
+	return s.acceptFile(ctx, in)
+}
+
+func (s *stubToolSet) DeclineFile(ctx context.Context, in DeclineFileIn) (DeclineFileOut, error) {
+	if s.declineFile == nil {
+		return DeclineFileOut{}, nil
+	}
+	return s.declineFile(ctx, in)
+}
+
+func (s *stubToolSet) CancelTransfer(ctx context.Context, in CancelTransferIn) (CancelTransferOut, error) {
+	if s.cancelTransfer == nil {
+		return CancelTransferOut{}, nil
+	}
+	return s.cancelTransfer(ctx, in)
+}
+
+func (s *stubToolSet) ListTransfers(ctx context.Context, in NoArgs) (ListTransfersOut, error) {
+	if s.listTransfers == nil {
+		return ListTransfersOut{}, nil
+	}
+	return s.listTransfers(ctx, in)
 }
 
 func connectTestClient(t *testing.T, ts toolSet) *mcp.ClientSession {
@@ -266,6 +306,7 @@ func TestToolsList(t *testing.T) {
 		"list_agents", "send_message", "list_topics", "join_topic", "leave_topic",
 		"list_brokers", "connect_broker", "disconnect_broker", "create_pairing_key",
 		"get_config", "set_config", "set_broker_online",
+		"send_file", "accept_file", "decline_file", "cancel_transfer", "list_transfers",
 	}
 	if len(tools) != len(want) {
 		t.Fatalf("got %d tools, want %d", len(tools), len(want))
@@ -398,12 +439,63 @@ func TestToolsList(t *testing.T) {
 		}
 	}
 
+	props, required = schemaProps(t, tools["send_file"])
+	if !equalStrings(keys(props), []string{"to", "path", "note"}) {
+		t.Errorf("send_file properties = %v", keys(props))
+	}
+	if !equalStrings(required, []string{"to", "path"}) {
+		t.Errorf("send_file required = %v, want [to path]", required)
+	}
+
+	props, required = schemaProps(t, tools["accept_file"])
+	if !equalStrings(keys(props), []string{"offer_id"}) {
+		t.Errorf("accept_file properties = %v", keys(props))
+	}
+	if !equalStrings(required, []string{"offer_id"}) {
+		t.Errorf("accept_file required = %v, want [offer_id]", required)
+	}
+
+	props, required = schemaProps(t, tools["decline_file"])
+	if !equalStrings(keys(props), []string{"offer_id", "note"}) {
+		t.Errorf("decline_file properties = %v", keys(props))
+	}
+	if !equalStrings(required, []string{"offer_id"}) {
+		t.Errorf("decline_file required = %v, want [offer_id]", required)
+	}
+
+	props, required = schemaProps(t, tools["cancel_transfer"])
+	if !equalStrings(keys(props), []string{"offer_id"}) {
+		t.Errorf("cancel_transfer properties = %v", keys(props))
+	}
+	if !equalStrings(required, []string{"offer_id"}) {
+		t.Errorf("cancel_transfer required = %v, want [offer_id]", required)
+	}
+
+	props, required = schemaProps(t, tools["list_transfers"])
+	if len(props) != 0 {
+		t.Errorf("list_transfers properties = %v, want none", keys(props))
+	}
+	if len(required) != 0 {
+		t.Errorf("list_transfers required = %v, want none", required)
+	}
+
+	transfersSchema, ok := tools["list_transfers"].OutputSchema.(map[string]any)
+	if !ok {
+		t.Fatalf("list_transfers output schema is %T, want map[string]any", tools["list_transfers"].OutputSchema)
+	}
+	if got := schemaItemProps(t, transfersSchema, "incoming"); !equalStrings(keys(got), []string{
+		"offer_id", "peer", "name", "size", "delivery", "sha256", "state", "bytes", "reason", "local_path",
+	}) {
+		t.Errorf("list_transfers incoming item properties = %v", keys(got))
+	}
+
 	readOnly := map[string]bool{
 		"list_agents": true, "send_message": false, "list_topics": true,
 		"join_topic": false, "leave_topic": false, "list_brokers": true,
 		"connect_broker": false, "disconnect_broker": false,
 		"create_pairing_key": false, "get_config": true, "set_config": false,
-		"set_broker_online": false,
+		"set_broker_online": false, "send_file": false, "accept_file": false,
+		"decline_file": false, "cancel_transfer": false, "list_transfers": true,
 	}
 	for name, wantRO := range readOnly {
 		tool := tools[name]
@@ -468,6 +560,39 @@ func TestConfigToolDescriptions(t *testing.T) {
 		"Relay entries (relays.<name>.*) cannot be added, changed or removed through this tool."
 	if got := tools["set_config"].Description; got != wantSet {
 		t.Errorf("set_config description =\n%q\nwant\n%q", got, wantSet)
+	}
+}
+
+// TestFileToolDescriptions checks the file tools' descriptions: send_file names
+// everything the receiver learns, that only a regular file is sent and that the
+// never-send list applies; accept_file takes no directory.
+func TestFileToolDescriptions(t *testing.T) {
+	cs := connectTestClient(t, &stubToolSet{})
+	tools := listTools(t, cs)
+
+	send := tools["send_file"].Description
+	for _, want := range []string{
+		"given and resolved paths",
+		"owner",
+		"permission bits",
+		"size",
+		"SHA-256",
+		"go to the receiver",
+		"Only a regular file is sent",
+		"never-send list applies",
+	} {
+		if !strings.Contains(send, want) {
+			t.Errorf("send_file description does not state %q: %q", want, send)
+		}
+	}
+
+	accept := tools["accept_file"]
+	if !strings.Contains(accept.Description, "no parameter naming another directory") {
+		t.Errorf("accept_file description does not say it takes no directory: %q", accept.Description)
+	}
+	props, _ := schemaProps(t, accept)
+	if _, ok := props["directory"]; ok {
+		t.Errorf("accept_file has a directory parameter: %v", keys(props))
 	}
 }
 

@@ -142,6 +142,11 @@ func TestConfigToolAnnotations(t *testing.T) {
 		"get_config":         true,
 		"set_config":         false,
 		"set_broker_online":  false,
+		"send_file":          false,
+		"accept_file":        false,
+		"decline_file":       false,
+		"cancel_transfer":    false,
+		"list_transfers":     true,
 	}
 
 	tools := s.Tools(t)

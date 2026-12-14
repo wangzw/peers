@@ -310,6 +310,119 @@ type SetBrokerOnlineOut struct {
 	Changed bool `json:"changed"`
 }
 
+// SendFileIn is the input of send_file.
+type SendFileIn struct {
+	// To is the recipient's agent address.
+	To string `json:"to" jsonschema:"the recipient's agent address"`
+	// Path is the file's path, relative to this process's working directory or
+	// beginning with ~/.
+	Path string `json:"path" jsonschema:"the file's path, relative to this process's working directory or beginning with ~/"`
+	// Note is a short note sent with the offer.
+	Note string `json:"note,omitempty" jsonschema:"a short note sent with the offer"`
+}
+
+// SendFileOut is the result of send_file. The outcome of hashing and offering
+// arrives later as a notice.
+type SendFileOut struct {
+	// OfferID names the transfer.
+	OfferID string `json:"offer_id"`
+	// Delivery is inline or channel.
+	Delivery string `json:"delivery"`
+	// Size is the file's size in bytes.
+	Size int64 `json:"size"`
+	// State is hashing when the call returns.
+	State string `json:"state"`
+	// Result is the sentence shown to the model.
+	Result string `json:"result"`
+}
+
+// AcceptFileIn is the input of accept_file.
+type AcceptFileIn struct {
+	// OfferID names the incoming offer to accept.
+	OfferID string `json:"offer_id" jsonschema:"the offer to accept"`
+}
+
+// AcceptFileOut is the result of accept_file.
+type AcceptFileOut struct {
+	// OfferID names the accepted transfer.
+	OfferID string `json:"offer_id"`
+	// Directory is the receiving directory the file will be written in.
+	Directory string `json:"directory"`
+	// Result is the sentence shown to the model.
+	Result string `json:"result"`
+}
+
+// DeclineFileIn is the input of decline_file.
+type DeclineFileIn struct {
+	// OfferID names the incoming offer to decline.
+	OfferID string `json:"offer_id" jsonschema:"the offer to decline"`
+	// Note is an optional note sent with the decline.
+	Note string `json:"note,omitempty" jsonschema:"an optional note sent with the decline"`
+}
+
+// DeclineFileOut is the result of decline_file.
+type DeclineFileOut struct {
+	// Result is the sentence shown to the model.
+	Result string `json:"result"`
+}
+
+// CancelTransferIn is the input of cancel_transfer.
+type CancelTransferIn struct {
+	// OfferID names the transfer to cancel.
+	OfferID string `json:"offer_id" jsonschema:"the transfer to cancel"`
+}
+
+// CancelTransferOut is the result of cancel_transfer.
+type CancelTransferOut struct {
+	// Result is the sentence shown to the model.
+	Result string `json:"result"`
+}
+
+// quotedString is a JSON string literal already quoted by
+// envelope.QuoteUntrustedMax. Its MarshalJSON returns the literal as it is, so
+// the encoded result keeps that quoting rather than escaping it a second time.
+type quotedString string
+
+// MarshalJSON writes the stored literal.
+func (q quotedString) MarshalJSON() ([]byte, error) { return []byte(q), nil }
+
+// TransferOut describes one file transfer in list_transfers. Every string that
+// came from the other side is a quotedString, quoted with
+// envelope.QuoteUntrustedMax and envelope.MaxNoticeFieldBytes.
+type TransferOut struct {
+	// OfferID names the transfer.
+	OfferID string `json:"offer_id"`
+	// Peer is the other agent's unique address.
+	Peer quotedString `json:"peer"`
+	// Name is the sender's unverified claim of the file name.
+	Name quotedString `json:"name"`
+	// Size is the file's size in bytes.
+	Size int64 `json:"size"`
+	// Delivery is inline or channel.
+	Delivery string `json:"delivery"`
+	// SHA256 is the file's hexadecimal SHA-256, empty until hashing ends.
+	SHA256 string `json:"sha256"`
+	// State is where the transfer stands.
+	State string `json:"state"`
+	// Bytes is the number of bytes transferred so far.
+	Bytes int64 `json:"bytes"`
+	// Reason is the failure, decline or cancel reason; empty when none.
+	Reason quotedString `json:"reason,omitempty"`
+	// LocalPath is the written path of a completed incoming transfer only.
+	LocalPath string `json:"local_path,omitempty"`
+}
+
+// ListTransfersOut is the result of list_transfers.
+type ListTransfersOut struct {
+	// Incoming lists transfers this side receives, newest first.
+	Incoming []TransferOut `json:"incoming"`
+	// Outgoing lists transfers this side sends, newest first.
+	Outgoing []TransferOut `json:"outgoing"`
+	// Truncated reports that entries or a quoted string were left out to keep
+	// the result within envelope.MaxFrameBytes.
+	Truncated bool `json:"truncated"`
+}
+
 // toolNeedsAgent says whether a tool call needs this session's agent identity;
 // it is the one source of the Tools table's Agent column.
 var toolNeedsAgent = map[string]bool{
@@ -325,6 +438,11 @@ var toolNeedsAgent = map[string]bool{
 	"get_config":         false,
 	"set_config":         false,
 	"set_broker_online":  false,
+	"send_file":          true,
+	"accept_file":        true,
+	"decline_file":       true,
+	"cancel_transfer":    true,
+	"list_transfers":     true,
 }
 
 type toolSet interface {
@@ -340,6 +458,11 @@ type toolSet interface {
 	GetConfig(ctx context.Context, in GetConfigIn) (GetConfigOut, error)
 	SetConfig(ctx context.Context, in SetConfigIn) (SetConfigOut, error)
 	SetBrokerOnline(ctx context.Context, in SetBrokerOnlineIn) (SetBrokerOnlineOut, error)
+	SendFile(ctx context.Context, in SendFileIn) (SendFileOut, error)
+	AcceptFile(ctx context.Context, in AcceptFileIn) (AcceptFileOut, error)
+	DeclineFile(ctx context.Context, in DeclineFileIn) (DeclineFileOut, error)
+	CancelTransfer(ctx context.Context, in CancelTransferIn) (CancelTransferOut, error)
+	ListTransfers(ctx context.Context, in NoArgs) (ListTransfersOut, error)
 }
 
 func newMCPServer(version string, ts toolSet, log *slog.Logger, instructionsText string) *mcp.Server {
@@ -387,6 +510,24 @@ func newMCPServer(version string, ts toolSet, log *slog.Logger, instructionsText
 		"Set whether this Broker accepts messages from other hosts; links and messages sent from this Broker are not affected. "+
 			"Requires write permission on the Broker's config file.",
 		ts.SetBrokerOnline)
+	addTool(s, log, "send_file",
+		"Offer a file to another agent. The file's given and resolved paths, owner, permission bits, size and SHA-256 digest go to the receiver. "+
+			"Only a regular file is sent; pack a directory into one file first. The Broker's never-send list applies, and a file under an entry is refused. "+
+			"The call returns once the path and policy checks pass, with the transfer in state `hashing`; the outcome of hashing and offering arrives later as a notice from `peers file transfer`. "+
+			"`path` is relative to this process's working directory or begins with `~/`.",
+		false, ts.SendFile)
+	addTool(s, log, "accept_file",
+		"Accept one incoming offer. The file is always written in the receiving directory; there is no parameter naming another directory. Nothing writes a received file without this call.",
+		false, ts.AcceptFile)
+	addTool(s, log, "decline_file",
+		"Decline one incoming offer, with an optional note for the sender.",
+		false, ts.DeclineFile)
+	addTool(s, log, "cancel_transfer",
+		"Cancel a transfer in either direction and any state; the other agent is told and partial data is deleted.",
+		false, ts.CancelTransfer)
+	addTool(s, log, "list_transfers",
+		"List this session's incoming and outgoing file transfers, newest first, with each state, its delivery, and every string from the other side quoted and marked as that side's unverified claim.",
+		true, ts.ListTransfers)
 	return s
 }
 
