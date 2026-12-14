@@ -1698,6 +1698,7 @@ type fakeTransferClient struct {
 	status       error
 	policy       *localpb.FilePolicy
 	opens        int
+	openPeers    []string
 }
 
 func (c *fakeTransferClient) GetFilePolicy(context.Context, *localpb.FilePolicyRequest, ...grpc.CallOption) (*localpb.FilePolicy, error) {
@@ -1725,6 +1726,12 @@ func (c *fakeTransferClient) opened() int {
 	return c.opens
 }
 
+func (c *fakeTransferClient) openPeerAddresses() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]string(nil), c.openPeers...)
+}
+
 // fakeTransferStream answers one channel connection.
 type fakeTransferStream struct {
 	localpb.Local_TransferClient
@@ -1741,7 +1748,10 @@ func (s *fakeTransferStream) Context() context.Context { return s.ctx }
 func (s *fakeTransferStream) Send(up *localpb.TransferUp) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if up.GetOpen() != nil {
+	if open := up.GetOpen(); open != nil {
+		s.client.mu.Lock()
+		s.client.openPeers = append(s.client.openPeers, open.GetPeerAddress())
+		s.client.mu.Unlock()
 		return nil
 	}
 	record := up.GetRecord()
@@ -1795,6 +1805,19 @@ func (s *fakeTransferStream) Recv() (*localpb.TransferDown, error) {
 	}
 }
 
+// peerUnreachableStatus is a stream ending the Broker gives while the peer's
+// roster is not available: FailedPrecondition with the peer_unreachable code.
+func peerUnreachableStatus() error {
+	st, err := status.New(codes.FailedPrecondition, "peer unreachable").WithDetails(&localpb.ErrorDetail{
+		Code:    localpb.ErrorCode_ERROR_CODE_PEER_UNREACHABLE,
+		Message: "peer unreachable",
+	})
+	if err != nil {
+		panic(err)
+	}
+	return st.Err()
+}
+
 func TestChannelSenderStreamStatus(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -1807,6 +1830,7 @@ func TestChannelSenderStreamStatus(t *testing.T) {
 		{"expired", status.Error(codes.DeadlineExceeded, "expired"), StateExpired, "expired", 1},
 		{"refused", status.Error(codes.FailedPrecondition, "refused"), StateFailed, "connection_lost", 1},
 		{"invalid", status.Error(codes.InvalidArgument, "bad"), StateFailed, "protocol_error", 1},
+		{"peer_unreachable", peerUnreachableStatus(), StateFailed, "connection_lost", MaxResumes + 1},
 		{"unavailable", status.Error(codes.Unavailable, "dropped"), StateFailed, "connection_lost", MaxResumes + 1},
 	}
 	for _, c := range cases {
@@ -1838,7 +1862,7 @@ func TestChannelSenderStreamStatus(t *testing.T) {
 				after()
 			}
 			sink.next(t) // accepted
-			if c.name == "unavailable" {
+			if c.opens > 1 {
 				for round := 0; round < 40; round++ {
 					e.mu.Lock()
 					ent := e.entries[offer.OfferID]

@@ -283,6 +283,14 @@ func (r *Registry) RemoteMembers(peer link.Fingerprint) []Member {
 	return remoteMembers(r.local, r.peers[peer], r.retained[peer])
 }
 
+// HasRetainedRoster reports whether peer has a roster retained from a link
+// that went down.
+func (r *Registry) HasRetainedRoster(peer link.Fingerprint) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return len(r.retained[peer]) > 0
+}
+
 // DiscardRetained deletes the retained roster of peer at once; broker calls it
 // when the peer becomes unreachable or is unpaired.
 func (r *Registry) DiscardRetained(peer link.Fingerprint) {

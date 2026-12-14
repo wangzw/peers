@@ -1822,6 +1822,63 @@ func TestSendFileLocalAcceptAndResult(t *testing.T) {
 	}
 }
 
+// TestSendFileLocalRecordsFullOtherAddress checks that a local offer records
+// both directions' other side under the full-fingerprint unique address, so the
+// receiver's accept addressed by the delivered sender_unique_address finds the
+// entry and both accepted entries admit the full address a Transfer stream
+// names.
+func TestSendFileLocalRecordsFullOtherAddress(t *testing.T) {
+	f, _ := newFileSendFixture(t)
+	offerer := f.addHandTarget("api-worker", newScriptedHandoff())
+	receiverHand := newScriptedHandoff()
+	receiver := f.addHandTarget("frontend", receiverHand)
+	f.share(offerer.ID, "t1")
+	f.share(receiver.ID, "t1")
+
+	id := "11111111-2222-4333-8444-555555555555"
+	if err := f.sendFile(offerer, "frontend@hostA", fullOffer(id), fileSendMsgID); err != nil {
+		t.Fatalf("offer: %v", err)
+	}
+	self := [32]byte(f.peers.self)
+	out, ok := f.delivery.deps.Offers.entryFor(AgentID(offerer.ID), id)
+	if !ok {
+		t.Fatal("no outgoing entry for the offerer")
+	}
+	if want := FormatUniqueFull(receiver.Name, receiver.Ref, self); out.other != want {
+		t.Fatalf("outgoing entry other = %q, want the full receiver address %q", out.other, want)
+	}
+	in, ok := f.delivery.deps.Offers.entryFor(AgentID(receiver.ID), id)
+	if !ok {
+		t.Fatal("no incoming entry for the receiver")
+	}
+	wantSender := FormatUniqueFull(offerer.Name, offerer.Ref, self)
+	if in.other != wantSender {
+		t.Fatalf("incoming entry other = %q, want the full sender address %q", in.other, wantSender)
+	}
+	calls := receiverHand.FileCalls()
+	if len(calls) != 1 {
+		t.Fatalf("the receiver took %d file hand-offs, want 1", len(calls))
+	}
+	delivered := calls[0].Msg.SenderUniqueAddress
+	if delivered != wantSender {
+		t.Fatalf("delivered sender_unique_address = %q, want %q", delivered, wantSender)
+	}
+
+	answerID := "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6c"
+	if err := f.sendFile(receiver, delivered, acceptMsg(id), answerID); err != nil {
+		t.Fatalf("accept addressed by the delivered address: %v", err)
+	}
+	if _, ok := f.delivery.deps.Offers.acceptedFor(AgentID(receiver.ID), delivered, id); !ok {
+		t.Fatalf("the receiver's accepted entry is not found by %q", delivered)
+	}
+	if got, ok := f.delivery.deps.Offers.entryFor(AgentID(offerer.ID), id); !ok || got.state != offerStateAccepted {
+		t.Fatalf("the offerer's entry after accept = %v %v, want accepted", got, ok)
+	}
+	if _, ok := f.delivery.deps.Offers.acceptedFor(AgentID(offerer.ID), FormatUniqueFull(receiver.Name, receiver.Ref, self), id); !ok {
+		t.Fatal("the offerer's accepted entry is not found by the full receiver address")
+	}
+}
+
 // TestSendFileSenderCancelsUnansweredOffer checks that a sender's cancellation
 // of an offer the receiver has not answered reaches the receiver, ends both
 // entries, writes no audit record and one run log line.
@@ -2244,7 +2301,7 @@ func TestSendFileAcceptUnreachableStaysOffered(t *testing.T) {
 		local:        AgentID(caller.ID),
 		localAddress: caller.Address,
 		accountKey:   2,
-		other:        FormatUnique("sender", "aaaaaa", [32]byte(f.peer)),
+		other:        FormatUniqueFull("sender", "aaaaaa", [32]byte(f.peer)),
 		delivery:     "inline",
 		size:         512,
 		name:         "report.bin",
@@ -2538,7 +2595,7 @@ func TestSendFileAcceptAndContentRaceLink(t *testing.T) {
 		local:        AgentID(target.ID),
 		localAddress: target.Address,
 		accountKey:   2,
-		other:        FormatUnique("sender", "aaaaaa", [32]byte(f.peer)),
+		other:        FormatUniqueFull("sender", "aaaaaa", [32]byte(f.peer)),
 		delivery:     "inline",
 		size:         512,
 		name:         "report.bin",
@@ -2639,7 +2696,7 @@ func TestSendFileAcceptFailuresLink(t *testing.T) {
 				local:        AgentID(target.ID),
 				localAddress: target.Address,
 				accountKey:   2,
-				other:        FormatUnique("sender", "aaaaaa", [32]byte(f.peer)),
+				other:        FormatUniqueFull("sender", "aaaaaa", [32]byte(f.peer)),
 				delivery:     "inline",
 				size:         512,
 				name:         "report.bin",
@@ -2699,7 +2756,7 @@ func TestSendFileAnswerResendAfterDeliveryUnknown(t *testing.T) {
 		local:        AgentID(target.ID),
 		localAddress: target.Address,
 		accountKey:   2,
-		other:        FormatUnique("sender", "aaaaaa", [32]byte(f.peer)),
+		other:        FormatUniqueFull("sender", "aaaaaa", [32]byte(f.peer)),
 		delivery:     "inline",
 		size:         512,
 		name:         "report.bin",
@@ -2858,7 +2915,7 @@ func TestSendFileAcceptContentThenResend(t *testing.T) {
 		local:        AgentID(target.ID),
 		localAddress: target.Address,
 		accountKey:   2,
-		other:        FormatUnique("sender", "aaaaaa", [32]byte(f.peer)),
+		other:        FormatUniqueFull("sender", "aaaaaa", [32]byte(f.peer)),
 		delivery:     "inline",
 		size:         512,
 		name:         "report.bin",
@@ -3151,7 +3208,7 @@ func TestSendFileDeclineLogsOnceLink(t *testing.T) {
 		local:        AgentID(target.ID),
 		localAddress: target.Address,
 		accountKey:   2,
-		other:        FormatUnique("sender", "aaaaaa", [32]byte(f.peer)),
+		other:        FormatUniqueFull("sender", "aaaaaa", [32]byte(f.peer)),
 		delivery:     "inline",
 		size:         512,
 		name:         "report.bin",

@@ -509,6 +509,12 @@ func (e *Engine) handleAccept(ev *localpb.Delivery) func() {
 	}
 	accept := ev.File.GetAccept()
 	ent.token = accept.GetToken()
+	if peer := ev.GetSenderUniqueAddress(); peer != "" {
+		// The accept delivery names the receiving agent by its unique address
+		// with its Broker's full fingerprint, the form the Broker holds for the
+		// offer, so later messages and the Transfer stream use it.
+		ent.peer = peer
+	}
 	if ent.delivery == deliveryChannel {
 		var secret []byte
 		var keyErr error

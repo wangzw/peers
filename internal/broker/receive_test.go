@@ -16,6 +16,7 @@ import (
 	"github.com/wangzw/peers/internal/broker/deliverpb"
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/link"
+	"github.com/wangzw/peers/internal/pairing"
 	"github.com/wangzw/peers/internal/runlog"
 	"github.com/wangzw/peers/pkg/peers/envelope"
 	"github.com/wangzw/peers/pkg/peers/localpb"
@@ -1419,6 +1420,91 @@ func TestReceiveFileOfferCarriesTheFullFingerprint(t *testing.T) {
 	}
 }
 
+// TestReceiveFileOfferAnswerByDeliveredAddress checks that a remote offer's
+// entry records the other side under the full-fingerprint sender address the
+// delivery carries, so the local agent's accept and decline addressed by that
+// address are forwarded to the sending Broker and the accepted offer admits the
+// Transfer stream opened with it.
+func TestReceiveFileOfferAnswerByDeliveredAddress(t *testing.T) {
+	cases := []struct {
+		name     string
+		answer   func(string) *localpb.FileMessage
+		kind     string
+		answerID string
+		accept   bool
+	}{
+		{"accept", acceptMsg, "accept", "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6d", true},
+		{"decline", declineMsg, "decline", "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6d", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f, target, hand, audit := newFileReceiveFixture(t)
+			id := "11111111-2222-4333-8444-555555555555"
+			sender := remoteMember{Name: "sender", Ref: "222222"}
+			senderID := "222222" + strings.Repeat("0", 58)
+			// The link carries the answer back to the sending Broker.
+			f.peers.roles = map[peerID]pairing.Role{f.peer: pairing.RoleDialer}
+			f.net.setUp(f.self, f.peer, true)
+			var mu sync.Mutex
+			var forwarded []link.Frame
+			f.net.end(f.peer).HandleRequest(link.FrameKind(deliverpb.KindDeliver), func(_ context.Context, _ peerID, fr link.Frame) link.Frame {
+				mu.Lock()
+				forwarded = append(forwarded, fr)
+				mu.Unlock()
+				return encodeDeliverResult(nil)
+			})
+
+			frame := f.fileDeliverFrame(t, sender, senderID, target, fullOffer(id), receiveMsgID)
+			if detail, err := decodeDeliverResult(f.d.handleDeliver(context.Background(), f.peer, frame)); detail != nil || err != nil {
+				t.Fatalf("offer reply = %v %v, want delivered", detail, err)
+			}
+			calls := hand.FileCalls()
+			if len(calls) != 1 {
+				t.Fatalf("adapter took %d file deliveries, want 1", len(calls))
+			}
+			delivered := calls[0].Msg.SenderUniqueAddress
+			want := FormatUniqueFull(sender.Name, sender.Ref, [32]byte(f.peer))
+			if delivered != want {
+				t.Fatalf("delivered sender_unique_address = %q, want %q", delivered, want)
+			}
+			entry, ok := f.d.deps.Offers.entryFor(AgentID(target.ID), id)
+			if !ok {
+				t.Fatal("no incoming entry admitted")
+			}
+			if entry.other != delivered {
+				t.Fatalf("offer entry other = %q, want the delivered full address %q", entry.other, delivered)
+			}
+
+			err := f.d.sendWithin(context.Background(), target, delivered, "", tc.answer(id), tc.answerID,
+				f.d.budgetAt(context.Background(), time.Now()))
+			if err != nil {
+				t.Fatalf("%s addressed by the delivered address = %v, want forwarded", tc.name, err)
+			}
+			mu.Lock()
+			n := len(forwarded)
+			mu.Unlock()
+			if n != 1 {
+				t.Fatalf("the sending Broker received %d frames, want 1", n)
+			}
+			if len(audit.Events()) != 0 {
+				t.Fatalf("a valid %s wrote %d audit records: %+v", tc.name, len(audit.Events()), audit.Events())
+			}
+			if tc.accept {
+				if _, ok := f.d.deps.Offers.acceptedFor(AgentID(target.ID), delivered, id); !ok {
+					t.Fatalf("the accepted entry is not found by the delivered address %q for a Transfer stream", delivered)
+				}
+			} else {
+				if _, ok := f.d.deps.Offers.entryFor(AgentID(target.ID), id); ok {
+					t.Fatal("the declined entry survived")
+				}
+				if !f.d.deps.Offers.resumableAnswer(AgentID(target.ID), id, delivered, tc.answerID, tc.kind) {
+					t.Fatalf("the tombstone does not record the delivered address %q for resend", delivered)
+				}
+			}
+		})
+	}
+}
+
 // TestReceiveFileWrongSide checks that an accept for an offer the local agent did
 // not make is refused.
 func TestReceiveFileWrongSide(t *testing.T) {
@@ -1564,7 +1650,7 @@ func TestReceiveFileThirdAgentResultRefused(t *testing.T) {
 		local:          AgentID(target.ID),
 		localAddress:   target.Address,
 		accountKey:     2,
-		other:          FormatUnique(sender1.Name, sender1.Ref, [32]byte(f.peer)),
+		other:          FormatUniqueFull(sender1.Name, sender1.Ref, [32]byte(f.peer)),
 		delivery:       "inline",
 		size:           512,
 		name:           "report.bin",
@@ -1698,7 +1784,7 @@ func TestReceiveFileAcceptFailures(t *testing.T) {
 				local:        AgentID(target.ID),
 				localAddress: target.Address,
 				accountKey:   2,
-				other:        FormatUnique(sender.Name, sender.Ref, [32]byte(f.peer)),
+				other:        FormatUniqueFull(sender.Name, sender.Ref, [32]byte(f.peer)),
 				delivery:     "inline",
 				size:         512,
 				name:         "report.bin",
@@ -1758,7 +1844,7 @@ func TestReceiveFileDeclineLogsOnce(t *testing.T) {
 				local:        AgentID(target.ID),
 				localAddress: target.Address,
 				accountKey:   2,
-				other:        FormatUnique(sender.Name, sender.Ref, [32]byte(f.peer)),
+				other:        FormatUniqueFull(sender.Name, sender.Ref, [32]byte(f.peer)),
 				delivery:     "inline",
 				size:         512,
 				name:         "report.bin",
@@ -1987,7 +2073,7 @@ func incomingPeerEntry(target agentView, peer peerID, sender remoteMember, sende
 		local:        AgentID(target.ID),
 		localAddress: target.Address,
 		accountKey:   2,
-		other:        FormatUnique(sender.Name, sender.Ref, [32]byte(peer)),
+		other:        FormatUniqueFull(sender.Name, sender.Ref, [32]byte(peer)),
 		delivery:     "inline",
 		size:         512,
 		name:         "report.bin",
@@ -2012,7 +2098,7 @@ func receivePeerEntry(target agentView, peer peerID, sender remoteMember, id, st
 		local:        AgentID(target.ID),
 		localAddress: target.Address,
 		accountKey:   2,
-		other:        FormatUnique(sender.Name, sender.Ref, [32]byte(peer)),
+		other:        FormatUniqueFull(sender.Name, sender.Ref, [32]byte(peer)),
 		delivery:     "inline",
 		size:         512,
 		name:         "report.bin",

@@ -58,13 +58,160 @@ func (b *Broker) Transfer(stream transferStream) error {
 			"agent %q is held by another adapter", open.GetAgentId()))
 	}
 
-	entry, ok := b.offers.acceptedFor(agent.local, open.GetPeerAddress(), open.GetOfferId())
+	callerView, ok := b.lookupAgent(agent.local)
+	if !ok {
+		b.auditLocalTransferRefused(transferReasonRefused, open.GetOfferId(), "", agent.address, caller.Username, agent.address)
+		return toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_REFUSED,
+			"agent %q is no longer registered", open.GetAgentId()))
+	}
+	peer, result := b.transferPeerAddress(open.GetPeerAddress(), viewOf(callerView))
+	switch result {
+	case transferRosterUnavailable:
+		return toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_PEER_UNREACHABLE,
+			"the other agent's Broker roster is not available for %q", open.GetPeerAddress()))
+	case transferAddressRefused:
+		b.auditLocalTransferRefused(transferReasonRefused, open.GetOfferId(), "", agent.address, caller.Username, agent.address)
+		return toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_REFUSED,
+			"peer address %q does not name an agent", open.GetPeerAddress()))
+	}
+	entry, ok := b.offers.acceptedFor(agent.local, peer, open.GetOfferId())
 	if !ok {
 		b.auditLocalTransferRefused(transferReasonRefused, open.GetOfferId(), "", agent.address, caller.Username, agent.address)
 		return toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_REFUSED,
 			"no accepted offer %s between these agents", open.GetOfferId()))
 	}
 	return b.serveTransfer(ctx, stream, entry)
+}
+
+// rosterAvailability is the part of the topic table that reports whether a
+// peer's roster can be read.
+type rosterAvailability interface {
+	// RosterReady returns a channel closed once the peer's roster arrived on
+	// its current link, or nil when no link is established.
+	RosterReady(peer peerID) <-chan struct{}
+	// HasRetainedRoster reports whether a roster kept from a link that went
+	// down is still held.
+	HasRetainedRoster(peer peerID) bool
+}
+
+// transferResolution is what resolving peer_address found.
+type transferResolution uint8
+
+const (
+	// transferAddressResolved selected one agent.
+	transferAddressResolved transferResolution = iota
+	// transferRosterUnavailable failed because a matching peer's roster is not
+	// available.
+	transferRosterUnavailable
+	// transferAddressRefused failed because to refuses the address.
+	transferAddressRefused
+)
+
+// transferRosterAvailable reports whether peer's roster can be read: its
+// current link's roster is ready, or no link is up and a retained roster is
+// still held. A link reconnected before RosterReady is not available even when
+// a retained roster remains.
+func (b *Broker) transferRosterAvailable(peer peerID) bool {
+	ra, ok := b.deps.Topics.(rosterAvailability)
+	if !ok {
+		return true
+	}
+	ready := ra.RosterReady(peer)
+	if ready == nil {
+		return ra.HasRetainedRoster(peer)
+	}
+	return channelClosed(ready)
+}
+
+// transferPeerAddress resolves peer_address as a send resolves its to against
+// this Broker's roster, then returns the selected agent's unique address with
+// its Broker's full fingerprint. A failure because a matching peer's roster is
+// not available is reported apart from a refusal.
+func (b *Broker) transferPeerAddress(peerAddress string, caller agentView) (string, transferResolution) {
+	addr, err := parseTargetAddress(peerAddress)
+	if err != nil {
+		return "", transferAddressRefused
+	}
+	matches := b.matchBrokers(addr.Broker)
+	if len(matches) == 0 || namesSeveralBrokers(matches) {
+		return "", transferAddressRefused
+	}
+	var available []brokerMatch
+	unavailable := false
+	for _, m := range matches {
+		if !m.Self && !b.transferRosterAvailable(m.Fingerprint) {
+			unavailable = true
+			continue
+		}
+		available = append(available, m)
+	}
+	if len(available) == 0 {
+		return "", transferRosterUnavailable
+	}
+	failed := func() (string, transferResolution) {
+		if unavailable {
+			return "", transferRosterUnavailable
+		}
+		return "", transferAddressRefused
+	}
+	if len(available) == 1 {
+		m := available[0]
+		cands, refMatch := b.transferCandidates(m, caller)
+		idx, perr := pickTarget(addr, cands, refMatch, "on Broker "+m.Alias)
+		if perr != nil {
+			return failed()
+		}
+		return FormatUniqueFull(cands[idx].Name, cands[idx].Ref, [32]byte(m.Fingerprint)), transferAddressResolved
+	}
+	var selected []selectedTarget
+	for _, m := range available {
+		cands, refMatch := b.transferCandidates(m, caller)
+		r := selectAgents(addr, cands, refMatch)
+		for _, i := range r.selected {
+			selected = append(selected, selectedTarget{cand: cands[i], fp: m.Fingerprint, self: m.Self, alias: m.Alias})
+		}
+	}
+	if len(selected) != 1 {
+		return failed()
+	}
+	s := selected[0]
+	return FormatUniqueFull(s.cand.Name, s.cand.Ref, [32]byte(s.fp)), transferAddressResolved
+}
+
+// transferCandidates builds the candidates a send would consider for one
+// matching Broker, with visibility judged for caller.
+func (b *Broker) transferCandidates(m brokerMatch, caller agentView) ([]candidate, func(candidate, string) bool) {
+	if m.Self {
+		snaps := b.allAgents()
+		views := make([]agentView, len(snaps))
+		for i, s := range snaps {
+			views[i] = viewOf(s)
+		}
+		cands := localCandidates(views, func(a agentView) bool {
+			_, visible := b.deps.Topics.Visible(AgentID(caller.ID), VisibleAgent{Local: AgentID(a.ID)})
+			return visible
+		}, uniqueAddressFunc(m.Fingerprint))
+		return cands, localRefMatch
+	}
+	members := b.deps.Topics.RemoteMembers(m.Fingerprint)
+	remote := make([]remoteMember, len(members))
+	for i, member := range members {
+		remote[i] = remoteMember{
+			Name:        member.Name,
+			Ref:         member.Ref,
+			PrevName:    member.PrevName,
+			Account:     member.Account,
+			RefRequired: member.RefRequired,
+		}
+	}
+	cands := remoteCandidates(remote, func(member remoteMember) bool {
+		_, visible := b.deps.Topics.Visible(AgentID(caller.ID), VisibleAgent{
+			Peer:   m.Fingerprint,
+			Member: Member{Name: member.Name, Ref: member.Ref},
+		})
+		return visible
+	}, uniqueAddressFunc(m.Fingerprint))
+	return cands, remoteRefMatch
 }
 
 // serveTransfer hands an accepted stream to the peer path or, when both agents

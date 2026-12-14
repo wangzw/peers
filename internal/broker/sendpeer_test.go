@@ -951,6 +951,86 @@ func TestSendPeerBusyOnTextIsDeliveryUnknown(t *testing.T) {
 	}
 }
 
+// TestSendFilePeerRecordsFullReceiverAddress checks that an offer sent to a
+// peer records the receiving agent under its full-fingerprint unique address,
+// so the remote receiver's accept and decline addressed by that address reach
+// the sending agent and the accepted entry admits a Transfer stream opened with
+// it.
+func TestSendFilePeerRecordsFullReceiverAddress(t *testing.T) {
+	f, caller, _ := newPeerFileOfferFixture(t, func(context.Context, peerID, link.Frame) link.Frame {
+		return encodeDeliverResult(nil)
+	})
+	caller.Hand = newScriptedHandoff()
+	f.delivery.deps.Agents = newFakeAgents(caller)
+	f.share(caller.ID, "t1")
+	receiver := remoteMember{Name: "frontend", Ref: "bbbbbb"}
+	receiverAddr := FormatUniqueFull(receiver.Name, receiver.Ref, [32]byte(f.peer))
+
+	id := "22222222-2222-4333-8444-555555555555"
+	if err := f.sendFileOffer(caller, id); err != nil {
+		t.Fatalf("sendFileOffer: %v", err)
+	}
+	entry, ok := f.delivery.deps.Offers.entryFor(AgentID(caller.ID), id)
+	if !ok {
+		t.Fatal("no outgoing entry admitted")
+	}
+	if entry.other != receiverAddr {
+		t.Fatalf("outgoing entry other = %q, want the full receiver address %q", entry.other, receiverAddr)
+	}
+
+	acceptID := "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6d"
+	acceptFrame, err := encodeDeliverRequest(deliverRequest{
+		MessageID:   acceptID,
+		SenderName:  receiver.Name,
+		SenderRef:   receiver.Ref,
+		TargetName:  caller.Name,
+		TargetRef:   caller.Ref,
+		Remaining:   2 * time.Second,
+		File:        acceptMsg(id),
+		Fingerprint: f.peer.String(),
+	})
+	if err != nil {
+		t.Fatalf("encodeDeliverRequest: %v", err)
+	}
+	if detail, err := decodeDeliverResult(f.delivery.handleDeliver(context.Background(), f.peer, acceptFrame)); detail != nil || err != nil {
+		t.Fatalf("accept reply = %v %v, want delivered", detail, err)
+	}
+	if got, ok := f.delivery.deps.Offers.entryFor(AgentID(caller.ID), id); !ok || got.state != offerStateAccepted {
+		t.Fatalf("the outgoing entry after accept = %v %v, want accepted", got, ok)
+	}
+	if _, ok := f.delivery.deps.Offers.acceptedFor(AgentID(caller.ID), receiverAddr, id); !ok {
+		t.Fatalf("the accepted entry is not found by the full receiver address %q for a Transfer stream", receiverAddr)
+	}
+
+	secondID := "33333333-2222-4333-8444-555555555555"
+	if err := f.sendFileOffer(caller, secondID); err != nil {
+		t.Fatalf("second sendFileOffer: %v", err)
+	}
+	declineID := "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6e"
+	declineFrame, err := encodeDeliverRequest(deliverRequest{
+		MessageID:   declineID,
+		SenderName:  receiver.Name,
+		SenderRef:   receiver.Ref,
+		TargetName:  caller.Name,
+		TargetRef:   caller.Ref,
+		Remaining:   2 * time.Second,
+		File:        declineMsg(secondID),
+		Fingerprint: f.peer.String(),
+	})
+	if err != nil {
+		t.Fatalf("encodeDeliverRequest decline: %v", err)
+	}
+	if detail, err := decodeDeliverResult(f.delivery.handleDeliver(context.Background(), f.peer, declineFrame)); detail != nil || err != nil {
+		t.Fatalf("decline reply = %v %v, want delivered", detail, err)
+	}
+	if _, ok := f.delivery.deps.Offers.entryFor(AgentID(caller.ID), secondID); ok {
+		t.Fatal("the declined entry survived")
+	}
+	if !f.delivery.deps.Offers.resumableAnswer(AgentID(caller.ID), secondID, receiverAddr, declineID, "decline") {
+		t.Fatalf("the tombstone does not record the full receiver address %q for resend", receiverAddr)
+	}
+}
+
 // TestSendFileAcceptPeerBusyIsDeliveryUnknown checks that busy on an accept, a
 // file message that is not an offer, becomes delivery_unknown.
 func TestSendFileAcceptPeerBusyIsDeliveryUnknown(t *testing.T) {
@@ -967,7 +1047,7 @@ func TestSendFileAcceptPeerBusyIsDeliveryUnknown(t *testing.T) {
 		local:        AgentID(caller.ID),
 		localAddress: caller.Address,
 		accountKey:   f.delivery.accountKey(caller.UID),
-		other:        FormatUnique("frontend", "bbbbbb", [32]byte(f.peer)),
+		other:        FormatUniqueFull("frontend", "bbbbbb", [32]byte(f.peer)),
 		delivery:     "inline",
 		size:         10,
 		state:        offerStateOffered,

@@ -410,7 +410,8 @@ func (d *delivery) sendFileLocal(ctx context.Context, caller, target agentView, 
 			"%s is receiving too many messages from your Broker; try again in %d %s", name, secs, unit)
 	}
 
-	abort, cancel, finish, ferr := d.prepareFileSend(caller, file, msgID, target.Address, localOfferSide, &target, "")
+	other := FormatUniqueFull(target.Name, target.Ref, [32]byte(d.deps.Brokers.Self()))
+	abort, cancel, finish, ferr := d.prepareFileSend(caller, file, msgID, other, localOfferSide, &target, "")
 	if ferr != nil {
 		return ferr.err
 	}
@@ -539,7 +540,7 @@ func (d *delivery) prepareFileSend(caller agentView, file *localpb.FileMessage, 
 				local:        targetID,
 				localAddress: localTarget.Address,
 				accountKey:   d.accountKey(localTarget.UID),
-				other:        caller.Address,
+				other:        FormatUniqueFull(caller.Name, caller.Ref, [32]byte(d.deps.Brokers.Self())),
 				delivery:     offer.GetDelivery(),
 				size:         offer.GetSize(),
 				name:         offer.GetName(),

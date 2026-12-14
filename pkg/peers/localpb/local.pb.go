@@ -5886,7 +5886,8 @@ type TransferOpen struct {
 	AgentId string `protobuf:"bytes,1,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
 	// offer_id names the offer this stream carries.
 	OfferId string `protobuf:"bytes,2,opt,name=offer_id,json=offerId,proto3" json:"offer_id,omitempty"`
-	// peer_address is the other agent's unique address.
+	// peer_address names the other agent; any address form the local interface
+	// accepts is resolved like to and matched to the accepted offer.
 	PeerAddress   string `protobuf:"bytes,3,opt,name=peer_address,json=peerAddress,proto3" json:"peer_address,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

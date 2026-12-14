@@ -45,7 +45,7 @@ type offerEntry struct {
 	local        AgentID
 	localAddress string
 	accountKey   uint32 // the account share this offer is charged to
-	other        string // the other agent's unique address
+	other        string // the other agent's unique address with its Broker's full 64-digit fingerprint
 	delivery     string // "inline" or "channel"
 	size         uint64
 	name         string // the offered name's replacement form

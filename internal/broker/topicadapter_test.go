@@ -253,6 +253,9 @@ func TestTopicTableForwardsRosterReadyAndDiscard(t *testing.T) {
 	if ready := table.RosterReady(peer); ready != nil {
 		t.Fatal("RosterReady for a peer with no link returned a channel, want nil")
 	}
+	if table.HasRetainedRoster(peer) {
+		t.Fatal("HasRetainedRoster for a peer with no link = true, want false")
+	}
 
 	reg.AgentChanged(topic.AgentID("a"), topic.Member{Name: "api", Ref: "aaaaaa", Status: "idle"})
 	if err := reg.Join(topic.AgentID("a"), "t1"); err != nil {
@@ -274,8 +277,14 @@ func TestTopicTableForwardsRosterReadyAndDiscard(t *testing.T) {
 	if got := table.RemoteMembers(peer); len(got) != 1 || got[0].Ref != "bbbbbb" {
 		t.Fatalf("RemoteMembers before DiscardRetained = %+v, want the retained entry", got)
 	}
+	if !table.HasRetainedRoster(peer) {
+		t.Fatal("HasRetainedRoster before DiscardRetained = false, want true")
+	}
 
 	table.DiscardRetained(peer)
+	if table.HasRetainedRoster(peer) {
+		t.Fatal("HasRetainedRoster after DiscardRetained = true, want false")
+	}
 
 	if got := table.RemoteMembers(peer); got != nil {
 		t.Fatalf("RemoteMembers after DiscardRetained = %+v, want nil", got)

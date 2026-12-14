@@ -89,6 +89,11 @@ func (t topicTable) RosterReady(peer peerID) <-chan struct{} {
 	return t.r.RosterReady(link.Fingerprint(peer))
 }
 
+// HasRetainedRoster reports whether peer has a retained roster.
+func (t topicTable) HasRetainedRoster(peer peerID) bool {
+	return t.r.HasRetainedRoster(link.Fingerprint(peer))
+}
+
 // DiscardRetained deletes peer's retained roster.
 func (t topicTable) DiscardRetained(peer peerID) {
 	t.r.DiscardRetained(link.Fingerprint(peer))

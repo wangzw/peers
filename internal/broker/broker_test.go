@@ -837,6 +837,13 @@ type topicCall struct {
 	Status   string
 }
 
+// fakeRosterState is one peer's roster availability in fakeTopics: a nil ready
+// channel means no link is established, and retained reports a kept roster.
+type fakeRosterState struct {
+	ready    <-chan struct{}
+	retained bool
+}
+
 type fakeTopics struct {
 	mu           sync.Mutex
 	members      map[AgentID]map[string]bool
@@ -844,6 +851,8 @@ type fakeTopics struct {
 	roster       map[AgentID]Member
 	remote       map[[32]byte][]Member
 	remoteShared map[[32]byte]map[string][]string
+	rosterStates map[[32]byte]fakeRosterState
+	readyClosed  chan struct{}
 	joinErrs     map[string]error
 	leaveErrs    map[string]error
 	calls        []topicCall
@@ -859,16 +868,45 @@ type fakeTopics struct {
 var _ TopicTable = (*fakeTopics)(nil)
 
 func newFakeTopics() *fakeTopics {
+	closed := make(chan struct{})
+	close(closed)
 	return &fakeTopics{
 		members:      make(map[AgentID]map[string]bool),
 		introduced:   make(map[AgentID]bool),
 		roster:       make(map[AgentID]Member),
 		remote:       make(map[[32]byte][]Member),
 		remoteShared: make(map[[32]byte]map[string][]string),
+		rosterStates: make(map[[32]byte]fakeRosterState),
+		readyClosed:  closed,
 		joinErrs:     make(map[string]error),
 		leaveErrs:    make(map[string]error),
 		notify:       make(chan struct{}, 64),
 	}
+}
+
+// RosterReady returns the peer's roster-readiness channel; an unset peer has
+// its roster ready.
+func (f *fakeTopics) RosterReady(peer peerID) <-chan struct{} {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if s, ok := f.rosterStates[[32]byte(peer)]; ok {
+		return s.ready
+	}
+	return f.readyClosed
+}
+
+// HasRetainedRoster reports whether the peer has a retained roster.
+func (f *fakeTopics) HasRetainedRoster(peer peerID) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.rosterStates[[32]byte(peer)].retained
+}
+
+// setRosterState sets one peer's roster readiness and retained flag.
+func (f *fakeTopics) setRosterState(peer peerID, ready <-chan struct{}, retained bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.rosterStates[[32]byte(peer)] = fakeRosterState{ready: ready, retained: retained}
 }
 
 func (f *fakeTopics) record(c topicCall) {
@@ -1168,6 +1206,17 @@ type testBroker struct {
 	topics *fakeTopics
 	dir    *fakeDirectory
 	logs   *syncBuffer
+}
+
+// newTransferBroker is newTestBroker with a pairing identity, so transfer peer
+// addresses can resolve as a send's to does. A caller's mutate runs after the
+// default and may replace the pairing.
+func newTransferBroker(t *testing.T, mutate ...func(*Deps)) *testBroker {
+	t.Helper()
+	all := append([]func(*Deps){func(d *Deps) {
+		d.Pairing = &fakePairing{fingerprint: fp(0x0a)}
+	}}, mutate...)
+	return newTestBroker(t, all...)
 }
 
 func newTestBroker(t *testing.T, mutate ...func(*Deps)) *testBroker {
