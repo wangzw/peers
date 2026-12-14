@@ -64,8 +64,13 @@ type fileHandoffMessage struct {
 	// SenderUniqueAddress is the sender's unique address with the sender's
 	// Broker's full fingerprint, set on a file message.
 	SenderUniqueAddress string
+	// SenderFingerprint is the sender's Broker's full fingerprint: the link the
+	// offer arrived on, or this Broker's own for a local offer.
+	SenderFingerprint [32]byte
+	// SenderID is the sending agent's full ID, set on an offer.
+	SenderID string
 	// SenderAllowed is set on an offer: whether files.accept_from admits the
-	// sender.
+	// sender. The hand-off evaluates it; callers do not set it.
 	SenderAllowed bool
 }
 
@@ -74,6 +79,11 @@ type fileHandoffMessage struct {
 func (h adapterHandoff) HandFile(ctx context.Context, msg fileHandoffMessage, duration time.Duration) handResult {
 	if duration <= adapterHandoffGrace {
 		return handNotWritten
+	}
+	// An offer carries the evaluation of files.accept_from this Broker makes as it
+	// hands it over; every other kind carries false, as before.
+	if msg.File.GetOffer() != nil {
+		msg.SenderAllowed = h.senderAllowed(msg.SenderFingerprint, msg.SenderID)
 	}
 	h.broker.mu.Lock()
 	a, ok := h.broker.agents[h.id]
@@ -88,6 +98,15 @@ func (h adapterHandoff) HandFile(ctx context.Context, msg fileHandoffMessage, du
 	reg := a.regs[0]
 	h.broker.mu.Unlock()
 	return reg.handFile(ctx, msg, duration)
+}
+
+// senderAllowed evaluates files.accept_from for the sender of an offer. A Broker
+// without its policy admits no sender.
+func (h adapterHandoff) senderAllowed(senderFP [32]byte, senderID string) bool {
+	if h.broker == nil || h.broker.acceptFrom == nil {
+		return false
+	}
+	return h.broker.acceptFrom.allows(senderFP, senderID)
 }
 
 // handedDelivery is one delivery attempt a registration has queued, and perhaps

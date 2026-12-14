@@ -299,7 +299,8 @@ func (d *delivery) processFileDeliver(ctx context.Context, peer peerID, req deli
 		MessageID:           req.MessageID,
 		File:                file,
 		SenderUniqueAddress: FormatUnique(req.SenderName, req.SenderRef, [32]byte(peer)),
-		SenderAllowed:       file.GetOffer() != nil,
+		SenderFingerprint:   [32]byte(peer),
+		SenderID:            req.SenderID,
 	}
 	switch d.writeFileInbox(ctx, deadline, target, msg) {
 	case written:

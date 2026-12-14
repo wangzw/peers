@@ -1767,8 +1767,11 @@ func TestSendFileLocalOffer(t *testing.T) {
 	if got.SenderUniqueAddress != sender.Address {
 		t.Fatalf("sender unique address = %q, want %q", got.SenderUniqueAddress, sender.Address)
 	}
-	if !got.SenderAllowed {
-		t.Fatal("sender_allowed is false on an offer")
+	if got.SenderFingerprint != [32]byte(f.peers.self) {
+		t.Fatalf("sender fingerprint = %x, want this Broker's %x", got.SenderFingerprint, [32]byte(f.peers.self))
+	}
+	if got.SenderID != sender.ID {
+		t.Fatalf("sender ID = %q, want %q", got.SenderID, sender.ID)
 	}
 	if len(audit.Events()) != 0 {
 		t.Fatalf("a valid offer wrote %d audit records", len(audit.Events()))

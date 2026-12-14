@@ -426,7 +426,8 @@ func (d *delivery) sendFileLocal(ctx context.Context, caller, target agentView, 
 		MessageID:           msgID,
 		File:                file,
 		SenderUniqueAddress: caller.Address,
-		SenderAllowed:       file.GetOffer() != nil,
+		SenderFingerprint:   [32]byte(d.deps.Brokers.Self()),
+		SenderID:            caller.ID,
 	}
 	switch d.writeFileInbox(ctx, deadline, target, msg) {
 	case written:
