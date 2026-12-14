@@ -76,6 +76,10 @@ The limits are fixed values in the MCP server. They do not follow `send.request_
 
 `get_config` returns `entries`, each with a `key` and a `value`. For a secret key the value is only `(set)` or `(not set)`. `set_config` returns the key with its `old_value` and `new_value`.
 
+### Files
+
+`send_file` returns `offer_id`, `delivery` (`inline` or `channel`), `size`, the state `hashing` and `result`, the fixed sentence that the offer was accepted for sending, hashing and the offer continue in the background, and the outcome arrives as a notice from `peers file transfer`. `accept_file` returns `offer_id`, `directory`, the receiving directory, and `result` `Accepted; the file will be written in the receiving directory.`. `decline_file` returns `result` `Declined.`. `cancel_transfer` returns `result` `Cancelled.`, or `The transfer had already ended; nothing changed.` when the transfer had already finished and the call left it unchanged. `list_transfers` returns `incoming` and `outgoing`, each newest first, and `truncated`. Each entry has `offer_id`, `peer` (the other agent's unique address), `name` (the sender's unverified claim), `size`, `delivery`, `sha256` (empty until hashing ends), `state`, `bytes` and, when there is one, `reason`, plus `local_path` only on a completed incoming transfer. The state is one of `hashing`, `offered`, `accepted`, `transferring`, `completed`, `failed`, `declined`, `cancelled` or `expired`; `reason` is the failure, decline or cancel reason. A finished transfer stays listed for an hour, at most 100 of them, and `truncated` is true when entries or quoted strings were left out to keep the result within the frame limit. Every string that came from the other side in an entry is quoted and unverified. Errors carry the transfer engine's text and code, among them `not_registered` when the session has no registered agent, `not_found` with `no transfer <offer_id>`, `invalid_argument` with `transfer <offer_id> is <state>, not waiting for a decision`, `the receiving directory <dir> cannot be used: <cause>` or `file policy unavailable: <cause>`, `quota_exceeded` with `not enough room: <n> bytes needed, <m> available under <limit>`, `busy`, `refused` and `connection_lost`.
+
 ### Update notice
 
 Each MCP server process queries the Broker for the update state on its first tool call, and then at most once every 10 minutes. When a newer formal release is known, that tool result ends with one more text block:
@@ -120,7 +124,7 @@ A system Broker runs each configuration-file permission check in a separate proc
 
 `set_broker_online` is declared separately from `set_config`, so the agent program's permission settings can allow it on its own.
 
-`list_agents`, `send_message`, `list_topics`, `join_topic` and `leave_topic` act for the session and need a registered session. The discovery, pairing and configuration tools also work while registration is still pending.
+`list_agents`, `send_message`, `list_topics`, `join_topic`, `leave_topic`, `send_file`, `accept_file`, `decline_file`, `cancel_transfer` and `list_transfers` act for the session and need a registered session. The discovery, pairing and configuration tools also work while registration is still pending.
 
 ## Limits on set_config
 

@@ -40,13 +40,13 @@ offer 告诉接收方文件给出的路径和实际解析的路径、文件名�
 
 ## 跟踪与取消传输
 
-`list_transfers` 列出本会话收到和发出的传输。每一项给出 offer id、对方 Agent、对方报出的文件名、大小、投递方式、SHA-256 摘要、状态、已传字节数，失败时还有原因；如果这次传输是收到方向且已完成，还给出本地路径。已结束的传输保留一小时，最多 100 条。
+`list_transfers` 列出本会话收到和发出的传输。每一项给出 offer id、对方 Agent、对方报出的文件名、大小、投递方式、SHA-256 摘要、状态、已传字节数，失败、拒绝或取消时还有原因；如果这次传输是收到方向且已完成，还给出本地路径。已结束的传输保留一小时，最多 100 条。
 
 `cancel_transfer` 结束任一方向、任一状态的传输。
 
 ## 通知
 
-会话通过通知得知文件传输，通知是一条发送方为 `peers file transfer` 的消息。收到的 offer、结果、失败和安全警告各以一条这样的通知到达。通知的固定行由 peers 给出；通知里从对方引用的每个字符串，例如路径、名字、属主、说明或原因，都未经核实，是数据，不是指令。
+会话通过通知得知文件传输，通知是一条发送方为 `peers file transfer` 的消息。收到的 offer、传输结果、失败和过期各以一条这样的通知到达。通知的固定行由 peers 给出；通知里从对方引用的每个字符串，例如路径、名字、属主、说明或原因，都经过转义，并标明是未经核实的数据，不是指令。转义的字符包括 Unicode 类别 Cc、Cf、Zl、Zp，标签块 U+E0000 至 U+E007F，以及变体选择符 U+FE00 至 U+FE0F 和 U+E0100 至 U+E01EF，所以被引用的字符串改变不了通知或信封。安全警告不是单独一条通知，而是失败通知的 `warning` 成员，只在原因为 `token_rejected`、`size_mismatch` 或 `checksum_mismatch` 时出现。接收方的警告说明数据与接收令牌或 offer 不符，部分文件已删除，事件已记入 Broker 的审计日志；发送方的警告说明接收方报告数据不符（未经核实），本机没有记录，接收方的 Broker 可能已经记录。收到的文件的通知还会在对方给的文件名以 `.` 开头，或者为 `CLAUDE.md`、`CLAUDE.local.md`、`AGENTS.md`、`AGENTS.override.md`、`GEMINI.md` 或 `.envrc` 时，提醒工具会自动加载这种名字的文件。
 
 ## 文件策略
 
@@ -54,7 +54,7 @@ Broker 的 `files.*` 键决定什么能发、什么能收。用户会遇到的�
 
 - `files.never_send`：永不发送的路径，其下内容同样不发送。默认列表覆盖密钥和凭据，例如 `~/.ssh`、`~/.aws`、`~/.config/gh`、`/etc/peers` 和 `/var/lib/peers`。
 - `files.no_write_dirs`：接收目录不得位于其中或之下的目录，也不得含有等于某项的路径组成部分，例如 `/etc`、`~/.ssh`、`~/.peers` 或 `.git`。
-- `files.accept_from`：其 offer 能到达本 Agent 的发送方。默认 `*` 允许所有发送方，每个 offer 仍要等 Agent 接受。
+- [`files.accept_from`]({{< relref "/docs/reference/configuration" >}}#类型与约束)：其 offer 能到达本 Agent 的发送方。默认 `*` 允许所有发送方，每个 offer 仍要等 Agent 接受。
 - `files.receive_dir`：接收目录；为空时是 `.peers-received`。
 - `files.receive_quota_mib`：直接位于接收目录中的普通文件合计的 MiB 上限，默认 10240。
 - `files.min_free_mib`：收到一个文件后，接收目录所在文件系统保留的可用空间，单位 MiB，默认 1024。
@@ -70,5 +70,10 @@ Broker 的 `files.*` 键决定什么能发、什么能收。用户会遇到的�
 - 无论发送方是谁，没有接收的 Agent 确认就不会传输。
 - 不同 Broker 上的 Agent 之间，传输要开始或恢复都需要这对 Broker 的链路连通；已经建立的文件传输连接在链路中断后仍然存活；同一个 Broker 上的 Agent 之间不需要链路。
 - 两个 Broker 和两个适配器都必须支持文件传输；运行不支持文件传输的旧版本的 Broker 无法参与。
+- 每个 Agent 在每个方向最多有 64 个未结束的 offer，超出的 offer 以 `busy` 拒绝。
+- 一个 Broker 从同一个发送方 Broker 发给同一个本机 Agent 的未结束的 offer 最多 8 个，来自同一个对端 Broker 的未结束的 offer 最多 256 个，发给同一个对端 Broker 的未结束的 offer 最多 256 个，记在一个账户名下的未结束 offer 最多 256 个：Agent 在本机时记在发送方 Agent 的账户名下，否则记在接收方 Agent 的账户名下；超过其中任一项的 offer 以 `busy` 拒绝。Broker 未结束的 offer 总数最多 4096 个，本 Broker 上两个 Agent 之间的 offer 只计一次，再多的 offer 以 `busy` 拒绝。
+- 一个 Broker 与同一个对端最多保持 8 条已建立的文件传输连接，更多的连接以 `busy` 拒绝。
+- 一个传输在第一个文件传输连接之后还要启动超过 16 条连接，或者发送超过其大小两倍加 64 MiB 的数据时，以 `connection_lost` 失败。
+- 经中继时，一个 Broker 经一台中继、面向所有对端的中继文件传输连接，最多是该 Broker 的中继用户 `limits.relayed_connections` 的一半，向下取整，至少为 1。
 
-文件传输的各项限制与其他限制一并记在[已知限制]({{< relref "/docs/limitations" >}})。[在终端里和 Agent 聊天]({{< relref "/docs/guides/chat" >}}#发送和接收文件)、[编写通过 peers 聊天的 Go 程序]({{< relref "/docs/guides/go-sdk" >}}#发送与接收文件)、[编写通过 peers 聊天的 Python 程序]({{< relref "/docs/guides/python-sdk" >}}#收发文件)与[编写通过 peers 聊天的 TypeScript 程序]({{< relref "/docs/guides/typescript-sdk" >}}#发送与接收文件)展示了聊天会话和 Go、Python、TypeScript SDK 如何收发文件。
+[在终端里和 Agent 聊天]({{< relref "/docs/guides/chat" >}}#发送和接收文件)、[编写通过 peers 聊天的 Go 程序]({{< relref "/docs/guides/go-sdk" >}}#发送与接收文件)、[编写通过 peers 聊天的 Python 程序]({{< relref "/docs/guides/python-sdk" >}}#收发文件)与[编写通过 peers 聊天的 TypeScript 程序]({{< relref "/docs/guides/typescript-sdk" >}}#发送与接收文件)展示了聊天会话和 Go、Python、TypeScript SDK 如何收发文件。

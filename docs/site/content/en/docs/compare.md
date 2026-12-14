@@ -6,7 +6,7 @@ faq: true
 description: "How peers differs from the local messaging a coding agent already has in Claude Code, Codex and opencode, from Remote Control, Claude Code agent teams and subagents, and from other single-machine and cross-machine messaging tools, and when to use one of those instead."
 ---
 
-`peers` is cross-host, agent-to-agent messaging between coding agent sessions. The table gives the short answer for each option; the sections below take one option at a time and link the page that explains it, and the last section says when an alternative is the better choice.
+`peers` is cross-host, agent-to-agent messaging and file transfer between coding agent sessions. The table gives the short answer for each option; the sections below take one option at a time and link the page that explains it, and the last section says when an alternative is the better choice.
 
 | Option | What it connects | Across hosts | Across agent programs | Through Anthropic's servers | Use it instead when |
 |---|---|---|---|---|---|
@@ -17,7 +17,7 @@ description: "How peers differs from the local messaging a coding agent already 
 | `codex queue` | Codex threads in one Codex home on one machine | No | No | No | All your sessions are local Codex |
 | opencode synthetic route | opencode sessions in the account's local service | No | No | No | All your sessions are local opencode |
 | Other cross-machine tools (Nattermatic, hoptell, Rhizome, hcom, Agent Relay, Patchcord) | Agent sessions on several machines | Yes: directly, through a relay or broker, or through a server that can be hosted | Yes | No; each uses its own path (see below) | A message must wait for a session that is not running, or you want a hosted team workspace |
-| `peers` | Sessions on two or more paired hosts, possibly different people's | Yes | Yes: Claude Code, Codex and opencode | No, directly or through a relay | Sessions on different machines should exchange tasks |
+| `peers` | Sessions on two or more paired hosts, possibly different people's. A message is plain text; a file transfer offers one regular file, which the receiving agent accepts or declines, and the receiver publishes it only after checking its size and SHA-256 digest; a larger file travels over a file-transfer connection whose file content the adapters seal end to end | Yes | Yes: Claude Code, Codex and opencode | No, directly or through a relay | Sessions on different machines should exchange tasks or files |
 
 ## How is `peers` different from Claude Code's built-in cross-session messaging?
 

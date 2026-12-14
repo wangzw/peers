@@ -4,7 +4,7 @@ weight: 7
 description: "中继是一个单独部署的服务，当两台主机无法直接连接（例如都在 NAT 后面）时，在它们的 Broker 之间转送加密的字节，自己读不到也改不了这些字节。"
 ---
 
-中继（relay）是一个单独部署的服务，在两个无法直接连接的 Broker 之间转送配对或链路的字节。它不是 Broker：只服务 Broker，不承载 Agent。一条连接只经过一台中继，中继不串联。
+中继（relay）是一个单独部署的服务，在两个无法直接连接的 Broker 之间转送配对、链路或文件传输连接的字节。它不是 Broker：只服务 Broker，不承载 Agent。一条连接只经过一台中继，中继不串联。
 
 ## 谁运行它
 
@@ -28,7 +28,9 @@ Broker 经 HTTPS 与中继通信。它获知中继自己的（规范）地址和
 
 中继链路的字节经两条 WebSocket 数据连接传输，每条 Broker 各开一条，中继把它们对接起来并原样转发，不读其中的内容。链路的 TLS 端到端跑在这两条连接里面。
 
-中继按一条中继连接承载的是链路还是文件传输，分别限制它的带宽；[中继配置]({{< relref "/docs/reference/relay-configuration" >}})给出这两个上限及其默认值。
+中继按一条中继连接承载的是链路还是文件传输，分别限制它的带宽：`limits.link_connection_bandwidth` 默认 1 MiB/s，`limits.file_connection_bandwidth` 默认 512 KiB/s，按每个方向计，同时受中继用户的 `limits.bandwidth`（默认 1 MiB/s）和整台中继带宽上限约束。按默认配置，同一个中继用户的两条经中继的文件传输就会用尽它的中继用户带宽，链路只能分到剩下的部分。一个 Broker 经一台中继、面向所有对端的中继文件传输连接，最多是该 Broker 的中继用户 `limits.relayed_connections` 的一半，向下取整，至少为 1。[中继配置]({{< relref "/docs/reference/relay-configuration" >}})列出每个上限及其默认值。
+
+经中继连接的拨号必须注明连接类型（`link` 或 `file`），不注明类型的拨号按无效拒绝。Broker 遇到一条中继连接的前几帧与声明的类型不符时，会关闭这条连接并记录 `file_transfer_refused`。
 
 ## 信任
 

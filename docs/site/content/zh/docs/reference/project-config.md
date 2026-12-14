@@ -23,6 +23,8 @@ MCP 服务进程以会话的项目目录为工作目录启动。它先在该目�
 
 未知的键会被忽略。
 
+Broker 的 `files.*` 键不属于项目配置：它们是 [Broker 配置键]({{< relref "docs/reference/configuration" >}})，从不从这个文件读取。
+
 ```yaml
 topics:
   - team-a

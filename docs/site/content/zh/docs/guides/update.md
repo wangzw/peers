@@ -98,6 +98,8 @@ The user-level <kind> service of account <account> starts <binary> with a comman
 
 该级别的中继服务随 Broker 服务一起更新。当中继的配置设置了 `relay.address` 时，命令按新版本的格式重写该级别的中继服务定义。正在运行的中继服务在 Broker 服务之后重启，并且必须通过状态记录报出新版本，更新才算成功；已停止的中继服务保持停止，下次启动时运行新版本。后续步骤失败时，回滚会恢复中继服务定义，并再次重启它重启过的中继服务。该级别没有中继服务定义时，更新与以前完全相同。
 
+不同发行版的 Broker 与中继无法互相中继：从 v0.14.0 起，经中继的拨号必须注明连接类型（`link` 或 `file`），更早的发行版不发送该字段。把中继和所有使用它的 Broker 一起升级；检查办法见[从外部检查中继]({{< relref "run-relay.md" >}}#从外部检查中继)。
+
 如果中继来自一个说中继协议版本 1 的发行版，也就是 v0.8.0 及更早的版本，更新照常完成，Broker 服务运行新发行版。中继服务被重启并运行新发行版，但不提供任何服务：它的配置没有设置 `relay.address`，新发行版的中继处于等待状态。新发行版在设置 `relay.address` 后会拒绝的键，例如低于 `relay.max_unauthenticated` 的 `relay.max_connections`，不会让中继停下，只会出现在同一条警告里。版本 1 的中继留下的配置文件正是本版本在等待状态下接受的状态：用户级为账户所有、权限 `0600`，系统级为 root 所有、权限 `0600`；所以警告不为它写组或权限项，安装会把它交给中继服务所用的组与权限。中继在输出里的那一行仍是通常的 `Restarted the <level>-level relay service; it runs peers <latest>.`，随后 `[sudo ]peers-relay status` 显示：
 
 ```text

@@ -18,13 +18,17 @@ offer 里除大小和摘要以外的一切都是发送方声明的。接收方�
 
 接受时签发一个接收令牌，它是绑定到这个 offer、发送方 Agent、大小和摘要的秘密；文件经文件传输连接发送时，接受还带上接收方那一半的密钥协商材料。
 
+## offer 过期
+
+任一方的 `files.offer_lifetime` 用尽时 offer 结束，默认 30 分钟：发送方从发出时算起，接收方从收到时算起。两个 Broker 再把该条目保留 30 秒作为过期中的条目：它只接受接收方以 `expired` 为原因的拒绝，或任一方发出的 `expired`、`cancelled` 结果，收到后条目结束，消息照常转送，不记审计。过期中的条目拒绝接受和任何其他消息，报 `invalid_argument` 并记录 `file_transfer_refused`；30 秒届满后以 `expired` 结束。它仍计入未答复 offer 的上限，在 `list_transfers` 里也仍显示为 `offered`。
+
 ## 核对
 
 到达的数据如果没带令牌，或与令牌绑定的内容不符，一律丢弃并记为安全事件。字节写入一个隐藏的部分文件；只有大小和摘要都与 offer 相符，文件才以随机名字、权限 0600 发布，且不覆盖任何东西。一次已完成的传输，经过核实的只有大小和 SHA-256 摘要。
 
 ## 内联与文件传输连接
 
-不超过 750 000 字节的文件内联传输，作为一条内容消息在两个 Broker 之间的[链路]({{< relref "/docs/concepts/links" >}})上传递，两个 Agent 同属一个 Broker 时则在这个 Broker 内传递，和一条文本消息一样：链路的 TLS 保护它免受中继窥探，但路径上的两个 Broker 以明文经手它。更大的文件走文件传输连接：两个 Broker 之间由它们在其链路之外另开，路径和链路一样，直接连或经中继；两个 Agent 用同一个 Broker 时，由这个 Broker 把两个适配器的流转接起来。每个 Broker 转发记录并限制这条连接的带宽。两个适配器用每次传输协商出的密钥对连接的每条记录做端到端加密与认证，所以 Broker 和中继只转发无法读取的密文。已经建立的文件传输连接在链路中断后仍然存活。路径上若有 Broker 主动替换这条连接的密钥材料，这一层挡不住；对付这种情形靠的是 Broker 的身份。
+不超过 750 000 字节的文件内联传输，作为一条内容消息在两个 Broker 之间的[链路]({{< relref "/docs/concepts/links" >}})上传递，两个 Agent 同属一个 Broker 时则在这个 Broker 内传递，和一条文本消息一样：链路的 TLS 保护它免受中继窥探，但路径上的两个 Broker 以明文经手它。更大的文件走文件传输连接：两个 Broker 之间由它们在其链路之外另开，路径和链路一样，直接连或经中继；两个 Agent 用同一个 Broker 时，由这个 Broker 把两个适配器的流转接起来。每个 Broker 转发记录并限制这条连接的带宽。这条连接跑在两个 Broker 之间的 TLS 里，中继读不到它承载的字节。两个适配器用每次传输协商出的密钥对这条连接的记录做端到端加密与认证；只有 `Start`、`Ready` 的 nonce 和密钥建立之前发出的 `Abort` 是明文，所以 Broker 能读到这些，而文件内容对 Broker 和中继仍不可读。已经建立的文件传输连接在链路中断后仍然存活。路径上若有 Broker 主动替换这条连接的密钥材料，这一层挡不住；对付这种情形靠的是 Broker 的身份。
 
 ## 续传
 
@@ -36,4 +40,4 @@ offer 里除大小和摘要以外的一切都是发送方声明的。接收方�
 
 ## 安全事件
 
-发送方把被不发送列表拒绝的发送（`file_send_refused`）记为安全事件，接收方把被不写入列表拒绝的接收目录（`file_write_refused`）、被拒绝的令牌和与 offer 不符的内容记为安全事件。其他拒绝，例如把目录当作路径给出，不是安全事件。这些都记入 Broker 的审计日志；Broker 还会记录它拒绝的文件消息或连接。`peers-broker status` 统计最近 24 小时的全部这类安全事件；调用者的统计覆盖哪些账户，见[运行系统级 Broker]({{< relref "/docs/guides/system-broker" >}})。文件传输涉及的各项安全控制见[安全模型]({{< relref "/docs/security" >}})。
+文件安全事件有五种：发送方把被不发送列表拒绝的发送记为 `file_send_refused`；接收方把被不写入列表拒绝的接收目录记为 `file_write_refused`，把被拒绝的令牌记为 `file_token_rejected`，把与 offer 不符的内容记为 `file_content_mismatch`；Broker 把它拒绝的文件消息或连接记为 `file_transfer_refused`。其他拒绝，例如把目录当作路径给出，不是安全事件。这五种都记入 Broker 的审计日志。`peers-broker status` 统计最近 24 小时的数量；调用者的统计覆盖哪些账户，见[运行系统级 Broker]({{< relref "/docs/guides/system-broker" >}})。原因为 `token_rejected`、`size_mismatch` 或 `checksum_mismatch` 的失败在失败通知的 `warning` 成员里带安全警告：接收方的警告说明部分文件已删除，事件已记入 Broker 的审计日志；发送方的警告说明接收方报告数据不符（未经核实），本机没有记录，接收方的 Broker 可能已经记录。文件传输涉及的各项安全控制见[安全模型]({{< relref "/docs/security" >}})。

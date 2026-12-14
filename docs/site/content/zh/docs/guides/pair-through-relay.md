@@ -177,4 +177,6 @@ peers broker connect relay://relay.example.net:443/<rendezvous id> --key <key>
 | `relay is full: relay <name> (<host:port>) carries as many connections as it allows` | 中继承载的中继连接数已达到它允许的上限。稍后再试，或请中继管理员提高 `relay.max_relayed_connections`。 |
 | `relay cannot join the connection at this time: relay <name> (<host:port>): <cause>` | 中继无法把两条数据连接汇合到一起。原因是 `the target is at a limit of its relay user`、`the target did not answer`、`the target declined`、`the data connection started too late`、`the data connection was already taken` 或 `the other side did not connect` 之一。稍后再试；若是上限，请管理员提高。 |
 
+某个中继用户中继连接的分得份额是该目标中继用户 `limits.relayed_connections` 的一半，向下取整，至少为 1。一个 Broker 经一台中继、面向所有对端的中继文件传输连接，同样最多是该 Broker 的中继用户 `limits.relayed_connections` 的一半。
+
 经本 Broker 已停止使用的中继发起配对时，配对会失败，且不会连接该中继。报错文本是 `relay rejected the API key: relay <name> (<host:port>): <cause>; this relay is not used until its entry changes, with peers relay change <name> or in relays.yaml, or the Broker restarts`，或 `relay <name> (<host:port>) is not used: its registration was superseded by another registration under the same identity; it is used again when its entry changes, with peers relay change <name> or in relays.yaml, or the Broker restarts`。这样的配对不会有任何请求到达该中继。中继要求等待时，等待结束之前经该中继的配对会立即以该原因失败。经中继失败的配对不会重试：在你重新发起配对之前，不会有新的连接为该次配对到达中继。

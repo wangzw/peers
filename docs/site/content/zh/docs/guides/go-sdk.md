@@ -84,7 +84,7 @@ for _, r := range results {
 
 ## 发送与接收文件
 
-`SendFile` 把一个普通文件发给另一个 Agent。它先从 Broker 取文件策略、检查文件路径，然后返回，此时传输处于 `TransferHashing`；哈希计算和发送 offer 在后台继续。`Handler` 同时实现了 `FileHandler` 的程序通过 `HandleFile` 得知每次传输，并且只有调用 `AcceptFile` 才接受一个入站 offer，`AcceptFile` 返回接收目录。`DeclineFile` 拒绝 offer，`CancelTransfer` 结束一次传输，`Transfers` 按从新到旧列出该 Agent 的活动传输和已结束传输。
+`SendFile` 把一个普通文件发给另一个 Agent。它先从 Broker 取文件策略、检查文件路径，然后返回，此时传输处于 `TransferHashing`；哈希计算和发送 offer 在后台继续。不超过 750 000 字节的文件在一条消息里内联传输；更大的文件经 `channel` 投递，走文件传输连接，在两个适配器进程都还活着时从已核实的偏移继续。`Handler` 同时实现了 `FileHandler` 的程序通过 `HandleFile` 得知每次传输，并且只有调用 `AcceptFile` 才接受一个入站 offer，`AcceptFile` 返回接收目录。`DeclineFile` 拒绝 offer，`CancelTransfer` 结束一次传输，`Transfers` 按从新到旧列出该 Agent 的活动传输和已结束传输。
 
 ```go
 type bot struct{ agent *peers.Agent }
@@ -144,7 +144,7 @@ Broker 的拒绝以 `*peers.Error` 返回，带有 `Code` 和 Broker 的说明�
 
 ## 持久化
 
-SDK 不写文件。要让 Agent 的 topic 和消息在重启后保留，程序就要提供 `Store`；`Store` 为 nil 时 Agent 只存在于内存里，不保存任何东西。
+除了程序接受的传输所用的部分文件和收到的文件之外，SDK 不写任何文件。要让 Agent 的 topic 和消息在重启后保留，程序就要提供 `Store`；`Store` 为 nil 时 Agent 只存在于内存里，不保存任何东西。
 
 ```go
 type Store interface {

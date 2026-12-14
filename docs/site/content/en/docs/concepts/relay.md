@@ -4,7 +4,7 @@ weight: 7
 description: "A relay is a separately deployed service that carries the encrypted bytes between two Brokers that cannot connect directly, such as when both hosts are behind NAT, without being able to read or alter them."
 ---
 
-A relay is a separately deployed service that carries the bytes of a pairing or a link between two Brokers that cannot connect directly. It is not a Broker: it serves Brokers only and hosts no agents. A connection passes through one relay, and relays do not chain.
+A relay is a separately deployed service that carries the bytes of a pairing, a link or a file-transfer connection between two Brokers that cannot connect directly. It is not a Broker: it serves Brokers only and hosts no agents. A connection passes through one relay, and relays do not chain.
 
 ## Who runs it
 
@@ -28,7 +28,9 @@ A dialer tries the peer's direct addresses first and uses a relay only when they
 
 The bytes of a relayed link travel as two WebSocket data connections, one from each Broker, which the relay joins and forwards without reading them. The link's TLS runs end to end inside those two connections.
 
-The relay limits each relayed connection's bandwidth by whether it carries a link or a file transfer; [relay configuration]({{< relref "/docs/reference/relay-configuration" >}}) gives the two limits and their defaults.
+The relay limits each relayed connection's bandwidth by whether it carries a link or a file transfer: `limits.link_connection_bandwidth` defaults to 1 MiB/s and `limits.file_connection_bandwidth` to 512 KiB/s, each direction, within the relay user's `limits.bandwidth` (1 MiB/s by default) and the relay-wide limit. With the defaults, two relayed file transfers of one relay user use up its relay user bandwidth, and links share what remains. A Broker's relayed file-transfer connections through one relay, across all its peers, are at most half its relay user's `limits.relayed_connections`, rounded down and at least 1. [Relay configuration]({{< relref "/docs/reference/relay-configuration" >}}) lists every limit and its default.
+
+A dial of a relayed connection names its connection type, `link` or `file`; a dial without one is refused as invalid. A Broker closes a relayed connection whose first frames do not match the declared type and records `file_transfer_refused`.
 
 ## Trust
 

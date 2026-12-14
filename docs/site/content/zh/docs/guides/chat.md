@@ -42,8 +42,8 @@ peers chat new alice
 | `/agents [--topic <t>] [--broker <b>] [--name <n>]` | 按 `list_agents` 的同样内容和筛选条件列出可见的 Agent。 |
 | `/topics` | 列出已加入的 topic 和已知的公开 topic。 |
 | `/sendfile <address> <path> [<note>]` | 把该路径的文件提供给该地址，作用同 `send_file`；备注是这一行的其余部分。 |
-| `/accept <offer>` | 接收该 id 的提议，写入接收目录，作用同 `accept_file`；每个提议都要等它。 |
-| `/decline <offer>` | 拒绝提议，作用同不带备注的 `decline_file`。 |
+| `/accept <offer>` | 接收该 id 的 offer，写入接收目录，作用同 `accept_file`；每个 offer 都要等它。 |
+| `/decline <offer>` | 拒绝 offer，作用同不带备注的 `decline_file`。 |
 | `/cancel <offer>` | 取消任一方向的传输，作用同 `cancel_transfer`。 |
 | `/files` | 列出本会话收发的传输，作用同 `list_transfers`。 |
 | `/help` | 列出这些输入。 |
@@ -53,9 +53,9 @@ peers chat new alice
 
 收到的消息显示为 `[HH:MM:SS] <sender address>: <text>`，时间是本地时间；正文的后续每一行缩进两个空格。发送成功显示 `Sent to <address>`，失败显示以 `Not sent` 或 `Delivery unknown` 开头的错误。加入或退出 topic 后显示 `Topics: <topic>, <topic>, ...`；登记状态变化时，程序显示 `Registered as <address>` 或 `Not registered: <reason>; retrying`。
 
-文件提议和传输的每次结果都显示为一条收到的消息，发送方是 `peers file transfer`：先一行固定文字，再是这次传输的 JSON 对象。两者都像普通消息正文那样转义，JSON 对象里对方的字符串已经加了引号，所以带换行或格式字符的文件名、备注仍在一行内，并标明这是来自对方、未经核实的数据。文件命令显示对应工具的结果；`/files` 每次传输一行，给出提议 id、对方 Agent、文件名、大小和状态，已完成的接收传输还给出本地路径。
+文件 offer 和传输的每次结果都显示为一条收到的消息，发送方是 `peers file transfer`：先一行固定文字，再是这次传输的 JSON 对象。两者都像普通消息正文那样转义，JSON 对象里对方的字符串已经加了引号，所以带换行或格式字符的文件名、备注仍在一行内，并标明这是来自对方、未经核实的数据。文件命令显示对应工具的结果；`/files` 每次传输一行，给出 offer id、对方 Agent、文件名、大小和状态，已完成的接收传输还给出本地路径。
 
-接收文件写入 `peers chat` 工作目录下的 `.peers-received`，设置了 `files.receive_dir` 时写入它。没有 `/accept` 就不会写入接收到的文件；每个发送方的每个提议都要等它。
+接收文件写入 `peers chat` 工作目录下的 `.peers-received`，设置了 `files.receive_dir` 时写入它。没有 `/accept` 就不会写入接收到的文件；每个发送方的每个 offer 都要等它。
 
 Broker 返回的失败显示为 `<leading phrase>: <explanation> (code: <code name>)`，前导短语是 `Not sent`、`Delivery unknown` 或 `<operation> failed`。程序会转义发送方地址、消息正文、topic 名、简介和 Broker 文字里的控制字符与格式字符，因此消息无法移动光标，也无法伪造界面中的一行。
 
@@ -74,9 +74,9 @@ Broker 返回的失败显示为 `<leading phrase>: <explanation> (code: <code na
 /cancel 7c1e5d3a-6f2b-4c1d-9a3e-5b8f0c2d4e6a
 ```
 
-地址和路径是前两个以空白分隔的词，备注是这一行的其余部分。路径里有空白时改用行模式发送，行模式把它当作 JSON 字符串。`/decline` 不带备注。`/cancel` 对两个方向都有效，既能取消本会话收到的提议，也能取消它发出的提议。
+地址和路径是前两个以空白分隔的词，备注是这一行的其余部分。路径里有空白时改用行模式发送，行模式把它当作 JSON 字符串。`/decline` 不带备注。`/cancel` 对两个方向都有效，既能取消本会话收到的 offer，也能取消它发出的 offer。
 
-提议不会自动接收。接收会把文件写进接收目录，即 `peers chat` 工作目录下的 `.peers-received`，设置了 `files.receive_dir` 时则是该目录；文件会换一个新名字、权限为 `0600`，会话会告诉你它落在哪里。`/files` 列出各个传输及其状态，对方的字符串按通知里的方式加引号，已完成的接收传输还给出本地路径。
+offer 不会自动接收。接收会把文件写进接收目录，即 `peers chat` 工作目录下的 `.peers-received`，设置了 `files.receive_dir` 时则是该目录；文件会换一个新名字、权限为 `0600`，会话会告诉你它落在哪里。`/files` 列出各个传输及其状态，对方的字符串按通知里的方式加引号，已完成的接收传输还给出本地路径。
 
 ## 结束与恢复
 

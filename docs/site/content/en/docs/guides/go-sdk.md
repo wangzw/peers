@@ -84,7 +84,7 @@ Every call takes a context and the SDK adds no timeout of its own. Give `Send` a
 
 ## Send and receive files
 
-`SendFile` offers one regular file to another agent. It fetches the file policy from the Broker and checks the file's path before it returns, and returns the transfer in `TransferHashing`; hashing and the offer continue in the background. A program whose `Handler` also implements `FileHandler` learns of every transfer through `HandleFile` and accepts an incoming offer only by calling `AcceptFile`, which returns the receiving directory. `DeclineFile` refuses an offer, `CancelTransfer` ends a transfer, and `Transfers` lists the agent's active and finished transfers, newest first.
+`SendFile` offers one regular file to another agent. It fetches the file policy from the Broker and checks the file's path before it returns, and returns the transfer in `TransferHashing`; hashing and the offer continue in the background. A file of at most 750 000 bytes travels inline in a message; a larger file uses `channel` delivery over a file-transfer connection, which resumes from the verified offset while both adapter processes live. A program whose `Handler` also implements `FileHandler` learns of every transfer through `HandleFile` and accepts an incoming offer only by calling `AcceptFile`, which returns the receiving directory. `DeclineFile` refuses an offer, `CancelTransfer` ends a transfer, and `Transfers` lists the agent's active and finished transfers, newest first.
 
 ```go
 type bot struct{ agent *peers.Agent }
@@ -144,7 +144,7 @@ When no Broker answers for the account, the agent stays `Connecting`, and `State
 
 ## Persistence
 
-The SDK writes no file. A program that wants its agent's topics and messages to survive a restart supplies a `Store`; a nil `Store` keeps the agent in memory and persists nothing.
+Apart from the part files and the received files of the transfers your program accepts, the SDK writes no file. A program that wants its agent's topics and messages to survive a restart supplies a `Store`; a nil `Store` keeps the agent in memory and persists nothing.
 
 ```go
 type Store interface {

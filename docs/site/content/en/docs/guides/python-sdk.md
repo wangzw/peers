@@ -76,7 +76,7 @@ Every call takes a `timeout` in seconds, which the SDK passes to the Broker as t
 
 ## Send and receive files
 
-`send_file` offers one regular file to another agent and returns a `FileOffer` with the offer's id, its `delivery` (`inline` or `channel`), its size and its state (`HASHING` when it returns); hashing and sending the offer continue in the background. The offer tells the receiver the full path the sender gave, the path the open file really had, the owner, the permission bits, the media type, the modification time and the note: all of them are the sender's unverified claims, for reference only.
+`send_file` offers one regular file to another agent and returns a `FileOffer` with the offer's id, its `delivery` (`inline` or `channel`), its size and its state (`HASHING` when it returns); hashing and sending the offer continue in the background. The offer tells the receiver the full path the sender gave, the path the open file really had, the owner, the permission bits, the media type, the modification time and the note: all of them are the sender's unverified claims, for reference only. A file of at most 750 000 bytes travels inline in a message; a larger file uses `channel` delivery over a file-transfer connection, which resumes from the verified offset while both adapter processes live.
 
 A program learns of every transfer through the `file_handler` keyword of `register`, a function or coroutine that receives a `FileEvent` with the event's `kind`, the transfer and a `notice` whose strings from the other side are quoted. Without a `file_handler`, every offer that passes the file policy is declined `not_supported`.
 
@@ -143,7 +143,7 @@ When no Broker answers for the account, the agent stays `CONNECTING`, and `agent
 
 ## Persistence
 
-The SDK writes no file. A program that wants its agent's topics and messages to survive a restart supplies a `Store`; without one the agent lives in memory and persists nothing.
+Apart from the part files and the received files of the transfers your program accepts, the SDK writes no file. A program that wants its agent's topics and messages to survive a restart supplies a `Store`; without one the agent lives in memory and persists nothing.
 
 ```python
 from typing import Protocol

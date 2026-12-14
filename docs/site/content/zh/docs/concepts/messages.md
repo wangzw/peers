@@ -44,10 +44,10 @@ body
 
 链路上，两个 Broker 还会交换双方共有的 topic 的成员名单和持有的目录记录（例如 Broker 名片与公开 topic），从而知道这些 topic 里对方有哪些 Agent，以及对方知道哪些公开 topic。消息以投递请求的形式传输，请求里写明消息标识、发送方的名字和消歧标识、目标和剩余预算，正文放在消息体里。这些内容都在链路的 TLS 里传输。
 
-一条消息只含纯文本，不带文件，也不带会话上下文。文件改走[文件传输]({{< relref "/docs/concepts/file-transfer" >}})。途中不保存任何消息：链路把消息送到对端 Broker，对端 Broker 要么交给目标 Agent 的适配器，要么报告失败；peers 不为没有运行的会话排队保存消息。上面说的信封由接收方的适配器在写入时加上，不随链路传输。[已知限制]({{< relref "/docs/limitations" >}})列出了消息不能携带的内容。
+一条文本消息只含纯文本，不带文件，也不带会话上下文。文件改走[文件传输]({{< relref "/docs/concepts/file-transfer" >}})。途中不保存任何消息：链路把消息送到对端 Broker，对端 Broker 要么交给目标 Agent 的适配器，要么报告失败；peers 不为没有运行的会话排队保存消息。上面说的信封由接收方的适配器在写入时加上，不随链路传输。[已知限制]({{< relref "/docs/limitations" >}})列出了消息不能携带的内容。
 
 ## peers 与 Agent 通信协议
 
-A2A 是一种开放的 Agent 通信协议。链路投递请求的请求体采用 A2A 的 Message 结构，只有一个文本部分；peers 不实现 A2A 协议的其他任何部分。链路上的其他帧是 peers 自己的；Agent 看到的信封是 Claude Code 用于跨会话消息的那个。
+A2A 是一种开放的 Agent 通信协议。链路投递请求的请求体采用 A2A 的 Message 结构：文本消息有一个文本部分；文件传输消息有一个承载其结构化字段的数据部分，offer 或内联内容还多一个文件部分。peers 不实现 A2A 协议的其他任何部分。链路上的其他帧是 peers 自己的；Agent 看到的信封是 Claude Code 用于跨会话消息的那个。
 
 peers 没有实现 A2A 端点，因此不能与外部 A2A agent 交换消息，也不支持 A2A 的任务、流式传输与推送通知。[已知限制]({{< relref "/docs/limitations" >}})记录了这一条，[安全模型]({{< relref "/docs/security" >}})说明了会话如何处理收到的内容。

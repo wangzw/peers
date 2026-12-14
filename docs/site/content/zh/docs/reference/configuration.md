@@ -10,7 +10,7 @@ Broker 读取它所在部署级别的配置文件：用户级 Broker 读 `~/.pee
 
 ## 生成的配置文件
 
-`peers-broker install` 只在该级别的配置文件不存在时写入模板，已存在的文件不改。模板列出全部键，每个键上方有一行说明。有固定默认值的键直接写出取值。默认值为空或在运行时计算的 5 个键写成注释并附示例：`broker.alias`（默认值在运行时计算），以及默认为空的 `broker.advertise`、`broker.advertise_extra`、`broker.local_socket_group` 和 `pairing.static_key`。取消注释并填入合法值，改动就会像其他合法改动一样在 Broker 运行期间生效。没有配置文件就启动的 Broker 不会得到模板。模板没有 `relays` 段：中继条目放在与配置文件同目录的 `relays.yaml` 里，见[中继条目](#中继条目)。
+`peers-broker install` 只在该级别的配置文件不存在时写入模板，已存在的文件不改。模板列出全部键，每个键上方有一行说明。有固定默认值的键直接写出取值。写成注释并附示例的 5 个键是 `broker.alias`（默认值在运行时计算），以及默认为空的 `broker.advertise`、`broker.advertise_extra`、`broker.local_socket_group` 和 `pairing.static_key`；`files.receive_dir` 的默认值也是空，但直接写成 `""`。取消注释并填入合法值，改动就会像其他合法改动一样在 Broker 运行期间生效。没有配置文件就启动的 Broker 不会得到模板。模板没有 `relays` 段：中继条目放在与配置文件同目录的 `relays.yaml` 里，见[中继条目](#中继条目)。
 
 两份模板有三处不同。第一行写明级别，分别是 `# peers user Broker configuration.` 与 `# peers system Broker configuration.`。开头注释不同：用户级模板说明这个文件只属于本账户，系统级模板则说明，把文件的读权限授予某个组，该组的账户就能读取配置、完整状态与审计日志，把写权限授予某个组，该组的账户就能修改配置、管理配对。用户级模板还在 `broker.local_socket_group` 与 `broker.local_socket_mode` 这两个键的说明后注明，它们只对系统级 Broker 生效。
 
@@ -25,7 +25,7 @@ Broker 读取它所在部署级别的配置文件：用户级 Broker 读 `~/.pee
 # and reads or writes the file.
 ```
 
-文件按键分成若干段。开头注释与 `pairing` 段之间是 `broker` 段，再往后还有 `topics`、`directory`、`send`、`link` 和 `log` 段；下面的节选省略了这些段，只给出 `pairing` 段：
+文件按键分成若干段。开头注释与 `pairing` 段之间是 `broker` 段，再往后还有 `topics`、`directory`、`send`、`link`、`update`、`log` 和 `files` 段；下面的节选省略了这些段，只给出 `pairing` 段：
 
 ```yaml
 pairing:
@@ -115,11 +115,11 @@ Broker 监视 `relays.yaml` 的方式与监视配置文件相同。手工修改�
 | `files.min_free_mib` | 整数 | `1024` | 收到一个文件后，接收目录所在文件系统必须保留的可用空间，单位 MiB。取 0 或更大。 | 可以 |
 | `files.no_write_dirs` | 字符串列表 | `[/etc, /usr, /bin, /sbin, /lib, /lib32, /lib64, /boot, /System, /Library, /private/etc, ~/.ssh, ~/.gnupg, ~/.aws, ~/.config, ~/.local, ~/.bashrc.d, ~/.zshrc.d, ~/.ipython, ~/.mozilla, ~/.vscode, ~/.cursor, ~/.peers, ~/.claude, ~/.codex, ~/Library/LaunchAgents, .git, .claude, .github, site-packages]` | 接收目录不得位于其中或之下的目录。每项为绝对路径、`~/` 路径，或不含 `/` 的一个目录组成部分。 | 可以 |
 | `files.never_send` | 字符串列表 | `[/proc, /sys, /dev, ~/.ssh, ~/.gnupg, ~/.aws, ~/.azure, ~/.kube, ~/.docker/config.json, ~/.config/gcloud, ~/.config/gh, ~/.config/op, ~/.netrc, ~/.git-credentials, ~/.npmrc, ~/.pypirc, ~/.cargo/credentials.toml, ~/.password-store, ~/.local/share/keyrings, ~/.peers, ~/.claude/.credentials.json, ~/.codex/auth.json, /etc/peers, /var/lib/peers, /etc/shadow, /etc/ssh]` | 永不发送的路径，其下内容同样不发送。每项为绝对路径或 `~/` 路径。 | 可以 |
-| `files.accept_from` | 字符串列表 | `['*']` | 其 offer 能到达接收方 Agent 的发送方；Broker 对每个 offer 求值，通过者仍要等 Agent 接受。 | 可以 |
-| `files.offer_lifetime` | 时长 | `30m` | 发出的或持有的 offer 的有效期。必须大于零。 | 可以 |
+| `files.accept_from` | 字符串列表 | `['*']` | 其 offer 能到达接收方 Agent 的发送方；Broker 对每个 offer 求值，通过者仍要等 Agent 接受。配置加载或 `set_config` 设置时，每项解析为完整指纹，Agent 项还解析为完整 Agent ID；offer 只按解析后的值匹配。 | 可以 |
+| `files.offer_lifetime` | 时长 | `30m` | 发出的或持有的 offer 的有效期。必须大于零。到期后两个 Broker 再保留它 30 秒作为过期中的条目：这种条目只接受接收方以 `expired` 为原因的拒绝，或任一方发出的 `expired`、`cancelled` 结果，收到后结束该条目，照常转送，不记审计；接受或任何其他消息都会被拒绝，报 `invalid_argument` 并记为 `file_transfer_refused`；30 秒届满仍没有这类消息时，条目以 `expired` 结束。这种条目仍计入未答复 offer 的上限，在 `list_transfers` 里也仍显示为 `offered`。 | 可以 |
 | `files.resume_window` | 时长 | `5m` | 已接受的传输在最后一次已验证进展之后（此前则为接受之后）能存活多久。必须大于零。 | 可以 |
 | `files.stall_timeout` | 时长 | `2m` | 已接受传输的已验证偏移可以多久不变，超过即以 `connection_lost` 失败。必须大于零。 | 可以 |
-| `files.bandwidth` | 整数 | `16777216` | 本 Broker 为每条文件传输连接的每个方向转发的字节数/秒。至少 1。 | 可以 |
+| `files.bandwidth` | 整数 | `16777216` | 本 Broker 为每条文件传输连接向接收方 Agent 转发的字节数/秒；向发送方 Agent 固定为 64 KiB/s。至少 1。 | 可以 |
 
 更新检查会访问 GitHub。[安全模型]({{< relref "docs/security" >}})说明它发送什么、接收什么。`peers update` 也访问 GitHub，但只在你运行它时。
 
@@ -131,7 +131,7 @@ Broker 监视 `relays.yaml` 的方式与监视配置文件相同。手工修改�
 
 - 时长写成 Go 时长语法，例如 `10m`、`500ms`、`1s` 或 `1h30m`。时长必须大于零，`link.direct_probe_interval` 例外，可以取 `0` 关闭直连探测。
 - 整数必须大于零，`send.link_retries` 和 `send.inbox_retries` 例外，可以取 `0`；审计键也例外：`log.audit_max_mib` 接受 0 至 1024，取 `0` 关闭轮转；`log.audit_keep` 接受 1 至 100。`files.min_free_mib` 接受 0 或更大；`files.receive_quota_mib` 接受 1 至 1048576；`files.bandwidth` 至少为 1。
-- `files.no_write_dirs` 与 `files.never_send` 的每项是绝对路径或 `~/` 路径，`files.no_write_dirs` 还接受不含 `/` 的一个目录组成部分，例如 `.git`。`files.accept_from` 的一项写作 `name [<id>]@<fingerprint>`、`*@<fingerprint>`（某个 Broker 的全部 Agent）或 `*`（全部发送方），其中 `<id>` 为 6 至 64 个小写十六进制数字，`<fingerprint>` 为完整指纹或其 12 至 64 位前缀。列表中以 `*` 开头的条目必须加引号，例如 `['*']` 或 `['*@<fingerprint>']`。三个列表都可以为空。
+- `files.no_write_dirs` 与 `files.never_send` 的每项是绝对路径或 `~/` 路径，`files.no_write_dirs` 还接受不含 `/` 的一个目录组成部分，例如 `.git`。`files.accept_from` 的一项写作 `name [<id>]@<fingerprint>`、`*@<fingerprint>`（某个 Broker 的全部 Agent）或 `*`（全部发送方），其中 `<id>` 为 6 至 64 个小写十六进制数字，`<fingerprint>` 为完整指纹或其 12 至 64 位前缀。列表中以 `*` 开头的条目必须加引号，例如 `['*']` 或 `['*@<fingerprint>']`。三个列表都可以为空。`files.accept_from` 的一项若用指纹前缀或 Agent 的短标识符，会在配置加载或 `set_config` 设置时解析为完整指纹与完整 Agent ID；offer 只按解析后的值匹配，Agent 项的名字必须是规范形式。条目指向本 Broker 不认识的 Broker 或 Agent，或者指向多个时，`set_config` 以 `invalid_argument` 拒绝整次设置，不写入任何改动。配置文件里无法解析的条目不匹配任何发送方。
 - `link.reconnect_max` 不得小于 `link.reconnect_min`；`link.keepalive_timeout` 必须小于 `link.keepalive_interval`。修改其中一对里的一个键时，会与另一个一起校验。
 - `broker.listen` 写作 `host:port`、`:port` 或 `[v6]:port`，端口为 1 至 65535。修改为另一个值时，系统会先探测该地址，无法绑定的地址会被拒绝。系统级 Broker 的端口小于 1024 时，只有在配置文件只能由 root 写时才生效。配置文件可被组或其他人写入时，前台运行的 Broker 会拒绝启动，作为服务运行的 Broker 会进入仅本机降级；执行 `chmod g-w <path>`，或把端口改为不小于 1024，即可恢复。root 经 `set_config` 或 `peers-broker config set` 把端口设为小于 1024 时，配置文件可被 root 以外的账户写入则请求被拒绝，错误说明文件必须具备的条件，并给出同样的两种办法。调用者不是 root 时一律拒绝，报错为 `changing broker.listen to a port below 1024 requires root`。启动或热加载被拒绝时，提示会写出文件中当前的 `broker.listen` 取值，要求 root 先核对该值是不是自己想要的，再收紧权限，因为能写这个文件的账户可能已经改过它。这条规则见[以配置文件权限管理 Broker]({{< relref "management-permissions.md" >}}#管理组)。
 - `broker.advertise` 与 `broker.advertise_extra` 要求有监听地址；只有端口的 `broker.advertise` 还要求监听本机全部地址。两者的主机部分是 IP 地址或域名：IP 地址不能是通配地址，IPv6 地址写在方括号里、不带 zone；域名按 `.` 分成的每段 1 至 63 字节，只含 ASCII 字母、数字、`-` 和 `_`，不以 `-` 开头或结尾，总长不超过 253 字节，最多带一个结尾的点。不符合这条规则的值使配置加载失败，`set_config` 与 `peers-broker config set` 也同样拒绝，报错形如 `invalid value: <key>: host "<host>" is not a valid host name`；IPv6 地址未加方括号时报 `invalid value: <key>: IPv6 addresses must be written in brackets`。其中 `<key>` 是所设的键，即 `broker.advertise` 或 `broker.advertise_extra`。

@@ -23,6 +23,8 @@ The MCP server process starts in the session's project directory. It looks for `
 
 Unknown keys are ignored.
 
+The Broker's `files.*` keys are not project configuration: they are [Broker configuration keys]({{< relref "docs/reference/configuration" >}}) and are never read from this file.
+
 ```yaml
 topics:
   - team-a

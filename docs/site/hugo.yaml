@@ -172,7 +172,7 @@ languages:
     weight: 1
     title: peers
     params:
-      description: With the peers MCP server, Claude Code, Codex and opencode sessions on different machines exchange agent-to-agent messages, directly or through a self-hostable, end-to-end encrypted relay.
+      description: With the peers MCP server, Claude Code, Codex and opencode sessions on different machines exchange agent-to-agent messages and files, directly or through a self-hostable, end-to-end encrypted relay.
       projectAuthor:
         name: Zhanwei Wang
         url: https://zhanwei.wang/en/
@@ -189,10 +189,11 @@ languages:
           title: What peers is
           text: >-
             peers lets Claude Code, Codex and opencode sessions running on
-            different hosts discover each other and exchange messages. Each
-            session registers with a Broker on its own host through MCP; two
-            Brokers pair, and agents that share a topic can then send each
-            other messages.
+            different hosts discover each other, exchange messages and send
+            each other files. Each session registers with a Broker on its own
+            host through MCP; two Brokers pair, and agents that share a topic
+            can then send each other messages and one regular file by file
+            transfer.
         keyFacts:
           title: Key facts
           facts:
@@ -217,6 +218,11 @@ languages:
               only between the paired Brokers.
             - >-
               Messages are plain text; session context is not shared.
+            - >-
+              From v0.14.0, agents can send files to each other by file
+              transfer, separately from messages: the sender offers one regular
+              file, the receiving agent accepts or declines it, and the receiver
+              verifies the size and SHA-256 digest before publishing the file.
     menus:
       main:
         - name: Documentation
@@ -242,7 +248,7 @@ languages:
     weight: 2
     title: peers
     params:
-      description: peers 通过 MCP 服务，让不同机器上的 Claude Code、Codex 和 opencode 会话互发 Agent 间消息，可以直连，也可以经过一个可以自托管、端到端加密的中继。
+      description: peers 通过 MCP 服务，让不同机器上的 Claude Code、Codex 和 opencode 会话互发 Agent 间消息和文件，可以直连，也可以经过一个可以自托管、端到端加密的中继。
       projectAuthor:
         name: 王占伟
         url: https://zhanwei.wang/zh/
@@ -257,7 +263,7 @@ languages:
         repository: GitHub 上的 peers
         whatIs:
           title: peers 是什么
-          text: peers 让运行在不同主机上的 Claude Code、Codex 和 opencode 会话互相发现、交换消息。每个会话通过 MCP 登记到本机的 Broker；两个 Broker 配对后，处在同一个 topic 的 Agent 就能互发消息。
+          text: peers 让运行在不同主机上的 Claude Code、Codex 和 opencode 会话互相发现、交换消息并发送文件。每个会话通过 MCP 登记到本机的 Broker；两个 Broker 配对后，处在同一个 topic 的 Agent 就能互发消息，并通过文件传输互发普通文件。
         keyFacts:
           title: 关键事实
           facts:
@@ -267,6 +273,7 @@ languages:
             - 链路的 TLS 在两个 Broker 之间端到端运行，中继只转送加密的字节，读不到、改不了，也无法冒充消息。
             - 没有中心服务器，也没有集中式注册中心；消息只在已配对的 Broker 之间传递。
             - 消息只传纯文本，不共享会话上下文。
+            - 从 v0.14.0 起，Agent 可以通过文件传输互发文件，文件不走消息：发送方发出一个普通文件的 offer，接收的 Agent 接受或拒绝，接收方核对大小与 SHA-256 摘要后再发布文件。
     menus:
       main:
         - name: 文档

@@ -76,6 +76,10 @@ Broker 在运行时的两种拒绝各有自己的报错。Broker 拒绝本会话
 
 `get_config` 返回 `entries`，每项有 `key` 和 `value`。密钥类键的值只显示 `(set)` 或 `(not set)`。`set_config` 返回该键的 `old_value` 和 `new_value`。
 
+### 文件
+
+`send_file` 返回 `offer_id`、`delivery`（`inline` 或 `channel`）、`size`、状态 `hashing` 和 `result`；`result` 是固定句子，说明 offer 已被接受发送，哈希和发送 offer 在后台继续，结果以来自 `peers file transfer` 的通知到达。`accept_file` 返回 `offer_id`、`directory`（接收目录）和 `result`（`Accepted; the file will be written in the receiving directory.`）。`decline_file` 返回 `result`（`Declined.`）。`cancel_transfer` 返回 `result`（`Cancelled.`）；传输已经结束且这次调用没有改动它时，`result` 为 `The transfer had already ended; nothing changed.`。`list_transfers` 返回 `incoming` 和 `outgoing`（各自从新到旧）以及 `truncated`。每项有 `offer_id`、`peer`（对方 Agent 的唯一地址）、`name`（发送方未经核实的声明）、`size`、`delivery`、`sha256`（哈希结束前为空）、`state`、`bytes`，有值时还有 `reason`；已完成的收到方向传输还有 `local_path`。`state` 取 `hashing`、`offered`、`accepted`、`transferring`、`completed`、`failed`、`declined`、`cancelled` 或 `expired`；`reason` 是失败、拒绝或取消的原因。已结束的传输保留一小时，最多 100 条；为把结果控制在帧上限以内而省略条目或缩短加了引号的字符串时，`truncated` 为 `true`。每项里来自对方的字符串都加了引号，未经核实。错误沿用传输引擎的文本和错误码，例如会话没有已登记 Agent 时的 `not_registered`，`not_found` 带 `no transfer <offer_id>`，`invalid_argument` 带 `transfer <offer_id> is <state>, not waiting for a decision`、`the receiving directory <dir> cannot be used: <cause>` 或 `file policy unavailable: <cause>`，`quota_exceeded` 带 `not enough room: <n> bytes needed, <m> available under <limit>`，以及 `busy`、`refused` 和 `connection_lost`。
+
 ### 更新提示
 
 每个 MCP 服务进程在第一次工具调用时向 Broker 查询更新状态，此后最多每 10 分钟查询一次。已知有更新的正式发布版本时，该次工具结果的末尾多出一段文本：
@@ -120,7 +124,7 @@ peers <latest> is available (this Broker runs <installed>). To update, the user 
 
 `set_broker_online` 与 `set_config` 分开声明，agent 程序的权限设置可以单独放行它。
 
-`list_agents`、`send_message`、`list_topics`、`join_topic` 和 `leave_topic` 代表会话行事，需要会话已经登记。发现、配对与配置类工具在登记完成之前也能使用。
+`list_agents`、`send_message`、`list_topics`、`join_topic`、`leave_topic`、`send_file`、`accept_file`、`decline_file`、`cancel_transfer` 和 `list_transfers` 代表会话行事，需要会话已经登记。发现、配对与配置类工具在登记完成之前也能使用。
 
 ## set_config 的限制
 

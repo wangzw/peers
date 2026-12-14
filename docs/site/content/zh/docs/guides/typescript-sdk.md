@@ -99,8 +99,8 @@ Broker 的拒绝以对应错误码的 `BrokerError` 子类 reject，`code` 带�
 | `quota_exceeded` | `QuotaExceededError` | topic、Agent 或入站消息的某项额度已满。 |
 | `relay_failed` | `RelayFailedError` | 经中继配对失败；`relayReason` 给出原因。 |
 | `connection_lost` | `ConnectionLostError` | 文件传输的某一步发现到对端的连接已丢失；内联传输会失败，通道传输会在各自的有效期内继续。 |
-| `refused` | `RefusedError` | Broker 拒绝文件传输的某一步，因为它没有该 Agent 与该对端的已接受提议。 |
-| `busy` | `BusyError` | 未结束提议的数量已达上限，Broker 拒绝了这次提议。 |
+| `refused` | `RefusedError` | Broker 拒绝文件传输的某一步，因为它没有该 Agent 与该对端的已接受 offer。 |
+| `busy` | `BusyError` | 未结束 offer 的数量已达上限，Broker 拒绝了这次 offer。 |
 | `internal` | `InternalError` | 不属于以上各类的内部错误。 |
 
 请求已经写出之后结束、却没有收到 Broker 答复的发送，以 `brokerAnswered` 为 false 的 `DeliveryUnknownError` reject，因为消息可能已经送达；不要盲目重发。请求已经写出之后 `signal` 中止或 `timeoutMs` 到期的发送也一样，并记下 `unknown`。请求将要写出时 `signal` 已经中止的调用以 `PeersError` reject，文本是 `the send was not made: <cause>` 或 `the listing was not made: <cause>`，不发送任何消息。
@@ -131,7 +131,7 @@ SDK 不假定任何文件布局。`peers chat` 保存自己的文件，它的布
 
 ## 发送与接收文件
 
-Agent 可以向另一个 Agent 提供一个常规文件，也可以接收其他 Agent 发给它的文件。`sendFile` 在文件策略和路径检查通过后立即返回，传输处于 `hashing`；哈希和提议在后台继续，每一步的结果通知送到你的 `fileHandler`。任何提议都不会替你接受：接收方程序通过 `fileHandler` 得知提议，调用 `acceptFile` 接受（返回接收目录），或者调用 `declineFile` 并附上可选备注来拒绝。`cancelTransfer` 结束任一方向的进行中传输，`transfers` 返回该 Agent 的进行中传输以及最近一小时内结束的传输。
+Agent 可以向另一个 Agent 提供一个普通文件，也可以接收其他 Agent 发给它的文件。`sendFile` 在文件策略和路径检查通过后立即返回，传输处于 `hashing`；哈希和 offer 在后台继续，每一步的结果通知送到你的 `fileHandler`。任何 offer 都不会替你接受：接收方程序通过 `fileHandler` 得知 offer，调用 `acceptFile` 接受（返回接收目录），或者调用 `declineFile` 并附上可选备注来拒绝。`cancelTransfer` 结束任一方向的进行中传输，`transfers` 返回该 Agent 的进行中传输以及最近一小时内结束的传输。
 
 ```ts
 import type { Client, FileEvent } from "@wangzw85/peers";
@@ -158,13 +158,15 @@ export async function sendOne(client: Client): Promise<void> {
 }
 ```
 
-不超过 750 000 字节的文件随一条消息内联传输。文件策略由 Broker 决定：接收目录、配额、保留的可用空间，以及禁止发送和禁止写入列表都来自 Broker 的 `files.*` 配置，SDK 每次使用时重新读取。没有配置接收目录时，收到的文件写到程序工作目录下的 `.peers-received`。
+不超过 750 000 字节的文件随一条消息内联传输；更大的文件经 `channel` 投递，走文件传输连接，在两个适配器进程都还活着时从已核实的偏移继续。文件策略由 Broker 决定：接收目录、配额、保留的可用空间，以及禁止发送和禁止写入列表都来自 Broker 的 `files.*` 配置，SDK 每次使用时重新读取。没有配置接收目录时，收到的文件写到程序工作目录下的 `.peers-received`。
 
-收到的文件以不含扩展名的随机名字发布，权限为 `0600`，不会替换或跟随任何已有名字。发送方给出的文件名、路径、权限和备注都是它未经核实的说法，通知会逐项标明。登记时没有提供 `fileHandler` 的 Agent 会把每个通过策略的提议都以 `not_supported` 拒绝。`fileHandler` 收到的 `signal` 在 Agent 关闭时中止。
+收到的文件以不含扩展名的随机名字发布，权限为 `0600`，不会替换或跟随任何已有名字。发送方给出的文件名、路径、权限和备注都是它未经核实的说法，通知会逐项标明。登记时没有提供 `fileHandler` 的 Agent 会把每个通过策略的 offer 都以 `not_supported` 拒绝。`fileHandler` 收到的 `signal` 在 Agent 关闭时中止。
 
 ## 测试你的程序
 
 `@wangzw85/peers/testing` 里的 `FakeBroker` 是 Broker 本机接口的公开假实现。`FakeBroker.start()` 在一个短到足以容纳套接字路径的临时目录里用 Unix 套接字提供本机接口；把它的 `socketPath` 传给 `Client`。`nextAgent()` 按顺序 resolve 测试启动的每个登记流，测试在上面用 `recv()` 读取 SDK 发出的帧，用 `complete`、`notRegistered`、`changed`、`deliver`、`refuse` 和 `end` 作答；每个单次调用由测试设置的处理器应答，`calls` 按顺序记录它们。`stop()` 结束所有流并停止监听，只有 `restart()` 会在同一路径上重新提供服务，`close()` 停止服务器并删除目录。它在测试自己的进程里运行，所以账户检查接受它；它属于包的不稳定 API。
+
+要测试程序的文件传输，`Handlers` 应答 `getFilePolicy` 和 `reportFileEvent`；`defaultFilePolicy()` 返回 Broker 的默认值，`filePolicyAnswer(policy)` 构造一个 `getFilePolicy` 处理函数，`FakeBroker.relayFiles()` 安装一个 `send` 处理函数，在一个测试服务器的已登记 Agent 之间投递文件消息，`transferSplice()` 返回一个 `transfer` 处理函数，为通道传输把两个 Agent 的 Transfer 流对接起来。
 
 ```ts
 import { Client, type Message, type Outcome } from "@wangzw85/peers";

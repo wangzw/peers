@@ -115,6 +115,8 @@ peers-relay user add alice --issue-key
 
 每个载荷字节都记到发送方所属中继用户的带宽上限上，每条中继连接还各自受其连接类型的上限约束，因此一条中继的文件传输不会挤占旁边的链路。超过上限的一方，或者在整台中继上限处时的每一方，都会被放慢，连接保持打开。[通过中继让两台主机配对]({{< relref "pair-through-relay.md" >}})列出这些失败文本的完整表格。
 
+一个 Broker 经一台中继、面向所有对端的中继文件传输连接，最多是该 Broker 的中继用户 `limits.relayed_connections` 的一半，向下取整，至少为 1。
+
 流量配额（traffic quota）按中继用户分别计算，这一版只有设计、尚未实现。配置文件设置 `limits.quota` 或 `limits.quota_period`，或在 `user_limits.<user>` 下设置这两项时，中继会拒绝该文件，原因为 `the traffic quota is not implemented in this release`。
 
 ## 估算中继的内存
@@ -251,6 +253,8 @@ curl --insecure https://<host>:<port>/v2/info
 ```
 
 应答是一个 JSON 对象，其中的 `versions` 为 `[2]`。不应答、或者以其他协议版本应答的中继，无法为这个版本的 Broker 服务。
+
+不同发行版的 Broker 与中继无法互相中继：从 v0.14.0 起，经中继的拨号必须注明连接类型（`link` 或 `file`），更早的发行版不发送该字段。把中继和所有使用它的 Broker 一起升级。
 
 ## 停止、重启和移除
 

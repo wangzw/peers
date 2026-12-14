@@ -115,6 +115,8 @@ A registration the relay refuses because of a limit leaves the Broker's relay st
 
 Every payload byte counts against the bandwidth limit of the relay user of the side that sent it, and each relayed connection is also held to the limit of its connection type, so a relayed file transfer cannot starve the links beside it. A side over its limit, or every side at the relay-wide limit, is slowed and its connection stays open. [Pair two hosts through a relay]({{< relref "pair-through-relay.md" >}}) lists the full table of these failure texts.
 
+A Broker's relayed file-transfer connections through one relay, across all its peers, are at most half its relay user's `limits.relayed_connections`, rounded down and at least 1.
+
 A per-user traffic quota is designed but not implemented in this release. A configuration file that sets `limits.quota` or `limits.quota_period`, also under `user_limits.<user>`, is refused with the reason `the traffic quota is not implemented in this release`.
 
 ## Size the relay's memory
@@ -251,6 +253,8 @@ curl --insecure https://<host>:<port>/v2/info
 ```
 
 The answer is one JSON object whose `versions` is `[2]`. A relay that does not answer, or answers with another protocol version, cannot serve a Broker of this release.
+
+A Broker and a relay of different releases cannot relay: since v0.14.0 a relayed dial states its connection type, `link` or `file`, and an earlier release sends none. Upgrade a relay and every Broker that uses it together.
 
 ## Stop, restart and remove
 

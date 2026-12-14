@@ -158,13 +158,15 @@ export async function sendOne(client: Client): Promise<void> {
 }
 ```
 
-A file of at most 750 000 bytes travels inline in a message. The file policy is the Broker's: the receiving directory, the quota, the free-space reserve, and the never-send and no-write lists come from the Broker's `files.*` configuration, and the SDK reads them for each use. When the receiving directory is not configured, received files go to `.peers-received` under the program's working directory.
+A file of at most 750 000 bytes travels inline in a message; a larger file uses `channel` delivery over a file-transfer connection, which resumes from the verified offset while both adapter processes live. The file policy is the Broker's: the receiving directory, the quota, the free-space reserve, and the never-send and no-write lists come from the Broker's `files.*` configuration, and the SDK reads them for each use. When the receiving directory is not configured, received files go to `.peers-received` under the program's working directory.
 
 A received file is published under a random name with no extension and mode `0600`, without replacing or following anything. The sender's name, path, mode and note are its unverified claims, and the notice marks each of them as such. An agent registered without a `fileHandler` declines every offer that passes the policy with `not_supported`. The `signal` your `fileHandler` receives aborts when the agent closes.
 
 ## Testing your program
 
 `FakeBroker` from `@wangzw85/peers/testing` is the public fake of the Broker's local interface. `FakeBroker.start()` serves the local interface on a Unix socket in a temporary directory short enough for a socket path; pass its `socketPath` to `Client`. `nextAgent()` resolves to each registration stream a test starts, on which the test reads the frames the SDK sent with `recv()` and answers with `complete`, `notRegistered`, `changed`, `deliver`, `refuse` and `end`; each unary call is answered by a handler the test sets, and `calls` records them in order. `stop()` ends every stream and stops listening, `restart()` serves again on the same path, and `close()` stops the server and removes the directory. It runs in the test's own process, so the account check accepts it, and it is part of the package's unstable API.
+
+To test a program's file transfer, `Handlers` answers `getFilePolicy` and `reportFileEvent`; `defaultFilePolicy()` returns the Broker's defaults, `filePolicyAnswer(policy)` builds a `getFilePolicy` handler, `FakeBroker.relayFiles()` installs a `send` handler that delivers file messages between the registered agents of one test server, and `transferSplice()` returns a `transfer` handler that joins the two agents' Transfer streams for a channel transfer.
 
 ```ts
 import { Client, type Message, type Outcome } from "@wangzw85/peers";

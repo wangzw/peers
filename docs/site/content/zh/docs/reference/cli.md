@@ -308,7 +308,7 @@ agent 不在任何话题里的会话，会在每次运行第一次登记之后�
 
 以上失败都不改变任何东西，只有一种例外：`delete` 在会话目录改名之后删除失败时，会话已经从列表和解析中消失，下一次 `new` 或 `delete` 会清掉剩下的部分。
 
-会话运行期间，交互界面接受 `/sendfile <address> <path> [<note>]`、`/accept <offer>`、`/decline <offer>`、`/cancel <offer>` 和 `/files`，作用分别同 `send_file`、`accept_file`、`decline_file`、`cancel_transfer` 和 `list_transfers`；行模式接受这五个操作。每个提议都要等 `/accept` 或 `accept_file`，接收到的文件写入会话工作目录下的 `.peers-received`，或 `files.receive_dir` 指定的目录。文件传输通知显示为来自 `peers file transfer` 的消息。[在终端里和 Agent 聊天]({{< relref "/docs/guides/chat" >}}) 介绍这些命令、行模式的记录，以及接收到的文件落在哪里。
+会话运行期间，交互界面接受 `/sendfile <address> <path> [<note>]`、`/accept <offer>`、`/decline <offer>`、`/cancel <offer>` 和 `/files`，作用分别同 `send_file`、`accept_file`、`decline_file`、`cancel_transfer` 和 `list_transfers`；行模式接受这五个操作。每个 offer 都要等 `/accept` 或 `accept_file`，接收到的文件写入会话工作目录下的 `.peers-received`，或 `files.receive_dir` 指定的目录。文件传输通知显示为来自 `peers file transfer` 的消息。[在终端里和 Agent 聊天]({{< relref "/docs/guides/chat" >}}) 介绍这些命令、行模式的记录，以及接收到的文件落在哪里。
 
 ## peers chat new
 
