@@ -2,6 +2,7 @@ package node
 
 import (
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -50,5 +51,48 @@ func TestExecProgramSetsArgv0(t *testing.T) {
 	}
 	if res.Stdout != "peers-relay" {
 		t.Fatalf("argv[0] = %q, want peers-relay", res.Stdout)
+	}
+}
+
+// TestExecGivesEachProcessItsOwnCoverageDir checks that two processes launched
+// with the same coverage settings from one node write to different coverage
+// directories. Go names a counter file after the meta-data hash, the pid and
+// the nanosecond, and a container reuses pids across a restart, so two runs
+// that shared a directory could pick the same name; the node now gives each
+// process a directory of its own beneath the root.
+func TestExecGivesEachProcessItsOwnCoverageDir(t *testing.T) {
+	path := os.Getenv("PATH")
+	if path == "" {
+		path = "/usr/bin:/bin"
+	}
+	root := t.TempDir()
+	tb := NewTB("process-cover", t.TempDir())
+	agent := NewAgent(tb, BaseEnv{Home: t.TempDir(), Path: path, Extra: map[string]string{"GOCOVERDIR": root}}, os.Args[0], t.TempDir())
+	t.Cleanup(func() { _ = agent.Close() })
+
+	read := func() string {
+		res, err := agent.Exec([]string{"/bin/sh", "-c", `printf '%s' "$GOCOVERDIR"`}, nil, 5*time.Second)
+		if err != nil {
+			t.Fatalf("Exec: %v", err)
+		}
+		if res.ExitCode != 0 {
+			t.Fatalf("exit code = %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
+		}
+		return res.Stdout
+	}
+	first, second := read(), read()
+	if first == "" {
+		t.Fatal("the child process saw no GOCOVERDIR")
+	}
+	if first == second {
+		t.Fatalf("two processes share the coverage directory %q", first)
+	}
+	for _, dir := range []string{first, second} {
+		if !strings.HasPrefix(dir, root+string(os.PathSeparator)) {
+			t.Fatalf("GOCOVERDIR %q is not beneath the root %q", dir, root)
+		}
+		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+			t.Fatalf("GOCOVERDIR %q is not a created directory: %v", dir, err)
+		}
 	}
 }

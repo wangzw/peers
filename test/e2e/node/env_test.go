@@ -1,9 +1,80 @@
 package node
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
+
+// envMap turns NAME=value entries into a map for the ProcessEnv tests.
+func envMap(env []string) map[string]string {
+	m := make(map[string]string, len(env))
+	for _, entry := range env {
+		name, value, _ := strings.Cut(entry, "=")
+		m[name] = value
+	}
+	return m
+}
+
+// mustProcessEnv runs ProcessEnv and fails the test on an error.
+func mustProcessEnv(t *testing.T, env BaseEnv, more map[string]string) map[string]string {
+	t.Helper()
+	out, err := env.ProcessEnv(more)
+	if err != nil {
+		t.Fatalf("ProcessEnv: %v", err)
+	}
+	return envMap(out)
+}
+
+// TestProcessEnvAllocatesPerProcessDir checks that ProcessEnv gives each
+// launched process a directory of its own beneath the coverage root, leaves
+// the environment without GOCOVERDIR when coverage is off, keeps a caller's
+// explicit GOCOVERDIR, and does not mutate the BaseEnv it reads.
+func TestProcessEnvAllocatesPerProcessDir(t *testing.T) {
+	root := t.TempDir()
+	base := BaseEnv{Home: "/home/peer", Path: "/usr/bin", Extra: map[string]string{"GOCOVERDIR": root}}
+
+	a := mustProcessEnv(t, base, nil)
+	b := mustProcessEnv(t, base, map[string]string{"PEERS_TEST_HOME": "peer"})
+	if got := a["GOCOVERDIR"]; got == "" || !strings.HasPrefix(got, root+string(os.PathSeparator)) {
+		t.Fatalf("GOCOVERDIR = %q, want a directory beneath %s", got, root)
+	}
+	if a["GOCOVERDIR"] == b["GOCOVERDIR"] {
+		t.Fatalf("two processes share the coverage directory %q", a["GOCOVERDIR"])
+	}
+	if info, err := os.Stat(a["GOCOVERDIR"]); err != nil || !info.IsDir() {
+		t.Fatalf("allocated directory %q is missing: %v", a["GOCOVERDIR"], err)
+	}
+	if base.Extra["GOCOVERDIR"] != root {
+		t.Fatalf("ProcessEnv mutated Extra: %v", base.Extra)
+	}
+
+	if got := mustProcessEnv(t, BaseEnv{Home: "/home/peer"}, nil); got["GOCOVERDIR"] != "" {
+		t.Fatalf("GOCOVERDIR without a coverage root = %q, want it absent", got["GOCOVERDIR"])
+	}
+
+	explicit := mustProcessEnv(t, base, map[string]string{"GOCOVERDIR": "/explicit"})
+	if explicit["GOCOVERDIR"] != "/explicit" {
+		t.Fatalf("explicit GOCOVERDIR = %q, want /explicit", explicit["GOCOVERDIR"])
+	}
+}
+
+// TestProcessEnvFailsWhenDirCannotBeCreated checks that a coverage root that
+// cannot be created beneath fails the launch instead of silently falling back
+// to the shared root, which would reopen the counter-file collision.
+func TestProcessEnvFailsWhenDirCannotBeCreated(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "does-not-exist")
+	base := BaseEnv{Home: "/home/peer", Path: "/usr/bin", Extra: map[string]string{"GOCOVERDIR": missing}}
+
+	out, err := base.ProcessEnv(nil)
+	if err == nil {
+		t.Fatalf("ProcessEnv succeeded over an unusable root and returned %v", out)
+	}
+	if out != nil {
+		t.Fatalf("ProcessEnv returned an environment alongside the error: %v", out)
+	}
+}
 
 // TestBaseEnvSetsSSLCertDir checks that the environment points SSL_CERT_DIR at
 // the trust directory and that an empty value in Extra or more removes it.

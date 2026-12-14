@@ -1,6 +1,7 @@
 package node
 
 import (
+	"fmt"
 	"os"
 	"sort"
 )
@@ -96,4 +97,56 @@ func setEnv(values map[string]string, name, value string) {
 		return
 	}
 	values[name] = value
+}
+
+// ProcessEnv is Build for one launched process. When coverage is on (the
+// harness put the coverage root in Extra["GOCOVERDIR"]) and the caller does not
+// name GOCOVERDIR itself, it creates a fresh directory beneath that root for
+// this process and points GOCOVERDIR at it. Go names a counter file after the
+// meta-data hash, the pid and the nanosecond, so two processes that share a
+// directory can pick the same name; a container reuses pids across a restart,
+// and two such runs writing one directory can interleave into a corrupt
+// counter file. A directory per process removes that, and coverreport recurses
+// into the directories beneath an input, so the per-process directories merge
+// like any other coverage data.
+//
+// A caller that names GOCOVERDIR in more keeps it, so a test can pin a
+// directory or turn coverage off for one process; when no root is set the
+// process gets no GOCOVERDIR and writes no coverage. When a root is set but the
+// directory cannot be created, ProcessEnv returns an error rather than fall
+// back to the shared root: two processes sharing a root is the collision this
+// guards against, so the caller must fail the launch instead.
+func (e BaseEnv) ProcessEnv(more map[string]string) ([]string, error) {
+	if _, explicit := more["GOCOVERDIR"]; explicit {
+		return e.Build(more), nil
+	}
+	root := e.Extra["GOCOVERDIR"]
+	if root == "" {
+		return e.Build(more), nil
+	}
+	dir, err := ProcessCoverDir(root)
+	if err != nil {
+		return nil, fmt.Errorf("creating a per-process coverage directory beneath %s: %w", root, err)
+	}
+	merged := make(map[string]string, len(more)+1)
+	for name, value := range more {
+		merged[name] = value
+	}
+	merged["GOCOVERDIR"] = dir
+	return e.Build(merged), nil
+}
+
+// ProcessCoverDir returns a fresh directory beneath root for one process. The
+// directory is world-writable so a child running as another account in a
+// container can write it and the host account that merges the data can read
+// it; the round's cleanup removes group and other write afterwards.
+func ProcessCoverDir(root string) (string, error) {
+	dir, err := os.MkdirTemp(root, "proc-")
+	if err != nil {
+		return "", err
+	}
+	if err := os.Chmod(dir, 0o777); err != nil {
+		return "", err
+	}
+	return dir, nil
 }

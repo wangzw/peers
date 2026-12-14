@@ -211,11 +211,15 @@ func (a *Agent) startRelayProc(out *RelayProcStart, spec AgentRelayProcSpec) {
 	}()
 	logPath := filepath.Join(a.logDir, fmt.Sprintf("relay-%d.log", n))
 
+	relayEnv, perr := a.env.ProcessEnv(spec.Env)
+	if perr != nil {
+		a.tb.Fatalf("node: %v", perr)
+	}
 	proc, result, err := StartRelayProc(context.Background(), RelayProcSpec{
 		Path:       a.binary,
 		Args:       spec.Args,
 		Release:    a.release,
-		Env:        a.env.Build(spec.Env),
+		Env:        relayEnv,
 		LogPath:    logPath,
 		StatusFile: spec.StatusFile,
 	}, spec.Bound)
