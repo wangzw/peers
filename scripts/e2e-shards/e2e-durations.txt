@@ -1151,6 +1151,8 @@ github.com/wangzw/peers/test/e2e/system TestREQBrokerDiscovery033_PeerListWithou
 github.com/wangzw/peers/test/e2e/system TestREQBrokerDiscovery034_SystemBrokerRelays 3.32
 github.com/wangzw/peers/test/e2e/system TestREQBrokerDiscovery039_RelayListByPermission 20.08
 github.com/wangzw/peers/test/e2e/system TestREQBrokerPairing002_DefaultAliasHostAndAccount 4.95
+github.com/wangzw/peers/test/e2e/system TestREQFileTransfer009_RootNeverSend 12.69
+github.com/wangzw/peers/test/e2e/system TestREQFileTransfer020_SenderFilterCrossAccount 20.52
 github.com/wangzw/peers/test/e2e/system TestREQHumanChannel014_ListsSessionsOfTheAccount 3.87
 github.com/wangzw/peers/test/e2e/system TestREQHumanChannel022_RecordReadableOnlyByTheOwner 5.86
 github.com/wangzw/peers/test/e2e/system TestREQHumanChannel029_TouchesOnlyOwnSessions 4.71
@@ -2004,5 +2006,7 @@ serial github.com/wangzw/peers/test/e2e/syscontainer TestWriteSystemRelays
 serial github.com/wangzw/peers/test/e2e/system TestHarnessAlwaysFails
 serial github.com/wangzw/peers/test/e2e/system TestHarnessInnerFailurePropagates
 serial github.com/wangzw/peers/test/e2e/system TestREQ088AssertConfigOpen
+serial github.com/wangzw/peers/test/e2e/system TestREQFileTransfer009_RootNeverSend
+serial github.com/wangzw/peers/test/e2e/system TestREQFileTransfer020_SenderFilterCrossAccount
 serial github.com/wangzw/peers/test/e2e/system TestSrSelectMCPPIDs
 serial github.com/wangzw/peers/test/e2e/system TestSrSelectMCPPIDsReconnect

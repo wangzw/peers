@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -21,7 +22,8 @@ const mcpHandshakeBound = 30 * time.Second
 
 const toolCallBound = 15 * time.Second
 
-// Session is one simulated Claude Code session running as an account.
+// Session is one simulated session running as an account: a fake registry
+// record and, when it starts an MCP server, that server's client.
 type Session struct {
 	// Fake is the simulated session record and inbox socket.
 	Fake *fakesession.Fake
@@ -29,6 +31,8 @@ type Session struct {
 	Account string
 	// MCP is the connected MCP client session.
 	MCP *mcp.ClientSession
+	// meta is attached to every tools/call this session makes; nil sends none.
+	meta map[string]any
 }
 
 // sessionConfig collects the options of NewSession.
@@ -38,6 +42,8 @@ type sessionConfig struct {
 	withoutConfigDir bool
 	mcpCommand       string
 	mcpArgs          []string
+	workdir          string
+	meta             map[string]any
 }
 
 // SessionOption changes how NewSession builds the session.
@@ -73,6 +79,35 @@ func WithEnv(kv ...string) SessionOption {
 func WithSocket(path string) SessionOption {
 	return func(c *sessionConfig) {
 		c.socket = path
+	}
+}
+
+// applyWorkdir sets a command's working directory when workdir is not empty.
+func applyWorkdir(cmd *exec.Cmd, workdir string) {
+	if workdir != "" {
+		cmd.Dir = workdir
+	}
+}
+
+// callToolParams builds one tools/call's parameters, carrying meta when the
+// agent type names its session in _meta.
+func callToolParams(meta map[string]any, tool string, args map[string]any) *mcp.CallToolParams {
+	return &mcp.CallToolParams{Name: tool, Arguments: args, Meta: mcp.Meta(meta)}
+}
+
+// WithWorkdir runs the MCP server in dir, which decides the agent name an
+// agent type derives from its working directory.
+func WithWorkdir(dir string) SessionOption {
+	return func(c *sessionConfig) {
+		c.workdir = dir
+	}
+}
+
+// WithMeta attaches meta to every tools/call the session makes, as a Codex
+// session's driver puts its thread id into _meta.
+func WithMeta(meta map[string]any) SessionOption {
+	return func(c *sessionConfig) {
+		c.meta = meta
 	}
 }
 
@@ -137,6 +172,7 @@ func NewSession(t *testing.T, account, name string, opts ...SessionOption) *Sess
 		command, args = cfg.mcpCommand, cfg.mcpArgs
 	}
 	cmd := Command(account, env, command, args...)
+	applyWorkdir(cmd, cfg.workdir)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
@@ -149,7 +185,7 @@ func NewSession(t *testing.T, account, name string, opts ...SessionOption) *Sess
 			account, err, strings.TrimSpace(stderr.String()))
 	}
 
-	session := &Session{Fake: fake, Account: account, MCP: mcpSession}
+	session := &Session{Fake: fake, Account: account, MCP: mcpSession, meta: cfg.meta}
 	t.Cleanup(func() {
 		if err := mcpSession.Close(); err != nil && t.Failed() {
 			t.Logf("syscontainer: closing the MCP server as %s: %v", account, err)
@@ -168,7 +204,7 @@ func (s *Session) Call(t *testing.T, tool string, args map[string]any) (text str
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), toolCallBound)
 	defer cancel()
-	result, err := s.MCP.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: args})
+	result, err := s.MCP.CallTool(ctx, callToolParams(s.meta, tool, args))
 	if err != nil {
 		t.Fatalf("syscontainer: calling %s as %s: %v", tool, s.Account, err)
 	}
@@ -183,6 +219,6 @@ func (s *Session) Call(t *testing.T, tool string, args map[string]any) (text str
 func (s *Session) PollCall(t *testing.T, deadline time.Time, tool string, args map[string]any) (text string, isError bool, err error) {
 	t.Helper()
 	return pollCallWithin(s.Account, tool, deadline, harness.ToolPollBound(tool), func(ctx context.Context) (*mcp.CallToolResult, error) {
-		return s.MCP.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: args})
+		return s.MCP.CallTool(ctx, callToolParams(s.meta, tool, args))
 	}, t.Logf)
 }
