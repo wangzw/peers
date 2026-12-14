@@ -1276,3 +1276,59 @@ func TestChannelTotalLifetimeReceiver(t *testing.T) {
 	}
 	assertPartGone(t, r.dir)
 }
+
+func TestResumeExpiredReleasesPartBeforeReport(t *testing.T) {
+	t.Run("token_expired", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "inbox")
+		e, _, sink := newAcceptedReceiver(t, dir)
+		defer e.Close()
+		offerID, _, _ := acceptIncoming(t, e)
+		sink.next(t) // offered
+
+		e.mu.Lock()
+		ent := e.entries[offerID]
+		e.mu.Unlock()
+		ev := assertReportAfterPartRemoved(t, e, sink, ent, dir, KindExpired, func() {
+			e.resumeExpired(ent)
+		})
+		if ev.Transfer.Reason != "expired" {
+			t.Fatalf("report reason = %q, want expired", ev.Transfer.Reason)
+		}
+	})
+	t.Run("connection_lost", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "inbox")
+		e, _, sink := newAcceptedReceiver(t, dir)
+		defer e.Close()
+		offerID, _, _ := acceptIncoming(t, e)
+		sink.next(t) // offered
+
+		e.mu.Lock()
+		ent := e.entries[offerID]
+		e.transitionLocked(ent, StateTransferring, 0)
+		e.mu.Unlock()
+		ev := assertReportAfterPartRemoved(t, e, sink, ent, dir, KindFailed, func() {
+			e.resumeExpired(ent)
+		})
+		if ev.Transfer.Reason != "connection_lost" {
+			t.Fatalf("report reason = %q, want connection_lost", ev.Transfer.Reason)
+		}
+	})
+}
+
+func TestTotalExpiredReleasesPartBeforeReport(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "inbox")
+	e, _, sink := newAcceptedReceiver(t, dir)
+	defer e.Close()
+	offerID, _, _ := acceptIncoming(t, e)
+	sink.next(t) // offered
+
+	e.mu.Lock()
+	ent := e.entries[offerID]
+	e.mu.Unlock()
+	ev := assertReportAfterPartRemoved(t, e, sink, ent, dir, KindFailed, func() {
+		e.totalExpired(ent)
+	})
+	if ev.Transfer.Reason != "connection_lost" {
+		t.Fatalf("report reason = %q, want connection_lost", ev.Transfer.Reason)
+	}
+}

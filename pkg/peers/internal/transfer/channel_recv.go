@@ -403,11 +403,12 @@ func (e *Engine) recvEnd(ent *entry, conn *channelConn, session *sealSession, rc
 	msgID := randomUUID()
 	ent.resultMsgID = msgID
 	peer := ent.peer
-	e.transitionLocked(ent, StateCompleted, KindReceived)
+	ev := e.endLocked(ent, StateCompleted, KindReceived)
 	e.mu.Unlock()
 	if dir != nil {
 		_ = dir.Close()
 	}
+	e.enqueueEvent(ev)
 	e.sendResult(ent, peer, rc.offerID, "completed", "", int64(rc.size), false, msgID)
 	return channelStop
 }
@@ -502,10 +503,13 @@ func (e *Engine) recvFail(ent *entry, conn *channelConn, reason string, report l
 	msgID := randomUUID()
 	ent.resultMsgID = msgID
 	peer, offerID := ent.peer, ent.offerID
-	e.failLocked(ent, reason, KindFailed)
+	failed := e.failLocked(ent, reason, KindFailed)
 	part, dir, src = takeResourcesLocked(ent)
 	e.mu.Unlock()
 	releaseResources(ent, part, dir, src)
+	// Enqueue the report only after the part file is gone, so an observer of
+	// the failed event never finds it still held.
+	e.enqueueEvent(failed)
 	if report != 0 {
 		if local, agentID, ok := e.local(); ok {
 			e.reportEvent(local, agentID, report, offerID, "")
@@ -592,10 +596,11 @@ func (e *Engine) acceptResendChannel(ent *entry, token, key []byte, msgID string
 				return
 			}
 			ent.reason = "expired"
-			e.transitionLocked(ent, StateExpired, KindExpired)
+			ev := e.endLocked(ent, StateExpired, KindExpired)
 			part, dir, src := takeResourcesLocked(ent)
 			e.mu.Unlock()
 			releaseResources(ent, part, dir, src)
+			e.enqueueEvent(ev)
 		},
 	}
 }

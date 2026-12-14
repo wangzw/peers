@@ -624,10 +624,26 @@ func (e *Engine) eventLocked(ent *entry, kind EventKind) Event {
 
 // transitionLocked moves ent to state, records the reason, and enqueues the
 // report kind when kind is not zero; the caller holds e.mu. A transition after
-// Close is dropped.
+// Close is dropped. Terminal transitions use endLocked or failLocked so their
+// report is enqueued with enqueueEvent once the entry's resources are released.
 func (e *Engine) transitionLocked(ent *entry, state State, kind EventKind) {
+	if ev := e.transitionEventLocked(ent, state, kind); ev != nil {
+		e.enqueueReport(*ev)
+	}
+}
+
+// endLocked moves ent to a terminal state and returns the report for kind, or
+// nil when there is none; the caller holds e.mu and enqueues the report with
+// enqueueEvent once the entry's resources are released.
+func (e *Engine) endLocked(ent *entry, state State, kind EventKind) *Event {
+	return e.transitionEventLocked(ent, state, kind)
+}
+
+// transitionEventLocked moves ent to state and returns the report for kind, or
+// nil when there is none; the caller holds e.mu.
+func (e *Engine) transitionEventLocked(ent *entry, state State, kind EventKind) *Event {
 	if e.closed {
-		return
+		return nil
 	}
 	ent.state = state
 	if state.terminal() {
@@ -645,17 +661,28 @@ func (e *Engine) transitionLocked(ent *entry, state State, kind EventKind) {
 			ent.lifeDone = nil
 		}
 	}
-	if kind != 0 {
-		e.enqueueReport(e.eventLocked(ent, kind))
+	if kind == 0 {
+		return nil
+	}
+	ev := e.eventLocked(ent, kind)
+	return &ev
+}
+
+// enqueueEvent enqueues a report returned by endLocked or failLocked, when
+// there is one.
+func (e *Engine) enqueueEvent(ev *Event) {
+	if ev != nil {
+		e.enqueueReport(*ev)
 	}
 }
 
 // failLocked ends ent failed with reason, sets the security warning from the
-// reason, and reports kind; the caller holds e.mu.
-func (e *Engine) failLocked(ent *entry, reason string, kind EventKind) {
+// reason, and returns the report for kind for the caller to enqueue with
+// enqueueEvent once the entry's resources are released; the caller holds e.mu.
+func (e *Engine) failLocked(ent *entry, reason string, kind EventKind) *Event {
 	ent.reason = reason
 	ent.securityWarning = securityReason(reason)
-	e.transitionLocked(ent, StateFailed, kind)
+	return e.transitionEventLocked(ent, StateFailed, kind)
 }
 
 // securityReason reports whether reason names a security failure.

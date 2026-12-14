@@ -1105,6 +1105,76 @@ func TestInlineChecksumMismatch(t *testing.T) {
 	assertReport(t, local, localpb.AuditEventKind_AUDIT_EVENT_KIND_FILE_CONTENT_MISMATCH)
 }
 
+// TestInlineFailedReportAfterPartRemoved checks inside the report callback
+// that the part file is already gone when the failure is reported.
+func TestInlineFailedReportAfterPartRemoved(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "inbox")
+	e, _, sink := newAcceptedReceiver(t, dir)
+	defer e.Close()
+	offerID, _, _ := acceptIncoming(t, e)
+	sink.next(t) // offered
+
+	e.mu.Lock()
+	ent := e.entries[offerID]
+	e.mu.Unlock()
+	ev := assertReportAfterPartRemoved(t, e, sink, ent, dir, KindFailed, func() {
+		wrong := make([]byte, 32)
+		content := &localpb.FileMessage{OfferId: offerID, Kind: &localpb.FileMessage_Content{Content: &localpb.FileContent{Token: wrong, Raw: []byte("hello")}}}
+		if after := e.Dispatch(&localpb.Delivery{File: content, SenderUniqueAddress: "alice@" + testFingerprint}); after != nil {
+			after()
+		}
+	})
+	if ev.Transfer.Reason != "token_rejected" {
+		t.Fatalf("report reason = %q, want token_rejected", ev.Transfer.Reason)
+	}
+}
+
+func TestSenderFailReleasesPartBeforeReport(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "inbox")
+	e, _, sink := newAcceptedReceiver(t, dir)
+	defer e.Close()
+	offerID, _, _ := acceptIncoming(t, e)
+	sink.next(t) // offered
+
+	e.mu.Lock()
+	ent := e.entries[offerID]
+	e.mu.Unlock()
+	ev := assertReportAfterPartRemoved(t, e, sink, ent, dir, KindFailed, func() {
+		e.senderFail(ent, "connection_lost")
+	})
+	if ev.Transfer.Reason != "connection_lost" {
+		t.Fatalf("report reason = %q, want connection_lost", ev.Transfer.Reason)
+	}
+}
+
+func TestResultEndReleasesPartBeforeReport(t *testing.T) {
+	cases := []struct {
+		outcome string
+		kind    EventKind
+	}{
+		{"failed", KindFailed},
+		{"cancelled", KindCancelled},
+		{"expired", KindExpired},
+	}
+	for _, tc := range cases {
+		t.Run(tc.outcome, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "inbox")
+			e, _, sink := newAcceptedReceiver(t, dir)
+			defer e.Close()
+			offerID, _, _ := acceptIncoming(t, e)
+			sink.next(t) // offered
+
+			e.mu.Lock()
+			ent := e.entries[offerID]
+			e.mu.Unlock()
+			assertReportAfterPartRemoved(t, e, sink, ent, dir, tc.kind, func() {
+				res := &localpb.FileMessage{OfferId: offerID, Kind: &localpb.FileMessage_Result{Result: &localpb.FileResult{Outcome: tc.outcome, Reason: tc.outcome}}}
+				e.Dispatch(&localpb.Delivery{File: res, SenderUniqueAddress: "alice@" + testFingerprint})
+			})
+		})
+	}
+}
+
 func assertPartGone(t *testing.T, dir string) {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
@@ -1114,6 +1184,86 @@ func assertPartGone(t *testing.T, dir string) {
 	for _, ent := range entries {
 		if strings.HasPrefix(ent.Name(), partPrefix) {
 			t.Errorf("part file %q left behind", ent.Name())
+		}
+	}
+}
+
+func assertPartPresent(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("reading the receiving directory: %v", err)
+	}
+	for _, ent := range entries {
+		if strings.HasPrefix(ent.Name(), partPrefix) {
+			return
+		}
+	}
+	t.Fatalf("the receiving directory %q holds no part file", dir)
+}
+
+// assertReportAfterPartRemoved runs trigger while holding the entry's
+// operation lock and checks that no report of kind arrives before the entry's
+// resources are released. It returns the report once the part file is gone.
+func assertReportAfterPartRemoved(t *testing.T, e *Engine, sink *reportSink, ent *entry, dir string, kind EventKind, trigger func()) Event {
+	t.Helper()
+	assertPartPresent(t, dir)
+	e.mu.Lock()
+	offerID := ent.offerID
+	if ent.lifeDone == nil {
+		ent.lifeDone = make(chan struct{})
+	}
+	lifeDone := ent.lifeDone
+	e.mu.Unlock()
+
+	ent.opMu.Lock()
+	held := true
+	release := func() {
+		if held {
+			held = false
+			ent.opMu.Unlock()
+		}
+	}
+	defer release()
+
+	go trigger()
+	select {
+	case <-lifeDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the transfer did not end")
+	}
+	// Acquiring e.mu waits until the terminal transition returned from its
+	// lock. A marker report enqueued now follows any report that transition
+	// queued, and reportLoop preserves that order.
+	e.mu.Lock()
+	state := ent.state
+	e.mu.Unlock()
+	if !state.terminal() {
+		t.Fatalf("state = %v, want a terminal state before checking the report order", state)
+	}
+	const markerID = "terminal-report-order-marker"
+	e.enqueueReport(Event{Kind: KindOffered, Transfer: Transfer{OfferID: markerID}})
+	for {
+		select {
+		case ev := <-sink.ch:
+			if ev.Transfer.OfferID == markerID {
+				goto marker
+			}
+			if ev.Kind == kind && ev.Transfer.OfferID == offerID {
+				release()
+				t.Fatalf("%v report arrived while the entry held its file resources", kind)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("the marker report did not arrive")
+		}
+	}
+marker:
+	release()
+	for {
+		ev := sink.next(t)
+		if ev.Kind == kind && ev.Transfer.OfferID == offerID {
+			assertPartGone(t, dir)
+			return ev
 		}
 	}
 }

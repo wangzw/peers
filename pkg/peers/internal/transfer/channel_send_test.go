@@ -2185,3 +2185,49 @@ func TestSealAndSendKeepsTheCounterOrder(t *testing.T) {
 		}
 	}
 }
+
+func TestAbortEndReleasesPartBeforeReport(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "inbox")
+	e, _, sink := newAcceptedReceiver(t, dir)
+	defer e.Close()
+	offerID, _, _ := acceptIncoming(t, e)
+	sink.next(t) // offered
+
+	e.mu.Lock()
+	ent := e.entries[offerID]
+	e.mu.Unlock()
+	ev := assertReportAfterPartRemoved(t, e, sink, ent, dir, KindFailed, func() {
+		e.abortEnd(ent, "protocol_error")
+	})
+	if ev.Transfer.Reason != "protocol_error" {
+		t.Fatalf("report reason = %q, want protocol_error", ev.Transfer.Reason)
+	}
+}
+
+func TestChannelEndedReleasesPartBeforeReport(t *testing.T) {
+	cases := []struct {
+		name  string
+		state State
+		kind  EventKind
+	}{
+		{"cancelled", StateCancelled, KindCancelled},
+		{"expired", StateExpired, KindExpired},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "inbox")
+			e, _, sink := newAcceptedReceiver(t, dir)
+			defer e.Close()
+			offerID, _, _ := acceptIncoming(t, e)
+			sink.next(t) // offered
+
+			e.mu.Lock()
+			ent := e.entries[offerID]
+			e.mu.Unlock()
+			assertReportAfterPartRemoved(t, e, sink, ent, dir, tc.kind, func() {
+				e.channelEnded(ent, tc.state, tc.kind)
+			})
+		})
+	}
+}

@@ -142,11 +142,12 @@ func (e *Engine) offerExpired(ent *entry) {
 	if ent.incoming {
 		peer, offerID, decline = ent.peer, ent.offerID, true
 	}
-	e.transitionLocked(ent, StateExpired, KindExpired)
+	ev := e.endLocked(ent, StateExpired, KindExpired)
 	part, dir, src = takeResourcesLocked(ent)
 	e.mu.Unlock()
 
 	releaseResources(ent, part, dir, src)
+	e.enqueueEvent(ev)
 	if decline {
 		e.sendDecline(peer, offerID, "expired", "")
 	}
@@ -160,6 +161,7 @@ func (e *Engine) resumeExpired(ent *entry) {
 	var part *Part
 	var dir *ReceiveDir
 	var src *Source
+	var ev *Event
 
 	e.mu.Lock()
 	ent.resumeTimer = nil
@@ -175,20 +177,21 @@ func (e *Engine) resumeExpired(ent *entry) {
 		// A token nobody presented expires.
 		ent.reason = "expired"
 		outcome, reason = "expired", "expired"
-		e.transitionLocked(ent, StateExpired, KindExpired)
+		ev = e.endLocked(ent, StateExpired, KindExpired)
 	case !ent.incoming && ent.state == StateAccepted && ent.delivery == deliveryChannel:
 		// An accepted channel transfer with no Ready yet expires.
 		ent.reason = "expired"
 		outcome, reason = "expired", "expired"
-		e.transitionLocked(ent, StateExpired, KindExpired)
+		ev = e.endLocked(ent, StateExpired, KindExpired)
 	default:
 		outcome, reason = "failed", "connection_lost"
-		e.failLocked(ent, "connection_lost", KindFailed)
+		ev = e.failLocked(ent, "connection_lost", KindFailed)
 	}
 	part, dir, src = takeResourcesLocked(ent)
 	e.mu.Unlock()
 
 	releaseResources(ent, part, dir, src)
+	e.enqueueEvent(ev)
 	e.sendResult(ent, peer, offerID, outcome, reason, 0, false, msgID)
 }
 
@@ -208,10 +211,11 @@ func (e *Engine) totalExpired(ent *entry) {
 	ent.resultMsgID = randomUUID()
 	msgID = ent.resultMsgID
 	peer, offerID = ent.peer, ent.offerID
-	e.failLocked(ent, "connection_lost", KindFailed)
+	ev := e.failLocked(ent, "connection_lost", KindFailed)
 	part, dir, src = takeResourcesLocked(ent)
 	e.mu.Unlock()
 
 	releaseResources(ent, part, dir, src)
+	e.enqueueEvent(ev)
 	e.sendResult(ent, peer, offerID, "failed", "connection_lost", 0, false, msgID)
 }

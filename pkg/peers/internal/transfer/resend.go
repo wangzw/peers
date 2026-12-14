@@ -173,14 +173,16 @@ func (e *Engine) offerResend(ent *entry, fm *localpb.FileMessage, msgID string) 
 				e.mu.Unlock()
 			case resendBusy:
 				ent.reason = "busy"
-				e.transitionLocked(ent, StateDeclined, KindDeclined)
+				ev := e.endLocked(ent, StateDeclined, KindDeclined)
 				e.mu.Unlock()
 				e.cleanupSource(ent)
+				e.enqueueEvent(ev)
 			case resendDefinite, resendBound:
 				ent.reason = "expired"
-				e.transitionLocked(ent, StateExpired, KindExpired)
+				ev := e.endLocked(ent, StateExpired, KindExpired)
 				e.mu.Unlock()
 				e.cleanupSource(ent)
+				e.enqueueEvent(ev)
 			default:
 				e.mu.Unlock()
 			}
@@ -208,10 +210,11 @@ func (e *Engine) acceptResend(ent *entry, token []byte, msgID string) *sendAttem
 				return
 			}
 			ent.reason = "expired"
-			e.transitionLocked(ent, StateExpired, KindExpired)
+			ev := e.endLocked(ent, StateExpired, KindExpired)
 			part, dir, src := takeResourcesLocked(ent)
 			e.mu.Unlock()
 			releaseResources(ent, part, dir, src)
+			e.enqueueEvent(ev)
 		},
 	}
 }
@@ -235,15 +238,17 @@ func (e *Engine) declineResend(ent *entry, reason, note, msgID string) *sendAtte
 				return
 			}
 			ent.declinePending = false
+			var ev *Event
 			switch stop {
 			case resendOK:
 				ent.reason = "declined"
-				e.transitionLocked(ent, StateDeclined, 0)
+				ev = e.endLocked(ent, StateDeclined, 0)
 			case resendDefinite:
 				ent.reason = "expired"
-				e.transitionLocked(ent, StateExpired, KindExpired)
+				ev = e.endLocked(ent, StateExpired, KindExpired)
 			}
 			e.mu.Unlock()
+			e.enqueueEvent(ev)
 		},
 	}
 }

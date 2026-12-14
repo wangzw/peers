@@ -662,6 +662,89 @@ func TestChannelReceiverRejectsAlteredSealedBody(t *testing.T) {
 	awaitReport(t, r.local, localpb.AuditEventKind_AUDIT_EVENT_KIND_FILE_CONTENT_MISMATCH)
 }
 
+// TestChannelReceiverReleasesPartBeforeFailedReport holds the transfer's file
+// resources and checks that no failed report arrives until they are released.
+func TestChannelReceiverReleasesPartBeforeFailedReport(t *testing.T) {
+	raw := channelRaw(InlineMax + 10)
+	reached := make(chan struct{})
+	send := make(chan struct{})
+	r := newChannelReceiver(t, raw, func(stream localpb.Local_TransferServer, session *sealSession) error {
+		close(reached)
+		<-send
+		_, record, err := session.seal(&localpb.SealedBody{Body: &localpb.SealedBody_Data{Data: &localpb.TransferData{Offset: 0, Data: raw[:BlockSize]}}})
+		if err != nil {
+			return err
+		}
+		rec, err := unmarshalRecord(record)
+		if err != nil {
+			return err
+		}
+		rec.GetSealed()[0] ^= 0x01
+		altered, err := marshalRecord(rec)
+		if err != nil {
+			return err
+		}
+		return stream.Send(&localpb.TransferDown{Msg: &localpb.TransferDown_Record{Record: altered}})
+	})
+	select {
+	case <-reached:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the scripted sender did not reach the altered body")
+	}
+	r.e.mu.Lock()
+	ent := r.e.entries[r.offerID]
+	lifeDone := ent.lifeDone
+	r.e.mu.Unlock()
+	ent.opMu.Lock()
+	held := true
+	release := func() {
+		if held {
+			held = false
+			ent.opMu.Unlock()
+		}
+	}
+	defer release()
+
+	close(send)
+	select {
+	case <-lifeDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the transfer did not end failed")
+	}
+	// Acquiring e.mu after lifeDone waits until the failed transition has
+	// returned from its lock. A marker report enqueued now follows any failed
+	// report the transition queued, and reportLoop preserves that order.
+	r.e.mu.Lock()
+	state := ent.state
+	r.e.mu.Unlock()
+	if state != StateFailed {
+		t.Fatalf("state = %v, want failed before checking the report order", state)
+	}
+	const markerID = "failed-report-order-marker"
+	r.e.enqueueReport(Event{Kind: KindOffered, Transfer: Transfer{OfferID: markerID}})
+	for {
+		select {
+		case ev := <-r.sink.ch:
+			if ev.Transfer.OfferID == markerID {
+				goto marker
+			}
+			if ev.Kind == KindFailed {
+				release()
+				t.Fatalf("failed report arrived while the entry held its file resources")
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("the marker report did not arrive")
+		}
+	}
+marker:
+	release()
+	ev := r.awaitFail(t)
+	if ev.Transfer.Reason != "checksum_mismatch" || !ev.Transfer.SecurityWarning {
+		t.Fatalf("report = %q/%v, want checksum_mismatch with a warning", ev.Transfer.Reason, ev.Transfer.SecurityWarning)
+	}
+	assertPartGone(t, r.dir)
+}
+
 func TestChannelReceiverRejectsAnotherDigest(t *testing.T) {
 	raw := channelRaw(InlineMax + 10)
 	corrupted := append([]byte(nil), raw...)

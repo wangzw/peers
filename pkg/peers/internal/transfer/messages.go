@@ -143,11 +143,13 @@ func (e *Engine) sendOffer(ent *entry, policy Policy) {
 		// A hash that differs from the one the descriptor promised, or a file
 		// that grew past the inline limit, is a changed source.
 		e.mu.Lock()
+		var ev *Event
 		if !e.closed && ent.state == StateHashing {
-			e.failLocked(ent, "source_changed", KindFailed)
+			ev = e.failLocked(ent, "source_changed", KindFailed)
 		}
 		e.mu.Unlock()
 		e.cleanupSource(ent)
+		e.enqueueEvent(ev)
 		return
 	}
 
@@ -203,16 +205,18 @@ func (e *Engine) sendOffer(ent *entry, policy Policy) {
 		}
 	case sendBusy:
 		ent.reason = "busy"
-		e.transitionLocked(ent, StateDeclined, KindDeclined)
+		ev := e.endLocked(ent, StateDeclined, KindDeclined)
 		e.mu.Unlock()
 		ent.sendMu.Unlock()
 		e.cleanupSource(ent)
+		e.enqueueEvent(ev)
 	default:
 		ent.reason = "expired"
-		e.transitionLocked(ent, StateExpired, KindExpired)
+		ev := e.endLocked(ent, StateExpired, KindExpired)
 		e.mu.Unlock()
 		ent.sendMu.Unlock()
 		e.cleanupSource(ent)
+		e.enqueueEvent(ev)
 	}
 }
 
@@ -524,14 +528,16 @@ func (e *Engine) handleAccept(ev *localpb.Delivery) func() {
 			keyErr = errBadKey
 		}
 		if keyErr != nil {
-			e.failLocked(ent, "protocol_error", KindFailed)
+			ev := e.failLocked(ent, "protocol_error", KindFailed)
 			msgID := randomUUID()
 			ent.resultMsgID = msgID
 			peer, offerID := ent.peer, ent.offerID
+			part, dir, src := takeResourcesLocked(ent)
 			e.mu.Unlock()
+			releaseResources(ent, part, dir, src)
+			e.enqueueEvent(ev)
 			return func() {
 				e.sendResult(ent, peer, offerID, "failed", "protocol_error", 0, false, msgID)
-				e.cleanupSource(ent)
 			}
 		}
 		ent.secret = secret
@@ -575,21 +581,12 @@ func (e *Engine) handleDecline(ev *localpb.Delivery) func() {
 	}
 	ent.reason = decline.GetReason()
 	ent.srcInfo = &SourceInfo{DeclineNote: decline.GetNote()}
-	e.transitionLocked(ent, StateDeclined, KindDeclined)
-	_, _, src := takeResourcesLocked(ent)
+	event := e.endLocked(ent, StateDeclined, KindDeclined)
+	part, dir, src := takeResourcesLocked(ent)
 	e.mu.Unlock()
-	e.releaseSource(ent, src)
+	releaseResources(ent, part, dir, src)
+	e.enqueueEvent(event)
 	return nil
-}
-
-// releaseSource closes a source under ent.opMu.
-func (e *Engine) releaseSource(ent *entry, src *Source) {
-	if src == nil {
-		return
-	}
-	ent.opMu.Lock()
-	_ = src.Close()
-	ent.opMu.Unlock()
 }
 
 // AcceptFile accepts one incoming offer and returns the receiving directory
@@ -723,10 +720,11 @@ func (e *Engine) AcceptFile(ctx context.Context, offerID string) (string, error)
 		}
 	default:
 		ent.reason = "expired"
-		e.transitionLocked(ent, StateExpired, KindExpired)
+		ev := e.endLocked(ent, StateExpired, KindExpired)
 		rp, rd, rs := takeResourcesLocked(ent)
 		e.mu.Unlock()
 		releaseResources(ent, rp, rd, rs)
+		e.enqueueEvent(ev)
 	}
 	return dirPath, nil
 }
@@ -762,7 +760,7 @@ func (e *Engine) DeclineFile(ctx context.Context, offerID, note string) error {
 	case sendOK:
 		ent.reason = "declined"
 		ent.deciding = false
-		e.transitionLocked(ent, StateDeclined, 0)
+		e.endLocked(ent, StateDeclined, 0)
 		e.mu.Unlock()
 	case sendRetryable:
 		// The decision stands while the decline is sent again; the offer's own
@@ -777,8 +775,9 @@ func (e *Engine) DeclineFile(ctx context.Context, offerID, note string) error {
 	default:
 		ent.reason = "expired"
 		ent.deciding = false
-		e.transitionLocked(ent, StateExpired, KindExpired)
+		ev := e.endLocked(ent, StateExpired, KindExpired)
 		e.mu.Unlock()
+		e.enqueueEvent(ev)
 	}
 	return nil
 }
@@ -970,7 +969,7 @@ func (e *Engine) senderFail(ent *entry, reason string) {
 		e.mu.Unlock()
 		return
 	}
-	e.failLocked(ent, reason, KindFailed)
+	ev := e.failLocked(ent, reason, KindFailed)
 	if ent.resultMsgID == "" {
 		ent.resultMsgID = randomUUID()
 	}
@@ -980,12 +979,99 @@ func (e *Engine) senderFail(ent *entry, reason string) {
 	part, dir, src := takeResourcesLocked(ent)
 	e.mu.Unlock()
 	releaseResources(ent, part, dir, src)
+	e.enqueueEvent(ev)
 	e.sendResult(ent, peer, offerID, "failed", reason, 0, securityReason(reason), msgID)
 }
 
 // beforeContentFail runs at the start of an inline content failure. Tests set
 // it to hold the failure while the engine closes.
 var beforeContentFail func()
+
+// inlineContentRejection returns the failure reason for content that fails the
+// token or length check, or "" when both match.
+func inlineContentRejection(token []byte, size int64, content *localpb.FileContent) string {
+	if len(token) != 32 || subtle.ConstantTimeCompare(token, content.GetToken()) != 1 {
+		return "token_rejected"
+	}
+	if int64(len(content.GetRaw())) != size {
+		return "size_mismatch"
+	}
+	return ""
+}
+
+// failContent ends an inline receipt failed with reason, releases its
+// resources and enqueues the failed report. The caller holds ent.opMu when held
+// is true.
+func (e *Engine) failContent(ent *entry, offerID, peer, reason string, held bool) func() {
+	if hook := beforeContentFail; hook != nil {
+		hook()
+	}
+	e.mu.Lock()
+	if ent.state.terminal() {
+		// Another path already ended the transfer; it frees the part.
+		e.mu.Unlock()
+		if held {
+			ent.opMu.Unlock()
+		}
+		return nil
+	}
+	if ent.publishing {
+		ent.publishing = false
+		if ent.pubDone != nil {
+			close(ent.pubDone)
+			ent.pubDone = nil
+		}
+	}
+	if e.closed {
+		// Close leaves a publication's resources to this path.
+		part, dir, src := takeResourcesLocked(ent)
+		e.mu.Unlock()
+		if held {
+			ent.opMu.Unlock()
+			if part != nil {
+				_ = part.Abort()
+			}
+			if dir != nil {
+				_ = dir.Close()
+			}
+		} else {
+			releaseResources(ent, part, dir, src)
+		}
+		return nil
+	}
+	ev := e.failLocked(ent, reason, KindFailed)
+	if ent.resultMsgID == "" {
+		ent.resultMsgID = randomUUID()
+	}
+	msgID := ent.resultMsgID
+	failPart, failDir, failSrc := takeResourcesLocked(ent)
+	e.mu.Unlock()
+	if held {
+		ent.opMu.Unlock()
+		if failPart != nil {
+			_ = failPart.Abort()
+		}
+		if failDir != nil {
+			_ = failDir.Close()
+		}
+	} else {
+		releaseResources(ent, failPart, failDir, failSrc)
+	}
+	e.enqueueEvent(ev)
+	security := securityReason(reason)
+	return func() {
+		if security {
+			kind := localpb.AuditEventKind_AUDIT_EVENT_KIND_FILE_CONTENT_MISMATCH
+			if reason == "token_rejected" {
+				kind = localpb.AuditEventKind_AUDIT_EVENT_KIND_FILE_TOKEN_REJECTED
+			}
+			if local, agentID, ok := e.local(); ok {
+				e.reportEvent(local, agentID, kind, offerID, "")
+			}
+		}
+		e.sendResult(ent, peer, offerID, "failed", reason, 0, security, msgID)
+	}
+}
 
 // handleContent verifies and writes one inline content message.
 func (e *Engine) handleContent(ev *localpb.Delivery) func() {
@@ -996,6 +1082,22 @@ func (e *Engine) handleContent(ev *localpb.Delivery) func() {
 	if ent == nil || !ent.incoming {
 		return nil
 	}
+	// Reject a wrong token or length before taking opMu: no part write needs
+	// to be serialized for these failures, and a publication already under way
+	// keeps opMu.
+	e.mu.Lock()
+	if (ent.state == StateAccepted || ent.state == StateTransferring) && !ent.publishing {
+		token := append([]byte(nil), ent.token...)
+		size := ent.size
+		if reason := inlineContentRejection(token, size, content); reason != "" {
+			peer := ent.peer
+			e.markProgressLocked(ent)
+			e.transitionLocked(ent, StateTransferring, 0)
+			e.mu.Unlock()
+			return e.failContent(ent, offerID, peer, reason, false)
+		}
+	}
+	e.mu.Unlock()
 	ent.opMu.Lock()
 
 	e.mu.Lock()
@@ -1032,71 +1134,11 @@ func (e *Engine) handleContent(ev *localpb.Delivery) func() {
 	e.mu.Unlock()
 
 	fail := func(reason string) func() {
-		if hook := beforeContentFail; hook != nil {
-			hook()
-		}
-		e.mu.Lock()
-		if ent.state.terminal() {
-			// Another path already ended the transfer; it frees the part.
-			e.mu.Unlock()
-			ent.opMu.Unlock()
-			return nil
-		}
-		publishing := ent.publishing
-		if publishing {
-			ent.publishing = false
-			if ent.pubDone != nil {
-				close(ent.pubDone)
-				ent.pubDone = nil
-			}
-		}
-		if e.closed {
-			// Close leaves a publication's resources to this path.
-			part, dir, _ := takeResourcesLocked(ent)
-			e.mu.Unlock()
-			ent.opMu.Unlock()
-			if part != nil {
-				_ = part.Abort()
-			}
-			if dir != nil {
-				_ = dir.Close()
-			}
-			return nil
-		}
-		e.failLocked(ent, reason, KindFailed)
-		if ent.resultMsgID == "" {
-			ent.resultMsgID = randomUUID()
-		}
-		msgID := ent.resultMsgID
-		failPart, failDir, _ := takeResourcesLocked(ent)
-		e.mu.Unlock()
-		ent.opMu.Unlock()
-		if failPart != nil {
-			_ = failPart.Abort()
-		}
-		if failDir != nil {
-			_ = failDir.Close()
-		}
-		security := securityReason(reason)
-		return func() {
-			if security {
-				kind := localpb.AuditEventKind_AUDIT_EVENT_KIND_FILE_CONTENT_MISMATCH
-				if reason == "token_rejected" {
-					kind = localpb.AuditEventKind_AUDIT_EVENT_KIND_FILE_TOKEN_REJECTED
-				}
-				if local, agentID, ok := e.local(); ok {
-					e.reportEvent(local, agentID, kind, offerID, "")
-				}
-			}
-			e.sendResult(ent, peer, offerID, "failed", reason, 0, security, msgID)
-		}
+		return e.failContent(ent, offerID, peer, reason, true)
 	}
 
-	if len(token) != 32 || subtle.ConstantTimeCompare(token, content.GetToken()) != 1 {
-		return fail("token_rejected")
-	}
-	if int64(len(content.GetRaw())) != size {
-		return fail("size_mismatch")
+	if reason := inlineContentRejection(token, size, content); reason != "" {
+		return fail(reason)
 	}
 	if part == nil {
 		return fail("write_failed")
@@ -1207,12 +1249,13 @@ func (e *Engine) handleContent(ev *localpb.Delivery) func() {
 		ent.pubDone = nil
 	}
 	ent.publishAnswer = &publishAnswer{peer: peer, offerID: offerID, msgID: msgID, bytes: size}
-	e.transitionLocked(ent, StateCompleted, KindReceived)
+	event := e.endLocked(ent, StateCompleted, KindReceived)
 	e.mu.Unlock()
 	ent.opMu.Unlock()
 	if dir != nil {
 		_ = dir.Close()
 	}
+	e.enqueueEvent(event)
 	return func() { e.flushPublishReply(ent) }
 }
 
@@ -1274,6 +1317,7 @@ func (e *Engine) handleResult(ev *localpb.Delivery) func() {
 	var part *Part
 	var dir *ReceiveDir
 	var src *Source
+	var event *Event
 	var resend *localpb.FileMessage
 	var resendMsgID, resendPeer string
 	switch res.GetOutcome() {
@@ -1287,18 +1331,18 @@ func (e *Engine) handleResult(ev *localpb.Delivery) func() {
 		if testResendInline() && ent.contentMsg != nil {
 			resend, resendMsgID, resendPeer = ent.contentMsg, ent.contentMsgID, ent.peer
 		}
-		e.transitionLocked(ent, StateCompleted, KindCompleted)
+		event = e.endLocked(ent, StateCompleted, KindCompleted)
 		part, dir, src = takeResourcesLocked(ent)
 	case "failed":
-		e.failLocked(ent, res.GetReason(), KindFailed)
+		event = e.failLocked(ent, res.GetReason(), KindFailed)
 		part, dir, src = takeResourcesLocked(ent)
 	case "cancelled":
 		ent.reason = "cancelled"
-		e.transitionLocked(ent, StateCancelled, KindCancelled)
+		event = e.endLocked(ent, StateCancelled, KindCancelled)
 		part, dir, src = takeResourcesLocked(ent)
 	case "expired":
 		ent.reason = "expired"
-		e.transitionLocked(ent, StateExpired, KindExpired)
+		event = e.endLocked(ent, StateExpired, KindExpired)
 		part, dir, src = takeResourcesLocked(ent)
 	}
 	e.mu.Unlock()
@@ -1306,6 +1350,7 @@ func (e *Engine) handleResult(ev *localpb.Delivery) func() {
 	// releaseResources waits for an in-flight write to finish, then frees the
 	// part file and the source, so a result and a write never race.
 	releaseResources(ent, part, dir, src)
+	e.enqueueEvent(event)
 	if resend != nil {
 		e.sendHookContent(resendPeer, resend, resendMsgID)
 	}
@@ -1386,7 +1431,7 @@ func (e *Engine) CancelTransfer(ctx context.Context, offerID string) error {
 	ent.reason = "cancelled"
 	ent.resultMsgID = randomUUID()
 	msgID := ent.resultMsgID
-	e.transitionLocked(ent, StateCancelled, KindCancelled)
+	ev := e.endLocked(ent, StateCancelled, KindCancelled)
 	part, dir, src := takeResourcesLocked(ent)
 	e.mu.Unlock()
 	if !incoming {
@@ -1394,6 +1439,7 @@ func (e *Engine) CancelTransfer(ctx context.Context, offerID string) error {
 	}
 
 	releaseResources(ent, part, dir, src)
+	e.enqueueEvent(ev)
 	if !sendResult {
 		return nil
 	}
