@@ -793,6 +793,7 @@ func (b *Broker) spliceLocal(mine, partner *localEnd) error {
 	receiver.cancel = cancel
 	sender.markJoined()
 	receiver.markJoined()
+	b.offers.setPath(sender.key, "local")
 	if err := sender.stream.Send(transferOpenedDown(localpb.TransferPath_TRANSFER_PATH_LOCAL)); err != nil {
 		end := toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_CONNECTION_LOST, "sending TransferOpened failed: %v", err))
 		partner.deliver(end)
@@ -803,7 +804,6 @@ func (b *Broker) spliceLocal(mine, partner *localEnd) error {
 		partner.deliver(end)
 		return end
 	}
-	b.offers.setPath(sender.key, "local")
 
 	dirs := localFileDirections(
 		sender.stream, receiver.stream,
@@ -940,11 +940,11 @@ func (b *Broker) runPeerTransfer(stream transferStream, entry *offerEntry, dc li
 		_ = dc.Close()
 		return err
 	}
+	b.offers.setPath(entry.key, filePathName(dc.Via()))
 	if err := stream.Send(transferOpenedDown(transferPathOf(dc.Via()))); err != nil {
 		_ = dc.Close()
 		return toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_CONNECTION_LOST, "sending TransferOpened failed: %v", err))
 	}
-	b.offers.setPath(entry.key, filePathName(dc.Via()))
 
 	dirs := peerFileDirections(
 		stream, dc,

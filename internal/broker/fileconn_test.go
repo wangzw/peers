@@ -267,15 +267,82 @@ func (c *fakeDataConn) Close() error {
 // assert that a join point sent nothing.
 type fakeTransferStream struct {
 	grpc.ServerStream
-	sent []*localpb.TransferDown
+	sent   []*localpb.TransferDown
+	onSend func(*localpb.TransferDown)
 }
 
 func (s *fakeTransferStream) Send(m *localpb.TransferDown) error {
+	if s.onSend != nil {
+		s.onSend(m)
+	}
 	s.sent = append(s.sent, m)
 	return nil
 }
 
 func (s *fakeTransferStream) Recv() (*localpb.TransferUp, error) { return nil, io.EOF }
+
+// TestFileTransferPathRecordedBeforeOpened checks that the entry holds the
+// transfer's path before the Broker sends TransferOpened, for a peer transfer
+// and a local splice alike.
+func TestFileTransferPathRecordedBeforeOpened(t *testing.T) {
+	t.Run("peer", func(t *testing.T) {
+		tb := newTransferBroker(t)
+		entry := acceptPeerEntry(t, tb.b, offerSide(fp(7).String()), outgoing, "agent-a", "a@peer", "b@peer", transferTestOffer)
+		sends := 0
+		stream := &fakeTransferStream{onSend: func(m *localpb.TransferDown) {
+			sends++
+			if m.GetOpened() == nil {
+				t.Fatalf("sent %T, want TransferOpened", m.GetMsg())
+			}
+			if path := entryPath(tb.b, entry.key); path != "direct" {
+				t.Fatalf("path at TransferOpened = %q, want direct", path)
+			}
+		}}
+		_ = tb.b.runPeerTransfer(stream, entry, newFakeDataConn(fp(7), transferTestOffer, ""))
+		if sends != 1 {
+			t.Fatalf("TransferOpened sent %d times, want once", sends)
+		}
+	})
+	t.Run("local", func(t *testing.T) {
+		tb := newTransferBroker(t)
+		a := registerAgentAs(t, tb, nil, "alice")
+		b := registerAgentAs(t, tb, nil, "bob")
+		admitLocalPair(t, tb.b, a.id, b.id, a.uniqueAddress, b.uniqueAddress, transferTestOffer)
+		outKey := offerKey{side: localOfferSide, sender: string(a.id), offerID: transferTestOffer, dir: outgoing}
+		inKey := offerKey{side: localOfferSide, sender: string(a.id), offerID: transferTestOffer, dir: incoming}
+		var outEntry, inEntry *offerEntry
+		tb.b.offers.mu.Lock()
+		if e := tb.b.offers.entries[outKey]; e != nil {
+			outEntry = snapshotEntry(e)
+		}
+		if e := tb.b.offers.entries[inKey]; e != nil {
+			inEntry = snapshotEntry(e)
+		}
+		tb.b.offers.mu.Unlock()
+		if outEntry == nil || inEntry == nil {
+			t.Fatal("the local entries were not admitted")
+		}
+		sends := 0
+		onSend := func(m *localpb.TransferDown) {
+			sends++
+			if m.GetOpened() == nil {
+				t.Fatalf("sent %T, want TransferOpened", m.GetMsg())
+			}
+			if path := entryPath(tb.b, outKey); path != "local" {
+				t.Fatalf("outgoing path at TransferOpened = %q, want local", path)
+			}
+			if path := entryPath(tb.b, inKey); path != "local" {
+				t.Fatalf("incoming path at TransferOpened = %q, want local", path)
+			}
+		}
+		senderEnd := newLocalEnd(outEntry, &fakeTransferStream{onSend: onSend})
+		receiverEnd := newLocalEnd(inEntry, &fakeTransferStream{onSend: onSend})
+		_ = tb.b.spliceLocal(senderEnd, receiverEnd)
+		if sends != 2 {
+			t.Fatalf("TransferOpened sent %d times, want twice", sends)
+		}
+	})
+}
 
 // peerAddress records a visible remote member and returns its full unique
 // address.
