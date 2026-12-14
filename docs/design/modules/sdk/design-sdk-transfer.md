@@ -258,6 +258,7 @@ The `Ack` timing keeps the sender's progress clock moving at any rate that deliv
 | `Ready.offset` is a multiple of 65 536 or equals `size`, and lies within [A, min(S, size)], A being the acknowledged offset and S the end of the highest `Data` record sent so far | sender | `protocol_error` |
 | Each `Ack.offset` exceeds the acknowledged offset and is at most S; one connection carries at most (bytes sent on it) / 4 MiB + (seconds since its `Start`) / 10 + 2 `Ack` bodies, each quotient rounded down | sender | `protocol_error` |
 | `Done` arrives only after `End` was sent | sender | `protocol_error` |
+| A sealed body that passes authentication parses as one `SealedBody` with exactly one body set | either | `protocol_error` |
 | A transfer has at most 16 resumes, each `Start` after the first being one and a connection closed for a late `Ready` counting too, and the sender sends at most 2 × `size` + 64 MiB of file data in all | sender | `connection_lost` |
 
 ### Keys and Sealing
@@ -437,9 +438,9 @@ A Go binary built with the `peers_testenv` build tag reads these environment var
 
 | Capability | Status | Code |
 |---|---|---|
-| Sending checks, hashing and offers | Partially implemented | `pkg/peers/internal/transfer/source.go` `OpenSource`, `Source`; `neversend.go` `newEntryMatcher`, `entryMatcher`; `name.go` `checkComponent`, `memberBytes`; `mediatype.go` `guessMediaType` |
-| Offer check, receiving policy filter, accepting and the receiving directory's checks | Partially implemented | `pkg/peers/internal/transfer/offercheck.go` `CheckOffer`, `ValidOfferID`; `recvdir.go` `OpenReceiveDir`, `ReceiveDir` |
+| Sending checks, hashing and offers | Implemented | `pkg/peers/internal/transfer/source.go` `OpenSource`, `Source`; `neversend.go` `newEntryMatcher`, `entryMatcher`; `name.go` `checkComponent`, `memberBytes`; `mediatype.go` `guessMediaType` |
+| Offer check, receiving policy filter, accepting and the receiving directory's checks | Implemented | `pkg/peers/internal/transfer/offercheck.go` `CheckOffer`, `ValidOfferID`; `recvdir.go` `OpenReceiveDir`, `ReceiveDir` |
 | Inline delivery | Implemented | `pkg/peers/internal/transfer/messages.go` `Engine.Dispatch`, `handleOffer`, `handleAccept`, `handleDecline`, `sendInlineContent`, `handleContent`, `contentMatches`, `handleResult`, `CancelTransfer` |
-| Records, sealing and resume over `Transfer` streams | Not implemented | — |
+| Records, sealing and resume over `Transfer` streams | Implemented | `pkg/peers/internal/transfer/records.go` `marshalRecord`, `dataRecordReason`, `readyOffsetReason`, `ackOffsetReason`, `ackLimit`; `seal.go` `newEphemeralKey`, `agreeSecret`, `newSealSession`; `channel_send.go` `runChannelSend`, `channelSendOnce`; `channel_recv.go` `runChannelRecv`, `channelRecvOnce`, `handleStart`, `recvBody`, `recvEnd`; `lifetimes.go` `armTotalBoundLocked`, `totalExpired` |
 | Publication, quota and part-file cleanup | Implemented | `pkg/peers/internal/transfer/part.go` `Part`, `ReceiveDir.CreatePart`; `quota.go` `ReceiveDir.Reserve`; `cleanup.go` |
 | State reports to the SDK and the list of transfers | Implemented | `pkg/peers/internal/transfer/engine.go` `Engine`, `eventLocked`, `transitionLocked`, `Transfers`; `lifetimes.go`; `resend.go`; `list.go`; `pkg/peers/files.go` `Agent.handleFileEvent`; `pkg/peers/filenotice.go` `fileNotice` |
