@@ -288,6 +288,24 @@ func (f *fakePeer) WaitFileMessage(t *testing.T, bound time.Duration) *fakePeerW
 	return &wire
 }
 
+// tryWaitFileMessageKind returns the next unconsumed received file message whose
+// data part type is kind without waiting.
+func (f *fakePeer) tryWaitFileMessageKind(kind string) (*fakePeerWire, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, event := range f.events {
+		if event.consumed || event.Event != "file_message" {
+			continue
+		}
+		if kind == "" || event.Kind == kind {
+			event.consumed = true
+			wire := event.fakePeerWire
+			return &wire, true
+		}
+	}
+	return nil, false
+}
+
 // WaitFileMessageKind waits for the next received file message whose data part
 // type is kind; empty matches every kind.
 func (f *fakePeer) WaitFileMessageKind(t *testing.T, kind string, bound time.Duration) *fakePeerWire {

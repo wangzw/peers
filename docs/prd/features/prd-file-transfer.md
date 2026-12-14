@@ -60,7 +60,7 @@ The messages that make, accept, decline, carry and conclude a file transfer on t
 
 - **Acceptance**: A test peer Broker decodes the body of every file transfer message it receives as an A2A 1.0.0 Message. The offer holds a data part and a file part whose file name equals the offered base name, with a media type and a URL and no content; inline content holds a data part and a file part whose content equals the file; an accept, a decline and a result hold a data part alone.
 - **Status**: Implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_hostile_test.go` `TestREQFileTransfer003_PeerDecodesA2A`
 
 ### REQ-file-transfer-004
 
@@ -124,7 +124,7 @@ When the offered file's device, inode, size, modification time or change time di
 
 - **Acceptance**: A offers a file and appends a byte to it before B accepts: once B accepts, both agents receive a failure notice with `source_changed`, and B's receiving directory holds no file. The same holds for a file larger than 750 000 bytes changed after the transfer started, and a test receiving adapter that records every byte it opens receives none of the changed bytes.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_hostile_test.go` `TestREQFileTransfer011_SourceChanged`
 
 ### REQ-file-transfer-012
 
@@ -252,7 +252,7 @@ A Broker MUST accept a file transfer message, and a file-transfer connection, fo
 
 - **Acceptance**: On a system Broker, a test adapter of another account that knows the offer id of an accepted transfer to B opens a transfer for it: it is refused and receives no byte. A test peer that made an offer sends an accept for that offer: it is dropped. A test receiving peer sends a second accept for an offer it already accepted: it is dropped, and the sending adapter sends the inline content once. A test peer reuses the offer id of a pending offer, and the offer id of an offer that ended 50 minutes before: each offer is refused. Each case adds a `file_transfer_refused` record to the audit log.
 - **Status**: Implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_hostile_test.go` `TestREQFileTransfer028_MessageOwnershipAndOfferID`; `test/e2e/system/file_hostile_test.go` `TestREQFileTransfer028_OtherAccountTransfer`
 
 ### REQ-file-transfer-029
 
@@ -260,7 +260,7 @@ On accepting an offer the receiving side MUST issue a receive token, and MUST di
 
 - **Acceptance**: A test sending adapter presents a token different from the one B issued, once with inline content and once on a file-transfer connection: B's receiving directory holds no file and no partial data, both agents receive a failure notice with `token_rejected`, and the transfer is not retried.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_hostile_test.go` `TestREQFileTransfer029_WrongToken`
 
 ### REQ-file-transfer-030
 
@@ -268,7 +268,7 @@ The receiving side MUST discard a file whose size or SHA-256 digest differs from
 
 - **Acceptance**: A test sending adapter sends one byte more than offered, one byte fewer, and content with the offered size and another digest; a test relay alters one byte of a file-transfer connection. In each case B's receiving directory holds no file and no partial data, and both agents receive a failure notice with the reason.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_hostile_test.go` `TestREQFileTransfer030_ContentMismatch`
 
 ### REQ-file-transfer-031
 
@@ -292,7 +292,7 @@ A receive token MUST expire `files.resume_window` after the accept when no conte
 
 - **Acceptance**: With `files.resume_window` at 1 minute, a test sending adapter receives the accept and sends nothing: no earlier than 60 seconds and within 70 seconds after the accept, both agents receive a failure notice with `expired`. The same holds when the test sending adapter opens a file-transfer connection every 20 seconds and presents no token on it.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_hostile_test.go` `TestREQFileTransfer033_TokenExpiry`
 
 ### REQ-file-transfer-034
 
@@ -340,7 +340,7 @@ A Broker MUST close a relayed connection whose dial declared it a file-transfer 
 
 - **Acceptance**: A test dialer through a relay declares a file-transfer connection and sends a link handshake, then declares a link and opens a file-transfer connection: the target Broker closes each, and its audit log gains `file_transfer_refused`.
 - **Status**: Implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_hostile_test.go` `TestREQFileTransfer039_RelayedTypeMismatch`
 
 ### REQ-file-transfer-040
 
@@ -500,7 +500,7 @@ When a transfer fails with `token_rejected`, `size_mismatch` or `checksum_mismat
 
 - **Acceptance**: In each case of `REQ-file-transfer-029` and `REQ-file-transfer-030`, B's failure notice carries the first warning and A's the second; a failure with `connection_lost` carries none. A test receiving peer reports `checksum_mismatch` without marking it a security risk: A's notice still carries the second warning.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_hostile_test.go` `TestREQFileTransfer059_FailureWarnings`
 
 ### REQ-file-transfer-060
 
@@ -556,7 +556,7 @@ A Broker MUST record a file security event an adapter reports only for an agent 
 
 - **Acceptance**: A test adapter reports `file_content_mismatch` for an agent of another account, for an offer the Broker never carried, and twice for one accepted offer: the audit log gains exactly one record, and its peer is the Broker that made the offer.
 - **Status**: Implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/system/file_hostile_test.go` `TestREQFileTransfer066_ReportScope`
 
 ### REQ-file-transfer-067
 
@@ -564,7 +564,7 @@ Records of one file security event for one account, one peer and one reason with
 
 - **Acceptance**: A test adapter reports 30 `file_write_refused` events within one minute: the audit log gains one `file_write_refused` record, whose count is the number of reports accepted, and the reports beyond the rate are refused. Within 10 minutes, peer C causes one `file_content_mismatch` for B and a test peer D causes 100: the audit log holds one record naming C with count 1 and one naming D with count 100. With the Broker's merge windows filled by `connection_rejected` events from many sources, D's `file_transfer_refused` events are still recorded naming D.
 - **Status**: Implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_hostile_test.go` `TestREQFileTransfer067_SecurityEventMerge`
 
 ### REQ-file-transfer-068
 
@@ -816,11 +816,11 @@ A transfer whose file-transfer connection is refused because the Brokers hold th
 
 ### REQ-file-transfer-099
 
-Each Broker on an offer's path and the receiving adapter MUST refuse with `invalid_argument` an offer whose offer id is not a UUID in canonical form; whose offered name is empty, is `.` or `..`, contains `/`, `\`, NUL or a control character, is longer than 255 bytes, or differs from the file name of its file part or from the base name of its given path; whose given or resolved path is not absolute; whose given or resolved path or note is longer than 4096 bytes; whose owner name is longer than 256 bytes; whose media type is not of the form `type/subtype` or is longer than 127 bytes; whose URL names other than the sending Broker's fingerprint, as the link authenticated it, and the offer id; whose permission bits lie outside 0 to 07777; whose modification time is not a valid date and time; or whose path type or delivery is not one of its defined values. The receiving adapter MUST instead ignore, without any answer, an offer whose offer id is not a UUID in canonical form, since a Broker drops any answer naming such an id (`REQ-file-transfer-100`). A Broker's refusal MUST record `file_transfer_refused` naming the failed field and none of its value.
+Each Broker on an offer's path and the receiving adapter MUST refuse with `invalid_argument` an offer when any member it receives breaks one of these rules: the offer id is not a UUID in canonical form; the offered name is empty, is `.` or `..`, contains `/`, `\`, NUL or a control character, is longer than 255 bytes, or differs from the base name of its given path; the given or resolved path is not absolute; the given or resolved path or note is longer than 4096 bytes; the owner name is longer than 256 bytes; the media type is not of the form `type/subtype` or is longer than 127 bytes; the permission bits lie outside 0 to 07777; the modification time is not a valid date and time; or the path type or delivery is not one of its defined values. The Brokers MUST also refuse with `invalid_argument` an offer whose name differs from the file name of its file part or whose URL names other than the sending Broker's fingerprint, as the link authenticated it, and the offer id, because the local interface carries neither the file part's filename nor the URL. The receiving adapter MUST instead ignore, without any answer, an offer whose offer id is not a UUID in canonical form, since a Broker drops any answer naming such an id (`REQ-file-transfer-100`). A Broker's refusal MUST record `file_transfer_refused` naming the failed field and none of its value.
 
-- **Acceptance**: A test peer Broker sends B offers that each break one of these rules, among them the names `../conftest.py` and `a/b`, a media type of 3 MiB of control characters, an offer id that is not a UUID and a URL naming another Broker: each is refused with `invalid_argument`, its sending agent is told so, B receives no notice, and the audit log gains a `file_transfer_refused` record naming the field and holding none of its value. A test sending adapter makes the same offers through A's Broker: A's Broker refuses each, and none reaches the link. With B's Broker's check turned off through the `peers_testenv` injection point, B's adapter refuses each with `invalid_argument`, except the offer whose id is not a UUID, which it leaves unanswered; B receives no notice of any of them.
+- **Acceptance**: A test peer Broker sends B offers that each break one of these rules, among them the names `../conftest.py` and `a/b`, a media type of 3 MiB of control characters, an offer id that is not a UUID and a URL naming another Broker: each is refused with `invalid_argument`, its sending agent is told so, B receives no notice, and the audit log gains a `file_transfer_refused` record naming the field and holding none of its value. A test sending adapter makes the same offers through A's Broker: A's Broker refuses each, and none reaches the link. With B's Broker's check turned off through the `peers_testenv` injection point, B's adapter refuses with `invalid_argument` each offer that breaks one of the rules on the members it receives, except the offer whose id is not a UUID, which it leaves unanswered, while the name-to-file-part-filename and URL rules remain the Brokers' checks; B receives no notice of any of them.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_hostile_test.go` `TestREQFileTransfer099_BrokenOffers`
 
 ### REQ-file-transfer-100
 
@@ -828,7 +828,7 @@ A Broker MUST drop, and record `file_transfer_refused` for, a decline whose note
 
 - **Acceptance**: A test receiving peer sends A a decline with a note of 4097 bytes, a decline with an undefined reason, a result with `source_changed`, a result with `connection_lost` marked as a security risk, and a decline whose offer id is not a UUID: A's Broker drops each, A receives no notice of them, and the audit log gains a `file_transfer_refused` record for each. A test receiving adapter ends a file-transfer connection with `token_rejected` and a text of its own: A's notice gives the reason and not the text.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_hostile_test.go` `TestREQFileTransfer100_DroppedMessages`
 
 ### REQ-file-transfer-101
 
@@ -836,7 +836,7 @@ The receiving side MUST refuse with `invalid_argument` an offer whose id equals 
 
 - **Acceptance**: A test peer C sends B an offer with the id of A's pending offer to B: it is refused with `invalid_argument`, and `accept_file` with that id accepts A's offer. A test sending adapter opens a file-transfer connection for its own accepted offer to B and starts it naming A's accepted offer to B with a wrong token: the connection ends, the audit log gains no `file_token_rejected` for A's offer, and A's transfer completes.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_hostile_test.go` `TestREQFileTransfer101_OfferIDOwnership`
 
 ### REQ-file-transfer-102
 
@@ -852,7 +852,7 @@ While a file-transfer connection of a transfer is established, the transfer MUST
 
 - **Acceptance**: With `files.stall_timeout` at 1 minute and `files.resume_window` at 10 minutes, a test sending adapter sends B 1 MiB of a larger file and keeps its connection open without sending more: no earlier than 60 seconds and within 70 seconds after the last verified byte, B receives a failure notice with `connection_lost`, and B's receiving directory holds no file of the transfer. A test receiving adapter that stops acknowledging while keeping its connection open makes A's transfer fail the same way.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_hostile_test.go` `TestREQFileTransfer103_StallTimeout`
 
 ### REQ-file-transfer-104
 
@@ -868,7 +868,7 @@ A transfer MUST fail with `connection_lost` when it has not completed within its
 
 - **Acceptance**: With `files.resume_window` at 1 minute and `files.stall_timeout` at 10 minutes, a test sending adapter sends B a file of 6400 KiB at 8 KiB per second: no earlier than 160 seconds and within 170 seconds after the accept, B receives a failure notice with `connection_lost`. A test receiving adapter that takes A's file of 6400 KiB at 8 KiB per second, acknowledging as often as `REQ-file-transfer-110` permits, makes A's transfer fail within the same bounds.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_hostile_test.go` `TestREQFileTransfer105_TotalBound`
 
 ### REQ-file-transfer-106
 
@@ -876,7 +876,7 @@ When, `files.resume_window` after the accept, no file-transfer connection has be
 
 - **Acceptance**: With `files.resume_window` at 1 minute, a test receiving adapter accepts A's offer of a file larger than 750 000 bytes and opens no file-transfer connection, and in a second case answers no connection's start: no earlier than 60 seconds and within 70 seconds after the accept, A receives a failure notice with `expired`.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_hostile_test.go` `TestREQFileTransfer106_ReceiverNoConnection`
 
 ### REQ-file-transfer-107
 
@@ -884,7 +884,7 @@ The sending side MUST close a file-transfer connection on which the receiving si
 
 - **Acceptance**: A test receiving adapter accepts A's offer and takes the start of each file-transfer connection without answering: A closes each connection no earlier than 30 seconds and within 35 seconds after starting it, then opens another.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_hostile_test.go` `TestREQFileTransfer107_StartNotAnswered`
 
 ### REQ-file-transfer-108
 
@@ -892,15 +892,15 @@ On a file-transfer connection, the receiving side MUST end with `protocol_error`
 
 - **Acceptance**: A test sending adapter sends B a 1 MiB file in pieces of one byte, and in a second case with an empty piece: B's transfer fails with `protocol_error` at the first such piece, and B's receiving directory holds no file of the transfer.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_hostile_test.go` `TestREQFileTransfer108_BadPiece`
 
 ### REQ-file-transfer-109
 
 The receiving side MUST check, before writing content, that it ends within the offered size, and MUST end with `size_mismatch`, writing none of it, a transfer whose content would extend past the offered size.
 
-- **Acceptance**: A test sending adapter sends content one byte past the offered size, once inline and once on a file-transfer connection: B's partial data never exceeds the offered size, and the transfer fails with `size_mismatch`.
+- **Acceptance**: A test sending adapter sends content with one byte more than the offered size, once inline and once on a file-transfer connection: for inline content the Brokers refuse the content message with `invalid_argument`, B's partial data never exceeds the offered size, B's receiving directory holds nothing of the transfer, and the audit log gains a `file_transfer_refused` record; on the connection the transfer fails with `size_mismatch`, with the same bounds on B's partial data and receiving directory.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_hostile_test.go` `TestREQFileTransfer109_ContentPastSize`
 
 ### REQ-file-transfer-110
 
@@ -908,7 +908,7 @@ The sending side MUST end with `protocol_error` a transfer whose receiving side 
 
 - **Acceptance**: A test receiving adapter, in separate cases, acknowledges bytes not yet sent, acknowledges fewer bytes than before, acknowledges every piece of a 32 MiB file sent at the default `files.bandwidth`, and answers a new connection's start with offset 0 after acknowledging 8 MiB: A's transfer fails with `protocol_error` in each case.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_hostile_test.go` `TestREQFileTransfer110_BadAcks`
 
 ### REQ-file-transfer-111
 
@@ -916,7 +916,7 @@ The sending side MUST fail with `connection_lost` a transfer that would start mo
 
 - **Acceptance**: A test receiving adapter accepts a 32 MiB file and drops each connection after taking 1 MiB and acknowledging it: A's transfer fails with `connection_lost` instead of starting an 18th connection. A test receiving adapter accepts a 32 MiB file and drops each connection after taking 30 MiB without acknowledging any: A's transfer fails with `connection_lost` having sent at most 128 MiB.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_hostile_test.go` `TestREQFileTransfer111_ReceiveDrops`
 
 ### REQ-file-transfer-112
 
@@ -964,7 +964,7 @@ When the other Broker does not open the file-transfer connection of an accepted 
 
 - **Acceptance**: A test peer Broker, the dialer of its pair with B's Broker, sends B an offer of a file larger than 750 000 bytes and, after B accepts it, never opens a file-transfer connection: B's adapter's request for the connection is answered as unreachable no earlier than `link.dial_timeout` plus 10 seconds and within `link.dial_timeout` plus 15 seconds after it was made, and B's adapter requests it again.
 - **Status**: Implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_hostile_test.go` `TestREQFileTransfer117_DialerNeverOpens`
 
 ### REQ-file-transfer-118
 
@@ -972,7 +972,7 @@ A Broker MUST close a file-transfer connection, direct, relayed or between two o
 
 - **Acceptance**: With `files.stall_timeout` and `files.resume_window` at 10 minutes on both sides, a test sending adapter and a test receiving adapter exchange the start of a file-transfer connection and then send nothing, once over a direct path, once through a relay and once between two agents of one Broker: each Broker closes the connection no earlier than 120 seconds and within 130 seconds after the last record passed.
 - **Status**: Implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_hostile_test.go` `TestREQFileTransfer118_IdleClose`
 
 ### REQ-file-transfer-119
 
@@ -980,7 +980,7 @@ The receiving side MUST acknowledge the bytes it verified on a file-transfer con
 
 - **Acceptance**: A test sending adapter sends B a 2 MiB file in pieces of 65 536 bytes, one every 8 seconds, recording when each acknowledgement arrives: no 11 seconds pass between a piece's arrival and the next acknowledgement, and the last acknowledgement covers 2 MiB.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_hostile_test.go` `TestREQFileTransfer119_AckInterval`
 
 ## Data Requirements
 

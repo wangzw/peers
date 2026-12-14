@@ -223,7 +223,7 @@ Both Brokers and the receiving engine run the same complete check on every offer
 | `delivery` | `inline` exactly when `size` is at most 750 000, otherwise `channel` |
 | `key` | 32 bytes exactly when `delivery` is `channel`, absent otherwise |
 
-The engine checks the members in this order, and the first failure names the member: `offer_id`, then a message without an offer member fails as `offer`, then `sender_unique_address` (the full fingerprint), `path` and `path_bytes`, `real_path` and `real_path_bytes`, `name` and `name_bytes` (a malformed pair fails as its `<member>_bytes`), `note`, `owner.name`, `media_type`, `mode`, `modified`, `path_type`, `size`, `sha256`, `delivery` and `key`. The `url` row is the Brokers' check, because the local interface carries no URL.
+The engine checks the members in this order, and the first failure names the member: `offer_id`, then a message without an offer member fails as `offer`, then `sender_unique_address` (the full fingerprint), `path` and `path_bytes`, `real_path` and `real_path_bytes`, `name` and `name_bytes` (a malformed pair fails as its `<member>_bytes`), `note`, `owner.name`, `media_type`, `mode`, `modified`, `path_type`, `size`, `sha256`, `delivery` and `key`. The `url` row and the equality of `name` with the file part's `filename` are the Brokers' checks, because the local interface carries neither the URL nor the file part's filename.
 
 A decline or result from the other side must carry a `reason` from the closed set of Error and Failure Semantics and a `note` of at most 4096 bytes; an `Abort` a `detail` of at most 256 bytes. The engine ignores a message that breaks these rules, which only a faulty Broker passes on, and the transfer ends by its own lifetimes.
 

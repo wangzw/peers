@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wangzw/peers/internal/mcpserver"
 	"github.com/wangzw/peers/test/e2e/harness"
 )
 
@@ -210,21 +209,4 @@ func (fa *fileAgent) Stop(t *testing.T) {
 	t.Helper()
 	fa.chat.CloseInput(t)
 	fa.chat.Wait(t, 5*time.Second)
-}
-
-// FindAgent returns the unique address of the agent named name from a session's
-// listing.
-func fileAgentFindAddress(t *testing.T, out mcpserver.ListAgentsOut, name string) string {
-	t.Helper()
-	for _, agent := range out.Agents {
-		got, _, _ := chatSplitAddress(agent.Address)
-		if got == name {
-			if agent.UniqueAddress == "" {
-				t.Fatalf("agent %s has no unique address: %+v", name, agent)
-			}
-			return agent.UniqueAddress
-		}
-	}
-	t.Fatalf("no agent named %s is listed", name)
-	return ""
 }

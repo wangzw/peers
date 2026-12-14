@@ -507,8 +507,28 @@ func TestREQFileTransfer063_BrokerBandwidth(t *testing.T) {
 // TestREQFileTransfer063_TestAdapterReverse checks that the Broker limits the
 // direction from the receiving side toward the sending side to 64 KiB per
 // second, after a first second, using the test sending and receiving adapter.
+// filePathReverseBandwidthViolation returns the first second after the first
+// whose incoming bytes exceed the reverse direction's 64 KiB per second limit.
+func filePathReverseBandwidthViolation(buckets []int64) (int, int64, bool) {
+	const limit = 64 << 10
+	for i := 1; i < len(buckets); i++ {
+		if buckets[i] > limit {
+			return i, buckets[i], true
+		}
+	}
+	return 0, 0, false
+}
+
 func TestREQFileTransfer063_TestAdapterReverse(t *testing.T) {
 	t.Parallel()
+	t.Run("one-second bucket check", func(t *testing.T) {
+		if _, _, bad := filePathReverseBandwidthViolation([]int64{0, 128 << 10, 0}); !bad {
+			t.Fatal("the bucket check accepted 128 KiB in one second followed by an empty second")
+		}
+		if _, _, bad := filePathReverseBandwidthViolation([]int64{65536, 64 << 10, 64 << 10}); bad {
+			t.Fatal("the bucket check rejected at most 64 KiB per second after the first")
+		}
+	})
 	host := harness.NewLocalHost(t, harness.LocalOptions{Name: "file-path-adapter-reverse"})
 	filePathStartBroker(t, host, "fileAgentRate", host.FreeAddr(t), "", nil)
 	adapter := fileAgentStart(t, host, host.AccountHome(), nil)
@@ -530,7 +550,7 @@ func TestREQFileTransfer063_TestAdapterReverse(t *testing.T) {
 	acceptFrom := adapter.Mark()
 	adapter.Send(t, map[string]any{
 		"cmd": "accept", "agent": "beta", "offer_id": offerID,
-		"plan": "write_fast", "options": map[string]any{"duration_ms": 4000},
+		"plan": "write_fast", "options": map[string]any{"duration_ms": 6000},
 	})
 	adapter.WaitEvent(t, acceptFrom, fileAgentBound, "accept_sent", func(event map[string]any) bool {
 		return eventOf(event) == "accept_sent" && eventBool(event, "ok")
@@ -543,16 +563,18 @@ func TestREQFileTransfer063_TestAdapterReverse(t *testing.T) {
 	if !ok || len(raw) < 2 {
 		t.Fatalf("arrivals_per_second = %v, want at least two seconds", done["arrivals_per_second"])
 	}
-	var total float64
+	buckets := make([]int64, len(raw))
+	var total int64
 	for i, value := range raw {
 		n, _ := value.(float64)
-		total += n
-		if i >= 1 && n > 64<<10 {
-			t.Fatalf("second %d received %0.f bytes, want at most 64 KiB after the first second (all: %v)", i, n, raw)
-		}
+		buckets[i] = int64(n)
+		total += int64(n)
 	}
 	if total == 0 {
 		t.Fatalf("the sending adapter recorded no bytes from the receiving side: %v", raw)
+	}
+	if second, got, bad := filePathReverseBandwidthViolation(buckets); bad {
+		t.Fatalf("second %d received %d bytes, want at most 64 KiB after the first second (all: %v)", second, got, raw)
 	}
 }
 
@@ -1150,10 +1172,10 @@ func TestREQFileTransfer044_TestAdapterReconnect(t *testing.T) {
 		adapter.WaitEvent(t, acceptFrom, fileAgentBound, "accept_sent", func(event map[string]any) bool {
 			return eventOf(event) == "accept_sent" && eventBool(event, "ok")
 		})
-		adapter.WaitEvent(t, from, 30*time.Second, "ack", func(event map[string]any) bool {
+		ackEvent := adapter.WaitEvent(t, from, 30*time.Second, "ack", func(event map[string]any) bool {
 			return eventOf(event) == "ack" && eventString(event, "offer_id") == offer.OfferID && eventNumber(event, "offset") >= float64(1<<20)
 		})
-		ackedAt := time.Now()
+		ackedAt := time.UnixMilli(int64(eventNumber(ackEvent, "at_unix_ms")))
 
 		var got filePathNoticeArrival
 		select {
@@ -1170,8 +1192,8 @@ func TestREQFileTransfer044_TestAdapterReconnect(t *testing.T) {
 		if id := filePathOfferID(t, got.object); id != offer.OfferID {
 			t.Fatalf("the failure notice names offer %q, want %q", id, offer.OfferID)
 		}
-		if elapsed := got.at.Sub(ackedAt); elapsed < 58*time.Second || elapsed > 70*time.Second {
-			t.Fatalf("the sender failed %s after the last acknowledged byte, want between 58 and 70 seconds", elapsed)
+		if elapsed := got.at.Sub(ackedAt); elapsed < 60*time.Second || elapsed > 70*time.Second {
+			t.Fatalf("the sender failed %s after the last acknowledged byte, want between 60 and 70 seconds", elapsed)
 		}
 		done := adapter.WaitPlanDone(t, from, "beta", offer.OfferID, "drop_reopen_20s", 10*time.Second)
 		if got := eventString(done, "reason"); got != "connection_lost" {
@@ -1183,7 +1205,8 @@ func TestREQFileTransfer044_TestAdapterReconnect(t *testing.T) {
 		const size = 4 << 20
 		host := harness.NewLocalHost(t, harness.LocalOptions{Name: "file-path-resume-adapter-send"})
 		filePathStartBroker(t, host, "fileResumeSend", host.FreeAddr(t), "files:\n  resume_window: 1m\n  stall_timeout: 10m", nil)
-		receiver, receiverOut := filePathAgent(t, host, "beta", host.Workspace(t, "plain", "", ""), nil)
+		receiverWorkdir := host.Workspace(t, "plain", "", "")
+		receiver, receiverOut := filePathAgent(t, host, "beta", receiverWorkdir, nil)
 		adapter := fileAgentStart(t, host, host.AccountHome(), nil)
 		alpha := adapter.Register(t, "alpha", "alpha", fileSendTopic)
 		alphaAddress := eventString(alpha, "unique_address")
@@ -1204,10 +1227,15 @@ func TestREQFileTransfer044_TestAdapterReconnect(t *testing.T) {
 		filePathWaitEvent(t, receiver, "offered", filePathNoticeBound)
 		failCh := filePathWaitNoticeAsync(receiver, "failed", 90*time.Second)
 		fileSendAccept(t, receiver, offerID)
-		adapter.WaitEvent(t, from, 30*time.Second, "ack", func(event map[string]any) bool {
+		// data_sent carries the time before the last 1 MiB block that B can
+		// verify, so the window is anchored at B's last verifiable byte.
+		sentEvent := adapter.WaitEvent(t, from, 30*time.Second, "data sent", func(event map[string]any) bool {
+			return eventOf(event) == "data_sent" && eventString(event, "offer_id") == offerID
+		})
+		sentAt := time.UnixMilli(int64(eventNumber(sentEvent, "at_unix_ms")))
+		adapter.WaitEvent(t, from, 60*time.Second, "ack", func(event map[string]any) bool {
 			return eventOf(event) == "ack" && eventString(event, "offer_id") == offerID && eventNumber(event, "offset") >= float64(1<<20)
 		})
-		ackedAt := time.Now()
 
 		var got filePathNoticeArrival
 		select {
@@ -1224,10 +1252,25 @@ func TestREQFileTransfer044_TestAdapterReconnect(t *testing.T) {
 		if id := filePathOfferID(t, got.object); id != offerID {
 			t.Fatalf("B's failure notice names offer %q, want %q", id, offerID)
 		}
-		if elapsed := got.at.Sub(ackedAt); elapsed > 70*time.Second {
-			t.Fatalf("B failed %s after the last acknowledged byte, want within 70 seconds", elapsed)
+		if elapsed := got.at.Sub(sentAt); elapsed < 60*time.Second || elapsed > 70*time.Second {
+			t.Fatalf("B failed %s after the last byte it could verify, want between 60 and 70 seconds", elapsed)
 		}
-		adapter.WaitPlanDone(t, from, "alpha", offerID, "drop_reopen_20s", 10*time.Second)
+		done := adapter.WaitPlanDone(t, from, "alpha", offerID, "drop_reopen_20s", 10*time.Second)
+		if eventString(done, "outcome") != "failed" || eventString(done, "reason") != "connection_lost" {
+			t.Fatalf("the sending adapter's plan_done = %v, want failed connection_lost", done)
+		}
+		dir := filepath.Join(receiverWorkdir, ".peers-received")
+		exists := host.Exec(t, []string{"sh", "-c", `test -d "$1"`, "sh", dir}, nil)
+		if exists.ExitCode != 0 {
+			t.Fatalf("B's receiving directory %s no longer exists after the failure", dir)
+		}
+		res := host.Exec(t, []string{"sh", "-c", `ls -A "$1" 2>/dev/null || true`, "sh", dir}, nil)
+		if res.ExitCode != 0 {
+			t.Fatalf("listing %s: exit %d: %s", dir, res.ExitCode, strings.TrimSpace(res.Stderr))
+		}
+		if entries := strings.TrimSpace(res.Stdout); entries != "" {
+			t.Fatalf("B's receiving directory holds %q after the failure, want nothing", entries)
+		}
 	})
 }
 

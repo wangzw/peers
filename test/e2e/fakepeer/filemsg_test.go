@@ -146,9 +146,9 @@ func TestBuildFilePartsOffer(t *testing.T) {
 	}
 	data = dataOf(t, parts)
 	for member, raw := range map[string][]byte{
-		"path_bytes":     withBytes.PathBytes,
+		"path_bytes":      withBytes.PathBytes,
 		"real_path_bytes": withBytes.RealPathBytes,
-		"name_bytes":     withBytes.NameBytes,
+		"name_bytes":      withBytes.NameBytes,
 	} {
 		if got, want := data[member], base64.StdEncoding.EncodeToString(raw); got != want {
 			t.Errorf("%s = %v, want %q", member, got, want)
