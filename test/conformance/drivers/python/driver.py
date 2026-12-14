@@ -27,7 +27,11 @@ class Emitter:
         self._stream = stream
 
     def write(self, event: dict[str, Any]) -> None:
-        data = json.dumps(event, ensure_ascii=False).encode("utf-8")
+        # Python paths may carry lone surrogates for undecodable bytes; replace
+        # each with one U+FFFD as Go's json encoder does for invalid UTF-8.
+        text = json.dumps(event, ensure_ascii=False)
+        text = "".join("�" if 0xD800 <= ord(char) <= 0xDFFF else char for char in text)
+        data = text.encode("utf-8")
         self._stream.write(data + b"\n")
         self._stream.flush()
 
@@ -120,6 +124,22 @@ def state_event(key: str, state: peers.State) -> dict[str, Any]:
 def rfc3339(at: datetime) -> str:
     """An aware datetime in UTC as RFC 3339, the form the Go driver gives."""
     return at.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+
+def transfer_fields(transfer: peers.Transfer) -> dict[str, Any]:
+    """One transfer's fields as the line protocol gives them."""
+    return {
+        "offer_id": transfer.offer_id,
+        "peer": transfer.peer,
+        "name": transfer.name,
+        "sha256": transfer.sha256,
+        "size": transfer.size,
+        "bytes": transfer.bytes,
+        "state": transfer.state.value,
+        "reason": transfer.reason,
+        "local_path": transfer.local_path,
+        "security_warning": transfer.security_warning,
+    }
 
 
 def read_document(path: str) -> dict[str, Any]:
@@ -288,6 +308,20 @@ class Driver:
 
         return handle
 
+    def file_handler(self, key: str) -> peers.FileHandler:
+        def handle(event: peers.FileEvent) -> None:
+            self._emit.write(
+                {
+                    "event": "file",
+                    "agent": key,
+                    "kind": event.kind.value,
+                    **transfer_fields(event.transfer),
+                    "notice": event.notice,
+                }
+            )
+
+        return handle
+
     def agent(self, key: str) -> peers.Agent | None:
         return self._agents.get(key)
 
@@ -357,6 +391,20 @@ class Driver:
             await self.client_close(command)
         elif name == "check_name":
             self.check_name(command)
+        elif name == "send_file":
+            await self.send_file(command, key)
+        elif name == "accept_file":
+            await self.accept_file(command, key)
+        elif name == "decline_file":
+            await self.decline_file(command, key)
+        elif name == "cancel_transfer":
+            await self.cancel_transfer(command, key)
+        elif name == "transfers":
+            self.transfers(command, key)
+        elif name == "raw_transfer":
+            self.result(
+                command, ValueError("raw_transfer is accepted by the Go driver only")
+            )
         else:
             self.result(command, ValueError(f'unknown command "{name}"'))
         return True
@@ -375,6 +423,13 @@ class Driver:
         else:
             self.result(command, ValueError(f'unknown store "{store_kind}"'))
             return
+        file_handler_mode = field(command, "file_handler")
+        if file_handler_mode not in ("", "none", "record"):
+            self.result(
+                command, ValueError(f'unknown file handler "{file_handler_mode}"')
+            )
+            return
+        file_handler = self.file_handler(key) if file_handler_mode == "record" else None
         topics = [peers.Topic(name=name) for name in string_list(command, "topics")]
         try:
             agent = await self._client.register(
@@ -386,6 +441,7 @@ class Driver:
                 status=status_of(field(command, "status")),
                 topics=topics,
                 store=store,
+                file_handler=file_handler,
                 on_state=lambda state: self._emit.write(state_event(key, state)),
                 on_registered=lambda _agent, first, auto_join: self._emit.write(
                     {
@@ -666,6 +722,91 @@ class Driver:
             self.result(command, exc)
             return
         self.result(command, None)
+
+    async def send_file(self, command: dict[str, Any], key: str) -> None:
+        agent = self.agent(key)
+        if agent is None:
+            self.result(command, ValueError(f'no agent "{key}"'))
+            return
+        try:
+            offer = await agent.send_file(
+                field(command, "to"),
+                field(command, "path"),
+                note=field(command, "note"),
+                timeout=timeout_of(command),
+            )
+        except BaseException as exc:
+            self.result(command, exc)
+            return
+        self.result(
+            command,
+            None,
+            {
+                "offer_id": offer.offer_id,
+                "delivery": offer.delivery,
+                "size": offer.size,
+                "state": offer.state.value,
+            },
+        )
+
+    async def accept_file(self, command: dict[str, Any], key: str) -> None:
+        agent = self.agent(key)
+        if agent is None:
+            self.result(command, ValueError(f'no agent "{key}"'))
+            return
+        try:
+            directory = await agent.accept_file(
+                field(command, "offer_id"), timeout=timeout_of(command)
+            )
+        except BaseException as exc:
+            self.result(command, exc)
+            return
+        self.result(command, None, {"directory": directory})
+
+    async def decline_file(self, command: dict[str, Any], key: str) -> None:
+        agent = self.agent(key)
+        if agent is None:
+            self.result(command, ValueError(f'no agent "{key}"'))
+            return
+        try:
+            await agent.decline_file(
+                field(command, "offer_id"),
+                note=field(command, "note"),
+                timeout=timeout_of(command),
+            )
+        except BaseException as exc:
+            self.result(command, exc)
+            return
+        self.result(command, None)
+
+    async def cancel_transfer(self, command: dict[str, Any], key: str) -> None:
+        agent = self.agent(key)
+        if agent is None:
+            self.result(command, ValueError(f'no agent "{key}"'))
+            return
+        try:
+            await agent.cancel_transfer(
+                field(command, "offer_id"), timeout=timeout_of(command)
+            )
+        except BaseException as exc:
+            self.result(command, exc)
+            return
+        self.result(command, None)
+
+    def transfers(self, command: dict[str, Any], key: str) -> None:
+        agent = self.agent(key)
+        if agent is None:
+            self.result(command, ValueError(f'no agent "{key}"'))
+            return
+        listing = agent.transfers()
+        self.result(
+            command,
+            None,
+            {
+                "incoming": [transfer_fields(t) for t in listing.incoming],
+                "outgoing": [transfer_fields(t) for t in listing.outgoing],
+            },
+        )
 
 
 def topic_of(command: dict[str, Any]) -> peers.Topic:

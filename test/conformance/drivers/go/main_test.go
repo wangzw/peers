@@ -3,6 +3,8 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"go/parser"
 	"go/token"
@@ -18,12 +20,14 @@ import (
 
 	"google.golang.org/grpc/codes"
 
+	"github.com/wangzw/peers/pkg/peers"
 	"github.com/wangzw/peers/pkg/peers/localpb"
 	"github.com/wangzw/peers/pkg/peers/peerstest"
 )
 
-// TestMainImportsOnlyTheSDK checks that the driver imports only the three
-// public SDK packages from this module, so it exercises the SDK as a program
+// TestMainImportsOnlyTheSDK checks that the driver imports only the public SDK
+// packages from this module, its local interface messages for raw_transfer,
+// and the shared transfer test support, so it exercises the SDK as a program
 // outside the module would.
 func TestMainImportsOnlyTheSDK(t *testing.T) {
 	fset := token.NewFileSet()
@@ -32,9 +36,11 @@ func TestMainImportsOnlyTheSDK(t *testing.T) {
 		t.Fatalf("parsing main.go: %v", err)
 	}
 	allowed := map[string]bool{
-		"github.com/wangzw/peers/pkg/peers":             true,
-		"github.com/wangzw/peers/pkg/peers/envelope":    true,
-		"github.com/wangzw/peers/pkg/peers/localclient": true,
+		"github.com/wangzw/peers/pkg/peers":                     true,
+		"github.com/wangzw/peers/pkg/peers/envelope":            true,
+		"github.com/wangzw/peers/pkg/peers/localclient":         true,
+		"github.com/wangzw/peers/pkg/peers/localpb":             true,
+		"github.com/wangzw/peers/internal/testkit/transfertest": true,
 	}
 	for _, imp := range file.Imports {
 		path, err := strconv.Unquote(imp.Path.Value)
@@ -42,7 +48,7 @@ func TestMainImportsOnlyTheSDK(t *testing.T) {
 			t.Fatalf("reading an import path: %v", err)
 		}
 		if strings.HasPrefix(path, "github.com/wangzw/peers") && !allowed[path] {
-			t.Errorf("main.go imports %q; the driver may import only pkg/peers, pkg/peers/localclient and pkg/peers/envelope from this module", path)
+			t.Errorf("main.go imports %q; the driver may import only pkg/peers, pkg/peers/localclient, pkg/peers/envelope, pkg/peers/localpb and internal/testkit/transfertest from this module", path)
 		}
 	}
 }
@@ -297,35 +303,72 @@ func buildDriver(t *testing.T) string {
 
 // testCommand is the input line the test writes.
 type testCommand struct {
-	Cmd       string `json:"cmd"`
-	ID        string `json:"id"`
-	Name      string `json:"name,omitempty"`
-	StableID  string `json:"stable_id,omitempty"`
-	Handler   string `json:"handler,omitempty"`
-	HandlerMS int    `json:"handler_ms,omitempty"`
-	Store     string `json:"store,omitempty"`
-	StorePath string `json:"store_path,omitempty"`
-	To        string `json:"to,omitempty"`
-	Text      string `json:"text,omitempty"`
-	TimeoutMS int    `json:"timeout_ms,omitempty"`
+	Cmd         string `json:"cmd"`
+	ID          string `json:"id"`
+	Name        string `json:"name,omitempty"`
+	StableID    string `json:"stable_id,omitempty"`
+	Handler     string `json:"handler,omitempty"`
+	HandlerMS   int    `json:"handler_ms,omitempty"`
+	Store       string `json:"store,omitempty"`
+	StorePath   string `json:"store_path,omitempty"`
+	To          string `json:"to,omitempty"`
+	Text        string `json:"text,omitempty"`
+	TimeoutMS   int    `json:"timeout_ms,omitempty"`
+	FileHandler string `json:"file_handler,omitempty"`
+	Path        string `json:"path,omitempty"`
+	Note        string `json:"note,omitempty"`
+	OfferID     string `json:"offer_id,omitempty"`
+	Peer        string `json:"peer,omitempty"`
+	Plan        string `json:"plan,omitempty"`
+	DropAfter   int64  `json:"drop_after,omitempty"`
+	PauseMS     int    `json:"pause_ms,omitempty"`
 }
 
 // testEvent is the part of an output line the test reads.
 type testEvent struct {
-	Event     string `json:"event"`
-	ID        string `json:"id"`
-	OK        bool   `json:"ok"`
-	Sentinel  string `json:"sentinel"`
-	Error     string `json:"error"`
-	Agent     string `json:"agent"`
-	Phase     string `json:"phase"`
-	Address   string `json:"address"`
-	First     bool   `json:"first"`
-	AutoJoin  bool   `json:"auto_join"`
-	Handler   string `json:"handler"`
-	From      string `json:"from"`
-	Text      string `json:"text"`
-	MessageID string `json:"message_id"`
+	Event           string             `json:"event"`
+	ID              string             `json:"id"`
+	OK              bool               `json:"ok"`
+	Sentinel        string             `json:"sentinel"`
+	Error           string             `json:"error"`
+	Agent           string             `json:"agent"`
+	Phase           string             `json:"phase"`
+	Address         string             `json:"address"`
+	First           bool               `json:"first"`
+	AutoJoin        bool               `json:"auto_join"`
+	Handler         string             `json:"handler"`
+	From            string             `json:"from"`
+	Text            string             `json:"text"`
+	MessageID       string             `json:"message_id"`
+	OfferID         string             `json:"offer_id"`
+	Delivery        string             `json:"delivery"`
+	Directory       string             `json:"directory"`
+	Kind            string             `json:"kind"`
+	Peer            string             `json:"peer"`
+	Name            string             `json:"name"`
+	SHA256          string             `json:"sha256"`
+	Size            int64              `json:"size"`
+	Bytes           int64              `json:"bytes"`
+	State           string             `json:"state"`
+	Reason          string             `json:"reason"`
+	LocalPath       string             `json:"local_path"`
+	SecurityWarning bool               `json:"security_warning"`
+	Notice          string             `json:"notice"`
+	Incoming        []testTransferInfo `json:"incoming"`
+	Outgoing        []testTransferInfo `json:"outgoing"`
+}
+
+type testTransferInfo struct {
+	OfferID         string `json:"offer_id"`
+	Peer            string `json:"peer"`
+	Name            string `json:"name"`
+	SHA256          string `json:"sha256"`
+	Size            int64  `json:"size"`
+	Bytes           int64  `json:"bytes"`
+	State           string `json:"state"`
+	Reason          string `json:"reason"`
+	LocalPath       string `json:"local_path"`
+	SecurityWarning bool   `json:"security_warning"`
 }
 
 func (e testEvent) String() string {
@@ -576,6 +619,314 @@ func TestDriverCheckName(t *testing.T) {
 	result := d.do(testCommand{Cmd: "check_name", ID: "c1", Name: "Bad Name"})
 	if result.OK || result.Sentinel != "invalid_name" || !strings.Contains(result.Error, "the name ") {
 		t.Errorf("result = %+v, want invalid_name and the name rule's text", result)
+	}
+}
+
+// sendRecorder collects the file messages the fake Broker's Send receives.
+type sendRecorder struct {
+	mu    sync.Mutex
+	calls []*localpb.SendRequest
+}
+
+func (r *sendRecorder) add(req *localpb.SendRequest) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, req)
+}
+
+func (r *sendRecorder) waitFile(t *testing.T, timeout time.Duration, what string, match func(*localpb.FileMessage) bool) *localpb.FileMessage {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		r.mu.Lock()
+		for _, req := range r.calls {
+			if fm := req.GetFile(); fm != nil && match(fm) {
+				r.mu.Unlock()
+				return fm
+			}
+		}
+		r.mu.Unlock()
+		if time.Now().After(deadline) {
+			t.Fatalf("the Broker saw no %s", what)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// testOffer builds a valid incoming inline offer of five bytes.
+func testOffer(offerID string) *localpb.FileMessage {
+	content := []byte("hello")
+	sum := sha256.Sum256(content)
+	return &localpb.FileMessage{
+		OfferId: offerID,
+		Kind: &localpb.FileMessage_Offer{Offer: &localpb.FileOffer{
+			Path:        "/tmp/driver-offer/report.txt",
+			RealPath:    "/tmp/driver-offer/report.txt",
+			Name:        "report.txt",
+			PathType:    "file",
+			Size:        uint64(len(content)),
+			Sha256:      hex.EncodeToString(sum[:]),
+			Mode:        0o600,
+			Owner:       &localpb.FileOwner{Uid: uint32(os.Geteuid())},
+			Modified:    "2026-12-14T00:00:00Z",
+			Delivery:    "inline",
+			ExpiresInMs: 1_800_000,
+			MediaType:   "text/plain",
+		}},
+	}
+}
+
+func deliverTestOffer(t *testing.T, agent *peerstest.AgentConn, deliveryID uint64, messageID, offerID string) {
+	t.Helper()
+	if err := agent.Deliver(&localpb.Delivery{
+		DeliveryId:          deliveryID,
+		MessageId:           messageID,
+		Sender:              "sender@hostA",
+		TimeLimitMs:         30_000,
+		File:                testOffer(offerID),
+		SenderUniqueAddress: peerstest.UniqueAddress("sender", "driver-sender"),
+		SenderAllowed:       true,
+	}); err != nil {
+		t.Fatalf("delivering the offer: %v", err)
+	}
+}
+
+// TestDriverFileCommandsMappingChecks runs send_file, transfers,
+// cancel_transfer, accept_file, decline_file and the file_handler modes
+// against a fake Broker, checking the answer and the file message each sends.
+func TestDriverFileCommandsMapping(t *testing.T) {
+	bin := buildDriver(t)
+	sock := peerstest.SocketPath(t)
+	policy := peerstest.DefaultFilePolicy()
+	policy.NoWriteDirs = nil
+	policy.NeverSend = nil
+	policy.ReceiveDir = filepath.Join(t.TempDir(), "inbox")
+	rec := &sendRecorder{}
+	srv := peerstest.Start(t, sock, peerstest.Handlers{
+		GetFilePolicy:   peerstest.FilePolicyAnswer(policy),
+		ReportFileEvent: peerstest.FileEventAnswer(),
+		Send: func(_ context.Context, req *localpb.SendRequest) (*localpb.SendResponse, error) {
+			rec.add(req)
+			return &localpb.SendResponse{}, nil
+		},
+		Transfer: peerstest.TransferSplice(),
+	})
+	d := startDriver(t, bin, sock)
+	senderUnique := peerstest.UniqueAddress("sender", "driver-sender")
+
+	content := []byte("hello file")
+	sum := sha256.Sum256(content)
+	source := filepath.Join(t.TempDir(), "report.txt")
+	if err := os.WriteFile(source, content, 0o600); err != nil {
+		t.Fatalf("writing the source file: %v", err)
+	}
+
+	d.do(testCommand{Cmd: "register", ID: "register", Name: "sender", StableID: "sender-1", Handler: "accept", FileHandler: "record"})
+	agent := nextAgentNamed(t, srv, "sender")
+	if err := agent.CompleteAt("agent-sender", senderUnique, false); err != nil {
+		t.Fatalf("completing the registration: %v", err)
+	}
+	d.expect(func(ev testEvent) bool { return ev.Event == "registered" }, 10*time.Second)
+	if r := d.do(testCommand{Cmd: "wait_registered", ID: "wait", TimeoutMS: 10000}); !r.OK {
+		t.Fatalf("wait_registered = %+v, want ok", r)
+	}
+
+	sent := d.do(testCommand{Cmd: "send_file", ID: "send-file", To: "boss@hostB#def", Path: source, Note: "the note", TimeoutMS: 10000})
+	if !sent.OK || sent.OfferID == "" || sent.Delivery != "inline" || sent.Size != int64(len(content)) || sent.State != "hashing" {
+		t.Fatalf("send_file = %+v, want ok with the offer id, inline delivery, size and hashing state", sent)
+	}
+	offerSent := d.expect(func(ev testEvent) bool { return ev.Event == "file" && ev.Kind == "offer_sent" }, 10*time.Second)
+	if offerSent.Agent != "a" || offerSent.OfferID != sent.OfferID || offerSent.Peer != "boss@hostB#def" ||
+		offerSent.Name != "report.txt" || offerSent.SHA256 != hex.EncodeToString(sum[:]) ||
+		offerSent.Size != int64(len(content)) || offerSent.State != "offered" ||
+		!strings.Contains(offerSent.Notice, "file transfer: this agent's offer was sent;") {
+		t.Errorf("offer_sent event = %+v, want the offer's fields and its notice", offerSent)
+	}
+	offerFile := rec.waitFile(t, 10*time.Second, "offer", func(fm *localpb.FileMessage) bool {
+		return fm.GetOfferId() == sent.OfferID && fm.GetOffer() != nil
+	})
+	offer := offerFile.GetOffer()
+	if offer.GetPath() != source || offer.GetName() != "report.txt" || offer.GetNote() != "the note" ||
+		offer.GetDelivery() != "inline" || offer.GetSize() != uint64(len(content)) ||
+		offer.GetSha256() != hex.EncodeToString(sum[:]) || offer.GetMode() != 0o600 ||
+		offer.GetMediaType() != "text/plain" || offer.GetOwner().GetUid() != uint32(os.Geteuid()) {
+		t.Errorf("the offer sent to the Broker = %+v, want the file's values", offer)
+	}
+
+	transfers := d.do(testCommand{Cmd: "transfers", ID: "transfers"})
+	if !transfers.OK || len(transfers.Incoming) != 0 || len(transfers.Outgoing) != 1 {
+		t.Fatalf("transfers = %+v, want one outgoing transfer", transfers)
+	}
+	out := transfers.Outgoing[0]
+	if out.OfferID != sent.OfferID || out.Peer != "boss@hostB#def" || out.Name != "report.txt" ||
+		out.SHA256 != hex.EncodeToString(sum[:]) || out.Size != int64(len(content)) ||
+		out.State != "offered" || out.Reason != "" || out.LocalPath != "" || out.SecurityWarning {
+		t.Errorf("outgoing transfer = %+v, want the offered transfer's fields", out)
+	}
+
+	if r := d.do(testCommand{Cmd: "cancel_transfer", ID: "cancel", OfferID: sent.OfferID, TimeoutMS: 10000}); !r.OK {
+		t.Fatalf("cancel_transfer = %+v, want ok", r)
+	}
+	rec.waitFile(t, 10*time.Second, "cancelled result", func(fm *localpb.FileMessage) bool {
+		return fm.GetOfferId() == sent.OfferID && fm.GetResult().GetOutcome() == "cancelled"
+	})
+	cancelled := d.expect(func(ev testEvent) bool {
+		return ev.Event == "file" && ev.Kind == "cancelled" && ev.OfferID == sent.OfferID
+	}, 10*time.Second)
+	if cancelled.State != "cancelled" || cancelled.Reason != "cancelled" {
+		t.Errorf("cancelled event = %+v, want state and reason cancelled", cancelled)
+	}
+
+	// An incoming offer reaches the record handler, and accept_file sends the accept.
+	offerID := "11111111-1111-4111-8111-111111111111"
+	deliverTestOffer(t, agent, 1, "00000000-0000-4000-8000-000000000001", offerID)
+	offered := d.expect(func(ev testEvent) bool { return ev.Event == "file" && ev.Kind == "offered" && ev.OfferID == offerID }, 10*time.Second)
+	if offered.Agent != "a" || offered.Peer != senderUnique || offered.Name != "report.txt" ||
+		offered.Size != 5 || offered.State != "offered" ||
+		!strings.Contains(offered.Notice, "file transfer: the other agent offers a file;") ||
+		!strings.Contains(offered.Notice, `"event":"offered"`) {
+		t.Errorf("offered event = %+v, want the offer's fields and its notice", offered)
+	}
+	accepted := d.do(testCommand{Cmd: "accept_file", ID: "accept", OfferID: offerID, TimeoutMS: 10000})
+	if !accepted.OK || accepted.Directory != policy.ReceiveDir {
+		t.Fatalf("accept_file = %+v, want ok and the receiving directory %q", accepted, policy.ReceiveDir)
+	}
+	acceptFile := rec.waitFile(t, 10*time.Second, "accept", func(fm *localpb.FileMessage) bool {
+		return fm.GetOfferId() == offerID && fm.GetAccept() != nil
+	})
+	if len(acceptFile.GetAccept().GetToken()) != 32 {
+		t.Errorf("accept token = %d bytes, want 32", len(acceptFile.GetAccept().GetToken()))
+	}
+	afterAccept := d.do(testCommand{Cmd: "transfers", ID: "transfers-after-accept"})
+	if len(afterAccept.Incoming) != 1 || afterAccept.Incoming[0].OfferID != offerID || afterAccept.Incoming[0].State != "accepted" {
+		t.Errorf("incoming transfers after accept_file = %+v, want the offer accepted", afterAccept.Incoming)
+	}
+
+	// Decline carries the note and ends the transfer declined.
+	declineID := "22222222-2222-4222-8222-222222222222"
+	deliverTestOffer(t, agent, 2, "00000000-0000-4000-8000-000000000002", declineID)
+	d.expect(func(ev testEvent) bool { return ev.Event == "file" && ev.Kind == "offered" && ev.OfferID == declineID }, 10*time.Second)
+	if r := d.do(testCommand{Cmd: "decline_file", ID: "decline", OfferID: declineID, Note: "no thanks", TimeoutMS: 10000}); !r.OK {
+		t.Fatalf("decline_file = %+v, want ok", r)
+	}
+	declineFile := rec.waitFile(t, 10*time.Second, "decline", func(fm *localpb.FileMessage) bool {
+		return fm.GetOfferId() == declineID && fm.GetDecline() != nil
+	})
+	if declineFile.GetDecline().GetReason() != "declined" || declineFile.GetDecline().GetNote() != "no thanks" {
+		t.Errorf("decline = %+v, want declined with the note", declineFile.GetDecline())
+	}
+	afterDecline := d.do(testCommand{Cmd: "transfers", ID: "transfers-after-decline"})
+	declinedEntry := -1
+	for i, entry := range afterDecline.Incoming {
+		if entry.OfferID == declineID {
+			declinedEntry = i
+		}
+	}
+	if declinedEntry < 0 || afterDecline.Incoming[declinedEntry].State != "declined" || afterDecline.Incoming[declinedEntry].Reason != "declined" {
+		t.Errorf("incoming transfers after decline_file = %+v, want the offer declined with reason declined", afterDecline.Incoming)
+	}
+
+	// raw_transfer refuses a file that does not exist.
+	missing := d.do(testCommand{Cmd: "raw_transfer", ID: "raw-missing", OfferID: "33333333-3333-4333-8333-333333333333",
+		Peer: senderUnique, Path: filepath.Join(t.TempDir(), "missing.bin"), Plan: "honest"})
+	if missing.OK || !strings.Contains(missing.Error, "no such file") {
+		t.Errorf("raw_transfer on a missing file = %+v, want a read refusal", missing)
+	}
+
+	// A program without a file handler declines every offer not_supported.
+	none := startDriver(t, bin, sock)
+	none.do(testCommand{Cmd: "register", ID: "register", Name: "nohandler", StableID: "nohandler-1", Handler: "accept", FileHandler: "none"})
+	noneAgent := nextAgentNamed(t, srv, "nohandler")
+	if err := noneAgent.CompleteAt("agent-none", peerstest.UniqueAddress("nohandler", "driver-none"), false); err != nil {
+		t.Fatalf("completing the registration: %v", err)
+	}
+	none.expect(func(ev testEvent) bool { return ev.Event == "registered" }, 10*time.Second)
+	if r := none.do(testCommand{Cmd: "wait_registered", ID: "wait", TimeoutMS: 10000}); !r.OK {
+		t.Fatalf("wait_registered = %+v, want ok", r)
+	}
+	noneID := "44444444-4444-4444-8444-444444444444"
+	deliverTestOffer(t, noneAgent, 1, "00000000-0000-4000-8000-000000000003", noneID)
+	noneDecline := rec.waitFile(t, 10*time.Second, "not_supported decline", func(fm *localpb.FileMessage) bool {
+		return fm.GetOfferId() == noneID && fm.GetDecline() != nil
+	})
+	if noneDecline.GetDecline().GetReason() != "not_supported" {
+		t.Errorf("decline without a file handler = %+v, want reason not_supported", noneDecline.GetDecline())
+	}
+	none.mu.Lock()
+	noneEvents := append([]testEvent(nil), none.events...)
+	none.mu.Unlock()
+	for _, ev := range noneEvents {
+		if ev.Event == "file" {
+			t.Errorf("a program with file_handler none wrote a file event %+v", ev)
+		}
+	}
+}
+
+// TestDriverRawTransferRefusals checks the argument refusals that happen
+// before raw_transfer reaches the Broker.
+func TestDriverRawTransferRefusals(t *testing.T) {
+	d := startDriver(t, buildDriver(t), filepath.Join(t.TempDir(), "missing.sock"))
+	const offerID = "7c1e9a21-4b8d-4c3e-9f2a-6d5b1e0c8a47"
+	tests := []struct {
+		name string
+		cmd  testCommand
+		want string
+	}{
+		{"unknown plan", testCommand{Cmd: "raw_transfer", ID: "r1", OfferID: offerID, Peer: "peer@hostB", Path: "/work/x", Plan: "bogus"}, "unknown plan"},
+		{"missing offer", testCommand{Cmd: "raw_transfer", ID: "r2", Peer: "peer@hostB", Path: "/work/x", Plan: "honest"}, "offer_id"},
+		{"missing path", testCommand{Cmd: "raw_transfer", ID: "r3", OfferID: offerID, Peer: "peer@hostB", Plan: "honest"}, "path"},
+		{"missing peer", testCommand{Cmd: "raw_transfer", ID: "r4", OfferID: offerID, Path: "/work/x", Plan: "honest"}, "peer"},
+	}
+	for _, tt := range tests {
+		result := d.do(tt.cmd)
+		if result.OK || !strings.Contains(result.Error, tt.want) {
+			t.Errorf("%s = %+v, want a refusal naming %q", tt.name, result, tt.want)
+		}
+	}
+}
+
+// TestWaitRawAck checks that waiting for an Ack that does not arrive or whose
+// stream ends short of it is an error, never a silent return, and that an Ack
+// recorded before the stream ended is accepted.
+func TestWaitRawAck(t *testing.T) {
+	t.Run("timeout", func(t *testing.T) {
+		w := &rawWatch{done: make(chan struct{})}
+		if err := waitRawAck(w, 4<<20, context.Background(), 20*time.Millisecond); err == nil {
+			t.Error("waitRawAck returned no error when the Ack did not arrive")
+		}
+	})
+	t.Run("closed short of the Ack", func(t *testing.T) {
+		w := &rawWatch{done: make(chan struct{})}
+		close(w.done)
+		if err := waitRawAck(w, 4<<20, context.Background(), time.Second); err == nil {
+			t.Error("waitRawAck returned no error when the stream ended before the Ack")
+		}
+	})
+	t.Run("closed after the Ack", func(t *testing.T) {
+		w := &rawWatch{done: make(chan struct{})}
+		w.acked = 4 << 20
+		close(w.done)
+		if err := waitRawAck(w, 4<<20, context.Background(), time.Second); err != nil {
+			t.Errorf("waitRawAck = %v, want nil for an Ack recorded before the stream ended", err)
+		}
+	})
+}
+
+// TestDriverSentinels checks that the error code names include the file
+// transfer codes the line protocol may report.
+func TestDriverSentinels(t *testing.T) {
+	for _, tt := range []struct {
+		code peers.Code
+		want string
+	}{
+		{peers.CodeConnectionLost, "connection_lost"},
+		{peers.CodeRefused, "refused"},
+		{peers.CodeBusy, "busy"},
+	} {
+		got, phase := sentinelOf(&peers.Error{Code: tt.code})
+		if got != tt.want || phase != "" {
+			t.Errorf("sentinelOf(%v) = %q, %q; want %q and no phase", tt.code, got, phase, tt.want)
+		}
 	}
 }
 

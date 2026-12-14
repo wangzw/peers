@@ -10,14 +10,26 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import hashlib
+import importlib.util
+import io
 import json
+import os
 import sys
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
+import pytest
 from peers._localpb import local_pb2
-from peers.testing import FakeBroker, Handlers, broker_refusal
+from peers.testing import (
+    FakeBroker,
+    Handlers,
+    broker_refusal,
+    default_file_policy,
+    file_policy_answer,
+    transfer_splice,
+)
 
 DRIVER = Path(__file__).with_name("driver.py")
 
@@ -96,12 +108,13 @@ class Driver:
             await self.wait(5)
 
 
-async def start_driver(socket: str | None) -> Driver:
+async def start_driver(socket: str | None, *, cwd: str | bytes | None = None) -> Driver:
     argv = [sys.executable, "-I", str(DRIVER)]
     if socket is not None:
         argv += ["--socket", socket]
     process = await asyncio.create_subprocess_exec(
         *argv,
+        cwd=cwd,
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
@@ -513,6 +526,584 @@ async def broker_delivery_unknown_keeps_its_code() -> None:
             assert result["ok"] is False
             assert result["sentinel"] == "delivery_unknown"
             assert result["error"].startswith("delivery_unknown: ")
+            await driver.command({"cmd": "exit", "id": "exit"})
+            assert await driver.wait() == 0
+        finally:
+            await driver.stop()
+
+
+def refusing_send(
+    code: int,
+) -> Callable[[local_pb2.SendRequest], Awaitable[local_pb2.SendResponse]]:
+    async def refuse(request: local_pb2.SendRequest) -> local_pb2.SendResponse:
+        raise broker_refusal(code, "the Broker refused the message")
+
+    return refuse
+
+
+def test_broker_error_codes_keep_their_names() -> None:
+    asyncio.run(broker_error_codes_keep_their_names())
+
+
+async def broker_error_codes_keep_their_names() -> None:
+    for code, name in (
+        (local_pb2.ERROR_CODE_CONNECTION_LOST, "connection_lost"),
+        (local_pb2.ERROR_CODE_REFUSED, "refused"),
+        (local_pb2.ERROR_CODE_BUSY, "busy"),
+    ):
+        async with FakeBroker(Handlers(send=refusing_send(code))) as broker:
+            driver = await start_driver(broker.socket_path)
+            try:
+                await register_and_wait(driver, broker)
+                result = await driver.command(
+                    {
+                        "cmd": "send",
+                        "id": "send",
+                        "to": "boss@hostB#def",
+                        "text": "hi",
+                        "timeout_ms": 5000,
+                    }
+                )
+                assert result["ok"] is False
+                assert result["sentinel"] == name, (code, result)
+                assert result["error"].startswith(name + ": "), result
+                await driver.command({"cmd": "exit", "id": "exit"})
+                assert await driver.wait() == 0
+            finally:
+                await driver.stop()
+
+
+def test_emitter_replaces_each_lone_surrogate_with_one_ufffd() -> None:
+    spec = importlib.util.spec_from_file_location("conformance_driver", DRIVER)
+    assert spec is not None and spec.loader is not None
+    module: Any = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    lone = chr(0xDCFF) + chr(0xDCFE)
+    replacement = chr(0xFFFD)
+    stream = io.BytesIO()
+    module.Emitter(stream).write({"path": f"a{lone}b", "text": "café 😀", "count": 3})
+    line = stream.getvalue().decode("utf-8")
+    assert line.endswith("\n")
+    assert json.loads(line) == {
+        "path": f"a{replacement * 2}b",
+        "text": "café 😀",
+        "count": 3,
+    }
+    assert line.count(replacement) == 2
+
+
+@pytest.mark.skipif(
+    sys.platform == "darwin",
+    reason="macOS filesystems reject non-UTF-8 file names",
+)
+def test_non_utf8_working_directory(tmp_path: Path) -> None:
+    asyncio.run(non_utf8_working_directory(tmp_path))
+
+
+async def non_utf8_working_directory(tmp_path: Path) -> None:
+    work = os.fsencode(tmp_path) + b"/dir-\xff-\xfe"
+    os.mkdir(work)
+    policy = default_file_policy()
+    policy.min_free_mib = 0
+    policy.ClearField("no_write_dirs")
+    policy.ClearField("never_send")
+    sends: list[local_pb2.SendRequest] = []
+
+    async def send(request: local_pb2.SendRequest) -> local_pb2.SendResponse:
+        sends.append(request)
+        return local_pb2.SendResponse()
+
+    async def report(
+        request: local_pb2.FileEventRequest,
+    ) -> local_pb2.FileEventResponse:
+        return local_pb2.FileEventResponse()
+
+    handlers_ = Handlers(
+        send=send,
+        get_file_policy=file_policy_answer(policy),
+        report_file_event=report,
+        transfer=transfer_splice(),
+    )
+    sender_unique = f"sender [aaaaaa]@{'a' * 64}"
+    async with FakeBroker(handlers_) as broker:
+        driver = await start_driver(broker.socket_path, cwd=work)
+        try:
+            await driver.command(
+                {
+                    "cmd": "register",
+                    "id": "register",
+                    "name": "worker",
+                    "stable_id": "worker-1",
+                    "handler": "accept",
+                    "file_handler": "record",
+                }
+            )
+            conn = await broker.next_agent(timeout=5)
+            await conn.complete("agent-1", "worker@hostA")
+            awaited = await driver.command(
+                {"cmd": "wait_registered", "id": "wait", "timeout_ms": 5000}
+            )
+            assert awaited["ok"] is True
+            offer_id = "11111111-1111-4111-8111-111111111111"
+            await deliver_offer(
+                conn,
+                1,
+                "00000000-0000-4000-8000-000000000001",
+                offer_id,
+                sender_unique,
+            )
+            offered = await wait_for_event(
+                driver,
+                lambda event: (
+                    event.get("event") == "file"
+                    and event.get("kind") == "offered"
+                    and event.get("offer_id") == offer_id
+                ),
+            )
+            assert offered["notice"].count("�") == 2
+            accepted = await driver.command(
+                {
+                    "cmd": "accept_file",
+                    "id": "accept",
+                    "offer_id": offer_id,
+                    "timeout_ms": 5000,
+                }
+            )
+            assert accepted["ok"] is True
+            assert accepted["directory"].count("�") == 2
+            accept_request = await wait_for_send(
+                sends,
+                lambda request: (
+                    request.file.offer_id == offer_id
+                    and request.file.WhichOneof("kind") == "accept"
+                ),
+                "accept",
+            )
+            content = b"hello"
+            await conn.deliver(
+                local_pb2.Delivery(
+                    delivery_id=2,
+                    message_id="00000000-0000-4000-8000-000000000002",
+                    sender="sender@hostA",
+                    text="",
+                    time_limit_ms=30_000,
+                    file=local_pb2.FileMessage(
+                        offer_id=offer_id,
+                        content=local_pb2.FileContent(
+                            token=accept_request.file.accept.token,
+                            raw=content,
+                            name="report.txt",
+                            media_type="text/plain",
+                        ),
+                    ),
+                    sender_unique_address=sender_unique,
+                    sender_allowed=True,
+                )
+            )
+            received = await wait_for_event(
+                driver,
+                lambda event: (
+                    event.get("event") == "file"
+                    and event.get("kind") == "received"
+                    and event.get("offer_id") == offer_id
+                ),
+            )
+            assert received["local_path"].count("�") == 2
+            assert received["local_path"] in received["notice"]
+            await driver.command({"cmd": "exit", "id": "exit"})
+            assert await driver.wait() == 0
+        finally:
+            await driver.stop()
+
+
+async def wait_for_event(
+    driver: Driver,
+    predicate: Callable[[dict[str, Any]], bool],
+    timeout: float = 10.0,
+) -> dict[str, Any]:
+    """An event matching predicate, among those already read or read later."""
+    for event in driver.events:
+        if predicate(event):
+            return event
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while True:
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            raise AssertionError(
+                f"the expected event did not arrive within {timeout} s; events: "
+                + json.dumps(driver.events)
+            )
+        event = await driver.read_event(timeout=remaining)
+        if predicate(event):
+            return event
+
+
+async def wait_for_send(
+    sends: list[local_pb2.SendRequest],
+    predicate: Callable[[local_pb2.SendRequest], bool],
+    what: str,
+    timeout: float = 10.0,
+) -> local_pb2.SendRequest:
+    """One file message matching predicate as the fake Broker receives it."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while loop.time() < deadline:
+        for request in sends:
+            if request.HasField("file") and predicate(request):
+                return request
+        await asyncio.sleep(0.01)
+    raise AssertionError(f"the fake Broker received no {what}")
+
+
+def driver_offer(offer_id: str) -> local_pb2.FileMessage:
+    content = b"hello"
+    return local_pb2.FileMessage(
+        offer_id=offer_id,
+        offer=local_pb2.FileOffer(
+            path="/tmp/driver-offer/report.txt",
+            real_path="/tmp/driver-offer/report.txt",
+            name="report.txt",
+            path_type="file",
+            size=len(content),
+            sha256=hashlib.sha256(content).hexdigest(),
+            mode=0o600,
+            owner=local_pb2.FileOwner(uid=os.geteuid()),
+            modified="2026-12-14T00:00:00Z",
+            delivery="inline",
+            media_type="text/plain",
+        ),
+    )
+
+
+async def deliver_offer(
+    conn: Any,
+    delivery_id: int,
+    message_id: str,
+    offer_id: str,
+    sender_unique: str,
+) -> None:
+    await conn.deliver(
+        local_pb2.Delivery(
+            delivery_id=delivery_id,
+            message_id=message_id,
+            sender="sender@hostA",
+            text="",
+            time_limit_ms=30_000,
+            file=driver_offer(offer_id),
+            sender_unique_address=sender_unique,
+            sender_allowed=True,
+        )
+    )
+
+
+def test_file_commands(tmp_path: Path) -> None:
+    asyncio.run(file_commands(tmp_path))
+
+
+async def file_commands(tmp_path: Path) -> None:
+    policy = default_file_policy()
+    policy.receive_dir = str(tmp_path / "inbox")
+    policy.min_free_mib = 0
+    policy.ClearField("no_write_dirs")
+    policy.ClearField("never_send")
+    sends: list[local_pb2.SendRequest] = []
+
+    async def send(request: local_pb2.SendRequest) -> local_pb2.SendResponse:
+        sends.append(request)
+        return local_pb2.SendResponse()
+
+    async def report(
+        request: local_pb2.FileEventRequest,
+    ) -> local_pb2.FileEventResponse:
+        return local_pb2.FileEventResponse()
+
+    handlers_ = Handlers(
+        send=send,
+        get_file_policy=file_policy_answer(policy),
+        report_file_event=report,
+        transfer=transfer_splice(),
+    )
+    sender_unique = f"sender [aaaaaa]@{'a' * 64}"
+    async with FakeBroker(handlers_) as broker:
+        driver = await start_driver(broker.socket_path)
+        try:
+            await driver.command(
+                {
+                    "cmd": "register",
+                    "id": "register",
+                    "name": "worker",
+                    "stable_id": "worker-1",
+                    "handler": "accept",
+                    "file_handler": "record",
+                }
+            )
+            conn = await broker.next_agent(timeout=5)
+            await conn.complete("agent-1", "worker@hostA")
+            awaited = await driver.command(
+                {"cmd": "wait_registered", "id": "wait", "timeout_ms": 5000}
+            )
+            assert awaited["ok"] is True
+
+            content = b"hello file"
+            source = tmp_path / "report.txt"
+            source.write_bytes(content)
+            source.chmod(0o600)
+            sent = await driver.command(
+                {
+                    "cmd": "send_file",
+                    "id": "send-file",
+                    "to": "boss@hostB#def",
+                    "path": str(source),
+                    "note": "the note",
+                    "timeout_ms": 10000,
+                }
+            )
+            assert sent["ok"] is True
+            assert sent["delivery"] == "inline"
+            assert sent["size"] == len(content)
+            assert sent["state"] == "hashing"
+            offer_id = sent["offer_id"]
+            assert offer_id != ""
+
+            offer_sent = await wait_for_event(
+                driver,
+                lambda event: (
+                    event.get("event") == "file"
+                    and event.get("kind") == "offer_sent"
+                    and event.get("offer_id") == offer_id
+                ),
+            )
+            assert offer_sent["agent"] == "a"
+            assert offer_sent["peer"] == "boss@hostB#def"
+            assert offer_sent["name"] == "report.txt"
+            assert offer_sent["sha256"] == hashlib.sha256(content).hexdigest()
+            assert offer_sent["size"] == len(content)
+            assert offer_sent["state"] == "offered"
+            assert "file transfer: this agent's offer was sent;" in offer_sent["notice"]
+            offer_request = await wait_for_send(
+                sends,
+                lambda request: request.file.offer_id == offer_id,
+                "offer",
+            )
+            assert offer_request.to_address == "boss@hostB#def"
+            offer = offer_request.file.offer
+            assert offer.path == str(source)
+            assert offer.name == "report.txt"
+            assert offer.note == "the note"
+            assert offer.delivery == "inline"
+            assert offer.mode == 0o600
+            assert offer.media_type == "text/plain"
+
+            transfers = await driver.command({"cmd": "transfers", "id": "transfers"})
+            assert transfers["ok"] is True
+            assert transfers["incoming"] == []
+            assert len(transfers["outgoing"]) == 1
+            outgoing = transfers["outgoing"][0]
+            assert outgoing == {
+                "offer_id": offer_id,
+                "peer": "boss@hostB#def",
+                "name": "report.txt",
+                "sha256": hashlib.sha256(content).hexdigest(),
+                "size": len(content),
+                "bytes": 0,
+                "state": "offered",
+                "reason": "",
+                "local_path": "",
+                "security_warning": False,
+            }
+
+            cancelled = await driver.command(
+                {
+                    "cmd": "cancel_transfer",
+                    "id": "cancel",
+                    "offer_id": offer_id,
+                    "timeout_ms": 10000,
+                }
+            )
+            assert cancelled["ok"] is True
+            await wait_for_send(
+                sends,
+                lambda request: (
+                    request.file.offer_id == offer_id
+                    and request.file.WhichOneof("kind") == "result"
+                    and request.file.result.outcome == "cancelled"
+                ),
+                "cancelled result",
+            )
+            cancelled_event = await wait_for_event(
+                driver,
+                lambda event: (
+                    event.get("event") == "file"
+                    and event.get("kind") == "cancelled"
+                    and event.get("offer_id") == offer_id
+                ),
+            )
+            assert cancelled_event["state"] == "cancelled"
+            assert cancelled_event["reason"] == "cancelled"
+
+            offer_id2 = "11111111-1111-4111-8111-111111111111"
+            await deliver_offer(
+                conn,
+                1,
+                "00000000-0000-4000-8000-000000000001",
+                offer_id2,
+                sender_unique,
+            )
+            offered = await wait_for_event(
+                driver,
+                lambda event: (
+                    event.get("event") == "file"
+                    and event.get("kind") == "offered"
+                    and event.get("offer_id") == offer_id2
+                ),
+            )
+            assert offered["agent"] == "a"
+            assert offered["peer"] == sender_unique
+            assert offered["name"] == "report.txt"
+            assert offered["size"] == 5
+            assert offered["state"] == "offered"
+            assert "file transfer: the other agent offers a file;" in offered["notice"]
+            assert "accept_file and decline_file" in offered["notice"]
+            assert '"event":"offered"' in offered["notice"]
+
+            accepted = await driver.command(
+                {
+                    "cmd": "accept_file",
+                    "id": "accept",
+                    "offer_id": offer_id2,
+                    "timeout_ms": 10000,
+                }
+            )
+            assert accepted["ok"] is True
+            assert accepted["directory"] == str(tmp_path / "inbox")
+            accept_request = await wait_for_send(
+                sends,
+                lambda request: (
+                    request.file.offer_id == offer_id2
+                    and request.file.WhichOneof("kind") == "accept"
+                ),
+                "accept",
+            )
+            assert len(accept_request.file.accept.token) == 32
+            after_accept = await driver.command(
+                {"cmd": "transfers", "id": "after-accept"}
+            )
+            incoming = [
+                entry
+                for entry in after_accept["incoming"]
+                if entry["offer_id"] == offer_id2
+            ]
+            assert len(incoming) == 1
+            assert incoming[0]["state"] == "accepted"
+
+            offer_id3 = "22222222-2222-4222-8222-222222222222"
+            await deliver_offer(
+                conn,
+                2,
+                "00000000-0000-4000-8000-000000000002",
+                offer_id3,
+                sender_unique,
+            )
+            await wait_for_event(
+                driver,
+                lambda event: (
+                    event.get("event") == "file"
+                    and event.get("kind") == "offered"
+                    and event.get("offer_id") == offer_id3
+                ),
+            )
+            declined = await driver.command(
+                {
+                    "cmd": "decline_file",
+                    "id": "decline",
+                    "offer_id": offer_id3,
+                    "note": "no thanks",
+                    "timeout_ms": 10000,
+                }
+            )
+            assert declined["ok"] is True
+            decline_request = await wait_for_send(
+                sends,
+                lambda request: (
+                    request.file.offer_id == offer_id3
+                    and request.file.WhichOneof("kind") == "decline"
+                ),
+                "decline",
+            )
+            assert decline_request.file.decline.reason == "declined"
+            assert decline_request.file.decline.note == "no thanks"
+            after_decline = await driver.command(
+                {"cmd": "transfers", "id": "after-decline"}
+            )
+            declined_entry = [
+                entry
+                for entry in after_decline["incoming"]
+                if entry["offer_id"] == offer_id3
+            ]
+            assert len(declined_entry) == 1
+            assert declined_entry[0]["state"] == "declined"
+            assert declined_entry[0]["reason"] == "declined"
+
+            raw = await driver.command(
+                {
+                    "cmd": "raw_transfer",
+                    "id": "raw",
+                    "offer_id": offer_id2,
+                    "peer": "boss@hostB#def",
+                    "path": str(source),
+                    "plan": "honest",
+                    "timeout_ms": 1000,
+                }
+            )
+            assert raw["ok"] is False
+            assert raw["sentinel"] == ""
+            assert "Go" in raw["error"]
+
+            await driver.command(
+                {
+                    "cmd": "register",
+                    "id": "register-none",
+                    "agent": "b",
+                    "name": "nohandler",
+                    "stable_id": "nohandler-1",
+                    "handler": "accept",
+                    "file_handler": "none",
+                }
+            )
+            none_conn = await broker.next_agent(timeout=5)
+            await none_conn.complete("agent-2", "nohandler@hostA")
+            awaited = await driver.command(
+                {
+                    "cmd": "wait_registered",
+                    "id": "wait-none",
+                    "agent": "b",
+                    "timeout_ms": 5000,
+                }
+            )
+            assert awaited["ok"] is True
+            offer_id4 = "44444444-4444-4444-8444-444444444444"
+            await deliver_offer(
+                none_conn,
+                1,
+                "00000000-0000-4000-8000-000000000003",
+                offer_id4,
+                sender_unique,
+            )
+            none_decline = await wait_for_send(
+                sends,
+                lambda request: (
+                    request.file.offer_id == offer_id4
+                    and request.file.WhichOneof("kind") == "decline"
+                ),
+                "not_supported decline",
+            )
+            assert none_decline.file.decline.reason == "not_supported"
+            await asyncio.sleep(0.05)
+            assert not any(
+                event.get("event") == "file" and event.get("agent") == "b"
+                for event in driver.events
+            )
             await driver.command({"cmd": "exit", "id": "exit"})
             assert await driver.wait() == 0
         finally:

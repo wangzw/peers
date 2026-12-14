@@ -27,6 +27,7 @@ import type {
   Status,
   Store,
   Topic,
+  Transfer,
 } from "@wangzw85/peers";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
@@ -89,6 +90,21 @@ function topicOf(command: Command): Topic {
 
 function statusFromName(name: string): Status {
   return STATUSES[name] ?? "unset";
+}
+
+function wireTransfer(transfer: Transfer): WireEvent {
+  return {
+    offer_id: transfer.offerId,
+    peer: transfer.peer,
+    name: transfer.name,
+    sha256: transfer.sha256,
+    size: transfer.size,
+    bytes: transfer.bytes,
+    state: transfer.state,
+    reason: transfer.reason,
+    local_path: transfer.localPath,
+    security_warning: transfer.securityWarning,
+  };
 }
 
 function errorText(err: unknown): string {
@@ -467,6 +483,24 @@ class Driver {
       case "check_name":
         this.checkName(command);
         break;
+      case "send_file":
+        await this.sendFile(command, key);
+        break;
+      case "accept_file":
+        await this.acceptFile(command, key);
+        break;
+      case "decline_file":
+        await this.declineFile(command, key);
+        break;
+      case "cancel_transfer":
+        await this.cancelTransfer(command, key);
+        break;
+      case "transfers":
+        this.transfers(command, key);
+        break;
+      case "raw_transfer":
+        this.fail(command, new Error("raw_transfer is accepted by the Go driver only"));
+        break;
       default:
         this.fail(command, new Error(`unknown command "${name}"`));
         break;
@@ -526,6 +560,11 @@ class Driver {
       this.fail(command, new Error(`unknown store "${storeKind}"`));
       return;
     }
+    const fileHandlerMode = field(command, "file_handler");
+    if (fileHandlerMode !== "" && fileHandlerMode !== "none" && fileHandlerMode !== "record") {
+      this.fail(command, new Error(`unknown file handler "${fileHandlerMode}"`));
+      return;
+    }
 
     const options: AgentOptions = {
       name: field(command, "name"),
@@ -548,6 +587,17 @@ class Driver {
     };
     if (store !== undefined) {
       options.store = store;
+    }
+    if (fileHandlerMode === "record") {
+      options.fileHandler = (event) => {
+        this.emit({
+          event: "file",
+          agent: key,
+          kind: event.kind,
+          ...wireTransfer(event.transfer),
+          notice: event.notice,
+        });
+      };
     }
 
     const handler = this.handler(key, mode, handlerMs);
@@ -819,6 +869,91 @@ class Driver {
       return;
     }
     this.succeed(command);
+  }
+
+  async sendFile(command: Command, key: string): Promise<void> {
+    const agent = this.agent(key);
+    if (agent === undefined) {
+      this.missingAgent(command, key);
+      return;
+    }
+    const options: CallOptions & { note?: string } = callOptions(command);
+    const note = field(command, "note");
+    if (note !== "") {
+      options.note = note;
+    }
+    try {
+      const offer = await agent.sendFile(field(command, "to"), field(command, "path"), options);
+      this.succeed(command, {
+        offer_id: offer.offerId,
+        delivery: offer.delivery,
+        size: offer.size,
+        state: offer.state,
+      });
+    } catch (err) {
+      this.fail(command, err);
+    }
+  }
+
+  async acceptFile(command: Command, key: string): Promise<void> {
+    const agent = this.agent(key);
+    if (agent === undefined) {
+      this.missingAgent(command, key);
+      return;
+    }
+    try {
+      const directory = await agent.acceptFile(
+        field(command, "offer_id"),
+        callOptions(command),
+      );
+      this.succeed(command, { directory });
+    } catch (err) {
+      this.fail(command, err);
+    }
+  }
+
+  async declineFile(command: Command, key: string): Promise<void> {
+    const agent = this.agent(key);
+    if (agent === undefined) {
+      this.missingAgent(command, key);
+      return;
+    }
+    try {
+      await agent.declineFile(field(command, "offer_id"), {
+        ...callOptions(command),
+        note: field(command, "note"),
+      });
+      this.succeed(command);
+    } catch (err) {
+      this.fail(command, err);
+    }
+  }
+
+  async cancelTransfer(command: Command, key: string): Promise<void> {
+    const agent = this.agent(key);
+    if (agent === undefined) {
+      this.missingAgent(command, key);
+      return;
+    }
+    try {
+      await agent.cancelTransfer(field(command, "offer_id"), callOptions(command));
+      this.succeed(command);
+    } catch (err) {
+      this.fail(command, err);
+    }
+  }
+
+  transfers(command: Command, key: string): void {
+    const agent = this.agent(key);
+    if (agent === undefined) {
+      this.missingAgent(command, key);
+      return;
+    }
+    const list = agent.transfers();
+    this.succeed(command, {
+      incoming: list.incoming.map(wireTransfer),
+      outgoing: list.outgoing.map(wireTransfer),
+    });
   }
 }
 
