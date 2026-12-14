@@ -90,6 +90,26 @@ func TestChatLocalTerminal(t *testing.T) {
 	}
 }
 
+// TestChatLocalWriteEnter checks that Chat.WriteEnter sends a carriage return
+// through the local chat path.
+func TestChatLocalWriteEnter(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("pseudo-terminals are only available on Linux")
+	}
+	host := chatHost(t, writeStandIn(t, "stty raw -echo\nprintf 'READY\\r\\n'\nhead -c 3 | od -An -tx1\n"))
+	chat := host.StartChat(t, ChatSpec{Terminal: true})
+	chat.WaitLine(t, 10*time.Second, func(line string) bool { return strings.Contains(line, "READY") })
+	chat.WriteEnter(t, "hi")
+	line := chat.WaitLine(t, 10*time.Second, func(line string) bool { return strings.Contains(line, "68 69 0d") })
+	if strings.TrimSpace(line) != "68 69 0d" {
+		t.Fatalf("bytes = %q, want 68 69 0d", line)
+	}
+	chat.CloseInput(t)
+	if code, stderr := chat.Wait(t, 10*time.Second); code != 0 {
+		t.Fatalf("exit code = %d, stderr %q, want 0", code, stderr)
+	}
+}
+
 // TestChatLocalCleanupKills checks that a chat the test does not wait for is
 // killed when its subtest ends.
 func TestChatLocalCleanupKills(t *testing.T) {

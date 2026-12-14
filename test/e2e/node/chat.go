@@ -172,12 +172,23 @@ func (c *ChatProc) PID() int { return c.pid }
 
 // WriteLine writes one line to the process's standard input.
 func (c *ChatProc) WriteLine(line string) error {
+	return c.writeTerminated(line + "\n")
+}
+
+// WriteEnter writes line followed by a carriage return, the byte a terminal's
+// Enter key sends, for a program reading raw terminal input.
+func (c *ChatProc) WriteEnter(line string) error {
+	return c.writeTerminated(line + "\r")
+}
+
+// writeTerminated writes one input line with its terminator.
+func (c *ChatProc) writeTerminated(text string) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 	if c.closedInput() {
 		return errors.New("chat: standard input is closed")
 	}
-	if _, err := io.WriteString(c.stdin, line+"\n"); err != nil {
+	if _, err := io.WriteString(c.stdin, text); err != nil {
 		return fmt.Errorf("chat: writing to standard input: %w", err)
 	}
 	return nil

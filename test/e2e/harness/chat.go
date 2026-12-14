@@ -2,6 +2,7 @@ package harness
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"sync"
 	"syscall"
@@ -48,6 +49,7 @@ type Chat struct {
 // chatConn is the backend side of a chat process.
 type chatConn interface {
 	writeLine(line string) error
+	writeEnter(line string) error
 	lines() []string
 	closeInput() error
 	signal(sig syscall.Signal) error
@@ -102,6 +104,16 @@ func (c *Chat) WaitLine(t testing.TB, bound time.Duration, match func(string) bo
 			pause = remaining
 		}
 		time.Sleep(pause)
+	}
+}
+
+// WriteEnter writes line followed by a carriage return, the key a terminal's
+// Enter sends, for a program reading raw terminal input such as the
+// interactive text mode.
+func (c *Chat) WriteEnter(t testing.TB, line string) {
+	t.Helper()
+	if err := c.impl.writeEnter(line); err != nil {
+		t.Fatalf("harness: chat %s: writing a terminal line: %v", c.name, err)
 	}
 }
 
@@ -171,6 +183,7 @@ type localChat struct {
 }
 
 func (c *localChat) writeLine(line string) error     { return c.proc.WriteLine(line) }
+func (c *localChat) writeEnter(line string) error    { return c.proc.WriteEnter(line) }
 func (c *localChat) lines() []string                 { return c.proc.Lines() }
 func (c *localChat) closeInput() error               { return c.proc.CloseInput() }
 func (c *localChat) signal(sig syscall.Signal) error { return c.proc.Signal(sig) }
@@ -184,6 +197,10 @@ func (c *localChat) wait(bound time.Duration) (int, string, error) {
 type remoteChat struct {
 	id     string
 	client *ctl.Client
+}
+
+func (c *remoteChat) writeEnter(line string) error {
+	return errors.New("harness: writing a carriage-return line is not supported for a chat in a container")
 }
 
 func (c *remoteChat) writeLine(line string) error {
