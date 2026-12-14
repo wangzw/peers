@@ -54,6 +54,11 @@ type Engine struct {
 	reportDone chan struct{}
 	reportGID  atomic.Uint64
 
+	// resendTimers are the armed retries of file messages, kept here so closing
+	// stops those of transfers that left the table; an entry leaves the set when
+	// its timer fires or its transfer ends.
+	resendTimers map[*resendTimer]struct{}
+
 	// bg tracks the engine's background work so Close can wait for it.
 	bg sync.WaitGroup
 }
@@ -78,6 +83,9 @@ type entry struct {
 	// offerSent is true once the offer's send attempt may have reached the
 	// receiver, so a cancel knows whether to tell it.
 	offerSent bool
+	// declineArrived is true once a decline for this outgoing offer has arrived,
+	// so the offer's own send reports nothing after it.
+	declineArrived bool
 	// publishing is true while an incoming file is being published; a cancel or
 	// a result then cannot end it, so a published file is always reported.
 	publishing bool
@@ -91,8 +99,12 @@ type entry struct {
 	// ended is when the transfer reached a terminal state; zero while active.
 	ended time.Time
 	// deciding is true from the moment an incoming offer's decision started
-	// until it ends, so a concurrent AcceptFile or DeclineFile cannot proceed.
+	// until it ends, so a concurrent AcceptFile or DeclineFile cannot proceed
+	// and the offer's expiry waits for the decision.
 	deciding bool
+	// declinePending is true while the agent's decline is sent again; the offer's
+	// own lifetime still ends it.
+	declinePending bool
 
 	// offer is the received offer on the incoming side; it is nil on the
 	// outgoing side, which keeps the source instead.
@@ -132,6 +144,8 @@ type entry struct {
 	offerTimer timer
 	// resumeTimer is the timer of the resume window; nil when not armed.
 	resumeTimer timer
+	// resendTimers are the armed retries of this transfer's file messages.
+	resendTimers []*resendTimer
 
 	srcInfo   *SourceInfo
 	localInfo *LocalInfo
@@ -148,13 +162,14 @@ func NewEngine(cfg EngineConfig) *Engine {
 		clock = realClock{}
 	}
 	e := &Engine{
-		cfg:        cfg,
-		log:        log,
-		clock:      clock,
-		entries:    make(map[string]*entry),
-		reportWake: make(chan struct{}, 1),
-		reportStop: make(chan struct{}),
-		reportDone: make(chan struct{}),
+		cfg:          cfg,
+		log:          log,
+		clock:        clock,
+		entries:      make(map[string]*entry),
+		resendTimers: make(map[*resendTimer]struct{}),
+		reportWake:   make(chan struct{}, 1),
+		reportStop:   make(chan struct{}),
+		reportDone:   make(chan struct{}),
 	}
 	e.ctx, e.cancel = context.WithCancel(context.Background())
 	go e.reportLoop()

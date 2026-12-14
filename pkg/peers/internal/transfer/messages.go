@@ -68,11 +68,9 @@ func (e *Engine) SendFile(ctx context.Context, to, path string, o Options) (Offe
 		size:         size,
 		delivery:     delivery,
 		state:        StateHashing,
-		expires:      e.clock.now().Add(policy.OfferLifetime),
 		resumeWindow: policy.ResumeWindow,
 	}
 	e.addLocked(ent)
-	e.armOfferBoundLocked(ent)
 	// Add while the table lock is held and the engine is open, so Close cannot
 	// start its Wait between the check and the Add.
 	e.bg.Add(1)
@@ -152,6 +150,9 @@ func (e *Engine) sendOffer(ent *entry, policy Policy) {
 	ent.sha256 = offer.GetSha256()
 	ent.size = size
 	ent.inline = inline
+	// The offer's lifetime counts from its first send, not from SendFile.
+	ent.expires = e.clock.now().Add(policy.OfferLifetime)
+	e.armOfferBoundLocked(ent)
 	ent.srcInfo = &SourceInfo{Expires: ent.expires}
 	msgID := randomUUID()
 	ent.offerMsgID = msgID
@@ -173,29 +174,29 @@ func (e *Engine) sendOffer(ent *entry, policy Policy) {
 	err = e.sendFileMessage(e.ctx, peer, fm, msgID)
 
 	e.mu.Lock()
-	if e.closed || ent.state != StateHashing {
+	if e.closed || ent.state != StateHashing || ent.declineArrived {
 		// A decline that arrived during the send, or a cancel, already ended it.
 		e.mu.Unlock()
 		ent.sendMu.Unlock()
 		return
 	}
 	switch classifySend(err) {
-	case sendOK:
+	case sendOK, sendRetryable:
+		// A retryable failure leaves the offer out, waiting for a decision; the
+		// message is sent again until the lifetime ends.
 		ent.offerSent = true
 		e.transitionLocked(ent, StateOffered, KindOfferSent)
 		e.mu.Unlock()
 		ent.sendMu.Unlock()
+		if classifySend(err) == sendRetryable {
+			e.startResend(e.offerResend(ent, fm, msgID), err)
+		}
 	case sendBusy:
 		ent.reason = "busy"
 		e.transitionLocked(ent, StateDeclined, KindDeclined)
 		e.mu.Unlock()
 		ent.sendMu.Unlock()
 		e.cleanupSource(ent)
-	case sendRetryable:
-		// The offer may have reached the receiver; a later cancel tells it.
-		ent.offerSent = true
-		e.mu.Unlock()
-		ent.sendMu.Unlock()
 	default:
 		ent.reason = "expired"
 		e.transitionLocked(ent, StateExpired, KindExpired)
@@ -384,7 +385,7 @@ func (e *Engine) handleOffer(ev *localpb.Delivery) func() {
 		// A malformed offer is answered only when its id is one the Brokers
 		// would carry an answer for, and is neither reported nor listed.
 		if ValidOfferID(offerID) {
-			return e.declineFunc(peer, offerID, "invalid_argument", "")
+			return e.declineFunc(peer, offerID, "invalid_argument", "", e.offerExpiry(fm.GetOffer()))
 		}
 		return nil
 	}
@@ -397,7 +398,7 @@ func (e *Engine) handleOffer(ev *localpb.Delivery) func() {
 		return nil
 	}
 	if taken {
-		return e.declineFunc(peer, offerID, "invalid_argument", "")
+		return e.declineFunc(peer, offerID, "invalid_argument", "", e.offerExpiry(fm.GetOffer()))
 	}
 
 	local, agentID, ok := e.local()
@@ -407,22 +408,22 @@ func (e *Engine) handleOffer(ev *localpb.Delivery) func() {
 	policy, err := e.fetchPolicy(e.ctx, local, agentID)
 	if err != nil {
 		e.emitPolicyDecline(fm.GetOffer(), peer, offerID, "policy_unavailable", time.Time{})
-		return e.declineFunc(peer, offerID, "policy_unavailable", "")
+		return e.declineFunc(peer, offerID, "policy_unavailable", "", e.offerExpiry(fm.GetOffer()))
 	}
 	expires := e.incomingExpiry(fm.GetOffer(), policy)
 	if !ev.GetSenderAllowed() {
-		return e.declineFunc(peer, offerID, "sender_not_allowed", "")
+		return e.declineFunc(peer, offerID, "sender_not_allowed", "", expires)
 	}
 	offer := fm.GetOffer()
 	if offer.GetDelivery() != deliveryInline {
-		return e.declineFunc(peer, offerID, "not_supported", "")
+		return e.declineFunc(peer, offerID, "not_supported", "", expires)
 	}
 
 	dir, derr := OpenReceiveDir(policy, e.cfg.WorkDir, false,
 		func(kind localpb.AuditEventKind, detail string) { e.reportEvent(local, agentID, kind, "", detail) })
 	if derr != nil {
 		e.emitPolicyDecline(offer, peer, offerID, "write_refused", expires)
-		return e.declineFunc(peer, offerID, "write_refused", "")
+		return e.declineFunc(peer, offerID, "write_refused", "", expires)
 	}
 	dirPath := dir.Path()
 	res, rerr := dir.Reserve(offer.GetSize(), policy)
@@ -436,11 +437,11 @@ func (e *Engine) handleOffer(ev *localpb.Delivery) func() {
 			reason = "no_space"
 		}
 		e.emitPolicyDecline(offer, peer, offerID, reason, expires)
-		return e.declineFunc(peer, offerID, reason, "")
+		return e.declineFunc(peer, offerID, reason, "", expires)
 	}
 
 	if !e.cfg.AcceptOffers {
-		return e.declineFunc(peer, offerID, "not_supported", "")
+		return e.declineFunc(peer, offerID, "not_supported", "", expires)
 	}
 
 	ent := &entry{
@@ -464,7 +465,7 @@ func (e *Engine) handleOffer(ev *localpb.Delivery) func() {
 	}
 	if _, taken := e.entries[offerID]; taken {
 		e.mu.Unlock()
-		return e.declineFunc(peer, offerID, "invalid_argument", "")
+		return e.declineFunc(peer, offerID, "invalid_argument", "", expires)
 	}
 	e.addLocked(ent)
 	e.armOfferBoundLocked(ent)
@@ -517,6 +518,7 @@ func (e *Engine) handleDecline(ev *localpb.Delivery) func() {
 		e.mu.Unlock()
 		return nil
 	}
+	ent.declineArrived = true
 	hashing := ent.state == StateHashing
 	e.mu.Unlock()
 	if hashing {
@@ -556,7 +558,7 @@ func (e *Engine) AcceptFile(ctx context.Context, offerID string) (string, error)
 		e.mu.Unlock()
 		return "", &Error{Code: "not_found", Text: "no transfer " + offerID}
 	}
-	if !ent.incoming || ent.state != StateOffered || ent.deciding {
+	if !ent.incoming || ent.state != StateOffered || ent.deciding || ent.declinePending {
 		state := ent.state
 		e.mu.Unlock()
 		return "", &Error{Code: "invalid_argument", Text: fmt.Sprintf("transfer %s is %s, not waiting for a decision", offerID, state)}
@@ -570,6 +572,8 @@ func (e *Engine) AcceptFile(ctx context.Context, offerID string) (string, error)
 		e.mu.Lock()
 		if ent.state == StateOffered {
 			ent.deciding = false
+			// The offer's lifetime was paused while the decision was accepted.
+			e.armOfferBoundLocked(ent)
 		}
 		e.mu.Unlock()
 	}
@@ -649,10 +653,12 @@ func (e *Engine) AcceptFile(ctx context.Context, offerID string) (string, error)
 		return dirPath, nil
 	}
 	switch classifySend(err) {
-	case sendOK, sendRetryable:
-		// Success, or a retryable failure whose retry is later; the transfer
-		// stays accepted.
+	case sendOK:
+		// The transfer stays accepted.
 		e.mu.Unlock()
+	case sendRetryable:
+		e.mu.Unlock()
+		e.startResend(e.acceptResend(ent, token, msgID), err)
 	default:
 		ent.reason = "expired"
 		e.transitionLocked(ent, StateExpired, KindExpired)
@@ -671,7 +677,7 @@ func (e *Engine) DeclineFile(ctx context.Context, offerID, note string) error {
 		e.mu.Unlock()
 		return &Error{Code: "not_found", Text: "no transfer " + offerID}
 	}
-	if !ent.incoming || ent.state != StateOffered || ent.deciding {
+	if !ent.incoming || ent.state != StateOffered || ent.deciding || ent.declinePending {
 		state := ent.state
 		e.mu.Unlock()
 		return &Error{Code: "invalid_argument", Text: fmt.Sprintf("transfer %s is %s, not waiting for a decision", offerID, state)}
@@ -691,30 +697,67 @@ func (e *Engine) DeclineFile(ctx context.Context, offerID, note string) error {
 		return nil
 	}
 	switch classifySend(err) {
-	case sendOK, sendRetryable:
+	case sendOK:
 		ent.reason = "declined"
+		ent.deciding = false
 		e.transitionLocked(ent, StateDeclined, 0)
 		e.mu.Unlock()
+	case sendRetryable:
+		// The decision stands while the decline is sent again; the offer's own
+		// lifetime still ends it, and a successful send ends it declined. The
+		// lifetime may have passed while the decision was being sent, so its
+		// timer is armed again.
+		ent.deciding = false
+		ent.declinePending = true
+		e.armOfferBoundLocked(ent)
+		e.mu.Unlock()
+		e.startResend(e.declineResend(ent, "declined", note, msgID), err)
 	default:
 		ent.reason = "expired"
+		ent.deciding = false
 		e.transitionLocked(ent, StateExpired, KindExpired)
 		e.mu.Unlock()
 	}
 	return nil
 }
 
-// declineFunc returns a closure that sends one decline.
-func (e *Engine) declineFunc(peer, offerID, reason, note string) func() {
-	return func() { e.sendDecline(peer, offerID, reason, note) }
+// declineFunc returns a closure that sends one decline and retries it after a
+// retryable failure until the offer's lifetime ends.
+func (e *Engine) declineFunc(peer, offerID, reason, note string, expires time.Time) func() {
+	return func() { e.sendDeclineRetrying(peer, offerID, reason, note, expires) }
 }
 
-// sendDecline sends one decline; a failure is logged and changes no transfer.
+// sendDecline sends one decline without retrying; a failure is logged and
+// changes no transfer.
 func (e *Engine) sendDecline(peer, offerID, reason, note string) {
 	msgID := randomUUID()
 	fm := &localpb.FileMessage{OfferId: offerID, Kind: &localpb.FileMessage_Decline{Decline: &localpb.FileDecline{Reason: reason, Note: note}}}
 	if err := e.sendFileMessage(e.ctx, peer, fm, msgID); err != nil {
 		e.log.Warn("adapter: sending a file decline failed", "offer_id", offerID, "reason", reason, "error", err)
 	}
+}
+
+// sendDeclineRetrying sends one decline and, after a retryable failure, sends
+// it again until the offer's lifetime ends.
+func (e *Engine) sendDeclineRetrying(peer, offerID, reason, note string, expires time.Time) {
+	msgID := randomUUID()
+	fm := &localpb.FileMessage{OfferId: offerID, Kind: &localpb.FileMessage_Decline{Decline: &localpb.FileDecline{Reason: reason, Note: note}}}
+	err := e.sendFileMessage(e.ctx, peer, fm, msgID)
+	if err != nil {
+		e.log.Warn("adapter: sending a file decline failed", "offer_id", offerID, "reason", reason, "error", err)
+	}
+	if !expires.IsZero() {
+		e.startResend(e.offerDeclineResend(peer, offerID, reason, note, msgID, expires), err)
+	}
+}
+
+// offerExpiry returns when an offer's own lifetime ends, counted from now, or
+// the zero time when the offer carries none.
+func (e *Engine) offerExpiry(offer *localpb.FileOffer) time.Time {
+	if ms := offer.GetExpiresInMs(); ms > 0 {
+		return e.clock.now().Add(time.Duration(ms) * time.Millisecond)
+	}
+	return time.Time{}
 }
 
 // emitPolicyDecline reports an offer the policy refused before the agent saw it.
@@ -837,7 +880,8 @@ func (e *Engine) sendInlineContent(ent *entry) {
 	}}}
 	if err := e.sendFileMessage(e.ctx, peer, fm, msgID); err != nil {
 		if classifySend(err) == sendRetryable {
-			// The transfer stays transferring for a later resend.
+			// The transfer stays transferring while the content is sent again.
+			e.startResend(e.contentResend(ent, fm, msgID), err)
 			return
 		}
 		e.senderFail(ent, "connection_lost")
@@ -861,7 +905,7 @@ func (e *Engine) senderFail(ent *entry, reason string) {
 	part, dir, src := takeResourcesLocked(ent)
 	e.mu.Unlock()
 	releaseResources(ent, part, dir, src)
-	e.sendResult(peer, offerID, "failed", reason, 0, securityReason(reason), msgID)
+	e.sendResult(ent, peer, offerID, "failed", reason, 0, securityReason(reason), msgID)
 }
 
 // handleContent verifies and writes one inline content message.
@@ -886,12 +930,12 @@ func (e *Engine) handleContent(ev *localpb.Delivery) func() {
 		e.mu.Unlock()
 		ent.opMu.Unlock()
 		if contentMatches(content, token, size, sha) {
-			return func() { e.sendResult(peer, offerID, "completed", "", bytes, false, storedID) }
+			return func() { e.sendResult(ent, peer, offerID, "completed", "", bytes, false, storedID) }
 		}
 		// A used token with content that differs from the completed file is the
 		// token_rejected row; the state stays completed and nothing is reported
 		// twice.
-		return func() { e.sendResult(peer, offerID, "failed", "token_rejected", 0, true, randomUUID()) }
+		return func() { e.sendResult(ent, peer, offerID, "failed", "token_rejected", 0, true, randomUUID()) }
 	}
 	if ent.state != StateAccepted && ent.state != StateTransferring {
 		e.mu.Unlock()
@@ -940,7 +984,7 @@ func (e *Engine) handleContent(ev *localpb.Delivery) func() {
 					e.reportEvent(local, agentID, kind, offerID, "")
 				}
 			}
-			e.sendResult(peer, offerID, "failed", reason, 0, security, msgID)
+			e.sendResult(ent, peer, offerID, "failed", reason, 0, security, msgID)
 		}
 	}
 
@@ -1017,7 +1061,7 @@ func (e *Engine) handleContent(ev *localpb.Delivery) func() {
 	if dir != nil {
 		_ = dir.Close()
 	}
-	return func() { e.sendResult(peer, offerID, "completed", "", size, false, msgID) }
+	return func() { e.sendResult(ent, peer, offerID, "completed", "", size, false, msgID) }
 }
 
 // contentMatches reports whether a repeated content message carries the issued
@@ -1151,12 +1195,14 @@ func (e *Engine) CancelTransfer(ctx context.Context, offerID string) error {
 	fm := &localpb.FileMessage{OfferId: offerID, Kind: &localpb.FileMessage_Result{Result: &localpb.FileResult{Outcome: "cancelled", Reason: "cancelled"}}}
 	if err := e.sendFileMessage(ctx, peer, fm, msgID); err != nil {
 		e.log.Warn("adapter: sending a file cancel failed", "offer_id", offerID, "error", err)
+		e.startResend(e.resultResend(ent, fm, msgID), err)
 	}
 	return nil
 }
 
-// sendResult sends one result message.
-func (e *Engine) sendResult(peer, offerID, outcome, reason string, bytes int64, warning bool, msgID string) {
+// sendResult sends one result message and retries it after a retryable failure
+// until the resume window ends.
+func (e *Engine) sendResult(ent *entry, peer, offerID, outcome, reason string, bytes int64, warning bool, msgID string) {
 	if msgID == "" {
 		msgID = randomUUID()
 	}
@@ -1168,5 +1214,6 @@ func (e *Engine) sendResult(peer, offerID, outcome, reason string, bytes int64, 
 	}}}
 	if err := e.sendFileMessage(e.ctx, peer, fm, msgID); err != nil {
 		e.log.Warn("adapter: sending a file result failed", "offer_id", offerID, "outcome", outcome, "error", err)
+		e.startResend(e.resultResend(ent, fm, msgID), err)
 	}
 }

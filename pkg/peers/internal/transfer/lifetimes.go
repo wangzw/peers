@@ -80,6 +80,11 @@ func (e *Engine) stopTimersLocked(ent *entry) {
 		ent.resumeTimer.stop()
 		ent.resumeTimer = nil
 	}
+	for _, tm := range ent.resendTimers {
+		tm.t.stop()
+		delete(e.resendTimers, tm)
+	}
+	ent.resendTimers = nil
 }
 
 // offerExpired ends a waiting offer when its lifetime passes.
@@ -145,5 +150,5 @@ func (e *Engine) resumeExpired(ent *entry) {
 	e.mu.Unlock()
 
 	releaseResources(ent, part, dir, src)
-	e.sendResult(peer, offerID, outcome, reason, 0, false, msgID)
+	e.sendResult(ent, peer, offerID, outcome, reason, 0, false, msgID)
 }
