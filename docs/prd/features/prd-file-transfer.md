@@ -308,7 +308,7 @@ A file-transfer connection MUST be established by the two Brokers apart from the
 
 - **Acceptance**: In a topology where the hosts connect directly and in one where they reach each other only through a relay, a 50 MiB file arrives intact, the run log gives the path as direct and as relayed, and a text message sent during each transfer is delivered before the transfer ends. A test peer advertises further direct addresses served by test listeners while its link runs through a relay, and the relay refuses the file-transfer connection: none of the listeners receives a connection.
 - **Status**: Implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_path_test.go` `TestREQFileTransfer035_PathFollowsLink`
 
 ### REQ-file-transfer-036
 
@@ -332,7 +332,7 @@ A Broker or a relay MUST NOT be able to read the content a file-transfer connect
 
 - **Acceptance**: Transfer a 5 MiB file of a known pattern through a relay behind a test gateway, recording every byte each Broker writes to the network and every byte the relay forwards: the pattern occurs in none of them, and the run logs of both Brokers and the relay's log hold no part of it.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_path_test.go` `TestREQFileTransfer038_Confidentiality`
 
 ### REQ-file-transfer-039
 
@@ -348,7 +348,7 @@ A Broker MUST hold at most 8 established file-transfer connections with one peer
 
 - **Acceptance**: Agents of A's Broker start 9 transfers of 50 MiB at once to two agents of B's Broker, 5 to B1 and 4 to B2, with `files.bandwidth` at 64 KiB/s and `files.resume_window` at 30 minutes on both sides: at no time are more than 8 file-transfer connections between the two Brokers established, and the 9th transfer's connection is refused with `busy` while 8 are established.
 - **Status**: Implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_path_test.go` `TestREQFileTransfer040_ConnectionCap`
 
 ### REQ-file-transfer-041
 
@@ -356,7 +356,7 @@ The relayed file-transfer connections of one Broker through one relay, across al
 
 - **Acceptance**: With the relay user's `limits.relayed_connections` at 6 and three peers reached only through the relay, A starts two transfers to each peer at once: at no time are more than 3 relayed file-transfer connections of A's Broker joined, and every link stays established. A test relay user holds 8 relayed connections to A's Broker declared as file-transfer connections, each stalled before authentication: a transfer from a peer through the relay still gets its file-transfer connection.
 - **Status**: Implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_path_test.go` `TestREQFileTransfer041_RelayedCap`
 
 ### REQ-file-transfer-042
 
@@ -364,7 +364,7 @@ When a relay refuses to re-establish a relayed link because the relay user is at
 
 - **Acceptance**: With the relay user's relayed connections all in use by a link and file-transfer connections, cut the link: on the relay's refusal the Broker closes its newest file-transfer connection, the link is re-established, and the interrupted transfer completes intact.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_path_test.go` `TestREQFileTransfer042_RelinkClosesNewest`
 
 ### REQ-file-transfer-043
 
@@ -372,7 +372,7 @@ When a file-transfer connection drops while both adapters keep running, the tran
 
 - **Acceptance**: A 200 MiB transfer runs through the dial proxy; cut the path when about half has arrived and restore it after 60 seconds: the transfer completes, the file is intact, and the bytes the proxy forwards after the restoration are fewer than the bytes missing at the cut plus 4 MiB.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_path_test.go` `TestREQFileTransfer043_ResumeAfterDrop`
 
 ### REQ-file-transfer-044
 
@@ -380,7 +380,7 @@ When `files.resume_window` has passed since a transfer's last verified progress,
 
 - **Acceptance**: With `files.resume_window` at 1 minute, cut the path during a transfer and keep it cut: no earlier than 60 seconds and within 70 seconds after the cut, both agents receive a failure notice with `connection_lost`, and B's receiving directory holds no file of the transfer. With `files.stall_timeout` at 10 minutes, a test receiving adapter that accepts, takes 1 MiB and then drops and reopens its file-transfer connection every 20 seconds without verifying another byte: A's transfer fails with `connection_lost` within 70 seconds after the last acknowledged byte. The same holds with the roles reversed, for B.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_path_test.go` `TestREQFileTransfer044_ResumeWindowExpires`; the test-adapter cases are Not implemented and wait for #864's e2e-fileagent
 
 ### REQ-file-transfer-045
 
@@ -532,7 +532,7 @@ Each Broker MUST limit every file-transfer connection to `files.bandwidth` bytes
 
 - **Acceptance**: With A's `files.bandwidth` at 1 MiB/s and B's at the default, a 64 MiB transfer takes at least 60 seconds; with B's at 1 MiB/s and A's at the default, likewise. Two agents of one Broker with `files.bandwidth` at 1 MiB/s take at least 60 seconds for a 64 MiB transfer. A test receiving adapter writes toward the sending side of its file-transfer connection as fast as it can while a test sending adapter records what arrives: after the first second, no more than 64 KiB arrives in any second.
 - **Status**: Implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_path_test.go` `TestREQFileTransfer063_BrokerBandwidth`; the test-adapter cases are Not implemented and wait for #864's e2e-fileagent
 
 ### REQ-file-transfer-064
 
@@ -724,7 +724,7 @@ A change of `files.bandwidth` MUST apply to the file-transfer connections alread
 
 - **Acceptance**: During a 64 MiB transfer with `files.bandwidth` at 1 MiB/s on both sides, both values are raised to 16 MiB/s after 10 seconds: the transfer ends within 20 seconds of the change, without a restart.
 - **Status**: Implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_path_test.go` `TestREQFileTransfer087_BandwidthChangeApplies`
 
 ### REQ-file-transfer-088
 
@@ -740,7 +740,7 @@ Inline content MUST NOT count against `files.bandwidth`.
 
 - **Acceptance**: With `files.bandwidth` at 1 KiB/s on both sides, a file of 750 000 bytes arrives within 30 seconds of the accept.
 - **Status**: Implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_path_test.go` `TestREQFileTransfer089_InlineNotCounted`
 
 ### REQ-file-transfer-090
 
@@ -812,7 +812,7 @@ A transfer whose file-transfer connection is refused because the Brokers hold th
 
 - **Acceptance**: In the case of `REQ-file-transfer-040`, the 9th transfer's connection is established once one of the first 8 transfers ends, and the 9th file arrives intact.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/file_path_test.go` `TestREQFileTransfer098_RetryWhenFull`
 
 ### REQ-file-transfer-099
 
