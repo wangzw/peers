@@ -1042,6 +1042,7 @@ describe("the fake Broker's file relay", () => {
     const receiveDir = join(work, "received");
     const policy = defaultFilePolicy();
     policy.minFreeMib = 0n;
+    policy.noWriteDirs = [];
     policy.receiveDir = receiveDir;
     const fake = await FakeBroker.start({ getFilePolicy: filePolicyAnswer(policy) });
     fake.relayFiles();

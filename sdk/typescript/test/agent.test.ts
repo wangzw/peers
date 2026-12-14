@@ -1897,6 +1897,7 @@ function fileDelivery(id: number, offerId: string, name: string) {
 function fileBrokerHandlers() {
   const policy = defaultFilePolicy();
   policy.minFreeMib = 0n;
+  policy.noWriteDirs = [];
   return {
     getFilePolicy: filePolicyAnswer(policy),
     reportFileEvent: () => ({}),
