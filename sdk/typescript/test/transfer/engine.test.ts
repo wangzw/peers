@@ -202,6 +202,7 @@ class FileBroker {
         securityEvent: (kind, detail, offerId) => {
           security.push({ kind, detail, offerId });
           this.securityEvents.push({ kind, detail, offerId });
+          return Promise.resolve();
         },
       },
       {
@@ -2114,7 +2115,7 @@ describe("the channel's total lifetime", () => {
         workDir: work,
         signal: new AbortController().signal,
         fileEvent: (kind, transfer, notice) => events.push({ kind, transfer, notice }),
-        securityEvent: () => {},
+        securityEvent: () => Promise.resolve(),
       },
       { now: () => Date.now() },
     );
@@ -2303,7 +2304,7 @@ describe("the engine's close during a channel finish", () => {
         workDir: work,
         signal: new AbortController().signal,
         fileEvent: (kind, transfer, notice) => events.push({ kind, transfer, notice }),
-        securityEvent: () => {},
+        securityEvent: () => Promise.resolve(),
       },
       { hasFileHandler: true, createPart: () => fakePart as unknown as Part },
     );
@@ -2387,7 +2388,7 @@ describe("the engine's close during a channel finish", () => {
         workDir: work,
         signal: new AbortController().signal,
         fileEvent: (kind, transfer, notice) => events.push({ kind, transfer, notice }),
-        securityEvent: () => {},
+        securityEvent: () => Promise.resolve(),
       },
       { hasFileHandler: true },
     );
@@ -2549,7 +2550,7 @@ describe("a published channel file while the stream stays open", () => {
         workDir: work,
         signal: new AbortController().signal,
         fileEvent: (kind, transfer, notice) => events.push({ kind, transfer, notice }),
-        securityEvent: () => {},
+        securityEvent: () => Promise.resolve(),
       },
       { hasFileHandler: true, createPart: () => fakePart as unknown as Part },
     );
@@ -2646,7 +2647,7 @@ describe("the engine's long channel timer", () => {
           workDir: work,
           signal: new AbortController().signal,
           fileEvent: (kind, transfer, notice) => events.push({ kind, transfer, notice }),
-          securityEvent: () => {},
+          securityEvent: () => Promise.resolve(),
         },
         { hasFileHandler: true, now: () => Date.now() },
       );
@@ -2726,7 +2727,7 @@ describe("the engine's channel outcome mapping", () => {
         workDir: work,
         signal: new AbortController().signal,
         fileEvent: (kind, transfer, notice) => events.push({ kind, transfer, notice }),
-        securityEvent: () => {},
+        securityEvent: () => Promise.resolve(),
       },
       {},
     );

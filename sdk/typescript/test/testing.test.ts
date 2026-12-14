@@ -1910,7 +1910,7 @@ describe("finishClose and an already-aborted channel record", () => {
         workDir: work,
         signal: controller.signal,
         fileEvent: () => undefined,
-        securityEvent: () => undefined,
+        securityEvent: () => Promise.resolve(),
       },
       { hasFileHandler: true },
     );

@@ -143,8 +143,11 @@ export interface EngineHost {
   readonly signal: AbortSignal;
   /** Reports one file event to the program. */
   fileEvent(kind: FileEventKind, transfer: Transfer, notice: string): void;
-  /** Reports a file security event to the Broker; empty fields are omitted. */
-  securityEvent(kind: AuditEventKind, detail: string, offerId: string): void;
+  /**
+   * Reports a file security event to the Broker; empty fields are omitted.
+   * Resolves once the report has answered or failed.
+   */
+  securityEvent(kind: AuditEventKind, detail: string, offerId: string): Promise<void>;
 }
 
 /** The engine's options. */
@@ -202,6 +205,7 @@ interface Record {
   senderKey?: EphemeralKey;
   receiverKey?: EphemeralKey;
   channelAbort?: AbortController;
+  securityReport?: Promise<void>;
   resumeTimer?: Scheduled;
   totalTimer?: Scheduled;
 }
@@ -278,7 +282,9 @@ export class Engine {
         path,
         workDir: this.host.workDir,
         note: options.note ?? "",
-        report: (kind, detail) => this.host.securityEvent(kind, detail, ""),
+        report: (kind, detail) => {
+          void this.host.securityEvent(kind, detail, "");
+        },
         log: this.host.logger,
       });
     } catch (error) {
@@ -348,7 +354,9 @@ export class Engine {
           policy,
           this.host.workDir,
           true,
-          (kind, detail) => this.host.securityEvent(kind, detail, ""),
+          (kind, detail) => {
+            void this.host.securityEvent(kind, detail, "");
+          },
           this.receiveDirOptions(),
         );
       } catch (error) {
@@ -666,7 +674,9 @@ export class Engine {
         policy,
         this.host.workDir,
         false,
-        (kind, detail) => this.host.securityEvent(kind, detail, ""),
+        (kind, detail) => {
+          void this.host.securityEvent(kind, detail, "");
+        },
         this.receiveDirOptions(),
       );
     } catch {
@@ -1285,7 +1295,7 @@ export class Engine {
     record.reason = reason;
     record.securityWarning = security ?? SECURITY_REASONS.has(reason);
     if (audit !== undefined) {
-      this.host.securityEvent(audit, "", record.offerId);
+      await this.host.securityEvent(audit, "", record.offerId);
     }
     this.emit("failed", record);
   }
@@ -1417,7 +1427,7 @@ export class Engine {
         },
         finish: () => part.finish(record.sha256),
         report: (kind) => {
-          this.host.securityEvent(
+          record.securityReport = this.host.securityEvent(
             kind === "token_rejected"
               ? AuditEventKind.FILE_TOKEN_REJECTED
               : AuditEventKind.FILE_CONTENT_MISMATCH,
@@ -1440,7 +1450,7 @@ export class Engine {
           this.completeChannelRecv(record, localPath);
         },
       });
-      this.finishChannelRecv(record, outcome);
+      await this.finishChannelRecv(record, outcome);
     });
     this.channelRuns.add(run);
     void run.finally(() => this.channelRuns.delete(run));
@@ -1557,7 +1567,7 @@ export class Engine {
     void this.tellResult(record, "completed", "", false);
   }
 
-  private finishChannelRecv(record: Record, outcome: ChannelOutcome): void {
+  private async finishChannelRecv(record: Record, outcome: ChannelOutcome): Promise<void> {
     if (outcome.state === "completed") {
       this.completeChannelRecv(record, outcome.localPath);
       this.finishRecord(record);
@@ -1573,8 +1583,12 @@ export class Engine {
         break;
       case "failed": {
         const reason = outcome.reason;
-        void this.failIncoming(record, reason, undefined, SECURITY_REASONS.has(reason));
-        void this.tellResult(record, "failed", reason, SECURITY_REASONS.has(reason));
+        const security = SECURITY_REASONS.has(reason);
+        const report = record.securityReport;
+        record.securityReport = undefined;
+        await this.failIncoming(record, reason, undefined, security);
+        await report;
+        void this.tellResult(record, "failed", reason, security);
         break;
       }
       case "cancelled":

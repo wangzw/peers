@@ -73,6 +73,9 @@ export const REGISTRATION_BACKOFF_INITIAL_MS = 250;
 /** The longest wait before a registration attempt, in milliseconds. */
 export const REGISTRATION_BACKOFF_MAX_MS = 5000;
 
+/** The bound on reporting a file security event to the Broker, in milliseconds. */
+export const FILE_EVENT_REPORT_BOUND_MS = 30_000;
+
 /** Waits before a registration attempt, giving up when the agent stops. */
 export type RegistrationWait = (
   milliseconds: number,
@@ -1441,26 +1444,35 @@ export class Agent {
     }
   }
 
-  /** Reports a file security event to the Broker; a failure is logged at warn. */
+  /**
+   * Reports a file security event to the Broker and resolves once it has
+   * answered or failed; a failure is logged at warn.
+   */
   private reportSecurity(
     kind: AuditEventKind,
     detail: string,
     offerId: string,
-  ): void {
+  ): Promise<void> {
     const registration = this.currentRegistration();
     if (registration === undefined) {
-      return;
+      return Promise.resolve();
     }
-    void registration.client
-      .reportFileEvent({
-        agentId: registration.agentId,
-        kind,
-        detail,
-        offerId,
-      })
-      .catch((error: unknown) => {
-        this.logger.warn("file event report failed", { error });
-      });
+    return registration.client
+      .reportFileEvent(
+        {
+          agentId: registration.agentId,
+          kind,
+          detail,
+          offerId,
+        },
+        { timeoutMs: rpcTimeoutMs(FILE_EVENT_REPORT_BOUND_MS) },
+      )
+      .then(
+        () => undefined,
+        (error: unknown) => {
+          this.logger.warn("file event report failed", { error });
+        },
+      );
   }
 
   private safeCallback(name: string, callback: () => void): void {

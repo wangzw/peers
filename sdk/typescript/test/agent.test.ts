@@ -3,13 +3,17 @@
  * operations and topic memory against the fake Broker.
  */
 
+import { createHash } from "node:crypto";
 import { getEventListeners } from "node:events";
+import net from "node:net";
 import { performance } from "node:perf_hooks";
 
 import {
   Code as ConnectCode,
   ConnectError,
+  createClient,
 } from "@connectrpc/connect";
+import { createGrpcTransport } from "@connectrpc/connect-node";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -32,6 +36,7 @@ import {
   DeliveryOutcome,
   ErrorCode,
   ErrorDetailSchema,
+  Local,
   NotRegisteredReason,
   type JoinTopicRequest,
   type LeaveTopicRequest,
@@ -48,11 +53,15 @@ import type { Record as StoredRecord, Store } from "../src/store.js";
 import type { Logger, Topic } from "../src/topics.js";
 import {
   FakeBroker,
+  ErrorStatus,
   defaultFilePolicy,
   filePolicyAnswer,
+  transferSplice,
   type FakeAgentConn,
 } from "../src/testing.js";
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { channelOpener, runSender } from "../src/transfer/channel.js";
+import { agreeSecret, ephemeralKeyPair } from "../src/transfer/seal.js";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -2056,6 +2065,343 @@ describe("the agent's file transfers", () => {
     } finally {
       await client.close();
       await broker.close();
+    }
+  });
+});
+
+describe("the agent's file security reports", () => {
+  function policyIn(work: string) {
+    const policy = defaultFilePolicy();
+    policy.minFreeMib = 0n;
+    policy.noWriteDirs = [];
+    policy.receiveDir = work;
+    return policy;
+  }
+
+  function offerDelivery(
+    id: number,
+    offerId: string,
+    sha256: string,
+    delivery: "inline" | "channel",
+    options: { size?: number; key?: Uint8Array } = {},
+  ) {
+    return {
+      deliveryId: BigInt(id),
+      messageId: `00000000-0000-4000-8000-${String(id).padStart(12, "0")}`,
+      sender: "",
+      text: "",
+      timeLimitMs: 3000,
+      file: {
+        offerId,
+        kind: {
+          case: "offer" as const,
+          value: {
+            path: "/home/alice/mismatch.bin",
+            realPath: "/home/alice/mismatch.bin",
+            name: "mismatch.bin",
+            pathType: "file",
+            size: BigInt(options.size ?? 4),
+            sha256,
+            mode: 0o644,
+            owner: { uid: 1000, name: "alice" },
+            modified: "2026-12-14T01:02:03Z",
+            delivery,
+            key: options.key ?? new Uint8Array(0),
+            note: "",
+            mediaType: "application/octet-stream",
+            expiresInMs: 1_800_000n,
+          },
+        },
+      },
+      senderUniqueAddress: FILE_PEER,
+      senderAllowed: true,
+    };
+  }
+
+  function contentDelivery(id: number, offerId: string, token: Uint8Array) {
+    return {
+      deliveryId: BigInt(id),
+      messageId: `00000000-0000-4000-8000-${String(id).padStart(12, "0")}`,
+      sender: "",
+      text: "",
+      timeLimitMs: 3000,
+      file: {
+        offerId,
+        kind: {
+          case: "content" as const,
+          value: {
+            token: new Uint8Array(token),
+            raw: new Uint8Array(Buffer.from("wxyz")),
+            name: "mismatch.bin",
+            mediaType: "application/octet-stream",
+          },
+        },
+      },
+      senderUniqueAddress: FILE_PEER,
+      senderAllowed: true,
+    };
+  }
+
+  function reportGate() {
+    const order: string[] = [];
+    let arrived = false;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return {
+      order,
+      arrived: () => arrived,
+      release: () => release(),
+      handler: async () => {
+        arrived = true;
+        order.push("report");
+        await held;
+        order.push("answered");
+        return {};
+      },
+    };
+  }
+
+  function acceptOf(broker: FakeBroker, offerId: string): { token: Uint8Array; key: Uint8Array } {
+    const call = broker.calls.find((entry) => {
+      if (entry.method !== "Send") {
+        return false;
+      }
+      const file = (entry.request as {
+        file?: { offerId?: string; kind?: { case?: string } };
+      }).file;
+      return file?.offerId === offerId && file.kind?.case === "accept";
+    });
+    const file = (call?.request as {
+      file?: { kind?: { case?: string; value?: { token?: Uint8Array; key?: Uint8Array } } };
+    }).file;
+    const kind = file?.kind;
+    const value = kind?.case === "accept" ? kind.value : undefined;
+    if (value?.token === undefined) {
+      throw new Error("no accept was sent");
+    }
+    return {
+      token: new Uint8Array(value.token),
+      key: new Uint8Array(value.key ?? new Uint8Array(0)),
+    };
+  }
+
+  function resultOutcomes(broker: FakeBroker): string[] {
+    const outcomes: string[] = [];
+    for (const call of broker.calls) {
+      if (call.method !== "Send") {
+        continue;
+      }
+      const file = (call.request as {
+        file?: { kind?: { case?: string; value?: { outcome?: string; reason?: string } } };
+      }).file;
+      if (file?.kind?.case !== "result") {
+        continue;
+      }
+      outcomes.push(`${file.kind.value?.outcome ?? ""}:${file.kind.value?.reason ?? ""}`);
+    }
+    return outcomes;
+  }
+
+  async function waitBriefly(condition: () => boolean, milliseconds = 200): Promise<void> {
+    const deadline = performance.now() + milliseconds;
+    while (!condition() && performance.now() < deadline) {
+      await sleep(5);
+    }
+  }
+
+  it("reports an inline content mismatch before sending the failed result", async () => {
+    const work = await mkdtemp(join(tmpdir(), "peers-report-inline-"));
+    const gate = reportGate();
+    const broker = await FakeBroker.start({
+      getFilePolicy: filePolicyAnswer(policyIn(work)),
+      reportFileEvent: gate.handler,
+      send: (request) => {
+        if (request.file?.kind.case === "result") {
+          gate.order.push(`send:${request.file.kind.value.outcome}:${request.file.kind.value.reason}`);
+        }
+        return {};
+      },
+    });
+    const client = new Client({ socketPath: broker.socketPath });
+    try {
+      const events: FileEvent[] = [];
+      const agent = await client.register(
+        {
+          name: "bot",
+          stableId: "id-1",
+          fileHandler: (event) => {
+            events.push(event);
+          },
+        },
+        accept,
+      );
+      const conn = await broker.nextAgent();
+      await conn.complete("agent-1", "bot@hostA");
+      await agent.waitRegistered();
+      const offerId = "55555555-5555-4555-8555-555555555555";
+      const sha = createHash("sha256").update("abcd").digest("hex");
+      await conn.deliver(offerDelivery(1, offerId, sha, "inline"));
+      await waitUntil(() => events.some((event) => event.kind === "offered"));
+      await agent.acceptFile(offerId);
+      const { token } = acceptOf(broker, offerId);
+      await conn.deliver(contentDelivery(2, offerId, token));
+      await waitUntil(() => gate.arrived());
+      await waitBriefly(() => resultOutcomes(broker).length > 0);
+      const beforeRelease = resultOutcomes(broker).length;
+      gate.release();
+      await waitUntil(() => resultOutcomes(broker).length > 0);
+      expect(beforeRelease).toBe(0);
+      expect(gate.order).toEqual(["report", "answered", "send:failed:checksum_mismatch"]);
+    } finally {
+      gate.release();
+      await client.close();
+      await broker.close();
+      await rm(work, { recursive: true, force: true });
+    }
+  });
+
+  it("reports a channel content mismatch before sending the failed result", async () => {
+    const work = await mkdtemp(join(tmpdir(), "peers-report-channel-"));
+    const gate = reportGate();
+    const broker = await FakeBroker.start({
+      getFilePolicy: filePolicyAnswer(policyIn(work)),
+      reportFileEvent: gate.handler,
+      send: (request) => {
+        if (request.file?.kind.case === "result") {
+          gate.order.push(`send:${request.file.kind.value.outcome}:${request.file.kind.value.reason}`);
+        }
+        return {};
+      },
+      transfer: transferSplice(),
+    });
+    const client = new Client({ socketPath: broker.socketPath });
+    const senderKey = ephemeralKeyPair();
+    const senderAbort = new AbortController();
+    try {
+      const events: FileEvent[] = [];
+      const agent = await client.register(
+        {
+          name: "bot",
+          stableId: "id-1",
+          fileHandler: (event) => {
+            events.push(event);
+          },
+        },
+        accept,
+      );
+      const conn = await broker.nextAgent();
+      await conn.complete("agent-b", "bot@hostA");
+      await agent.waitRegistered();
+      const offerId = "66666666-6666-4666-8666-666666666666";
+      const wrong = new Uint8Array(750_001).fill(0x77);
+      const expected = Buffer.alloc(wrong.length, 0x61);
+      const sha = createHash("sha256").update(expected).digest("hex");
+      await conn.deliver(
+        offerDelivery(1, offerId, sha, "channel", { size: wrong.length, key: senderKey.publicKey }),
+      );
+      await waitUntil(() => events.some((event) => event.kind === "offered"));
+      await agent.acceptFile(offerId);
+      const { token, key } = acceptOf(broker, offerId);
+      expect(key).toHaveLength(32);
+      const senderClient = createClient(
+        Local,
+        createGrpcTransport({
+          baseUrl: "http://localhost",
+          nodeOptions: { createConnection: () => net.connect(broker.socketPath) },
+        }),
+      );
+      void runSender({
+        offerId,
+        peer: FILE_PEER,
+        size: wrong.length,
+        token,
+        secret: agreeSecret(senderKey.privateKey, key),
+        open: channelOpener(() => senderClient, () => "agent-a"),
+        signal: senderAbort.signal,
+        readBlock(offset, buffer) {
+          if (offset >= wrong.length) {
+            return 0;
+          }
+          const count = Math.min(buffer.length, wrong.length - offset);
+          buffer.set(wrong.subarray(offset, offset + count));
+          return count;
+        },
+        unchanged: () => true,
+        now: () => Date.now(),
+        resumeWindowMs: 300_000,
+        stallTimeoutMs: 120_000,
+        onTransferring() {},
+        onProgress() {},
+      }).catch(() => undefined);
+      await waitUntil(() => gate.arrived());
+      await waitBriefly(() => resultOutcomes(broker).length > 0);
+      const beforeRelease = resultOutcomes(broker).length;
+      gate.release();
+      await waitUntil(() => resultOutcomes(broker).length > 0);
+      expect(beforeRelease).toBe(0);
+      expect(gate.order).toEqual(["report", "answered", "send:failed:checksum_mismatch"]);
+    } finally {
+      senderAbort.abort(new Error("test cleanup"));
+      gate.release();
+      await client.close();
+      await broker.close();
+      await rm(work, { recursive: true, force: true });
+    }
+  });
+
+  it("sends the failed result when the security report is refused", async () => {
+    const work = await mkdtemp(join(tmpdir(), "peers-report-refused-"));
+    const warnings: string[] = [];
+    const broker = await FakeBroker.start({
+      getFilePolicy: filePolicyAnswer(policyIn(work)),
+      reportFileEvent: () => {
+        throw ErrorStatus(ErrorCode.INVALID_ARGUMENT, "report refused");
+      },
+      send: () => ({}),
+    });
+    const client = new Client({
+      socketPath: broker.socketPath,
+      logger: {
+        debug() {},
+        warn(message: string) {
+          warnings.push(message);
+        },
+        error() {},
+      },
+    });
+    try {
+      const events: FileEvent[] = [];
+      const agent = await client.register(
+        {
+          name: "bot",
+          stableId: "id-1",
+          fileHandler: (event) => {
+            events.push(event);
+          },
+        },
+        accept,
+      );
+      const conn = await broker.nextAgent();
+      await conn.complete("agent-1", "bot@hostA");
+      await agent.waitRegistered();
+      const offerId = "77777777-7777-4777-8777-777777777777";
+      const sha = createHash("sha256").update("abcd").digest("hex");
+      await conn.deliver(offerDelivery(1, offerId, sha, "inline"));
+      await waitUntil(() => events.some((event) => event.kind === "offered"));
+      await agent.acceptFile(offerId);
+      const { token } = acceptOf(broker, offerId);
+      await conn.deliver(contentDelivery(2, offerId, token));
+      await waitUntil(
+        () => resultOutcomes(broker).length > 0 && warnings.includes("file event report failed"),
+      );
+      expect(resultOutcomes(broker)).toEqual(["failed:checksum_mismatch"]);
+      expect(warnings).toContain("file event report failed");
+    } finally {
+      await client.close();
+      await broker.close();
+      await rm(work, { recursive: true, force: true });
     }
   });
 });
