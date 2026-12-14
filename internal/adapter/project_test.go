@@ -370,6 +370,37 @@ func fakeProjectOwner(t *testing.T, uidByPath map[string]uint32) {
 	t.Cleanup(func() { projectOwnerUID = old })
 }
 
+// TestProjectConfigIgnoresFilePolicyKeys checks that a project file carrying
+// files.* keys beside topics supplies its topics and none of the file policy:
+// those keys are the Broker's configuration only.
+func TestProjectConfigIgnoresFilePolicyKeys(t *testing.T) {
+	dir := t.TempDir()
+	writeProjectFile(t, dir, "topics: [x, y]\nfiles:\n  accept_from: []\n  receive_dir: incoming\n")
+
+	cfg, found, err := findProjectConfig(dir)
+	if err != nil {
+		t.Fatalf("findProjectConfig: %v", err)
+	}
+	if !found {
+		t.Fatal("found = false, want true")
+	}
+	if !reflect.DeepEqual(cfg.Topics, []string{"x", "y"}) {
+		t.Errorf("Topics = %v, want [x y]", cfg.Topics)
+	}
+	if !cfg.AutoJoin {
+		t.Error("AutoJoin = false with no auto_join key, want true")
+	}
+
+	typ := reflect.TypeOf(projectConfigDocument{})
+	for i := 0; i < typ.NumField(); i++ {
+		tag := typ.Field(i).Tag.Get("yaml")
+		name, _, _ := strings.Cut(tag, ",")
+		if strings.HasPrefix(name, "files") {
+			t.Errorf("projectConfigDocument reads the file policy key %q", name)
+		}
+	}
+}
+
 // TestProjectConfigOwner checks that a project configuration and its directory
 // are adopted only when this account owns them, and that a refusal is logged.
 func TestProjectConfigOwner(t *testing.T) {
