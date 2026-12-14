@@ -317,7 +317,7 @@ func (d *driverHandle) read(stdout io.Reader) {
 			default:
 				d.results[ev.ID] = ev
 			}
-		case "state", "registered", "membership", "dropped", "message":
+		case "state", "registered", "membership", "dropped", "message", "file":
 		case "fatal":
 			d.protocolErr = fmt.Errorf("the driver wrote a fatal event: %s", ev.Error)
 		default:

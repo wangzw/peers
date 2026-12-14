@@ -4,6 +4,7 @@ package conformance
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -427,6 +428,116 @@ func (s *scenario) WriteFile(account, path string, data []byte) error {
 		return err
 	}
 	return os.WriteFile(path, data, 0o600)
+}
+
+// FileMode returns the permission bits of path as account.
+func (s *scenario) FileMode(account, path string) (uint32, error) {
+	if s.mode == modeContainer {
+		out, err := s.Exec(account, "stat", "-c", "%a", path)
+		if err != nil {
+			return 0, err
+		}
+		text := strings.TrimSpace(out)
+		mode, err := strconv.ParseUint(text, 8, 32)
+		if err != nil {
+			return 0, fmt.Errorf("parsing the mode %q of %s: %w", text, path, err)
+		}
+		return uint32(mode), nil
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return 0, err
+	}
+	return uint32(info.Mode().Perm()), nil
+}
+
+// dirNamesOrAbsent returns the names directly inside dir as account, or no
+// names when dir does not exist yet.
+func (s *scenario) dirNamesOrAbsent(account, dir string) ([]string, error) {
+	if s.mode == modeContainer {
+		out, err := s.Exec(account, "sh", "-c", `if [ -d "$1" ]; then ls -A "$1"; fi`, "sh", dir)
+		if err != nil {
+			return nil, err
+		}
+		return nonEmptyLines(out), nil
+	}
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	return names, nil
+}
+
+// auditRecord is one event of the Broker's audit document.
+type auditRecord struct {
+	Time    string `json:"time"`
+	Event   string `json:"event"`
+	Actor   string `json:"actor"`
+	Account string `json:"account"`
+	Peer    *struct {
+		Fingerprint string `json:"fingerprint"`
+		Alias       string `json:"alias"`
+	} `json:"peer"`
+	Target *struct {
+		Address string `json:"address"`
+		Account string `json:"account"`
+	} `json:"target"`
+	Key    string `json:"key"`
+	Count  uint64 `json:"count"`
+	Detail string `json:"detail"`
+}
+
+// auditDocument is the JSON document peers-broker audit --json prints.
+type auditDocument struct {
+	Format int           `json:"format"`
+	Events []auditRecord `json:"events"`
+}
+
+// brokerAudit returns the audit records of a running user Broker.
+func (s *scenario) brokerAudit(h *brokerHandle) ([]auditRecord, error) {
+	if h.level != levelUser {
+		return nil, fmt.Errorf("the suite reads the audit log of a user Broker only")
+	}
+	var out []byte
+	var err error
+	if s.mode == modeContainer {
+		var text string
+		text, err = s.Exec("conformance", "env", "HOME=/home/conformance", programRoot+"/bin/peers-broker", "audit", "--json")
+		out = []byte(text)
+	} else {
+		cmd := exec.Command(s.peers)
+		cmd.Args = []string{"peers-broker", "audit", "--json"}
+		cmd.Dir = s.work
+		cmd.Env = []string{
+			"HOME=" + s.home,
+			"PATH=/usr/local/bin:/usr/bin:/bin",
+			"PEERS_TEST_RUNTIME_ROOT=" + s.runtimeRoot,
+			"PEERS_TEST_HOME=" + s.home,
+		}
+		out, err = cmd.CombinedOutput()
+	}
+	if err != nil {
+		return nil, fmt.Errorf("peers-broker audit --json: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	trimmed := bytes.TrimSpace(out)
+	if len(trimmed) == 0 {
+		return nil, nil
+	}
+	var doc auditDocument
+	if err := json.Unmarshal(trimmed, &doc); err != nil {
+		return nil, fmt.Errorf("decoding the audit document %q: %w", trimmed, err)
+	}
+	if doc.Format != 1 {
+		return nil, fmt.Errorf("the audit document's format = %d, want 1", doc.Format)
+	}
+	return doc.Events, nil
 }
 
 // brokerOptions configures one Broker start.

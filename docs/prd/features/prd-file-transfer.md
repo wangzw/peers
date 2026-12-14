@@ -635,8 +635,8 @@ A program that does not handle offers MUST decline every offer that passes the f
 A Python program on Linux or macOS MUST be able to do through the Python SDK, and a TypeScript or JavaScript program on Node.js on Linux or macOS through the TypeScript SDK, what `REQ-file-transfer-074` and `REQ-file-transfer-075` require of the Go SDK.
 
 - **Acceptance**: The conformance suite runs, for each language, a send, a receive, a decline, a resume after an interruption, a size mismatch, data that fails its integrity check and a receiving directory replaced by a symbolic link between accept and completion, with the same results as the Go SDK.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/conformance/files_test.go` `TestConformanceFiles` (the scenarios: `inline`, `channel`, `decline`, `cancel`, `offer-waits`, `no-handler`, `honest`, `resume-after-drop`, `wrong-size`, `wrong-hash`, `excess`, `short-data`, `bad-tag`, `stall`, `pause-before-end`, `bad-offset-and-length`, `unparseable-body`)
 
 ### REQ-file-transfer-077
 
