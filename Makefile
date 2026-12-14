@@ -633,11 +633,13 @@ _sdk-check-python:
 	.venv/bin/ruff check src tests; \
 	.venv/bin/ruff format --check src tests; \
 	.venv/bin/mypy --strict src tests; \
+	.venv/bin/mypy --strict --platform darwin --cache-dir .mypy_cache/darwin src tests; \
 	.venv/bin/pytest --cov=peers --cov-report=term-missing --cov-fail-under=90; \
 	cd "$(CURDIR)"; \
 	RUFF_CACHE_DIR=sdk/python/.ruff_cache sdk/python/.venv/bin/ruff check --config sdk/python/pyproject.toml test/conformance/drivers/python; \
 	RUFF_CACHE_DIR=sdk/python/.ruff_cache sdk/python/.venv/bin/ruff format --check --config sdk/python/pyproject.toml test/conformance/drivers/python; \
 	sdk/python/.venv/bin/mypy --strict --config-file sdk/python/pyproject.toml --cache-dir sdk/python/.mypy_cache test/conformance/drivers/python; \
+	sdk/python/.venv/bin/mypy --strict --platform darwin --config-file sdk/python/pyproject.toml --cache-dir sdk/python/.mypy_cache/darwin test/conformance/drivers/python; \
 	mkdir -p sdk/python/.pytest_cache; \
 	PYTHONDONTWRITEBYTECODE=1 sdk/python/.venv/bin/python -m pytest -c sdk/python/pyproject.toml -p no:cacheprovider --basetemp=sdk/python/.pytest_cache/driver test/conformance/drivers/python/
 
