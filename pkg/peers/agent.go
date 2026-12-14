@@ -376,13 +376,20 @@ func (a *Agent) Close() {
 		d.markClosing()
 	}
 	a.mu.Unlock()
-	a.markClosed()
+	// The engine must know the close began before the deliveries drain, so a
+	// publication in progress finishes inside the engine's bound and answers.
+	if a.engine != nil {
+		a.engine.MarkClosing()
+	}
 	for _, d := range running {
 		d.close()
 	}
+	// The engine's closing messages need the registration the stream still holds;
+	// the agent is recorded closed only after they are sent.
 	if a.engine != nil {
 		a.engine.Close()
 	}
+	a.markClosed()
 	a.stopCancel()
 	a.core.Wait()
 	a.work.Wait()
@@ -401,9 +408,8 @@ func (a *Agent) Close() {
 		return
 	}
 	if fromReport {
-		// This call runs on the engine's report goroutine, which may still hand
-		// queued reports to HandleFile. Close closedCh only once it exits, so a
-		// concurrent Close does not return early.
+		// This call runs on the engine's report goroutine; Close closedCh only
+		// once that goroutine exits, so a concurrent Close does not return early.
 		go func() {
 			<-a.engine.ReportStopped()
 			close(a.closedCh)

@@ -33,15 +33,27 @@ type fakeLocal struct {
 	sendCtxs []context.Context
 	reports  []*localpb.FileEventRequest
 	sendFn   func(*localpb.SendRequest) error
+	ctxFn    func(context.Context, *localpb.SendRequest) error
 	policyFn func(*localpb.FilePolicyRequest) (*localpb.FilePolicy, error)
 }
 
 func (f *fakeLocal) Send(ctx context.Context, req *localpb.SendRequest, _ ...grpc.CallOption) (*localpb.SendResponse, error) {
+	// A send on a finished context fails and is not recorded, as a real client
+	// would never carry it.
+	if err := ctx.Err(); err != nil {
+		return nil, status.Error(codes.Canceled, err.Error())
+	}
 	f.mu.Lock()
 	f.sends = append(f.sends, req)
 	f.sendCtxs = append(f.sendCtxs, ctx)
 	fn := f.sendFn
+	ctxFn := f.ctxFn
 	f.mu.Unlock()
+	if ctxFn != nil {
+		if err := ctxFn(ctx, req); err != nil {
+			return nil, err
+		}
+	}
 	if fn != nil {
 		if err := fn(req); err != nil {
 			return nil, err
@@ -72,6 +84,12 @@ func (f *fakeLocal) setPolicy(fn func(*localpb.FilePolicyRequest) (*localpb.File
 func (f *fakeLocal) setSend(fn func(*localpb.SendRequest) error) {
 	f.mu.Lock()
 	f.sendFn = fn
+	f.mu.Unlock()
+}
+
+func (f *fakeLocal) setSendCtx(fn func(context.Context, *localpb.SendRequest) error) {
+	f.mu.Lock()
+	f.ctxFn = fn
 	f.mu.Unlock()
 }
 
@@ -1697,6 +1715,105 @@ func TestDeclineFileSetsReason(t *testing.T) {
 	}
 	if got.Ended.IsZero() {
 		t.Error("declined transfer Ended is zero, want the terminal time")
+	}
+}
+
+func TestPublishReplySurvivesClose(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "inbox")
+	e, local, sink := newAcceptedReceiver(t, dir)
+	offerID, token, _ := acceptIncoming(t, e)
+	sink.next(t) // offered
+
+	content := &localpb.FileMessage{OfferId: offerID, Kind: &localpb.FileMessage_Content{Content: &localpb.FileContent{Token: token, Raw: []byte("hello")}}}
+	after := e.Dispatch(&localpb.Delivery{File: content, SenderUniqueAddress: "alice@" + testFingerprint})
+	if after == nil {
+		t.Fatal("the content got no answer")
+	}
+
+	// Closing begins after the publication finished but before its answer ran;
+	// Close itself must send the completed result.
+	e.MarkClosing()
+	e.Close()
+	after()
+
+	found := false
+	for _, req := range local.recordedSends() {
+		if r := req.GetFile().GetResult(); r != nil && r.GetOutcome() == "completed" {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("Close dropped the completed answer of a finished publication")
+	}
+}
+
+func TestPublishReplyInFlightSurvivesClose(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "inbox")
+	e, local, sink := newAcceptedReceiver(t, dir)
+	offerID, token, _ := acceptIncoming(t, e)
+	sink.next(t) // offered
+
+	started := make(chan struct{})
+	allow := make(chan struct{})
+	delivered := make(chan struct{})
+	local.setSendCtx(func(ctx context.Context, req *localpb.SendRequest) error {
+		if req.GetFile().GetResult() == nil {
+			return nil
+		}
+		close(started)
+		select {
+		case <-ctx.Done():
+			return status.Error(codes.Canceled, "answer cancelled")
+		case <-allow:
+		}
+		if err := ctx.Err(); err != nil {
+			return status.Error(codes.Canceled, err.Error())
+		}
+		close(delivered)
+		return nil
+	})
+
+	content := &localpb.FileMessage{OfferId: offerID, Kind: &localpb.FileMessage_Content{Content: &localpb.FileContent{Token: token, Raw: []byte("hello")}}}
+	after := e.Dispatch(&localpb.Delivery{File: content, SenderUniqueAddress: "alice@" + testFingerprint})
+	if after == nil {
+		t.Fatal("the content got no answer")
+	}
+	done := make(chan struct{})
+	go func() {
+		after()
+		close(done)
+	}()
+	<-started
+
+	closed := make(chan struct{})
+	go func() {
+		e.Close()
+		close(closed)
+	}()
+	// Wait until the engine's own context is cancelled, so releasing the answer
+	// cannot race the close.
+	deadline := time.Now().Add(3 * time.Second)
+	for e.ctx.Err() == nil {
+		if time.Now().After(deadline) {
+			t.Fatal("Close did not cancel the engine's context")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	close(allow)
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the answer outlived its bound")
+	}
+	select {
+	case <-closed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Close did not return")
+	}
+	select {
+	case <-delivered:
+	case <-time.After(time.Second):
+		t.Error("closing cancelled the completed answer in flight")
 	}
 }
 

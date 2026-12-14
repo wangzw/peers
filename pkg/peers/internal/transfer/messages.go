@@ -766,6 +766,12 @@ func (e *Engine) emitPolicyDecline(offer *localpb.FileOffer, peer, offerID, reas
 	if offer == nil || !e.cfg.AcceptOffers {
 		return
 	}
+	e.mu.Lock()
+	closed := e.closed
+	e.mu.Unlock()
+	if closed {
+		return
+	}
 	e.enqueueReport(Event{
 		Kind: KindDeclined,
 		Transfer: Transfer{
@@ -916,6 +922,10 @@ func (e *Engine) senderFail(ent *entry, reason string) {
 	e.sendResult(ent, peer, offerID, "failed", reason, 0, securityReason(reason), msgID)
 }
 
+// beforeContentFail runs at the start of an inline content failure. Tests set
+// it to hold the failure while the engine closes.
+var beforeContentFail func()
+
 // handleContent verifies and writes one inline content message.
 func (e *Engine) handleContent(ev *localpb.Delivery) func() {
 	offerID := ev.File.GetOfferId()
@@ -961,11 +971,35 @@ func (e *Engine) handleContent(ev *localpb.Delivery) func() {
 	e.mu.Unlock()
 
 	fail := func(reason string) func() {
+		if hook := beforeContentFail; hook != nil {
+			hook()
+		}
 		e.mu.Lock()
-		if e.closed || ent.state.terminal() {
+		if ent.state.terminal() {
 			// Another path already ended the transfer; it frees the part.
 			e.mu.Unlock()
 			ent.opMu.Unlock()
+			return nil
+		}
+		publishing := ent.publishing
+		if publishing {
+			ent.publishing = false
+			if ent.pubDone != nil {
+				close(ent.pubDone)
+				ent.pubDone = nil
+			}
+		}
+		if e.closed {
+			// Close leaves a publication's resources to this path.
+			part, dir, _ := takeResourcesLocked(ent)
+			e.mu.Unlock()
+			ent.opMu.Unlock()
+			if part != nil {
+				_ = part.Abort()
+			}
+			if dir != nil {
+				_ = dir.Close()
+			}
 			return nil
 		}
 		e.failLocked(ent, reason, KindFailed)
@@ -1026,6 +1060,7 @@ func (e *Engine) handleContent(ev *localpb.Delivery) func() {
 	}
 	// Publication has begun; from here the outcome is received.
 	ent.publishing = true
+	ent.pubDone = make(chan struct{})
 	e.mu.Unlock()
 	localPath, err := part.Finish(sha)
 	if err != nil {
@@ -1040,15 +1075,56 @@ func (e *Engine) handleContent(ev *localpb.Delivery) func() {
 	}
 
 	e.mu.Lock()
-	if e.closed || ent.state.terminal() {
-		// Close or another path ended the transfer while the file published;
-		// report nothing twice.
+	if ent.state.terminal() {
+		// Another path ended the transfer while the file published; report
+		// nothing twice.
 		dir := ent.dir
 		ent.dir = nil
 		e.mu.Unlock()
 		ent.opMu.Unlock()
 		if dir != nil {
 			_ = dir.Close()
+		}
+		return nil
+	}
+	if e.closed {
+		// Close lets the publication finish: the record ends completed and the
+		// sender gets that result within the closing bound, unless it passed first.
+		timedOut := ent.pubTimedOut
+		closeCtx := e.closeCtx
+		receiveDir := ""
+		if ent.localInfo != nil {
+			receiveDir = ent.localInfo.ReceiveDir
+		}
+		ent.part = nil
+		dir := ent.dir
+		ent.dir = nil
+		ent.localPath = localPath
+		ent.bytes = size
+		ent.localInfo = &LocalInfo{ReceiveDir: receiveDir, Path: localPath, Mode: 0o600, Checked: true}
+		ent.state = StateCompleted
+		ent.ended = e.clock.now()
+		ent.publishing = false
+		if ent.resultMsgID == "" {
+			ent.resultMsgID = randomUUID()
+		}
+		msgID := ent.resultMsgID
+		peer := ent.peer
+		done := ent.pubDone
+		ent.pubDone = nil
+		e.mu.Unlock()
+		ent.opMu.Unlock()
+		if dir != nil {
+			_ = dir.Close()
+		}
+		if !timedOut && closeCtx != nil {
+			fm := &localpb.FileMessage{OfferId: offerID, Kind: &localpb.FileMessage_Result{Result: &localpb.FileResult{Outcome: "completed", Bytes: uint64(size)}}}
+			if err := e.sendFileMessage(closeCtx, peer, fm, msgID); err != nil {
+				e.log.Warn("adapter: sending the closing completed result failed", "offer_id", offerID, "error", err)
+			}
+		}
+		if done != nil {
+			close(done)
 		}
 		return nil
 	}
@@ -1064,13 +1140,44 @@ func (e *Engine) handleContent(ev *localpb.Delivery) func() {
 	ent.localInfo = &LocalInfo{ReceiveDir: receiveDir, Path: localPath, Mode: 0o600, Checked: true}
 	ent.resultMsgID = randomUUID()
 	msgID := ent.resultMsgID
+	ent.publishing = false
+	if ent.pubDone != nil {
+		close(ent.pubDone)
+		ent.pubDone = nil
+	}
+	ent.publishAnswer = &publishAnswer{peer: peer, offerID: offerID, msgID: msgID, bytes: size}
 	e.transitionLocked(ent, StateCompleted, KindReceived)
 	e.mu.Unlock()
 	ent.opMu.Unlock()
 	if dir != nil {
 		_ = dir.Close()
 	}
-	return func() { e.sendResult(ent, peer, offerID, "completed", "", size, false, msgID) }
+	return func() { e.flushPublishReply(ent) }
+}
+
+// flushPublishReply sends a publication's completed answer once the delivery is
+// reported, unless Close took the answer over. The first attempt takes no
+// bound of its own; an answer still in flight at closing ends at the closing
+// bound, which cancels the answer's context.
+func (e *Engine) flushPublishReply(ent *entry) {
+	e.mu.Lock()
+	answer := ent.publishAnswer
+	ent.publishAnswer = nil
+	closing := e.closed
+	closeCtx := e.closeCtx
+	e.mu.Unlock()
+	if answer == nil {
+		return
+	}
+	ctx := e.answerCtx
+	if closing && closeCtx != nil {
+		ctx = closeCtx
+	}
+	fm := &localpb.FileMessage{OfferId: answer.offerID, Kind: &localpb.FileMessage_Result{Result: &localpb.FileResult{Outcome: "completed", Bytes: uint64(answer.bytes)}}}
+	if err := e.sendFileMessage(ctx, answer.peer, fm, answer.msgID); err != nil {
+		e.log.Warn("adapter: sending the completed result failed", "offer_id", answer.offerID, "error", err)
+		e.startResend(e.resultResend(ent, fm, answer.msgID), err)
+	}
 }
 
 // contentMatches reports whether a repeated content message carries the issued

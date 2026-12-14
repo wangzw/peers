@@ -45,7 +45,17 @@ type Engine struct {
 	mu      sync.Mutex
 	entries map[string]*entry
 	seq     int64
-	closed  bool
+	// closed is set when closing begins: no new work, no reports, no timers.
+	closed bool
+	// done is set once Close has sent the closing messages and freed everything.
+	done bool
+	// closeCtx bounds the closing messages and any publication in progress.
+	closeCtx    context.Context
+	closeCancel context.CancelFunc
+	// answerCtx carries a completed answer started before closing; the closing
+	// bound cancels it, and nothing else does.
+	answerCtx    context.Context
+	answerCancel context.CancelFunc
 
 	reportMu   sync.Mutex
 	reportQ    []Event
@@ -89,6 +99,13 @@ type entry struct {
 	// publishing is true while an incoming file is being published; a cancel or
 	// a result then cannot end it, so a published file is always reported.
 	publishing bool
+	// pubDone is closed once a publication in progress finishes.
+	pubDone chan struct{}
+	// pubTimedOut is set by Close when its bound passed before pubDone closed.
+	pubTimedOut bool
+	// publishAnswer answers a publication that completed; it stays here until it
+	// is sent, so Close can send it after the delivery's own answer was dropped.
+	publishAnswer *publishAnswer
 
 	state           State
 	reason          string
@@ -175,6 +192,7 @@ func NewEngine(cfg EngineConfig) *Engine {
 		reportDone:   make(chan struct{}),
 	}
 	e.ctx, e.cancel = context.WithCancel(context.Background())
+	e.answerCtx, e.answerCancel = context.WithCancel(context.Background())
 	go e.reportLoop()
 	return e
 }
@@ -191,7 +209,6 @@ func (e *Engine) reportLoop() {
 			case <-e.reportWake:
 				continue
 			case <-e.reportStop:
-				e.drainReports()
 				return
 			}
 		}
@@ -202,22 +219,15 @@ func (e *Engine) reportLoop() {
 	}
 }
 
-// drainReports delivers the reports still queued when the engine closes.
-func (e *Engine) drainReports() {
-	for {
-		e.reportMu.Lock()
-		if len(e.reportQ) == 0 {
-			e.reportMu.Unlock()
-			return
-		}
-		ev := e.reportQ[0]
-		e.reportQ = e.reportQ[1:]
-		e.reportMu.Unlock()
-		e.deliver(ev)
-	}
-}
-
+// deliver hands one report to OnEvent unless closing has begun, so no report
+// queued before the close reaches the program after it.
 func (e *Engine) deliver(ev Event) {
+	e.mu.Lock()
+	closed := e.closed
+	e.mu.Unlock()
+	if closed {
+		return
+	}
 	if e.cfg.OnEvent != nil {
 		e.cfg.OnEvent(ev)
 	}
@@ -234,37 +244,206 @@ func (e *Engine) enqueueReport(ev Event) {
 	}
 }
 
-// Close ends every transfer locally and stops the engine.
-func (e *Engine) Close() {
+// closingBound is how long the engine takes to tell the other side that the
+// agent is leaving.
+const closingBound = 2 * time.Second
+
+// MarkClosing begins closing the engine: it reports nothing more, stops every
+// timer, and starts the bound within which Close sends the closing messages. A
+// publication already in progress uses that bound to finish and answer.
+func (e *Engine) MarkClosing() {
 	e.mu.Lock()
+	defer e.mu.Unlock()
 	if e.closed {
-		e.mu.Unlock()
 		return
 	}
 	e.closed = true
-	finished := make([]*entry, 0, len(e.entries))
 	for _, ent := range e.entries {
 		e.stopTimersLocked(ent)
-		if !ent.state.terminal() {
-			ent.state = StateCancelled
-		}
+	}
+	for tm := range e.resendTimers {
+		tm.t.stop()
+	}
+	e.resendTimers = make(map[*resendTimer]struct{})
+	e.closeCtx, e.closeCancel = context.WithTimeout(context.Background(), closingBound)
+}
+
+// Close ends every transfer locally and stops the engine.
+func (e *Engine) Close() {
+	e.MarkClosing()
+	e.mu.Lock()
+	if e.done {
+		e.mu.Unlock()
+		return
+	}
+	e.done = true
+	finished := make([]*entry, 0, len(e.entries))
+	for _, ent := range e.entries {
 		finished = append(finished, ent)
 	}
 	e.entries = make(map[string]*entry)
+	ctx, cancel := e.closeCtx, e.closeCancel
 	e.mu.Unlock()
 
-	// Cancel first, so hashing and sends stop before cleanup waits on opMu.
+	// Cancel first, so hashing and in-flight sends stop before cleanup waits on
+	// opMu.
 	e.cancel()
-	for _, ent := range finished {
-		e.cleanupEntry(ent)
+	e.closeTransfers(ctx, finished)
+	// A completed answer in flight ends when it finishes or at the closing
+	// bound, whichever comes first.
+	done := make(chan struct{})
+	go func() {
+		e.bg.Wait()
+		close(done)
+	}()
+	if ctx != nil {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			e.answerCancel()
+			<-done
+		}
+	} else {
+		<-done
 	}
-	e.bg.Wait()
+	if cancel != nil {
+		cancel()
+	}
+	e.answerCancel()
 	close(e.reportStop)
 	// A FileHandler may call Agent.Close from inside OnEvent; when this is the
 	// report goroutine, waiting for it would deadlock.
 	if goid() != e.reportGID.Load() {
 		<-e.reportDone
 	}
+}
+
+// closeTransfers tells the other side that the agent is leaving and frees every
+// transfer, letting a publication in progress finish within the bound.
+func (e *Engine) closeTransfers(ctx context.Context, finished []*entry) {
+	var messages []closeMessage
+	var publishing []*entry
+	for _, ent := range finished {
+		e.mu.Lock()
+		if ent.publishing {
+			publishing = append(publishing, ent)
+			e.mu.Unlock()
+			continue
+		}
+		if ent.publishAnswer != nil {
+			answer := ent.publishAnswer
+			ent.publishAnswer = nil
+			e.mu.Unlock()
+			messages = append(messages, closeMessage{send: func(ctx context.Context) {
+				fm := &localpb.FileMessage{OfferId: answer.offerID, Kind: &localpb.FileMessage_Result{Result: &localpb.FileResult{Outcome: "completed", Bytes: uint64(answer.bytes)}}}
+				_ = e.sendFileMessage(ctx, answer.peer, fm, answer.msgID)
+			}})
+			continue
+		}
+		peer, offerID := ent.peer, ent.offerID
+		var fm *localpb.FileMessage
+		switch {
+		case ent.state.terminal():
+		case ent.incoming && ent.state == StateOffered:
+			ent.reason = "receiver_gone"
+			ent.state = StateDeclined
+			ent.ended = e.clock.now()
+			fm = &localpb.FileMessage{OfferId: offerID, Kind: &localpb.FileMessage_Decline{Decline: &localpb.FileDecline{Reason: "receiver_gone"}}}
+		default:
+			send := ent.state != StateHashing || ent.offerSent
+			ent.reason = "cancelled"
+			ent.state = StateCancelled
+			ent.ended = e.clock.now()
+			if send {
+				fm = &localpb.FileMessage{OfferId: offerID, Kind: &localpb.FileMessage_Result{Result: &localpb.FileResult{Outcome: "cancelled", Reason: "cancelled"}}}
+			}
+		}
+		e.mu.Unlock()
+		if fm != nil {
+			msgID := randomUUID()
+			messages = append(messages, closeMessage{send: func(ctx context.Context) {
+				_ = e.sendFileMessage(ctx, peer, fm, msgID)
+			}})
+		}
+	}
+
+	// Every closing message goes out at once under the one bound, so a stuck
+	// send holds up neither the others nor Close past the bound.
+	var wg sync.WaitGroup
+	for _, m := range messages {
+		wg.Add(1)
+		go func(m closeMessage) {
+			defer wg.Done()
+			m.send(ctx)
+		}(m)
+	}
+	sent := make(chan struct{})
+	sentCh := sent
+	go func() { wg.Wait(); close(sent) }()
+
+	// A publication under way finishes and answers within the same bound.
+	published := make(chan struct{})
+	publishedCh := published
+	go func() {
+		defer close(published)
+		for _, ent := range publishing {
+			e.mu.Lock()
+			done := ent.pubDone
+			e.mu.Unlock()
+			if done == nil {
+				continue
+			}
+			select {
+			case <-done:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	for pending := 2; pending > 0; {
+		select {
+		case <-sent:
+			sent = nil
+			pending--
+		case <-published:
+			published = nil
+			pending--
+		case <-ctx.Done():
+			pending = 0
+		}
+	}
+	if ctx.Err() != nil {
+		// The bound passed: stop the sends Close started and wait for them.
+		<-sentCh
+		<-publishedCh
+		e.mu.Lock()
+		for _, ent := range publishing {
+			ent.pubTimedOut = true
+		}
+		e.mu.Unlock()
+	}
+
+	for _, ent := range finished {
+		e.mu.Lock()
+		inPublication := ent.publishing
+		e.mu.Unlock()
+		if inPublication {
+			// The publication path frees its own part file and directory.
+			continue
+		}
+		e.cleanupEntry(ent)
+	}
+}
+
+// closeMessage is one message Close sends.
+type closeMessage struct {
+	send func(context.Context)
+}
+
+// publishAnswer is the completed result a publication still owes the sender.
+type publishAnswer struct {
+	peer, offerID, msgID string
+	bytes                int64
 }
 
 // InReportGoroutine reports whether the caller is the engine's report
