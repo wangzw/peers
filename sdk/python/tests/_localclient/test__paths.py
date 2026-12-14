@@ -220,6 +220,7 @@ async def test_a_cancelled_getconf_kills_its_child(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     pids: list[int] = []
+    created = asyncio.Event()
     real_create = asyncio.create_subprocess_exec
 
     async def create(*args: object, **kwargs: object) -> object:
@@ -230,11 +231,12 @@ async def test_a_cancelled_getconf_kills_its_child(
             stderr=asyncio.subprocess.DEVNULL,
         )
         pids.append(proc.pid)
+        created.set()
         return proc
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", create)
     task = asyncio.ensure_future(_paths.run_getconf(5.0))
-    await asyncio.sleep(0.1)
+    await asyncio.wait_for(created.wait(), 5)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
