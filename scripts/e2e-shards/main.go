@@ -747,6 +747,20 @@ func runCheck(shards []shard) error {
 		return err
 	}
 
+	// The record must cover every shard's fixed cost and every test the table
+	// assigns, so a new assignment cannot land without a measurement and leave
+	// -balance the first to notice. balance's remaining inputs only shape the
+	// times it returns, which the check does not use.
+	rec, err := parseDurations(durationsText)
+	if err != nil {
+		return err
+	}
+	if _, err := balance(expanded, rec, func(pkg string) ([]string, error) {
+		return testsByPkg[pkg], nil
+	}, nil, balanceParallel); err != nil {
+		return err
+	}
+
 	total := 0
 	for _, p := range all {
 		total += len(testsByPkg[p])
