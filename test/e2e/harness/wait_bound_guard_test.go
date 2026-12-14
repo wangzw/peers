@@ -385,6 +385,7 @@ var boundGuardExpectedSkips = []boundGuardSkipRecord{
 	boundGuardSkipAt("chat_test.go", "TestChatTwoHosts", "chatAwait", 1, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("chat_test.go", "TestChatTwoHosts", "chatAwait", 2, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("file_receive_test.go", "fileRecvChatNotice", "chatAwaitFrom", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("file_receive_test.go", "fileRecvAwaitDriverFile", "sdkAwait", 1, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("file_receive_test.go", "TestREQFileTransfer077_CommandLineCommands", "chatAwaitFrom", 1, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("file_receive_test.go", "TestREQFileTransfer077_CommandLineCommands", "chatAwaitFrom", 2, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("file_receive_test.go", "TestREQFileTransfer077_CommandLineCommands", "chatAwaitFrom", 3, "the callback polls no statically resolvable tool"),
