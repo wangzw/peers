@@ -189,6 +189,11 @@ class _Transfer:
     sha256: str = ""
     size: int = 0
     bytes: int = 0
+    # The highest verified (receiving) or acknowledged (sending) offset seen,
+    # kept after the part or connection is released so a terminal transfer
+    # keeps reporting its progress.
+    verified: int = 0
+    acked: int = 0
     state: TransferState = TransferState.HASHING
     reason: str = ""
     local_path: str = ""
@@ -250,16 +255,15 @@ class _Transfer:
     pending_answer: _PendingAnswer | None = None
 
     def public(self) -> Transfer:
-        transferred = self.bytes
-        if self.state is TransferState.COMPLETED:
-            transferred = self.size
-        elif self.state in (TransferState.ACCEPTED, TransferState.TRANSFERRING):
-            if self.incoming:
-                part = self.part
-                if part is not None:
-                    transferred = part.verified
-            elif self.sender_rules is not None:
-                transferred = self.sender_rules.acked_offset
+        progress = self.acked
+        if self.incoming:
+            progress = self.verified
+            part = self.part
+            if part is not None:
+                progress = max(progress, part.verified)
+        elif self.sender_rules is not None:
+            progress = max(progress, self.sender_rules.acked_offset)
+        transferred = max(progress, self.bytes)
         return Transfer(
             offer_id=self.offer_id,
             peer=self.peer,
@@ -1406,6 +1410,7 @@ class Engine:
         """
         if record.publishing or record.state in _TERMINAL:
             return False
+        self._remember_progress(record)
         record.state = state
         record.reason = reason
         record.security_warning = security
@@ -1416,6 +1421,7 @@ class Engine:
         """Claim a completed publication, which began while publishing."""
         if record.state in _TERMINAL or record.cleanup_done is not None:
             return False
+        self._remember_progress(record)
         record.publishing = False
         record.state = TransferState.COMPLETED
         record.reason = ""
@@ -1826,6 +1832,7 @@ class Engine:
         """Delete the part file and close the directory off the event loop."""
         if record.publishing and not force:
             return
+        self._remember_progress(record)
         part = record.part
         directory = record.directory
         record.part = None
@@ -1965,6 +1972,7 @@ class Engine:
         A dropped connection keeps the transfer's timers, its key pair and its
         life; ``terminal`` also ends them.
         """
+        self._remember_progress(record)
         if terminal:
             record.life_event.set()
             current = asyncio.current_task()
@@ -1989,7 +1997,19 @@ class Engine:
             if record.conn is conn:
                 record.conn = None
 
+    def _remember_progress(self, record: _Transfer) -> None:
+        """Keep the progress a record still reports after its resources go."""
+        if record.incoming:
+            part = record.part
+            if part is not None and part.verified > record.verified:
+                record.verified = part.verified
+        elif record.sender_rules is not None:
+            acked = record.sender_rules.acked_offset
+            if acked > record.acked:
+                record.acked = acked
+
     def _mark_progress(self, record: _Transfer) -> None:
+        self._remember_progress(record)
         record.progress = _now()
 
     def _stall_timeout(self) -> float:

@@ -22,7 +22,7 @@ from grpclib.exceptions import GRPCError
 
 from peers._errors import InvalidArgumentError, NotFoundError, QuotaExceededError
 from peers._localpb import local_grpc, local_pb2
-from peers._transfer import _engine, _part, _quota, _recvdir, _seal, _source
+from peers._transfer import _engine, _part, _quota, _records, _recvdir, _seal, _source
 from peers._transfer._engine import Engine, _Transfer
 from peers._types import FileEventKind, Transfer, TransferState
 from peers.testing import (
@@ -162,6 +162,8 @@ class Harness:
     audits: list[local_pb2.FileEventRequest]
     sender_events: list[tuple[FileEventKind, Transfer]]
     receiver_events: list[tuple[FileEventKind, Transfer]]
+    sender_notices: list[str]
+    receiver_notices: list[str]
     fake: FakeBroker
     next_delivery: int = 0
 
@@ -244,6 +246,8 @@ async def harness(
     audits: list[local_pb2.FileEventRequest] = []
     sender_events: list[tuple[FileEventKind, Transfer]] = []
     receiver_events: list[tuple[FileEventKind, Transfer]] = []
+    sender_notices: list[str] = []
+    receiver_notices: list[str] = []
 
     async def send(request: local_pb2.SendRequest) -> local_pb2.SendResponse:
         sent.append(request)
@@ -259,6 +263,14 @@ async def harness(
         if report_handler is not None:
             return await report_handler(request)
         return local_pb2.FileEventResponse()
+
+    def record_sender(kind: FileEventKind, transfer: Transfer, notice: str) -> None:
+        sender_events.append((kind, transfer))
+        sender_notices.append(notice)
+
+    def record_receiver(kind: FileEventKind, transfer: Transfer, notice: str) -> None:
+        receiver_events.append((kind, transfer))
+        receiver_notices.append(notice)
 
     if policy_handler is not None:
         answer_policy = policy_handler
@@ -288,18 +300,14 @@ async def harness(
             agent_id=SENDER_ID,
             stub=local_grpc.LocalStub(sender_channel),
             logger=LOGGER,
-            report=lambda kind, transfer, notice: sender_events.append(
-                (kind, transfer)
-            ),
+            report=record_sender,
             work_dir=str(tmp_path),
         )
         receiver = Engine(
             agent_id=RECEIVER_ID,
             stub=local_grpc.LocalStub(receiver_channel),
             logger=LOGGER,
-            report=lambda kind, transfer, notice: receiver_events.append(
-                (kind, transfer)
-            ),
+            report=record_receiver,
             has_file_handler=receiver_handles_files,
             work_dir=str(tmp_path),
         )
@@ -311,6 +319,8 @@ async def harness(
             audits=audits,
             sender_events=sender_events,
             receiver_events=receiver_events,
+            sender_notices=sender_notices,
+            receiver_notices=receiver_notices,
             fake=fake,
         )
         try:
@@ -3677,3 +3687,136 @@ async def test_send_file_rechecks_closing_after_opening_the_source(
                 assert str(path) not in fd_targets()
     finally:
         release.set()
+
+
+async def test_a_receiving_checksum_mismatch_keeps_the_verified_bytes(
+    tmp_path: Path,
+) -> None:
+    async with harness(tmp_path) as h:
+        offer_id = str(uuid.uuid4())
+        offer = valid_offer(size=65_536, delivery="inline")
+        message = local_pb2.FileMessage(offer_id=offer_id, offer=offer)
+        request = local_pb2.SendRequest(
+            agent_id=SENDER_ID, to_address=RECEIVER_ADDR, file=message
+        )
+        answer = await h.receiver.handle_delivery(h.delivery(request))
+        await answer()
+        await h.receiver.accept_file(offer_id)
+        accept = h.sent.pop(0)
+        token = bytes(accept.file.accept.token)
+        content = local_pb2.FileMessage(
+            offer_id=offer_id,
+            content=local_pb2.FileContent(
+                token=token,
+                raw=b"x" * 65_536,
+                name=offer.name,
+                media_type=offer.media_type,
+            ),
+        )
+        request = local_pb2.SendRequest(
+            agent_id=SENDER_ID, to_address=RECEIVER_ADDR, file=content
+        )
+        answer = await h.receiver.handle_delivery(h.delivery(request))
+        await answer()
+
+        failed = h.receiver.transfers().incoming[0]
+        assert failed.state is TransferState.FAILED
+        assert failed.reason == "checksum_mismatch"
+        assert failed.bytes == 65_536
+        assert h.receiver_events[-1][0] is FileEventKind.FAILED
+        assert h.receiver_events[-1][1].bytes == 65_536
+        assert '"bytes":65536' in h.receiver_notices[-1]
+        result = [entry for entry in h.history if entry.file.HasField("result")][-1]
+        assert result.file.result.outcome == "failed"
+        assert result.file.result.bytes == 0
+
+
+async def test_a_receiving_size_mismatch_keeps_the_verified_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = _part.Part.write_at
+    calls = 0
+
+    def write_at(self: _part.Part, offset: int, data: bytes) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise _part.SizeMismatch("injected after the first block")
+        original(self, offset, data)
+
+    async with harness(tmp_path) as h:
+        path = write_file(tmp_path, "big.bin", b"x" * 800_000)
+        offer = await h.sender.send_file(RECEIVER_ADDR, str(path))
+        await h.settle()
+        monkeypatch.setattr(_part.Part, "write_at", write_at)
+        await h.receiver.accept_file(offer.offer_id)
+        await h.drive(
+            lambda: (
+                h.receiver.transfers().incoming[0].state is TransferState.FAILED
+                and h.receiver_events[-1][0] is FileEventKind.FAILED
+            ),
+            rounds=400000,
+        )
+
+        failed = h.receiver.transfers().incoming[0]
+        assert failed.state is TransferState.FAILED
+        assert failed.reason == "size_mismatch"
+        assert calls == 2
+        assert failed.bytes == 65_536
+        assert h.receiver_events[-1][0] is FileEventKind.FAILED
+        assert h.receiver_events[-1][1].bytes == 65_536
+        assert '"bytes":65536' in h.receiver_notices[-1]
+
+
+async def test_a_cancelled_sender_keeps_the_acknowledged_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gate = threading.Event()
+    original_write = _part.Part.write_at
+    writes = 0
+
+    def write_at(self: _part.Part, offset: int, data: bytes) -> None:
+        nonlocal writes
+        writes += 1
+        if writes == 2:
+            gate.wait(timeout=10.0)
+        original_write(self, offset, data)
+
+    original_ack = _records.AckSchedule.on_written
+
+    def on_written(self: _records.AckSchedule, *, now: float, offset: int) -> bool:
+        if self._acked == 0 and offset > 0:
+            self._record(now, offset)
+            return True
+        return original_ack(self, now=now, offset=offset)
+
+    monkeypatch.setattr(_part.Part, "write_at", write_at)
+    monkeypatch.setattr(_records.AckSchedule, "on_written", on_written)
+    async with harness(tmp_path) as h:
+        try:
+            path = write_file(tmp_path, "big.bin", b"x" * 800_000)
+            offer = await h.sender.send_file(RECEIVER_ADDR, str(path))
+            await h.settle()
+            await h.receiver.accept_file(offer.offer_id)
+            await h.drive(
+                lambda: (
+                    h.sender.transfers().outgoing[0].state is TransferState.TRANSFERRING
+                    and h.sender.transfers().outgoing[0].bytes == 65_536
+                ),
+                rounds=400000,
+            )
+            await h.sender.cancel_transfer(offer.offer_id)
+
+            outgoing = h.sender.transfers().outgoing[0]
+            assert outgoing.state is TransferState.CANCELLED
+            assert outgoing.bytes == 65_536
+            cancelled = [
+                transfer
+                for kind, transfer in h.sender_events
+                if kind is FileEventKind.CANCELLED
+            ]
+            assert cancelled
+            assert cancelled[-1].bytes == 65_536
+            assert '"bytes":65536' in h.sender_notices[-1]
+        finally:
+            gate.set()
