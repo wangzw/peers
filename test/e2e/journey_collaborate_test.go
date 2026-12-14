@@ -46,24 +46,11 @@ func TestJourneyCollaborateInTopic(t *testing.T) {
 	collabWaitRegistered(t, api, "api-worker")
 	collabWaitRegistered(t, frontend, "frontend")
 
-	harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "api-worker sees frontend in the shared default topic", func(deadline time.Time) (bool, string) {
-		out, state := collabListAgentsPoll(t, deadline, api)
-		if state != "" {
-			return false, state
-		}
-		entry, ok := collabFindAgent(out, "frontend")
-		if !ok {
-			return false, "frontend is not listed"
-		}
-		name, alias := collabSplitAddress(entry.Address)
-		if name != "frontend" || alias != "hostB.peer" {
-			return false, fmt.Sprintf("frontend's address is %q, want frontend@hostB.peer", entry.Address)
-		}
-		if !collabSameSet(entry.SharedTopics, []string{collabTopic}) {
-			return false, fmt.Sprintf("shared topics are %v, want [%s]", entry.SharedTopics, collabTopic)
-		}
-		return true, ""
-	})
+	collabWaitVisible(t, api, "frontend", "hostB.peer", "api-worker sees frontend in the shared default topic")
+	// The receiver checks the sender against the roster it holds for the
+	// sender's Broker, which arrives independently of the roster the sender
+	// needed to resolve the receiver.
+	collabWaitVisible(t, frontend, "api-worker", "hostA.peer", "frontend sees api-worker in the shared default topic")
 
 	const request = "API /v2/users changed"
 	r := api.Call(t, "send_message", map[string]any{"to": "frontend@hostB.peer", "message": request})
@@ -127,21 +114,8 @@ func TestJourneyCollaborateInTopic(t *testing.T) {
 		})
 
 		collabJoin(t, frontend2, collabTopic)
-		harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "frontend2 appears after joining the repository topic", func(deadline time.Time) (bool, string) {
-			out, state := collabListAgentsPoll(t, deadline, api)
-			if state != "" {
-				return false, state
-			}
-			entry, ok := collabFindAgent(out, "frontend2")
-			if !ok {
-				return false, "frontend2 is not listed"
-			}
-			name, alias := collabSplitAddress(entry.Address)
-			if name != "frontend2" || alias != "hostB.peer" {
-				return false, fmt.Sprintf("frontend2's address is %q, want frontend2@hostB.peer", entry.Address)
-			}
-			return true, ""
-		})
+		collabWaitVisible(t, api, "frontend2", "hostB.peer", "frontend2 appears after joining the repository topic")
+		collabWaitVisible(t, frontend2, "api-worker", "hostA.peer", "frontend2 sees api-worker in the shared default topic")
 
 		const joined = "after joining the topic"
 		r := api.Call(t, "send_message", map[string]any{"to": "frontend2@hostB.peer", "message": joined})
@@ -207,6 +181,32 @@ func collabWaitRegistered(t *testing.T, session *harness.Session, name string) {
 		}
 		if !strings.HasPrefix(out.Self, name+"@") {
 			return false, "self_address is " + out.Self
+		}
+		return true, ""
+	})
+}
+
+// collabWaitVisible waits until observer lists the agent name at alias in the
+// shared default topic. Cross-Broker roster changes arrive asynchronously after
+// join_topic returns, so a send issued before the receiving Broker has applied
+// the sender's roster is refused not_visible.
+func collabWaitVisible(t *testing.T, observer *harness.Session, name, alias, what string) {
+	t.Helper()
+	harness.EventuallyPoll(t, harness.ListAgentsWaitBound, what, func(deadline time.Time) (bool, string) {
+		out, state := collabListAgentsPoll(t, deadline, observer)
+		if state != "" {
+			return false, state
+		}
+		entry, ok := collabFindAgent(out, name)
+		if !ok {
+			return false, name + " is not listed"
+		}
+		gotName, gotAlias := collabSplitAddress(entry.Address)
+		if gotName != name || gotAlias != alias {
+			return false, fmt.Sprintf("%s's address is %q, want %s@%s", name, entry.Address, name, alias)
+		}
+		if !collabSameSet(entry.SharedTopics, []string{collabTopic}) {
+			return false, fmt.Sprintf("shared topics are %v, want [%s]", entry.SharedTopics, collabTopic)
 		}
 		return true, ""
 	})
