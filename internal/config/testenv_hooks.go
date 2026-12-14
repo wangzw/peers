@@ -24,8 +24,32 @@ func applyTestLogSize() {
 	}
 }
 
+// applyTestAcceptFromMinPrefix reads PEERS_TEST_ACCEPT_FROM_MIN_PREFIX, a number
+// from 1 to 11, as the shortest fingerprint prefix a files.accept_from entry may
+// hold; any other value leaves 12.
+func applyTestAcceptFromMinPrefix() {
+	n, err := strconv.Atoi(os.Getenv("PEERS_TEST_ACCEPT_FROM_MIN_PREFIX"))
+	if err == nil && n >= 1 && n <= 11 {
+		acceptFromMinPrefix = n
+		return
+	}
+	acceptFromMinPrefix = 12
+}
+
+// ApplyAcceptFromMinPrefixForTest re-reads PEERS_TEST_ACCEPT_FROM_MIN_PREFIX into
+// the shortest fingerprint prefix files.accept_from may hold and returns a
+// function that restores the previous minimum. It exists only under the
+// peers_testenv tag, so a test outside this package can lower the minimum after
+// setting the variable; a release build keeps 12.
+func ApplyAcceptFromMinPrefixForTest() (restore func()) {
+	old := acceptFromMinPrefix
+	applyTestAcceptFromMinPrefix()
+	return func() { acceptFromMinPrefix = old }
+}
+
 func init() {
 	applyTestLogSize()
+	applyTestAcceptFromMinPrefix()
 	if root := os.Getenv("PEERS_TEST_RUNTIME_ROOT"); root != "" {
 		if !filepath.IsAbs(root) {
 			panic("PEERS_TEST_RUNTIME_ROOT must be absolute")
