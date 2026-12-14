@@ -83,7 +83,7 @@ type channelPair struct {
 func newChannelPair(t *testing.T, clock clock, h peerstest.Handlers) *channelPair {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "inbox")
-	return newChannelPairPolicy(t, clock, h, dir, policyAt("", 30*time.Minute, 5*time.Minute), policyAt(dir, 30*time.Minute, 5*time.Minute))
+	return newChannelPairPolicy(t, clock, h, dir, policyAt(dir, 30*time.Minute, 5*time.Minute), policyAt(dir, 30*time.Minute, 5*time.Minute))
 }
 
 // newChannelPairPolicy builds the pair over explicit policies.
@@ -870,7 +870,7 @@ func TestChannelSenderAckRule(t *testing.T) {
 func TestChannelSenderResumeCap(t *testing.T) {
 	clock := newFakeClock()
 	script := newSenderScript()
-	e, _, _, offerID := channelSenderWith(t, script, InlineMax+50_000, clock, policyAt("", 30*time.Minute, 60*time.Minute))
+	e, _, _, offerID := channelSenderWith(t, script, InlineMax+50_000, clock, policyAt(filepath.Join(t.TempDir(), "inbox"), 30*time.Minute, 60*time.Minute))
 	e.mu.Lock()
 	key := e.entries[offerID].privateKey.PublicKey().Bytes()
 	e.mu.Unlock()
@@ -1234,7 +1234,7 @@ func senderLimitHarness(t *testing.T, size int, clock clock, policy *localpb.Fil
 
 func TestChannelSenderResumeCapDoesNotOpenPastLimit(t *testing.T) {
 	clock := newFakeClock()
-	policy := policyAt("", 30*time.Minute, 60*time.Minute)
+	policy := policyAt(filepath.Join(t.TempDir(), "inbox"), 30*time.Minute, 60*time.Minute)
 	policy.StallTimeout = durationpb.New(30 * time.Minute)
 	e, offerID, opensCount := senderLimitHarness(t, InlineMax+50_000, clock, policy, codes.Unavailable)
 	for round := 0; round < 40; round++ {
@@ -1339,7 +1339,7 @@ func TestChannelSenderByteCapStopsBeforeSending(t *testing.T) {
 	clock := newFakeClock()
 	size := 5 << 20
 	// A resume window far past the rounds keeps the byte cap the only bound.
-	policy := policyAt("", 30*time.Minute, 24*time.Hour)
+	policy := policyAt(filepath.Join(t.TempDir(), "inbox"), 30*time.Minute, 24*time.Hour)
 	policy.StallTimeout = durationpb.New(30 * time.Minute)
 	path, _ := writePatternFile(t, size)
 	sink := newReportSink(8)
@@ -1575,7 +1575,7 @@ func TestChannelSenderStallAfterReady(t *testing.T) {
 	clock := newFakeClock()
 	path, _ := writePatternFile(t, InlineMax+50_000)
 	sink := newReportSink(8)
-	policy := policyAt("", 30*time.Minute, 5*time.Minute)
+	policy := policyAt(filepath.Join(t.TempDir(), "inbox"), 30*time.Minute, 5*time.Minute)
 	local := &fakeLocal{policyFn: func(*localpb.FilePolicyRequest) (*localpb.FilePolicy, error) { return policy, nil }}
 	e := NewEngine(EngineConfig{Local: func() (localpb.LocalClient, string, bool) { return local, "a", true }, clock: clock, OnEvent: sink.onEvent})
 	t.Cleanup(e.Close)
@@ -1812,7 +1812,7 @@ func TestChannelSenderStreamStatus(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			clock := newFakeClock()
-			policy := policyAt("", 30*time.Minute, 24*time.Hour)
+			policy := policyAt(filepath.Join(t.TempDir(), "inbox"), 30*time.Minute, 24*time.Hour)
 			policy.StallTimeout = durationpb.New(30 * time.Minute)
 			recvPriv, recvPub := channelKeyPair(t)
 			client := &fakeTransferClient{receiverPriv: recvPriv, receiverPub: recvPub, status: c.status, policy: policy}
@@ -2032,7 +2032,7 @@ func (s *delayedReadyStream) Recv() (*localpb.TransferDown, error) {
 
 func TestChannelSenderLateReadyReopensAndCompletes(t *testing.T) {
 	clock := newFakeClock()
-	policy := policyAt("", 30*time.Minute, 60*time.Minute)
+	policy := policyAt(filepath.Join(t.TempDir(), "inbox"), 30*time.Minute, 60*time.Minute)
 	policy.StallTimeout = durationpb.New(30 * time.Minute)
 	recvPriv, recvPub := channelKeyPair(t)
 	client := &delayedReadyClient{receiverPriv: recvPriv, receiverPub: recvPub, release: make(chan struct{}), done: make(chan struct{})}

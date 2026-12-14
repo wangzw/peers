@@ -746,7 +746,7 @@ func TestClosePublicationPastBoundSendsNothing(t *testing.T) {
 func TestContentMsgDroppedWhenTheTransferEnds(t *testing.T) {
 	clock := newFakeClock()
 	dir := filepath.Join(t.TempDir(), "inbox")
-	aPolicy := policyAt("", 30*time.Minute, 5*time.Minute)
+	aPolicy := policyAt(dir, 30*time.Minute, 5*time.Minute)
 	bPolicy := policyAt(dir, 30*time.Minute, 5*time.Minute)
 	aSink := newReportSink(4)
 	bSink := newReportSink(2)

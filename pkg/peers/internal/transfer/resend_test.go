@@ -143,8 +143,9 @@ func TestResendBackoffDoublesToCap(t *testing.T) {
 
 func TestResendStopsAtOfferLifetime(t *testing.T) {
 	clock := newFakeClock()
+	dir := filepath.Join(t.TempDir(), "inbox")
 	local := &fakeLocal{policyFn: func(*localpb.FilePolicyRequest) (*localpb.FilePolicy, error) {
-		return policyAt("", time.Minute, 5*time.Minute), nil
+		return policyAt(dir, time.Minute, 5*time.Minute), nil
 	}}
 	local.setSend(newFlakyRoute(map[string]int{"offer": 1 << 20}, nil).send)
 	sink := newReportSink(1)
@@ -246,7 +247,7 @@ func TestNoResendAfterDefiniteRefusal(t *testing.T) {
 func TestResendsKeepEachMessagesID(t *testing.T) {
 	clock := newFakeClock()
 	dir := filepath.Join(t.TempDir(), "inbox")
-	aPolicy := policyAt("", 30*time.Minute, 5*time.Minute)
+	aPolicy := policyAt(dir, 30*time.Minute, 5*time.Minute)
 	bPolicy := policyAt(dir, 30*time.Minute, 5*time.Minute)
 	aSink := newReportSink(16)
 	bSink := newReportSink(16)
@@ -329,8 +330,9 @@ func assertSameID(t *testing.T, kind string, sends []*localpb.SendRequest) {
 
 func TestContentResendStopsAtResumeWindow(t *testing.T) {
 	clock := newFakeClock()
+	dir := filepath.Join(t.TempDir(), "inbox")
 	aLocal := &fakeLocal{policyFn: func(*localpb.FilePolicyRequest) (*localpb.FilePolicy, error) {
-		return policyAt("", 30*time.Minute, 5*time.Second), nil
+		return policyAt(dir, 30*time.Minute, 5*time.Second), nil
 	}}
 	aLocal.setSend(newFlakyRoute(map[string]int{"content": 1 << 20}, nil).send)
 	sink := newReportSink(4)
