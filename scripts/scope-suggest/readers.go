@@ -76,6 +76,7 @@ var readerRules = []readerRule{
 		pattern: "test/conformance/testdata/file-transfer-sealing.json",
 		specs: []readerSpec{
 			{round: UnitRound, pkg: "./pkg/peers/internal/transfer", test: "TestSealingVectors"},
+			{round: UnitRound, pkg: "./internal/testkit/transfertest", test: "TestSealingVectors"},
 		},
 	},
 	{
