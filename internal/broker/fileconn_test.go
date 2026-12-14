@@ -1750,8 +1750,10 @@ func advanceOneRecord(t *testing.T, tb *testBroker, key offerKey, stream localpb
 }
 
 // waitArmedWithin reports whether the entry's progress clock comes to lie after
-// now within the window, which the copy sets only when a record begins its token
-// wait.
+// now within the window, which the copy sets when a record begins its token
+// wait, and the copy has armed the wait's timer at that progress. Waiting for
+// the timer too keeps the clock from advancing past the progress before the
+// timer exists, which would arm it past the progress end.
 func waitArmedWithin(tb *testBroker, key offerKey, within time.Duration) bool {
 	deadline := time.Now().Add(within)
 	for {
@@ -1765,13 +1767,37 @@ func waitArmedWithin(tb *testBroker, key offerKey, within time.Duration) bool {
 		if !ok {
 			return false
 		}
-		if progress.After(tb.clock.Now()) {
+		if progress.After(tb.clock.Now()) && tb.clock.pendingTimerAt(progress) {
 			return true
 		}
 		if !time.Now().Before(deadline) {
 			return false
 		}
 		time.Sleep(time.Millisecond)
+	}
+}
+
+// TestWaitArmedWithinRequiresArmedTimer checks that the helper does not report a
+// bandwidth wait from the progress clock alone. The copy records the wait's
+// planned end before it arms the timer, so advancing the clock in that window
+// leaves the timer armed from the advanced clock, past the progress end, and the
+// record never arrives.
+func TestWaitArmedWithinRequiresArmedTimer(t *testing.T) {
+	tb := newTransferBroker(t)
+	a := registerAgentAs(t, tb, nil, "alice")
+	b := registerAgentAs(t, tb, nil, "bob")
+	admitLocalPair(t, tb.b, a.id, b.id, a.uniqueAddress, b.uniqueAddress, transferTestOffer)
+	key := offerKey{side: localOfferSide, sender: string(a.id), offerID: transferTestOffer, dir: outgoing}
+	at := tb.clock.Now().Add(65535 * time.Second)
+	tb.b.offers.mu.Lock()
+	tb.b.offers.entries[key].lastToReceiver = at
+	tb.b.offers.mu.Unlock()
+	if waitArmedWithin(tb, key, 10*time.Millisecond) {
+		t.Fatal("waitArmedWithin reported a wait before its timer was armed")
+	}
+	tb.clock.AfterFunc(at.Sub(tb.clock.Now()), func() {})
+	if !waitArmedWithin(tb, key, 10*time.Millisecond) {
+		t.Fatal("waitArmedWithin did not report an armed wait")
 	}
 }
 

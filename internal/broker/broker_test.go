@@ -336,6 +336,19 @@ func (c *fakeClock) pendingTimers() int {
 	return n
 }
 
+// pendingTimerAt reports whether a timer that has not fired or been stopped is
+// scheduled for at.
+func (c *fakeClock) pendingTimerAt(at time.Time) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, t := range c.timers {
+		if !t.stopped && !t.fired && t.at.Equal(at) {
+			return true
+		}
+	}
+	return false
+}
+
 func (t *fakeTimer) Stop() bool {
 	c := t.clock
 	c.mu.Lock()
