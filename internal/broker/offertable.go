@@ -647,13 +647,35 @@ func validateAnswerLocked(m *localpb.FileMessage, entry *offerEntry) string {
 			return member
 		}
 	case *localpb.FileMessage_Result:
-		if entry.state != offerStateAccepted {
+		switch entry.state {
+		case offerStateAccepted:
+		case offerStateOffered:
+			if !resultEndsOffered(kind.Result) {
+				return "offer"
+			}
+		default:
 			return "offer"
 		}
 	default:
 		return "kind"
 	}
 	return ""
+}
+
+// resultEndsOffered reports whether a result's outcome may end an entry that is
+// still offered: a cancellation or expiry from either side, or the sending
+// side's failure before any content.
+func resultEndsOffered(r *localpb.FileResult) bool {
+	switch r.GetOutcome() {
+	case "cancelled", "expired":
+		return true
+	case "failed":
+		switch r.GetReason() {
+		case "connection_lost", "protocol_error", "source_changed":
+			return true
+		}
+	}
+	return false
 }
 
 // contentMatchMember names the member inline content differs from the offer on,

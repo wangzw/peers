@@ -14,6 +14,7 @@ import (
 	"google.golang.org/protobuf/types/known/durationpb"
 
 	"github.com/wangzw/peers/internal/broker/deliverpb"
+	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/link"
 	"github.com/wangzw/peers/internal/runlog"
 	"github.com/wangzw/peers/pkg/peers/envelope"
@@ -1750,6 +1751,101 @@ func TestReceiveFileDeclineLogsOnce(t *testing.T) {
 	}
 }
 
+// TestReceiveFileCancelledResultEndsOffered checks that a peer's cancellation of
+// an offer it has not been answered reaches the receiving agent, ends the entry,
+// writes no audit record and one run log line.
+func TestReceiveFileCancelledResultEndsOffered(t *testing.T) {
+	f, target, hand, audit := newFileReceiveFixture(t)
+	logs := &bytes.Buffer{}
+	f.d.deps.Offers = newOfferTable(
+		func() time.Time { return time.Now() },
+		func() time.Duration { return 5 * time.Minute },
+		func() time.Duration { return 30 * time.Minute },
+		slog.New(slog.NewJSONHandler(logs, nil)),
+		func(offerSide) string { return "direct" },
+	)
+	id := "11111111-2222-4333-8444-555555555555"
+	sender := remoteMember{Name: "sender", Ref: "222222"}
+	senderID := "222222" + strings.Repeat("0", 58)
+	if err := f.d.deps.Offers.admit(incomingPeerEntry(target, f.peer, sender, senderID, id, offerStateOffered), time.Now()); err != nil {
+		t.Fatalf("admit: %v", err)
+	}
+	cancel := resultMsg(id, "cancelled", "cancelled")
+	frame := f.fileDeliverFrame(t, sender, senderID, target, cancel, "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6c")
+	detail, err := decodeDeliverResult(f.d.handleDeliver(context.Background(), f.peer, frame))
+	if detail != nil || err != nil {
+		t.Fatalf("cancelled result = %v %v, want delivered", detail, err)
+	}
+	calls := hand.FileCalls()
+	if len(calls) != 1 {
+		t.Fatalf("the receiving agent took %d file hand-offs, want 1", len(calls))
+	}
+	if got := calls[0].Msg.File; !proto.Equal(got, cancel) {
+		t.Fatalf("the receiving agent got %v, want the cancelled result", got)
+	}
+	if len(audit.Events()) != 0 {
+		t.Fatalf("a valid cancellation wrote %d audit records", len(audit.Events()))
+	}
+	if _, ok := f.d.deps.Offers.entryFor(AgentID(target.ID), id); ok {
+		t.Fatal("the entry survived the cancelled result")
+	}
+	if got := bytes.Count(logs.Bytes(), []byte(EvFileTransferFinished)); got != 1 {
+		t.Fatalf("run log lines = %d, want 1", got)
+	}
+}
+
+// TestReceiveFileExpiredResultEndsOffered checks that a peer's expired result
+// ends an offer it has not been answered.
+func TestReceiveFileExpiredResultEndsOffered(t *testing.T) {
+	f, target, hand, audit := newFileReceiveFixture(t)
+	id := "11111111-2222-4333-8444-555555555555"
+	sender := remoteMember{Name: "sender", Ref: "222222"}
+	senderID := "222222" + strings.Repeat("0", 58)
+	if err := f.d.deps.Offers.admit(incomingPeerEntry(target, f.peer, sender, senderID, id, offerStateOffered), time.Now()); err != nil {
+		t.Fatalf("admit: %v", err)
+	}
+	expired := resultMsg(id, "expired", "expired")
+	frame := f.fileDeliverFrame(t, sender, senderID, target, expired, "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6c")
+	detail, err := decodeDeliverResult(f.d.handleDeliver(context.Background(), f.peer, frame))
+	if detail != nil || err != nil {
+		t.Fatalf("expired result = %v %v, want delivered", detail, err)
+	}
+	if calls := hand.FileCalls(); len(calls) != 1 || !proto.Equal(calls[0].Msg.File, expired) {
+		t.Fatalf("the receiving agent got %v, want the expired result", calls)
+	}
+	if len(audit.Events()) != 0 {
+		t.Fatalf("an expired result wrote %d audit records", len(audit.Events()))
+	}
+	if _, ok := f.d.deps.Offers.entryFor(AgentID(target.ID), id); ok {
+		t.Fatal("the entry survived the expired result")
+	}
+}
+
+// TestReceiveFileCompletedResultOnOfferedRefused checks that a peer's completion
+// for an offer it has not been answered is refused, audited and leaves the
+// entry.
+func TestReceiveFileCompletedResultOnOfferedRefused(t *testing.T) {
+	f, target, _, audit := newFileReceiveFixture(t)
+	id := "11111111-2222-4333-8444-555555555555"
+	sender := remoteMember{Name: "sender", Ref: "222222"}
+	senderID := "222222" + strings.Repeat("0", 58)
+	if err := f.d.deps.Offers.admit(receivePeerEntry(target, f.peer, sender, id, offerStateOffered), time.Now()); err != nil {
+		t.Fatalf("admit: %v", err)
+	}
+	frame := f.fileDeliverFrame(t, sender, senderID, target, resultMsg(id, "completed", ""), "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6c")
+	detail, _ := decodeDeliverResult(f.d.handleDeliver(context.Background(), f.peer, frame))
+	if detail == nil || detail.GetCode() != localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT {
+		t.Fatalf("completed on an offered entry = %v, want invalid_argument", detail)
+	}
+	events := audit.Events()
+	if len(events) != 1 || events[0].Event != config.EventFileTransferRefused {
+		t.Fatalf("audit events = %v, want one file_transfer_refused", events)
+	}
+	if got, ok := f.d.deps.Offers.entryFor(AgentID(target.ID), id); !ok || got.state != offerStateOffered {
+		t.Fatalf("the entry = %v %v, want offered", got, ok)
+	}
+}
+
 // TestReceiveFileDeclineUnregisterRace checks that a peer's decline whose local
 // target left the table while it was handed off ends the transfer as cancelled,
 // without restoring the entry the answer had already ended.
@@ -1842,6 +1938,31 @@ func TestReceiveFileResultUnregisterRace(t *testing.T) {
 		t.Fatalf("resend of the cancelled result = %v, want inbox_unwritable", detail)
 	}
 	wantCancelledOnce(t, logs, "result")
+}
+
+// incomingPeerEntry builds one entry of a peer's offer to a local agent.
+func incomingPeerEntry(target agentView, peer peerID, sender remoteMember, senderID, id, state string) offerEntry {
+	now := time.Now()
+	e := offerEntry{
+		key:          offerKey{side: offerSide(peer.String()), sender: sender.Name + "\x00" + senderID, offerID: id, dir: incoming},
+		local:        AgentID(target.ID),
+		localAddress: target.Address,
+		account:      "bob",
+		other:        FormatUnique(sender.Name, sender.Ref, [32]byte(peer)),
+		delivery:     "inline",
+		size:         512,
+		name:         "report.bin",
+		mediaType:    "application/octet-stream",
+		state:        state,
+		offeredAt:    now,
+		offersUntil:  now.Add(30 * time.Minute),
+		messageID:    receiveMsgID,
+	}
+	if state == offerStateAccepted {
+		e.acceptedAt = now
+		e.lastToReceiver = now
+	}
+	return e
 }
 
 // receivePeerEntry builds one entry of a peer transfer for the receive tests.
