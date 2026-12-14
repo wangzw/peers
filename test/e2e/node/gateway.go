@@ -61,6 +61,9 @@ type GatewayConfig struct {
 	CertPEM, KeyPEM []byte
 	// Header is the forwarding header's name; empty means X-Forwarded-For.
 	Header string
+	// RecordLimit bounds the recorded upstream prefix in bytes; zero or less
+	// uses gatewayRecordLimit.
+	RecordLimit int
 	// AfterResponse, when set, runs after the gateway has handed a client the
 	// whole answer and before it stops watching that client for a close. Tests
 	// use it to close the client at that point; the gateway behaves the same
@@ -116,6 +119,8 @@ type Gateway struct {
 	recBuf       []byte
 	recTotal     int64
 	recTruncated bool
+	// recordLimit bounds recBuf; zero uses gatewayRecordLimit.
+	recordLimit int
 	// logMu guards logLines, the gateway's access log: one line per client
 	// connection, request line and answer, never a header or a body.
 	logMu    sync.Mutex
@@ -159,6 +164,7 @@ func StartGateway(cfg GatewayConfig) (*Gateway, error) {
 		clients:       make(map[*gatewayClient]struct{}),
 		stalls:        make(map[string][]*gatewayClient),
 		afterResponse: cfg.AfterResponse,
+		recordLimit:   cfg.RecordLimit,
 	}
 	g.pool = newGatewayPool(g)
 	g.wg.Add(2)
@@ -376,14 +382,18 @@ func (c *recordingConn) Read(p []byte) (int, error) {
 // recordUpstream records bytes the gateway exchanged with an upstream
 // connection, in either direction, into the shared recorded prefix.
 func (g *Gateway) recordUpstream(p []byte) {
+	limit := g.recordLimit
+	if limit <= 0 {
+		limit = gatewayRecordLimit
+	}
 	g.recMu.Lock()
 	defer g.recMu.Unlock()
 	g.recTotal += int64(len(p))
-	if len(g.recBuf) >= gatewayRecordLimit {
+	if len(g.recBuf) >= limit {
 		g.recTruncated = true
 		return
 	}
-	if room := gatewayRecordLimit - len(g.recBuf); len(p) > room {
+	if room := limit - len(g.recBuf); len(p) > room {
 		g.recTruncated = true
 		p = p[:room]
 	}

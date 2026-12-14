@@ -2,13 +2,16 @@ package ctl_test
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
+	"net"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/wangzw/peers/pkg/relay/relayaddr"
+	"github.com/wangzw/peers/pkg/relay/relayproto"
 	"github.com/wangzw/peers/test/e2e/ctl"
 )
 
@@ -361,4 +364,96 @@ func waitCtlClosed(t *testing.T, client *ctl.Client, leg string) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+// TestCtlRelayClientPurpose checks that a dial's connection type reaches the
+// relay and comes back in the target's recorded dial event, and that a dial
+// without a type leaves purpose out of its request and is refused as invalid.
+func TestCtlRelayClientPurpose(t *testing.T) {
+	_, client := newTestAgent(t)
+	addr := startCtlFaultyRelayTLS(t, client)
+	target := openCtlRegister(t, client, addr, ctlTargetID)
+	dial := openCtlLeg(t, client, ctl.RelayClientOpenRequest{
+		Addr: addr, Kind: "dial", APIKey: ctlKeyB, DialID: ctlTargetID, Purpose: "file", BoundMS: 5000,
+	})
+	if dial.Answer.Kind != "joined" {
+		t.Fatalf("dial answer = %+v, want joined", dial.Answer)
+	}
+	event := waitCtlAcceptedDial(t, client, target.Leg)
+	if event.Purpose != "file" {
+		t.Fatalf("the target's recorded dial names purpose %q, want file", event.Purpose)
+	}
+
+	standInAddr, bodies := startCtlDialStandIn(t)
+	for _, tc := range []struct {
+		name      string
+		req       ctl.RelayClientOpenRequest
+		wantHave  bool
+		wantValue string
+	}{
+		{"declared file", ctl.RelayClientOpenRequest{Purpose: "file"}, true, `"file"`},
+		{"omitted type", ctl.RelayClientOpenRequest{NoPurpose: true}, false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := tc.req
+			req.Addr = standInAddr
+			req.Kind = "dial"
+			req.APIKey = ctlKeyB
+			req.DialID = ctlTargetID
+			req.BoundMS = 5000
+			opened := openCtlLeg(t, client, req)
+			if opened.Answer.Kind != "refused" || opened.Answer.Reason != string(relayproto.CodeBadRequest) {
+				t.Fatalf("answer = %+v, want refused bad_request", opened.Answer)
+			}
+			var body map[string]json.RawMessage
+			select {
+			case body = <-bodies:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the dial stand-in recorded no request")
+			}
+			raw, ok := body["purpose"]
+			if ok != tc.wantHave {
+				t.Fatalf("the dial request has purpose %t, want %t: %s", ok, tc.wantHave, body)
+			}
+			if ok && string(raw) != tc.wantValue {
+				t.Fatalf("the dial request declares purpose %s, want %s", raw, tc.wantValue)
+			}
+		})
+	}
+}
+
+// startCtlDialStandIn starts a TLS stand-in that records each dial request body
+// and refuses it as bad_request.
+func startCtlDialStandIn(t *testing.T) (string, chan map[string]json.RawMessage) {
+	t.Helper()
+	certPEM, keyPEM := faultyRelayPEM(t)
+	cert, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		t.Fatalf("parsing the stand-in certificate: %v", err)
+	}
+	listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		Certificates: []tls.Certificate{cert},
+		NextProtos:   []string{"http/1.1"},
+	})
+	if err != nil {
+		t.Fatalf("listening for the dial stand-in: %v", err)
+	}
+	bodies := make(chan map[string]json.RawMessage, 4)
+	mux := http.NewServeMux()
+	mux.HandleFunc(relayproto.PathDials, func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]json.RawMessage
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		bodies <- body
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(relayproto.ErrorBody{Error: relayproto.ErrorObject{Code: relayproto.CodeBadRequest}})
+	})
+	server := &http.Server{Handler: mux}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+	return listener.Addr().(*net.TCPAddr).String(), bodies
 }

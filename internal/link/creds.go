@@ -82,7 +82,7 @@ func (c serverCreds) ServerHandshake(raw net.Conn) (net.Conn, credentials.AuthIn
 	if tracked != nil && c.known != nil && c.known(id.fp) {
 		tracked.promoteKnown(id.fp)
 	}
-	return tc, serverAuthInfo{
+	return recordConnection(tc), serverAuthInfo{
 		CommonAuthInfo: credentials.CommonAuthInfo{SecurityLevel: credentials.PrivacyAndIntegrity},
 		id:             id,
 		tracked:        tracked,

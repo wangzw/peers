@@ -76,6 +76,11 @@ type RelayClientOpenSpec struct {
 	ClaimedID string
 	// DialID is the rendezvous id a Dial names.
 	DialID string
+	// Purpose is the connection type a Dial declares; empty declares "link".
+	Purpose string
+	// NoPurpose leaves purpose out of a Dial's request, which the relay refuses
+	// as invalid.
+	NoPurpose bool
 	// AcceptID is the dial id an Accept or Decline answers.
 	AcceptID string
 	// DeclineReason is the reason a Decline states; empty states busy.
@@ -167,6 +172,8 @@ type RelayClientEvent struct {
 	At time.Time
 	// DialID and DialerTag are the ids a "dial" carries.
 	DialID, DialerTag string
+	// Purpose is the connection type a "dial" declares.
+	Purpose string
 	// Code is the code a "key_invalid" carries.
 	Code string
 	// Reason is the reason a "dial_cancelled" or "closing" carries.
@@ -1209,7 +1216,7 @@ func (l *relayClientLeg) readRegistrationStream(conn net.Conn, resp *http.Respon
 		case relayproto.Heartbeat:
 			l.recordEvent(&RelayClientEvent{Kind: ev.EventName(), At: time.Now()})
 		case relayproto.Dial:
-			dial := &RelayClientEvent{Kind: ev.EventName(), At: time.Now(), DialID: ev.DialID, DialerTag: ev.DialerTag}
+			dial := &RelayClientEvent{Kind: ev.EventName(), At: time.Now(), DialID: ev.DialID, DialerTag: ev.DialerTag, Purpose: string(ev.Purpose)}
 			if l.spec.AutoAccept {
 				dial.pending = true
 				l.recordEvent(dial)
@@ -1347,11 +1354,15 @@ func (l *relayClientLeg) serveDial(ctx context.Context) {
 		dialID    string
 	)
 	if l.spec.Kind == "dial" {
-		payload, merr := json.Marshal(relayproto.DialRequest{RendezvousID: l.spec.DialID, Purpose: relayproto.PurposeLink})
-		if merr != nil {
-			l.deliver(RelayClientAnswer{Kind: "answered", At: time.Now()})
-			l.finish()
-			return
+		purpose := l.spec.Purpose
+		if purpose == "" {
+			purpose = string(relayproto.PurposeLink)
+		}
+		var payload []byte
+		if l.spec.NoPurpose {
+			payload, _ = json.Marshal(map[string]string{"rendezvous_id": l.spec.DialID})
+		} else {
+			payload, _ = json.Marshal(relayproto.DialRequest{RendezvousID: l.spec.DialID, Purpose: relayproto.Purpose(purpose)})
 		}
 		x, resp, err = l.exchange(ctx, l.spec.Addr, http.MethodPost, relayproto.PathDials, l.spec.APIKey, nil, payload)
 		if err != nil {
@@ -1898,6 +1909,7 @@ func (l *relayClientLeg) eventsResult() RelayClientEventsResult {
 			At:        event.At,
 			DialID:    event.DialID,
 			DialerTag: event.DialerTag,
+			Purpose:   event.Purpose,
 			Code:      event.Code,
 			Reason:    event.Reason,
 			Limit:     event.Limit,

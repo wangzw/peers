@@ -781,6 +781,18 @@ func TestGatewayUpstreamRecordingLimit(t *testing.T) {
 	if got := gw.UpstreamBytes(); got <= gatewayRecordLimit {
 		t.Fatalf("UpstreamBytes = %d, want more than the %d-byte limit", got, gatewayRecordLimit)
 	}
+
+	// A configured limit replaces the default.
+	const custom = 2 * gatewayRecordLimit
+	larger := &Gateway{recordLimit: custom}
+	larger.recordUpstream(bytes.Repeat([]byte("x"), custom))
+	if larger.UpstreamTruncated() {
+		t.Fatal("a configured limit truncated at the default limit")
+	}
+	larger.recordUpstream([]byte("y"))
+	if !larger.UpstreamTruncated() {
+		t.Fatal("a configured limit did not truncate at its own bound")
+	}
 }
 
 func TestGatewayRequestLinesBound(t *testing.T) {

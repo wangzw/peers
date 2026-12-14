@@ -100,6 +100,9 @@ type RelayNodeSpec struct {
 	// Leaf, when non-nil, is the certificate the gateway presents instead of
 	// one issued by Cluster.CA. It is refused in self-signed mode.
 	Leaf *node.Leaf
+	// GatewayRecordLimit bounds the test gateway's recorded upstream prefix in
+	// bytes; zero uses the gateway's default.
+	GatewayRecordLimit int
 	// Env adds variables to the relay's environment, on top of the node's base
 	// environment.
 	Env map[string]string
@@ -198,13 +201,19 @@ func (c *Cluster) StartRelayNode(t testing.TB, nodeName string, spec RelayNodeSp
 			}
 			leaf = &issued
 		}
-		r.gateway = c.StartTestGateway(t, nodeName, "relay", TestGatewaySpec{
-			Listen:   listen,
-			Upstream: relayGatewayUpstream,
-			Leaf:     leaf,
-		})
+		r.gateway = c.StartTestGateway(t, nodeName, "relay", relayGatewaySpec(listen, leaf, spec.GatewayRecordLimit))
 	}
 	return r
+}
+
+// relayGatewaySpec builds the test gateway spec for a relay node.
+func relayGatewaySpec(listen string, leaf *node.Leaf, recordLimit int) TestGatewaySpec {
+	return TestGatewaySpec{
+		Listen:      listen,
+		Upstream:    relayGatewayUpstream,
+		Leaf:        leaf,
+		RecordLimit: recordLimit,
+	}
 }
 
 // relayModeOfTopology returns the relay mode a topology runs its relay nodes

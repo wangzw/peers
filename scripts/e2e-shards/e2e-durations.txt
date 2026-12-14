@@ -307,12 +307,14 @@ github.com/wangzw/peers/test/e2e/ctl TestCtlForward 0.01
 github.com/wangzw/peers/test/e2e/ctl TestCtlForwardAgentClose 0.00
 github.com/wangzw/peers/test/e2e/ctl TestCtlGatewayAgentClose 0.01
 github.com/wangzw/peers/test/e2e/ctl TestCtlGatewayFaults 0.58
+github.com/wangzw/peers/test/e2e/ctl TestCtlGatewayRecordLimit 0.02
 github.com/wangzw/peers/test/e2e/ctl TestCtlGatewayRequestUpstreams 0.01
 github.com/wangzw/peers/test/e2e/ctl TestCtlGatewayRoundTripAndIDs 0.01
 github.com/wangzw/peers/test/e2e/ctl TestCtlGatewayUpstreamRecordingLimit 0.10
 github.com/wangzw/peers/test/e2e/ctl TestCtlMCPStackRoundTrip 0.05
 github.com/wangzw/peers/test/e2e/ctl TestCtlRelayClient 1.15
 github.com/wangzw/peers/test/e2e/ctl TestCtlRelayClientOperations 0.88
+github.com/wangzw/peers/test/e2e/ctl TestCtlRelayClientPurpose 0.03
 github.com/wangzw/peers/test/e2e/ctl TestCtlRelayDialer 0.10
 github.com/wangzw/peers/test/e2e/ctl TestCtlRelayProbe 0.09
 github.com/wangzw/peers/test/e2e/ctl TestCtlRelayProbeTrustSelfSignedNamesHost 0.07
@@ -430,6 +432,7 @@ github.com/wangzw/peers/test/e2e/harness TestForwardLookupUnknownIDFails 0.01
 github.com/wangzw/peers/test/e2e/harness TestForwardStopAfterDownSkipsTheControlCall 0.01
 github.com/wangzw/peers/test/e2e/harness TestFreeAddrIsLoopback 0.12
 github.com/wangzw/peers/test/e2e/harness TestGatewayAddr 0.00
+github.com/wangzw/peers/test/e2e/harness TestGatewayStartRequestCarriesRecordLimit 0.01
 github.com/wangzw/peers/test/e2e/harness TestHarnessImportsNoRelayEngine 0.00
 github.com/wangzw/peers/test/e2e/harness TestHooklessNodes 0.00
 github.com/wangzw/peers/test/e2e/harness TestHostImageOverrideClearsDialProxyForRelease 0.00
@@ -482,6 +485,7 @@ github.com/wangzw/peers/test/e2e/harness TestReadProcStateDir 0.00
 github.com/wangzw/peers/test/e2e/harness TestReadProcStateDirWithoutTask 0.00
 github.com/wangzw/peers/test/e2e/harness TestRedactSecretsRemovesPairingKeysAndSecretAssignments 0.00
 github.com/wangzw/peers/test/e2e/harness TestRedactSecretsRemovesRelayAPIKeys 0.00
+github.com/wangzw/peers/test/e2e/harness TestRelayClientOpenRequestCarriesPurpose 0.01
 github.com/wangzw/peers/test/e2e/harness TestRelayComposeNodesShareTheFlatNetwork 0.00
 github.com/wangzw/peers/test/e2e/harness TestRelayComposeProfilesSelectTheTopoRelayNodes 0.00
 github.com/wangzw/peers/test/e2e/harness TestRelayEntriesYAMLTwoEntries 0.00
@@ -799,6 +803,7 @@ github.com/wangzw/peers/test/e2e/node TestRelayClientDataFrames 0.07
 github.com/wangzw/peers/test/e2e/node TestRelayClientDataOperationsNeedDataConnection 0.02
 github.com/wangzw/peers/test/e2e/node TestRelayClientDecline 0.03
 github.com/wangzw/peers/test/e2e/node TestRelayClientDialBodyReadErrorIsClosed 0.01
+github.com/wangzw/peers/test/e2e/node TestRelayClientDialPurpose 0.10
 github.com/wangzw/peers/test/e2e/node TestRelayClientDialWithoutDataAndConnect 0.05
 github.com/wangzw/peers/test/e2e/node TestRelayClientDialsThroughAgentDialPath 0.00
 github.com/wangzw/peers/test/e2e/node TestRelayClientEndlessFragmentsReportClose 0.01

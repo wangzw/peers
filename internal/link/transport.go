@@ -163,7 +163,7 @@ func (l *Link) newGRPCClientConn(tc *tls.Conn, id peerIdentity, address string) 
 		if !used.CompareAndSwap(false, true) {
 			return nil, errors.New("the transport was already used")
 		}
-		return tc, nil
+		return recordConnection(tc), nil
 	}
 	return grpc.NewClient("passthrough:///"+address,
 		grpc.WithContextDialer(dial),

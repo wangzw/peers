@@ -906,6 +906,8 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 			ALPN:               req.ALPN,
 			ClaimedID:          req.ClaimedID,
 			DialID:             req.DialID,
+			Purpose:            req.Purpose,
+			NoPurpose:          req.NoPurpose,
 			AcceptID:           req.AcceptID,
 			DeclineReason:      req.DeclineReason,
 			NoData:             req.NoData,
@@ -1181,11 +1183,12 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 			return nil, err
 		}
 		addr, err := h.agent.StartGateway(req.ID, node.GatewayConfig{
-			Listen:   req.Listen,
-			Upstream: req.Upstream,
-			CertPEM:  req.CertPEM,
-			KeyPEM:   req.KeyPEM,
-			Header:   req.Header,
+			Listen:      req.Listen,
+			Upstream:    req.Upstream,
+			CertPEM:     req.CertPEM,
+			KeyPEM:      req.KeyPEM,
+			Header:      req.Header,
+			RecordLimit: req.RecordLimit,
 		})
 		if err != nil {
 			return nil, err
@@ -1549,6 +1552,7 @@ func relayClientEventsResult(result node.RelayClientEventsResult) RelayClientEve
 			At:        event.At,
 			DialID:    event.DialID,
 			DialerTag: event.DialerTag,
+			Purpose:   event.Purpose,
 			Code:      event.Code,
 			Reason:    event.Reason,
 			Limit:     event.Limit,

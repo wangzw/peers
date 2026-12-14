@@ -493,3 +493,46 @@ func TestCtlGatewayUpstreamRecordingLimit(t *testing.T) {
 		t.Fatal("the gateway upstream recording reports no truncation after a 2 MiB answer, want truncation")
 	}
 }
+
+// TestCtlGatewayRecordLimit checks that a gateway started with RecordLimit
+// truncates its upstream recording at that bound rather than the default.
+func TestCtlGatewayRecordLimit(t *testing.T) {
+	_, client := newTestAgent(t)
+	ctx := t.Context()
+	_, certPEM, keyPEM, tlsCfg := ctlGatewayAuthority(t)
+	const limit = 4096
+	early := strings.Repeat("a", 3000) + "EARLY-MARKER"
+	late := strings.Repeat("b", 3000) + "LATE-MARKER"
+	body := early + late
+	up := ctlGatewayStartUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, body)
+	})
+	res, err := client.GatewayStart(ctx, ctl.GatewayStartRequest{
+		ID:          "g",
+		Listen:      "127.0.0.1:0",
+		Upstream:    up.Listener.Addr().String(),
+		CertPEM:     certPEM,
+		KeyPEM:      keyPEM,
+		RecordLimit: limit,
+	})
+	if err != nil {
+		t.Fatalf("starting the gateway with a record limit: %v", err)
+	}
+	conn, br := ctlGatewayDial(t, res.Addr, tlsCfg)
+	if _, got := ctlGatewayRequest(t, conn, br, "GET", "/limit", nil); len(got) != len(body) {
+		t.Fatalf("body = %d bytes, want the whole %d-byte answer", len(got), len(body))
+	}
+	scan, err := client.GatewayUpstream(ctx, ctl.GatewayUpstreamRequest{ID: "g", Needles: []string{"EARLY-MARKER", "LATE-MARKER"}})
+	if err != nil {
+		t.Fatalf("scanning the gateway upstream: %v", err)
+	}
+	if !scan.Truncated {
+		t.Fatal("the gateway upstream recording reports no truncation, want truncation at the configured limit")
+	}
+	if len(scan.Found) != 2 || !scan.Found[0] || scan.Found[1] {
+		t.Fatalf("Found = %v, want the early marker recorded and the late marker past the limit", scan.Found)
+	}
+	if scan.Bytes <= limit {
+		t.Fatalf("Bytes = %d, want more than the %d-byte limit", scan.Bytes, limit)
+	}
+}

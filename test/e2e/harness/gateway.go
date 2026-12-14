@@ -23,6 +23,9 @@ type TestGatewaySpec struct {
 	// Leaf, when non-nil, is the certificate the gateway presents instead of one
 	// issued by Cluster.CA.
 	Leaf *node.Leaf
+	// RecordLimit bounds the recorded upstream prefix in bytes; zero uses the
+	// gateway's default.
+	RecordLimit int
 }
 
 // TestGatewayMatch selects a gateway's open connections; an empty field matches
@@ -49,11 +52,24 @@ type testGatewayKey struct {
 	id   string
 }
 
+// testGatewayStartRequest builds the control request starting a test gateway.
+func testGatewayStartRequest(id string, spec TestGatewaySpec, leaf node.Leaf) ctl.GatewayStartRequest {
+	return ctl.GatewayStartRequest{
+		ID:          id,
+		Listen:      spec.Listen,
+		Upstream:    spec.Upstream,
+		CertPEM:     leaf.CertPEM,
+		KeyPEM:      leaf.KeyPEM,
+		Header:      spec.Header,
+		RecordLimit: spec.RecordLimit,
+	}
+}
+
 // StartTestGateway starts a test gateway on node under id and stops it when the
 // test ends.
 func (c *Cluster) StartTestGateway(t testing.TB, nodeName, id string, spec TestGatewaySpec) *TestGateway {
 	t.Helper()
-	leaf := node.Leaf{}
+	var leaf node.Leaf
 	if spec.Leaf != nil {
 		leaf = *spec.Leaf
 	} else {
@@ -64,14 +80,7 @@ func (c *Cluster) StartTestGateway(t testing.TB, nodeName, id string, spec TestG
 		}
 		leaf = issued
 	}
-	res, err := c.control(nodeName).GatewayStart(context.Background(), ctl.GatewayStartRequest{
-		ID:       id,
-		Listen:   spec.Listen,
-		Upstream: spec.Upstream,
-		CertPEM:  leaf.CertPEM,
-		KeyPEM:   leaf.KeyPEM,
-		Header:   spec.Header,
-	})
+	res, err := c.control(nodeName).GatewayStart(context.Background(), testGatewayStartRequest(id, spec, leaf))
 	if err != nil {
 		t.Fatalf("harness: node %s: starting test gateway %q: %v", nodeName, id, err)
 		return nil

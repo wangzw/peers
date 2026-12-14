@@ -54,6 +54,10 @@ type RelayClientLegSpec struct {
 	ClaimedID string
 	// DialID is the rendezvous id a Dial names.
 	DialID string
+	// Purpose is the connection type a Dial declares; empty declares "link".
+	Purpose string
+	// NoPurpose leaves purpose out of a Dial's request.
+	NoPurpose bool
 	// AcceptID is the dial id an Accept or Decline answers.
 	AcceptID string
 	// DeclineReason is the reason a Decline states; empty states busy.
@@ -139,6 +143,8 @@ type RelayClientEvent struct {
 	At time.Time
 	// DialID and DialerTag are the ids a "dial" carries.
 	DialID, DialerTag string
+	// Purpose is the connection type a "dial" declares.
+	Purpose string
 	// Code is the code a "key_invalid" carries.
 	Code string
 	// Reason is the reason a "dial_cancelled" or "closing" carries.
@@ -210,16 +216,9 @@ func (c *Cluster) RelayClientIdentity(t testing.TB, node, name string) string {
 	return res.Fingerprint
 }
 
-// RelayClientOpen opens one leg on node and returns its first answer.
-func (c *Cluster) RelayClientOpen(t testing.TB, node string, spec RelayClientLegSpec) RelayClientLeg {
-	t.Helper()
-	bound := spec.Bound
-	if bound <= 0 {
-		bound = 15 * time.Second
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), bound+relayClientAnswerMargin)
-	defer cancel()
-	res, err := c.control(node).RelayClientOpen(ctx, ctl.RelayClientOpenRequest{
+// relayClientOpenRequest builds the control request for one leg.
+func relayClientOpenRequest(spec RelayClientLegSpec) ctl.RelayClientOpenRequest {
+	return ctl.RelayClientOpenRequest{
 		Identity:           spec.Identity,
 		Addr:               spec.Addr,
 		Kind:               spec.Kind,
@@ -227,6 +226,8 @@ func (c *Cluster) RelayClientOpen(t testing.TB, node string, spec RelayClientLeg
 		ALPN:               spec.ALPN,
 		ClaimedID:          spec.ClaimedID,
 		DialID:             spec.DialID,
+		Purpose:            spec.Purpose,
+		NoPurpose:          spec.NoPurpose,
 		AcceptID:           spec.AcceptID,
 		DeclineReason:      spec.DeclineReason,
 		NoData:             spec.NoData,
@@ -240,7 +241,19 @@ func (c *Cluster) RelayClientOpen(t testing.TB, node string, spec RelayClientLeg
 		KeepaliveMS:        spec.Keepalive.Milliseconds(),
 		BoundMS:            spec.Bound.Milliseconds(),
 		Request:            relayClientRequest(spec.Request),
-	})
+	}
+}
+
+// RelayClientOpen opens one leg on node and returns its first answer.
+func (c *Cluster) RelayClientOpen(t testing.TB, node string, spec RelayClientLegSpec) RelayClientLeg {
+	t.Helper()
+	bound := spec.Bound
+	if bound <= 0 {
+		bound = 15 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), bound+relayClientAnswerMargin)
+	defer cancel()
+	res, err := c.control(node).RelayClientOpen(ctx, relayClientOpenRequest(spec))
 	if err != nil {
 		t.Fatalf("harness: node %s: opening relay client leg to %s: %v", node, spec.Addr, err)
 		return RelayClientLeg{}
@@ -284,6 +297,7 @@ func (c *Cluster) RelayClientEvents(t testing.TB, node, leg string) RelayClientE
 			At:        event.At,
 			DialID:    event.DialID,
 			DialerTag: event.DialerTag,
+			Purpose:   event.Purpose,
 			Code:      event.Code,
 			Reason:    event.Reason,
 			Limit:     event.Limit,

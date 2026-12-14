@@ -539,3 +539,20 @@ func TestTestGatewayLookupAfterStopFails(t *testing.T) {
 		t.Fatalf("child output = %q, want the missing-gateway message", output)
 	}
 }
+
+// TestGatewayStartRequestCarriesRecordLimit checks that a relay node's gateway
+// record limit and a test gateway spec's RecordLimit reach the control
+// request, and that an unset limit stays zero.
+func TestGatewayStartRequestCarriesRecordLimit(t *testing.T) {
+	spec := relayGatewaySpec(":0", &node.Leaf{}, 4096)
+	if spec.RecordLimit != 4096 || spec.Upstream != relayGatewayUpstream || spec.Listen != ":0" {
+		t.Fatalf("relay gateway spec = %+v, want RecordLimit 4096", spec)
+	}
+	req := testGatewayStartRequest("relay", spec, node.Leaf{CertPEM: []byte("c"), KeyPEM: []byte("k")})
+	if req.RecordLimit != 4096 || req.ID != "relay" || string(req.CertPEM) != "c" || string(req.KeyPEM) != "k" {
+		t.Fatalf("gateway start request = %+v, want RecordLimit 4096 and the leaf carried", req)
+	}
+	if got := testGatewayStartRequest("g", TestGatewaySpec{}, node.Leaf{}).RecordLimit; got != 0 {
+		t.Fatalf("RecordLimit = %d for an unset spec, want 0", got)
+	}
+}

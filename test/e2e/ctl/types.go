@@ -1108,6 +1108,10 @@ type RelayClientOpenRequest struct {
 	ClaimedID string `json:"claimed_id,omitempty"`
 	// DialID is the rendezvous id a Dial names.
 	DialID string `json:"dial_id,omitempty"`
+	// Purpose is the connection type a Dial declares; empty declares "link".
+	Purpose string `json:"purpose,omitempty"`
+	// NoPurpose leaves purpose out of a Dial's request.
+	NoPurpose bool `json:"no_purpose,omitempty"`
 	// AcceptID is the dial id an Accept or Decline answers.
 	AcceptID string `json:"accept_id,omitempty"`
 	// DeclineReason is the reason a Decline states; empty states busy.
@@ -1203,6 +1207,8 @@ type RelayClientEvent struct {
 	// DialID and DialerTag are the ids a "dial" carries.
 	DialID    string `json:"dial_id,omitempty"`
 	DialerTag string `json:"dialer_tag,omitempty"`
+	// Purpose is the connection type a "dial" declares.
+	Purpose string `json:"purpose,omitempty"`
 	// Code is the code a "key_invalid" carries.
 	Code string `json:"code,omitempty"`
 	// Reason is the reason a "dial_cancelled" or "closing" carries.
@@ -1507,6 +1513,9 @@ type GatewayStartRequest struct {
 	KeyPEM  []byte `json:"key_pem"`
 	// Header is the forwarding header's name; empty means X-Forwarded-For.
 	Header string `json:"header,omitempty"`
+	// RecordLimit bounds the recorded upstream prefix in bytes; zero uses the
+	// gateway's default.
+	RecordLimit int `json:"record_limit,omitempty"`
 }
 
 // GatewayUpstreamRequest asks a test gateway to scan what it wrote to its

@@ -2540,3 +2540,172 @@ func TestRelayClientFloodReportsWriteFailureOnOpenLeg(t *testing.T) {
 		t.Fatal("node: a flood whose writes failed on an open leg reported no error")
 	}
 }
+
+// TestRelayClientDialPurpose checks that a dial's declared connection type
+// reaches the target's recorded dial notification, that an omitted type is
+// refused as invalid without notifying the target, and that a dial declaring
+// no type sends "link".
+func TestRelayClientDialPurpose(t *testing.T) {
+	relay := startRelayClientTestRelay(t)
+	agent := newRelayAgent(t)
+	fingerprint, err := agent.RelayClientIdentity("purpose-target")
+	if err != nil {
+		t.Fatalf("node: creating the identity: %v", err)
+	}
+	targetID := relayClientRendezvousID(t, fingerprint, relay.Addr())
+	registration, err := agent.RelayClientOpen(RelayClientOpenSpec{
+		Identity:   "purpose-target",
+		Addr:       relay.Addr(),
+		Kind:       "register",
+		APIKey:     relayClientTestAPIKey,
+		AutoAccept: true,
+		Bound:      5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("node: opening the registration leg: %v", err)
+	}
+	defer func() { _ = agent.RelayClientClose(registration.Leg) }()
+
+	for _, test := range []struct {
+		name    string
+		purpose string
+		want    string
+	}{
+		{"a declared file connection", string(relayproto.PurposeFile), "file"},
+		{"no declared type", "", "link"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			before := len(relayClientDialEvents(t, agent, registration.Leg))
+			dial, err := agent.RelayClientOpen(RelayClientOpenSpec{
+				Addr:    relay.Addr(),
+				Kind:    "dial",
+				APIKey:  relayClientTestAPIKey,
+				DialID:  targetID,
+				Purpose: test.purpose,
+				Bound:   5 * time.Second,
+			})
+			if err != nil {
+				t.Fatalf("node: opening the dial leg: %v", err)
+			}
+			defer func() { _ = agent.RelayClientClose(dial.Leg) }()
+			if dial.Answer.Kind != "joined" {
+				t.Fatalf("node: dial answer = %+v, want joined", dial.Answer)
+			}
+			event := waitRelayClientDialID(t, agent, registration.Leg, dial.Answer.DialID)
+			if event.Purpose != test.want {
+				t.Fatalf("node: the target's recorded dial names purpose %q, want %q", event.Purpose, test.want)
+			}
+			if got := len(relayClientDialEvents(t, agent, registration.Leg)); got != before+1 {
+				t.Fatalf("node: the target recorded %d dial events, want %d", got, before+1)
+			}
+		})
+	}
+
+	t.Run("a request without a type leaves purpose out", func(t *testing.T) {
+		addr, bodies := startRelayClientDialStandIn(t)
+		for _, test := range []struct {
+			name     string
+			spec     RelayClientOpenSpec
+			wantType string
+			wantHave bool
+		}{
+			{"declared file", RelayClientOpenSpec{Purpose: string(relayproto.PurposeFile)}, "file", true},
+			{"omitted", RelayClientOpenSpec{NoPurpose: true}, "", false},
+		} {
+			test.spec.Addr = addr
+			test.spec.Kind = "dial"
+			test.spec.APIKey = relayClientTestAPIKey
+			test.spec.DialID = strings.Repeat("q", relayaddr.IDLength)
+			test.spec.Bound = 5 * time.Second
+			dial, err := agent.RelayClientOpen(test.spec)
+			if err != nil {
+				t.Fatalf("node: opening the %s dial leg: %v", test.name, err)
+			}
+			if dial.Answer.Kind != "refused" || dial.Answer.Reason != string(relayproto.CodeBadRequest) {
+				t.Fatalf("node: the %s dial answered %+v, want refused bad_request", test.name, dial.Answer)
+			}
+			var body map[string]json.RawMessage
+			select {
+			case body = <-bodies:
+			case <-time.After(5 * time.Second):
+				t.Fatalf("node: the stand-in recorded no %s dial request", test.name)
+			}
+			raw, ok := body["purpose"]
+			if ok != test.wantHave {
+				t.Fatalf("node: the %s dial body has purpose %t, want %t: %s", test.name, ok, test.wantHave, body)
+			}
+			if ok && string(raw) != `"`+test.wantType+`"` {
+				t.Fatalf("node: the %s dial declares purpose %s, want %q", test.name, raw, test.wantType)
+			}
+		}
+	})
+}
+
+// startRelayClientDialStandIn starts a TLS stand-in that records each dial
+// request body and refuses it as bad_request.
+func startRelayClientDialStandIn(t *testing.T) (string, chan map[string]json.RawMessage) {
+	t.Helper()
+	cert, err := NewSelfSignedCert()
+	if err != nil {
+		t.Fatalf("node: NewSelfSignedCert: %v", err)
+	}
+	listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		Certificates: []tls.Certificate{cert},
+		NextProtos:   []string{"http/1.1"},
+	})
+	if err != nil {
+		t.Fatalf("node: listening for the dial stand-in: %v", err)
+	}
+	bodies := make(chan map[string]json.RawMessage, 4)
+	mux := http.NewServeMux()
+	mux.HandleFunc(relayproto.PathDials, func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]json.RawMessage
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		bodies <- body
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(relayproto.ErrorBody{Error: relayproto.ErrorObject{Code: relayproto.CodeBadRequest}})
+	})
+	server := &http.Server{Handler: mux}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+	return listener.Addr().String(), bodies
+}
+
+// waitRelayClientDialID waits for the dial event a registration leg recorded
+// for dialID.
+func waitRelayClientDialID(t *testing.T, agent *Agent, leg, dialID string) RelayClientEvent {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		for _, event := range relayClientDialEvents(t, agent, leg) {
+			if event.DialID == dialID {
+				return event
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("node: the target recorded no dial event for %s", dialID)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// relayClientDialEvents returns the dial events a registration leg recorded.
+func relayClientDialEvents(t *testing.T, agent *Agent, leg string) []RelayClientEvent {
+	t.Helper()
+	events, err := agent.RelayClientEvents(leg)
+	if err != nil {
+		t.Fatalf("node: reading the registration leg's events: %v", err)
+	}
+	var dials []RelayClientEvent
+	for _, event := range events.Events {
+		if event.Kind == "dial" {
+			dials = append(dials, event)
+		}
+	}
+	return dials
+}
