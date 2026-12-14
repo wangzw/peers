@@ -578,6 +578,48 @@ func TestAcceptFromRecoversAfterUnreadableRead(t *testing.T) {
 	}
 }
 
+// TestAcceptFromRecoversToAnEmptyList checks that a configuration that becomes
+// readable again holding no entries re-applies that empty list and clears the
+// failure state. The failed read cleared applied, and sameStringList([], nil) is
+// true, so only resetLocked's clearing of haveApplied makes the empty recovery
+// differ from the cleared value and forces the apply; without it the policy keeps
+// its failure state.
+func TestAcceptFromRecoversToAnEmptyList(t *testing.T) {
+	f := newAcceptFromFixture(t)
+	f.useCurrent = true
+	f.currentList = []string{"*"}
+	policy := f.policy()
+	if !policy.loadCurrent() {
+		t.Fatal("the loaded configuration was reported unloaded")
+	}
+	if !policy.allows([32]byte{1}, "sender") {
+		t.Fatal("the loaded list did not admit a sender")
+	}
+
+	f.currentErr = errors.New("unreadable")
+	policy.loadCurrent()
+	policy.mu.Lock()
+	failed := policy.failed
+	policy.mu.Unlock()
+	if !failed {
+		t.Fatal("an unreadable configuration did not enter the failure state")
+	}
+
+	// The configuration is readable again and holds an empty list. A decision
+	// re-applies the empty list and clears the failure state.
+	f.currentErr = nil
+	f.currentList = nil
+	if policy.allows([32]byte{1}, "sender") {
+		t.Error("an empty list admitted a sender")
+	}
+	policy.mu.Lock()
+	failed = policy.failed
+	policy.mu.Unlock()
+	if failed {
+		t.Error("the failure state was not cleared after the recovery")
+	}
+}
+
 // TestAcceptFromLoadLogs checks one Warn per unresolved entry and one Info per
 // resolved entry, with the position in the list.
 func TestAcceptFromLoadLogs(t *testing.T) {
