@@ -69,7 +69,10 @@ func (e *Engine) runDirectSend(ent *entry) {
 	var msg *localpb.DirectCopySource
 	var fd = -1
 	ent.opMu.Lock()
-	if src != nil && ent.source == src {
+	e.mu.Lock()
+	live := src != nil && ent.source == src
+	e.mu.Unlock()
+	if live {
 		msg, fd, err = src.directSourceMessage(offerID, token)
 	} else {
 		err = errors.New("direct copy: the source is closed")
