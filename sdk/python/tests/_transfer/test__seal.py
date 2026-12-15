@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from array import array
 from pathlib import Path
 from typing import Any
 
@@ -387,6 +388,27 @@ def test_an_invalid_offer_id_or_nonce_is_refused() -> None:
     with pytest.raises(_seal.SealError) as short_ready:
         _seal.derive_key(b"k" * 32, OFFER_ID, START_NONCE, b"short", SENDER)
     assert short_ready.value.reason == "protocol_error"
+
+
+def test_a_nonce_is_normalized_before_its_length_is_checked() -> None:
+    wide = memoryview(array("H", range(16)))
+    for start, ready in ((wide, READY_NONCE), (START_NONCE, wide)):
+        with pytest.raises(_seal.SealError) as raised:
+            _seal.derive_key(b"k" * 32, OFFER_ID, start, ready, SENDER)
+        assert raised.value.reason == "protocol_error"
+
+    narrow = memoryview(array("H", range(8)))
+    for start, ready in ((narrow, READY_NONCE), (START_NONCE, narrow)):
+        normalized_start = bytes(start) if start is narrow else start
+        normalized_ready = bytes(ready) if ready is narrow else ready
+        expected = _seal.derive_key(
+            b"k" * 32, OFFER_ID, normalized_start, normalized_ready, SENDER
+        )
+        assert _seal.derive_key(b"k" * 32, OFFER_ID, start, ready, SENDER) == expected
+
+    bad: Any = [0] * 16
+    with pytest.raises(TypeError):
+        _seal.derive_key(b"k" * 32, OFFER_ID, bad, READY_NONCE, SENDER)
 
 
 def test_a_record_that_is_not_sealed_is_refused() -> None:

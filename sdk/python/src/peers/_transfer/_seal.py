@@ -124,9 +124,11 @@ def _offer_bytes(offer_id: str) -> bytes:
     return uuid.UUID(offer_id).bytes
 
 
-def _check_nonce(name: str, nonce: _BytesLike) -> None:
-    if len(nonce) != NONCE_BYTES:
+def _check_nonce(name: str, nonce: _BytesLike) -> bytes:
+    raw = _to_bytes(nonce, name)
+    if len(raw) != NONCE_BYTES:
         raise SealError("protocol_error", f"{name} is not 16 bytes")
+    return raw
 
 
 def _hkdf_sha256(
@@ -161,10 +163,10 @@ def derive_key(
     direction: int,
 ) -> bytes:
     """Derive one direction's 32-byte key for one connection."""
-    _check_nonce("the Start nonce", start_nonce)
-    _check_nonce("the Ready nonce", ready_nonce)
+    start = _check_nonce("the Start nonce", start_nonce)
+    ready = _check_nonce("the Ready nonce", ready_nonce)
     offer = _offer_bytes(offer_id)
-    salt = offer + bytes(start_nonce) + bytes(ready_nonce)
+    salt = offer + start + ready
     info = _INFO_PREFIX + bytes([direction])
     return _hkdf_sha256(secret, salt, info, KEY_BYTES)
 
