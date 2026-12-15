@@ -1445,6 +1445,60 @@ describe("the direct-copy socket primitives", () => {
       }
     },
   );
+
+  it(
+    "clears the descriptor-seen state when a slot is reused",
+    { timeout: 10_000 },
+    async () => {
+      const io = nativeDirectFunctions;
+      if (io === undefined || io.recvFdSeen === undefined) {
+        throw new Error("the native addon lacks direct-copy descriptor queries");
+      }
+      const dir = await socketDir();
+      const socketPath = join(dir, "s");
+      const listener = io.listen(socketPath);
+      let connection: DirectConnection | undefined;
+      let acceptedFd = -1;
+      try {
+        connection = await io.connect(socketPath, 5_000);
+        const accepted = await io.accept(listener, 5_000);
+        expect(accepted).not.toBeNull();
+        acceptedFd = accepted!.fd;
+        const source = openSync("/dev/null", "r");
+        try {
+          const frame = Buffer.from([0, 0, 0, 1, 0x78]);
+          await io.sendFrame(connection.fd, frame, source, 5_000);
+          const received = await io.recvFrame(acceptedFd, 2_000, 4096);
+          expect(received).not.toBeNull();
+          expect(received!.fd).toBeGreaterThanOrEqual(0);
+          if (received!.fd >= 0) {
+            closeSync(received!.fd);
+          }
+          expect(io.recvFdSeen(acceptedFd)).toBe(true);
+          io.close(acceptedFd);
+          acceptedFd = -1;
+          const reusePath = join(dir, "t");
+          const reused = io.listen(reusePath);
+          try {
+            expect(io.recvFdSeen(reused)).toBe(false);
+          } finally {
+            io.close(reused);
+          }
+        } finally {
+          closeSync(source);
+        }
+      } finally {
+        if (acceptedFd >= 0) {
+          io.close(acceptedFd);
+        }
+        if (connection !== undefined) {
+          io.close(connection.fd);
+        }
+        io.close(listener);
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
 });
 
 describe("native direct-copy cancellation and cleanup", () => {

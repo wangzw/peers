@@ -75,6 +75,7 @@ static int slot_register(int fd) {
       slots[i].fd = fd;
       slots[i].closed = 0;
       slots[i].refs = 0;
+      recv_fd_seen[i] = 0;
       index = i;
       break;
     }
@@ -130,6 +131,7 @@ static void close_registered(int fd) {
   for (int i = 0; i < DIRECT_SLOTS; i++) {
     if (slots[i].fd == fd && !slots[i].closed) {
       slots[i].closed = 1;
+      recv_fd_seen[i] = 0;
       shutdown(fd, SHUT_RDWR);
       close(fd);
       if (slots[i].refs == 0) {

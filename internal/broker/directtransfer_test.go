@@ -360,6 +360,90 @@ func TestDirectHandoffHoldsPairUntilGrantReceipt(t *testing.T) {
 	}
 }
 
+func TestDirectHandoffHoldsPairAfterOneGrantReceipt(t *testing.T) {
+	tb := newTransferBroker(t)
+	a := registerAgentAs(t, tb, nil, "alice")
+	b := registerAgentAs(t, tb, nil, "bob")
+	const offerID = "11111111-2222-4333-8444-555555555703"
+	senderStream, receiverStream := openDirectStreams(t, tb, a, b, offerID, true, true)
+	senderHandoff := recvTransferHandoff(t, senderStream)
+	receiverHandoff := recvTransferHandoff(t, receiverStream)
+	senderConn := connectHandoff(t, senderHandoff.GetEndpoint(), helloFor(senderHandoff))
+	defer func() { _ = senderConn.Close() }()
+	receiverConn := connectHandoff(t, receiverHandoff.GetEndpoint(), helloFor(receiverHandoff))
+	defer func() { _ = receiverConn.Close() }()
+	senderDirect := recvHandoffGrantTestRaw(t, senderConn)
+	defer func() { _ = senderDirect.Close() }()
+	receiverDirect := recvHandoffGrantTestRaw(t, receiverConn)
+	defer func() { _ = receiverDirect.Close() }()
+
+	if err := senderDirect.Close(); err != nil {
+		t.Fatalf("close sender direct end: %v", err)
+	}
+	_ = senderConn.Close()
+	if err := receiverDirect.SetReadDeadline(time.Now().Add(150 * time.Millisecond)); err != nil {
+		t.Fatalf("set read deadline: %v", err)
+	}
+	if _, err := receiverDirect.Read(make([]byte, 1)); err == nil {
+		t.Fatal("receiver direct socket reported data before its peer closed")
+	} else {
+		var netErr net.Error
+		if !errors.As(err, &netErr) || !netErr.Timeout() {
+			t.Fatalf("read after one handoff connection closed = %v, want timeout (the Broker must wait for both receipts)", err)
+		}
+	}
+	_ = receiverConn.Close()
+	if err := receiverDirect.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatalf("set read deadline: %v", err)
+	}
+	_, err := receiverDirect.Read(make([]byte, 1))
+	if err == nil {
+		t.Fatal("receiver direct socket stayed open after both handoff connections closed")
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		t.Fatalf("receiver direct socket still open after both handoff connections closed: %v", err)
+	}
+}
+
+func TestDirectHandoffReceiptWaitIsBounded(t *testing.T) {
+	tb := newTransferBroker(t)
+	a := registerAgentAs(t, tb, nil, "alice")
+	b := registerAgentAs(t, tb, nil, "bob")
+	const offerID = "11111111-2222-4333-8444-555555555704"
+	senderStream, receiverStream := openDirectStreams(t, tb, a, b, offerID, true, true)
+	senderHandoff := recvTransferHandoff(t, senderStream)
+	receiverHandoff := recvTransferHandoff(t, receiverStream)
+	senderConn := connectHandoff(t, senderHandoff.GetEndpoint(), helloFor(senderHandoff))
+	defer func() { _ = senderConn.Close() }()
+	receiverConn := connectHandoff(t, receiverHandoff.GetEndpoint(), helloFor(receiverHandoff))
+	defer func() { _ = receiverConn.Close() }()
+	senderDirect := recvHandoffGrantTestRaw(t, senderConn)
+	defer func() { _ = senderDirect.Close() }()
+	receiverDirect := recvHandoffGrantTestRaw(t, receiverConn)
+	defer func() { _ = receiverDirect.Close() }()
+
+	if err := senderDirect.Close(); err != nil {
+		t.Fatalf("close sender direct end: %v", err)
+	}
+	_ = senderConn.Close()
+	if err := receiverDirect.SetReadDeadline(time.Now().Add(3500 * time.Millisecond)); err != nil {
+		t.Fatalf("set read deadline: %v", err)
+	}
+	started := time.Now()
+	_, err := receiverDirect.Read(make([]byte, 1))
+	if err == nil {
+		t.Fatal("receiver direct socket reported data before its peer closed")
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		t.Fatalf("receiver direct socket was not released after the receipt wait: %v", err)
+	}
+	if elapsed := time.Since(started); elapsed < 1500*time.Millisecond {
+		t.Fatalf("receiver direct socket was released after %s, want after the receipt wait", elapsed)
+	}
+}
+
 func TestDirectHandoffFallback(t *testing.T) {
 	t.Run("receiver without capability", func(t *testing.T) {
 		tb := newTransferBroker(t)
