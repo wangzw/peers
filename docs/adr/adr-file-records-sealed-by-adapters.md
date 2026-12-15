@@ -36,7 +36,7 @@ The Brokers and the relay forward ciphertext only, a Broker that merely carries 
 
 - A Broker on the path that substitutes both public keys can read and alter the stream; this layer does not protect against a hostile Broker. A relay cannot do it, because the TLS between the Brokers runs end to end through the relay.
 - Sealing proves only that a record comes from the other adapter, which holds the same keys and may itself be hostile, so each adapter still checks every record's length, offset and order against the transfer before acting on it.
-- Every SDK implements X25519, key derivation and authenticated encryption; the Python SDK depends on the `cryptography` package ([REF-pyca-cryptography](../references.md)), because its standard library has neither.
+- Every SDK implements X25519, key derivation and authenticated encryption; the Python SDK depends on the `PyNaCl` package ([REF-pynacl](../references.md)) for X25519 and ChaCha20-Poly1305, and derives HKDF-SHA256 with the standard library's `hmac` and `hashlib`, because its standard library has neither X25519 nor ChaCha20-Poly1305.
 - Inline content rides a link message and is not sealed by this layer, so the Brokers on its path carry it in plaintext, as they carry a text message.
 - A same-uid direct copy does not use this sealing; its protection is the operating-system account boundary, the private Unix socket and peer-credential check, and the receiver's verification of the source descriptor and digests, with the accept's key retained only for fallback ([ADR-file-local-direct-copy](adr-file-local-direct-copy.md)).
 

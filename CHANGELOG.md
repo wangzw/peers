@@ -16,7 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - A Broker's relayed file-transfer connections through one relay are capped at half its relay user's `limits.relayed_connections`, rounded down and at least one, and share that limit with its links. A Broker holds at most 8 established file-transfer connections per peer and bounds its open offers per agent, per peer, per account and in all, refusing a further offer or connection with `busy`.
 - `files.accept_from` entries resolve to full fingerprints and agent IDs when the configuration loads or `set_config` sets it, and an offer matches only the resolved values.
 - File-transfer notices escape the quoted strings they carry, including the variation selectors that a quoted string could otherwise use, and the warning about a file name that tools load automatically also names `CLAUDE.local.md` and `AGENTS.override.md`.
-- The Python SDK adds the `cryptography` runtime dependency.
+- The Python SDK adds the `PyNaCl` runtime dependency.
 - The website's root sitemap lists every page of every language in one `urlset`, and website pages and `llms.txt` key facts describe file transfer.
 
 ### Fixed
