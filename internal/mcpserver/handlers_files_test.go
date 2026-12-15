@@ -588,6 +588,9 @@ func readyPolicy(t *testing.T) *localpb.FilePolicy {
 	}
 	policy := peerstest.DefaultFilePolicy()
 	policy.ReceiveDir = dir
+	// The test's temporary directory may lie below a no-write entry, such as
+	// .claude when the checkout is a worktree.
+	policy.NoWriteDirs = nil
 	return policy
 }
 
