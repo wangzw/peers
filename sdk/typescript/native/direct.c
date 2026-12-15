@@ -1102,6 +1102,34 @@ static napi_value direct_recv_frame(napi_env env, napi_callback_info info) {
   return undefined;
 }
 
+/* -- directRegisterFd --------------------------------------------------- */
+
+static napi_value direct_register_fd(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value argv[1];
+  napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+  int32_t fd = -1;
+  if (argc < 1 || napi_get_value_int32(env, argv[0], &fd) != napi_ok || fd < 0) {
+    napi_throw_type_error(env, NULL, "directRegisterFd requires (fd)");
+    return NULL;
+  }
+  if (fcntl(fd, F_GETFD) < 0) {
+    throw_errno(env, errno);
+    return NULL;
+  }
+  if (fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) {
+    throw_errno(env, errno);
+    return NULL;
+  }
+  if (slot_register(fd) < 0) {
+    throw_errno(env, ENFILE);
+    return NULL;
+  }
+  napi_value undefined;
+  napi_get_undefined(env, &undefined);
+  return undefined;
+}
+
 napi_value transfer_direct_init(napi_env env, napi_value exports) {
   napi_property_descriptor properties[] = {
       {"directListen", NULL, direct_listen, NULL, NULL, NULL, napi_default, NULL},
@@ -1111,6 +1139,7 @@ napi_value transfer_direct_init(napi_env env, napi_value exports) {
       {"directSendFrame", NULL, direct_send_frame, NULL, NULL, NULL, napi_default, NULL},
       {"directRecvFrame", NULL, direct_recv_frame, NULL, NULL, NULL, napi_default, NULL},
       {"directIsReadOnly", NULL, direct_is_read_only, NULL, NULL, NULL, napi_default, NULL},
+      {"directRegisterFd", NULL, direct_register_fd, NULL, NULL, NULL, napi_default, NULL},
   };
   napi_define_properties(env, exports, sizeof(properties) / sizeof(properties[0]), properties);
   return exports;

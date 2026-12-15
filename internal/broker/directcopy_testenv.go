@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"strconv"
+	"sync"
 	"sync/atomic"
 )
 
@@ -13,6 +14,18 @@ import (
 // block, so a conformance scenario exercises the sealed local path.
 func forceSealedDirectCopy() bool {
 	return os.Getenv("PEERS_TEST_FILE_FORCE_SEALED") == "1"
+}
+
+// forceDirectTransport strips same-uid direct-copy blocks while keeping the
+// direct-transport handoff, so a conformance scenario exercises the handoff.
+func forceDirectTransport() bool {
+	return os.Getenv("PEERS_TEST_FILE_FORCE_DIRECT_TRANSPORT") == "1"
+}
+
+// forceHandoffFailure makes a direct-transport handoff fail before content, so
+// the transfer takes the sealed local splice.
+func forceHandoffFailure() bool {
+	return os.Getenv("PEERS_TEST_FILE_HANDOFF_FAIL") == "1"
 }
 
 var testDropLocalOnce atomic.Bool
@@ -38,6 +51,22 @@ func (s *testDropSink) put(b []byte) error {
 // testMaybeDropLocal drops the sender-to-receiver direction of the first local
 // splice once PEERS_TEST_FILE_DROP_LOCAL_AFTER bytes have passed, so the
 // adapters reopen their streams and resume from the receiver's verified offset.
+var brokerRecordMarkers sync.Map
+
+// testBrokerForwardedRecord marks that the Broker forwarded at least one record
+// when PEERS_TEST_FILE_BROKER_RECORD_MARKER names a file, so a test can prove a
+// direct transfer carried no record through the Broker.
+func testBrokerForwardedRecord() {
+	path := os.Getenv("PEERS_TEST_FILE_BROKER_RECORD_MARKER")
+	if path == "" {
+		return
+	}
+	if _, loaded := brokerRecordMarkers.LoadOrStore(path, struct{}{}); loaded {
+		return
+	}
+	_ = os.WriteFile(path, []byte("record"), 0o600)
+}
+
 func testMaybeDropLocal(dirs []fileDirection) []fileDirection {
 	value := os.Getenv("PEERS_TEST_FILE_DROP_LOCAL_AFTER")
 	if value == "" {

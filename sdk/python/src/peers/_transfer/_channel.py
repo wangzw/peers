@@ -10,16 +10,29 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import os
 import secrets
+import socket
 from dataclasses import dataclass, field
 from typing import Any, cast
 
 from grpclib.const import Status
 from grpclib.exceptions import GRPCError, StreamTerminatedError
 
+from .._localclient import _connection
 from .._localpb import local_pb2
 from .._types import FileEventKind, TransferState
-from . import _engine, _offercheck, _part, _policy, _quota, _records, _seal, _source
+from . import (
+    _direct,
+    _engine,
+    _offercheck,
+    _part,
+    _policy,
+    _quota,
+    _records,
+    _seal,
+    _source,
+)
 
 STOP = 0
 AGAIN = 1
@@ -162,6 +175,8 @@ async def _send_failed(
             kind, value = "", None
         if kind == "error" and isinstance(value, BaseException):
             return value
+    if conn.direct:
+        return conn.direct_ending(exc)
     status = await _stream_status(conn.stream, exc)
     if isinstance(status, (GRPCError, StreamTerminatedError)):
         return status
@@ -193,22 +208,93 @@ class Conn:
     ack_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     timers: list[asyncio.Task[None]] = field(default_factory=list)
     workers: list[asyncio.Task[None]] = field(default_factory=list)
+    # A Broker handoff replaces the record-bearing stream with a direct
+    # socketpair end; the stream stays open only as the control channel.
+    direct: bool = False
+    direct_sock: socket.socket | None = None
+    control_task: asyncio.Task[None] | None = None
+    control_status: BaseException | None = None
+    direct_error: BaseException | None = None
+    last_report_at: float = 0.0
+    last_reported: int = -1
 
     async def send(self, message: local_pb2.TransferUp) -> None:
         async with self.send_lock:
             await self.stream.send_message(message)
 
     async def send_record(self, record: bytes) -> None:
-        await self.send(local_pb2.TransferUp(record=record))
+        if not self.direct:
+            await self.send(local_pb2.TransferUp(record=record))
+            return
+        async with self.send_lock:
+            await self._send_direct_record(record)
 
     async def seal_and_send(
         self, session: _seal.SealSession, body: local_pb2.SealedBody
     ) -> None:
         async with self.send_lock:
             record = session.seal_record(body)
+            if self.direct:
+                await self._send_direct_record(record)
+                return
             await self.stream.send_message(local_pb2.TransferUp(record=record))
 
+    async def _send_direct_record(self, record: bytes) -> None:
+        if not 1 <= len(record) <= _records.MAX_RECORD_BYTES:
+            raise _records.RecordError(
+                "protocol_error", "a direct record frame is out of bounds"
+            )
+        sock = self.direct_sock
+        if sock is None:
+            raise self.direct_ending(
+                ConnectionError("the direct-transfer socket is closed")
+            )
+        frame = len(record).to_bytes(4, "big") + record
+        try:
+            await _direct.send_bytes(sock, frame)
+        except asyncio.CancelledError:
+            raise
+        except BaseException as exc:
+            raise self.direct_ending(exc) from exc
+
+    async def _recv_direct_record(self) -> bytes:
+        sock = self.direct_sock
+        if sock is None:
+            raise self.direct_ending(
+                ConnectionError("the direct-transfer socket is closed")
+            )
+        try:
+            header = await _direct._recv_exact(sock, 4)
+            length = int.from_bytes(header, "big")
+            if length < 1 or length > _records.MAX_RECORD_BYTES:
+                raise _records.RecordError(
+                    "protocol_error", "a direct record frame is out of bounds"
+                )
+            return await _direct._recv_exact(sock, length)
+        except asyncio.CancelledError:
+            raise
+        except _records.RecordError:
+            raise
+        except BaseException as exc:
+            raise self.direct_ending(exc) from exc
+
+    def direct_ending(self, exc: BaseException) -> BaseException:
+        """Classify an ending after the direct transport stopped working."""
+        if self.direct_error is not None:
+            return self.direct_error
+        status = self.control_status
+        if status is not None and _stream_kind(status) in (
+            "cancelled",
+            "expired",
+            "refused",
+            "invalid",
+        ):
+            return status
+        return exc
+
     async def recv_record(self) -> bytes:
+        if self.direct:
+            return await self._recv_direct_record()
         down = await self.stream.recv_message()
         if down is None:
             await _finish_stream(self.stream)
@@ -221,10 +307,23 @@ class Conn:
 
     async def finish(self) -> None:
         """End the stream's outgoing side, so the peer sees every record."""
+        if self.direct:
+            # The direct socket carries Done explicitly; the Transfer stream
+            # remains the Broker's control channel.
+            return
         try:
             await self.stream.end()
         except Exception:
             pass
+
+    def _close_direct_socket(self) -> None:
+        sock = self.direct_sock
+        self.direct_sock = None
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
 
     async def close(self) -> None:
         if self.closed:
@@ -232,12 +331,15 @@ class Conn:
         self.closed = True
         current = asyncio.current_task()
         others = [t for t in self.timers + self.workers if t is not current]
+        if self.control_task is not None and self.control_task is not current:
+            others.append(self.control_task)
         for task in others:
             task.cancel()
         try:
             if others:
                 await asyncio.gather(*others, return_exceptions=True)
         finally:
+            self._close_direct_socket()
             await _cancel_stream(self.stream)
 
 
@@ -260,6 +362,7 @@ async def open_stream(engine: _engine.Engine, record: _engine._Transfer) -> Conn
                     agent_id=engine._agent_id,
                     offer_id=record.offer_id,
                     peer_address=record.peer,
+                    direct_transport=True,
                 )
             )
         )
@@ -277,10 +380,153 @@ async def open_stream(engine: _engine.Engine, record: _engine._Transfer) -> Conn
         status = await _stream_status(stream, NotOpened("the stream was not opened"))
         await _cancel_stream(stream)
         raise status
+    if down.WhichOneof("msg") == "handoff":
+        try:
+            direct = await _try_handoff(engine, record, stream, down.handoff)
+        except asyncio.CancelledError:
+            await _cancel_stream(stream)
+            raise
+        if direct is not None:
+            return direct
+        try:
+            down = await stream.recv_message()
+        except asyncio.CancelledError:
+            await _cancel_stream(stream)
+            raise
+        except BaseException as exc:
+            status = await _stream_status(stream, exc)
+            await _cancel_stream(stream)
+            if status is not exc:
+                raise status from exc
+            raise
+        if down is None:
+            status = await _stream_status(
+                stream, NotOpened("the stream was not opened")
+            )
+            await _cancel_stream(stream)
+            raise status
     if down.WhichOneof("msg") != "opened":
         await _cancel_stream(stream)
         raise NotOpened("the stream was not opened")
     return Conn(stream, opened=_engine._now())
+
+
+async def _try_handoff(
+    engine: _engine.Engine,
+    record: _engine._Transfer,
+    stream: Any,
+    handoff: local_pb2.TransferHandoff,
+) -> Conn | None:
+    """Collect the Broker's socketpair end; None leaves the stream to fall back."""
+    if not handoff.endpoint or not handoff.token:
+        return None
+    handoff_sock: socket.socket | None = None
+    fd = -1
+    try:
+        try:
+            handoff_sock = _connection.new_direct_socket()
+            await _connection.connect_direct(handoff_sock, handoff.endpoint)
+            role = "receiver" if record.incoming else "sender"
+            hello = local_pb2.DirectTransferHello(
+                token=bytes(handoff.token),
+                offer_id=handoff.offer_id,
+                agent_id=handoff.agent_id,
+                role=role,
+            )
+            await _direct.send_handoff_hello(handoff_sock, hello)
+            grant, fd = await _direct.recv_handoff_grant(handoff_sock)
+        except asyncio.CancelledError:
+            raise
+        except BaseException:
+            return None
+        if not grant.ready:
+            return None
+        adopted = fd
+        fd = -1
+        try:
+            direct_sock = _connection.direct_socket_from_fd(adopted)
+        except BaseException:
+            return None
+        conn = Conn(
+            stream,
+            opened=_engine._now(),
+            direct=True,
+            direct_sock=direct_sock,
+        )
+        conn.control_task = engine._track(
+            asyncio.get_running_loop().create_task(_monitor_control(conn))
+        )
+        return conn
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if handoff_sock is not None:
+            _direct._close_socket(handoff_sock)
+
+
+async def _control_status(
+    stream: Any, exc: BaseException | None
+) -> BaseException | None:
+    """The status a control stream ended with, or None for a clean end."""
+    if isinstance(exc, GRPCError) and exc.status is not Status.UNKNOWN:
+        return exc
+    trailer = _trailer_status(stream)
+    if trailer is not None:
+        return trailer
+    try:
+        await _finish_stream(stream)
+    except (GRPCError, StreamTerminatedError) as read:
+        return _trailer_status(stream) or read
+    except Exception as other:
+        return _trailer_status(stream) or exc or other
+    return _trailer_status(stream) or exc
+
+
+def _abort_direct(conn: Conn, error: BaseException) -> None:
+    """Record a terminal control-stream outcome and abort the direct socket."""
+    if conn.direct_error is None:
+        conn.direct_error = error
+    sock = conn.direct_sock
+    if sock is not None:
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+
+async def _monitor_control(conn: Conn) -> None:
+    """Watch the control stream while the direct socket carries the records."""
+    stream = conn.stream
+    try:
+        while True:
+            down = await stream.recv_message()
+            if down is not None:
+                _abort_direct(
+                    conn,
+                    ConnectionError(
+                        "the direct-transfer control stream carried a message"
+                    ),
+                )
+                return
+            status = await _control_status(stream, None)
+            conn.control_status = status
+            if status is not None and _stream_kind(status) in (
+                "cancelled",
+                "expired",
+            ):
+                _abort_direct(conn, status)
+            return
+    except asyncio.CancelledError:
+        raise
+    except BaseException as exc:
+        status = await _control_status(stream, exc)
+        conn.control_status = status
+        if status is not None and _stream_kind(status) in ("cancelled", "expired"):
+            _abort_direct(conn, status)
+        return
 
 
 def _stream_kind(exc: BaseException) -> str:
@@ -623,11 +869,17 @@ async def _sender_ended(
 ) -> int:
     conn = record.conn
     late = conn is not None and conn.late_ready
-    if conn is not None and not isinstance(exc, GRPCError):
-        exc = await _stream_status(conn.stream, exc)
+    if conn is not None:
+        if conn.direct:
+            exc = conn.direct_ending(exc)
+        elif not isinstance(exc, GRPCError):
+            exc = await _stream_status(conn.stream, exc)
     if late:
         await engine._close_channel(record)
         return AGAIN
+    if isinstance(exc, _records.RecordError):
+        _sender_fail(engine, record, "protocol_error")
+        return STOP
     kind = _stream_kind(exc)
     future: asyncio.Future[None] | None = None
     if kind == "cancelled":
@@ -783,6 +1035,56 @@ async def _receiver_once(engine: _engine.Engine, record: _engine._Transfer) -> i
         return await _receiver_ended(engine, record, exc)
 
 
+async def _report_progress(
+    engine: _engine.Engine,
+    record: _engine._Transfer,
+    conn: Conn,
+    offset: int,
+) -> int:
+    """Report a direct-transport receiver's verified offset to the Broker."""
+    if not conn.direct:
+        return CONTINUE
+    try:
+        await engine._stub.ReportFileProgress(
+            local_pb2.ReportFileProgressRequest(
+                agent_id=engine._agent_id,
+                offer_id=record.offer_id,
+                verified_offset=offset,
+            )
+        )
+    except asyncio.CancelledError:
+        raise
+    except BaseException as exc:
+        future: asyncio.Future[None] | None
+        if isinstance(exc, GRPCError) and exc.status is Status.CANCELLED:
+            future = engine._start_local_end(
+                record,
+                TransferState.CANCELLED,
+                "cancelled",
+                event=FileEventKind.CANCELLED,
+            )
+        elif isinstance(exc, GRPCError) and exc.status is Status.DEADLINE_EXCEEDED:
+            future = engine._start_local_end(
+                record,
+                TransferState.EXPIRED,
+                "expired",
+                event=FileEventKind.EXPIRED,
+            )
+        else:
+            future = engine._start_fail_incoming(
+                record,
+                "connection_lost",
+                None,
+                result=("failed", "connection_lost", False),
+            )
+        if future is None:
+            await engine._close_channel(record)
+        return STOP
+    conn.last_report_at = _engine._now()
+    conn.last_reported = offset
+    return CONTINUE
+
+
 async def _handle_start(
     engine: _engine.Engine,
     record: _engine._Transfer,
@@ -874,6 +1176,8 @@ async def _handle_start(
         engine._cancel_timer(record)
         _start_lifetimes(engine, record)
     record.session = session
+    if await _report_progress(engine, record, conn, verified) != CONTINUE:
+        return STOP, None
     _arm_ack(engine, record, conn, session)
     return CONTINUE, session
 
@@ -924,6 +1228,11 @@ async def _receiver_body(
             return STOP
         end = offset + len(data)
         engine._mark_progress(record)
+        if conn.direct and end > conn.last_reported:
+            interval = min(1.0, engine._resume() / 2.0)
+            if _engine._now() - conn.last_report_at >= interval:
+                if await _report_progress(engine, record, conn, end) != CONTINUE:
+                    return STOP
         schedule = conn.ack_schedule
         if schedule is not None and schedule.on_written(now=_engine._now(), offset=end):
             if await _send_ack(engine, record, conn, session, end) != CONTINUE:
@@ -961,6 +1270,8 @@ async def _receiver_end(
     if verified != record.size:
         future = _begin_recv_fail(engine, record, conn, "size_mismatch", 0, session)
         await _close_lost_connection(engine, record, future)
+        return STOP
+    if await _report_progress(engine, record, conn, verified) != CONTINUE:
         return STOP
     schedule = conn.ack_schedule
     if schedule is not None and schedule.on_end(now=_engine._now(), offset=verified):
@@ -1099,8 +1410,21 @@ async def _receiver_ended(
         await engine._close_channel(record, terminal=False)
         return STOP
     conn = record.conn
-    if conn is not None and not isinstance(exc, GRPCError):
-        exc = await _stream_status(conn.stream, exc)
+    if conn is not None:
+        if conn.direct:
+            exc = conn.direct_ending(exc)
+        elif not isinstance(exc, GRPCError):
+            exc = await _stream_status(conn.stream, exc)
+    if isinstance(exc, _records.RecordError):
+        end_future = engine._start_fail_incoming(
+            record,
+            "protocol_error",
+            None,
+            result=("failed", "protocol_error", False),
+        )
+        if end_future is None:
+            await engine._close_channel(record)
+        return STOP
     kind = _stream_kind(exc)
     future: asyncio.Future[None] | None = None
     if kind == "cancelled":

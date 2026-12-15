@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"net"
 	"sync"
 	"time"
 
@@ -28,17 +29,29 @@ var errNotOpened = errors.New("transfer: the Transfer stream was not opened")
 // errProtocolRecord reports a record the other side may not send.
 var errProtocolRecord = errors.New("transfer: the other side sent a record it may not send")
 
-// channelConn is one open Transfer stream of a channel transfer.
+// channelConn is one open Transfer stream of a channel transfer, or the direct
+// socketpair handed to its two adapters.
 type channelConn struct {
 	stream localpb.Local_TransferClient
+	// direct holds the socketpair end when records travel directly between the
+	// adapters; nil when they travel on the Transfer stream.
+	direct *net.UnixConn
+	// controlStop closes the direct control watcher; nil outside direct mode.
+	controlStop     chan struct{}
+	controlStopOnce sync.Once
+	controlMu       sync.Mutex
+	controlErr      error
+	controlSet      bool
+	controlNotify   chan struct{}
 	// sendMu serializes the stream's sends, so the receiver's Ack timer and its
 	// record loop never write at once.
 	sendMu chan struct{}
 	// ackMu serializes the comparison, update and send of acknowledged offsets,
 	// so two Ack senders never repeat or regress an offset.
-	ackMu  sync.Mutex
-	cancel context.CancelFunc
-	opened time.Time
+	ackMu              sync.Mutex
+	cancel             context.CancelFunc
+	opened             time.Time
+	lastProgressReport time.Time
 	// startAt is when this connection's Start went out; the Ack count's elapsed
 	// term counts from it.
 	startAt time.Time
@@ -59,7 +72,7 @@ type channelConn struct {
 func newChannelConn(stream localpb.Local_TransferClient, cancel context.CancelFunc, opened time.Time) *channelConn {
 	sendMu := make(chan struct{}, 1)
 	sendMu <- struct{}{}
-	return &channelConn{stream: stream, sendMu: sendMu, cancel: cancel, opened: opened}
+	return &channelConn{stream: stream, sendMu: sendMu, cancel: cancel, opened: opened, controlNotify: make(chan struct{})}
 }
 
 // send writes one message on the stream, one writer at a time.
@@ -69,9 +82,90 @@ func (c *channelConn) send(msg *localpb.TransferUp) error {
 	return c.stream.Send(msg)
 }
 
-// sendRecord writes one record on the stream.
+// sendRecord writes one record on the stream or direct socket.
 func (c *channelConn) sendRecord(record []byte) error {
+	if c.direct != nil {
+		<-c.sendMu
+		defer func() { c.sendMu <- struct{}{} }()
+		return c.writeDirectRecordLocked(record)
+	}
 	return c.send(&localpb.TransferUp{Msg: &localpb.TransferUp_Record{Record: record}})
+}
+
+// writeDirectRecordLocked writes one length-prefixed record to the direct
+// socket; the caller holds sendMu.
+func (c *channelConn) writeDirectRecordLocked(record []byte) error {
+	if err := writeDirectFrame(c.direct, record); err != nil {
+		if ctrl := c.awaitControlError(); ctrl != nil {
+			return ctrl
+		}
+		return err
+	}
+	return nil
+}
+
+// recvRecord returns the next record's serialized bytes, from the direct socket
+// when one is in use or from the Transfer stream otherwise.
+func (c *channelConn) recvRecord() ([]byte, error) {
+	if c.direct != nil {
+		rec, err := readDirectFrame(c.direct)
+		if err != nil {
+			if errors.Is(err, errRecordTooLarge) {
+				return nil, err
+			}
+			if ctrl := c.awaitControlError(); ctrl != nil {
+				return nil, ctrl
+			}
+			return nil, err
+		}
+		return rec, nil
+	}
+	down, err := c.stream.Recv()
+	if err != nil {
+		return nil, err
+	}
+	return down.GetRecord(), nil
+}
+
+// awaitControlError returns the control stream's ending when it has one, or
+// waits a short grace for an ending the Broker sent at the same time as the
+// peer closed the direct socket.
+func (c *channelConn) awaitControlError() error {
+	c.controlMu.Lock()
+	if c.controlSet {
+		err := c.controlErr
+		c.controlMu.Unlock()
+		return err
+	}
+	notify := c.controlNotify
+	c.controlMu.Unlock()
+	select {
+	case <-notify:
+		return c.controlError()
+	case <-c.controlStop:
+		return nil
+	case <-time.After(100 * time.Millisecond):
+		return nil
+	}
+}
+
+// status maps a local send failure to the stream's ending status.
+func (c *channelConn) status(err error) error {
+	if c.direct != nil {
+		if ctrl := c.controlError(); ctrl != nil {
+			return ctrl
+		}
+		return err
+	}
+	return streamStatus(c.stream, err)
+}
+
+// stopDirect closes the direct socket and stops its control watcher.
+func (c *channelConn) stopDirect() {
+	if c.controlStop != nil {
+		c.controlStopOnce.Do(func() { close(c.controlStop) })
+	}
+	c.closeDirectSocket()
 }
 
 // sealAndSend seals one body and sends its record under the stream's send lock,
@@ -83,6 +177,9 @@ func (c *channelConn) sealAndSend(s *sealSession, body *localpb.SealedBody) erro
 	if err != nil {
 		return err
 	}
+	if c.direct != nil {
+		return c.writeDirectRecordLocked(record)
+	}
 	return c.stream.Send(&localpb.TransferUp{Msg: &localpb.TransferUp_Record{Record: record}})
 }
 
@@ -92,30 +189,6 @@ func (c *channelConn) sealRaw(s *sealSession, body *localpb.SealedBody) ([]byte,
 	<-c.sendMu
 	defer func() { c.sendMu <- struct{}{} }()
 	return s.sealBody(body)
-}
-
-// openChannelStream opens a Transfer stream for offerID and waits for its
-// Opened answer.
-func (e *Engine) openChannelStream(ctx context.Context, local localpb.LocalClient, agentID, offerID, peer string) (localpb.Local_TransferClient, error) {
-	stream, err := local.Transfer(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if err := stream.Send(&localpb.TransferUp{Msg: &localpb.TransferUp_Open{Open: &localpb.TransferOpen{
-		AgentId:     agentID,
-		OfferId:     offerID,
-		PeerAddress: peer,
-	}}}); err != nil {
-		return nil, err
-	}
-	down, err := stream.Recv()
-	if err != nil {
-		return nil, err
-	}
-	if down.GetOpened() == nil {
-		return nil, errNotOpened
-	}
-	return stream, nil
 }
 
 // streamEnd is how a Transfer stream ended.
@@ -228,6 +301,7 @@ func (e *Engine) endChannelConnLocked(ent *entry) {
 		return
 	}
 	e.stopConnTimersLocked(c)
+	c.stopDirect()
 	c.cancel()
 }
 
@@ -388,15 +462,15 @@ func (e *Engine) channelSendOnce(ent *entry) channelOutcome {
 	}
 
 	ctx, cancel := context.WithCancel(e.ctx)
-	stream, err := e.openChannelStream(ctx, local, agentID, offerID, peer)
+	conn, err := e.openChannelConn(ctx, cancel, local, agentID, offerID, peer, "sender")
 	if err != nil {
 		cancel()
 		return e.channelSendEnded(ent, err, nil)
 	}
-	conn := newChannelConn(stream, cancel, e.clock.now())
 	e.mu.Lock()
 	if e.closed || ent.state.terminal() {
 		e.mu.Unlock()
+		conn.stopDirect()
 		cancel()
 		return channelStop
 	}
@@ -434,7 +508,7 @@ func (e *Engine) channelSendOnce(ent *entry) channelOutcome {
 		return channelStop
 	}
 	if err := conn.sendRecord(startRecord); err != nil {
-		return e.channelSendEnded(ent, streamStatus(conn.stream, err), conn)
+		return e.channelSendEnded(ent, conn.status(err), conn)
 	}
 	e.mu.Lock()
 	if ent.conn == conn {
@@ -499,15 +573,18 @@ func (e *Engine) channelSendOnce(ent *entry) channelOutcome {
 	stopReader := make(chan struct{})
 	go func() {
 		for {
-			down, err := conn.stream.Recv()
+			raw, err := conn.recvRecord()
 			if err != nil {
+				if errors.Is(err, errRecordTooLarge) {
+					err = errProtocolRecord
+				}
 				select {
 				case incoming <- channelIncoming{err: err}:
 				case <-stopReader:
 				}
 				return
 			}
-			rec, err := unmarshalRecord(down.GetRecord())
+			rec, err := unmarshalRecord(raw)
 			if err != nil || rec.GetSealed() == nil {
 				select {
 				case incoming <- channelIncoming{err: errProtocolRecord}:
@@ -622,11 +699,16 @@ type channelIncoming struct {
 // recvReady waits for the receiver's Ready on a new connection.
 func (e *Engine) recvReady(ent *entry, conn *channelConn, secret []byte, offerID string, startNonce []byte, size uint64) (*localpb.TransferReady, channelOutcome) {
 	for {
-		down, err := conn.stream.Recv()
+		raw, err := conn.recvRecord()
 		if err != nil {
+			if errors.Is(err, errRecordTooLarge) {
+				e.endChannelConn(ent)
+				e.senderFail(ent, "protocol_error")
+				return nil, channelStop
+			}
 			return nil, e.channelSendEnded(ent, err, conn)
 		}
-		rec, err := unmarshalRecord(down.GetRecord())
+		rec, err := unmarshalRecord(raw)
 		if err != nil {
 			e.endChannelConn(ent)
 			e.senderFail(ent, "protocol_error")

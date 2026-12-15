@@ -264,6 +264,7 @@ export class Engine {
     this.opener = channelOpener(
       () => this.host.local(),
       () => this.host.agentId(),
+      { directTransport: true },
     );
   }
 
@@ -1816,6 +1817,20 @@ export class Engine {
           );
         },
         claimSealed: () => this.claimSealedPath(record),
+        reportProgress: async (offset) => {
+          const local = this.host.local();
+          if (local === undefined) {
+            throw new ConnectError("the agent is not registered", ConnectCode.Unavailable);
+          }
+          await local.reportFileProgress(
+            {
+              agentId: this.host.agentId(),
+              offerId: record.offerId,
+              verifiedOffset: BigInt(offset),
+            },
+            { signal },
+          );
+        },
         onTransferring: () => {
           if (record.state === "accepted") {
             record.state = "transferring";

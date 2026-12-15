@@ -2,6 +2,7 @@ package broker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -62,6 +63,10 @@ type Broker struct {
 
 	// acceptFrom is the resolved files.accept_from list with its own mutex.
 	acceptFrom *acceptFromPolicy
+
+	// handoff is the Broker's direct-handoff listener, nil when the Broker
+	// splices local transfers instead.
+	handoff *handoffServer
 }
 
 // New assembles the Broker. Deps.Topics and Deps.Config are required; the
@@ -164,6 +169,11 @@ func New(deps Deps) (*Broker, error) {
 	// probe is, is safe.
 	b.acceptFrom = newAcceptFromPolicy(b.acceptFromLookup(), deps.Logger)
 	localpb.RegisterLocalServer(b.grpc, b)
+	if h, err := startHandoffServer(b); err == nil {
+		b.handoff = h
+	} else if !errors.Is(err, errHandoffUnavailable) {
+		b.log.Debug(EvDirectHandoffUnavailable, "error", err.Error())
+	}
 	return b, nil
 }
 
@@ -226,6 +236,9 @@ func (b *Broker) Serve(ln net.Listener) error {
 // safe to call more than once.
 func (b *Broker) Stop() {
 	b.cancel()
+	if b.handoff != nil {
+		b.handoff.close()
+	}
 	b.grpc.Stop()
 	b.stopNameOwners()
 }

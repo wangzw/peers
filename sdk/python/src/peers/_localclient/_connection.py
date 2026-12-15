@@ -377,6 +377,29 @@ def new_direct_socket() -> socket.socket:
     return sock
 
 
+def direct_socket_from_fd(fd: int) -> socket.socket:
+    """Adopt a received socketpair end as a non-blocking Unix stream socket.
+
+    The descriptor belongs to this function once it is called: on success the
+    returned socket owns it, and a failure closes it before raising.
+    """
+    sock: socket.socket | None = None
+    try:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM, fileno=fd)
+        sock.set_inheritable(False)
+        sock.setblocking(False)
+    except BaseException:
+        if sock is not None:
+            sock.close()
+        else:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        raise
+    return sock
+
+
 async def connect_direct(sock: socket.socket, path: str) -> None:
     """Connect a non-blocking direct-copy socket through the running loop."""
     await asyncio.get_running_loop().sock_connect(sock, path)

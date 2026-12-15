@@ -84,8 +84,11 @@ type offerEntry struct {
 	// parties were eligible on this Broker, so the transfer may report
 	// source_changed from the receiving side and verified progress.
 	directCopy bool
-	// directVerified is the highest verified offset a direct-copy receiver
-	// reported to the Broker.
+	// directTransport records that the Broker handed the two adapters a direct
+	// socketpair for this transfer.
+	directTransport bool
+	// directVerified is the highest verified offset a direct-copy or
+	// direct-transport receiver reported to the Broker.
 	directVerified uint64
 	// removedHolder carries the holders of the local agent when it left the
 	// table, copied to its tombstone.
@@ -241,14 +244,15 @@ type offerRecord struct {
 
 // offerTombstone is the record of an ended offer id.
 type offerTombstone struct {
-	key        offerKey
-	offerID    string
-	local      AgentID
-	other      string
-	messageID  string
-	answerKind string
-	expires    time.Time
-	directCopy bool
+	key             offerKey
+	offerID         string
+	local           AgentID
+	other           string
+	messageID       string
+	answerKind      string
+	expires         time.Time
+	directCopy      bool
+	directTransport bool
 	// holder is the receiving agent's holders when it unregistered, so only its
 	// adapter can read the ended status of a direct-copy offer after unregister.
 	holder    agentHolder
@@ -917,6 +921,19 @@ func (t *offerTable) setPath(k offerKey, path string) {
 	}
 }
 
+// setDirectTransport records that the Broker handed both local entries a
+// direct socketpair, or clears the record when the handoff could not be
+// completed.
+func (t *offerTable) setDirectTransport(sender, receiver offerKey, on bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, k := range []offerKey{sender, receiver} {
+		if entry, ok := t.entries[k]; ok {
+			entry.directTransport = on
+		}
+	}
+}
+
 // deadlineOf returns when k's entry ends by its own clocks.
 func (t *offerTable) deadlineOf(k offerKey) (time.Time, bool) {
 	t.mu.Lock()
@@ -1049,7 +1066,7 @@ func (t *offerTable) noteRemovedHolder(local AgentID, holder agentHolder) {
 		}
 	}
 	for _, rec := range t.localIDs[local] {
-		if rec.tomb != nil && rec.tomb.directCopy {
+		if rec.tomb != nil && (rec.tomb.directCopy || rec.tomb.directTransport) {
 			rec.tomb.holder = copied
 			rec.tomb.hasHolder = true
 		}
@@ -1069,7 +1086,7 @@ func (t *offerTable) reportProgressMissing(local AgentID, offerID string, caller
 	switch {
 	case ok && rec.entry != nil:
 		entry := rec.entry
-		if entry.key.side == localOfferSide && entry.key.dir == incoming && entry.directCopy &&
+		if entry.key.side == localOfferSide && entry.key.dir == incoming && (entry.directCopy || entry.directTransport) &&
 			entry.hasRemovedHolder && entry.removedHolder.matches(caller) {
 			err = toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_CONNECTION_LOST, "the offer ended (cancelled)"))
 		} else {
@@ -1077,7 +1094,7 @@ func (t *offerTable) reportProgressMissing(local AgentID, offerID string, caller
 		}
 	case ok && rec.tomb != nil:
 		tomb := rec.tomb
-		if tomb.key.side == localOfferSide && tomb.key.dir == incoming && tomb.directCopy &&
+		if tomb.key.side == localOfferSide && tomb.key.dir == incoming && (tomb.directCopy || tomb.directTransport) &&
 			tomb.hasHolder && tomb.holder.matches(caller) && tomb.end != nil {
 			err = tomb.end.status()
 		} else {
@@ -1108,9 +1125,9 @@ func (t *offerTable) reportProgress(local AgentID, offerID string, verified uint
 		case entry.hasRemovedHolder && !entry.removedHolder.matches(caller):
 			err = toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_REFUSED,
 				"agent %q is no longer registered", local))
-		case entry.key.side != localOfferSide || entry.key.dir != incoming || !entry.directCopy:
+		case entry.key.side != localOfferSide || entry.key.dir != incoming || (!entry.directCopy && !entry.directTransport):
 			err = toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_REFUSED,
-				"offer %s is not a direct-copy offer for this agent", offerID))
+				"offer %s is not a direct transfer offer for this agent", offerID))
 		case entry.state != offerStateAccepted:
 			err = toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_REFUSED,
 				"offer %s is not accepted", offerID))
@@ -1129,7 +1146,7 @@ func (t *offerTable) reportProgress(local AgentID, offerID string, verified uint
 			}
 		}
 	case ok && rec.tomb != nil && rec.tomb.key.side == localOfferSide && rec.tomb.key.dir == incoming &&
-		rec.tomb.directCopy && rec.tomb.end != nil:
+		(rec.tomb.directCopy || rec.tomb.directTransport) && rec.tomb.end != nil:
 		if rec.tomb.hasHolder && !rec.tomb.holder.matches(caller) {
 			err = toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_REFUSED,
 				"agent %q is no longer registered", local))
@@ -1138,7 +1155,7 @@ func (t *offerTable) reportProgress(local AgentID, offerID string, verified uint
 		}
 	default:
 		err = toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_REFUSED,
-			"no direct-copy offer %s for this agent", offerID))
+			"no direct transfer offer %s for this agent", offerID))
 	}
 	t.mu.Unlock()
 	t.logAll(finished)
@@ -1216,7 +1233,7 @@ func (t *offerTable) deadlineLocked(entry *offerEntry) time.Time {
 		return entry.offersUntil.Add(offerExpiryGrace)
 	}
 	total := entry.acceptedAt.Add(saturatingAdd(durationForSize(forwardedBytes(entry.size), t.transferRateFor(entry.key.side)), t.resumeWindow()))
-	if entry.directCopy && entry.directVerified == entry.size {
+	if (entry.directCopy || entry.directTransport) && entry.directVerified == entry.size {
 		return total
 	}
 	progress := entry.lastToReceiver.Add(t.resumeWindow())
@@ -1322,6 +1339,7 @@ func (t *offerTable) mirrorAcceptedLocked(entry *offerEntry, now time.Time) {
 	paired.answerMsgID = entry.answerMsgID
 	paired.answerKind = entry.answerKind
 	paired.directCopy = entry.directCopy
+	paired.directTransport = entry.directTransport
 }
 
 // endLocked ends entry with a tombstone, ends the paired entry of a local
@@ -1404,17 +1422,18 @@ func (t *offerTable) addTombstoneLocked(entry *offerEntry, now time.Time) {
 		answerKind = entry.answerKind
 	}
 	tomb := &offerTombstone{
-		key:        entry.key,
-		offerID:    entry.key.offerID,
-		local:      entry.local,
-		other:      entry.other,
-		messageID:  messageID,
-		answerKind: answerKind,
-		expires:    now.Add(retention()),
-		directCopy: entry.directCopy,
-		holder:     entry.removedHolder,
-		hasHolder:  entry.hasRemovedHolder,
-		end:        entry.end,
+		key:             entry.key,
+		offerID:         entry.key.offerID,
+		local:           entry.local,
+		other:           entry.other,
+		messageID:       messageID,
+		answerKind:      answerKind,
+		expires:         now.Add(retention()),
+		directCopy:      entry.directCopy,
+		directTransport: entry.directTransport,
+		holder:          entry.removedHolder,
+		hasHolder:       entry.hasRemovedHolder,
+		end:             entry.end,
 	}
 	t.tombstones[tomb.key] = tomb
 	t.tombOrder = append(t.tombOrder, tomb)

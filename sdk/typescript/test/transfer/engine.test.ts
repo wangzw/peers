@@ -43,6 +43,7 @@ import { MAX_TIMEOUT_MS } from "../../src/transfer/timers.js";
 import type { Logger } from "../../src/topics.js";
 import { QuotaExceededError } from "../../src/errors.js";
 import { ErrorStatus, FakeBroker, type Call, type TransferHandler } from "../../src/testing.js";
+import { DirectHandoffBroker } from "./support.js";
 
 const FINGERPRINT_A = "a".repeat(64);
 const FINGERPRINT_B = "b".repeat(64);
@@ -2834,4 +2835,86 @@ describe("the engine's channel outcome mapping", () => {
       "failed",
     );
   });
+});
+
+describe("the engine's direct transport", () => {
+  it(
+    "copies a channel file over the direct socketpair and reports verified progress",
+    { timeout: 20_000 },
+    async () => {
+      const { broker, work, a, b } = await setup();
+      const handoff = await DirectHandoffBroker.start({
+        roleOf: (open) => (open.agentId === "agent-a" ? "sender" : "receiver"),
+      });
+      cleanups.push(() => handoff.close());
+      broker.fake.handlers.transfer = handoff.handler;
+      const progress: { agentId: string; offerId: string; verifiedOffset: bigint }[] = [];
+      broker.fake.handlers.reportFileProgress = (request) => {
+        progress.push({
+          agentId: request.agentId,
+          offerId: request.offerId,
+          verifiedOffset: request.verifiedOffset,
+        });
+        return {};
+      };
+      const originalSend = broker.fake.handlers.send!;
+      broker.fake.handlers.send = async (request) => {
+        if (
+          request.file?.kind.case === "accept" &&
+          request.file.kind.value.localDirectCopy !== undefined
+        ) {
+          const accept = request.file.kind.value;
+          request.file = create(FileMessageSchema, {
+            offerId: request.file.offerId,
+            kind: {
+              case: "accept",
+              value: { token: accept.token, key: accept.key },
+            },
+          });
+        }
+        return originalSend(request);
+      };
+
+      const size = 1_100_000;
+      const content = Buffer.alloc(size, 7);
+      const path = join(work, "direct-channel.bin");
+      await writeFile(path, content);
+      const offer = await a.engine.sendFile(UNIQUE_B, path);
+      expect(offer.delivery).toBe("channel");
+      expect(offer.size).toBe(size);
+      await waitFor(() => b.events.some((event) => event.kind === "offered"), "the offer");
+      await b.engine.acceptFile(offer.offerId);
+      await waitFor(() => b.events.some((event) => event.kind === "received"), "the received file");
+      await waitFor(() => a.events.some((event) => event.kind === "completed"), "the completed event");
+      const received = b.events.find((event) => event.kind === "received");
+      expect(received?.transfer.state).toBe("completed");
+      expect((await readFile(received!.transfer.localPath)).equals(content)).toBe(true);
+
+      expect(handoff.attempts).toHaveLength(1);
+      const attempt = handoff.attempts[0]!;
+      expect(attempt.sender?.records).toEqual([]);
+      expect(attempt.receiver?.records).toEqual([]);
+      expect(handoff.opens.every((open) => open.directTransport)).toBe(true);
+      expect(attempt.sender?.session.hello?.agentId).toBe("agent-a");
+      expect(attempt.sender?.session.hello?.role).toBe("sender");
+      expect(attempt.receiver?.session.hello?.agentId).toBe("agent-b");
+      expect(attempt.receiver?.session.hello?.role).toBe("receiver");
+
+      expect(progress.length).toBeGreaterThanOrEqual(2);
+      expect(progress[0]).toEqual({
+        agentId: "agent-b",
+        offerId: offer.offerId,
+        verifiedOffset: 0n,
+      });
+      expect(progress[progress.length - 1]).toEqual({
+        agentId: "agent-b",
+        offerId: offer.offerId,
+        verifiedOffset: BigInt(size),
+      });
+      for (const report of progress) {
+        expect(report.agentId).toBe("agent-b");
+        expect(report.offerId).toBe(offer.offerId);
+      }
+    },
+  );
 });

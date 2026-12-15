@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sys/unix"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -176,6 +177,7 @@ func (c *fileCopy) copyOne(d fileDirection) {
 			}
 			return
 		}
+		testBrokerForwardedRecord()
 		// Reading a record is progress, even before it is written onward.
 		c.mu.Lock()
 		c.last = c.clock.Now()
@@ -617,6 +619,17 @@ type localEnd struct {
 	end    *transferEnd
 	local  AgentID
 	other  string
+	// ctx is the stream's context; it ends when the adapter closes the stream.
+	ctx context.Context
+	// caller identifies the process that opened the stream, for handoff auth.
+	caller Caller
+	// actorAddress names the local agent in a refusal record.
+	actorAddress string
+	// directTransport is the TransferOpen capability the adapter declared.
+	directTransport bool
+	// directCopy records that the accepted local offer used the #1048
+	// same-uid direct-copy block, so the sealed splice stays its fallback.
+	directCopy bool
 
 	result    chan error
 	once      sync.Once
@@ -628,16 +641,25 @@ type localEnd struct {
 }
 
 func newLocalEnd(entry *offerEntry, stream transferStream) *localEnd {
+	return newLocalEndWith(context.Background(), entry, stream, false, Caller{})
+}
+
+func newLocalEndWith(ctx context.Context, entry *offerEntry, stream transferStream, directTransport bool, caller Caller) *localEnd {
 	return &localEnd{
-		dir:     entry.key.dir,
-		stream:  stream,
-		key:     entry.key,
-		end:     entry.end,
-		local:   entry.local,
-		other:   entry.other,
-		result:  make(chan error, 1),
-		joined:  make(chan struct{}),
-		claimed: make(chan struct{}),
+		dir:             entry.key.dir,
+		stream:          stream,
+		key:             entry.key,
+		end:             entry.end,
+		local:           entry.local,
+		other:           entry.other,
+		ctx:             ctx,
+		caller:          caller,
+		actorAddress:    entry.localAddress,
+		directTransport: directTransport,
+		directCopy:      entry.directCopy,
+		result:          make(chan error, 1),
+		joined:          make(chan struct{}),
+		claimed:         make(chan struct{}),
 	}
 }
 
@@ -704,10 +726,16 @@ func opposingDir(dir offerDir) offerDir {
 // beginLocalTransfer splices a stream whose other agent is on this Broker with
 // that agent's stream once both are open.
 func (b *Broker) beginLocalTransfer(ctx context.Context, stream transferStream, entry *offerEntry) error {
+	return b.beginLocalTransferWith(ctx, stream, entry, false, Caller{})
+}
+
+// beginLocalTransferWith is beginLocalTransfer with the adapter's direct
+// transport capability and caller identity.
+func (b *Broker) beginLocalTransferWith(ctx context.Context, stream transferStream, entry *offerEntry, directTransport bool, caller Caller) error {
 	if err := entryEndedError(entry); err != nil {
 		return err
 	}
-	mine := newLocalEnd(entry, stream)
+	mine := newLocalEndWith(ctx, entry, stream, directTransport, caller)
 	key := localJoinKey{offerID: entry.key.offerID, dir: entry.key.dir}
 	partner, ok := b.offers.transfers.publishLocal(key, mine)
 	if !ok {
@@ -780,13 +808,39 @@ func (b *Broker) awaitLocalSplice(ctx context.Context, mine *localEnd) error {
 	}
 }
 
-// spliceLocal joins the two directions of one local transfer, sends each side
-// TransferOpened and copies the records one to one.
+// spliceLocal joins the two directions of one local transfer: it first tries
+// the Broker's direct handoff when both adapters asked for it and the transfer
+// does not use #1048's same-uid direct copy, and otherwise (or when the handoff
+// fails or times out) sends each side TransferOpened and copies the records one
+// to one.
 func (b *Broker) spliceLocal(mine, partner *localEnd) error {
 	sender, receiver := mine, partner
 	if mine.dir == incoming {
 		sender, receiver = partner, mine
 	}
+	abort := make(chan struct{})
+	var abortOnce sync.Once
+	cancelDirect := func() { abortOnce.Do(func() { close(abort) }) }
+	sender.cancel = cancelDirect
+	receiver.cancel = cancelDirect
+	b.offers.setPath(sender.key, "local")
+	sender.markJoined()
+	receiver.markJoined()
+
+	if b.handoff != nil && sender.directTransport && receiver.directTransport &&
+		!sender.directCopy && !receiver.directCopy && !forceSealedDirectCopy() {
+		established, err := b.tryLocalDirectHandoff(sender, receiver, abort)
+		if err != nil {
+			partner.deliver(err)
+			return err
+		}
+		if established {
+			err := b.waitLocalDirectControl(sender, receiver, abort)
+			partner.deliver(err)
+			return err
+		}
+	}
+
 	copy := newFileCopy(b.deps.Clock, b.offers, nil)
 	copy.ends = []*transferEnd{sender.end, receiver.end}
 	copy.expiryKeys = []offerKey{sender.key, receiver.key}
@@ -795,9 +849,6 @@ func (b *Broker) spliceLocal(mine, partner *localEnd) error {
 	}
 	sender.cancel = cancel
 	receiver.cancel = cancel
-	sender.markJoined()
-	receiver.markJoined()
-	b.offers.setPath(sender.key, "local")
 	if err := sender.stream.Send(transferOpenedDown(localpb.TransferPath_TRANSFER_PATH_LOCAL)); err != nil {
 		end := toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_CONNECTION_LOST, "sending TransferOpened failed: %v", err))
 		partner.deliver(end)
@@ -813,6 +864,146 @@ func (b *Broker) spliceLocal(mine, partner *localEnd) error {
 	err := copy.run(dirs)
 	partner.deliver(err)
 	return err
+}
+
+// tryLocalDirectHandoff asks both adapters to authenticate on the Broker's
+// handoff listener and, once both have, gives each one end of a fresh AF_UNIX
+// socketpair. It returns established true on success; established false with
+// err nil means the caller falls back to the splice; err non-nil ends the
+// streams.
+func (b *Broker) tryLocalDirectHandoff(sender, receiver *localEnd, abort <-chan struct{}) (bool, error) {
+	sessions, ok := b.handoff.register(sender, receiver)
+	if !ok {
+		return false, nil
+	}
+	ss, rs := sessions[0], sessions[1]
+	failStream := func(err error) (bool, error) {
+		b.handoff.abort(sessions...)
+		return false, toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_CONNECTION_LOST, "sending TransferHandoff failed: %v", err))
+	}
+	endpoint := b.handoff.path
+	if forceHandoffFailure() {
+		endpoint = "/nonexistent/peers-handoff-fallback"
+	}
+	if err := sender.stream.Send(transferHandoffDown(endpoint, ss)); err != nil {
+		return failStream(err)
+	}
+	if err := receiver.stream.Send(transferHandoffDown(endpoint, rs)); err != nil {
+		return failStream(err)
+	}
+	if forceHandoffFailure() {
+		b.handoff.abort(sessions...)
+		return false, nil
+	}
+	ready, err := b.waitHandoff(sender, receiver, ss, rs, abort)
+	if err != nil {
+		b.handoff.abort(sessions...)
+		return false, err
+	}
+	if !ready {
+		b.handoff.abort(sessions...)
+		return false, nil
+	}
+	sSender := ss.snapshot()
+	sReceiver := rs.snapshot()
+	if sSender.conn == nil || sReceiver.conn == nil {
+		b.handoff.abort(sessions...)
+		return false, nil
+	}
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM, 0)
+	if err != nil {
+		b.handoff.abort(sessions...)
+		return false, nil
+	}
+	fd0, fd1 := fds[0], fds[1]
+	unix.CloseOnExec(fd0)
+	unix.CloseOnExec(fd1)
+	closed := false
+	closePair := func() {
+		if closed {
+			return
+		}
+		closed = true
+		_ = unix.Close(fd0)
+		_ = unix.Close(fd1)
+	}
+	defer closePair()
+	// Mark both entries direct-transport before the adapters can start their
+	// first sealed handshake and report progress.
+	b.offers.setDirectTransport(sender.key, receiver.key, true)
+	if err := sendHandoffGrant(sSender.conn, fd0); err != nil {
+		b.offers.setDirectTransport(sender.key, receiver.key, false)
+		b.handoff.abort(sessions...)
+		return false, nil
+	}
+	if err := sendHandoffGrant(sReceiver.conn, fd1); err != nil {
+		b.offers.setDirectTransport(sender.key, receiver.key, false)
+		b.handoff.abort(sessions...)
+		return false, nil
+	}
+	closePair()
+	b.handoff.abort(sessions...)
+	return true, nil
+}
+
+// waitLocalDirectControl keeps both Transfer streams open as the direct
+// transfer's control channel until the offer entry ends or a stream ends.
+func (b *Broker) waitLocalDirectControl(sender, receiver *localEnd, abort <-chan struct{}) error {
+	stop := make(chan struct{})
+	defer close(stop)
+	go b.watchDirectDeadlines([]offerKey{sender.key, receiver.key}, stop)
+	select {
+	case <-sender.end.done:
+		return sender.end.status()
+	case <-receiver.end.done:
+		return receiver.end.status()
+	case <-sender.ctx.Done():
+		return toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_CONNECTION_LOST, "the Transfer stream ended"))
+	case <-receiver.ctx.Done():
+		return toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_CONNECTION_LOST, "the Transfer stream ended"))
+	case <-abort:
+		return toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_CONNECTION_LOST, "the Transfer stream ended"))
+	case <-b.ctx.Done():
+		return toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_CONNECTION_LOST, "the Broker stopped"))
+	}
+}
+
+// watchDirectDeadlines ends a local direct transfer's entries when their offer
+// deadlines pass, re-arming after a progress report moves the deadline.
+func (b *Broker) watchDirectDeadlines(keys []offerKey, stop <-chan struct{}) {
+	for {
+		now := b.deps.Clock.Now()
+		var next time.Time
+		for _, k := range keys {
+			if d, ok := b.offers.deadlineOf(k); ok && (next.IsZero() || d.Before(next)) {
+				next = d
+			}
+		}
+		if next.IsZero() {
+			return
+		}
+		if !now.Before(next) {
+			expired := false
+			for _, k := range keys {
+				if d, ok := b.offers.deadlineOf(k); ok && !now.Before(d) {
+					b.offers.expireAt(k, now)
+					expired = true
+				}
+			}
+			if !expired {
+				return
+			}
+			continue
+		}
+		fired := make(chan struct{})
+		timer := b.deps.Clock.AfterFunc(next.Sub(now), func() { close(fired) })
+		select {
+		case <-stop:
+			timer.Stop()
+			return
+		case <-fired:
+		}
+	}
 }
 
 // entryEndedError returns the status a stream of an already ended entry ends

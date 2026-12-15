@@ -1000,6 +1000,10 @@ message TransferOpen {
   // peer_address names the other agent; any address form the local interface
   // accepts is resolved like to and matched to the accepted offer.
   string peer_address = 3;
+  // direct_transport asks the Broker to hand both local adapters a direct Unix
+  // socketpair for this transfer when both agents are local to this Broker. It
+  // is local-only and is never sent on a link or in a message.
+  bool direct_transport = 4;
 }
 
 // TransferDown is one message the Broker sends on a Transfer stream.
@@ -1009,6 +1013,9 @@ message TransferDown {
     TransferOpened opened = 1;
     // record is one opaque transfer record from the other side.
     bytes record = 2;
+    // handoff is the first message when the Broker hands the adapter a direct
+    // socketpair end through its direct-handoff listener.
+    TransferHandoff handoff = 3;
   }
 }
 
@@ -1016,6 +1023,42 @@ message TransferDown {
 message TransferOpened {
   // path is how the file-transfer connection was established.
   TransferPath path = 1;
+}
+
+// TransferHandoff tells one adapter where and how to collect its end of the
+// Broker's direct socketpair. It is local-only.
+message TransferHandoff {
+  // endpoint is the absolute path of the Broker's direct-handoff Unix socket.
+  string endpoint = 1;
+  // token is 32 random bytes, one-time for this side of this transfer.
+  bytes token = 2;
+  // offer_id names the offer the transfer is for.
+  string offer_id = 3;
+  // agent_id is the calling agent's ID.
+  string agent_id = 4;
+  // role is "sender" or "receiver".
+  string role = 5;
+}
+
+// DirectTransferHello is the adapter's first frame on the Broker's handoff
+// socket. Every handoff frame is framed as a 4-byte big-endian length followed
+// by this message's serialized protobuf bytes.
+message DirectTransferHello {
+  // token is the 32 random bytes from the side's TransferHandoff.
+  bytes token = 1;
+  // offer_id names the offer the transfer is for.
+  string offer_id = 2;
+  // agent_id is the calling agent's ID.
+  string agent_id = 3;
+  // role is "sender" or "receiver".
+  string role = 4;
+}
+
+// DirectTransferGrant is the Broker's answer on the handoff socket, whose first
+// bytes carry one end of the direct socketpair in an SCM_RIGHTS ancillary
+// message.
+message DirectTransferGrant {
+  bool ready = 1;
 }
 
 // TransferPath names how a file-transfer connection was established.

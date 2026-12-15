@@ -80,7 +80,7 @@ func (b *Broker) Transfer(stream transferStream) error {
 		return toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_REFUSED,
 			"no accepted offer %s between these agents", open.GetOfferId()))
 	}
-	return b.serveTransfer(ctx, stream, entry)
+	return b.serveTransfer(ctx, stream, entry, open.GetDirectTransport(), caller)
 }
 
 // rosterAvailability is the part of the topic table that reports whether a
@@ -215,10 +215,10 @@ func (b *Broker) transferCandidates(m brokerMatch, caller agentView) ([]candidat
 }
 
 // serveTransfer hands an accepted stream to the peer path or, when both agents
-// are on this Broker, to the local splice.
-func (b *Broker) serveTransfer(ctx context.Context, stream transferStream, entry *offerEntry) error {
+// are on this Broker, to the local splice or direct handoff.
+func (b *Broker) serveTransfer(ctx context.Context, stream transferStream, entry *offerEntry, directTransport bool, caller Caller) error {
 	if entry.key.side == localOfferSide {
-		return b.beginLocalTransfer(ctx, stream, entry)
+		return b.beginLocalTransferWith(ctx, stream, entry, directTransport, caller)
 	}
 	return b.beginPeerTransfer(ctx, stream, entry)
 }

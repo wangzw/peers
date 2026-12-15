@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import array
 import asyncio
 import hashlib
 import os
@@ -160,7 +161,7 @@ async def test_direct_copy_completes_without_sealed_records(
 
 
 async def test_direct_copy_falls_back_when_socket_is_missing(
-    tmp_path: Path,
+    tmp_path: Path, socket_dir: str
 ) -> None:
     content = b"x" * CHANNEL_SIZE
     async with harness(tmp_path, keep_direct_copy=True) as h:
@@ -170,7 +171,7 @@ async def test_direct_copy_falls_back_when_socket_is_missing(
         directory = await h.receiver.accept_file(offer.offer_id)
         accept = h.sent.pop(0)
         accept.file.accept.local_direct_copy.socket_path = str(
-            tmp_path / "missing.sock"
+            Path(socket_dir) / "missing.sock"
         )
         await h.deliver(accept)
         await h.drive(
@@ -1324,3 +1325,177 @@ def test_direct_verify_source_rejects_invalid_inputs(tmp_path: Path) -> None:
             _direct._read_direct_block(read_fd, expected, 0, len(content) + 1, digest)
     finally:
         os.close(read_fd)
+
+
+def _grant_frame(ready: bool) -> bytes:
+    body = bytes(local_pb2.DirectTransferGrant(ready=ready).SerializeToString())
+    return len(body).to_bytes(4, "big") + body
+
+
+async def _send_grant_with_fd(sock: socket.socket, data: bytes, fd: int) -> None:
+    ancdata = [
+        (socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", [fd])),
+    ]
+    sent = 0
+    while sent < len(data):
+        try:
+            written = sock.sendmsg([data[sent:]], ancdata if sent == 0 else [])
+        except BlockingIOError:
+            await _direct._wait_fd(sock, write=True)
+            continue
+        except InterruptedError:
+            continue
+        assert written > 0
+        sent += written
+
+
+async def _grant_roundtrip(fd_first: bool) -> None:
+    client, server = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    end_a, end_b = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    client.setblocking(False)
+    server.setblocking(False)
+    received: socket.socket | None = None
+    try:
+        frame = _grant_frame(True)
+        if fd_first:
+            await _send_grant_with_fd(server, frame[:2], end_a.fileno())
+            await _direct.send_bytes(server, frame[2:])
+        else:
+            await _direct.send_bytes(server, frame[:2])
+            await _send_grant_with_fd(server, frame[2:], end_a.fileno())
+        grant, fd = await _direct.recv_handoff_grant(client)
+        assert grant.ready
+        received = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM, fileno=fd)
+        end_b.sendall(b"hi")
+        end_b.setblocking(False)
+        assert received.recv(2) == b"hi"
+        end_b.setblocking(True)
+    finally:
+        if received is not None:
+            received.close()
+        _direct._close_socket(client)
+        _direct._close_socket(server)
+        _direct._close_socket(end_a)
+        _direct._close_socket(end_b)
+
+
+async def test_handoff_hello_and_grant_frames() -> None:
+    hello = local_pb2.DirectTransferHello(
+        token=b"t" * 32, offer_id="offer", agent_id="agent", role="sender"
+    )
+    encoded = _direct._encode_handoff_hello(hello)
+    assert int.from_bytes(encoded[:4], "big") == len(encoded) - 4
+    assert 0 < len(encoded) - 4 <= 4096
+    decoded = local_pb2.DirectTransferHello()
+    decoded.ParseFromString(encoded[4:])
+    assert decoded == hello
+    with pytest.raises(_direct.FrameError):
+        _direct._encode_handoff_hello(local_pb2.DirectTransferHello())
+    with pytest.raises(_direct.FrameError):
+        _direct._encode_handoff_hello(local_pb2.DirectTransferHello(token=b"x" * 4096))
+    await _grant_roundtrip(fd_first=True)
+    await _grant_roundtrip(fd_first=False)
+
+
+async def test_recv_handoff_grant_parses_split_descriptor_and_data() -> None:
+    client, server = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    end_a, end_b = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    client.setblocking(False)
+    server.setblocking(False)
+    try:
+        frame = _grant_frame(True)
+        await _send_grant_with_fd(server, frame[:2], end_a.fileno())
+        await _direct.send_bytes(server, frame[2:])
+        grant, fd = await _direct.recv_handoff_grant(client)
+        assert grant.ready
+        received = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM, fileno=fd)
+        try:
+            end_b.sendall(b"ok")
+            end_b.setblocking(False)
+            assert received.recv(2) == b"ok"
+            end_b.setblocking(True)
+        finally:
+            received.close()
+    finally:
+        _direct._close_socket(client)
+        _direct._close_socket(server)
+        _direct._close_socket(end_a)
+        _direct._close_socket(end_b)
+
+
+async def test_recv_handoff_grant_rejects_bad_frames() -> None:
+    client, server = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    client.setblocking(False)
+    server.setblocking(False)
+    try:
+        await _direct.send_bytes(server, (4097).to_bytes(4, "big"))
+        with pytest.raises(_direct.FrameError):
+            await _direct.recv_handoff_grant(client)
+    finally:
+        _direct._close_socket(client)
+        _direct._close_socket(server)
+    client, server = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    client.setblocking(False)
+    server.setblocking(False)
+    try:
+        await _direct.send_bytes(server, _grant_frame(True) + b"x")
+        with pytest.raises(_direct.FrameError):
+            await _direct.recv_handoff_grant(client)
+    finally:
+        _direct._close_socket(client)
+        _direct._close_socket(server)
+
+
+async def test_recv_handoff_grant_waits_for_a_split_frame() -> None:
+    client, server = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    end_a, end_b = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    client.setblocking(False)
+    server.setblocking(False)
+    try:
+        frame = _grant_frame(True)
+        task = asyncio.ensure_future(_direct.recv_handoff_grant(client))
+        await asyncio.sleep(0.01)
+        await _direct.send_bytes(server, frame[:2])
+        await asyncio.sleep(0.01)
+        await _send_grant_with_fd(server, frame[2:], end_a.fileno())
+        grant, fd = await task
+        assert grant.ready
+        os.close(fd)
+    finally:
+        _direct._close_socket(client)
+        _direct._close_socket(server)
+        _direct._close_socket(end_a)
+        _direct._close_socket(end_b)
+
+
+async def test_recv_handoff_grant_rejects_a_malformed_grant() -> None:
+    client, server = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    end_a, end_b = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    client.setblocking(False)
+    server.setblocking(False)
+    try:
+        await _send_grant_with_fd(server, b"\x00\x00\x00\x01\xff", end_a.fileno())
+        with pytest.raises(_direct.FrameError):
+            await _direct.recv_handoff_grant(client)
+    finally:
+        _direct._close_socket(client)
+        _direct._close_socket(server)
+        _direct._close_socket(end_a)
+        _direct._close_socket(end_b)
+
+
+async def test_recv_handoff_grant_returns_not_ready_with_the_fd() -> None:
+    client, server = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    end_a, end_b = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    client.setblocking(False)
+    server.setblocking(False)
+    try:
+        await _send_grant_with_fd(server, _grant_frame(False), end_a.fileno())
+        grant, fd = await _direct.recv_handoff_grant(client)
+        assert not grant.ready
+        os.close(fd)
+    finally:
+        _direct._close_socket(client)
+        _direct._close_socket(server)
+        _direct._close_socket(end_a)
+        _direct._close_socket(end_b)

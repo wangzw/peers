@@ -163,6 +163,8 @@ export interface DirectAddon {
     callback: (error: Error | null | undefined, frame?: DirectFrame) => void,
   ): void;
   directIsReadOnly(fd: number): boolean;
+  /** Registers a descriptor the addon received, so its frame calls accept it. */
+  directRegisterFd?(fd: number): void;
 }
 
 /** The promise-based direct-copy socket functions the engine uses. */
@@ -181,6 +183,11 @@ export interface DirectFunctions {
   recvFrame(fd: number, timeoutMs: number): Promise<DirectFrame | null>;
   /** Reports whether a received descriptor is read-only. */
   isReadOnly(fd: number): boolean;
+  /**
+   * Registers a descriptor the addon received with SCM_RIGHTS so `sendFrame`,
+   * `recvFrame` and `close` accept it. Absent on an addon built earlier.
+   */
+  registerFd?(fd: number): void;
 }
 
 function errnoCode(error: unknown): string | undefined {
@@ -224,7 +231,7 @@ export function directFunctions(addon: Partial<DirectAddon>): DirectFunctions | 
         }
       });
     });
-  return {
+  const functions: DirectFunctions = {
     listen: (path) => raw.directListen(path),
     close: (fd) => raw.directClose(fd),
     accept: (listenFd, timeoutMs) =>
@@ -261,6 +268,13 @@ export function directFunctions(addon: Partial<DirectAddon>): DirectFunctions | 
       ) as Promise<DirectFrame | null>,
     isReadOnly: (fd) => raw.directIsReadOnly(fd),
   };
+  if (typeof raw.directRegisterFd === "function") {
+    const register = raw.directRegisterFd.bind(raw);
+    functions.registerFd = (fd: number): void => {
+      register(fd);
+    };
+  }
+  return functions;
 }
 
 /** The host facts `loadNative` refuses on and the loader it finds the addon with. */

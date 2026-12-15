@@ -712,6 +712,9 @@ it("returns the direct-copy functions of a complete addon and wraps their callba
       calls.push(`readonly:${fd}`);
       return true;
     },
+    directRegisterFd(fd) {
+      calls.push(`register:${fd}`);
+    },
   };
   const direct = directFunctions(complete);
   expect(direct).toBeDefined();
@@ -722,6 +725,7 @@ it("returns the direct-copy functions of a complete addon and wraps their callba
   await direct!.sendFrame(7, new Uint8Array([1, 2, 3]), -1, 5);
   await expect(direct!.recvFrame(7, 5)).resolves.toEqual(frame);
   expect(direct!.isReadOnly(7)).toBe(true);
+  direct!.registerFd?.(7);
   expect(calls).toEqual([
     "listen:/tmp/s",
     "close:11",
@@ -730,6 +734,7 @@ it("returns the direct-copy functions of a complete addon and wraps their callba
     "send:7:3:-1",
     "recv:7",
     "readonly:7",
+    "register:7",
   ]);
 
   const timeout = directFunctions({
@@ -777,7 +782,12 @@ it("returns the direct-copy functions of a complete addon and wraps their callba
   for (const key of Object.keys(complete)) {
     const partial: Partial<DirectAddon> = { ...complete };
     delete partial[key as keyof DirectAddon];
-    expect(directFunctions(partial)).toBeUndefined();
+    if (key === "directRegisterFd") {
+      expect(directFunctions(partial)).toBeDefined();
+      expect(directFunctions(partial)!.registerFd).toBeUndefined();
+    } else {
+      expect(directFunctions(partial)).toBeUndefined();
+    }
   }
   expect(directFunctions({})).toBeUndefined();
 });

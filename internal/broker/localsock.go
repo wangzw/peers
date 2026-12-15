@@ -39,6 +39,16 @@ func attemptCountText(n int) string {
 // stale socket is replaced; any other file at path is left alone and reported
 // as an error. The caller must hold the account lock.
 func BindLocalSocket(path string, perm os.FileMode, logger *slog.Logger) (*LocalSocket, error) {
+	return bindLocalSocket(path, perm, logger, true)
+}
+
+// bindHandoffSocket is BindLocalSocket without the test seam afterListen, which
+// belongs to the Broker's local interface socket.
+func bindHandoffSocket(path string, perm os.FileMode, logger *slog.Logger) (*LocalSocket, error) {
+	return bindLocalSocket(path, perm, logger, false)
+}
+
+func bindLocalSocket(path string, perm os.FileMode, logger *slog.Logger, runAfterListen bool) (*LocalSocket, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -66,7 +76,9 @@ func BindLocalSocket(path string, perm os.FileMode, logger *slog.Logger) (*Local
 		// The listener must never unlink the path on Close: by then another
 		// Broker may own a freshly bound socket there.
 		ln.SetUnlinkOnClose(false)
-		afterListen()
+		if runAfterListen {
+			afterListen()
+		}
 
 		if err := os.Chmod(path, perm); err != nil {
 			_ = ln.Close()

@@ -401,7 +401,7 @@ func (d *delivery) sendLocal(ctx context.Context, caller agentView, addr parsedA
 // offer table work and the local file quota.
 func (d *delivery) sendFileLocal(ctx context.Context, caller, target agentView, name string, file *localpb.FileMessage, msgID string, deadline time.Time) error {
 	if accept := file.GetAccept(); accept != nil && accept.GetLocalDirectCopy() != nil {
-		if caller.UID != target.UID || forceSealedDirectCopy() {
+		if caller.UID != target.UID || forceSealedDirectCopy() || forceDirectTransport() {
 			// Direct copy is local-only: an ineligible accept leaves without the
 			// block, before any validation, audit or hand-off sees it.
 			accept.LocalDirectCopy = nil

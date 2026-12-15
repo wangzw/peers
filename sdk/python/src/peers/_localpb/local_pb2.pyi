@@ -1114,28 +1114,64 @@ class TransferUp(_message.Message):
     def __init__(self, open: _Optional[_Union[TransferOpen, _Mapping]] = ..., record: _Optional[bytes] = ...) -> None: ...
 
 class TransferOpen(_message.Message):
-    __slots__ = ("agent_id", "offer_id", "peer_address")
+    __slots__ = ("agent_id", "offer_id", "peer_address", "direct_transport")
     AGENT_ID_FIELD_NUMBER: _ClassVar[int]
     OFFER_ID_FIELD_NUMBER: _ClassVar[int]
     PEER_ADDRESS_FIELD_NUMBER: _ClassVar[int]
+    DIRECT_TRANSPORT_FIELD_NUMBER: _ClassVar[int]
     agent_id: str
     offer_id: str
     peer_address: str
-    def __init__(self, agent_id: _Optional[str] = ..., offer_id: _Optional[str] = ..., peer_address: _Optional[str] = ...) -> None: ...
+    direct_transport: bool
+    def __init__(self, agent_id: _Optional[str] = ..., offer_id: _Optional[str] = ..., peer_address: _Optional[str] = ..., direct_transport: _Optional[bool] = ...) -> None: ...
 
 class TransferDown(_message.Message):
-    __slots__ = ("opened", "record")
+    __slots__ = ("opened", "record", "handoff")
     OPENED_FIELD_NUMBER: _ClassVar[int]
     RECORD_FIELD_NUMBER: _ClassVar[int]
+    HANDOFF_FIELD_NUMBER: _ClassVar[int]
     opened: TransferOpened
     record: bytes
-    def __init__(self, opened: _Optional[_Union[TransferOpened, _Mapping]] = ..., record: _Optional[bytes] = ...) -> None: ...
+    handoff: TransferHandoff
+    def __init__(self, opened: _Optional[_Union[TransferOpened, _Mapping]] = ..., record: _Optional[bytes] = ..., handoff: _Optional[_Union[TransferHandoff, _Mapping]] = ...) -> None: ...
 
 class TransferOpened(_message.Message):
     __slots__ = ("path",)
     PATH_FIELD_NUMBER: _ClassVar[int]
     path: TransferPath
     def __init__(self, path: _Optional[_Union[TransferPath, str]] = ...) -> None: ...
+
+class TransferHandoff(_message.Message):
+    __slots__ = ("endpoint", "token", "offer_id", "agent_id", "role")
+    ENDPOINT_FIELD_NUMBER: _ClassVar[int]
+    TOKEN_FIELD_NUMBER: _ClassVar[int]
+    OFFER_ID_FIELD_NUMBER: _ClassVar[int]
+    AGENT_ID_FIELD_NUMBER: _ClassVar[int]
+    ROLE_FIELD_NUMBER: _ClassVar[int]
+    endpoint: str
+    token: bytes
+    offer_id: str
+    agent_id: str
+    role: str
+    def __init__(self, endpoint: _Optional[str] = ..., token: _Optional[bytes] = ..., offer_id: _Optional[str] = ..., agent_id: _Optional[str] = ..., role: _Optional[str] = ...) -> None: ...
+
+class DirectTransferHello(_message.Message):
+    __slots__ = ("token", "offer_id", "agent_id", "role")
+    TOKEN_FIELD_NUMBER: _ClassVar[int]
+    OFFER_ID_FIELD_NUMBER: _ClassVar[int]
+    AGENT_ID_FIELD_NUMBER: _ClassVar[int]
+    ROLE_FIELD_NUMBER: _ClassVar[int]
+    token: bytes
+    offer_id: str
+    agent_id: str
+    role: str
+    def __init__(self, token: _Optional[bytes] = ..., offer_id: _Optional[str] = ..., agent_id: _Optional[str] = ..., role: _Optional[str] = ...) -> None: ...
+
+class DirectTransferGrant(_message.Message):
+    __slots__ = ("ready",)
+    READY_FIELD_NUMBER: _ClassVar[int]
+    ready: bool
+    def __init__(self, ready: _Optional[bool] = ...) -> None: ...
 
 class TransferRecord(_message.Message):
     __slots__ = ("start", "ready", "sealed", "abort")

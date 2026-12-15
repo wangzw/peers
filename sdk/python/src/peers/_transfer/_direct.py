@@ -33,6 +33,7 @@ from . import _engine, _offercheck, _part, _policy, _quota, _records, _seal, _so
 _HEADER_BYTES = 4
 _MAX_FRAME_BYTES = 256 << 20
 _FIRST_CHUNK_BYTES = 4096
+_HANDOFF_MAX_FRAME_BYTES = 4096
 _REPORT_CONTENT = local_pb2.AUDIT_EVENT_KIND_FILE_CONTENT_MISMATCH
 _SECURITY = _offercheck.SECURITY_REASONS
 _ACTIVE_STATES = (TransferState.ACCEPTED, TransferState.TRANSFERRING)
@@ -223,6 +224,86 @@ async def recv_source(sock: socket.socket) -> tuple[local_pb2.DirectCopySource, 
         return message.source, fd
     except BaseException:
         os.close(fd)
+        raise
+
+
+# -- Broker direct-transport handoff -----------------------------------------
+
+
+def _encode_handoff_hello(message: local_pb2.DirectTransferHello) -> bytes:
+    body = cast("bytes", message.SerializeToString())
+    if not body or len(body) > _HANDOFF_MAX_FRAME_BYTES:
+        raise FrameError("the direct-transfer hello is too large or empty")
+    return len(body).to_bytes(_HEADER_BYTES, "big") + body
+
+
+async def send_handoff_hello(
+    sock: socket.socket, message: local_pb2.DirectTransferHello
+) -> None:
+    """Send one framed ``DirectTransferHello`` on the handoff socket."""
+    await send_bytes(sock, _encode_handoff_hello(message))
+
+
+async def recv_handoff_grant(
+    sock: socket.socket,
+) -> tuple[local_pb2.DirectTransferGrant, int]:
+    """Read the Broker's framed ``DirectTransferGrant`` and its socketpair fd.
+
+    The descriptor may arrive in the same ``recvmsg`` as the frame or in an
+    earlier or later one, so both the bytes and the first descriptor are
+    collected until the whole frame is present.  Extra descriptors are closed.
+    """
+    item_size = struct.calcsize("i")
+    ancsize = socket.CMSG_SPACE(item_size * 4)
+    data = bytearray()
+    fd = -1
+    try:
+        while True:
+            try:
+                chunk, ancdata, _flags, _addr = sock.recvmsg(4096, ancsize)
+            except BlockingIOError:
+                await _wait_fd(sock, write=False)
+                continue
+            except InterruptedError:
+                continue
+            if chunk:
+                data.extend(chunk)
+            for level, kind, value in ancdata:
+                if level != socket.SOL_SOCKET or kind != socket.SCM_RIGHTS:
+                    continue
+                count = len(value) // item_size
+                received = struct.unpack(f"{count}i", value[: count * item_size])
+                for received_fd in received:
+                    if fd < 0:
+                        fd = received_fd
+                    else:
+                        os.close(received_fd)
+            if not chunk:
+                raise EOFError("the direct-transfer handoff socket ended")
+            if len(data) < _HEADER_BYTES:
+                continue
+            length = int.from_bytes(data[:_HEADER_BYTES], "big")
+            if length > _HANDOFF_MAX_FRAME_BYTES:
+                raise FrameError("the direct-transfer grant is out of bounds")
+            total = _HEADER_BYTES + length
+            if len(data) < total:
+                continue
+            if len(data) > total:
+                raise FrameError("the direct-transfer grant carries trailing bytes")
+            if fd < 0:
+                continue
+            os.set_inheritable(fd, False)
+            grant = local_pb2.DirectTransferGrant()
+            try:
+                grant.ParseFromString(bytes(data[_HEADER_BYTES:total]))
+            except Exception as exc:
+                raise FrameError(
+                    f"the direct-transfer grant does not decode: {exc}"
+                ) from exc
+            return grant, fd
+    except BaseException:
+        if fd >= 0:
+            os.close(fd)
         raise
 
 

@@ -27,11 +27,14 @@ import {
 import type { LocalClient } from "../../src/localclient/connector.js";
 import {
   BLOCK_SIZE,
+  MAX_DATA_RECORD,
   ackLimit,
   marshalRecord,
   unmarshalBody,
   unmarshalRecord,
 } from "../../src/transfer/records.js";
+import { nativeDirectFunctions } from "../../src/native.js";
+import { DirectHandoffBroker, type DirectHandoffOptions } from "./support.js";
 import { MAX_TIMEOUT_MS } from "../../src/transfer/timers.js";
 import { SealSession, agreeSecret, ephemeralKeyPair, publicKeyOf } from "../../src/transfer/seal.js";
 import {
@@ -69,12 +72,67 @@ function opener(client: Client<typeof Local>, agentId: string) {
 }
 
 let brokers: FakeBroker[] = [];
+let handoffs: DirectHandoffBroker[] = [];
 afterEach(async () => {
   for (const broker of brokers) {
     await broker.close();
   }
   brokers = [];
+  for (const handoff of handoffs) {
+    await handoff.close();
+  }
+  handoffs = [];
 });
+
+async function waitUntil(
+  condition: () => boolean,
+  what: string,
+  timeoutMs = 5000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!condition()) {
+    if (Date.now() > deadline) {
+      throw new Error(`${what} did not become true`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 2));
+  }
+}
+
+async function directPair(
+  options: Partial<DirectHandoffOptions> = {},
+  directTransport = true,
+): Promise<{
+  senderOpen: ReturnType<typeof opener>;
+  receiverOpen: ReturnType<typeof opener>;
+  senderPublic: Uint8Array;
+  receiverPrivate: Uint8Array;
+  senderSecret: Uint8Array;
+  token: Uint8Array;
+  handoff: DirectHandoffBroker;
+}> {
+  const handoff = await DirectHandoffBroker.start({
+    ...options,
+    roleOf:
+      options.roleOf ??
+      ((open) => (open.agentId === "sender" ? "sender" : "receiver")),
+  });
+  handoffs.push(handoff);
+  const broker = await FakeBroker.start({ transfer: handoff.handler });
+  brokers.push(broker);
+  const client = clientFor(broker.socketPath);
+  const senderKey = ephemeralKeyPair();
+  const receiverKey = ephemeralKeyPair();
+  const senderSecret = agreeSecret(senderKey.privateKey, receiverKey.publicKey);
+  return {
+    senderOpen: channelOpener(() => client, () => "sender", { directTransport }),
+    receiverOpen: channelOpener(() => client, () => "receiver", { directTransport }),
+    senderPublic: senderKey.publicKey,
+    receiverPrivate: receiverKey.privateKey,
+    senderSecret,
+    token: randomBytes(32),
+    handoff,
+  };
+}
 
 async function pair(): Promise<{
   senderOpen: ReturnType<typeof opener>;
@@ -3984,4 +4042,594 @@ describe("reporting and lifetime after a failed open", () => {
     expect(outcome).toEqual({ state: "failed", reason: "connection_lost" });
     expect(opens).toBe(1);
   });
+});
+
+describe("a direct-transport channel transfer", () => {
+  function patternBytes(length: number): Uint8Array {
+    const bytes = new Uint8Array(length);
+    for (let i = 0; i < bytes.length; i += 1) {
+      bytes[i] = i % 251;
+    }
+    return bytes;
+  }
+
+  it(
+    "carries a file over the Broker's socketpair and reports receiver progress",
+    { timeout: 15_000 },
+    async () => {
+      const context = await directPair();
+      const bytes = patternBytes(2 * BLOCK_SIZE + 1000);
+      const expected = createHash("sha256").update(bytes).digest("hex");
+      const part = new Uint8Array(bytes.length);
+      const reports: number[] = [];
+      let verified = 0;
+      let clock = 0;
+      const sender = runSender({
+        offerId: OFFER_ID,
+        peer: "receiver",
+        size: bytes.length,
+        token: context.token,
+        secret: context.senderSecret,
+        open: context.senderOpen,
+        signal: new AbortController().signal,
+        readBlock(offset, buffer) {
+          const count = Math.min(buffer.length, bytes.length - offset);
+          buffer.set(bytes.subarray(offset, offset + count));
+          return count;
+        },
+        unchanged: () => true,
+        now: () => Date.now(),
+        resumeWindowMs: 5000,
+        stallTimeoutMs: 5000,
+        onTransferring() {},
+        onProgress() {},
+      });
+      const receiver = runReceiver({
+        offerId: OFFER_ID,
+        peer: "sender",
+        size: bytes.length,
+        sha256: expected,
+        token: context.token,
+        privateKey: context.receiverPrivate,
+        senderPublic: context.senderPublic,
+        open: context.receiverOpen,
+        signal: new AbortController().signal,
+        now: () => clock,
+        resumeWindowMs: 5000,
+        stallTimeoutMs: 5000,
+        verified: () => verified,
+        writeAt(offset, data) {
+          part.set(data, offset);
+          verified = offset + data.length;
+          clock += 1500;
+        },
+        finish() {
+          expect(createHash("sha256").update(part).digest("hex")).toBe(expected);
+          return "/received/direct";
+        },
+        report() {},
+        reportProgress: async (offset) => {
+          reports.push(offset);
+        },
+        onTransferring() {},
+        onProgress() {},
+        onCompleted() {},
+      });
+      const [sent, received] = await Promise.all([sender, receiver]);
+      expect(sent).toEqual({ state: "completed", localPath: "" });
+      expect(received).toEqual({ state: "completed", localPath: "/received/direct" });
+      expect(verified).toBe(bytes.length);
+
+      expect(context.handoff.attempts).toHaveLength(1);
+      const attempt = context.handoff.attempts[0]!;
+      expect(attempt.sender?.records).toEqual([]);
+      expect(attempt.receiver?.records).toEqual([]);
+      expect(context.handoff.opens).toHaveLength(2);
+      expect(context.handoff.opens.every((open) => open.directTransport)).toBe(true);
+      const senderHello = attempt.sender?.session.hello;
+      const receiverHello = attempt.receiver?.session.hello;
+      expect(senderHello?.offerId).toBe(OFFER_ID);
+      expect(senderHello?.agentId).toBe("sender");
+      expect(senderHello?.role).toBe("sender");
+      expect(receiverHello?.agentId).toBe("receiver");
+      expect(receiverHello?.role).toBe("receiver");
+      expect(Buffer.from(senderHello!.token)).toEqual(
+        Buffer.from(attempt.sender!.session.token),
+      );
+      expect(context.handoff.listener.hellos).toHaveLength(2);
+
+      expect(reports[0]).toBe(0);
+      expect(reports[reports.length - 1]).toBe(bytes.length);
+      expect(reports.some((offset) => offset > 0 && offset < bytes.length)).toBe(true);
+      for (let i = 1; i < reports.length; i += 1) {
+        expect(reports[i]!).toBeGreaterThanOrEqual(reports[i - 1]!);
+      }
+    },
+  );
+
+  it.each(["not-ready", "none", "no-fd"] as const)(
+    "falls back to the sealed Transfer stream when the handoff fails with %s",
+    { timeout: 15_000 },
+    async (grant) => {
+      const context = await directPair({ fallback: true, grant });
+      const bytes = patternBytes(BLOCK_SIZE + 17);
+      const expected = createHash("sha256").update(bytes).digest("hex");
+      const part = new Uint8Array(bytes.length);
+      const reports: number[] = [];
+      let verified = 0;
+      const sender = runSender({
+        offerId: OFFER_ID,
+        peer: "receiver",
+        size: bytes.length,
+        token: context.token,
+        secret: context.senderSecret,
+        open: context.senderOpen,
+        signal: new AbortController().signal,
+        readBlock(offset, buffer) {
+          const count = Math.min(buffer.length, bytes.length - offset);
+          buffer.set(bytes.subarray(offset, offset + count));
+          return count;
+        },
+        unchanged: () => true,
+        now: () => Date.now(),
+        resumeWindowMs: 5000,
+        stallTimeoutMs: 5000,
+        onTransferring() {},
+        onProgress() {},
+      });
+      const receiver = runReceiver({
+        offerId: OFFER_ID,
+        peer: "sender",
+        size: bytes.length,
+        sha256: expected,
+        token: context.token,
+        privateKey: context.receiverPrivate,
+        senderPublic: context.senderPublic,
+        open: context.receiverOpen,
+        signal: new AbortController().signal,
+        now: () => Date.now(),
+        resumeWindowMs: 5000,
+        stallTimeoutMs: 5000,
+        verified: () => verified,
+        writeAt(offset, data) {
+          part.set(data, offset);
+          verified = offset + data.length;
+        },
+        finish() {
+          expect(createHash("sha256").update(part).digest("hex")).toBe(expected);
+          return "/received/sealed";
+        },
+        report() {},
+        reportProgress: async (offset) => {
+          reports.push(offset);
+        },
+        onTransferring() {},
+        onProgress() {},
+        onCompleted() {},
+      });
+      const [sent, received] = await Promise.all([sender, receiver]);
+      expect(sent.state).toBe("completed");
+      expect(received.state).toBe("completed");
+      expect(verified).toBe(bytes.length);
+      expect(context.handoff.attempts).toHaveLength(1);
+      const attempt = context.handoff.attempts[0]!;
+      expect(attempt.sender?.records.length).toBeGreaterThan(0);
+      expect(attempt.receiver?.records.length).toBeGreaterThan(0);
+      expect(context.handoff.opens.every((open) => open.directTransport)).toBe(true);
+      expect(reports).toEqual([]);
+    },
+  );
+
+  it.each([
+    { code: ConnectCode.Canceled, expected: "cancelled" as const },
+    { code: ConnectCode.DeadlineExceeded, expected: "expired" as const },
+  ])(
+    "ends $expected promptly when the control stream ends that way and closes the direct socket",
+    { timeout: 10_000 },
+    async ({ code, expected }) => {
+      const context = await directPair({ mode: "single" });
+      const io = nativeDirectFunctions!;
+      const registered: number[] = [];
+      const closed: number[] = [];
+      const originalRegister = io.registerFd!.bind(io);
+      const originalClose = io.close.bind(io);
+      const registerSpy = vi.spyOn(io, "registerFd").mockImplementation((fd: number) => {
+        registered.push(fd);
+        originalRegister(fd);
+      });
+      const closeSpy = vi.spyOn(io, "close").mockImplementation((fd: number) => {
+        closed.push(fd);
+        originalClose(fd);
+      });
+      try {
+        const receiver = runReceiver({
+          offerId: OFFER_ID,
+          peer: "sender",
+          size: 100,
+          sha256: "ab".repeat(32),
+          token: context.token,
+          privateKey: context.receiverPrivate,
+          senderPublic: context.senderPublic,
+          open: context.receiverOpen,
+          signal: new AbortController().signal,
+          now: () => Date.now(),
+          resumeWindowMs: 5000,
+          stallTimeoutMs: 5000,
+          verified: () => 0,
+          writeAt() {},
+          finish: () => "/unused",
+          report() {},
+          onTransferring() {},
+          onProgress() {},
+          onCompleted() {},
+        });
+        await waitUntil(
+          () => registered.length > 0 && context.handoff.attempts.length > 0,
+          "the direct socket",
+        );
+        const side = context.handoff.attempts[0]!.receiver!;
+        side.triggerError(new ConnectError(expected, code));
+        await expect(receiver).resolves.toEqual({ state: expected });
+        await waitUntil(() => closed.includes(registered[0]!), "the direct socket close");
+        expect(context.handoff.attempts).toHaveLength(1);
+      } finally {
+        registerSpy.mockRestore();
+        closeSpy.mockRestore();
+      }
+    },
+  );
+
+  it(
+    "keeps the direct socket when the control stream ends as connection_lost",
+    { timeout: 15_000 },
+    async () => {
+      const context = await directPair();
+      const bytes = patternBytes(3 * BLOCK_SIZE + 99);
+      const expected = createHash("sha256").update(bytes).digest("hex");
+      const part = new Uint8Array(bytes.length);
+      let verified = 0;
+      const sender = runSender({
+        offerId: OFFER_ID,
+        peer: "receiver",
+        size: bytes.length,
+        token: context.token,
+        secret: context.senderSecret,
+        open: context.senderOpen,
+        signal: new AbortController().signal,
+        readBlock(offset, buffer) {
+          const count = Math.min(buffer.length, bytes.length - offset);
+          buffer.set(bytes.subarray(offset, offset + count));
+          return count;
+        },
+        unchanged: () => true,
+        now: () => Date.now(),
+        resumeWindowMs: 5000,
+        stallTimeoutMs: 5000,
+        onTransferring() {},
+        onProgress() {},
+      });
+      const receiver = runReceiver({
+        offerId: OFFER_ID,
+        peer: "sender",
+        size: bytes.length,
+        sha256: expected,
+        token: context.token,
+        privateKey: context.receiverPrivate,
+        senderPublic: context.senderPublic,
+        open: context.receiverOpen,
+        signal: new AbortController().signal,
+        now: () => Date.now(),
+        resumeWindowMs: 5000,
+        stallTimeoutMs: 5000,
+        verified: () => verified,
+        writeAt(offset, data) {
+          part.set(data, offset);
+          verified = offset + data.length;
+        },
+        finish() {
+          expect(createHash("sha256").update(part).digest("hex")).toBe(expected);
+          return "/received/lost";
+        },
+        report() {},
+        onTransferring() {},
+        onProgress() {},
+        onCompleted() {},
+      });
+      await waitUntil(() => context.handoff.attempts.length > 0, "the direct attempt");
+      const attempt = context.handoff.attempts[0]!;
+      const lost = ErrorStatus(ErrorCode.CONNECTION_LOST, "the offer ended (completed)");
+      attempt.sender!.triggerError(lost);
+      attempt.receiver!.triggerError(lost);
+      const [sent, received] = await Promise.all([sender, receiver]);
+      expect(sent.state).toBe("completed");
+      expect(received.state).toBe("completed");
+      expect(context.handoff.attempts).toHaveLength(1);
+    },
+  );
+
+  it(
+    "reopens and resumes from the verified offset after the direct socket drops",
+    { timeout: 25_000 },
+    async () => {
+      const context = await directPair();
+      const size = 32 * BLOCK_SIZE;
+      const bytes = new Uint8Array(size).fill(0x5a);
+      const expected = createHash("sha256").update(bytes).digest("hex");
+      const part = new Uint8Array(size);
+      const writes: { offset: number; length: number }[] = [];
+      const registered: number[] = [];
+      let verified = 0;
+      let dropped = false;
+      const io = nativeDirectFunctions!;
+      const originalRegister = io.registerFd!.bind(io);
+      const registerSpy = vi.spyOn(io, "registerFd").mockImplementation((fd: number) => {
+        registered.push(fd);
+        originalRegister(fd);
+      });
+      try {
+        const sender = runSender({
+          offerId: OFFER_ID,
+          peer: "receiver",
+          size,
+          token: context.token,
+          secret: context.senderSecret,
+          open: context.senderOpen,
+          signal: new AbortController().signal,
+          readBlock(offset, buffer) {
+            const count = Math.min(buffer.length, size - offset);
+            buffer.set(bytes.subarray(offset, offset + count));
+            return count;
+          },
+          unchanged: () => true,
+          now: () => Date.now(),
+          resumeWindowMs: 10_000,
+          stallTimeoutMs: 10_000,
+          onTransferring() {},
+          onProgress() {},
+        });
+        const receiver = runReceiver({
+          offerId: OFFER_ID,
+          peer: "sender",
+          size,
+          sha256: expected,
+          token: context.token,
+          privateKey: context.receiverPrivate,
+          senderPublic: context.senderPublic,
+          open: context.receiverOpen,
+          signal: new AbortController().signal,
+          now: () => Date.now(),
+          resumeWindowMs: 10_000,
+          stallTimeoutMs: 10_000,
+          verified: () => verified,
+          writeAt(offset, data) {
+            writes.push({ offset, length: data.length });
+            part.set(data, offset);
+            verified = offset + data.length;
+            if (!dropped && verified >= BLOCK_SIZE) {
+              dropped = true;
+              for (const fd of [...registered]) {
+                io.close(fd);
+              }
+            }
+          },
+          finish() {
+            expect(createHash("sha256").update(part).digest("hex")).toBe(expected);
+            return "/received/resumed";
+          },
+          report() {},
+          onTransferring() {},
+          onProgress() {},
+          onCompleted() {},
+        });
+        const [sent, received] = await Promise.all([sender, receiver]);
+        expect(sent.state).toBe("completed");
+        expect(received.state).toBe("completed");
+        expect(verified).toBe(size);
+        expect(context.handoff.attempts.length).toBeGreaterThanOrEqual(2);
+        let nextOffset = 0;
+        for (const write of writes) {
+          expect(write.offset).toBe(nextOffset);
+          nextOffset += write.length;
+        }
+        expect(nextOffset).toBe(size);
+      } finally {
+        registerSpy.mockRestore();
+      }
+    },
+  );
+
+  it(
+    "treats an unexpected control message as dropped and reopens",
+    { timeout: 15_000 },
+    async () => {
+      const context = await directPair();
+      const bytes = patternBytes(BLOCK_SIZE + 50);
+      const expected = createHash("sha256").update(bytes).digest("hex");
+      const part = new Uint8Array(bytes.length);
+      let verified = 0;
+      const sender = runSender({
+        offerId: OFFER_ID,
+        peer: "receiver",
+        size: bytes.length,
+        token: context.token,
+        secret: context.senderSecret,
+        open: context.senderOpen,
+        signal: new AbortController().signal,
+        readBlock(offset, buffer) {
+          const count = Math.min(buffer.length, bytes.length - offset);
+          buffer.set(bytes.subarray(offset, offset + count));
+          return count;
+        },
+        unchanged: () => true,
+        now: () => Date.now(),
+        resumeWindowMs: 5000,
+        stallTimeoutMs: 5000,
+        onTransferring() {},
+        onProgress() {},
+      });
+      const receiver = runReceiver({
+        offerId: OFFER_ID,
+        peer: "sender",
+        size: bytes.length,
+        sha256: expected,
+        token: context.token,
+        privateKey: context.receiverPrivate,
+        senderPublic: context.senderPublic,
+        open: context.receiverOpen,
+        signal: new AbortController().signal,
+        now: () => Date.now(),
+        resumeWindowMs: 5000,
+        stallTimeoutMs: 5000,
+        verified: () => verified,
+        writeAt(offset, data) {
+          part.set(data, offset);
+          verified = offset + data.length;
+        },
+        finish() {
+          expect(createHash("sha256").update(part).digest("hex")).toBe(expected);
+          return "/received/reopened";
+        },
+        report() {},
+        onTransferring() {},
+        onProgress() {},
+        onCompleted() {},
+      });
+      await waitUntil(() => context.handoff.attempts.length > 0, "the first attempt");
+      context.handoff.attempts[0]!.sender!.triggerMessage({
+        msg: { case: "opened", value: { path: TransferPath.LOCAL } },
+      });
+      const [sent, received] = await Promise.all([sender, receiver]);
+      expect(sent.state).toBe("completed");
+      expect(received.state).toBe("completed");
+      expect(verified).toBe(bytes.length);
+      expect(context.handoff.attempts.length).toBeGreaterThanOrEqual(2);
+    },
+  );
+
+  it(
+    "frames direct records and refuses records outside the bounds",
+    { timeout: 10_000 },
+    async () => {
+      const context = await directPair({ mode: "single" });
+      const io = nativeDirectFunctions!;
+      const stream = await context.senderOpen(
+        OFFER_ID,
+        "receiver",
+        new AbortController().signal,
+        "sender",
+      );
+      expect(stream.direct).toBe(true);
+      try {
+        await waitUntil(
+          () =>
+            context.handoff.attempts.length > 0 &&
+            context.handoff.attempts[0]!.peerFd !== undefined,
+          "the fixture peer end",
+        );
+        const peerFd = context.handoff.attempts[0]!.peerFd!;
+        const record = new Uint8Array([1, 2, 3, 4, 5]);
+        await stream.sendRecord(record);
+        const frame = await io.recvFrame(peerFd, 2_000);
+        expect(frame).not.toBeNull();
+        expect(Array.from(frame!.data)).toEqual([1, 2, 3, 4, 5]);
+        expect(frame!.fd).toBe(-1);
+
+        await expect(stream.sendRecord(new Uint8Array(0))).rejects.toThrow(/malformed/);
+        await expect(
+          stream.sendRecord(new Uint8Array(MAX_DATA_RECORD + 1)),
+        ).rejects.toThrow(/larger/);
+
+        const oversized = Buffer.alloc(4 + MAX_DATA_RECORD + 1);
+        oversized.writeUInt32BE(MAX_DATA_RECORD + 1, 0);
+        await io.sendFrame(peerFd, oversized, -1, 2_000);
+        const failure = await stream.next().catch((error: unknown) => error);
+        expect(failure).toBeInstanceOf(ConnectError);
+        expect((failure as ConnectError).code).toBe(ConnectCode.InvalidArgument);
+      } finally {
+        await stream.close();
+      }
+    },
+  );
+
+  it.each([
+    {
+      code: ConnectCode.Canceled,
+      expected: { state: "cancelled" as const },
+    },
+    {
+      code: ConnectCode.DeadlineExceeded,
+      expected: { state: "expired" as const },
+    },
+    {
+      code: ConnectCode.Unavailable,
+      expected: { state: "failed" as const, reason: "connection_lost" },
+    },
+  ])(
+    "maps a failed End progress report for Connect code $code",
+    { timeout: 15_000 },
+    async ({ code, expected }) => {
+      const context = await directPair();
+      const bytes = new Uint8Array(100).fill(9);
+      const expectedDigest = createHash("sha256").update(bytes).digest("hex");
+      const part = new Uint8Array(bytes.length);
+      let verified = 0;
+      const reports: number[] = [];
+      const senderAbort = new AbortController();
+      const sender = runSender({
+        offerId: OFFER_ID,
+        peer: "receiver",
+        size: bytes.length,
+        token: context.token,
+        secret: context.senderSecret,
+        open: context.senderOpen,
+        signal: senderAbort.signal,
+        readBlock(offset, buffer) {
+          const count = Math.min(buffer.length, bytes.length - offset);
+          buffer.set(bytes.subarray(offset, offset + count));
+          return count;
+        },
+        unchanged: () => true,
+        now: () => Date.now(),
+        resumeWindowMs: 5000,
+        stallTimeoutMs: 5000,
+        onTransferring() {},
+        onProgress() {},
+      });
+      const receiver = runReceiver({
+        offerId: OFFER_ID,
+        peer: "sender",
+        size: bytes.length,
+        sha256: expectedDigest,
+        token: context.token,
+        privateKey: context.receiverPrivate,
+        senderPublic: context.senderPublic,
+        open: context.receiverOpen,
+        signal: new AbortController().signal,
+        now: () => Date.now(),
+        resumeWindowMs: 5000,
+        stallTimeoutMs: 5000,
+        verified: () => verified,
+        writeAt(offset, data) {
+          part.set(data, offset);
+          verified = offset + data.length;
+        },
+        finish: () => "/unused",
+        report() {},
+        reportProgress: async (offset) => {
+          reports.push(offset);
+          if (offset === bytes.length) {
+            throw new ConnectError("the offer ended", code);
+          }
+        },
+        onTransferring() {},
+        onProgress() {},
+        onCompleted() {},
+      });
+      const received = await receiver;
+      expect(received).toEqual(expected);
+      expect(reports).toEqual([0, bytes.length]);
+      senderAbort.abort();
+      await expect(sender).resolves.toEqual({ state: "cancelled" });
+    },
+  );
 });

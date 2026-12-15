@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import array
 import asyncio
 import os
 import secrets
+import socket
 import threading
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -19,7 +21,16 @@ from grpclib.metadata import encode_grpc_message
 from h2.errors import ErrorCodes
 
 from peers._localpb import local_pb2
-from peers._transfer import _channel, _engine, _part, _quota, _records, _seal, _source
+from peers._transfer import (
+    _channel,
+    _direct,
+    _engine,
+    _part,
+    _quota,
+    _records,
+    _seal,
+    _source,
+)
 from peers._types import FileEventKind, TransferState
 from peers.testing import broker_refusal
 
@@ -70,6 +81,322 @@ async def _end_stream(stream: Any, status: Status) -> None:
     else:
         await raw.send_headers(headers, end_stream=True)
     stream._send_trailing_metadata_done = True
+
+
+@dataclass
+class _HandoffStream:
+    stream: Any
+    agent_id: str
+    role: str
+    peer: _HandoffStream | None = None
+    paired: asyncio.Event = field(default_factory=asyncio.Event)
+
+
+class HandoffBroker:
+    """A Transfer handler that hands out direct socketpairs like a Broker.
+
+    With no options it accepts both agents' ``TransferOpen`` frames, sends
+    each a ``TransferHandoff``, and grants one end of an AF_UNIX socketpair
+    through the handoff listener.  With ``fallback`` it also sends
+    ``TransferOpened`` and relays records over the Transfer streams, as the
+    Broker does after a failed handoff.  ``grant_ready`` and ``send_fd`` let a
+    test make the handoff fail after the adapter connects.
+    """
+
+    def __init__(
+        self,
+        tmp_path: Path,
+        *,
+        missing_endpoint: bool = False,
+        grant_ready: bool = True,
+        send_fd: bool = True,
+        fallback: bool = False,
+        end_after_handoff: Status | None = None,
+    ) -> None:
+        self.missing_endpoint = missing_endpoint
+        self.grant_ready = grant_ready
+        self.send_fd = send_fd
+        self.fallback = fallback
+        self.end_after_handoff = end_after_handoff
+        self.endpoint = str(tmp_path / ("m" if missing_endpoint else "s"))
+        self.waiting: dict[str, _HandoffStream] = {}
+        self.opens: list[local_pb2.TransferOpen] = []
+        self.hellos: list[local_pb2.DirectTransferHello] = []
+        self.protocol_errors: list[str] = []
+        self.stream_records: list[local_pb2.TransferUp] = []
+        self.unexpected_up: list[local_pb2.TransferUp] = []
+        self.ends: list[socket.socket] = []
+        self.pairings = 0
+        self._tokens: dict[bytes, tuple[str, str, str, socket.socket, bool]] = {}
+        self._listener: socket.socket | None = None
+        self._accept_task: asyncio.Task[None] | None = None
+        self._tasks: set[asyncio.Task[Any]] = set()
+        self._closed = False
+        self._end_event: asyncio.Event | None = None
+        self._end_status: Status | None = None
+
+    async def __aenter__(self) -> HandoffBroker:
+        self._end_event = asyncio.Event()
+        if not self.missing_endpoint:
+            listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            listener.bind(self.endpoint)
+            listener.listen(16)
+            listener.setblocking(False)
+            self._listener = listener
+            self._accept_task = asyncio.get_running_loop().create_task(
+                self._accept_loop()
+            )
+        return self
+
+    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self._closed = True
+        if self._accept_task is not None:
+            self._accept_task.cancel()
+            await asyncio.gather(self._accept_task, return_exceptions=True)
+            self._accept_task = None
+        if self._listener is not None:
+            self._listener.close()
+            self._listener = None
+        tasks = list(self._tasks)
+        self._tasks.clear()
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        for sock in self.ends:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            _direct._close_socket(sock)
+        self.ends.clear()
+        if not self.missing_endpoint:
+            try:
+                os.unlink(self.endpoint)
+            except FileNotFoundError:
+                pass
+
+    def end_control(self, status: Status) -> None:
+        """End every open control stream with *status*."""
+        self._end_status = status
+        if self._end_event is not None:
+            self._end_event.set()
+
+    def drop_direct(self) -> None:
+        """Shut down every handed-out socketpair end, dropping the links."""
+        for sock in list(self.ends):
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def handler(self) -> Callable[[Any], Awaitable[None]]:
+        async def handle(stream: Any) -> None:
+            try:
+                first = await stream.recv_message()
+                if first is None or first.WhichOneof("msg") != "open":
+                    return
+                self.opens.append(first.open)
+                offer_id = first.open.offer_id
+                role = "sender" if first.open.agent_id == SENDER_ID else "receiver"
+                mine = _HandoffStream(stream, first.open.agent_id, role)
+                peer = self.waiting.pop(offer_id, None)
+                if peer is None:
+                    self.waiting[offer_id] = mine
+                    await mine.paired.wait()
+                    peer = mine.peer
+                    if peer is None:
+                        return
+                else:
+                    mine.peer = peer
+                    peer.peer = mine
+                    self.pairings += 1
+                    await self._pair(offer_id, peer, mine)
+                    peer.paired.set()
+                    mine.paired.set()
+                if self.fallback:
+                    await self._pump(mine)
+                else:
+                    await self._watch_control(mine)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                return
+
+        return handle
+
+    def _spawn(self, coroutine: Coroutine[Any, Any, None]) -> None:
+        task = asyncio.get_running_loop().create_task(coroutine)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def _accept_loop(self) -> None:
+        loop = asyncio.get_running_loop()
+        listener = self._listener
+        if listener is None:
+            return
+        while not self._closed:
+            try:
+                conn, _addr = await loop.sock_accept(listener)
+            except asyncio.CancelledError:
+                raise
+            except OSError:
+                return
+            conn.setblocking(False)
+            self._spawn(self._serve_handoff(conn))
+
+    async def _serve_handoff(self, conn: socket.socket) -> None:
+        try:
+            header = await _direct._recv_exact(conn, 4)
+            length = int.from_bytes(header, "big")
+            if length == 0 or length > 4096:
+                self.protocol_errors.append(f"hello length {length}")
+                return
+            body = await _direct._recv_exact(conn, length)
+            hello = local_pb2.DirectTransferHello()
+            try:
+                hello.ParseFromString(body)
+            except Exception as exc:
+                self.protocol_errors.append(f"hello decode: {exc}")
+                return
+            self.hellos.append(hello)
+            entry = self._tokens.get(bytes(hello.token))
+            if entry is None:
+                self.protocol_errors.append("unknown handoff token")
+                return
+            offer_id, agent_id, role, end_sock, ready = entry
+            if (
+                hello.offer_id != offer_id
+                or hello.agent_id != agent_id
+                or hello.role != role
+            ):
+                self.protocol_errors.append("hello fields do not match")
+                return
+            grant = local_pb2.DirectTransferGrant(ready=ready)
+            body_out = grant.SerializeToString()
+            frame = len(body_out).to_bytes(4, "big") + body_out
+            if self.send_fd:
+                ancdata = [
+                    (
+                        socket.SOL_SOCKET,
+                        socket.SCM_RIGHTS,
+                        array.array("i", [end_sock.fileno()]),
+                    )
+                ]
+                while True:
+                    try:
+                        sent = conn.sendmsg([frame], ancdata)
+                    except BlockingIOError:
+                        await _direct._wait_fd(conn, write=True)
+                        continue
+                    except InterruptedError:
+                        continue
+                    break
+                if sent <= 0:
+                    self.protocol_errors.append("grant send failed")
+                elif sent < len(frame):
+                    await _direct.send_bytes(conn, frame[sent:])
+            else:
+                await _direct.send_bytes(conn, frame)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            return
+        finally:
+            _direct._close_socket(conn)
+
+    async def _pair(
+        self, offer_id: str, first: _HandoffStream, second: _HandoffStream
+    ) -> None:
+        role_socks: dict[str, socket.socket] = {}
+        if self._listener is not None:
+            first_end, second_end = socket.socketpair(
+                socket.AF_UNIX, socket.SOCK_STREAM
+            )
+            self.ends.extend([first_end, second_end])
+            role_socks = {"sender": first_end, "receiver": second_end}
+        for stream in (first, second):
+            token = secrets.token_bytes(32)
+            if stream.role in role_socks:
+                self._tokens[token] = (
+                    offer_id,
+                    stream.agent_id,
+                    stream.role,
+                    role_socks[stream.role],
+                    self.grant_ready,
+                )
+            handoff = local_pb2.TransferDown(
+                handoff=local_pb2.TransferHandoff(
+                    endpoint=self.endpoint,
+                    token=token,
+                    offer_id=offer_id,
+                    agent_id=stream.agent_id,
+                    role=stream.role,
+                )
+            )
+            await stream.stream.send_message(handoff)
+        if self.end_after_handoff is not None:
+            for stream in (first, second):
+                await _end_stream(stream.stream, self.end_after_handoff)
+            return
+        if self.fallback:
+            for stream in (first, second):
+                await stream.stream.send_message(_opened())
+
+    async def _pump(self, mine: _HandoffStream) -> None:
+        peer = mine.peer
+        if peer is None:
+            return
+        try:
+            while True:
+                up = await mine.stream.recv_message()
+                if up is None:
+                    return
+                self.stream_records.append(up)
+                if up.WhichOneof("msg") == "record":
+                    await peer.stream.send_message(
+                        local_pb2.TransferDown(record=up.record)
+                    )
+        except (asyncio.CancelledError, Exception):
+            return
+
+    async def _watch_control(self, mine: _HandoffStream) -> None:
+        event = self._end_event
+        if event is None:
+            return
+        loop = asyncio.get_running_loop()
+        recv_task: asyncio.Task[Any] | None = None
+        end_task: asyncio.Task[Any] = loop.create_task(event.wait())
+        try:
+            while True:
+                recv_task = loop.create_task(mine.stream.recv_message())
+                done, _pending = await asyncio.wait(
+                    {recv_task, end_task},
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if end_task in done:
+                    recv_task.cancel()
+                    await asyncio.gather(recv_task, return_exceptions=True)
+                    recv_task = None
+                    if self._end_status is not None:
+                        await _end_stream(mine.stream, self._end_status)
+                    return
+                message = recv_task.result()
+                recv_task = None
+                if message is None:
+                    return
+                self.unexpected_up.append(message)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            return
+        finally:
+            end_task.cancel()
+            if recv_task is not None:
+                recv_task.cancel()
+            pending = [task for task in (end_task, recv_task) if task is not None]
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
 
 
 @dataclass
@@ -2913,3 +3240,474 @@ async def test_a_channel_accept_starts_the_sender_stream_in_its_answer(
         ]
         assert len(failed) == 1
         assert failed[0].file.result.reason == "source_changed"
+
+
+async def test_direct_transport_carries_records_over_the_socketpair(
+    tmp_path: Path, socket_dir: str
+) -> None:
+    content = bytes(index % 251 for index in range(800_000))
+    broker = HandoffBroker(Path(socket_dir))
+    async with broker:
+        async with harness(tmp_path, transfer=broker.handler()) as h:
+            path = write_file(tmp_path, "big.bin", content)
+            offer = await h.sender.send_file(RECEIVER_ADDR, str(path))
+            await h.settle()
+            directory = await h.receiver.accept_file(offer.offer_id)
+            await h.drive(
+                lambda: _terminal(h, False) and _terminal(h, True), rounds=80000
+            )
+            assert h.sender.transfers().outgoing[0].state is TransferState.COMPLETED
+            assert h.receiver.transfers().incoming[0].state is TransferState.COMPLETED
+            files = published_files(directory)
+            assert len(files) == 1
+            assert files[0].read_bytes() == content
+            assert broker.pairings == 1
+            assert broker.unexpected_up == []
+            assert broker.protocol_errors == []
+            assert len(broker.opens) == 2
+            assert all(opened.direct_transport for opened in broker.opens)
+            assert [hello.role for hello in broker.hellos].count("sender") == 1
+            assert {hello.role for hello in broker.hellos} == {
+                "sender",
+                "receiver",
+            }
+            assert all(len(hello.token) == 32 for hello in broker.hellos)
+            assert all(hello.offer_id == offer.offer_id for hello in broker.hellos)
+            assert {hello.agent_id for hello in broker.hellos} == {
+                SENDER_ID,
+                RECEIVER_ID,
+            }
+            offsets = [request.verified_offset for request in h.progress]
+            assert offsets
+            assert offsets[0] == 0
+            assert offsets[-1] == len(content)
+            assert h.progress[-1].offer_id == offer.offer_id
+            assert h.progress[-1].agent_id == RECEIVER_ID
+            assert h.audits == []
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"missing_endpoint": True},
+        {"grant_ready": False},
+        {"send_fd": False},
+    ],
+    ids=["missing_endpoint", "not_ready", "no_fd"],
+)
+async def test_handoff_failure_falls_back_to_the_sealed_stream(
+    tmp_path: Path, options: dict[str, Any], socket_dir: str
+) -> None:
+    size = 800_000
+    broker = HandoffBroker(Path(socket_dir), fallback=True, **options)
+    async with broker:
+        async with harness(tmp_path, transfer=broker.handler()) as h:
+            directory = await _offer_and_accept(h, tmp_path, size)
+            await h.drive(
+                lambda: _terminal(h, False) and _terminal(h, True), rounds=80000
+            )
+            assert h.sender.transfers().outgoing[0].state is TransferState.COMPLETED
+            assert h.receiver.transfers().incoming[0].state is TransferState.COMPLETED
+            files = published_files(directory)
+            assert files[0].read_bytes() == b"x" * size
+            assert broker.stream_records
+            assert any(up.WhichOneof("msg") == "record" for up in broker.stream_records)
+            assert broker.unexpected_up == []
+            # The receiver reports progress only on the direct transport.
+            assert h.progress == []
+            assert broker.protocol_errors == []
+
+
+@pytest.mark.parametrize(
+    "status, state",
+    [
+        (Status.CANCELLED, TransferState.CANCELLED),
+        (Status.DEADLINE_EXCEEDED, TransferState.EXPIRED),
+    ],
+)
+async def test_a_stream_end_after_a_failed_handoff_classifies_the_end(
+    tmp_path: Path, status: Status, state: TransferState, socket_dir: str
+) -> None:
+    broker = HandoffBroker(
+        Path(socket_dir),
+        missing_endpoint=True,
+        end_after_handoff=status,
+    )
+    async with broker:
+        async with harness(tmp_path, transfer=broker.handler()) as h:
+            path = write_file(tmp_path, "big.bin", b"x" * 800_000)
+            offer = await h.sender.send_file(RECEIVER_ADDR, str(path))
+            await h.settle()
+            await h.receiver.accept_file(offer.offer_id)
+            await h.drive(
+                lambda: _terminal(h, False) and _terminal(h, True), rounds=40000
+            )
+            outgoing = h.sender.transfers().outgoing[0]
+            incoming = h.receiver.transfers().incoming[0]
+            assert outgoing.state is state, (outgoing.state, outgoing.reason)
+            assert incoming.state is state, (incoming.state, incoming.reason)
+
+
+@pytest.mark.parametrize(
+    "status, state, reason",
+    [
+        (Status.CANCELLED, TransferState.CANCELLED, "cancelled"),
+        (Status.DEADLINE_EXCEEDED, TransferState.EXPIRED, "expired"),
+    ],
+)
+async def test_control_stream_status_ends_a_direct_transfer(
+    tmp_path: Path,
+    status: Status,
+    state: TransferState,
+    reason: str,
+    socket_dir: str,
+) -> None:
+    broker = HandoffBroker(Path(socket_dir))
+    ended = False
+
+    async def end_on_progress(
+        request: local_pb2.ReportFileProgressRequest,
+    ) -> local_pb2.ReportFileProgressResponse:
+        nonlocal ended
+        del request
+        if not ended:
+            ended = True
+            broker.end_control(status)
+        return local_pb2.ReportFileProgressResponse()
+
+    policy = make_policy(
+        tmp_path,
+        resume_window=Duration(seconds=1000),
+        stall_timeout=Duration(seconds=1000),
+    )
+    async with broker:
+        async with harness(
+            tmp_path,
+            policy=policy,
+            transfer=broker.handler(),
+            progress_handler=end_on_progress,
+        ) as h:
+            path = write_file(tmp_path, "big.bin", b"x" * 800_000)
+            offer = await h.sender.send_file(RECEIVER_ADDR, str(path))
+            await h.settle()
+            await h.receiver.accept_file(offer.offer_id)
+            await h.drive(
+                lambda: _terminal(h, False) and _terminal(h, True), rounds=80000
+            )
+            outgoing = h.sender.transfers().outgoing[0]
+            incoming = h.receiver.transfers().incoming[0]
+            assert outgoing.state is state, (outgoing.state, outgoing.reason)
+            assert incoming.state is state, (incoming.state, incoming.reason)
+            assert outgoing.reason == reason
+            assert incoming.reason == reason
+            record_sender = h.sender._transfers[offer.offer_id]
+            record_receiver = h.receiver._transfers[offer.offer_id]
+            await until(
+                lambda: record_sender.conn is None and record_receiver.conn is None
+            )
+            for end in broker.ends:
+                await _assert_socket_eof(end)
+
+
+async def _assert_socket_eof(sock: socket.socket) -> None:
+    loop = asyncio.get_running_loop()
+    sock.setblocking(False)
+    deadline = loop.time() + 2.0
+    while True:
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            raise AssertionError("the direct socket was not closed")
+        try:
+            data = await asyncio.wait_for(loop.sock_recv(sock, 65536), remaining)
+        except (OSError, ConnectionError):
+            return
+        if data == b"":
+            return
+
+
+async def test_a_direct_socket_drop_resumes_with_a_new_handoff(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, socket_dir: str
+) -> None:
+    size = 2 * 1024 * 1024
+    content = bytes(index % 239 for index in range(size))
+    broker = HandoffBroker(Path(socket_dir))
+    original = _part.Part.write_at
+    entered = threading.Event()
+    release = threading.Event()
+
+    def gated_write(self: Any, offset: int, data: bytes) -> None:
+        original(self, offset, data)
+        if offset >= 2 * BLOCK and not entered.is_set():
+            entered.set()
+            release.wait(5)
+
+    monkeypatch.setattr(_part.Part, "write_at", gated_write)
+    try:
+        async with broker:
+            async with harness(tmp_path, transfer=broker.handler()) as h:
+                path = write_file(tmp_path, "big.bin", content)
+                offer = await h.sender.send_file(RECEIVER_ADDR, str(path))
+                await h.settle()
+                directory = await h.receiver.accept_file(offer.offer_id)
+                await h.drive(lambda: entered.is_set(), rounds=80000)
+                assert broker.pairings == 1
+                broker.drop_direct()
+                release.set()
+                await h.drive(
+                    lambda: _terminal(h, False) and _terminal(h, True),
+                    rounds=100000,
+                )
+                outgoing = h.sender.transfers().outgoing[0]
+                incoming = h.receiver.transfers().incoming[0]
+                assert outgoing.state is TransferState.COMPLETED, (
+                    outgoing.state,
+                    outgoing.reason,
+                )
+                assert incoming.state is TransferState.COMPLETED, (
+                    incoming.state,
+                    incoming.reason,
+                )
+                assert broker.pairings >= 2
+                files = published_files(directory)
+                assert files[0].read_bytes() == content
+                offsets = [request.verified_offset for request in h.progress]
+                assert offsets[-1] == size
+                assert any(0 < offset < size for offset in offsets)
+                assert all(request.offer_id == offer.offer_id for request in h.progress)
+                assert broker.protocol_errors == []
+                assert len(broker.hellos) >= 4
+    finally:
+        release.set()
+
+
+async def test_direct_transport_reports_progress_on_the_engine_clock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, socket_dir: str
+) -> None:
+    clock = install_clock(monkeypatch)
+    broker = HandoffBroker(Path(socket_dir))
+    original = _part.Part.write_at
+    entered = threading.Event()
+    release = threading.Event()
+
+    def gated_write(self: Any, offset: int, data: bytes) -> None:
+        original(self, offset, data)
+        if offset == 0 and not entered.is_set():
+            entered.set()
+            release.wait(5)
+
+    monkeypatch.setattr(_part.Part, "write_at", gated_write)
+    size = 12 * BLOCK
+    content = b"p" * size
+    policy = make_policy(
+        tmp_path,
+        resume_window=Duration(seconds=5),
+        stall_timeout=Duration(seconds=1000),
+    )
+    try:
+        async with broker:
+            async with harness(tmp_path, policy=policy, transfer=broker.handler()) as h:
+                path = write_file(tmp_path, "big.bin", content)
+                offer = await h.sender.send_file(RECEIVER_ADDR, str(path))
+                await h.settle()
+                directory = await h.receiver.accept_file(offer.offer_id)
+                await h.drive(lambda: entered.is_set(), rounds=40000)
+                assert h.progress
+                assert h.progress[0].verified_offset == 0
+                clock.advance(1.0)
+                release.set()
+                await h.drive(
+                    lambda: _terminal(h, False) and _terminal(h, True),
+                    rounds=80000,
+                )
+                files = published_files(directory)
+                assert files[0].read_bytes() == content
+                offsets = [request.verified_offset for request in h.progress]
+                assert offsets[0] == 0
+                assert offsets.count(BLOCK) == 1
+                assert BLOCK in offsets
+                assert offsets[-1] == size
+                assert all(0 <= offset <= size for offset in offsets)
+    finally:
+        release.set()
+
+
+async def test_direct_record_framing_bounds_and_error_classification() -> None:
+    first, second = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    first.setblocking(False)
+    second.setblocking(False)
+    conn = _channel.Conn(stream=None, opened=0.0, direct=True, direct_sock=second)
+    try:
+        first.sendall(b"\x00\x00\x00\x00")
+        with pytest.raises(_records.RecordError):
+            await conn.recv_record()
+        first.sendall((_records.MAX_RECORD_BYTES + 1).to_bytes(4, "big"))
+        with pytest.raises(_records.RecordError):
+            await conn.recv_record()
+        payload = b"\x08\x01"
+        first.sendall(len(payload).to_bytes(4, "big") + payload)
+        assert await conn.recv_record() == payload
+        with pytest.raises(_records.RecordError):
+            await conn.send_record(b"")
+        with pytest.raises(_records.RecordError):
+            await conn.send_record(b"x" * (_records.MAX_RECORD_BYTES + 1))
+        await conn.send_record(b"hi")
+        header = await _direct._recv_exact(first, 4)
+        assert int.from_bytes(header, "big") == 2
+        assert await _direct._recv_exact(first, 2) == b"hi"
+        first.close()
+        with pytest.raises(Exception) as info:
+            await conn.recv_record()
+        assert _channel._stream_kind(info.value) == "dropped"
+    finally:
+        conn.direct_sock = None
+        _direct._close_socket(first)
+        _direct._close_socket(second)
+
+
+def test_direct_ending_uses_the_recording_control_status() -> None:
+    conn = _channel.Conn(stream=None, opened=0.0, direct=True)
+    conn.control_status = GRPCError(Status.CANCELLED, "x")
+    assert _channel._stream_kind(conn.direct_ending(OSError("closed"))) == "cancelled"
+    conn.control_status = GRPCError(Status.DEADLINE_EXCEEDED, "x")
+    assert _channel._stream_kind(conn.direct_ending(OSError("closed"))) == "expired"
+    conn.control_status = GRPCError(Status.FAILED_PRECONDITION, "x")
+    assert _channel._stream_kind(conn.direct_ending(OSError("closed"))) == "refused"
+    conn.control_status = GRPCError(Status.INVALID_ARGUMENT, "x")
+    assert _channel._stream_kind(conn.direct_ending(OSError("closed"))) == "invalid"
+    conn.control_status = GRPCError(Status.UNAVAILABLE, "x")
+    assert _channel._stream_kind(conn.direct_ending(OSError("closed"))) == "dropped"
+    conn.control_status = None
+    conn.direct_error = GRPCError(Status.DEADLINE_EXCEEDED, "x")
+    assert _channel._stream_kind(conn.direct_ending(OSError("closed"))) == "expired"
+
+
+class _ControlStream:
+    """A fake control stream for testing the monitor directly."""
+
+    def __init__(
+        self,
+        *,
+        message: local_pb2.TransferDown | None = None,
+        error: BaseException | None = None,
+        end_error: BaseException | None = None,
+    ) -> None:
+        self._message = message
+        self._error = error
+        self._end_error = end_error
+
+    async def recv_message(self) -> local_pb2.TransferDown | None:
+        if self._error is not None:
+            raise self._error
+        return self._message
+
+    async def end(self) -> None:
+        return None
+
+    async def recv_trailing_metadata(self) -> None:
+        if self._end_error is not None:
+            raise self._end_error
+
+    async def cancel(self) -> None:
+        return None
+
+    async def __aexit__(self, *args: Any) -> None:
+        return None
+
+
+async def _monitor_case(
+    stream: _ControlStream,
+) -> tuple[_channel.Conn, BaseException | None]:
+    first, second = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    second.setblocking(False)
+    conn = _channel.Conn(stream=stream, opened=0.0, direct=True, direct_sock=second)
+    try:
+        await _channel._monitor_control(conn)
+        return conn, conn.direct_error
+    finally:
+        conn.direct_sock = None
+        _direct._close_socket(first)
+        _direct._close_socket(second)
+
+
+async def test_control_monitor_records_status_without_closing_on_clean_end() -> None:
+    conn, error = await _monitor_case(_ControlStream())
+    assert error is None
+    assert conn.control_status is None
+
+
+async def test_control_monitor_aborts_on_cancelled_and_deadline() -> None:
+    stream = _ControlStream(end_error=GRPCError(Status.CANCELLED, "cancelled"))
+    conn, error = await _monitor_case(stream)
+    assert isinstance(error, GRPCError)
+    assert error.status is Status.CANCELLED
+    assert _channel._stream_kind(conn.direct_ending(OSError("x"))) == "cancelled"
+    stream = _ControlStream(error=GRPCError(Status.DEADLINE_EXCEEDED, "expired"))
+    conn, error = await _monitor_case(stream)
+    assert isinstance(error, GRPCError)
+    assert error.status is Status.DEADLINE_EXCEEDED
+    assert _channel._stream_kind(conn.direct_ending(OSError("x"))) == "expired"
+
+
+async def test_control_monitor_treats_a_message_as_dropped() -> None:
+    stream = _ControlStream(message=_opened())
+    conn, error = await _monitor_case(stream)
+    assert isinstance(error, ConnectionError)
+    assert _channel._stream_kind(conn.direct_ending(OSError("x"))) == "dropped"
+
+
+async def test_direct_conn_rejects_use_without_a_socket() -> None:
+    conn = _channel.Conn(stream=None, opened=0.0, direct=True)
+    with pytest.raises(ConnectionError):
+        await conn.send_record(b"x")
+    with pytest.raises(ConnectionError):
+        await conn.recv_record()
+    assert _channel._stream_kind(conn.direct_ending(OSError("x"))) == "dropped"
+
+
+@pytest.mark.parametrize(
+    "status, state, reason",
+    [
+        (Status.CANCELLED, TransferState.CANCELLED, "cancelled"),
+        (Status.DEADLINE_EXCEEDED, TransferState.EXPIRED, "expired"),
+        (Status.UNAVAILABLE, TransferState.FAILED, "connection_lost"),
+    ],
+)
+async def test_a_progress_report_failure_ends_the_direct_receiver(
+    tmp_path: Path,
+    status: Status,
+    state: TransferState,
+    reason: str,
+    socket_dir: str,
+) -> None:
+    broker = HandoffBroker(Path(socket_dir))
+    calls = 0
+
+    async def fail_progress(
+        request: local_pb2.ReportFileProgressRequest,
+    ) -> local_pb2.ReportFileProgressResponse:
+        nonlocal calls
+        del request
+        calls += 1
+        raise GRPCError(status, "progress failed")
+
+    policy = make_policy(
+        tmp_path,
+        resume_window=Duration(seconds=1000),
+        stall_timeout=Duration(seconds=1000),
+    )
+    async with broker:
+        async with harness(
+            tmp_path,
+            policy=policy,
+            transfer=broker.handler(),
+            progress_handler=fail_progress,
+        ) as h:
+            path = write_file(tmp_path, "big.bin", b"x" * 800_000)
+            offer = await h.sender.send_file(RECEIVER_ADDR, str(path))
+            await h.settle()
+            await h.receiver.accept_file(offer.offer_id)
+            await h.drive(lambda: _terminal(h, True), rounds=40000)
+            incoming = h.receiver.transfers().incoming[0]
+            assert incoming.state is state, (incoming.state, incoming.reason)
+            assert incoming.reason == reason
+            assert calls >= 1

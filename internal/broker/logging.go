@@ -43,6 +43,13 @@ const (
 	// that does, with its resolved form.
 	EvFilesAcceptFromUnresolved = "files_accept_from_unresolved"
 	EvFilesAcceptFromResolved   = "files_accept_from_resolved"
+	// EvDirectHandoffUnavailable logs that the direct-handoff listener could not
+	// be created, so local transfers splice instead.
+	EvDirectHandoffUnavailable = "direct_handoff_unavailable"
+	// EvDirectHandoffPermsApplied and EvDirectHandoffPermsFailed log applying
+	// the local socket's permissions to the direct-handoff socket.
+	EvDirectHandoffPermsApplied = "direct_handoff_perms_applied"
+	EvDirectHandoffPermsFailed  = "direct_handoff_perms_failed"
 )
 
 // Event names of the local interface limits.

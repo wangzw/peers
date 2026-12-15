@@ -484,6 +484,7 @@ func TestFileTransferDescriptor(t *testing.T) {
 				{"agent_id", 1, protoreflect.StringKind, "", "", false},
 				{"offer_id", 2, protoreflect.StringKind, "", "", false},
 				{"peer_address", 3, protoreflect.StringKind, "", "", false},
+				{"direct_transport", 4, protoreflect.BoolKind, "", "", false},
 			},
 		},
 		{
@@ -491,12 +492,38 @@ func TestFileTransferDescriptor(t *testing.T) {
 			[]field{
 				{"opened", 1, protoreflect.MessageKind, "internal.broker.localpb.TransferOpened", "msg", false},
 				{"record", 2, protoreflect.BytesKind, "", "msg", false},
+				{"handoff", 3, protoreflect.MessageKind, "internal.broker.localpb.TransferHandoff", "msg", false},
 			},
 		},
 		{
 			"internal.broker.localpb.TransferOpened",
 			[]field{
 				{"path", 1, protoreflect.EnumKind, "internal.broker.localpb.TransferPath", "", false},
+			},
+		},
+		{
+			"internal.broker.localpb.TransferHandoff",
+			[]field{
+				{"endpoint", 1, protoreflect.StringKind, "", "", false},
+				{"token", 2, protoreflect.BytesKind, "", "", false},
+				{"offer_id", 3, protoreflect.StringKind, "", "", false},
+				{"agent_id", 4, protoreflect.StringKind, "", "", false},
+				{"role", 5, protoreflect.StringKind, "", "", false},
+			},
+		},
+		{
+			"internal.broker.localpb.DirectTransferHello",
+			[]field{
+				{"token", 1, protoreflect.BytesKind, "", "", false},
+				{"offer_id", 2, protoreflect.StringKind, "", "", false},
+				{"agent_id", 3, protoreflect.StringKind, "", "", false},
+				{"role", 4, protoreflect.StringKind, "", "", false},
+			},
+		},
+		{
+			"internal.broker.localpb.DirectTransferGrant",
+			[]field{
+				{"ready", 1, protoreflect.BoolKind, "", "", false},
 			},
 		},
 		{

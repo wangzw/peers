@@ -5,25 +5,34 @@
  */
 
 import { randomBytes, timingSafeEqual } from "node:crypto";
+import { closeSync } from "node:fs";
 
-import { create, type MessageInitShape } from "@bufbuild/protobuf";
+import { create, fromBinary, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
 import { Code as ConnectCode, ConnectError } from "@connectrpc/connect";
 
 import {
+  DirectTransferGrantSchema,
+  DirectTransferHelloSchema,
   ErrorCode,
   ErrorDetailSchema,
+  TransferDownSchema,
   TransferOpenSchema,
   TransferUpSchema,
   type SealedBody,
   type TransferDown,
+  type TransferHandoff,
 } from "../gen/pkg/peers/localpb/local_pb.js";
 import type { LocalClient } from "../localclient/connector.js";
+import { nativeDirectFunctions, type DirectFunctions } from "../native.js";
 import {
   BLOCK_SIZE,
+  MAX_DATA_RECORD,
   MAX_DETAIL_BYTES,
   MAX_RESUMES,
   MalformedBodyError,
+  MalformedRecordError,
   READY_TIMEOUT_MS,
+  RecordTooLargeError,
   ackLimit,
   ackOffsetReason,
   byteCapExceeded,
@@ -46,8 +55,21 @@ export const STREAM_RETRY_CAP_MS = 30_000;
 /** The most records the opener queues before the sender waits. */
 export const STREAM_QUEUE_CAPACITY = 16;
 
+/** The longest wait for one direct-handoff step, in milliseconds. */
+export const HANDOFF_TIMEOUT_MS = 10_000;
+
+/** The longest wait for one direct-socket record send, in milliseconds. */
+export const DIRECT_SEND_TIMEOUT_MS = 30_000;
+
+/** The poll slice while reading direct-socket records, in milliseconds. */
+export const DIRECT_POLL_TIMEOUT_MS = 100;
+
+const HANDOFF_MAX_FRAME_BYTES = 4096;
 const ACK_BYTES = 4 * 1024 * 1024;
 const ACK_INTERVAL_MS = 10_000;
+
+/** Which side of a transfer an adapter is. */
+export type ChannelRole = "sender" | "receiver";
 
 /** The outcome of one channel transfer's stream work. */
 export type ChannelOutcome =
@@ -73,6 +95,8 @@ export interface ChannelStream {
    * promise that resolves once the RPC has ended.
    */
   close(): void | Promise<void>;
+  /** True when records travel over the Broker's direct socket instead. */
+  readonly direct?: boolean;
 }
 
 /** Opens one Transfer stream and waits for its TransferOpened. */
@@ -80,7 +104,14 @@ export type OpenChannel = (
   offerId: string,
   peer: string,
   signal: AbortSignal,
+  role?: ChannelRole,
 ) => Promise<ChannelStream>;
+
+/** Options for {@link channelOpener}. */
+export interface ChannelOpenerOptions {
+  /** Ask the Broker for a direct socketpair by setting direct_transport. */
+  readonly directTransport?: boolean;
+}
 
 /** The kind of ending a Transfer stream had. */
 type EndKind = "dropped" | "cancelled" | "expired" | "refused" | "invalid";
@@ -133,6 +164,26 @@ function endOf(kind: EndKind): ChannelOutcome | undefined {
     default:
       return undefined;
   }
+}
+
+/** Builds the error whose {@link classifyEnd} gives `kind`. */
+function connectErrorForKind(kind: EndKind): ConnectError {
+  switch (kind) {
+    case "cancelled":
+      return new ConnectError("the transfer was cancelled", ConnectCode.Canceled);
+    case "expired":
+      return new ConnectError("the transfer expired", ConnectCode.DeadlineExceeded);
+    case "refused":
+      return new ConnectError("the transfer was refused", ConnectCode.FailedPrecondition);
+    case "invalid":
+      return new ConnectError("the transfer was invalid", ConnectCode.InvalidArgument);
+    default:
+      return new ConnectError("the transfer connection dropped", ConnectCode.Unavailable);
+  }
+}
+
+function streamEndedError(): ConnectError {
+  return new ConnectError("the Transfer stream ended", ConnectCode.Unavailable);
 }
 
 const TIMED_OUT = Symbol("timed-out");
@@ -190,15 +241,16 @@ function sealedRecord(ciphertext: Uint8Array): Uint8Array {
 }
 
 /** Writes a record whose failure does not change the caller's outcome. */
-function sendQuietly(stream: ChannelStream, record: Uint8Array): void {
+function sendQuietly(stream: ChannelStream, record: Uint8Array): Promise<void> {
   try {
     const result = stream.sendRecord(record);
     if (result !== undefined) {
-      void result.catch(() => undefined);
+      return result.catch(() => undefined);
     }
   } catch {
     // The stream is gone; there is nothing to tell.
   }
+  return Promise.resolve();
 }
 
 function totalBoundMs(size: number, resumeWindowMs: number): number {
@@ -279,7 +331,7 @@ async function sendOnce(
 ): Promise<ChannelOutcome | "again"> {
   let stream: ChannelStream;
   try {
-    stream = await options.open(options.offerId, options.peer, options.signal);
+    stream = await options.open(options.offerId, options.peer, options.signal, "sender");
   } catch (error) {
     return endOf(classifyEnd(error)) ?? "again";
   }
@@ -532,6 +584,11 @@ export interface ReceiverOptions {
    * attempt because the direct path already won.
    */
   claimSealed?(): boolean;
+  /**
+   * Reports the verified offset to the Broker while a direct socket carries
+   * the records; absent skips reporting.
+   */
+  reportProgress?(offset: number): Promise<void>;
   onTransferring(): void;
   onProgress(verified: number): void;
   onCompleted(localPath: string): void;
@@ -580,6 +637,8 @@ interface Connection {
   lastAck: number;
   acks: number;
   readySent: boolean;
+  lastReported: number;
+  lastReportedAt: number;
 }
 
 async function receiveOnce(
@@ -588,7 +647,7 @@ async function receiveOnce(
 ): Promise<ChannelOutcome | "again"> {
   let stream: ChannelStream;
   try {
-    stream = await options.open(options.offerId, options.peer, options.signal);
+    stream = await options.open(options.offerId, options.peer, options.signal, "receiver");
   } catch (error) {
     return endOf(classifyEnd(error)) ?? "again";
   }
@@ -628,7 +687,7 @@ async function receiveOnce(
         if (options.claimSealed !== undefined && !options.claimSealed()) {
           return { state: "cancelled" };
         }
-        const started = startSession(options, stream, record.record.value);
+        const started = await startSession(options, stream, record.record.value);
         if (started.outcome !== undefined || started.connection === undefined) {
           return started.outcome ?? { state: "failed", reason: "protocol_error" };
         }
@@ -650,7 +709,7 @@ async function receiveOnce(
           }
           return receiveFail(options, stream, connection, "checksum_mismatch", true);
         }
-        const outcome = applyBody(options, stream, connection, body, progress);
+        const outcome = await applyBody(options, stream, connection, body, progress);
         if (outcome !== undefined) {
           completed = outcome !== "again" && outcome.state === "completed";
           return outcome;
@@ -706,11 +765,11 @@ interface StartResult {
   outcome?: ChannelOutcome | "again";
 }
 
-function startSession(
+async function startSession(
   options: ReceiverOptions,
   stream: ChannelStream,
   start: { offerId: string; token: Uint8Array; nonce: Uint8Array },
-): StartResult {
+): Promise<StartResult> {
   if (start.offerId !== options.offerId) {
     return { outcome: receiveFail(options, stream, undefined, "protocol_error", false) };
   }
@@ -742,12 +801,22 @@ function startSession(
   } catch {
     return { outcome: receiveFail(options, stream, undefined, "protocol_error", false) };
   }
-  sendQuietly(
+  const readySent = sendQuietly(
     stream,
     marshalRecord({
       record: { case: "ready", value: { nonce: readyNonce, resume: resumeBody } },
     }),
   );
+  let lastReportedAt = options.now();
+  if (stream.direct === true && options.reportProgress !== undefined) {
+    await readySent;
+    try {
+      await options.reportProgress(verified);
+    } catch (error) {
+      return { outcome: reportFailure(error) };
+    }
+    lastReportedAt = options.now();
+  }
   return {
     connection: {
       stream,
@@ -757,17 +826,31 @@ function startSession(
       lastAck: verified,
       acks: 0,
       readySent: true,
+      lastReported: verified,
+      lastReportedAt,
     },
   };
 }
 
-function applyBody(
+function reportFailure(error: unknown): ChannelOutcome {
+  if (error instanceof ConnectError) {
+    if (error.code === ConnectCode.Canceled) {
+      return { state: "cancelled" };
+    }
+    if (error.code === ConnectCode.DeadlineExceeded) {
+      return { state: "expired" };
+    }
+  }
+  return { state: "failed", reason: "connection_lost" };
+}
+
+async function applyBody(
   options: ReceiverOptions,
   stream: ChannelStream,
   connection: Connection,
   body: SealedBody,
   progress: (verified: number) => void,
-): ChannelOutcome | "again" | undefined {
+): Promise<ChannelOutcome | "again" | undefined> {
   switch (body.body.case) {
     case "data": {
       const data = body.body.value;
@@ -793,6 +876,19 @@ function applyBody(
       }
       const end = offset + length;
       progress(end);
+      if (stream.direct === true && options.reportProgress !== undefined) {
+        const interval = Math.min(1000, options.resumeWindowMs / 2);
+        const now = options.now();
+        if (end > connection.lastReported && now - connection.lastReportedAt >= interval) {
+          try {
+            await options.reportProgress(end);
+          } catch (error) {
+            return reportFailure(error);
+          }
+          connection.lastReported = end;
+          connection.lastReportedAt = options.now();
+        }
+      }
       if (end - connection.lastAck >= ACK_BYTES) {
         sendAck(connection, end);
       }
@@ -810,13 +906,20 @@ function applyBody(
   }
 }
 
-function receiveEnd(
+async function receiveEnd(
   options: ReceiverOptions,
   stream: ChannelStream,
   connection: Connection,
-): ChannelOutcome | "again" {
+): Promise<ChannelOutcome | "again"> {
   if (options.verified() !== options.size) {
     return receiveFail(options, stream, connection, "size_mismatch", true);
+  }
+  if (stream.direct === true && options.reportProgress !== undefined) {
+    try {
+      await options.reportProgress(options.size);
+    } catch (error) {
+      return reportFailure(error);
+    }
   }
   if (options.verified() > connection.lastAck) {
     sendAck(connection, options.verified());
@@ -1016,149 +1119,605 @@ class RequestQueue {
   }
 }
 
+const MONITOR_STOPPED = Symbol("monitor-stopped");
+
+/** Delivers the TransferDown messages one Transfer stream yields. */
+class DownPump {
+  private readonly records: TransferDown[] = [];
+  private readonly waiters: {
+    resolve(value: TransferDown): void;
+    reject(error: unknown): void;
+  }[] = [];
+  failure: unknown;
+  ended = false;
+  readonly done: Promise<void>;
+
+  constructor(iterator: AsyncIterator<TransferDown>) {
+    this.done = this.run(iterator);
+  }
+
+  private async run(iterator: AsyncIterator<TransferDown>): Promise<void> {
+    for (;;) {
+      let step: IteratorResult<TransferDown>;
+      try {
+        step = await iterator.next();
+      } catch (error) {
+        this.failure = error;
+        break;
+      }
+      if (step.done) {
+        this.ended = true;
+        break;
+      }
+      this.deliver(step.value);
+    }
+    for (const waiter of this.waiters.splice(0)) {
+      if (this.failure !== undefined) {
+        waiter.reject(this.failure);
+      } else {
+        waiter.reject(streamEndedError());
+      }
+    }
+  }
+
+  private deliver(message: TransferDown): void {
+    const waiter = this.waiters.shift();
+    if (waiter !== undefined) {
+      waiter.resolve(message);
+    } else {
+      this.records.push(message);
+    }
+  }
+
+  next(): Promise<TransferDown> {
+    const queued = this.records.shift();
+    if (queued !== undefined) {
+      return Promise.resolve(queued);
+    }
+    if (this.failure !== undefined) {
+      return Promise.reject(this.failure);
+    }
+    if (this.ended) {
+      return Promise.reject(streamEndedError());
+    }
+    return new Promise((resolve, reject) => this.waiters.push({ resolve, reject }));
+  }
+
+  poll(): TransferDown | undefined {
+    const queued = this.records.shift();
+    if (queued !== undefined) {
+      return queued;
+    }
+    if (this.failure !== undefined) {
+      throw this.failure;
+    }
+    if (this.ended) {
+      throw streamEndedError();
+    }
+    return undefined;
+  }
+}
+
+/** One Transfer stream's sealed record path. */
+class SealedChannelStream implements ChannelStream {
+  readonly direct = false;
+
+  constructor(
+    private readonly queue: RequestQueue,
+    private readonly pump: DownPump,
+  ) {}
+
+  private sendFailure(error: unknown): Promise<never> {
+    return this.pump.done.then(() => {
+      throw this.pump.failure ?? error;
+    });
+  }
+
+  sendRecord(record: Uint8Array): void | Promise<void> {
+    if (this.pump.failure !== undefined) {
+      return Promise.reject(this.pump.failure);
+    }
+    if (this.pump.ended) {
+      return this.sendFailure(streamEndedError());
+    }
+    const sent = this.queue.send(create(TransferUpSchema, { msg: { case: "record", value: record } }));
+    if (sent === undefined) {
+      return undefined;
+    }
+    return sent.catch((error: unknown) => this.sendFailure(error));
+  }
+
+  next(): Promise<TransferDown> {
+    return this.pump.next();
+  }
+
+  poll(): TransferDown | undefined {
+    return this.pump.poll();
+  }
+
+  close(): Promise<void> {
+    this.queue.end();
+    return this.pump.done;
+  }
+}
+
+/** One direct socketpair's record transport with the Transfer stream as control channel. */
+class DirectChannelStream implements ChannelStream {
+  readonly direct = true;
+  private readonly records: TransferDown[] = [];
+  private readonly waiters: {
+    resolve(value: TransferDown): void;
+    reject(error: unknown): void;
+  }[] = [];
+  private failure: unknown;
+  private controlKind: EndKind | undefined;
+  private sendTail: Promise<void> = Promise.resolve();
+  private readonly abortListener: () => void;
+  private pumpStopped = false;
+  private socketClosed = false;
+  private monitorStopped = false;
+  private readonly monitorStop: Promise<typeof MONITOR_STOPPED>;
+  private resolveMonitorStop: (value: typeof MONITOR_STOPPED) => void = () => undefined;
+  private closePromise: Promise<void> | undefined;
+
+  constructor(
+    private readonly io: DirectFunctions,
+    private readonly fd: number,
+    private readonly pump: DownPump,
+    private readonly queue: RequestQueue,
+    private readonly signal: AbortSignal,
+    private readonly pollTimeoutMs: number,
+  ) {
+    this.monitorStop = new Promise<typeof MONITOR_STOPPED>((resolve) => {
+      this.resolveMonitorStop = resolve;
+    });
+    this.abortListener = () => {
+      this.failNow(
+        new ConnectError("the transfer was cancelled", ConnectCode.Canceled),
+        true,
+      );
+    };
+    if (signal.aborted) {
+      this.failNow(
+        new ConnectError("the transfer was cancelled", ConnectCode.Canceled),
+        true,
+      );
+    } else {
+      signal.addEventListener("abort", this.abortListener, { once: true });
+    }
+    void this.readRecords().catch(() => undefined);
+    void this.monitorControl().catch(() => undefined);
+  }
+
+  private closeSocket(): void {
+    if (this.socketClosed) {
+      return;
+    }
+    this.socketClosed = true;
+    try {
+      this.io.close(this.fd);
+    } catch {
+      // The descriptor is already closed.
+    }
+  }
+
+  private stopMonitor(): void {
+    if (this.monitorStopped) {
+      return;
+    }
+    this.monitorStopped = true;
+    this.resolveMonitorStop(MONITOR_STOPPED);
+  }
+
+  private rejectWaiters(): void {
+    const error = this.failure ?? connectErrorForKind("dropped");
+    for (const waiter of this.waiters.splice(0)) {
+      waiter.reject(error);
+    }
+  }
+
+  private deliver(message: TransferDown): void {
+    const waiter = this.waiters.shift();
+    if (waiter !== undefined) {
+      waiter.resolve(message);
+    } else {
+      this.records.push(message);
+    }
+  }
+
+  private failNow(error: unknown, discardQueued: boolean): void {
+    if (this.failure !== undefined) {
+      return;
+    }
+    this.failure = error;
+    this.pumpStopped = true;
+    if (discardQueued) {
+      this.records.length = 0;
+    }
+    this.rejectWaiters();
+    this.closeSocket();
+    this.stopMonitor();
+  }
+
+  private failProtocol(message: string): void {
+    this.failNow(new ConnectError(message, ConnectCode.InvalidArgument), true);
+  }
+
+  private failFromSocket(error: unknown): void {
+    if (this.failure !== undefined) {
+      this.closeSocket();
+      this.stopMonitor();
+      return;
+    }
+    this.pumpStopped = true;
+    const kind = this.controlKind ?? classifyEnd(this.pump.failure);
+    this.failure =
+      kind === "dropped" && error instanceof ConnectError
+        ? error
+        : connectErrorForKind(kind);
+    this.rejectWaiters();
+    this.closeSocket();
+    this.stopMonitor();
+  }
+
+  private async readRecords(): Promise<void> {
+    while (!this.pumpStopped) {
+      let frame;
+      try {
+        frame = await this.io.recvFrame(this.fd, this.pollTimeoutMs);
+      } catch (error) {
+        if (this.pumpStopped || this.failure !== undefined) {
+          return;
+        }
+        if ((error as { code?: string }).code === "EMSGSIZE") {
+          this.failProtocol("a direct transfer frame is out of bounds");
+          return;
+        }
+        this.failFromSocket(error);
+        return;
+      }
+      if (this.pumpStopped || this.failure !== undefined) {
+        if (frame !== null && frame.fd >= 0) {
+          try {
+            closeSync(frame.fd);
+          } catch {
+            // The descriptor is already closed.
+          }
+        }
+        return;
+      }
+      if (frame === null) {
+        continue;
+      }
+      if (frame.fd >= 0) {
+        try {
+          closeSync(frame.fd);
+        } catch {
+          // The descriptor is already closed.
+        }
+        this.failProtocol("the direct transfer received an unexpected descriptor");
+        return;
+      }
+      if (frame.data.length === 0 || frame.data.length > MAX_DATA_RECORD) {
+        this.failProtocol("a direct transfer record is out of bounds");
+        return;
+      }
+      this.deliver(
+        create(TransferDownSchema, {
+          msg: { case: "record", value: new Uint8Array(frame.data) },
+        }),
+      );
+    }
+  }
+
+  private async monitorControl(): Promise<void> {
+    for (;;) {
+      if (this.monitorStopped || this.pumpStopped || this.failure !== undefined) {
+        return;
+      }
+      const next = this.pump.next();
+      const outcome = await Promise.race([
+        next.then(
+          (message) => ({ type: "message" as const, message }),
+          () => ({ type: "error" as const }),
+        ),
+        this.monitorStop.then(() => ({ type: "stopped" as const })),
+      ]);
+      if (outcome.type === "stopped") {
+        return;
+      }
+      if (this.monitorStopped || this.pumpStopped || this.failure !== undefined) {
+        return;
+      }
+      if (outcome.type === "error") {
+        const kind = classifyEnd(this.pump.failure);
+        this.controlKind = kind;
+        if (kind === "cancelled" || kind === "expired") {
+          this.failNow(connectErrorForKind(kind), true);
+        }
+        return;
+      }
+      this.controlKind = "dropped";
+      this.failNow(
+        new ConnectError(
+          "the direct transfer control stream delivered a message",
+          ConnectCode.Unavailable,
+        ),
+        true,
+      );
+      return;
+    }
+  }
+
+  sendRecord(record: Uint8Array): void | Promise<void> {
+    if (record.length === 0) {
+      return Promise.reject(new MalformedRecordError(new Error("an empty direct record")));
+    }
+    if (record.length > MAX_DATA_RECORD) {
+      return Promise.reject(new RecordTooLargeError());
+    }
+    if (this.failure !== undefined) {
+      return Promise.reject(this.failure);
+    }
+    if (this.closePromise !== undefined) {
+      return Promise.reject(new ConnectError("the direct transfer closed", ConnectCode.Unavailable));
+    }
+    const frame = Buffer.alloc(4 + record.length);
+    frame.writeUInt32BE(record.length, 0);
+    frame.set(record, 4);
+    const run = this.sendTail.then(async () => {
+      if (this.socketClosed) {
+        throw this.failure ?? new ConnectError("the direct transfer closed", ConnectCode.Unavailable);
+      }
+      try {
+        await this.io.sendFrame(this.fd, frame, -1, DIRECT_SEND_TIMEOUT_MS);
+      } catch (error) {
+        this.failFromSocket(error);
+        throw this.failure ?? error;
+      }
+    });
+    this.sendTail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  next(): Promise<TransferDown> {
+    const queued = this.records.shift();
+    if (queued !== undefined) {
+      return Promise.resolve(queued);
+    }
+    if (this.failure !== undefined) {
+      return Promise.reject(this.failure);
+    }
+    if (this.closePromise !== undefined) {
+      return Promise.reject(new ConnectError("the direct transfer closed", ConnectCode.Unavailable));
+    }
+    return new Promise((resolve, reject) => this.waiters.push({ resolve, reject }));
+  }
+
+  poll(): TransferDown | undefined {
+    const queued = this.records.shift();
+    if (queued !== undefined) {
+      return queued;
+    }
+    if (this.failure !== undefined) {
+      throw this.failure;
+    }
+    if (this.closePromise !== undefined) {
+      throw new ConnectError("the direct transfer closed", ConnectCode.Unavailable);
+    }
+    return undefined;
+  }
+
+  close(): Promise<void> {
+    if (this.closePromise !== undefined) {
+      return this.closePromise;
+    }
+    this.closePromise = this.finishClose();
+    return this.closePromise;
+  }
+
+  private async finishClose(): Promise<void> {
+    this.pumpStopped = true;
+    this.stopMonitor();
+    this.signal.removeEventListener("abort", this.abortListener);
+    await this.sendTail;
+    this.closeSocket();
+    const error = this.failure ?? new ConnectError("the direct transfer closed", ConnectCode.Unavailable);
+    for (const waiter of this.waiters.splice(0)) {
+      waiter.reject(error);
+    }
+    this.queue.end();
+  }
+}
+
+function handoffFrame(body: Uint8Array): Buffer {
+  if (body.length === 0 || body.length > HANDOFF_MAX_FRAME_BYTES) {
+    throw new Error("a direct handoff frame is out of bounds");
+  }
+  const frame = Buffer.alloc(4 + body.length);
+  frame.writeUInt32BE(body.length, 0);
+  frame.set(body, 4);
+  return frame;
+}
+
+async function tryDirectHandoff(
+  io: DirectFunctions,
+  handoff: TransferHandoff,
+  offerId: string,
+  agentId: string,
+  role: ChannelRole | undefined,
+  pump: DownPump,
+  queue: RequestQueue,
+  signal: AbortSignal,
+): Promise<DirectChannelStream | undefined> {
+  if (handoff.endpoint === "" || handoff.token.length !== 32) {
+    return undefined;
+  }
+  if (io.registerFd === undefined) {
+    return undefined;
+  }
+  let handoffFd: number | undefined;
+  let socketFd = -1;
+  let registered = false;
+  try {
+    if (signal.aborted) {
+      return undefined;
+    }
+    const connection = await io.connect(handoff.endpoint, HANDOFF_TIMEOUT_MS);
+    handoffFd = connection.fd;
+    if (signal.aborted) {
+      return undefined;
+    }
+    const resolvedRole: ChannelRole =
+      role ?? (handoff.role === "receiver" ? "receiver" : "sender");
+    const hello = create(DirectTransferHelloSchema, {
+      token: new Uint8Array(handoff.token),
+      offerId,
+      agentId,
+      role: resolvedRole,
+    });
+    const body = toBinary(DirectTransferHelloSchema, hello);
+    await io.sendFrame(handoffFd, handoffFrame(body), -1, HANDOFF_TIMEOUT_MS);
+    if (signal.aborted) {
+      return undefined;
+    }
+    const reply = await io.recvFrame(handoffFd, HANDOFF_TIMEOUT_MS);
+    if (reply === null) {
+      return undefined;
+    }
+    if (reply.fd >= 0) {
+      socketFd = reply.fd;
+    }
+    if (socketFd < 0 || reply.data.length === 0 || reply.data.length > HANDOFF_MAX_FRAME_BYTES) {
+      return undefined;
+    }
+    let grant;
+    try {
+      grant = fromBinary(DirectTransferGrantSchema, reply.data);
+    } catch {
+      return undefined;
+    }
+    if (!grant.ready || signal.aborted) {
+      return undefined;
+    }
+    io.registerFd(socketFd);
+    registered = true;
+    const stream = new DirectChannelStream(
+      io,
+      socketFd,
+      pump,
+      queue,
+      signal,
+      DIRECT_POLL_TIMEOUT_MS,
+    );
+    socketFd = -1;
+    return stream;
+  } catch {
+    return undefined;
+  } finally {
+    if (handoffFd !== undefined) {
+      try {
+        io.close(handoffFd);
+      } catch {
+        // The handoff connection is already closed.
+      }
+    }
+    if (socketFd >= 0) {
+      if (registered) {
+        try {
+          io.close(socketFd);
+        } catch {
+          // The descriptor is already closed.
+        }
+      } else {
+        try {
+          closeSync(socketFd);
+        } catch {
+          // The descriptor is already closed.
+        }
+      }
+    }
+  }
+}
+
 /**
  * Returns an opener that sends a TransferOpen on the local interface and waits
  * for the Broker's TransferOpened, for use as a channel's {@link OpenChannel}.
  * It reads the stream on a background pump, so a sender can drain bodies that
- * already arrived between blocks.
+ * already arrived between blocks. When the Broker hands off a direct socketpair
+ * the records travel over it and the Transfer stream stays as the control
+ * channel.
  */
 export function channelOpener(
   local: () => LocalClient | undefined,
   agentId: () => string,
+  options: ChannelOpenerOptions = {},
 ): OpenChannel {
-  return async (offerId, peer, signal) => {
+  const directTransport = options.directTransport ?? false;
+  return async (offerId, peer, signal, role) => {
     const client = local();
     if (client === undefined) {
       throw new ConnectError("the agent is not registered", ConnectCode.Unavailable);
     }
+    const agent = agentId();
     const queue = new RequestQueue(STREAM_QUEUE_CAPACITY);
     const down = client.transfer(queue.frames, { signal })[Symbol.asyncIterator]();
-    const records: TransferDown[] = [];
-    const recordWaiters: { resolve(value: TransferDown): void; reject(error: unknown): void }[] = [];
-    let ended = false;
-    let failure: unknown;
-    let settleEnded: () => void = () => undefined;
-    const pumpEnded = new Promise<void>((resolve) => {
-      settleEnded = resolve;
-    });
-    const deliver = (message: TransferDown): void => {
-      const waiter = recordWaiters.shift();
-      if (waiter !== undefined) {
-        waiter.resolve(message);
-      } else {
-        records.push(message);
-      }
-    };
-    void (async () => {
-      for (;;) {
-        let step: IteratorResult<TransferDown>;
-        try {
-          step = await down.next();
-        } catch (error) {
-          failure = error;
-          break;
-        }
-        if (step.done) {
-          ended = true;
-          break;
-        }
-        deliver(step.value);
-      }
-      for (const waiter of recordWaiters.splice(0)) {
-        if (failure !== undefined) {
-          waiter.reject(failure);
-        } else {
-          waiter.reject(new ConnectError("the Transfer stream ended", ConnectCode.Unavailable));
-        }
-      }
-      settleEnded();
-    })();
+    const pump = new DownPump(down);
     const send = queue.send(
       create(TransferUpSchema, {
         msg: {
           case: "open",
-          value: create(TransferOpenSchema, { agentId: agentId(), offerId, peerAddress: peer }),
+          value: create(TransferOpenSchema, {
+            agentId: agent,
+            offerId,
+            peerAddress: peer,
+            directTransport,
+          }),
         },
       }),
     );
     await send;
     let first: TransferDown;
     try {
-      first = await new Promise<TransferDown>((resolve, reject) => {
-        const queued = records.shift();
-        if (queued !== undefined) {
-          resolve(queued);
-          return;
-        }
-        if (failure !== undefined) {
-          reject(failure);
-          return;
-        }
-        if (ended) {
-          reject(new ConnectError("the Transfer stream ended", ConnectCode.Unavailable));
-          return;
-        }
-        recordWaiters.push({ resolve, reject });
-      });
+      first = await pump.next();
     } catch (error) {
       queue.end();
       throw error;
     }
+    if (first.msg.case === "handoff") {
+      const direct = nativeDirectFunctions;
+      if (direct !== undefined && !signal.aborted) {
+        const stream = await tryDirectHandoff(
+          direct,
+          first.msg.value,
+          offerId,
+          agent,
+          role,
+          pump,
+          queue,
+          signal,
+        );
+        if (stream !== undefined) {
+          return stream;
+        }
+      }
+      try {
+        first = await pump.next();
+      } catch (error) {
+        queue.end();
+        throw error;
+      }
+    }
     if (first.msg.case !== "opened") {
       queue.end();
-      if (ended) {
-        throw new ConnectError("the Transfer stream ended", ConnectCode.Unavailable);
+      if (pump.ended) {
+        throw streamEndedError();
       }
       throw new ConnectError("the Transfer stream was not opened", ConnectCode.InvalidArgument);
     }
-    const sendFailure = (error: unknown): Promise<never> =>
-      pumpEnded.then(() => {
-        throw failure ?? error;
-      });
-    return {
-      sendRecord(record: Uint8Array): void | Promise<void> {
-        if (failure !== undefined) {
-          return Promise.reject(failure);
-        }
-        if (ended) {
-          return sendFailure(new ConnectError("the Transfer stream ended", ConnectCode.Unavailable));
-        }
-        const sent = queue.send(create(TransferUpSchema, { msg: { case: "record", value: record } }));
-        if (sent === undefined) {
-          return undefined;
-        }
-        return sent.catch((error: unknown) => sendFailure(error));
-      },
-      next(): Promise<TransferDown> {
-        const queued = records.shift();
-        if (queued !== undefined) {
-          return Promise.resolve(queued);
-        }
-        if (failure !== undefined) {
-          return Promise.reject(failure);
-        }
-        if (ended) {
-          return Promise.reject(new ConnectError("the Transfer stream ended", ConnectCode.Unavailable));
-        }
-        return new Promise((resolve, reject) => recordWaiters.push({ resolve, reject }));
-      },
-      poll(): TransferDown | undefined {
-        const queued = records.shift();
-        if (queued !== undefined) {
-          return queued;
-        }
-        if (failure !== undefined) {
-          throw failure;
-        }
-        if (ended) {
-          throw new ConnectError("the Transfer stream ended", ConnectCode.Unavailable);
-        }
-        return undefined;
-      },
-      close(): Promise<void> {
-        queue.end();
-        return pumpEnded;
-      },
-    };
+    return new SealedChannelStream(queue, pump);
   };
 }

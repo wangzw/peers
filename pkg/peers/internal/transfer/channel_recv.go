@@ -83,15 +83,15 @@ func (e *Engine) channelRecvOnce(ent *entry) channelOutcome {
 	e.mu.Unlock()
 
 	ctx, cancel := context.WithCancel(e.ctx)
-	stream, err := e.openChannelStream(ctx, local, agentID, rc.offerID, peer)
+	conn, err := e.openChannelConn(ctx, cancel, local, agentID, rc.offerID, peer, "receiver")
 	if err != nil {
 		cancel()
 		return e.channelRecvEnded(ent, err)
 	}
-	conn := newChannelConn(stream, cancel, e.clock.now())
 	e.mu.Lock()
 	if e.closed || ent.state.terminal() {
 		e.mu.Unlock()
+		conn.stopDirect()
 		cancel()
 		return channelStop
 	}
@@ -102,11 +102,14 @@ func (e *Engine) channelRecvOnce(ent *entry) channelOutcome {
 
 	var session *sealSession
 	for {
-		down, err := conn.stream.Recv()
+		raw, err := conn.recvRecord()
 		if err != nil {
+			if errors.Is(err, errRecordTooLarge) {
+				return e.recvFail(ent, conn, "protocol_error", 0, session)
+			}
 			return e.channelRecvEnded(ent, err)
 		}
-		rec, err := unmarshalRecord(down.GetRecord())
+		rec, err := unmarshalRecord(raw)
 		if err != nil {
 			return e.recvFail(ent, conn, "protocol_error", 0, session)
 		}
@@ -235,7 +238,7 @@ func (e *Engine) handleStart(ent *entry, conn *channelConn, rc recvContext, star
 		return e.recvFail(ent, conn, "protocol_error", 0, nil), nil
 	}
 	if err := conn.sendRecord(readyRecord); err != nil {
-		return e.channelRecvEnded(ent, streamStatus(conn.stream, err)), nil
+		return e.channelRecvEnded(ent, conn.status(err)), nil
 	}
 	e.mu.Lock()
 	conn.readySent = true
@@ -254,8 +257,18 @@ func (e *Engine) handleStart(ent *entry, conn *channelConn, rc recvContext, star
 	conn.lastAck = verified
 	e.armAckTimerLocked(ent, conn)
 	e.mu.Unlock()
+	if conn.direct != nil {
+		if err := e.directReportProgress(ent, conn, verified, true); err != nil {
+			e.endChannelConn(ent)
+			return e.directProgressEnded(ent, conn, err), nil
+		}
+	}
 	return channelContinue, session
 }
+
+// afterDirectData runs after a direct-transport receiver has written and
+// reported one data block. Tests set it to pause or drop the socket.
+var afterDirectData func(conn *channelConn, offset uint64)
 
 // recvBody applies one authenticated body the sender sent.
 func (e *Engine) recvBody(ent *entry, conn *channelConn, session *sealSession, body *localpb.SealedBody, rc recvContext) channelOutcome {
@@ -303,6 +316,20 @@ func (e *Engine) recvBody(ent *entry, conn *channelConn, session *sealSession, b
 		e.markProgressLocked(ent)
 		needAck := end-conn.lastAck >= ackBytes
 		e.mu.Unlock()
+		if conn.direct != nil {
+			if err := e.directReportProgress(ent, conn, end, false); err != nil {
+				e.endChannelConn(ent)
+				return e.directProgressEnded(ent, conn, err)
+			}
+			if testDirectTransportDropAfter(end) {
+				e.endChannelConn(ent)
+				return channelAgain
+			}
+			if hook := afterDirectData; hook != nil {
+				hook(conn, end)
+			}
+			testDirectTransportPause(end)
+		}
 		if needAck {
 			if err := e.sendAck(ent, conn, session, end); err != nil {
 				return e.channelRecvEnded(ent, err)
@@ -338,6 +365,12 @@ func (e *Engine) recvEnd(ent *entry, conn *channelConn, session *sealSession, rc
 	if verified > lastAck {
 		if err := e.sendAck(ent, conn, session, verified); err != nil {
 			return e.channelRecvEnded(ent, err)
+		}
+	}
+	if conn.direct != nil {
+		if err := e.directReportProgress(ent, conn, verified, true); err != nil {
+			e.endChannelConn(ent)
+			return e.directProgressEnded(ent, conn, err)
 		}
 	}
 	e.mu.Lock()
@@ -377,6 +410,9 @@ func (e *Engine) recvEnd(ent *entry, conn *channelConn, session *sealSession, rc
 		}
 	}
 
+	if conn.direct != nil {
+		testDirectTransportCompleted()
+	}
 	_ = conn.sealAndSend(session, &localpb.SealedBody{Body: &localpb.SealedBody_Done{Done: &localpb.TransferDone{}}})
 
 	e.mu.Lock()
