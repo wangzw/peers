@@ -1449,9 +1449,16 @@ func TestREQFileTransfer101_OfferIDOwnership(t *testing.T) {
 
 	t.Run("e2e-fileagent start naming another offer", func(t *testing.T) {
 		const size = 1 << 20
-		host, _, _ := fileHostileStartNode(t, "file-hostile-101-adapter", "fileA", "files:\n  bandwidth: 262144", nil)
+		host, _, _ := fileHostileStartNode(t, "file-hostile-101-adapter", "fileA", "", nil)
 		sender, _, _ := fileSendSender(t, host, "alpha", nil)
-		receiver, receiverOut, receiverWorkdir := fileSendReceiver(t, host, "beta")
+		receiverWorkdir := fileSendWorkspace(t, host)
+		// Two same-account agents of one Broker copy the file directly, so
+		// files.bandwidth does not hold the transfer running. Pause the
+		// receiver after its first verified block so the first transfer stays
+		// transferring while the wrong-offer start arrives.
+		receiver, receiverOut := fileSendWorker(t, host, "beta", receiverWorkdir, map[string]string{
+			"PEERS_TEST_FILE_DIRECT_COPY_PAUSE_AFTER": "65536:5000",
+		})
 		gamma, _ := fileHostileAdapter(t, host, "gamma", "gamma")
 		source := filepath.Join(host.AccountHome(), "owned.bin")
 		filePathCreateZeros(t, host, source, size)
