@@ -212,10 +212,7 @@ func TestReportFileProgressAfterRealUnregister(t *testing.T) {
 
 	b.cancel()
 	deadline := time.Now().Add(2 * time.Second)
-	for {
-		if !tb.b.agentInTable(b.id) {
-			break
-		}
+	for tb.b.agentInTable(b.id) {
 		if time.Now().After(deadline) {
 			t.Fatal("the agent did not leave the table after its registration ended")
 		}
