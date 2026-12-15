@@ -571,3 +571,80 @@ func hexString(b []byte) string {
 	}
 	return string(out)
 }
+
+// TestDirectLargeSourceFrameWithFD checks that a DirectCopySource frame larger
+// than 8 MiB crosses the direct-copy socket with its SCM_RIGHTS descriptor.
+func TestDirectLargeSourceFrameWithFD(t *testing.T) {
+	old := directSocketBases
+	directSocketBases = func() []string { return []string{peerstest.SocketDir(t)} }
+	t.Cleanup(func() { directSocketBases = old })
+	l, err := newDirectListener()
+	if err != nil {
+		t.Fatalf("newDirectListener: %v", err)
+	}
+	defer l.close()
+	client, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: l.path, Net: "unix"})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+	server, err := l.ln.AcceptUnix()
+	if err != nil {
+		t.Fatalf("accept: %v", err)
+	}
+	defer func() { _ = server.Close() }()
+
+	path := filepath.Join(t.TempDir(), "src.bin")
+	want := []byte("large-frame-source")
+	if err := os.WriteFile(path, want, 0o600); err != nil {
+		t.Fatalf("write source: %v", err)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatalf("open source: %v", err)
+	}
+	defer func() { _ = f.Close() }()
+	const blocks = 300000
+	digest := bytes.Repeat([]byte{0x5a}, 32)
+	blockDigests := make([][]byte, blocks)
+	for i := range blockDigests {
+		blockDigests[i] = digest
+	}
+	src := &localpb.DirectCopySource{
+		OfferId:     "11111111-2222-4333-8444-555555555555",
+		Token:       bytes.Repeat([]byte{7}, 32),
+		Size:        uint64(blocks * BlockSize),
+		Sha256:      strings.Repeat("ab", 32),
+		BlockSha256: blockDigests,
+	}
+	frame, err := marshalDirectFrame(&localpb.DirectCopyMessage{Msg: &localpb.DirectCopyMessage_Source{Source: src}})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if len(frame) <= 8<<20 {
+		t.Fatalf("frame is %d bytes, want over 8 MiB", len(frame))
+	}
+	done := make(chan error, 1)
+	go func() { done <- sendFrameWithFD(client, frame, int(f.Fd())) }()
+	got, gotFile, err := readDirectSource(server)
+	if err != nil {
+		t.Fatalf("readDirectSource: %v", err)
+	}
+	defer func() { _ = gotFile.Close() }()
+	if err := <-done; err != nil {
+		t.Fatalf("sendFrameWithFD: %v", err)
+	}
+	if len(got.GetBlockSha256()) != blocks {
+		t.Fatalf("block digests = %d, want %d", len(got.GetBlockSha256()), blocks)
+	}
+	if !bytes.Equal(got.GetBlockSha256()[0], digest) || !bytes.Equal(got.GetBlockSha256()[blocks-1], digest) {
+		t.Fatal("large source frame changed block digests")
+	}
+	buf := make([]byte, len(want))
+	if _, err := gotFile.ReadAt(buf, 0); err != nil {
+		t.Fatalf("reading received fd: %v", err)
+	}
+	if !bytes.Equal(buf, want) {
+		t.Fatalf("descriptor content = %q, want %q", buf, want)
+	}
+}

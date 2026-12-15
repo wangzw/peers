@@ -124,6 +124,33 @@ func (b *Broker) snapshotLocked(a *agent) agentSnapshot {
 	}
 }
 
+// agentHolder is the account and adapter processes that held an agent when it
+// left the table, so a direct-copy receiver that lost its agent can still read
+// the ended status of its offer.
+type agentHolder struct {
+	UID  uint32
+	PIDs []int32
+}
+
+// matches reports whether caller is one of the holders.
+func (h agentHolder) matches(c Caller) bool {
+	if h.UID != c.UID {
+		return false
+	}
+	for _, pid := range h.PIDs {
+		if pid == c.PID {
+			return true
+		}
+	}
+	return false
+}
+
+// goneAgent is one agent that left the table, with the holders it had.
+type goneAgent struct {
+	id     AgentID
+	holder agentHolder
+}
+
 // onUnregister registers a callback that runs outside Broker.mu whenever an
 // agent leaves the table.
 func (b *Broker) onUnregister(f func(id AgentID)) {
@@ -316,9 +343,25 @@ func (b *Broker) memberLocked(a *agent, ref string, pinned bool) Member {
 	}
 }
 
-// unregisterLocked removes a from the table and its topic memberships. Callers
-// must hold Broker.mu.
+// unregisterLocked removes a from the table recording the holders its current
+// registrations state. Callers must hold Broker.mu.
 func (b *Broker) unregisterLocked(a *agent) []func() {
+	holder := agentHolder{UID: a.caller.UID, PIDs: []int32{a.caller.PID}}
+	if len(a.regs) > 0 {
+		holder.PIDs = holder.PIDs[:0]
+		for _, r := range a.regs {
+			holder.PIDs = append(holder.PIDs, r.caller.PID)
+		}
+	}
+	return b.unregisterLockedWithHolder(a, holder)
+}
+
+// unregisterLockedWithHolder removes a from the table and its topic memberships,
+// recording holder for its offers. Callers must hold Broker.mu.
+func (b *Broker) unregisterLockedWithHolder(a *agent, holder agentHolder) []func() {
+	if b.offers != nil {
+		b.offers.noteRemovedHolder(a.id, holder)
+	}
 	delete(b.agents, a.id)
 	b.releaseNameOwnerLocked(a.name, a.caller.UID, b.deps.Clock.Now())
 	b.deps.Topics.LeaveAll(a.id)
@@ -335,7 +378,7 @@ func (b *Broker) unregisterLocked(a *agent) []func() {
 	}
 
 	b.recomputeRefsLocked()
-	b.gone = append(b.gone, a.id)
+	b.gone = append(b.gone, goneAgent{id: a.id, holder: holder})
 	b.log.Info(EvAgentUnregistered, "agent", shortID(a.id), "name", a.name)
 	return nil
 }
@@ -376,9 +419,9 @@ func (b *Broker) unlockAndNotify(stops []func()) {
 	for _, stop := range stops {
 		stop()
 	}
-	for _, id := range gone {
+	for _, g := range gone {
 		for _, f := range b.unregHooks {
-			f(id)
+			f(g.id)
 		}
 	}
 }

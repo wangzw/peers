@@ -20,21 +20,40 @@ func (b *Broker) ReportFileProgress(ctx context.Context, req *localpb.ReportFile
 		return nil, toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT,
 			"offer id %q is not a canonical UUID", req.GetOfferId()))
 	}
-	agent := b.transferAgent(caller, req.GetAgentId())
-	if !agent.own {
-		return nil, toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_REFUSED,
-			"agent %q is not registered for this account", req.GetAgentId()))
+	id := AgentID(req.GetAgentId())
+	if b.agentInTable(id) {
+		agent := b.transferAgent(caller, req.GetAgentId())
+		if agent.own && agent.held {
+			if _, ok := b.lookupAgent(agent.local); ok {
+				if err := b.offers.reportProgress(agent.local, req.GetOfferId(), req.GetVerifiedOffset(), b.deps.Clock.Now()); err != nil {
+					return nil, err
+				}
+				return &localpb.ReportFileProgressResponse{}, nil
+			}
+		}
+		if b.agentInTable(id) {
+			if !agent.own {
+				return nil, toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_REFUSED,
+					"agent %q is not registered for this account", req.GetAgentId()))
+			}
+			if !agent.held {
+				return nil, toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_REFUSED,
+					"agent %q is held by another adapter", req.GetAgentId()))
+			}
+			return nil, toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_REFUSED,
+				"agent %q is no longer registered", req.GetAgentId()))
+		}
 	}
-	if !agent.held {
-		return nil, toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_REFUSED,
-			"agent %q is held by another adapter", req.GetAgentId()))
-	}
-	if _, ok := b.lookupAgent(agent.local); !ok {
-		return nil, toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_REFUSED,
-			"agent %q is no longer registered", req.GetAgentId()))
-	}
-	if err := b.offers.reportProgress(agent.local, req.GetOfferId(), req.GetVerifiedOffset(), b.deps.Clock.Now()); err != nil {
+	if err := b.offers.reportProgressMissing(id, req.GetOfferId(), caller, b.deps.Clock.Now()); err != nil {
 		return nil, err
 	}
 	return &localpb.ReportFileProgressResponse{}, nil
+}
+
+// agentInTable reports whether an agent of id is currently registered.
+func (b *Broker) agentInTable(id AgentID) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	_, ok := b.agents[id]
+	return ok
 }

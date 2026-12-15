@@ -137,6 +137,9 @@ type entry struct {
 	// directAcked is true on the sender once the receiver's direct handshake
 	// acknowledgement arrived.
 	directAcked bool
+	// directFull is true on the sender once the receiver reported every byte
+	// verified; the resume window no longer runs while the receiver publishes.
+	directFull bool
 	// acceptKey is the receiver's X25519 public key from a channel accept,
 	// kept until a direct-copy attempt falls back to the sealed path.
 	acceptKey []byte

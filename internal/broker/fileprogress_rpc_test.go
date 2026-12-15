@@ -196,3 +196,70 @@ func TestReportFileProgressReturnsEndedStatus(t *testing.T) {
 		}
 	})
 }
+
+// TestReportFileProgressAfterRealUnregister checks that once the receiving
+// agent's last registration ends and the Broker removes it from the agent
+// table, an adapter that held that agent still gets the offer's ended status,
+// while another account or another adapter is refused.
+func TestReportFileProgressAfterRealUnregister(t *testing.T) {
+	tb := newTransferBroker(t)
+	a := registerAgentAs(t, tb, nil, "alice")
+	b := registerAgentAs(t, tb, nil, "bob")
+	const offerID = "11111111-2222-4333-8444-555555555605"
+	admitDirectCopyLocalPair(t, tb, a, b, offerID, 1000)
+	ctxB := agentCallerContext(t, tb, b.id)
+	snapB, _ := tb.b.lookupAgent(b.id)
+
+	b.cancel()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if !tb.b.agentInTable(b.id) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the agent did not leave the table after its registration ended")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	// Wait for the unregister hook to end the offer entries so the tombstone
+	// carries the ended status and the owner record.
+	deadline = time.Now().Add(2 * time.Second)
+	for {
+		if _, ok := tb.b.offers.entryFor(b.id, offerID); !ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the unregistered agent's offer entry did not end")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	req := &localpb.ReportFileProgressRequest{AgentId: string(b.id), OfferId: offerID, VerifiedOffset: 1}
+	_, err := tb.b.ReportFileProgress(ctxB, req)
+	if status.Code(err) != codes.Unavailable {
+		t.Fatalf("ended status after unregister = %v, want Unavailable", err)
+	}
+	if detail := errorDetailOf(t, err); detail.GetCode() != localpb.ErrorCode_ERROR_CODE_CONNECTION_LOST {
+		t.Fatalf("detail code = %v, want connection_lost", detail.GetCode())
+	}
+
+	otherAdapter := snapB.Caller
+	otherAdapter.PID++
+	if _, err := tb.b.ReportFileProgress(callerContextWith(otherAdapter), req); err == nil {
+		t.Fatal("another adapter was answered after unregister")
+	} else if detail := errorDetailOf(t, err); detail.GetCode() != localpb.ErrorCode_ERROR_CODE_REFUSED {
+		t.Fatalf("another adapter error code = %v, want refused", detail.GetCode())
+	}
+	otherAccount := snapB.Caller
+	otherAccount.UID++
+	if _, err := tb.b.ReportFileProgress(callerContextWith(otherAccount), req); err == nil {
+		t.Fatal("another account was answered after unregister")
+	} else if detail := errorDetailOf(t, err); detail.GetCode() != localpb.ErrorCode_ERROR_CODE_REFUSED {
+		t.Fatalf("another account error code = %v, want refused", detail.GetCode())
+	}
+
+	// A repeated report from the holder still gets the same ended status.
+	if _, err := tb.b.ReportFileProgress(ctxB, req); status.Code(err) != codes.Unavailable {
+		t.Fatalf("repeated ended status = %v, want Unavailable", err)
+	}
+}

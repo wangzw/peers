@@ -191,6 +191,9 @@ func (e *Engine) directNoteProgress(ent *entry, off uint64) bool {
 	if off > ent.acked {
 		ent.acked = off
 	}
+	if off == uint64(ent.size) {
+		ent.directFull = true
+	}
 	if ent.state == StateAccepted {
 		e.transitionLocked(ent, StateTransferring, 0)
 	}

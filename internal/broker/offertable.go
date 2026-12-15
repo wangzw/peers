@@ -87,6 +87,10 @@ type offerEntry struct {
 	// directVerified is the highest verified offset a direct-copy receiver
 	// reported to the Broker.
 	directVerified uint64
+	// removedHolder carries the holders of the local agent when it left the
+	// table, copied to its tombstone.
+	removedHolder    agentHolder
+	hasRemovedHolder bool
 }
 
 const (
@@ -245,6 +249,10 @@ type offerTombstone struct {
 	answerKind string
 	expires    time.Time
 	directCopy bool
+	// holder is the receiving agent's holders when it unregistered, so only its
+	// adapter can read the ended status of a direct-copy offer after unregister.
+	holder    agentHolder
+	hasHolder bool
 	// end carries how the entry ended, so a late progress report returns the
 	// ended status of a direct-copy offer that is already gone from the table.
 	end *transferEnd
@@ -1027,6 +1035,62 @@ func (t *offerTable) setProgress(keys []offerKey, at time.Time) {
 	}
 }
 
+// noteRemovedHolder records the holders of local on its open entries and its
+// ended direct-copy tombstones, so the adapter can read the ended status after
+// unregister.
+func (t *offerTable) noteRemovedHolder(local AgentID, holder agentHolder) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	copied := agentHolder{UID: holder.UID, PIDs: append([]int32(nil), holder.PIDs...)}
+	for _, entry := range t.entries {
+		if entry.local == local {
+			entry.removedHolder = copied
+			entry.hasRemovedHolder = true
+		}
+	}
+	for _, rec := range t.localIDs[local] {
+		if rec.tomb != nil && rec.tomb.directCopy {
+			rec.tomb.holder = copied
+			rec.tomb.hasHolder = true
+		}
+	}
+}
+
+// reportProgressMissing handles a progress report when the receiving agent has
+// left the table. Only an adapter that held the agent when it unregistered and
+// only for an accepted incoming direct-copy offer returns the ended status; all
+// other callers are refused.
+func (t *offerTable) reportProgressMissing(local AgentID, offerID string, caller Caller, now time.Time) error {
+	t.mu.Lock()
+	var finished []finishedTransfer
+	t.expireLocked(now, &finished)
+	var err error
+	rec, ok := t.heldByLocalLocked(local, offerID)
+	switch {
+	case ok && rec.entry != nil:
+		entry := rec.entry
+		if entry.key.side == localOfferSide && entry.key.dir == incoming && entry.directCopy &&
+			entry.hasRemovedHolder && entry.removedHolder.matches(caller) {
+			err = toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_CONNECTION_LOST, "the offer ended (cancelled)"))
+		} else {
+			err = toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_REFUSED, "agent %q is no longer registered", local))
+		}
+	case ok && rec.tomb != nil:
+		tomb := rec.tomb
+		if tomb.key.side == localOfferSide && tomb.key.dir == incoming && tomb.directCopy &&
+			tomb.hasHolder && tomb.holder.matches(caller) && tomb.end != nil {
+			err = tomb.end.status()
+		} else {
+			err = toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_REFUSED, "agent %q is no longer registered", local))
+		}
+	default:
+		err = toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_REFUSED, "agent %q is no longer registered", local))
+	}
+	t.mu.Unlock()
+	t.logAll(finished)
+	return err
+}
+
 // reportProgress records a direct-copy receiver's verified offset for the
 // accepted incoming entry of local and its local pair, extending both progress
 // clocks, and returns the ended status when the offer already ended. An offer
@@ -1336,6 +1400,8 @@ func (t *offerTable) addTombstoneLocked(entry *offerEntry, now time.Time) {
 		answerKind: answerKind,
 		expires:    now.Add(retention()),
 		directCopy: entry.directCopy,
+		holder:     entry.removedHolder,
+		hasHolder:  entry.hasRemovedHolder,
 		end:        entry.end,
 	}
 	t.tombstones[tomb.key] = tomb

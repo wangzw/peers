@@ -55,6 +55,8 @@ type Handlers struct {
 	GetFilePolicy func(context.Context, *localpb.FilePolicyRequest) (*localpb.FilePolicy, error)
 	// ReportFileEvent answers ReportFileEvent.
 	ReportFileEvent func(context.Context, *localpb.FileEventRequest) (*localpb.FileEventResponse, error)
+	// ReportFileProgress answers ReportFileProgress.
+	ReportFileProgress func(context.Context, *localpb.ReportFileProgressRequest) (*localpb.ReportFileProgressResponse, error)
 }
 
 // AdminHandlers returns handlers for the six Broker administration RPCs, each
@@ -405,4 +407,12 @@ func (svc *service) ReportFileEvent(ctx context.Context, req *localpb.FileEventR
 		return h(ctx, req)
 	}
 	return nil, unimplemented("ReportFileEvent")
+}
+
+func (svc *service) ReportFileProgress(ctx context.Context, req *localpb.ReportFileProgressRequest) (*localpb.ReportFileProgressResponse, error) {
+	svc.s.record("ReportFileProgress", req)
+	if h := svc.s.handlers.ReportFileProgress; h != nil {
+		return h(ctx, req)
+	}
+	return nil, unimplemented("ReportFileProgress")
 }

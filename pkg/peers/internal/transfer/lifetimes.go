@@ -70,7 +70,14 @@ func (e *Engine) armResumeBoundLocked(ent *entry) {
 // and the open stream's stall window; the caller holds e.mu.
 func (e *Engine) markProgressLocked(ent *entry) {
 	ent.progress = e.clock.now()
-	e.armResumeBoundLocked(ent)
+	if ent.directFull {
+		if ent.resumeTimer != nil {
+			ent.resumeTimer.stop()
+			ent.resumeTimer = nil
+		}
+	} else {
+		e.armResumeBoundLocked(ent)
+	}
 	if ent.conn != nil {
 		e.armStallLocked(ent)
 	}
@@ -167,7 +174,7 @@ func (e *Engine) resumeExpired(ent *entry) {
 
 	e.mu.Lock()
 	ent.resumeTimer = nil
-	if e.closed || ent.state.terminal() || ent.publishing {
+	if e.closed || ent.state.terminal() || ent.publishing || ent.directFull {
 		e.mu.Unlock()
 		return
 	}

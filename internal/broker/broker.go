@@ -34,7 +34,7 @@ type Broker struct {
 
 	agents     map[AgentID]*agent
 	unregHooks []func(AgentID)
-	gone       []AgentID
+	gone       []goneAgent
 	lastAlias  string
 
 	nextAgentSeq uint64

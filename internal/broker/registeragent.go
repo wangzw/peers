@@ -289,6 +289,10 @@ func (b *Broker) removeAdapterAgent(c *adapterReg, err *Error) {
 		return
 	}
 	regs := a.regs
+	holder := agentHolder{UID: a.caller.UID}
+	for _, r := range regs {
+		holder.PIDs = append(holder.PIDs, r.caller.PID)
+	}
 	a.regs = nil
 	for _, r := range regs {
 		r.agent = nil
@@ -297,7 +301,7 @@ func (b *Broker) removeAdapterAgent(c *adapterReg, err *Error) {
 	for _, r := range regs {
 		r.settleDeliveries(true)
 	}
-	stops := b.unregisterLocked(a)
+	stops := b.unregisterLockedWithHolder(a, holder)
 	for _, r := range regs {
 		r.finish(err)
 	}
@@ -318,7 +322,7 @@ func (b *Broker) dropAdapterRegistration(c *adapterReg) {
 		// table; a queued attempt on that registration is gone with it.
 		c.settleDeliveries(last)
 		if last {
-			stops = b.unregisterLocked(a)
+			stops = b.unregisterLockedWithHolder(a, agentHolder{UID: c.caller.UID, PIDs: []int32{c.caller.PID}})
 		}
 	}
 	b.unlockAndNotify(stops)

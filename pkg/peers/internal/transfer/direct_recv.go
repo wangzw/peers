@@ -209,7 +209,7 @@ func (e *Engine) directRecvCopy(ent *entry, conn *net.UnixConn, sfile *os.File, 
 		e.markProgressLocked(ent)
 		e.mu.Unlock()
 		if err := e.reportFileProgress(e.ctx, local, agentID, offerID, verified); err != nil {
-			e.directRecvReportEnded(ent, err)
+			e.directRecvReportEnded(ent, conn, err)
 			return
 		}
 		if err := writeDirectProgress(conn, verified); err != nil {
@@ -237,20 +237,33 @@ func (e *Engine) reportFileProgress(ctx context.Context, local localpb.LocalClie
 }
 
 // directRecvReportEnded aborts a direct copy whose progress report the Broker
-// answered because the offer already ended.
-func (e *Engine) directRecvReportEnded(ent *entry, err error) {
+// answered because the offer already ended, first telling the sender the same
+// outcome over the direct socket so it does not report a lost connection.
+func (e *Engine) directRecvReportEnded(ent *entry, conn *net.UnixConn, err error) {
 	e.mu.Lock()
 	stopped := e.closed || ent.state.terminal()
 	e.mu.Unlock()
 	if stopped {
 		return
 	}
+	sendOutcome := func(outcome, reason string) {
+		if conn == nil {
+			return
+		}
+		_ = writeDirectMessage(conn, &localpb.DirectCopyMessage{Msg: &localpb.DirectCopyMessage_Outcome{Outcome: &localpb.DirectCopyOutcome{
+			Outcome: outcome,
+			Reason:  reason,
+		}}})
+	}
 	switch status.Code(err) {
 	case codes.Canceled:
+		sendOutcome("cancelled", "cancelled")
 		e.channelEnded(ent, StateCancelled, KindCancelled)
 	case codes.DeadlineExceeded:
+		sendOutcome("expired", "expired")
 		e.channelEnded(ent, StateExpired, KindExpired)
 	default:
+		sendOutcome("failed", "connection_lost")
 		e.abortEnd(ent, "connection_lost")
 	}
 }

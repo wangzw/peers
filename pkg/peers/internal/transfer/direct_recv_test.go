@@ -318,3 +318,96 @@ func TestDirectCopyCancelEndsBoth(t *testing.T) {
 	}
 	assertNoReceivedFiles(t, p.dir)
 }
+
+func TestDirectCopyBrokerEndedStatusTellsSender(t *testing.T) {
+	cases := []struct {
+		name       string
+		code       codes.Code
+		state      State
+		kind       EventKind
+		reason     string
+		wantKind   EventKind
+		wantReason string
+	}{
+		{"cancelled", codes.Canceled, StateCancelled, KindCancelled, "cancelled", KindCancelled, "cancelled"},
+		{"expired", codes.DeadlineExceeded, StateExpired, KindExpired, "expired", KindExpired, "expired"},
+		{"lost", codes.Unavailable, StateFailed, KindFailed, "connection_lost", KindFailed, "connection_lost"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newDirectPair(t, nil, nil)
+			p.bLocal.setProgressFn(func(*localpb.ReportFileProgressRequest) error {
+				return status.Error(tc.code, "the offer ended")
+			})
+			offerID, _, _ := p.start(t, directChannelSize)
+
+			recv := waitDirectState(t, p.bEng, true, offerID, tc.state)
+			if recv.Reason != tc.reason {
+				t.Errorf("receiver reason = %q, want %q", recv.Reason, tc.reason)
+			}
+			sender := waitDirectState(t, p.aEng, false, offerID, tc.state)
+			if sender.Reason != tc.wantReason {
+				t.Errorf("sender reason = %q, want %q", sender.Reason, tc.wantReason)
+			}
+			if records := p.sink.all(); len(records) != 0 {
+				t.Fatalf("a sealed transfer carried %d records, want direct copy", len(records))
+			}
+			for _, req := range p.bLocal.recordedSends() {
+				if r := req.GetFile().GetResult(); r != nil {
+					t.Errorf("the receiver sent result %+v after the Broker ended the offer", r)
+				}
+			}
+			assertNoReceivedFiles(t, p.dir)
+		})
+	}
+}
+
+func TestDirectCopySurvivesPublicationBeyondResumeWindow(t *testing.T) {
+	clock := newFakeClock()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseCopy := func() { releaseOnce.Do(func() { close(release) }) }
+	defer releaseCopy()
+	old := beforePartFinish
+	beforePartFinish = func() {
+		close(entered)
+		<-release
+	}
+	t.Cleanup(func() { beforePartFinish = old })
+
+	p := newDirectPair(t, clock, nil)
+	path, content := writePatternFile(t, directChannelSize)
+	offer, err := p.aEng.SendFile(context.Background(), p.bAddr, path, Options{})
+	if err != nil {
+		t.Fatalf("SendFile: %v", err)
+	}
+	if ev := p.aSink.next(t); ev.Kind != KindOfferSent {
+		t.Fatalf("sender report = %v, want offer_sent", ev.Kind)
+	}
+	if ev := p.bSink.next(t); ev.Kind != KindOffered {
+		t.Fatalf("receiver report = %v, want offered", ev.Kind)
+	}
+	if _, err := p.bEng.AcceptFile(context.Background(), offer.OfferID); err != nil {
+		t.Fatalf("AcceptFile: %v", err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the receiver did not reach publication")
+	}
+	waitSenderBytes(t, p.aEng, int64(len(content)))
+	// Move past files.resume_window while the receiver is fsyncing the published
+	// file; the sender must wait for the result instead of expiring.
+	clock.advance(5*time.Minute + 5*time.Second)
+	releaseCopy()
+	p.awaitBoth(t)
+	tr := waitDirectState(t, p.bEng, true, offer.OfferID, StateCompleted)
+	got, err := os.ReadFile(tr.LocalPath)
+	if err != nil {
+		t.Fatalf("reading received file: %v", err)
+	}
+	if !bytes.Equal(got, content) {
+		t.Fatal("received content differs after the publication wait")
+	}
+}
