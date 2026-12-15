@@ -17,7 +17,7 @@ peers 为编码 agent 会话提供跨主机、Agent 间的消息收发与文件�
 | `codex queue` | 一台机器上一个 Codex home 里的 Codex thread | 不能 | 不能 | 不经过 | 所有会话都是本机的 Codex |
 | opencode synthetic 路由 | 本账户本机 opencode 服务里的会话 | 不能 | 不能 | 不经过 | 所有会话都是本机的 opencode |
 | 其他跨机器工具（Nattermatic、hoptell、Rhizome、hcom、Agent Relay、Patchcord） | 多台机器上的 agent 会话 | 能：直接连接、经中继或 broker，或经一个可以托管的服务器 | 能 | 不经过；各自走自己的路径（见下文） | 需要让消息等待一个没有运行的会话，或者想要一个托管的团队工作区 |
-| `peers` | 两台或更多已配对主机上的会话，可以属于不同的人。消息是纯文本；文件传输每个 offer 传一个普通文件，接收的 Agent 接受或拒绝，接收方核对大小与 SHA-256 摘要后才发布；更大的文件的文件内容由两个适配器在文件传输连接上端到端加密 | 能 | 能：Claude Code、Codex 与 opencode | 不经过，直接连接或经中继 | 不同机器上的会话需要互相交办任务或传文件 |
+| `peers` | 两台或更多已配对主机上的会话，可以属于不同的人。消息是纯文本；文件传输每个 offer 传一个普通文件，接收的 Agent 接受或拒绝，接收方核对大小与 SHA-256 摘要后才发布；更大的文件的文件内容由两个适配器在文件传输连接上端到端加密，或者在同一个 Broker 上同一账户的适配器之间直接复制 | 能 | 能：Claude Code、Codex 与 opencode | 不经过，直接连接或经中继 | 不同机器上的会话需要互相交办任务或传文件 |
 
 ## peers 和 Claude Code 内置的跨会话消息有什么不同？
 

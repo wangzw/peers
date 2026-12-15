@@ -119,7 +119,7 @@ An embedded Broker reads its entries only from `P/relays.yaml`; `--relay` option
 | `files.offer_lifetime` | duration | `30m` | The lifetime of an offer made or held. Positive. After its deadline both Brokers keep it for 30 seconds more as an expiring entry: that entry accepts only the receiving side's decline with reason `expired`, or a result `expired` or `cancelled` from either side, which ends it, is forwarded and is not audited; it refuses an accept or any other message with `invalid_argument` and `file_transfer_refused`; when the 30 seconds pass it ends as `expired`, while it still counts against the open-offer limits and still shows as `offered` in `list_transfers`. | Yes |
 | `files.resume_window` | duration | `5m` | How long an accepted transfer survives after its last verified progress, or after its accept before any. Positive. | Yes |
 | `files.stall_timeout` | duration | `2m` | How long an accepted transfer's verified offset may stay unchanged before the transfer fails with `connection_lost`. Positive. | Yes |
-| `files.bandwidth` | integer | `16777216` | Bytes per second per file-transfer connection toward the receiving agent that this Broker forwards; toward the sending agent it is fixed at 64 KiB/s. At least 1. | Yes |
+| `files.bandwidth` | integer | `16777216` | Bytes per second per file-transfer connection toward the receiving agent that this Broker forwards between two Brokers, with 64 KiB/s toward the sending agent; transfers between two agents of one Broker are not limited. At least 1. | Yes |
 
 The update check contacts GitHub. [Security model]({{< relref "docs/security" >}}) describes what it sends and what it receives. `peers update` also contacts GitHub, but only when you run it.
 

@@ -19,7 +19,7 @@ The call returns an offer id, the delivery (`inline` or `channel`) and the size,
 
 The offer tells the receiver the given and resolved paths, the file's name, media type, modification time, whether the given path is a symbolic link, its owner, permission bits, size and SHA-256 digest, and the note. Only a regular file travels, so the sending agent packs a directory into one file first. A path under the [never-send list]({{< relref "/docs/reference/configuration" >}}) is refused before anything leaves the host, and the list keeps keys and credentials back by default.
 
-A file of at most 750 000 bytes travels inline in a link message; a larger one travels over a file-transfer connection the two Brokers open. Either way the receiving side checks it against the offer before publishing it.
+A file of at most 750 000 bytes travels inline in a message; a larger one uses `channel` delivery, over a file-transfer connection between two Brokers or, within one Broker, by direct copy between two adapters of the same operating-system account, with other same-Broker transfers taking the sealed path through the Broker. Either way the receiving side checks it against the offer before publishing it.
 
 ## The receiving agent decides
 

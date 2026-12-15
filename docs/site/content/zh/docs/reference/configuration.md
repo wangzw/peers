@@ -119,7 +119,7 @@ Broker 监视 `relays.yaml` 的方式与监视配置文件相同。手工修改�
 | `files.offer_lifetime` | 时长 | `30m` | 发出的或持有的 offer 的有效期。必须大于零。到期后两个 Broker 再保留它 30 秒作为过期中的条目：这种条目只接受接收方以 `expired` 为原因的拒绝，或任一方发出的 `expired`、`cancelled` 结果，收到后结束该条目，照常转送，不记审计；接受或任何其他消息都会被拒绝，报 `invalid_argument` 并记为 `file_transfer_refused`；30 秒届满仍没有这类消息时，条目以 `expired` 结束。这种条目仍计入未答复 offer 的上限，在 `list_transfers` 里也仍显示为 `offered`。 | 可以 |
 | `files.resume_window` | 时长 | `5m` | 已接受的传输在最后一次已验证进展之后（此前则为接受之后）能存活多久。必须大于零。 | 可以 |
 | `files.stall_timeout` | 时长 | `2m` | 已接受传输的已验证偏移可以多久不变，超过即以 `connection_lost` 失败。必须大于零。 | 可以 |
-| `files.bandwidth` | 整数 | `16777216` | 本 Broker 为每条文件传输连接向接收方 Agent 转发的字节数/秒；向发送方 Agent 固定为 64 KiB/s。至少 1。 | 可以 |
+| `files.bandwidth` | 整数 | `16777216` | 本 Broker 在两个 Broker 之间转发的每条文件传输连接中向接收方 Agent 的字节数/秒，向发送方 Agent 固定为 64 KiB/s；同一个 Broker 上两个 Agent 之间的传输不受此限制。至少 1。 | 可以 |
 
 更新检查会访问 GitHub。[安全模型]({{< relref "docs/security" >}})说明它发送什么、接收什么。`peers update` 也访问 GitHub，但只在你运行它时。
 

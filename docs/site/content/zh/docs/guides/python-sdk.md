@@ -76,7 +76,7 @@ async def exchange(agent: Agent) -> None:
 
 ## 收发文件
 
-`send_file` 把一个普通文件提供给另一个 Agent，返回一个 `FileOffer`，带 offer 的 id、`delivery`（`inline` 或 `channel`）、大小和状态（返回时为 `HASHING`）；哈希和发送 offer 在后台继续。offer 告诉接收方发送方给出的完整路径、打开的文件真正所在的路径、所有者、权限位、媒体类型、修改时间和备注：它们都是发送方的未经验证的说法，仅供参考。不超过 750 000 字节的文件在一条消息里内联传输；更大的文件经 `channel` 投递，走文件传输连接，在两个适配器进程都还活着时从已核实的偏移继续。
+`send_file` 把一个普通文件提供给另一个 Agent，返回一个 `FileOffer`，带 offer 的 id、`delivery`（`inline` 或 `channel`）、大小和状态（返回时为 `HASHING`）；哈希和发送 offer 在后台继续。offer 告诉接收方发送方给出的完整路径、打开的文件真正所在的路径、所有者、权限位、媒体类型、修改时间和备注：它们都是发送方的未经验证的说法，仅供参考。不超过 750 000 字节的文件在一条消息里内联传输；更大的文件经 `channel` 投递，走文件传输连接，或者在同一个 Broker 上同一账户的适配器之间直接复制；文件传输连接在两个适配器进程都还活着时从已核实的偏移继续，直接复制不续传。
 
 程序通过 `register` 的 `file_handler` 关键字得知每一次传输；它接收一个 `FileEvent`，带事件的 `kind`、该传输和一条 `notice`，其中来自对端的字符串都已引用。没有 `file_handler` 时，通过文件策略的每个 offer 都以 `not_supported` 拒绝。
 
