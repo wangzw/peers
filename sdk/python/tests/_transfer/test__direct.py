@@ -429,7 +429,19 @@ async def test_direct_copy_broker_ended_status_tells_sender(
     status: Status,
     state: TransferState,
     reason: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    outcomes: list[str] = []
+    original_outcome = _direct._send_outcome_best_effort
+
+    async def count_outcome(
+        sock: socket.socket | None, outcome: str, why: str, count: int
+    ) -> None:
+        outcomes.append(outcome)
+        await original_outcome(sock, outcome, why, count)
+
+    monkeypatch.setattr(_direct, "_send_outcome_best_effort", count_outcome)
+
     async def refuse_progress(
         request: local_pb2.ReportFileProgressRequest,
     ) -> local_pb2.ReportFileProgressResponse:
@@ -459,6 +471,12 @@ async def test_direct_copy_broker_ended_status_tells_sender(
         ] == []
         assert published_files(directory) == []
         assert len(h.progress) == 1
+        expected_outcome = {
+            Status.CANCELLED: "cancelled",
+            Status.DEADLINE_EXCEEDED: "expired",
+            Status.UNAVAILABLE: "failed",
+        }[status]
+        assert outcomes == [expected_outcome]
 
 
 async def test_direct_copy_cancel_ends_both_sides(
@@ -821,6 +839,99 @@ async def test_direct_cancel_receiver_ends_both_cancelled(
         assert FileEventKind.FAILED not in h.kinds(h.receiver_events)
         results = [request for request in h.history if request.file.HasField("result")]
         assert any(result.file.result.outcome == "cancelled" for result in results)
+        assert published_files(directory) == []
+
+
+async def test_direct_cancel_during_ack_window_ends_both_cancelled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ack_written = asyncio.Event()
+    release_ack = asyncio.Event()
+    original_progress = _direct.send_progress
+
+    async def hold_ack(sock: socket.socket, offset: int) -> None:
+        await original_progress(sock, offset)
+        if offset == 0:
+            ack_written.set()
+            await release_ack.wait()
+
+    monkeypatch.setattr(_direct, "send_progress", hold_ack)
+    content = b"w" * CHANNEL_SIZE
+    async with harness(tmp_path, keep_direct_copy=True) as h:
+        path = write_file(tmp_path, "big.bin", content)
+        offer = await h.sender.send_file(RECEIVER_ADDR, str(path))
+        await h.settle()
+        directory = await h.receiver.accept_file(offer.offer_id)
+        await h.drive(
+            lambda: (
+                ack_written.is_set()
+                and h.sender.transfers().outgoing[0].state is TransferState.TRANSFERRING
+            )
+        )
+        record = h.receiver._transfers[offer.offer_id]
+        cancel_task = asyncio.create_task(h.receiver.cancel_transfer(offer.offer_id))
+        await until(lambda: record.state is TransferState.CANCELLED)
+        release_ack.set()
+        await cancel_task
+        await h.drive(
+            lambda: (
+                h.sender.transfers().outgoing[0].state is TransferState.CANCELLED
+                and h.receiver.transfers().incoming[0].state is TransferState.CANCELLED
+            )
+        )
+        await h.sender.wait_settled()
+        await h.receiver.wait_settled()
+        assert FileEventKind.CANCELLED in h.kinds(h.sender_events)
+        assert FileEventKind.CANCELLED in h.kinds(h.receiver_events)
+        assert FileEventKind.FAILED not in h.kinds(h.sender_events)
+        assert FileEventKind.FAILED not in h.kinds(h.receiver_events)
+        assert published_files(directory) == []
+
+
+async def test_direct_expire_during_ack_window_ends_both_expired(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ack_written = asyncio.Event()
+    release_ack = asyncio.Event()
+    original_progress = _direct.send_progress
+
+    async def hold_ack(sock: socket.socket, offset: int) -> None:
+        await original_progress(sock, offset)
+        if offset == 0:
+            ack_written.set()
+            await release_ack.wait()
+
+    monkeypatch.setattr(_direct, "send_progress", hold_ack)
+    content = b"x" * CHANNEL_SIZE
+    async with harness(tmp_path, keep_direct_copy=True) as h:
+        path = write_file(tmp_path, "big.bin", content)
+        offer = await h.sender.send_file(RECEIVER_ADDR, str(path))
+        await h.settle()
+        directory = await h.receiver.accept_file(offer.offer_id)
+        await h.drive(
+            lambda: (
+                ack_written.is_set()
+                and h.sender.transfers().outgoing[0].state is TransferState.TRANSFERRING
+            )
+        )
+        record = h.receiver._transfers[offer.offer_id]
+        future = h.receiver._start_expire(record, tell=True)
+        assert future is not None
+        await until(lambda: record.state is TransferState.EXPIRED)
+        release_ack.set()
+        await future
+        await h.drive(
+            lambda: (
+                h.sender.transfers().outgoing[0].state is TransferState.EXPIRED
+                and h.receiver.transfers().incoming[0].state is TransferState.EXPIRED
+            )
+        )
+        await h.sender.wait_settled()
+        await h.receiver.wait_settled()
+        assert FileEventKind.EXPIRED in h.kinds(h.sender_events)
+        assert FileEventKind.EXPIRED in h.kinds(h.receiver_events)
+        assert FileEventKind.FAILED not in h.kinds(h.sender_events)
+        assert FileEventKind.FAILED not in h.kinds(h.receiver_events)
         assert published_files(directory) == []
 
 

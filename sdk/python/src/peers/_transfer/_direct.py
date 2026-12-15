@@ -256,6 +256,20 @@ async def _send_outcome_best_effort(
         pass
 
 
+async def _send_terminal_outcome(
+    record: _engine._Transfer,
+    sock: socket.socket | None,
+    outcome: str,
+    reason: str,
+    count: int,
+) -> None:
+    """Send one terminal outcome per direct copy."""
+    if record.direct_outcome_sent:
+        return
+    record.direct_outcome_sent = True
+    await _send_outcome_best_effort(sock, outcome, reason, count)
+
+
 # -- source verification and block reading -----------------------------------
 
 
@@ -443,7 +457,7 @@ async def _lifetime_fail(
     if not _active(engine, record):
         return
     if record.incoming:
-        await _send_outcome_best_effort(record.direct_conn, "failed", reason, 0)
+        await _send_terminal_outcome(record, record.direct_conn, "failed", reason, 0)
         engine._start_fail_incoming(
             record,
             reason,
@@ -557,6 +571,8 @@ async def _receiver_conn(
             if record.direct_choice == "direct-pending":
                 record.direct_choice = ""
             return True
+        else:
+            record.direct_ack_sent = True
         finally:
             if record.direct_ack_wait is wait:
                 record.direct_ack_wait = None
@@ -567,7 +583,14 @@ async def _receiver_conn(
             or record.publishing
             or record.direct_listener is not listener
         ):
-            record.direct_choice = ""
+            if (
+                record.state in (TransferState.CANCELLED, TransferState.EXPIRED)
+                and record.direct_ack_sent
+                and record.direct_conn is conn
+            ):
+                record.direct_choice = "direct"
+            else:
+                record.direct_choice = ""
             return False
         record.direct_choice = "direct"
         record.direct_conn = conn
@@ -711,7 +734,7 @@ async def _fail_incoming(
     reason: str,
     audit: int | None,
 ) -> None:
-    await _send_outcome_best_effort(conn, "failed", reason, 0)
+    await _send_terminal_outcome(record, conn, "failed", reason, 0)
     if audit is None and reason in ("checksum_mismatch", "size_mismatch"):
         audit = _REPORT_CONTENT
     engine._start_fail_incoming(
@@ -726,7 +749,7 @@ async def _ended_status(
     exc: BaseException,
 ) -> None:
     if isinstance(exc, GRPCError) and exc.status is Status.CANCELLED:
-        await _send_outcome_best_effort(conn, "cancelled", "cancelled", 0)
+        await _send_terminal_outcome(record, conn, "cancelled", "cancelled", 0)
         engine._start_local_end(
             record,
             TransferState.CANCELLED,
@@ -735,7 +758,7 @@ async def _ended_status(
         )
         return
     if isinstance(exc, GRPCError) and exc.status is Status.DEADLINE_EXCEEDED:
-        await _send_outcome_best_effort(conn, "expired", "expired", 0)
+        await _send_terminal_outcome(record, conn, "expired", "expired", 0)
         engine._start_local_end(
             record,
             TransferState.EXPIRED,
@@ -743,7 +766,7 @@ async def _ended_status(
             event=FileEventKind.EXPIRED,
         )
         return
-    await _send_outcome_best_effort(conn, "failed", "connection_lost", 0)
+    await _send_terminal_outcome(record, conn, "failed", "connection_lost", 0)
     engine._start_abort_end(record, "connection_lost")
 
 
@@ -788,7 +811,7 @@ async def _publish(
         record.publishing = False
         await _fail_incoming(engine, record, conn, "write_failed", None)
         return
-    await _send_outcome_best_effort(conn, "completed", "", record.size)
+    await _send_terminal_outcome(record, conn, "completed", "", record.size)
     engine._start_complete_received(record, path)
 
 

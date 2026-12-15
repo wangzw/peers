@@ -251,6 +251,8 @@ class _Transfer:
     direct_path: str = ""
     direct_choice: str = ""
     direct_ack_wait: asyncio.Event | None = None
+    direct_ack_sent: bool = False
+    direct_outcome_sent: bool = False
     direct_acked: bool = False
     direct_full: bool = False
     direct_timers_started: bool = False
@@ -1649,6 +1651,9 @@ class Engine:
                 if pre is not None:
                     await pre()
                 self._cancel_timer(record)
+                ack_wait = record.direct_ack_wait
+                if ack_wait is not None:
+                    await ack_wait.wait()
                 has_direct = (
                     record.direct_conn is not None
                     or record.direct_listener is not None
@@ -1658,10 +1663,16 @@ class Engine:
                     from . import _direct
 
                     await _direct.cancel_tasks(self, record)
+                if record.channel_task is not None and (
+                    record.direct_choice == "direct" or record.direct_ack_sent
+                ):
+                    from . import _direct
+
+                    await _direct._stop_channel(self, record)
                 announced = result is not None and self._may_announce(send_when_closing)
                 if (
                     record.incoming
-                    and record.direct_choice == "direct"
+                    and (record.direct_choice == "direct" or record.direct_ack_sent)
                     and record.direct_conn is not None
                     and record.state in (TransferState.CANCELLED, TransferState.EXPIRED)
                 ):
@@ -1672,8 +1683,8 @@ class Engine:
                         if record.state is TransferState.CANCELLED
                         else "expired"
                     )
-                    await _direct._send_outcome_best_effort(
-                        record.direct_conn, outcome, record.reason or outcome, 0
+                    await _direct._send_terminal_outcome(
+                        record, record.direct_conn, outcome, record.reason or outcome, 0
                     )
                 result_sent = False
                 if announced and result is not None and record.direct_conn is not None:
