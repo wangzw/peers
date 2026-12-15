@@ -229,6 +229,49 @@ class Source:
         begin = offset - first * BLOCK_SIZE
         return combined[begin : begin + length]
 
+    def direct_source_message(
+        self, offer_id: str, token: bytes
+    ) -> tuple[local_pb2.DirectCopySource, int]:
+        """The direct-copy source message and a duplicated read-only descriptor.
+
+        The caller closes the returned descriptor after sending it in an
+        SCM_RIGHTS message.  The source must already be hashed as a channel.
+        """
+        if self._fd < 0:
+            raise SourceChanged("the source is closed")
+        if self._delivery != "channel":
+            raise SourceChanged("direct copy is for a channel delivery")
+        fd = os.dup(self._fd)
+        try:
+            os.set_inheritable(fd, False)
+            file_stat = self._stat
+            mtime_ns = file_stat.st_mtime_ns
+            ctime_ns = file_stat.st_ctime_ns
+            source_stat = local_pb2.DirectCopyStat(
+                dev=file_stat.st_dev,
+                ino=file_stat.st_ino,
+                size=file_stat.st_size,
+                mode=file_stat.st_mode & 0o7777,
+                uid=file_stat.st_uid,
+                gid=file_stat.st_gid,
+                mtime_sec=mtime_ns // 1_000_000_000,
+                mtime_nsec=mtime_ns % 1_000_000_000,
+                ctime_sec=ctime_ns // 1_000_000_000,
+                ctime_nsec=ctime_ns % 1_000_000_000,
+            )
+            message = local_pb2.DirectCopySource(
+                offer_id=offer_id,
+                token=token,
+                size=self._size,
+                sha256=self._digest,
+                block_sha256=list(self._blocks),
+                stat=source_stat,
+            )
+        except BaseException:
+            os.close(fd)
+            raise
+        return message, fd
+
     def close(self) -> None:
         """Close the descriptor."""
         if self._fd >= 0:

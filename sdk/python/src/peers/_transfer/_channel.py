@@ -797,6 +797,9 @@ async def _handle_start(
             await engine._notify_result(record, "completed", "", False)
         await engine._close_channel(record, terminal=True)
         return STOP, None
+    if record.direct_choice == "direct":
+        await engine._close_channel(record, terminal=False)
+        return STOP, None
     try:
         _records.Receiver(offer_id=record.offer_id, size=record.size).check_start(rec)
     except _records.RecordError:
@@ -832,6 +835,10 @@ async def _handle_start(
     if part is None:
         future = _begin_recv_fail(engine, record, conn, "protocol_error", 0, None)
         await _close_lost_connection(engine, record, future)
+        return STOP, None
+    from . import _direct
+
+    if not await _direct.claim_sealed(engine, record):
         return STOP, None
     ready_nonce = secrets.token_bytes(_seal.NONCE_BYTES)
     try:
@@ -1088,6 +1095,9 @@ def _begin_recv_fail(
 async def _receiver_ended(
     engine: _engine.Engine, record: _engine._Transfer, exc: BaseException
 ) -> int:
+    if record.direct_choice == "direct":
+        await engine._close_channel(record, terminal=False)
+        return STOP
     conn = record.conn
     if conn is not None and not isinstance(exc, GRPCError):
         exc = await _stream_status(conn.stream, exc)

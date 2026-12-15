@@ -35,6 +35,7 @@ from .._errors import (
     QuotaExceededError,
     map_broker_error,
 )
+from .._localclient import _connection
 from .._localpb import local_grpc, local_pb2
 from .._status import Code
 from .._types import FileEventKind, FileOffer, Transfer, TransferList, TransferState
@@ -242,6 +243,18 @@ class _Transfer:
     peer_public_key: Bytes = b""
     session: _seal.SealSession | None = None
     conn: Any = None
+    # Direct-copy state: the private listener, the active Unix socket, the
+    # receiver's path choice, and the sender's acknowledged offsets.
+    direct_listener: Any = None
+    direct_conn: Any = None
+    direct_token: Bytes = b""
+    direct_path: str = ""
+    direct_choice: str = ""
+    direct_acked: bool = False
+    direct_full: bool = False
+    direct_timers_started: bool = False
+    direct_tasks: list[asyncio.Task[Any]] = field(default_factory=list)
+    channel_task: asyncio.Task[Any] | None = None
     awaiting_result: bool = False
     progress: float = 0.0
     accept_time: float = 0.0
@@ -395,6 +408,7 @@ class Engine:
         deadline = self._deadline(timeout)
         directory: _recvdir.ReceiveDir | None = None
         part: _part.Part | None = None
+        direct_listener: _connection.DirectListener | None = None
         committed = False
         try:
             try:
@@ -458,14 +472,30 @@ class Engine:
             )
             key: _seal.EphemeralKey | None = None
             peer_public = b""
+            direct_token = b""
             if channel:
                 key = _seal.EphemeralKey.generate()
                 if record.offer is not None:
                     peer_public = bytes(record.offer.key)
                 accept.accept.key = key.public_bytes
+                direct_token = secrets.token_bytes(32)
+                try:
+                    direct_listener = await self._run_thread(
+                        _connection.create_direct_listener
+                    )
+                except OSError as exc:
+                    self._logger.warning(
+                        "direct copy unavailable; using the sealed channel: %s",
+                        exc,
+                    )
+                if direct_listener is not None:
+                    accept.accept.local_direct_copy.socket_path = direct_listener.path
+                    accept.accept.local_direct_copy.token = direct_token
             if not self._claim_state(record, TransferState.ACCEPTED):
                 if key is not None:
                     key.close()
+                if direct_listener is not None:
+                    await self._run_thread(direct_listener.close)
                 raise _policy.invalid_argument(
                     f"transfer {offer_id} is {record.state.value}, "
                     "not waiting for a decision"
@@ -475,6 +505,8 @@ class Engine:
             record.part = part
             record.token = token
             record.accept_time = accept_time
+            record.direct_listener = direct_listener
+            record.direct_token = direct_token
             if key is not None:
                 record.private_key = key
                 record.peer_public_key = peer_public
@@ -490,6 +522,10 @@ class Engine:
             def on_sent() -> None:
                 if channel:
                     self._start_channel(record, sender=False)
+                    if record.direct_listener is not None:
+                        from . import _direct
+
+                        _direct.start_receiver(self, record)
 
             future = await self._send_now_or_resend(
                 record,
@@ -510,7 +546,13 @@ class Engine:
                 self._restore_offer_timer(record)
                 # One worker aborts the part and closes the directory, so a
                 # second cancellation cannot skip the close.
-                await self._run_thread(_release_resources, part, directory)
+                await self._run_thread(
+                    _release_resources,
+                    part,
+                    directory,
+                    None,
+                    direct_listener,
+                )
             raise
 
     async def decline_file(
@@ -713,6 +755,7 @@ class Engine:
         tasks.update(self._timers)
         for record in list(self._transfers.values()):
             tasks.update(record.channel_timers)
+            tasks.update(record.direct_tasks)
             conn = record.conn
             if conn is not None:
                 tasks.update(getattr(conn, "timers", ()))
@@ -896,6 +939,22 @@ class Engine:
         self._emit(FileEventKind.ACCEPTED, record)
         if record.delivery == _offercheck.DELIVERY_CHANNEL:
             record.peer_public_key = bytes(message.accept.key)
+            if message.accept.HasField("local_direct_copy"):
+                direct = message.accept.local_direct_copy
+                record.direct_path = direct.socket_path
+                record.direct_token = bytes(direct.token)
+
+                async def start_direct() -> None:
+                    if not self._channel_live(record):
+                        return
+                    self._start_timer(
+                        record, self._resume(), self._expire_accepted_channel
+                    )
+                    from . import _direct
+
+                    _direct.start_sender(self, record)
+
+                return start_direct
             if (
                 len(record.peer_public_key) != _seal.KEY_BYTES
                 or record.private_key is None
@@ -1942,9 +2001,14 @@ class Engine:
 
     def _channel_live(self, record: _Transfer) -> bool:
         """Whether a channel transfer may still open a stream."""
-        return not self._closed and record.state in (
-            TransferState.ACCEPTED,
-            TransferState.TRANSFERRING,
+        return (
+            not self._closed
+            and record.direct_choice != "direct"
+            and record.state
+            in (
+                TransferState.ACCEPTED,
+                TransferState.TRANSFERRING,
+            )
         )
 
     async def _channel_wait(self, record: _Transfer, delay: float) -> bool:
@@ -1996,6 +2060,14 @@ class Engine:
             await conn.close()
             if record.conn is conn:
                 record.conn = None
+        if terminal:
+            await self._close_direct(record)
+
+    async def _close_direct(self, record: _Transfer) -> None:
+        """Cancel direct-copy work and close its sockets and listener."""
+        from . import _direct
+
+        await _direct.close(self, record)
 
     def _remember_progress(self, record: _Transfer) -> None:
         """Keep the progress a record still reports after its resources go."""
@@ -2020,10 +2092,19 @@ class Engine:
 
         if not self._channel_live(record):
             return
-        if sender:
-            self._spawn(_channel.run_sender(self, record))
-        else:
-            self._spawn(_channel.run_receiver(self, record))
+        coroutine = (
+            _channel.run_sender(self, record)
+            if sender
+            else _channel.run_receiver(self, record)
+        )
+        task = self._track(asyncio.get_running_loop().create_task(coroutine))
+        record.channel_task = task
+
+        def done(finished: asyncio.Task[Any]) -> None:
+            if record.channel_task is finished:
+                record.channel_task = None
+
+        task.add_done_callback(done)
 
     def _start_channel_failed(self, record: _Transfer, reason: str) -> None:
         """Claim a channel transfer's lifetime failure and hand off its cleanup."""
@@ -2332,6 +2413,7 @@ def _release_resources(
     part: _part.Part | None,
     directory: _recvdir.ReceiveDir | None,
     lock: threading.Lock | None = None,
+    listener: Any = None,
 ) -> None:
     """Delete a part file and close its directory in one worker call.
 
@@ -2344,6 +2426,8 @@ def _release_resources(
             part.abort()
         if directory is not None:
             directory.close()
+        if listener is not None:
+            listener.close()
 
     if lock is None:
         release()

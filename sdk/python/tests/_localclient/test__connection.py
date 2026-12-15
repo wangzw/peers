@@ -4,6 +4,7 @@ import asyncio
 import errno
 import os
 import socket
+import stat
 import sys
 from pathlib import Path
 
@@ -326,3 +327,54 @@ async def test_a_new_channel_has_no_lost_connection() -> None:
         assert not channel.lost_event.is_set()
     finally:
         channel.close()
+
+
+def test_direct_listener_is_private_and_cleaned(
+    socket_dir: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "peers._localclient._connection.tempfile.gettempdir", lambda: socket_dir
+    )
+    listener = _connection.create_direct_listener()
+    try:
+        assert len(listener.path) <= _connection.DIRECT_MAX_SOCKET_PATH
+        assert listener.directory.startswith(socket_dir)
+        dir_stat = os.stat(listener.directory)
+        assert stat.S_IMODE(dir_stat.st_mode) == 0o700
+        sock_stat = os.stat(listener.path)
+        assert stat.S_ISSOCK(sock_stat.st_mode)
+        assert stat.S_IMODE(sock_stat.st_mode) == 0o600
+        assert listener.sock.family == socket.AF_UNIX
+        assert listener.sock.getblocking() is False
+    finally:
+        listener.close()
+    assert not os.path.exists(listener.path)
+    assert not os.path.exists(listener.directory)
+    listener.close()
+
+
+def test_direct_listener_falls_back_from_long_tempdir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    long_base = tmp_path / ("a" * 90)
+    long_base.mkdir()
+    monkeypatch.setattr(
+        "peers._localclient._connection.tempfile.gettempdir", lambda: str(long_base)
+    )
+    listener = _connection.create_direct_listener()
+    try:
+        assert len(listener.path) <= _connection.DIRECT_MAX_SOCKET_PATH
+        assert not listener.path.startswith(str(long_base))
+    finally:
+        listener.close()
+    assert list(long_base.iterdir()) == []
+
+
+def test_new_direct_socket_is_a_nonblocking_unix_socket() -> None:
+    sock = _connection.new_direct_socket()
+    try:
+        assert sock.family == socket.AF_UNIX
+        assert sock.type == socket.SOCK_STREAM
+        assert sock.getblocking() is False
+    finally:
+        sock.close()

@@ -700,6 +700,13 @@ async def test_file_transfer_calls_answer_unimplemented(
         assert raised.value.status is Status.UNIMPLEMENTED
         assert raised.value.message == "peerstest: ReportFileEvent not implemented"
 
+        with pytest.raises(GRPCError) as raised:
+            await stub.ReportFileProgress(
+                local_pb2.ReportFileProgressRequest(agent_id="a", offer_id="o")
+            )
+        assert raised.value.status is Status.UNIMPLEMENTED
+        assert raised.value.message == "peerstest: ReportFileProgress not implemented"
+
         async with stub.Transfer.open() as stream:
             await stream.send_message(
                 local_pb2.TransferUp(
@@ -1038,6 +1045,31 @@ async def test_file_policy_and_event_handlers_answer_and_are_recorded(
         assert isinstance(fake.calls[1].request, local_pb2.FileEventRequest)
 
 
+async def test_report_file_progress_handler_answers_and_is_recorded(
+    channel_factory: Callable[[str], grpclib.client.Channel],
+) -> None:
+    async def progress(
+        request: local_pb2.ReportFileProgressRequest,
+    ) -> local_pb2.ReportFileProgressResponse:
+        assert request.verified_offset == 65536
+        return local_pb2.ReportFileProgressResponse()
+
+    async with FakeBroker(Handlers(report_file_progress=progress)) as fake:
+        stub = local_grpc.LocalStub(channel_factory(fake.socket_path))
+        answer = await stub.ReportFileProgress(
+            local_pb2.ReportFileProgressRequest(
+                agent_id="a", offer_id="o", verified_offset=65536
+            ),
+            timeout=5,
+        )
+        assert isinstance(answer, local_pb2.ReportFileProgressResponse)
+        assert [call.method for call in fake.calls] == ["ReportFileProgress"]
+        request = fake.calls[0].request
+        assert isinstance(request, local_pb2.ReportFileProgressRequest)
+        assert request.agent_id == "a"
+        assert request.offer_id == "o"
+
+
 async def test_route_file_messages_delivers_a_file_message(
     channel_factory: Callable[[str], grpclib.client.Channel],
 ) -> None:
@@ -1217,6 +1249,100 @@ async def test_the_route_dedupes_and_refuses_the_wrong_side(
                     timeout=5,
                 )
             assert raised.value.status is Status.INVALID_ARGUMENT
+
+
+async def test_route_file_messages_handles_local_direct_copy(
+    channel_factory: Callable[[str], grpclib.client.Channel],
+) -> None:
+    for keep in (False, True):
+        handlers = Handlers()
+        async with FakeBroker(handlers) as fake:
+            handlers.send = route_file_messages(fake, keep_local_direct_copy=keep)
+            stub = local_grpc.LocalStub(channel_factory(fake.socket_path))
+            async with (
+                agent_stream(stub) as sender_stream,
+                agent_stream(stub) as receiver_stream,
+            ):
+                await sender_stream.send_message(
+                    local_pb2.AgentUp(
+                        registration=local_pb2.Registration(name="alice", stable_id="a")
+                    )
+                )
+                sender = await fake.next_agent(timeout=5)
+                await receiver_stream.send_message(
+                    local_pb2.AgentUp(
+                        registration=local_pb2.Registration(name="bob", stable_id="b")
+                    )
+                )
+                receiver = await fake.next_agent(timeout=5)
+                await sender.complete(
+                    "sender-id", "alice@hostA", unique_address="alice [1]@" + "a" * 64
+                )
+                await receiver.complete(
+                    "receiver-id", "bob@hostB", unique_address="bob [2]@" + "b" * 64
+                )
+                await sender_stream.recv_message()
+                await receiver_stream.recv_message()
+
+                await stub.Send(
+                    local_pb2.SendRequest(
+                        agent_id="sender-id",
+                        to_address="bob@hostB",
+                        file=local_pb2.FileMessage(
+                            offer_id=CANONICAL_OFFER, offer=local_pb2.FileOffer()
+                        ),
+                        message_id="12345678-1234-4234-8234-123456789abc",
+                    ),
+                    timeout=5,
+                )
+                offered = await receiver_stream.recv_message()
+                assert offered is not None
+                await stub.Send(
+                    local_pb2.SendRequest(
+                        agent_id="receiver-id",
+                        to_address="alice@hostA",
+                        file=local_pb2.FileMessage(
+                            offer_id=CANONICAL_OFFER,
+                            accept=local_pb2.FileAccept(
+                                token=b"t" * 32,
+                                local_direct_copy=local_pb2.LocalDirectCopy(
+                                    socket_path="/run/user/1000/peers-dc/s",
+                                    token=b"d" * 32,
+                                ),
+                            ),
+                        ),
+                        message_id="22345678-1234-4234-8234-123456789abc",
+                    ),
+                    timeout=5,
+                )
+                accepted = await sender_stream.recv_message()
+                assert accepted is not None
+                accept = accepted.delivery.file.accept
+                assert accept.HasField("local_direct_copy") is keep
+                if keep:
+                    assert accept.local_direct_copy.socket_path.endswith("/peers-dc/s")
+                    assert accept.local_direct_copy.token == b"d" * 32
+                result = local_pb2.FileMessage(
+                    offer_id=CANONICAL_OFFER,
+                    result=local_pb2.FileResult(
+                        outcome="failed", reason="source_changed"
+                    ),
+                )
+                request = local_pb2.SendRequest(
+                    agent_id="receiver-id",
+                    to_address="alice@hostA",
+                    file=result,
+                    message_id="32345678-1234-4234-8234-123456789abc",
+                )
+                if keep:
+                    await stub.Send(request, timeout=5)
+                    delivered = await sender_stream.recv_message()
+                    assert delivered is not None
+                    assert delivered.delivery.file.result.reason == "source_changed"
+                else:
+                    with pytest.raises(GRPCError) as raised:
+                        await stub.Send(request, timeout=5)
+                    assert raised.value.status is Status.INVALID_ARGUMENT
 
 
 async def test_two_agents_complete_an_inline_transfer(

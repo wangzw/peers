@@ -61,6 +61,7 @@ UNARY_METHODS = (
     "UpdateStatus",
     "GetFilePolicy",
     "ReportFileEvent",
+    "ReportFileProgress",
 )
 
 _GRPC_STATUS: dict[int, Status] = {
@@ -198,7 +199,10 @@ def file_policy_answer(
 
 
 def route_file_messages(
-    broker: FakeBroker, *, sender_allowed: bool = True
+    broker: FakeBroker,
+    *,
+    sender_allowed: bool = True,
+    keep_local_direct_copy: bool = False,
 ) -> Callable[[local_pb2.SendRequest], Awaitable[local_pb2.SendResponse]]:
     """A ``Handlers.send`` answer that delivers file messages to fake agents.
 
@@ -208,7 +212,9 @@ def route_file_messages(
     that first carried it; an accept, decline, content or result must come from
     the side and in the state its kind allows, and an accept moves the entry to
     ``accepted`` as the Broker does when it starts handing it on.  ``sender_allowed``
-    fills the offer's delivery only.
+    fills the offer's delivery only.  Unless ``keep_local_direct_copy`` is true,
+    an accept's local-only direct-copy block is stripped before delivery, as a
+    Broker does for ineligible parties.
     """
     offers: dict[str, _FileOfferEntry] = {}
     dedupe: dict[tuple[str, str], object] = {}
@@ -230,7 +236,11 @@ def route_file_messages(
             return cast("local_pb2.SendResponse", stored)
         try:
             response = await _route_one(
-                broker, request, offers, sender_allowed=sender_allowed
+                broker,
+                request,
+                offers,
+                sender_allowed=sender_allowed,
+                keep_local_direct_copy=keep_local_direct_copy,
             )
         except GRPCError as exc:
             if key is not None:
@@ -420,6 +430,7 @@ class _FileOfferEntry:
     receiver_id: str
     message_id: str
     state: str
+    direct_copy: bool = False
 
 
 def _canonical_uuid(value: str) -> bool:
@@ -430,14 +441,19 @@ def _canonical_uuid(value: str) -> bool:
 
 
 def _result_side_allowed(
-    outcome: str, reason: str, sender_side: bool, receiver_side: bool
+    outcome: str,
+    reason: str,
+    sender_side: bool,
+    receiver_side: bool,
+    *,
+    direct_copy: bool = False,
 ) -> bool:
     """Whether the Sent-by table lets this side send the result."""
     if outcome == "completed":
         return receiver_side
     if outcome == "failed":
         if reason == "source_changed":
-            return sender_side
+            return sender_side or (direct_copy and receiver_side)
         if reason in (
             "token_rejected",
             "size_mismatch",
@@ -472,6 +488,7 @@ async def _route_one(
     offers: dict[str, _FileOfferEntry],
     *,
     sender_allowed: bool,
+    keep_local_direct_copy: bool,
 ) -> local_pb2.SendResponse:
     message = request.file
     offer_id = message.offer_id
@@ -524,7 +541,11 @@ async def _route_one(
             "the message comes from the wrong side",
         )
     if kind == "result" and not _result_side_allowed(
-        message.result.outcome, message.result.reason, sender_side, receiver_side
+        message.result.outcome,
+        message.result.reason,
+        sender_side,
+        receiver_side,
+        direct_copy=entry.direct_copy,
     ):
         raise broker_refusal(
             local_pb2.ERROR_CODE_INVALID_ARGUMENT,
@@ -556,8 +577,17 @@ async def _route_one(
     if target is None:
         raise broker_refusal(local_pb2.ERROR_CODE_NOT_FOUND, "the other agent is gone")
     previous = entry.state
+    previous_direct = entry.direct_copy
+    deliver_file: local_pb2.FileMessage = message
     if kind == "accept":
         entry.state = "accepted"
+        if message.accept.HasField("local_direct_copy"):
+            if keep_local_direct_copy:
+                entry.direct_copy = True
+            else:
+                deliver_file = local_pb2.FileMessage()
+                deliver_file.CopyFrom(message)
+                deliver_file.accept.ClearField("local_direct_copy")
     elif kind == "decline":
         entry.state = "declined"
     elif kind == "content":
@@ -565,9 +595,16 @@ async def _route_one(
     elif kind == "result":
         entry.state = message.result.outcome
     try:
-        await _deliver_file(target, source, request, allowed=False)
+        await _deliver_file(
+            target,
+            source,
+            request,
+            allowed=False,
+            file_message=deliver_file,
+        )
     except BaseException:
         entry.state = previous
+        entry.direct_copy = previous_direct
         raise
     return local_pb2.SendResponse()
 
@@ -578,6 +615,7 @@ async def _deliver_file(
     request: local_pb2.SendRequest,
     *,
     allowed: bool,
+    file_message: local_pb2.FileMessage | None = None,
 ) -> None:
     delivery = local_pb2.Delivery(
         delivery_id=target.next_delivery_id(),
@@ -586,7 +624,7 @@ async def _deliver_file(
         sender_unique_address=source.unique_address if source is not None else "",
         text=request.message,
         time_limit_ms=DEFAULT_TIME_LIMIT_MS,
-        file=request.file,
+        file=request.file if file_message is None else file_message,
         sender_allowed=allowed,
     )
     await target.deliver(delivery)
@@ -726,6 +764,13 @@ class Handlers:
     ) = None
     report_file_event: (
         Callable[[local_pb2.FileEventRequest], Awaitable[local_pb2.FileEventResponse]]
+        | None
+    ) = None
+    report_file_progress: (
+        Callable[
+            [local_pb2.ReportFileProgressRequest],
+            Awaitable[local_pb2.ReportFileProgressResponse],
+        ]
         | None
     ) = None
     audit: (
@@ -1115,6 +1160,10 @@ _METHOD_TYPES: dict[str, tuple[Any, Any]] = {
     "UpdateStatus": (local_pb2.UpdateStatusRequest, local_pb2.UpdateStatusResponse),
     "GetFilePolicy": (local_pb2.FilePolicyRequest, local_pb2.FilePolicy),
     "ReportFileEvent": (local_pb2.FileEventRequest, local_pb2.FileEventResponse),
+    "ReportFileProgress": (
+        local_pb2.ReportFileProgressRequest,
+        local_pb2.ReportFileProgressResponse,
+    ),
 }
 
 
@@ -1291,4 +1340,5 @@ _HANDLER_ATTR = {
     "UpdateStatus": "update_status",
     "GetFilePolicy": "get_file_policy",
     "ReportFileEvent": "report_file_event",
+    "ReportFileProgress": "report_file_progress",
 }

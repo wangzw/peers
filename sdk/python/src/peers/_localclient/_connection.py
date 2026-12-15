@@ -5,8 +5,10 @@ creates its connection. The replacement makes an ``AF_UNIX`` stream socket,
 connects it to the selected path, reads the answering process's credentials and
 refuses the socket unless its uid is this account's or root; only then does it
 hand the connected socket to grpclib, which writes the HTTP/2 preface. Selection
-probes use the same connect-and-read code with the kind-specific check. No other
-module of the package opens a socket or builds a channel.
+probes use the same connect-and-read code with the kind-specific check. A
+direct-copy transfer creates its private listening socket and its dialed Unix
+socket through the helpers below. No other module of the package opens a socket
+or builds a channel.
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ import os
 import socket
 import struct
 import sys
+import tempfile
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -259,3 +262,121 @@ def error_detail(exc: BaseException) -> local_pb2.ErrorDetail | None:
 def euid_of_process() -> int:
     """The calling process's effective uid; a seam for tests."""
     return os.geteuid()
+
+
+# Direct-copy Unix sockets: a private directory of mode 0700 holding a socket of
+# mode 0600, both removed when the listener closes. The longest path fits
+# sun_path on Linux and macOS.
+DIRECT_MAX_SOCKET_PATH = 103
+DIRECT_SOCKET_NAME = "s"
+DIRECT_SOCKET_DIR_PREFIX = "peers-dc-"
+
+
+class DirectListener:
+    """A receiving adapter's private Unix listening socket for a direct copy."""
+
+    def __init__(self, sock: socket.socket, directory: str, path: str) -> None:
+        self._sock = sock
+        self.directory = directory
+        self.path = path
+        self._closed = False
+
+    @property
+    def sock(self) -> socket.socket:
+        """The non-blocking listening socket."""
+        return self._sock
+
+    def close(self) -> None:
+        """Close the socket and remove its path and directory; idempotent."""
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            self._sock.close()
+        finally:
+            try:
+                os.unlink(self.path)
+            except FileNotFoundError:
+                pass
+            try:
+                os.rmdir(self.directory)
+            except OSError:
+                pass
+
+
+def _remove_direct_dir(directory: str, path: str | None = None) -> None:
+    if path is not None:
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+    try:
+        os.rmdir(directory)
+    except OSError:
+        pass
+
+
+def create_direct_listener() -> DirectListener:
+    """Bind a private direct-copy listener under a short temporary base.
+
+    The base is the system temporary directory, then ``/tmp`` when the first
+    leaves no room for the socket path. An error creating a directory under the
+    first base falls through to the next; the last error is raised when no base
+    works.
+    """
+    bases: list[str] = []
+    tmp = tempfile.gettempdir()
+    if tmp:
+        bases.append(tmp)
+    if "/tmp" not in bases:
+        bases.append("/tmp")
+    last_error: OSError | None = None
+    for base in bases:
+        try:
+            directory = tempfile.mkdtemp(prefix=DIRECT_SOCKET_DIR_PREFIX, dir=base)
+        except OSError as exc:
+            last_error = exc
+            continue
+        directory = os.path.abspath(directory)
+        path = os.path.join(directory, DIRECT_SOCKET_NAME)
+        if len(os.fsencode(path)) > DIRECT_MAX_SOCKET_PATH:
+            _remove_direct_dir(directory)
+            last_error = OSError(
+                errno.ENAMETOOLONG,
+                f"direct-copy socket path {path!r} exceeds "
+                f"{DIRECT_MAX_SOCKET_PATH} bytes",
+            )
+            continue
+        sock: socket.socket | None = None
+        try:
+            os.chmod(directory, 0o700)
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sock.bind(path)
+            os.chmod(path, 0o600)
+            sock.listen(8)
+            sock.setblocking(False)
+            return DirectListener(sock, directory, path)
+        except OSError as exc:
+            if sock is not None:
+                sock.close()
+            _remove_direct_dir(directory, path)
+            last_error = exc
+    if last_error is None:
+        last_error = OSError(errno.ENOENT, "no usable direct-copy socket base")
+    raise last_error
+
+
+def new_direct_socket() -> socket.socket:
+    """Make an unconnected non-blocking Unix stream socket for a direct copy."""
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        sock.setblocking(False)
+    except OSError:
+        sock.close()
+        raise
+    return sock
+
+
+async def connect_direct(sock: socket.socket, path: str) -> None:
+    """Connect a non-blocking direct-copy socket through the running loop."""
+    await asyncio.get_running_loop().sock_connect(sock, path)

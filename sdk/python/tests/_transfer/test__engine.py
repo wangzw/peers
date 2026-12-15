@@ -160,11 +160,13 @@ class Harness:
     sent: list[local_pb2.SendRequest]
     history: list[local_pb2.SendRequest]
     audits: list[local_pb2.FileEventRequest]
+    progress: list[local_pb2.ReportFileProgressRequest]
     sender_events: list[tuple[FileEventKind, Transfer]]
     receiver_events: list[tuple[FileEventKind, Transfer]]
     sender_notices: list[str]
     receiver_notices: list[str]
     fake: FakeBroker
+    keep_direct_copy: bool = False
     next_delivery: int = 0
 
     def _sender_address(self, agent_id: str) -> str:
@@ -182,12 +184,21 @@ class Harness:
     ) -> local_pb2.Delivery:
         self.next_delivery += 1
         address = self._sender_address(request.agent_id)
+        message = request.file if file is None else file
+        if (
+            not self.keep_direct_copy
+            and message.HasField("accept")
+            and message.accept.HasField("local_direct_copy")
+        ):
+            message = local_pb2.FileMessage()
+            message.CopyFrom(request.file if file is None else file)
+            message.accept.ClearField("local_direct_copy")
         return local_pb2.Delivery(
             delivery_id=self.next_delivery,
             message_id=request.message_id or str(uuid.uuid4()),
             sender=address,
             sender_unique_address=address,
-            file=request.file if file is None else file,
+            file=message,
             sender_allowed=sender_allowed,
             time_limit_ms=30_000,
         )
@@ -239,11 +250,20 @@ async def harness(
         Callable[[local_pb2.FileEventRequest], Awaitable[local_pb2.FileEventResponse]]
         | None
     ) = None,
+    progress_handler: (
+        Callable[
+            [local_pb2.ReportFileProgressRequest],
+            Awaitable[local_pb2.ReportFileProgressResponse],
+        ]
+        | None
+    ) = None,
     transfer: Callable[[Any], Awaitable[None]] | None = None,
+    keep_direct_copy: bool = False,
 ) -> AsyncIterator[Harness]:
     sent: list[local_pb2.SendRequest] = []
     history: list[local_pb2.SendRequest] = []
     audits: list[local_pb2.FileEventRequest] = []
+    progress: list[local_pb2.ReportFileProgressRequest] = []
     sender_events: list[tuple[FileEventKind, Transfer]] = []
     receiver_events: list[tuple[FileEventKind, Transfer]] = []
     sender_notices: list[str] = []
@@ -263,6 +283,14 @@ async def harness(
         if report_handler is not None:
             return await report_handler(request)
         return local_pb2.FileEventResponse()
+
+    async def report_progress(
+        request: local_pb2.ReportFileProgressRequest,
+    ) -> local_pb2.ReportFileProgressResponse:
+        progress.append(request)
+        if progress_handler is not None:
+            return await progress_handler(request)
+        return local_pb2.ReportFileProgressResponse()
 
     def record_sender(kind: FileEventKind, transfer: Transfer, notice: str) -> None:
         sender_events.append((kind, transfer))
@@ -291,6 +319,7 @@ async def harness(
             send=send,
             get_file_policy=answer_policy,
             report_file_event=report,
+            report_file_progress=report_progress,
             transfer=transfer or transfer_splice(),
         )
     ) as fake:
@@ -317,11 +346,13 @@ async def harness(
             sent=sent,
             history=history,
             audits=audits,
+            progress=progress,
             sender_events=sender_events,
             receiver_events=receiver_events,
             sender_notices=sender_notices,
             receiver_notices=receiver_notices,
             fake=fake,
+            keep_direct_copy=keep_direct_copy,
         )
         try:
             yield state
