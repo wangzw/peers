@@ -53,18 +53,46 @@ func (s *testDropSink) put(b []byte) error {
 // adapters reopen their streams and resume from the receiver's verified offset.
 var brokerRecordMarkers sync.Map
 
+var (
+	brokerRecordDumpMu     sync.Mutex
+	brokerRecordDumpTotals = make(map[string]int64)
+)
+
+const testBrokerRecordDumpMax = 4 << 20
+
 // testBrokerForwardedRecord marks that the Broker forwarded at least one record
-// when PEERS_TEST_FILE_BROKER_RECORD_MARKER names a file, so a test can prove a
-// direct transfer carried no record through the Broker.
-func testBrokerForwardedRecord() {
+// when PEERS_TEST_FILE_BROKER_RECORD_MARKER names a file, and appends up to a
+// bounded prefix of forwarded record bytes to PEERS_TEST_FILE_BROKER_RECORD_DUMP,
+// so a test can prove a direct transfer carried no record through the Broker
+// and a sealed splice carried no plaintext.
+func testBrokerForwardedRecord(record []byte) {
 	path := os.Getenv("PEERS_TEST_FILE_BROKER_RECORD_MARKER")
-	if path == "" {
+	if path != "" {
+		if _, loaded := brokerRecordMarkers.LoadOrStore(path, struct{}{}); !loaded {
+			_ = os.WriteFile(path, []byte("record"), 0o600)
+		}
+	}
+	dump := os.Getenv("PEERS_TEST_FILE_BROKER_RECORD_DUMP")
+	if dump == "" {
 		return
 	}
-	if _, loaded := brokerRecordMarkers.LoadOrStore(path, struct{}{}); loaded {
+	brokerRecordDumpMu.Lock()
+	defer brokerRecordDumpMu.Unlock()
+	total := brokerRecordDumpTotals[dump]
+	if total >= testBrokerRecordDumpMax {
 		return
 	}
-	_ = os.WriteFile(path, []byte("record"), 0o600)
+	data := record
+	if remaining := testBrokerRecordDumpMax - total; int64(len(data)) > remaining {
+		data = data[:remaining]
+	}
+	f, err := os.OpenFile(dump, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return
+	}
+	n, _ := f.Write(data)
+	_ = f.Close()
+	brokerRecordDumpTotals[dump] = total + int64(n)
 }
 
 func testMaybeDropLocal(dirs []fileDirection) []fileDirection {

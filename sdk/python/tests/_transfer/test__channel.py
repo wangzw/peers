@@ -11,15 +11,17 @@ import threading
 from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from google.protobuf.duration_pb2 import Duration
 from grpclib.const import Status
-from grpclib.exceptions import GRPCError
+from grpclib.exceptions import GRPCError, StreamTerminatedError
 from grpclib.metadata import encode_grpc_message
 from h2.errors import ErrorCodes
 
+from peers._localclient import _connection
 from peers._localpb import local_pb2
 from peers._transfer import (
     _channel,
@@ -3711,3 +3713,714 @@ async def test_a_progress_report_failure_ends_the_direct_receiver(
             assert incoming.state is state, (incoming.state, incoming.reason)
             assert incoming.reason == reason
             assert calls >= 1
+
+
+# -- broker handoff client checks -------------------------------------------
+
+
+class _HandoffEngine:
+    """The engine surface a direct handoff attempt uses."""
+
+    def __init__(self, agent_id: str = SENDER_ID) -> None:
+        self._agent_id = agent_id
+        self.tasks: list[asyncio.Task[Any]] = []
+
+    def _track(self, task: asyncio.Task[Any]) -> asyncio.Task[Any]:
+        self.tasks.append(task)
+        return task
+
+    async def close(self) -> None:
+        tasks = [task for task in self.tasks if not task.done()]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self.tasks.clear()
+
+
+class _HandoffServer:
+    """A local handoff listener that parses hellos and grants socketpairs."""
+
+    def __init__(
+        self,
+        path: str,
+        *,
+        send_grant: bool = True,
+        ready: bool = True,
+        with_fd: bool = True,
+    ) -> None:
+        self.path = path
+        self.send_grant = send_grant
+        self.ready = ready
+        self.with_fd = with_fd
+        self.hellos: list[local_pb2.DirectTransferHello] = []
+        self.connections = 0
+        self.header_received = False
+        self.peers: list[socket.socket] = []
+        self._listener: socket.socket | None = None
+        self._tasks: set[asyncio.Task[None]] = set()
+        self._conns: list[socket.socket] = []
+
+    async def __aenter__(self) -> _HandoffServer:
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        listener.bind(self.path)
+        listener.listen(4)
+        listener.setblocking(False)
+        self._listener = listener
+        self._spawn(self._accept(listener))
+        return self
+
+    async def __aexit__(self, *exc: Any) -> None:
+        tasks = list(self._tasks)
+        self._tasks.clear()
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        if self._listener is not None:
+            self._listener.close()
+            self._listener = None
+        for conn in self._conns:
+            _direct._close_socket(conn)
+        self._conns.clear()
+        for peer in self.peers:
+            _direct._close_socket(peer)
+        self.peers.clear()
+        try:
+            os.unlink(self.path)
+        except FileNotFoundError:
+            pass
+
+    def _spawn(self, coroutine: Any) -> None:
+        task: asyncio.Task[None] = asyncio.get_running_loop().create_task(coroutine)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def _accept(self, listener: socket.socket) -> None:
+        loop = asyncio.get_running_loop()
+        while True:
+            try:
+                conn, _address = await loop.sock_accept(listener)
+            except asyncio.CancelledError:
+                raise
+            except OSError:
+                return
+            conn.setblocking(False)
+            self._conns.append(conn)
+            self.connections += 1
+            self._spawn(self._serve(conn))
+
+    async def _serve(self, conn: socket.socket) -> None:
+        try:
+            try:
+                header = await _direct._recv_exact(conn, 4)
+            except (EOFError, OSError, ConnectionError):
+                return
+            self.header_received = True
+            length = int.from_bytes(header, "big")
+            body = await _direct._recv_exact(conn, length)
+            hello = local_pb2.DirectTransferHello()
+            hello.ParseFromString(body)
+            self.hellos.append(hello)
+            if not self.send_grant:
+                await asyncio.Event().wait()
+                return
+            grant = local_pb2.DirectTransferGrant(ready=self.ready)
+            encoded = grant.SerializeToString()
+            frame = len(encoded).to_bytes(4, "big") + encoded
+            if self.with_fd:
+                granted, peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+                granted.setblocking(False)
+                peer.setblocking(False)
+                self.peers.append(peer)
+                ancdata = [
+                    (
+                        socket.SOL_SOCKET,
+                        socket.SCM_RIGHTS,
+                        array.array("i", [granted.fileno()]),
+                    )
+                ]
+                sent = 0
+                while sent <= 0:
+                    try:
+                        sent = conn.sendmsg([frame], ancdata)
+                    except BlockingIOError:
+                        await _direct._wait_fd(conn, write=True)
+                    except InterruptedError:
+                        continue
+                _direct._close_socket(granted)
+                if sent < len(frame):
+                    await _direct.send_bytes(conn, frame[sent:])
+            else:
+                await _direct.send_bytes(conn, frame)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            return
+
+
+def _handoff_message(
+    endpoint: str,
+    *,
+    token: bytes | None = None,
+    offer_id: str = "offer-1",
+    agent_id: str = SENDER_ID,
+    role: str = "sender",
+) -> local_pb2.TransferHandoff:
+    return local_pb2.TransferHandoff(
+        endpoint=endpoint,
+        token=bytes([1] * 32) if token is None else token,
+        offer_id=offer_id,
+        agent_id=agent_id,
+        role=role,
+    )
+
+
+def _handoff_record(*, offer_id: str = "offer-1", incoming: bool = False) -> Any:
+    return SimpleNamespace(offer_id=offer_id, incoming=incoming)
+
+
+async def test_handoff_rejects_another_uid_before_writing_the_hello(
+    monkeypatch: pytest.MonkeyPatch, socket_dir: str
+) -> None:
+    path = os.path.join(socket_dir, "h")
+    monkeypatch.setattr(_connection, "euid_of_process", lambda: 1000)
+    monkeypatch.setattr(_connection, "peer_uid", lambda sock: 2000)
+    engine: Any = _HandoffEngine()
+    record = _handoff_record()
+    handoff = _handoff_message(path)
+    async with _HandoffServer(path) as server:
+        assert (
+            await _channel._try_handoff(engine, record, _ControlStream(), handoff)
+            is None
+        )
+        await pump(40)
+    assert server.connections == 1
+    assert not server.header_received
+    assert server.hellos == []
+
+
+@pytest.mark.parametrize("uid", [0, 1000])
+async def test_handoff_accepts_an_own_or_root_peer_uid(
+    monkeypatch: pytest.MonkeyPatch, socket_dir: str, uid: int
+) -> None:
+    path = os.path.join(socket_dir, "h")
+    monkeypatch.setattr(_connection, "euid_of_process", lambda: 1000)
+    monkeypatch.setattr(_connection, "peer_uid", lambda sock: uid)
+    engine: Any = _HandoffEngine()
+    record = _handoff_record()
+    handoff = _handoff_message(path)
+    async with _HandoffServer(path) as server:
+        conn = await _channel._try_handoff(engine, record, _ControlStream(), handoff)
+        assert conn is not None
+        assert conn.direct
+        await pump(40)
+        await conn.close()
+        await engine.close()
+        assert len(server.hellos) == 1
+        hello = server.hellos[0]
+        assert bytes(hello.token) == handoff.token
+        assert hello.offer_id == handoff.offer_id
+        assert hello.agent_id == handoff.agent_id
+        assert hello.role == handoff.role
+
+
+async def test_handoff_rejects_an_unreadable_peer_credential(
+    monkeypatch: pytest.MonkeyPatch, socket_dir: str
+) -> None:
+    path = os.path.join(socket_dir, "h")
+    monkeypatch.setattr(_connection, "euid_of_process", lambda: 1000)
+
+    def unreadable(sock: socket.socket) -> int:
+        del sock
+        raise OSError("no peer credentials")
+
+    monkeypatch.setattr(_connection, "peer_uid", unreadable)
+    engine: Any = _HandoffEngine()
+    record = _handoff_record()
+    handoff = _handoff_message(path)
+    async with _HandoffServer(path) as server:
+        assert (
+            await _channel._try_handoff(engine, record, _ControlStream(), handoff)
+            is None
+        )
+        await pump(40)
+    assert not server.header_received
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("token", b"t" * 31),
+        ("endpoint", ""),
+        ("offer_id", "another-offer"),
+        ("agent_id", RECEIVER_ID),
+        ("role", "receiver"),
+    ],
+)
+async def test_handoff_rejects_malformed_fields_before_connecting(
+    monkeypatch: pytest.MonkeyPatch,
+    socket_dir: str,
+    field: str,
+    value: Any,
+) -> None:
+    path = os.path.join(socket_dir, "h")
+    connected = False
+    made = False
+    sent = False
+
+    def fake_new() -> socket.socket:
+        nonlocal made
+        made = True
+        raise OSError("must not create a handoff socket")
+
+    async def fake_connect(sock: socket.socket, endpoint: str) -> None:
+        nonlocal connected
+        del sock, endpoint
+        connected = True
+        raise OSError("must not connect")
+
+    async def fake_send(sock: socket.socket, message: Any) -> None:
+        nonlocal sent
+        del sock, message
+        sent = True
+        raise AssertionError("must not write the hello")
+
+    monkeypatch.setattr(_connection, "new_direct_socket", fake_new)
+    monkeypatch.setattr(_connection, "connect_direct", fake_connect)
+    monkeypatch.setattr(_direct, "send_handoff_hello", fake_send)
+    handoff = _handoff_message(path)
+    setattr(handoff, field, value)
+    engine: Any = _HandoffEngine()
+    record = _handoff_record()
+    assert (
+        await _channel._try_handoff(engine, record, _ControlStream(), handoff) is None
+    )
+    assert not made
+    assert not connected
+    assert not sent
+
+
+async def test_a_stuck_handoff_grant_times_out(
+    monkeypatch: pytest.MonkeyPatch, socket_dir: str
+) -> None:
+    clock = install_clock(monkeypatch)
+    path = os.path.join(socket_dir, "h")
+    monkeypatch.setattr(_connection, "euid_of_process", lambda: 1000)
+    monkeypatch.setattr(_connection, "peer_uid", lambda sock: 1000)
+    engine: Any = _HandoffEngine()
+    record = _handoff_record()
+    handoff = _handoff_message(path)
+    async with _HandoffServer(path, send_grant=False) as server:
+        task = asyncio.create_task(
+            _channel._try_handoff(engine, record, _ControlStream(), handoff)
+        )
+        try:
+            await until(lambda: bool(server.hellos))
+            await until(lambda: bool(clock.deadlines()))
+            assert not task.done()
+            assert min(clock.deadlines()) <= _channel.HANDOFF_TIMEOUT
+            clock.advance(_channel.HANDOFF_TIMEOUT)
+            done, _pending = await asyncio.wait({task}, timeout=1.0)
+            assert task in done, "the handoff grant wait did not time out"
+            assert task.result() is None
+            assert clock.time == _channel.HANDOFF_TIMEOUT
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+
+class _OpenStream:
+    """A Transfer stream whose first answer and second answer are scripted."""
+
+    def __init__(
+        self,
+        first: local_pb2.TransferDown,
+        *,
+        second_error: BaseException | None = None,
+        second_end: bool = False,
+    ) -> None:
+        self.first = first
+        self.second_error = second_error
+        self.second_end = second_end
+        self.calls = 0
+        self.sent: list[local_pb2.TransferUp] = []
+        self.cancelled = 0
+        self.exited = 0
+        self.second_entered = asyncio.Event()
+
+    async def __aenter__(self) -> _OpenStream:
+        return self
+
+    async def __aexit__(self, *exc: Any) -> None:
+        self.exited += 1
+
+    async def send_message(self, message: local_pb2.TransferUp) -> None:
+        self.sent.append(message)
+
+    async def cancel(self) -> None:
+        self.cancelled += 1
+
+    async def end(self) -> None:
+        return None
+
+    async def recv_trailing_metadata(self) -> None:
+        return None
+
+    async def recv_message(self) -> local_pb2.TransferDown | None:
+        self.calls += 1
+        if self.calls == 1:
+            return self.first
+        self.second_entered.set()
+        if self.second_error is not None:
+            raise self.second_error
+        if self.second_end:
+            return None
+        await asyncio.Event().wait()
+        return None
+
+
+class _OpenEngine:
+    """The engine surface ``open_stream`` uses."""
+
+    def __init__(self, stream: _OpenStream, agent_id: str = SENDER_ID) -> None:
+        self._agent_id = agent_id
+        self._stub = SimpleNamespace(Transfer=SimpleNamespace(open=lambda: stream))
+
+
+async def test_a_failed_handoff_waits_for_the_broker_with_a_timeout(
+    monkeypatch: pytest.MonkeyPatch, socket_dir: str
+) -> None:
+    clock = install_clock(monkeypatch)
+    handoff = _handoff_message(os.path.join(socket_dir, "h"), token=b"short")
+    stream = _OpenStream(local_pb2.TransferDown(handoff=handoff))
+    engine: Any = _OpenEngine(stream)
+    record: Any = SimpleNamespace(
+        offer_id="offer-1", peer=RECEIVER_ADDR, incoming=False
+    )
+    task = asyncio.create_task(_channel.open_stream(engine, record))
+    try:
+        await until(lambda: stream.second_entered.is_set())
+        await until(lambda: bool(clock.deadlines()))
+        assert not task.done()
+        assert min(clock.deadlines()) <= _channel.HANDOFF_ANSWER_TIMEOUT
+        clock.advance(_channel.HANDOFF_ANSWER_TIMEOUT)
+        done, _pending = await asyncio.wait({task}, timeout=1.0)
+        assert task in done, "the post-handoff wait did not time out"
+        error = task.exception()
+        assert isinstance(error, ConnectionError)
+        assert _channel._stream_kind(error) == "dropped"
+        assert stream.cancelled == 1
+        assert stream.exited == 1
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.parametrize(
+    "second_error, expected",
+    [
+        (GRPCError(Status.CANCELLED, "cancelled"), GRPCError),
+        (GRPCError(Status.DEADLINE_EXCEEDED, "expired"), GRPCError),
+        (GRPCError(Status.FAILED_PRECONDITION, "refused"), GRPCError),
+        (GRPCError(Status.INVALID_ARGUMENT, "bad"), GRPCError),
+        (GRPCError(Status.UNAVAILABLE, "connection lost"), GRPCError),
+        (StreamTerminatedError("dropped"), StreamTerminatedError),
+        (None, _channel.NotOpened),
+    ],
+)
+async def test_a_failed_handoff_classifies_the_stream_end(
+    socket_dir: str,
+    second_error: BaseException | None,
+    expected: type[BaseException],
+) -> None:
+    handoff = _handoff_message(os.path.join(socket_dir, "h"), token=b"short")
+    stream = _OpenStream(
+        local_pb2.TransferDown(handoff=handoff),
+        second_error=second_error,
+        second_end=second_error is None,
+    )
+    engine: Any = _OpenEngine(stream)
+    record: Any = SimpleNamespace(
+        offer_id="offer-1", peer=RECEIVER_ADDR, incoming=False
+    )
+    with pytest.raises(expected) as info:
+        await _channel.open_stream(engine, record)
+    if isinstance(second_error, GRPCError):
+        assert isinstance(info.value, GRPCError)
+        assert info.value.status is second_error.status
+        assert _channel._stream_kind(info.value) == _channel._stream_kind(second_error)
+    else:
+        assert _channel._stream_kind(info.value) == "dropped"
+    assert stream.cancelled == 1
+    assert stream.exited == 1
+
+
+async def test_a_local_failure_after_the_grant_retries_without_waiting_for_opened(
+    monkeypatch: pytest.MonkeyPatch, socket_dir: str
+) -> None:
+    path = os.path.join(socket_dir, "h")
+    monkeypatch.setattr(_connection, "euid_of_process", lambda: 1000)
+    monkeypatch.setattr(_connection, "peer_uid", lambda sock: 1000)
+
+    def fail_adopt(fd: int) -> socket.socket:
+        os.close(fd)
+        raise OSError("the granted socket could not be adopted")
+
+    monkeypatch.setattr(_connection, "direct_socket_from_fd", fail_adopt)
+    handoff = _handoff_message(path)
+    stream = _OpenStream(
+        local_pb2.TransferDown(handoff=handoff),
+        second_error=AssertionError("must not wait for TransferOpened"),
+    )
+    engine: Any = _OpenEngine(stream)
+    record: Any = SimpleNamespace(
+        offer_id="offer-1", peer=RECEIVER_ADDR, incoming=False
+    )
+    async with _HandoffServer(path) as server:
+        with pytest.raises(ConnectionError) as info:
+            await _channel.open_stream(engine, record)
+        assert _channel._stream_kind(info.value) == "dropped"
+        assert stream.calls == 1
+        assert stream.cancelled == 1
+        await pump(40)
+        assert len(server.hellos) == 1
+
+
+# -- waking blocked direct sockets -----------------------------------------
+
+
+async def test_closing_a_direct_conn_wakes_a_blocked_read() -> None:
+    first, second = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    first.setblocking(False)
+    second.setblocking(False)
+    conn = _channel.Conn(
+        stream=_ControlStream(), opened=0.0, direct=True, direct_sock=second
+    )
+    task = asyncio.create_task(conn.recv_record())
+    try:
+        await pump(40)
+        assert not task.done()
+        await conn.close()
+        done, _pending = await asyncio.wait({task}, timeout=1.0)
+        assert task in done, "the blocked direct read did not end"
+        assert task.exception() is not None
+        assert conn.direct_sock is None
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        conn.direct_sock = None
+        _direct._close_socket(first)
+        _direct._close_socket(second)
+
+
+async def test_closing_a_direct_conn_wakes_a_blocked_write() -> None:
+    first, second = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    first.setblocking(False)
+    second.setblocking(False)
+    second.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+    while True:
+        try:
+            second.send(b"z" * 65_536)
+        except BlockingIOError:
+            break
+    conn = _channel.Conn(
+        stream=_ControlStream(), opened=0.0, direct=True, direct_sock=second
+    )
+    task = asyncio.create_task(conn.send_record(b"x" * _records.MAX_RECORD_BYTES))
+    try:
+        await pump(40)
+        assert not task.done()
+        await conn.close()
+        done, _pending = await asyncio.wait({task}, timeout=1.0)
+        assert task in done, "the blocked direct write did not end"
+        assert task.exception() is not None
+        assert conn.direct_sock is None
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        conn.direct_sock = None
+        _direct._close_socket(first)
+        _direct._close_socket(second)
+
+
+async def test_close_channel_cancels_and_awaits_the_channel_task(
+    tmp_path: Path,
+) -> None:
+    async with harness(tmp_path) as h:
+        record = _engine._Transfer(
+            offer_id="offer-1", peer=RECEIVER_ADDR, incoming=False, size=0
+        )
+        h.sender._transfers[record.offer_id] = record
+
+        async def blocked() -> None:
+            await asyncio.Event().wait()
+
+        task = asyncio.create_task(blocked())
+        record.channel_task = task
+        await pump(40)
+        assert not task.done()
+        await h.sender._close_channel(record, terminal=True)
+        assert task.done()
+
+
+@pytest.mark.parametrize("trigger", ["stall", "cancel"])
+async def test_a_blocked_direct_read_ends_on_the_trigger(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    socket_dir: str,
+    trigger: str,
+) -> None:
+    clock = install_clock(monkeypatch)
+    sender_policy = make_policy(
+        tmp_path,
+        resume_window=Duration(seconds=1000),
+        stall_timeout=Duration(seconds=1000),
+    )
+    receiver_policy = make_policy(
+        tmp_path,
+        resume_window=Duration(seconds=1000),
+        stall_timeout=Duration(seconds=2),
+    )
+    entered = threading.Event()
+    release = threading.Event()
+    original = _source.Source.read_block
+
+    def blocked_read(self: Any, offset: int, length: int) -> bytes:
+        entered.set()
+        release.wait(5)
+        return original(self, offset, length)
+
+    monkeypatch.setattr(_source.Source, "read_block", blocked_read)
+    broker = HandoffBroker(Path(socket_dir))
+    try:
+        async with broker:
+            async with harness(
+                tmp_path,
+                policy=sender_policy,
+                receiver_policy=receiver_policy,
+                transfer=broker.handler(),
+            ) as h:
+                try:
+                    path = write_file(tmp_path, "big.bin", b"x" * 800_000)
+                    offer = await h.sender.send_file(RECEIVER_ADDR, str(path))
+                    await h.settle()
+                    await h.receiver.accept_file(offer.offer_id)
+                    await h.drive(lambda: entered.is_set(), rounds=80000)
+                    record = h.receiver._transfers[offer.offer_id]
+                    task = record.channel_task
+                    assert task is not None
+                    await pump(100)
+                    assert not task.done()
+                    if trigger == "stall":
+                        clock.advance(2.0)
+                        await until(
+                            lambda: record.state is TransferState.FAILED,
+                            rounds=40000,
+                        )
+                        assert record.reason == "connection_lost"
+                    else:
+                        await h.receiver.cancel_transfer(offer.offer_id)
+                        assert record.state is TransferState.CANCELLED
+                    done, _pending = await asyncio.wait({task}, timeout=2.0)
+                    assert task in done, "the blocked direct read did not end"
+                    if record.cleanup_done is not None:
+                        await asyncio.wait_for(asyncio.shield(record.cleanup_done), 2.0)
+                finally:
+                    release.set()
+    finally:
+        release.set()
+
+
+@pytest.mark.parametrize("trigger", ["stall", "cancel"])
+async def test_a_blocked_direct_write_ends_on_the_trigger(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    socket_dir: str,
+    trigger: str,
+) -> None:
+    clock = install_clock(monkeypatch)
+    sender_policy = make_policy(
+        tmp_path,
+        resume_window=Duration(seconds=1000),
+        stall_timeout=Duration(seconds=2),
+    )
+    receiver_policy = make_policy(
+        tmp_path,
+        resume_window=Duration(seconds=1000),
+        stall_timeout=Duration(seconds=1000),
+    )
+    entered = threading.Event()
+    release = threading.Event()
+    original_write = _part.Part.write_at
+
+    def blocked_write(self: Any, offset: int, data: bytes) -> None:
+        if offset == 0 and not entered.is_set():
+            entered.set()
+            release.wait(5)
+        original_write(self, offset, data)
+
+    monkeypatch.setattr(_part.Part, "write_at", blocked_write)
+    holder: dict[str, Any] = {}
+    write_blocked = asyncio.Event()
+    original_wait = _direct._wait_fd
+
+    async def spy_wait(sock: socket.socket, *, write: bool) -> None:
+        record = holder.get("record")
+        if (
+            write
+            and record is not None
+            and record.conn is not None
+            and sock is record.conn.direct_sock
+        ):
+            write_blocked.set()
+        await original_wait(sock, write=write)
+
+    monkeypatch.setattr(_direct, "_wait_fd", spy_wait)
+    size = 2 * 1024 * 1024
+    broker = HandoffBroker(Path(socket_dir))
+    try:
+        async with broker:
+            async with harness(
+                tmp_path,
+                policy=sender_policy,
+                receiver_policy=receiver_policy,
+                transfer=broker.handler(),
+            ) as h:
+                try:
+                    path = write_file(tmp_path, "big.bin", b"w" * size)
+                    offer = await h.sender.send_file(RECEIVER_ADDR, str(path))
+                    sender_record = h.sender._transfers[offer.offer_id]
+                    holder["record"] = sender_record
+                    await h.settle()
+                    await h.receiver.accept_file(offer.offer_id)
+                    await h.drive(lambda: entered.is_set(), rounds=80000)
+                    await h.drive(lambda: write_blocked.is_set(), rounds=80000)
+                    task = sender_record.channel_task
+                    assert task is not None
+                    await pump(100)
+                    assert not task.done()
+                    if trigger == "stall":
+                        clock.advance(2.0)
+                        await until(
+                            lambda: sender_record.state is TransferState.FAILED,
+                            rounds=40000,
+                        )
+                        assert sender_record.reason == "connection_lost"
+                    else:
+                        await h.sender.cancel_transfer(offer.offer_id)
+                        assert sender_record.state is TransferState.CANCELLED
+                    done, _pending = await asyncio.wait({task}, timeout=2.0)
+                    assert task in done, "the blocked direct write did not end"
+                    if sender_record.cleanup_done is not None:
+                        await asyncio.wait_for(
+                            asyncio.shield(sender_record.cleanup_done), 2.0
+                        )
+                finally:
+                    release.set()
+    finally:
+        release.set()

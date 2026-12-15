@@ -177,7 +177,7 @@ func (c *fileCopy) copyOne(d fileDirection) {
 			}
 			return
 		}
-		testBrokerForwardedRecord()
+		testBrokerForwardedRecord(rec)
 		// Reading a record is progress, even before it is written onward.
 		c.mu.Lock()
 		c.last = c.clock.Now()
@@ -637,7 +637,10 @@ type localEnd struct {
 	joinOnce  sync.Once
 	claimed   chan struct{}
 	claimOnce sync.Once
-	cancel    func()
+
+	mu              sync.Mutex
+	cancel          func()
+	cancelRequested bool
 }
 
 func newLocalEnd(entry *offerEntry, stream transferStream) *localEnd {
@@ -673,6 +676,30 @@ func (e *localEnd) markJoined() {
 // context ends meanwhile waits for the splice to finish instead of returning.
 func (e *localEnd) markClaimed() {
 	e.claimOnce.Do(func() { close(e.claimed) })
+}
+
+// setCancel installs the cancel function for the side's current path. A
+// cancellation requested before installation runs it at once.
+func (e *localEnd) setCancel(fn func()) {
+	e.mu.Lock()
+	e.cancel = fn
+	pending := e.cancelRequested
+	e.mu.Unlock()
+	if pending && fn != nil {
+		fn()
+	}
+}
+
+// requestCancel forwards a stream cancellation to the side's current path and
+// remembers it for a cancel function installed later.
+func (e *localEnd) requestCancel() {
+	e.mu.Lock()
+	e.cancelRequested = true
+	fn := e.cancel
+	e.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
 }
 
 // deliver reports the splice's result to the side that waited for its partner.
@@ -801,9 +828,7 @@ func (b *Broker) awaitLocalSplice(ctx context.Context, mine *localEnd) error {
 	case err := <-mine.result:
 		return err
 	case <-ctx.Done():
-		if mine.cancel != nil {
-			mine.cancel()
-		}
+		mine.requestCancel()
 		return <-mine.result
 	}
 }
@@ -821,8 +846,8 @@ func (b *Broker) spliceLocal(mine, partner *localEnd) error {
 	abort := make(chan struct{})
 	var abortOnce sync.Once
 	cancelDirect := func() { abortOnce.Do(func() { close(abort) }) }
-	sender.cancel = cancelDirect
-	receiver.cancel = cancelDirect
+	sender.setCancel(cancelDirect)
+	receiver.setCancel(cancelDirect)
 	b.offers.setPath(sender.key, "local")
 	sender.markJoined()
 	receiver.markJoined()
@@ -831,15 +856,18 @@ func (b *Broker) spliceLocal(mine, partner *localEnd) error {
 		!sender.directCopy && !receiver.directCopy && !forceSealedDirectCopy() {
 		established, err := b.tryLocalDirectHandoff(sender, receiver, abort)
 		if err != nil {
+			b.offers.setDirectTransport(sender.key, receiver.key, false)
 			partner.deliver(err)
 			return err
 		}
 		if established {
 			err := b.waitLocalDirectControl(sender, receiver, abort)
+			b.offers.setDirectTransport(sender.key, receiver.key, false)
 			partner.deliver(err)
 			return err
 		}
 	}
+	b.offers.setDirectTransport(sender.key, receiver.key, false)
 
 	copy := newFileCopy(b.deps.Clock, b.offers, nil)
 	copy.ends = []*transferEnd{sender.end, receiver.end}
@@ -847,8 +875,8 @@ func (b *Broker) spliceLocal(mine, partner *localEnd) error {
 	cancel := func() {
 		copy.end(toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_CONNECTION_LOST, "the Transfer stream ended")))
 	}
-	sender.cancel = cancel
-	receiver.cancel = cancel
+	sender.setCancel(cancel)
+	receiver.setCancel(cancel)
 	if err := sender.stream.Send(transferOpenedDown(localpb.TransferPath_TRANSFER_PATH_LOCAL)); err != nil {
 		end := toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_CONNECTION_LOST, "sending TransferOpened failed: %v", err))
 		partner.deliver(end)
@@ -895,14 +923,25 @@ func (b *Broker) tryLocalDirectHandoff(sender, receiver *localEnd, abort <-chan 
 		b.handoff.abort(sessions...)
 		return false, nil
 	}
-	ready, err := b.waitHandoff(sender, receiver, ss, rs, abort)
+	keys := []offerKey{sender.key, receiver.key}
+	stopWatch := make(chan struct{})
+	go b.watchDirectDeadlines(keys, stopWatch)
+	defer close(stopWatch)
+	ready, timedOut, err := b.waitHandoff(sender, receiver, ss, rs, abort)
 	if err != nil {
 		b.handoff.abort(sessions...)
 		return false, err
 	}
 	if !ready {
+		if timedOut {
+			b.handoff.ignoreSessions(sessions...)
+		}
 		b.handoff.abort(sessions...)
 		return false, nil
+	}
+	if err := b.directHandoffEntriesCurrent(sender, receiver); err != nil {
+		b.handoff.abort(sessions...)
+		return false, err
 	}
 	sSender := ss.snapshot()
 	sReceiver := rs.snapshot()
@@ -918,6 +957,12 @@ func (b *Broker) tryLocalDirectHandoff(sender, receiver *localEnd, abort <-chan 
 	fd0, fd1 := fds[0], fds[1]
 	unix.CloseOnExec(fd0)
 	unix.CloseOnExec(fd1)
+	if fd0, fd1, err = testMaybeWrapDirectPair(fd0, fd1); err != nil {
+		_ = unix.Close(fd0)
+		_ = unix.Close(fd1)
+		b.handoff.abort(sessions...)
+		return false, nil
+	}
 	closed := false
 	closePair := func() {
 		if closed {
@@ -931,19 +976,54 @@ func (b *Broker) tryLocalDirectHandoff(sender, receiver *localEnd, abort <-chan 
 	// Mark both entries direct-transport before the adapters can start their
 	// first sealed handshake and report progress.
 	b.offers.setDirectTransport(sender.key, receiver.key, true)
-	if err := sendHandoffGrant(sSender.conn, fd0); err != nil {
+	if err := b.directHandoffEntriesCurrent(sender, receiver); err != nil {
 		b.offers.setDirectTransport(sender.key, receiver.key, false)
 		b.handoff.abort(sessions...)
-		return false, nil
+		return false, err
 	}
-	if err := sendHandoffGrant(sReceiver.conn, fd1); err != nil {
+	sendGrant := b.handoff.sendGrant
+	if sendGrant == nil {
+		sendGrant = sendHandoffGrant
+	}
+	// Once a grant send is attempted, a failure ends both streams as a lost
+	// connection so the adapters reopen and resume; it never falls back to
+	// TransferOpened on those streams because a side may already hold its end.
+	if err := sendGrant(sSender.conn, fd0); err != nil {
 		b.offers.setDirectTransport(sender.key, receiver.key, false)
 		b.handoff.abort(sessions...)
-		return false, nil
+		return false, toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_CONNECTION_LOST, "sending DirectTransferGrant failed: %v", err))
+	}
+	if err := sendGrant(sReceiver.conn, fd1); err != nil {
+		b.offers.setDirectTransport(sender.key, receiver.key, false)
+		b.handoff.abort(sessions...)
+		return false, toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_CONNECTION_LOST, "sending DirectTransferGrant failed: %v", err))
 	}
 	closePair()
 	b.handoff.abort(sessions...)
 	return true, nil
+}
+
+// directHandoffEntriesCurrent checks that both local entries still exist,
+// remain accepted and are inside their deadlines before a socketpair or grant
+// is handed out.
+func (b *Broker) directHandoffEntriesCurrent(sender, receiver *localEnd) error {
+	now := b.deps.Clock.Now()
+	keys := []offerKey{sender.key, receiver.key}
+	if b.offers.directPairCurrent(sender.key, receiver.key, now) {
+		return nil
+	}
+	b.offers.expireDirectPair(keys, now)
+	for _, e := range []*localEnd{sender, receiver} {
+		if e.end == nil {
+			continue
+		}
+		select {
+		case <-e.end.done:
+			return e.end.status()
+		default:
+		}
+	}
+	return toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_CONNECTION_LOST, "the local offer ended during the direct handoff"))
 }
 
 // waitLocalDirectControl keeps both Transfer streams open as the direct

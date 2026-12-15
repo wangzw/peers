@@ -23,7 +23,11 @@ import {
   type TransferHandoff,
 } from "../gen/pkg/peers/localpb/local_pb.js";
 import type { LocalClient } from "../localclient/connector.js";
-import { nativeDirectFunctions, type DirectFunctions } from "../native.js";
+import {
+  nativeDirectFunctions,
+  type DirectConnection,
+  type DirectFunctions,
+} from "../native.js";
 import {
   BLOCK_SIZE,
   MAX_DATA_RECORD,
@@ -57,6 +61,8 @@ export const STREAM_QUEUE_CAPACITY = 16;
 
 /** The longest wait for one direct-handoff step, in milliseconds. */
 export const HANDOFF_TIMEOUT_MS = 10_000;
+/** The bounded wait for the Broker's answer after a failed handoff; it exceeds the Broker's 10-second handoff wait. */
+const HANDOFF_OPEN_TIMEOUT_MS = HANDOFF_TIMEOUT_MS + 2_000;
 
 /** The longest wait for one direct-socket record send, in milliseconds. */
 export const DIRECT_SEND_TIMEOUT_MS = 30_000;
@@ -111,6 +117,13 @@ export type OpenChannel = (
 export interface ChannelOpenerOptions {
   /** Ask the Broker for a direct socketpair by setting direct_transport. */
   readonly directTransport?: boolean;
+  /** The direct socket functions; defaults to the native addon's. */
+  readonly io?: DirectFunctions;
+  /**
+   * The longest wait for the Broker's next message after a failed handoff, in
+   * milliseconds; defaults to and is capped at HANDOFF_OPEN_TIMEOUT_MS.
+   */
+  readonly handoffTimeoutMs?: number;
 }
 
 /** The kind of ending a Transfer stream had. */
@@ -1364,7 +1377,7 @@ class DirectChannelStream implements ChannelStream {
     while (!this.pumpStopped) {
       let frame;
       try {
-        frame = await this.io.recvFrame(this.fd, this.pollTimeoutMs);
+        frame = await this.io.recvFrame(this.fd, this.pollTimeoutMs, MAX_DATA_RECORD);
       } catch (error) {
         if (this.pumpStopped || this.failure !== undefined) {
           return;
@@ -1543,8 +1556,61 @@ function handoffFrame(body: Uint8Array): Buffer {
   return frame;
 }
 
+type HandoffResult =
+  | { readonly kind: "direct"; readonly stream: DirectChannelStream }
+  | { readonly kind: "fallback" }
+  | { readonly kind: "retry" };
+
+type DirectHandoffFunctions = DirectFunctions & { registerFd(fd: number): void };
+
+function supportsDirectHandoff(io: DirectFunctions | undefined): io is DirectHandoffFunctions {
+  return (
+    io !== undefined &&
+    typeof io.listen === "function" &&
+    typeof io.close === "function" &&
+    typeof io.accept === "function" &&
+    typeof io.connect === "function" &&
+    typeof io.sendFrame === "function" &&
+    typeof io.recvFrame === "function" &&
+    typeof io.registerFd === "function"
+  );
+}
+
+function ownEffectiveUid(): number | undefined {
+  const geteuid = process.geteuid;
+  if (typeof geteuid !== "function") {
+    return undefined;
+  }
+  const uid = geteuid();
+  return Number.isInteger(uid) && uid >= 0 ? uid : undefined;
+}
+
+function raceSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    promise.catch(() => undefined);
+    return Promise.reject(connectErrorForKind("cancelled"));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => {
+      promise.catch(() => undefined);
+      reject(connectErrorForKind("cancelled"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
 async function tryDirectHandoff(
-  io: DirectFunctions,
+  io: DirectHandoffFunctions,
   handoff: TransferHandoff,
   offerId: string,
   agentId: string,
@@ -1552,27 +1618,59 @@ async function tryDirectHandoff(
   pump: DownPump,
   queue: RequestQueue,
   signal: AbortSignal,
-): Promise<DirectChannelStream | undefined> {
+): Promise<HandoffResult> {
   if (handoff.endpoint === "" || handoff.token.length !== 32) {
-    return undefined;
+    return { kind: "fallback" };
   }
-  if (io.registerFd === undefined) {
-    return undefined;
+  if (handoff.offerId !== offerId || handoff.agentId !== agentId) {
+    return { kind: "fallback" };
+  }
+  if (handoff.role !== "sender" && handoff.role !== "receiver") {
+    return { kind: "fallback" };
+  }
+  const resolvedRole: ChannelRole = role ?? handoff.role;
+  if (resolvedRole !== handoff.role) {
+    return { kind: "fallback" };
+  }
+  const euid = ownEffectiveUid();
+  if (euid === undefined) {
+    return { kind: "fallback" };
+  }
+  if (signal.aborted) {
+    throw connectErrorForKind("cancelled");
   }
   let handoffFd: number | undefined;
   let socketFd = -1;
   let registered = false;
   try {
-    if (signal.aborted) {
-      return undefined;
+    let connection: DirectConnection;
+    const connecting = io.connect(handoff.endpoint, HANDOFF_TIMEOUT_MS);
+    try {
+      connection = await raceSignal(connecting, signal);
+    } catch (error) {
+      connecting.then(
+        (late) => {
+          try {
+            io.close(late.fd);
+          } catch {
+            // The descriptor is already closed.
+          }
+        },
+        () => undefined,
+      );
+      throw error;
     }
-    const connection = await io.connect(handoff.endpoint, HANDOFF_TIMEOUT_MS);
     handoffFd = connection.fd;
     if (signal.aborted) {
-      return undefined;
+      throw connectErrorForKind("cancelled");
     }
-    const resolvedRole: ChannelRole =
-      role ?? (handoff.role === "receiver" ? "receiver" : "sender");
+    if (
+      !Number.isInteger(connection.uid) ||
+      connection.uid < 0 ||
+      (connection.uid !== euid && connection.uid !== 0)
+    ) {
+      return { kind: "fallback" };
+    }
     const hello = create(DirectTransferHelloSchema, {
       token: new Uint8Array(handoff.token),
       offerId,
@@ -1580,43 +1678,68 @@ async function tryDirectHandoff(
       role: resolvedRole,
     });
     const body = toBinary(DirectTransferHelloSchema, hello);
-    await io.sendFrame(handoffFd, handoffFrame(body), -1, HANDOFF_TIMEOUT_MS);
+    await raceSignal(
+      io.sendFrame(handoffFd, handoffFrame(body), -1, HANDOFF_TIMEOUT_MS),
+      signal,
+    );
     if (signal.aborted) {
-      return undefined;
+      throw connectErrorForKind("cancelled");
     }
-    const reply = await io.recvFrame(handoffFd, HANDOFF_TIMEOUT_MS);
+    const reply = await raceSignal(
+      io.recvFrame(handoffFd, HANDOFF_TIMEOUT_MS, HANDOFF_MAX_FRAME_BYTES),
+      signal,
+    );
+    if (signal.aborted) {
+      throw connectErrorForKind("cancelled");
+    }
     if (reply === null) {
-      return undefined;
+      return { kind: "fallback" };
     }
     if (reply.fd >= 0) {
       socketFd = reply.fd;
     }
     if (socketFd < 0 || reply.data.length === 0 || reply.data.length > HANDOFF_MAX_FRAME_BYTES) {
-      return undefined;
+      return { kind: "fallback" };
     }
     let grant;
     try {
       grant = fromBinary(DirectTransferGrantSchema, reply.data);
     } catch {
-      return undefined;
+      return { kind: "fallback" };
     }
-    if (!grant.ready || signal.aborted) {
-      return undefined;
+    if (!grant.ready) {
+      return { kind: "fallback" };
     }
-    io.registerFd(socketFd);
-    registered = true;
-    const stream = new DirectChannelStream(
-      io,
-      socketFd,
-      pump,
-      queue,
-      signal,
-      DIRECT_POLL_TIMEOUT_MS,
-    );
-    socketFd = -1;
-    return stream;
-  } catch {
-    return undefined;
+    if (signal.aborted) {
+      throw connectErrorForKind("cancelled");
+    }
+    try {
+      io.registerFd(socketFd);
+      registered = true;
+      const stream = new DirectChannelStream(
+        io,
+        socketFd,
+        pump,
+        queue,
+        signal,
+        DIRECT_POLL_TIMEOUT_MS,
+      );
+      socketFd = -1;
+      return { kind: "direct", stream };
+    } catch {
+      if (signal.aborted) {
+        throw connectErrorForKind("cancelled");
+      }
+      return { kind: "retry" };
+    }
+  } catch (error) {
+    if (signal.aborted) {
+      throw connectErrorForKind("cancelled");
+    }
+    if (error instanceof ConnectError && error.code === ConnectCode.Canceled) {
+      throw error;
+    }
+    return { kind: "fallback" };
   } finally {
     if (handoffFd !== undefined) {
       try {
@@ -1643,6 +1766,41 @@ async function tryDirectHandoff(
   }
 }
 
+async function waitForOpenAfterHandoff(
+  pump: DownPump,
+  signal: AbortSignal,
+  timeoutMs: number,
+): Promise<TransferDown> {
+  const timer = tick(timeoutMs);
+  const next = pump.next();
+  next.catch(() => undefined);
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<never>((_, reject) => {
+    if (signal.aborted) {
+      reject(connectErrorForKind("cancelled"));
+      return;
+    }
+    onAbort = () => reject(connectErrorForKind("cancelled"));
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  aborted.catch(() => undefined);
+  try {
+    const result = await Promise.race([next, timer.expired, aborted]);
+    if (result === TIMED_OUT) {
+      throw new ConnectError(
+        "the Transfer stream did not open after the direct handoff failed",
+        ConnectCode.Unavailable,
+      );
+    }
+    return result;
+  } finally {
+    timer.stop();
+    if (onAbort !== undefined) {
+      signal.removeEventListener("abort", onAbort);
+    }
+  }
+}
+
 /**
  * Returns an opener that sends a TransferOpen on the local interface and waits
  * for the Broker's TransferOpened, for use as a channel's {@link OpenChannel}.
@@ -1656,7 +1814,12 @@ export function channelOpener(
   agentId: () => string,
   options: ChannelOpenerOptions = {},
 ): OpenChannel {
-  const directTransport = options.directTransport ?? false;
+  const io = options.io ?? nativeDirectFunctions;
+  const directTransport = options.directTransport === true && supportsDirectHandoff(io);
+  const handoffTimeoutMs = Math.max(
+    1,
+    Math.min(options.handoffTimeoutMs ?? HANDOFF_OPEN_TIMEOUT_MS, HANDOFF_OPEN_TIMEOUT_MS),
+  );
   return async (offerId, peer, signal, role) => {
     const client = local();
     if (client === undefined) {
@@ -1688,24 +1851,36 @@ export function channelOpener(
       throw error;
     }
     if (first.msg.case === "handoff") {
-      const direct = nativeDirectFunctions;
-      if (direct !== undefined && !signal.aborted) {
-        const stream = await tryDirectHandoff(
-          direct,
-          first.msg.value,
-          offerId,
-          agent,
-          role,
-          pump,
-          queue,
-          signal,
-        );
-        if (stream !== undefined) {
-          return stream;
+      if (directTransport && supportsDirectHandoff(io)) {
+        let result: HandoffResult;
+        try {
+          result = await tryDirectHandoff(
+            io,
+            first.msg.value,
+            offerId,
+            agent,
+            role,
+            pump,
+            queue,
+            signal,
+          );
+        } catch (error) {
+          queue.end();
+          throw error;
+        }
+        if (result.kind === "direct") {
+          return result.stream;
+        }
+        if (result.kind === "retry") {
+          queue.end();
+          throw new ConnectError(
+            "the direct handoff failed after receiving the grant",
+            ConnectCode.Unavailable,
+          );
         }
       }
       try {
-        first = await pump.next();
+        first = await waitForOpenAfterHandoff(pump, signal, handoffTimeoutMs);
       } catch (error) {
         queue.end();
         throw error;

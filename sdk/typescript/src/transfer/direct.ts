@@ -533,7 +533,7 @@ export async function runDirectReceiver(options: DirectRecvOptions): Promise<Dir
     }
     let frame;
     try {
-      frame = await io.recvFrame(accepted.fd, HANDSHAKE_TIMEOUT_MS);
+      frame = await io.recvFrame(accepted.fd, HANDSHAKE_TIMEOUT_MS, DIRECT_MAX_FRAME_BYTES);
     } catch {
       closeConnection();
       if (options.signal.aborted || direct.closed) {
@@ -816,7 +816,7 @@ export async function runDirectSender(options: DirectSendOptions): Promise<Direc
     }
     let received;
     try {
-      received = await io.recvFrame(connection.fd, POLL_TIMEOUT_MS);
+      received = await io.recvFrame(connection.fd, POLL_TIMEOUT_MS, DIRECT_MAX_FRAME_BYTES);
     } catch {
       if (options.signal.aborted || direct.closed || direct.ending !== undefined) {
         return localStop();

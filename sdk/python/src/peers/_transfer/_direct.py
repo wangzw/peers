@@ -465,6 +465,10 @@ def _close_socket(sock: socket.socket | None) -> None:
     if sock is None:
         return
     try:
+        sock.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+    try:
         sock.close()
     except OSError:
         pass

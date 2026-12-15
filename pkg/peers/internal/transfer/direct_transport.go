@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/wangzw/peers/pkg/peers/localpb"
@@ -21,6 +23,11 @@ const (
 	directTransportMaxFrame = 4096
 	directTransportTimeout  = 10 * time.Second
 )
+
+// handoffAnswerTimeout bounds waiting for TransferOpened or a stream error
+// after a handoff attempt failed before a grant was received. It exceeds the
+// Broker's 10-second handoff wait so its fallback answer arrives first.
+var handoffAnswerTimeout = directTransportTimeout + 2*time.Second
 
 var (
 	errDirectHandoff = errors.New("transfer: the direct handoff failed")
@@ -90,21 +97,34 @@ func marshalHandoffHello(hello *localpb.DirectTransferHello) ([]byte, error) {
 	return frame, nil
 }
 
-// clientDirectHandoff connects to the Broker's handoff listener, presents the
-// side's hello and returns the received socketpair end.
-func (e *Engine) clientDirectHandoff(ctx context.Context, h *localpb.TransferHandoff, agentID, offerID, role string) (*net.UnixConn, error) {
+// handoffPeerUIDAllowed reports whether conn's peer is this process's own uid
+// or uid 0 (a system Broker socket); a handoff hello is never written before
+// this check passes.
+func handoffPeerUIDAllowed(conn *net.UnixConn) bool {
+	uid, err := directPeerUID(conn)
+	return err == nil && (uid == 0 || uid == uint32(os.Geteuid()))
+}
+
+// clientDirectHandoff connects to the Broker's handoff listener, validates the
+// endpoint and hello fields and the peer uid, presents the side's hello and
+// returns the received socketpair end. granted reports that a descriptor was
+// received before any later local failure.
+func (e *Engine) clientDirectHandoff(ctx context.Context, h *localpb.TransferHandoff, agentID, offerID, role string) (*net.UnixConn, bool, error) {
 	if testDirectTransportNoConnect() {
-		return nil, errDirectHandoff
+		return nil, false, errDirectHandoff
 	}
 	endpoint := h.GetEndpoint()
 	if endpoint == "" || len(h.GetToken()) != 32 || h.GetOfferId() != offerID || h.GetAgentId() != agentID || h.GetRole() != role {
-		return nil, errDirectHandoff
+		return nil, false, errDirectHandoff
 	}
 	conn, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: endpoint, Net: "unix"})
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer func() { _ = conn.Close() }()
+	if !handoffPeerUIDAllowed(conn) {
+		return nil, false, errDirectHandoff
+	}
 	deadline := time.Now().Add(directTransportTimeout)
 	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
 		deadline = d
@@ -119,159 +139,184 @@ func (e *Engine) clientDirectHandoff(ctx context.Context, h *localpb.TransferHan
 	testDirectTransportHello(hello)
 	frame, err := marshalHandoffHello(hello)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	for len(frame) > 0 {
 		n, err := conn.Write(frame)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if n <= 0 {
-			return nil, io.ErrShortWrite
+			return nil, false, io.ErrShortWrite
 		}
 		frame = frame[n:]
 	}
-	direct, err := recvHandoffGrant(conn)
+	direct, granted, err := recvHandoffGrant(conn)
 	if err != nil {
-		return nil, err
+		return nil, granted, err
 	}
 	_ = conn.SetDeadline(time.Time{})
-	return direct, nil
+	return direct, true, nil
 }
 
-// recvHandoffGrant reads the Broker's framed DirectTransferGrant and its
-// SCM_RIGHTS socketpair descriptor, returning the socket as a Unix connection.
-func recvHandoffGrant(conn *net.UnixConn) (*net.UnixConn, error) {
+// recvHandoffGrant accumulates the Broker's framed DirectTransferGrant and its
+// SCM_RIGHTS socketpair descriptor across any number of stream fragments,
+// returning the socket as a Unix connection. granted reports whether a
+// descriptor was received before any later local failure.
+func recvHandoffGrant(conn *net.UnixConn) (*net.UnixConn, bool, error) {
 	raw, err := conn.SyscallConn()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	buf := make([]byte, directTransportMaxFrame)
 	oob := make([]byte, unix.CmsgSpace(16))
-	var first []byte
+	var frame []byte
 	gotFD := -1
-	var recvErr, oobErr error
-	if err := raw.Read(func(s uintptr) bool {
-		n, oobn, _, _, e := unix.Recvmsg(int(s), buf, oob, 0)
-		if e == unix.EAGAIN || e == unix.EWOULDBLOCK {
-			return false
+	closeFD := func() {
+		if gotFD >= 0 {
+			_ = unix.Close(gotFD)
+			gotFD = -1
 		}
-		if e != nil {
-			recvErr = e
+	}
+	frameComplete := func() (int, bool, error) {
+		if len(frame) < directTransportHeader {
+			return 0, false, nil
+		}
+		length := binary.BigEndian.Uint32(frame[:directTransportHeader])
+		if length == 0 || length > directTransportMaxFrame {
+			return 0, false, errDirectFrame
+		}
+		total := directTransportHeader + int(length)
+		if len(frame) > directTransportHeader+directTransportMaxFrame {
+			return 0, false, errDirectFrame
+		}
+		if len(frame) >= total {
+			return total, true, nil
+		}
+		return 0, false, nil
+	}
+	var total int
+	for {
+		complete := false
+		total, complete, err = frameComplete()
+		if err != nil {
+			closeFD()
+			return nil, gotFD >= 0, err
+		}
+		if complete {
+			break
+		}
+		var n, oobn int
+		var recvErr error
+		if err := raw.Read(func(s uintptr) bool {
+			n, oobn, _, _, recvErr = unix.Recvmsg(int(s), buf, oob, 0)
+			if recvErr == unix.EAGAIN || recvErr == unix.EWOULDBLOCK {
+				return false
+			}
 			return true
+		}); err != nil {
+			closeFD()
+			return nil, gotFD >= 0, err
 		}
-		if n > 0 {
-			first = append([]byte(nil), buf[:n]...)
+		if recvErr != nil {
+			closeFD()
+			return nil, gotFD >= 0, recvErr
 		}
 		if oobn > 0 {
 			msgs, merr := unix.ParseSocketControlMessage(oob[:oobn])
 			if merr != nil {
-				oobErr = merr
-			} else {
-				for i := range msgs {
-					fds, ferr := unix.ParseUnixRights(&msgs[i])
-					if ferr != nil {
-						oobErr = ferr
-						continue
-					}
-					for _, f := range fds {
-						if gotFD < 0 {
-							gotFD = f
-							unix.CloseOnExec(f)
-						} else {
-							_ = unix.Close(f)
-						}
+				closeFD()
+				return nil, gotFD >= 0, merr
+			}
+			for i := range msgs {
+				fds, ferr := unix.ParseUnixRights(&msgs[i])
+				if ferr != nil {
+					closeFD()
+					return nil, gotFD >= 0, ferr
+				}
+				for _, f := range fds {
+					if gotFD < 0 {
+						gotFD = f
+						unix.CloseOnExec(f)
+					} else {
+						_ = unix.Close(f)
 					}
 				}
 			}
 		}
-		return true
-	}); err != nil {
-		if gotFD >= 0 {
-			_ = unix.Close(gotFD)
+		if n == 0 {
+			closeFD()
+			return nil, false, io.EOF
 		}
-		return nil, err
-	}
-	if recvErr != nil {
-		if gotFD >= 0 {
-			_ = unix.Close(gotFD)
+		frame = append(frame, buf[:n]...)
+		if len(frame) > directTransportHeader+directTransportMaxFrame {
+			closeFD()
+			return nil, gotFD >= 0, errDirectFrame
 		}
-		return nil, recvErr
-	}
-	if oobErr != nil {
-		if gotFD >= 0 {
-			_ = unix.Close(gotFD)
-		}
-		return nil, oobErr
-	}
-	if len(first) == 0 {
-		if gotFD >= 0 {
-			_ = unix.Close(gotFD)
-		}
-		return nil, io.EOF
 	}
 	if gotFD < 0 {
-		return nil, errDirectHandoff
+		return nil, false, errDirectHandoff
 	}
-	body, err := readHandoffFrameWithPrefix(conn, first)
-	if err != nil {
-		_ = unix.Close(gotFD)
-		return nil, err
+	granted := true
+	if _, _, err := frameComplete(); err != nil {
+		closeFD()
+		return nil, granted, err
 	}
+	if total > len(frame) {
+		closeFD()
+		return nil, granted, errDirectFrame
+	}
+	body := frame[directTransportHeader:total]
 	grant := &localpb.DirectTransferGrant{}
 	if err := proto.Unmarshal(body, grant); err != nil || !grant.GetReady() {
-		_ = unix.Close(gotFD)
-		return nil, errDirectHandoff
+		closeFD()
+		return nil, granted, errDirectHandoff
 	}
 	f := os.NewFile(uintptr(gotFD), "peers-direct-transport")
+	gotFD = -1
 	c, err := net.FileConn(f)
 	_ = f.Close()
 	if err != nil {
-		return nil, err
+		return nil, granted, err
 	}
 	uc, ok := c.(*net.UnixConn)
 	if !ok {
 		_ = c.Close()
-		return nil, errDirectHandoff
+		return nil, granted, errDirectHandoff
 	}
-	return uc, nil
+	return uc, granted, nil
 }
 
-// readHandoffFrameWithPrefix reads a handoff frame whose prefix bytes arrived in
-// first.
-func readHandoffFrameWithPrefix(conn net.Conn, first []byte) ([]byte, error) {
-	var header [directTransportHeader]byte
-	if len(first) >= directTransportHeader {
-		copy(header[:], first[:directTransportHeader])
-	} else {
-		copy(header[:], first)
-		if _, err := io.ReadFull(conn, header[len(first):]); err != nil {
-			return nil, err
-		}
+// recvHandoffAnswer waits a bounded time for the Broker's answer on a stream
+// whose handoff attempt failed before any grant arrived: TransferOpened for a
+// fallback splice or a stream error for a retry.
+func recvHandoffAnswer(ctx context.Context, stream localpb.Local_TransferClient) (*localpb.TransferDown, error) {
+	type result struct {
+		down *localpb.TransferDown
+		err  error
 	}
-	length := binary.BigEndian.Uint32(header[:])
-	if length == 0 || length > directTransportMaxFrame {
-		return nil, errDirectFrame
+	ch := make(chan result, 1)
+	go func() {
+		down, err := stream.Recv()
+		ch <- result{down, err}
+	}()
+	timer := time.NewTimer(handoffAnswerTimeout)
+	defer timer.Stop()
+	select {
+	case r := <-ch:
+		return r.down, r.err
+	case <-timer.C:
+		return nil, status.Error(codes.Unavailable, "the handoff fallback answer timed out")
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
-	body := make([]byte, int(length))
-	if len(first) > directTransportHeader {
-		n := copy(body, first[directTransportHeader:])
-		if n < len(body) {
-			if _, err := io.ReadFull(conn, body[n:]); err != nil {
-				return nil, err
-			}
-		}
-	} else if _, err := io.ReadFull(conn, body); err != nil {
-		return nil, err
-	}
-	return body, nil
 }
 
 // openChannelConn opens one Transfer stream, sends its TransferOpen with the
 // direct-transport capability and returns the connection ready for records. It
 // consumes the Broker's first TransferDown: Opened means the sealed stream
 // path, Handoff means a direct socketpair (with fallback to an Opened message
-// when the handoff fails).
+// when the handoff fails before a grant, or a retryable error after a grant).
 func (e *Engine) openChannelConn(ctx context.Context, cancel context.CancelFunc, local localpb.LocalClient, agentID, offerID, peer, role string) (*channelConn, error) {
 	stream, err := local.Transfer(ctx)
 	if err != nil {
@@ -297,16 +342,21 @@ func (e *Engine) openChannelConn(ctx context.Context, cancel context.CancelFunc,
 	if handoff == nil {
 		return nil, errNotOpened
 	}
-	direct, handoffErr := e.clientDirectHandoff(ctx, handoff, agentID, offerID, role)
+	direct, granted, handoffErr := e.clientDirectHandoff(ctx, handoff, agentID, offerID, role)
 	if handoffErr == nil {
 		conn := newChannelConn(stream, cancel, e.clock.now())
 		conn.direct = direct
 		conn.startDirectControl()
 		return conn, nil
 	}
-	// The handoff failed before content; the Broker falls back by sending
-	// TransferOpened on this same stream.
-	next, err := stream.Recv()
+	if granted {
+		// The Broker already wrote a grant and will not send TransferOpened on
+		// this stream; fail now so the engine opens fresh streams and retries.
+		return nil, status.Error(codes.Unavailable, "the direct handoff failed after the grant: "+handoffErr.Error())
+	}
+	// The handoff failed before a grant; the Broker either sends TransferOpened
+	// for the splice or ends the stream connection_lost for a retry.
+	next, err := recvHandoffAnswer(ctx, stream)
 	if err != nil {
 		return nil, err
 	}

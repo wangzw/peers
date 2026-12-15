@@ -160,6 +160,7 @@ export interface DirectAddon {
   directRecvFrame(
     fd: number,
     timeoutMs: number,
+    maxFrame: number,
     callback: (error: Error | null | undefined, frame?: DirectFrame) => void,
   ): void;
   directIsReadOnly(fd: number): boolean;
@@ -179,8 +180,11 @@ export interface DirectFunctions {
   connect(path: string, timeoutMs: number): Promise<DirectConnection>;
   /** Sends one frame, attaching `passFd` as SCM_RIGHTS when non-negative. */
   sendFrame(fd: number, data: Uint8Array, passFd: number, timeoutMs: number): Promise<void>;
-  /** Receives one frame; resolves null on timeout. */
-  recvFrame(fd: number, timeoutMs: number): Promise<DirectFrame | null>;
+  /**
+   * Receives one frame whose body is at most `maxFrame` bytes; resolves null
+   * when the poll timeout passes before any byte of the frame arrives.
+   */
+  recvFrame(fd: number, timeoutMs: number, maxFrame: number): Promise<DirectFrame | null>;
   /** Reports whether a received descriptor is read-only. */
   isReadOnly(fd: number): boolean;
   /**
@@ -261,9 +265,9 @@ export function directFunctions(addon: Partial<DirectAddon>): DirectFunctions | 
           }
         });
       }),
-    recvFrame: (fd, timeoutMs) =>
+    recvFrame: (fd, timeoutMs, maxFrame) =>
       callAccept<DirectFrame>(
-        (callback) => raw.directRecvFrame(fd, timeoutMs, callback),
+        (callback) => raw.directRecvFrame(fd, timeoutMs, maxFrame, callback),
         true,
       ) as Promise<DirectFrame | null>,
     isReadOnly: (fd) => raw.directIsReadOnly(fd),

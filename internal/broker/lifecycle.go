@@ -154,6 +154,10 @@ func (l *brokerLifecycle) unwind() {
 		stopComponents(l.assembled)
 	}
 	l.started, l.pending, l.assembled = nil, nil, nil
+	if l.broker != nil {
+		l.broker.Stop()
+		l.broker = nil
+	}
 	if l.loaded {
 		l.cfg.Close()
 	}

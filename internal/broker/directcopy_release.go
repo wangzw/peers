@@ -10,4 +10,6 @@ func forceHandoffFailure() bool { return false }
 
 func testMaybeDropLocal(dirs []fileDirection) []fileDirection { return dirs }
 
-func testBrokerForwardedRecord() {}
+func testBrokerForwardedRecord([]byte) {}
+
+func testMaybeWrapDirectPair(fd0, fd1 int) (int, int, error) { return fd0, fd1, nil }

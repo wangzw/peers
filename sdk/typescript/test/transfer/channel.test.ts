@@ -33,7 +33,7 @@ import {
   unmarshalBody,
   unmarshalRecord,
 } from "../../src/transfer/records.js";
-import { nativeDirectFunctions } from "../../src/native.js";
+import { nativeDirectFunctions, type DirectFunctions } from "../../src/native.js";
 import { DirectHandoffBroker, type DirectHandoffOptions } from "./support.js";
 import { MAX_TIMEOUT_MS } from "../../src/transfer/timers.js";
 import { SealSession, agreeSecret, ephemeralKeyPair, publicKeyOf } from "../../src/transfer/seal.js";
@@ -101,6 +101,7 @@ async function waitUntil(
 async function directPair(
   options: Partial<DirectHandoffOptions> = {},
   directTransport = true,
+  clientOptions: { senderIo?: DirectFunctions; receiverIo?: DirectFunctions } = {},
 ): Promise<{
   senderOpen: ReturnType<typeof opener>;
   receiverOpen: ReturnType<typeof opener>;
@@ -124,8 +125,14 @@ async function directPair(
   const receiverKey = ephemeralKeyPair();
   const senderSecret = agreeSecret(senderKey.privateKey, receiverKey.publicKey);
   return {
-    senderOpen: channelOpener(() => client, () => "sender", { directTransport }),
-    receiverOpen: channelOpener(() => client, () => "receiver", { directTransport }),
+    senderOpen: channelOpener(() => client, () => "sender", {
+      directTransport,
+      ...(clientOptions.senderIo === undefined ? {} : { io: clientOptions.senderIo }),
+    }),
+    receiverOpen: channelOpener(() => client, () => "receiver", {
+      directTransport,
+      ...(clientOptions.receiverIo === undefined ? {} : { io: clientOptions.receiverIo }),
+    }),
     senderPublic: senderKey.publicKey,
     receiverPrivate: receiverKey.privateKey,
     senderSecret,
@@ -4529,7 +4536,7 @@ describe("a direct-transport channel transfer", () => {
         const peerFd = context.handoff.attempts[0]!.peerFd!;
         const record = new Uint8Array([1, 2, 3, 4, 5]);
         await stream.sendRecord(record);
-        const frame = await io.recvFrame(peerFd, 2_000);
+        const frame = await io.recvFrame(peerFd, 2_000, MAX_DATA_RECORD);
         expect(frame).not.toBeNull();
         expect(Array.from(frame!.data)).toEqual([1, 2, 3, 4, 5]);
         expect(frame!.fd).toBe(-1);
@@ -4630,6 +4637,493 @@ describe("a direct-transport channel transfer", () => {
       expect(reports).toEqual([0, bytes.length]);
       senderAbort.abort();
       await expect(sender).resolves.toEqual({ state: "cancelled" });
+    },
+  );
+
+  it(
+    "completes a direct record whose body arrives after the poll timeout",
+    { timeout: 10_000 },
+    async () => {
+      const context = await directPair({ mode: "single" });
+      const io = nativeDirectFunctions!;
+      const stream = await context.senderOpen(
+        OFFER_ID,
+        "receiver",
+        new AbortController().signal,
+        "sender",
+      );
+      expect(stream.direct).toBe(true);
+      try {
+        await waitUntil(
+          () =>
+            context.handoff.attempts.length > 0 &&
+            context.handoff.attempts[0]!.peerFd !== undefined,
+          "the fixture peer end",
+        );
+        const peerFd = context.handoff.attempts[0]!.peerFd!;
+        const first = Buffer.from([1, 2, 3, 4]);
+        const firstFrame = Buffer.alloc(4 + first.length);
+        firstFrame.writeUInt32BE(first.length, 0);
+        firstFrame.set(first, 4);
+        await io.sendFrame(peerFd, firstFrame.subarray(0, 2), -1, 2_000);
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        await io.sendFrame(peerFd, firstFrame.subarray(2), -1, 2_000);
+        const message = await stream.next();
+        if (message.msg.case !== "record") {
+          throw new Error("expected a direct record");
+        }
+        expect(Array.from(message.msg.value)).toEqual([1, 2, 3, 4]);
+
+        const second = Buffer.from([5, 6]);
+        const secondFrame = Buffer.alloc(4 + second.length);
+        secondFrame.writeUInt32BE(second.length, 0);
+        secondFrame.set(second, 4);
+        await io.sendFrame(peerFd, secondFrame, -1, 2_000);
+        const next = await stream.next();
+        if (next.msg.case !== "record") {
+          throw new Error("expected the next direct record");
+        }
+        expect(Array.from(next.msg.value)).toEqual([5, 6]);
+      } finally {
+        await stream.close();
+      }
+    },
+  );
+
+  it.each(["wrong-uid", "unreadable"] as const)(
+    "fails the handoff without sending the hello when the peer uid is %s",
+    async (mode) => {
+      const base = nativeDirectFunctions;
+      if (base === undefined) {
+        throw new Error("the native addon lacks direct-copy functions");
+      }
+      const euid = process.geteuid!();
+      const wrong =
+        mode === "wrong-uid" ? (euid === 0 ? 1 : euid === 1 ? 2 : euid + 1) : Number.NaN;
+      const fakeFd = 987_654;
+      const sent: number[] = [];
+      const received: number[] = [];
+      const closed: number[] = [];
+      const io: DirectFunctions = {
+        ...base,
+        async connect() {
+          return { fd: fakeFd, uid: wrong };
+        },
+        sendFrame(fd, data, passFd, timeoutMs) {
+          sent.push(fd);
+          return base.sendFrame(fd, data, passFd, timeoutMs);
+        },
+        recvFrame(fd, timeoutMs, maxFrame) {
+          received.push(fd);
+          return base.recvFrame(fd, timeoutMs, maxFrame);
+        },
+        close(fd) {
+          closed.push(fd);
+          if (fd !== fakeFd) {
+            base.close(fd);
+          }
+        },
+      };
+      const context = await directPair({ mode: "single", fallback: true }, true, {
+        senderIo: io,
+      });
+      const stream = await context.senderOpen(
+        OFFER_ID,
+        "receiver",
+        new AbortController().signal,
+        "sender",
+      );
+      try {
+        expect(stream.direct).toBe(false);
+        expect(sent).toEqual([]);
+        expect(received).toEqual([]);
+        expect(closed).toContain(fakeFd);
+        expect(context.handoff.listener.hellos).toEqual([]);
+      } finally {
+        await stream.close();
+      }
+    },
+  );
+
+  it("accepts a handoff whose peer uid is root", async () => {
+    const base = nativeDirectFunctions;
+    if (base === undefined) {
+      throw new Error("the native addon lacks direct-copy functions");
+    }
+    const io: DirectFunctions = {
+      ...base,
+      async connect(path, timeoutMs) {
+        const connection = await base.connect(path, timeoutMs);
+        return { fd: connection.fd, uid: 0 };
+      },
+    };
+    const context = await directPair({ mode: "single" }, true, { senderIo: io });
+    const stream = await context.senderOpen(
+      OFFER_ID,
+      "receiver",
+      new AbortController().signal,
+      "sender",
+    );
+    try {
+      expect(stream.direct).toBe(true);
+      await waitUntil(() => context.handoff.listener.hellos.length > 0, "the handoff hello");
+      const hello = context.handoff.listener.hellos[0]!;
+      expect(hello.offerId).toBe(OFFER_ID);
+      expect(hello.agentId).toBe("sender");
+      expect(hello.role).toBe("sender");
+    } finally {
+      await stream.close();
+    }
+  });
+
+  it("does not declare direct transport when the addon lacks registerFd", async () => {
+    const base = nativeDirectFunctions;
+    if (base === undefined) {
+      throw new Error("the native addon lacks direct-copy functions");
+    }
+    const oldAddon: DirectFunctions = {
+      listen: base.listen,
+      close: base.close,
+      accept: base.accept,
+      connect: base.connect,
+      sendFrame: base.sendFrame,
+      recvFrame: base.recvFrame,
+      isReadOnly: base.isReadOnly,
+    };
+    const opens: boolean[] = [];
+    const fake = await FakeBroker.start({
+      transfer: async function* (requests) {
+        const iterator = requests[Symbol.asyncIterator]();
+        const first = await iterator.next();
+        if (!first.done && first.value.msg.case === "open") {
+          opens.push(first.value.msg.value.directTransport);
+        }
+        yield { msg: { case: "opened", value: { path: TransferPath.LOCAL } } };
+      },
+    });
+    brokers.push(fake);
+    const client = clientFor(fake.socketPath);
+    const started = Date.now();
+    const stream = await channelOpener(() => client, () => "a", {
+      directTransport: true,
+      io: oldAddon,
+    })(OFFER_ID, "b", new AbortController().signal, "sender");
+    try {
+      expect(opens).toEqual([false]);
+      expect(Date.now() - started).toBeLessThan(1_000);
+    } finally {
+      await stream.close();
+    }
+  });
+
+  it.each([
+    {
+      name: "a short token",
+      handoff: { token: randomBytes(31), offerId: OFFER_ID, agentId: "a", role: "sender" },
+      role: "sender" as const,
+    },
+    {
+      name: "a long token",
+      handoff: { token: randomBytes(33), offerId: OFFER_ID, agentId: "a", role: "sender" },
+      role: "sender" as const,
+    },
+    {
+      name: "a different offer id",
+      handoff: {
+        token: randomBytes(32),
+        offerId: "8c2f0a12-5d7b-4e9c-a1b3-7d9e0f2a4c68",
+        agentId: "a",
+        role: "sender",
+      },
+      role: "sender" as const,
+    },
+    {
+      name: "a different agent id",
+      handoff: { token: randomBytes(32), offerId: OFFER_ID, agentId: "other", role: "sender" },
+      role: "sender" as const,
+    },
+    {
+      name: "a different role",
+      handoff: { token: randomBytes(32), offerId: OFFER_ID, agentId: "a", role: "receiver" },
+      role: "sender" as const,
+    },
+    {
+      name: "an unknown role",
+      handoff: { token: randomBytes(32), offerId: OFFER_ID, agentId: "a", role: "middle" },
+      role: undefined,
+    },
+  ])("rejects a handoff with $name before connecting or writing", async ({ handoff, role }) => {
+    const calls: string[] = [];
+    const io: DirectFunctions = {
+      listen() {
+        calls.push("listen");
+        return -1;
+      },
+      close(fd) {
+        calls.push(`close:${fd}`);
+      },
+      async accept() {
+        calls.push("accept");
+        return null;
+      },
+      async connect() {
+        calls.push("connect");
+        return { fd: 1, uid: process.geteuid!() };
+      },
+      async sendFrame() {
+        calls.push("sendFrame");
+      },
+      async recvFrame() {
+        calls.push("recvFrame");
+        return null;
+      },
+      isReadOnly() {
+        calls.push("isReadOnly");
+        return true;
+      },
+      registerFd(fd) {
+        calls.push(`registerFd:${fd}`);
+      },
+    };
+    const fake = await FakeBroker.start({
+      transfer: async function* () {
+        yield {
+          msg: {
+            case: "handoff",
+            value: { endpoint: "/nonexistent/handoff.sock", ...handoff },
+          },
+        };
+        throw new ConnectError("the handoff failed", ConnectCode.Unavailable);
+      },
+    });
+    brokers.push(fake);
+    const client = clientFor(fake.socketPath);
+    await expect(
+      channelOpener(() => client, () => "a", { directTransport: true, io })(
+        OFFER_ID,
+        "b",
+        new AbortController().signal,
+        role,
+      ),
+    ).rejects.toMatchObject({ code: ConnectCode.Unavailable });
+    expect(calls).toEqual([]);
+  });
+
+  it("aborts a handoff connect wait promptly", async () => {
+    const base = nativeDirectFunctions;
+    if (base === undefined) {
+      throw new Error("the native addon lacks direct-copy functions");
+    }
+    let connectCalled = false;
+    const io: DirectFunctions = {
+      ...base,
+      connect() {
+        connectCalled = true;
+        return new Promise(() => undefined);
+      },
+    };
+    const context = await directPair({ mode: "single" }, true, { senderIo: io });
+    const controller = new AbortController();
+    const pending = context.senderOpen(OFFER_ID, "receiver", controller.signal, "sender");
+    await waitUntil(() => connectCalled, "the handoff connect");
+    const started = Date.now();
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ code: ConnectCode.Canceled });
+    expect(Date.now() - started).toBeLessThan(1_000);
+  });
+
+  it("aborts a handoff grant wait promptly and closes the handoff socket", async () => {
+    const base = nativeDirectFunctions;
+    if (base === undefined) {
+      throw new Error("the native addon lacks direct-copy functions");
+    }
+    const fakeFd = 424_242;
+    let recvStarted = false;
+    const closed: number[] = [];
+    const io: DirectFunctions = {
+      ...base,
+      async connect() {
+        return { fd: fakeFd, uid: process.geteuid!() };
+      },
+      async sendFrame() {},
+      recvFrame() {
+        recvStarted = true;
+        return new Promise(() => undefined);
+      },
+      close(fd) {
+        closed.push(fd);
+        if (fd !== fakeFd) {
+          base.close(fd);
+        }
+      },
+    };
+    const context = await directPair({ mode: "single" }, true, { senderIo: io });
+    const controller = new AbortController();
+    const pending = context.senderOpen(OFFER_ID, "receiver", controller.signal, "sender");
+    await waitUntil(() => recvStarted, "the grant wait");
+    const started = Date.now();
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ code: ConnectCode.Canceled });
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(closed).toContain(fakeFd);
+  });
+
+  it("bounds the open wait after a failed handoff and returns a retryable error", async () => {
+    const base = nativeDirectFunctions;
+    if (base === undefined) {
+      throw new Error("the native addon lacks direct-copy functions");
+    }
+    const io: DirectFunctions = {
+      ...base,
+      async connect() {
+        throw new Error("refused");
+      },
+    };
+    const fake = await FakeBroker.start({
+      transfer: async function* () {
+        yield {
+          msg: {
+            case: "handoff",
+            value: {
+              endpoint: "/nonexistent/handoff.sock",
+              token: randomBytes(32),
+              offerId: OFFER_ID,
+              agentId: "a",
+              role: "sender",
+            },
+          },
+        };
+        await new Promise(() => undefined);
+      },
+    });
+    brokers.push(fake);
+    const client = clientFor(fake.socketPath);
+    const open = channelOpener(() => client, () => "a", {
+      directTransport: true,
+      io,
+      handoffTimeoutMs: 80,
+    });
+    const started = Date.now();
+    await expect(
+      open(OFFER_ID, "b", new AbortController().signal, "sender"),
+    ).rejects.toMatchObject({ code: ConnectCode.Unavailable });
+    const elapsed = Date.now() - started;
+    expect(elapsed).toBeGreaterThanOrEqual(40);
+    expect(elapsed).toBeLessThan(1_000);
+  });
+
+  it("returns a retryable error when the stream ends after a failed handoff", async () => {
+    const base = nativeDirectFunctions;
+    if (base === undefined) {
+      throw new Error("the native addon lacks direct-copy functions");
+    }
+    const io: DirectFunctions = {
+      ...base,
+      async connect() {
+        throw new Error("refused");
+      },
+    };
+    const fake = await FakeBroker.start({
+      transfer: async function* () {
+        yield {
+          msg: {
+            case: "handoff",
+            value: {
+              endpoint: "/nonexistent/handoff.sock",
+              token: randomBytes(32),
+              offerId: OFFER_ID,
+              agentId: "a",
+              role: "sender",
+            },
+          },
+        };
+        return;
+      },
+    });
+    brokers.push(fake);
+    const client = clientFor(fake.socketPath);
+    await expect(
+      channelOpener(() => client, () => "a", { directTransport: true, io })(
+        OFFER_ID,
+        "b",
+        new AbortController().signal,
+        "sender",
+      ),
+    ).rejects.toMatchObject({ code: ConnectCode.Unavailable });
+  });
+
+  it.each([ConnectCode.Canceled, ConnectCode.DeadlineExceeded, ConnectCode.Unavailable])(
+    "keeps the control stream ending %s after a failed handoff",
+    async (code) => {
+      const base = nativeDirectFunctions;
+      if (base === undefined) {
+        throw new Error("the native addon lacks direct-copy functions");
+      }
+      const io: DirectFunctions = {
+        ...base,
+        async connect() {
+          throw new Error("refused");
+        },
+      };
+      const fake = await FakeBroker.start({
+        transfer: async function* () {
+          yield {
+            msg: {
+              case: "handoff",
+              value: {
+                endpoint: "/nonexistent/handoff.sock",
+                token: randomBytes(32),
+                offerId: OFFER_ID,
+                agentId: "a",
+                role: "sender",
+              },
+            },
+          };
+          throw new ConnectError("the stream ended", code);
+        },
+      });
+      brokers.push(fake);
+      const client = clientFor(fake.socketPath);
+      await expect(
+        channelOpener(() => client, () => "a", { directTransport: true, io })(
+          OFFER_ID,
+          "b",
+          new AbortController().signal,
+          "sender",
+        ),
+      ).rejects.toMatchObject({ code });
+    },
+  );
+
+  it(
+    "returns a retryable error immediately when a local step fails after the grant",
+    { timeout: 15_000 },
+    async () => {
+      const base = nativeDirectFunctions;
+      if (base === undefined) {
+        throw new Error("the native addon lacks direct-copy functions");
+      }
+      let grantedFd = -1;
+      const closed: number[] = [];
+      const io: DirectFunctions = {
+        ...base,
+        registerFd(fd) {
+          grantedFd = fd;
+          throw new Error("register failed");
+        },
+        close(fd) {
+          closed.push(fd);
+          base.close(fd);
+        },
+      };
+      const context = await directPair({ mode: "single" }, true, { senderIo: io });
+      const started = Date.now();
+      await expect(
+        context.senderOpen(OFFER_ID, "receiver", new AbortController().signal, "sender"),
+      ).rejects.toMatchObject({ code: ConnectCode.Unavailable });
+      expect(grantedFd).toBeGreaterThanOrEqual(0);
+      expect(closed.length).toBeGreaterThan(0);
+      expect(Date.now() - started).toBeLessThan(1_500);
     },
   );
 });

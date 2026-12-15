@@ -44,6 +44,7 @@ import {
   type DirectFunctions,
 } from "../../src/native.js";
 import {
+  DIRECT_MAX_FRAME_BYTES,
   runDirectReceiver,
   runDirectSender,
   type DirectRecvOptions,
@@ -51,7 +52,7 @@ import {
   type DirectState,
 } from "../../src/transfer/direct.js";
 import { Engine, type EngineOptions } from "../../src/transfer/engine.js";
-import { BLOCK_SIZE } from "../../src/transfer/records.js";
+import { BLOCK_SIZE, MAX_DATA_RECORD } from "../../src/transfer/records.js";
 import type { Source } from "../../src/transfer/source.js";
 import {
   ErrorStatus,
@@ -545,7 +546,7 @@ async function expectClosed(fd: number): Promise<void> {
   const io = nativeDirectFunctions!;
   let failed = false;
   try {
-    const frame = await io.recvFrame(fd, 3_000);
+    const frame = await io.recvFrame(fd, 3_000, DIRECT_MAX_FRAME_BYTES);
     if (frame === null) {
       throw new Error("recvFrame timed out");
     }
@@ -560,7 +561,7 @@ async function readOutcome(fd: number): Promise<{ outcome: string; reason: strin
   const io = nativeDirectFunctions!;
   const progress: number[] = [];
   for (;;) {
-    const frame = await io.recvFrame(fd, 5_000);
+    const frame = await io.recvFrame(fd, 5_000, DIRECT_MAX_FRAME_BYTES);
     if (frame === null) {
       throw new Error("no direct frame arrived");
     }
@@ -950,7 +951,7 @@ describe("direct-copy outcomes and lifetimes", () => {
       await b.engine.acceptFile(offer.offerId);
       const proxySide = await io.accept(proxyListener, 5_000);
       expect(proxySide).not.toBeNull();
-      const source = await io.recvFrame(proxySide!.fd, 5_000);
+      const source = await io.recvFrame(proxySide!.fd, 5_000, DIRECT_MAX_FRAME_BYTES);
       expect(source).not.toBeNull();
       const toReceiver = await io.connect(receiverPath, 5_000);
       await io.sendFrame(toReceiver.fd, source!.data, source!.fd, 5_000);
@@ -1029,7 +1030,7 @@ describe("direct-copy outcomes and lifetimes", () => {
       );
       const connection = await io.accept(listenerFd, 5_000);
       expect(connection).not.toBeNull();
-      const sourceFrame = await io.recvFrame(connection!.fd, 5_000);
+      const sourceFrame = await io.recvFrame(connection!.fd, 5_000, DIRECT_MAX_FRAME_BYTES);
       expect(sourceFrame).not.toBeNull();
       if (sourceFrame!.fd >= 0) {
         closeSync(sourceFrame!.fd);
@@ -1117,7 +1118,7 @@ describe("direct-copy outcomes and lifetimes", () => {
       );
       const connection = await io.accept(listenerFd, 5_000);
       expect(connection).not.toBeNull();
-      const sourceFrame = await io.recvFrame(connection!.fd, 5_000);
+      const sourceFrame = await io.recvFrame(connection!.fd, 5_000, DIRECT_MAX_FRAME_BYTES);
       expect(sourceFrame).not.toBeNull();
       if (sourceFrame!.fd >= 0) {
         closeSync(sourceFrame!.fd);
@@ -1206,7 +1207,7 @@ describe("direct-copy outcomes and lifetimes", () => {
       );
       const connection = await io.accept(listenerFd, 5_000);
       expect(connection).not.toBeNull();
-      const sourceFrame = await io.recvFrame(connection!.fd, 5_000);
+      const sourceFrame = await io.recvFrame(connection!.fd, 5_000, DIRECT_MAX_FRAME_BYTES);
       expect(sourceFrame).not.toBeNull();
       if (sourceFrame!.fd >= 0) {
         closeSync(sourceFrame!.fd);
@@ -1306,7 +1307,7 @@ describe("the direct-copy socket primitives", () => {
       const frame = frameOf(message);
       expect(frame.length).toBeGreaterThan(8 << 20);
       const sending = io.sendFrame(connection.fd, frame, sourceFd, 15_000);
-      const receiving = io.recvFrame(accepted!.fd, 15_000);
+      const receiving = io.recvFrame(accepted!.fd, 15_000, DIRECT_MAX_FRAME_BYTES);
       const [, received] = await Promise.all([sending, receiving]);
       expect(received).not.toBeNull();
       expect(received!.data.length).toBe(frame.length - 4);
@@ -1334,6 +1335,116 @@ describe("the direct-copy socket primitives", () => {
       }
     }
   });
+
+  it(
+    "completes a frame whose bytes arrive after the poll timeout",
+    { timeout: 10_000 },
+    async () => {
+      const io = nativeDirectFunctions;
+      if (io === undefined) {
+        throw new Error("the native addon lacks direct-copy functions");
+      }
+      const dir = await socketDir();
+      const socketPath = join(dir, "s");
+      const listener = io.listen(socketPath);
+      try {
+        const accepting = io.accept(listener, 5_000);
+        const connecting = io.connect(socketPath, 5_000);
+        const [connection, accepted] = await Promise.all([connecting, accepting]);
+        expect(accepted).not.toBeNull();
+        try {
+          const body = Buffer.from("delayed-body");
+          const frame = Buffer.alloc(4 + body.length);
+          frame.writeUInt32BE(body.length, 0);
+          frame.set(body, 4);
+          const receiving = io.recvFrame(accepted!.fd, 80, MAX_DATA_RECORD);
+          let settled = false;
+          void receiving.then(
+            () => {
+              settled = true;
+            },
+            () => {
+              settled = true;
+            },
+          );
+          await io.sendFrame(connection.fd, frame.subarray(0, 2), -1, 5_000);
+          await new Promise((resolve) => setTimeout(resolve, 150));
+          expect(settled).toBe(false);
+          await io.sendFrame(connection.fd, frame.subarray(2, 4), -1, 5_000);
+          await new Promise((resolve) => setTimeout(resolve, 150));
+          expect(settled).toBe(false);
+          await io.sendFrame(connection.fd, frame.subarray(4), -1, 5_000);
+          const received = await receiving;
+          expect(received).not.toBeNull();
+          expect(Buffer.from(received!.data).equals(body)).toBe(true);
+
+          const second = Buffer.from("second");
+          const secondFrame = Buffer.alloc(4 + second.length);
+          secondFrame.writeUInt32BE(second.length, 0);
+          secondFrame.set(second, 4);
+          await io.sendFrame(connection.fd, secondFrame, -1, 5_000);
+          const next = await io.recvFrame(accepted!.fd, 2_000, MAX_DATA_RECORD);
+          expect(next).not.toBeNull();
+          expect(Buffer.from(next!.data).equals(second)).toBe(true);
+        } finally {
+          io.close(connection.fd);
+          io.close(accepted!.fd);
+        }
+      } finally {
+        io.close(listener);
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it(
+    "rejects zero and forged oversized frame lengths before allocating",
+    { timeout: 10_000 },
+    async () => {
+      const io = nativeDirectFunctions;
+      if (io === undefined) {
+        throw new Error("the native addon lacks direct-copy functions");
+      }
+      const dir = await socketDir();
+      const socketPath = join(dir, "s");
+      const listener = io.listen(socketPath);
+      try {
+        const accepting = io.accept(listener, 5_000);
+        const connecting = io.connect(socketPath, 5_000);
+        const [connection, accepted] = await Promise.all([connecting, accepting]);
+        expect(accepted).not.toBeNull();
+        try {
+          await expect(io.recvFrame(accepted!.fd, 50, MAX_DATA_RECORD)).resolves.toBeNull();
+          await expect(io.recvFrame(accepted!.fd, 50, 0)).rejects.toThrow(/maxFrame/);
+          await expect(io.recvFrame(accepted!.fd, 50, -1)).rejects.toThrow(/maxFrame/);
+          await expect(
+            io.recvFrame(accepted!.fd, 50, DIRECT_MAX_FRAME_BYTES + 1),
+          ).rejects.toThrow(/maxFrame/);
+
+          const oversized = Buffer.alloc(4);
+          oversized.writeUInt32BE(0xffffffff, 0);
+          await io.sendFrame(connection.fd, oversized, -1, 5_000);
+          const started = Date.now();
+          await expect(
+            io.recvFrame(accepted!.fd, 1_000, MAX_DATA_RECORD),
+          ).rejects.toMatchObject({ code: "EMSGSIZE" });
+          expect(Date.now() - started).toBeLessThan(1_000);
+
+          const zero = Buffer.alloc(4);
+          await io.sendFrame(connection.fd, zero, -1, 5_000);
+          await expect(
+            io.recvFrame(accepted!.fd, 1_000, MAX_DATA_RECORD),
+          ).rejects.toMatchObject({ code: "EMSGSIZE" });
+        } finally {
+          io.close(connection.fd);
+          io.close(accepted!.fd);
+        }
+      } finally {
+        io.close(listener);
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
 });
 
 describe("native direct-copy cancellation and cleanup", () => {
@@ -1350,7 +1461,7 @@ describe("native direct-copy cancellation and cleanup", () => {
       const connecting = io.connect(socketPath, 5_000);
       const [connection, accepted] = await Promise.all([connecting, accepting]);
       expect(accepted).not.toBeNull();
-      const pending = io.recvFrame(accepted!.fd, 30_000);
+      const pending = io.recvFrame(accepted!.fd, 30_000, DIRECT_MAX_FRAME_BYTES);
       const expectation = expect(pending).rejects.toMatchObject({ code: "ECANCELED" });
       await new Promise((resolve) => setTimeout(resolve, 50));
       const started = Date.now();

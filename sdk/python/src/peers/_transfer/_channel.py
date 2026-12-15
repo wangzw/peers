@@ -13,6 +13,7 @@ import hmac
 import os
 import secrets
 import socket
+from collections.abc import Awaitable
 from dataclasses import dataclass, field
 from typing import Any, cast
 
@@ -56,6 +57,34 @@ _SEALED_ABORT = frozenset(
 _REPORT_TOKEN = local_pb2.AUDIT_EVENT_KIND_FILE_TOKEN_REJECTED
 _REPORT_CONTENT = local_pb2.AUDIT_EVENT_KIND_FILE_CONTENT_MISMATCH
 _BACKOFF_CAP = _engine.RESEND_CAP
+
+# The longest wait for one direct handoff step, and the longer bound for the
+# Broker's answer on the Transfer stream after a failed handoff (exceeding the
+# Broker's 10-second handoff wait).
+HANDOFF_TIMEOUT = 10.0
+HANDOFF_ANSWER_TIMEOUT = HANDOFF_TIMEOUT + 2.0
+
+
+async def _wait_handoff(awaitable: Awaitable[Any], timeout: float) -> Any:
+    """Await *awaitable*, raising TimeoutError after *timeout* on the engine clock."""
+    task: asyncio.Future[Any] = asyncio.ensure_future(awaitable)
+    timer: asyncio.Future[None] = asyncio.ensure_future(_engine._sleep(timeout))
+    try:
+        done, _pending = await asyncio.wait(
+            {task, timer}, return_when=asyncio.FIRST_COMPLETED
+        )
+    except asyncio.CancelledError:
+        for pending in (task, timer):
+            pending.cancel()
+        await asyncio.gather(task, timer, return_exceptions=True)
+        raise
+    if task in done:
+        timer.cancel()
+        await asyncio.gather(timer, return_exceptions=True)
+        return task.result()
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    raise TimeoutError
 
 
 def _discard(task: asyncio.Future[Any]) -> None:
@@ -316,10 +345,18 @@ class Conn:
         except Exception:
             pass
 
-    def _close_direct_socket(self) -> None:
+    async def _close_direct_socket(self) -> None:
         sock = self.direct_sock
         self.direct_sock = None
-        if sock is not None:
+        if sock is None:
+            return
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        try:
+            await asyncio.sleep(0)
+        finally:
             try:
                 sock.close()
             except OSError:
@@ -339,11 +376,15 @@ class Conn:
             if others:
                 await asyncio.gather(*others, return_exceptions=True)
         finally:
-            self._close_direct_socket()
-            await _cancel_stream(self.stream)
+            try:
+                await self._close_direct_socket()
+            finally:
+                await _cancel_stream(self.stream)
 
 
 async def _cancel_stream(stream: Any) -> None:
+    if stream is None:
+        return
     for close in (stream.cancel, lambda: stream.__aexit__(None, None, None)):
         try:
             await close()
@@ -386,13 +427,21 @@ async def open_stream(engine: _engine.Engine, record: _engine._Transfer) -> Conn
         except asyncio.CancelledError:
             await _cancel_stream(stream)
             raise
+        except BaseException:
+            await _cancel_stream(stream)
+            raise
         if direct is not None:
             return direct
         try:
-            down = await stream.recv_message()
+            down = await _wait_handoff(stream.recv_message(), HANDOFF_ANSWER_TIMEOUT)
         except asyncio.CancelledError:
             await _cancel_stream(stream)
             raise
+        except TimeoutError:
+            await _cancel_stream(stream)
+            raise ConnectionError(
+                "the Broker did not answer the failed direct handoff"
+            ) from None
         except BaseException as exc:
             status = await _stream_status(stream, exc)
             await _cancel_stream(stream)
@@ -418,23 +467,46 @@ async def _try_handoff(
     handoff: local_pb2.TransferHandoff,
 ) -> Conn | None:
     """Collect the Broker's socketpair end; None leaves the stream to fall back."""
-    if not handoff.endpoint or not handoff.token:
+    role = "receiver" if record.incoming else "sender"
+    if (
+        not handoff.endpoint
+        or len(handoff.token) != 32
+        or handoff.offer_id != record.offer_id
+        or handoff.agent_id != engine._agent_id
+        or handoff.role != role
+    ):
         return None
     handoff_sock: socket.socket | None = None
     fd = -1
+    deadline = _engine._now() + HANDOFF_TIMEOUT
+
+    async def step(awaitable: Awaitable[Any]) -> Any:
+        remaining = deadline - _engine._now()
+        if remaining <= 0:
+            close = getattr(awaitable, "close", None)
+            if close is not None:
+                close()
+            raise TimeoutError
+        return await _wait_handoff(awaitable, remaining)
+
     try:
         try:
             handoff_sock = _connection.new_direct_socket()
-            await _connection.connect_direct(handoff_sock, handoff.endpoint)
-            role = "receiver" if record.incoming else "sender"
+            await step(_connection.connect_direct(handoff_sock, handoff.endpoint))
+            try:
+                peer = _connection.peer_uid(handoff_sock)
+            except OSError:
+                return None
+            if not _connection.peer_may_serve(peer, _connection.euid_of_process()):
+                return None
             hello = local_pb2.DirectTransferHello(
                 token=bytes(handoff.token),
                 offer_id=handoff.offer_id,
                 agent_id=handoff.agent_id,
                 role=role,
             )
-            await _direct.send_handoff_hello(handoff_sock, hello)
-            grant, fd = await _direct.recv_handoff_grant(handoff_sock)
+            await step(_direct.send_handoff_hello(handoff_sock, hello))
+            grant, fd = await step(_direct.recv_handoff_grant(handoff_sock))
         except asyncio.CancelledError:
             raise
         except BaseException:
@@ -445,17 +517,26 @@ async def _try_handoff(
         fd = -1
         try:
             direct_sock = _connection.direct_socket_from_fd(adopted)
-        except BaseException:
-            return None
+        except asyncio.CancelledError:
+            raise
+        except BaseException as exc:
+            raise ConnectionError(
+                "the granted direct-transfer socket could not be adopted"
+            ) from exc
         conn = Conn(
             stream,
             opened=_engine._now(),
             direct=True,
             direct_sock=direct_sock,
         )
-        conn.control_task = engine._track(
-            asyncio.get_running_loop().create_task(_monitor_control(conn))
-        )
+        try:
+            conn.control_task = engine._track(
+                asyncio.get_running_loop().create_task(_monitor_control(conn))
+            )
+        except BaseException:
+            conn.direct_sock = None
+            _direct._close_socket(direct_sock)
+            raise
         return conn
     finally:
         if fd >= 0:

@@ -2,6 +2,7 @@ package transfer
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/hex"
@@ -25,6 +26,7 @@ import (
 type directTestOptions struct {
 	forceFallback bool
 	handoffFail   bool
+	badGrantOnce  bool
 }
 
 type directTestServer struct {
@@ -39,6 +41,7 @@ type directTestServer struct {
 	handoffMessages int
 	handoffs        int
 	splices         int
+	badGrantSent    bool
 
 	endOnce sync.Once
 	endCh   chan struct{}
@@ -264,7 +267,17 @@ func (s *directTestServer) runPair(pair *directTestPair) error {
 		}
 		unix.CloseOnExec(fds[0])
 		unix.CloseOnExec(fds[1])
-		if err := sendTestHandoffGrant(conns[0], fds[0]); err != nil {
+		s.mu.Lock()
+		badGrant := s.opts.badGrantOnce && !s.badGrantSent
+		if badGrant {
+			s.badGrantSent = true
+		}
+		s.mu.Unlock()
+		sendGrant := sendTestHandoffGrant
+		if badGrant {
+			sendGrant = sendTestMalformedGrant
+		}
+		if err := sendGrant(conns[0], fds[0]); err != nil {
 			_ = unix.Close(fds[0])
 			_ = unix.Close(fds[1])
 			_ = conns[0].Close()
@@ -272,7 +285,7 @@ func (s *directTestServer) runPair(pair *directTestPair) error {
 			s.unregisterTokens(pair)
 			return err
 		}
-		if err := sendTestHandoffGrant(conns[1], fds[1]); err != nil {
+		if err := sendGrant(conns[1], fds[1]); err != nil {
 			_ = unix.Close(fds[0])
 			_ = unix.Close(fds[1])
 			_ = conns[0].Close()
@@ -461,6 +474,63 @@ func sendTestHandoffGrant(conn *net.UnixConn, fd int) error {
 		return err
 	}
 	return nil
+}
+
+// sendTestMalformedGrant sends a grant frame carrying a descriptor but an
+// unparseable body, so the adapter has received the descriptor when it fails
+// locally.
+func sendTestMalformedGrant(conn *net.UnixConn, fd int) error {
+	frame := []byte{0, 0, 0, 1, 0xff}
+	raw, err := conn.SyscallConn()
+	if err != nil {
+		return err
+	}
+	oob := unix.UnixRights(fd)
+	var sent int
+	var sendErr error
+	if err := raw.Write(func(s uintptr) bool {
+		n, e := unix.SendmsgN(int(s), frame, oob, nil, 0)
+		if e == unix.EAGAIN || e == unix.EWOULDBLOCK {
+			return false
+		}
+		if e != nil {
+			sendErr = e
+			return true
+		}
+		sent = n
+		return true
+	}); err != nil {
+		return err
+	}
+	if sendErr != nil {
+		return sendErr
+	}
+	if sent < len(frame) {
+		_, err = conn.Write(frame[sent:])
+		return err
+	}
+	return nil
+}
+
+func TestDirectTransportGrantLocalFailureRetriesWithoutWaiting(t *testing.T) {
+	s := newDirectTestServer(t, directTestOptions{badGrantOnce: true})
+	p := newChannelPair(t, nil, peerstest.Handlers{Transfer: s.serve})
+	started := time.Now()
+	_, _, content := p.startChannelTransfer(t)
+	p.awaitBoth(t)
+	if elapsed := time.Since(started); elapsed > 5*time.Second {
+		t.Fatalf("the transfer took %s after a local grant failure, want an immediate retry without the fallback wait", elapsed)
+	}
+	got, err := os.ReadFile(p.bEng.Transfers().Incoming[0].LocalPath)
+	if err != nil || !bytes.Equal(got, content) {
+		t.Fatalf("received file differs after the grant retry: %v", err)
+	}
+	s.mu.Lock()
+	handoffs := s.handoffs
+	s.mu.Unlock()
+	if handoffs < 2 {
+		t.Fatalf("direct handoffs = %d, want a retry after the malformed grant", handoffs)
+	}
 }
 
 func TestDirectTransportCompletes(t *testing.T) {
@@ -688,5 +758,222 @@ func TestDirectTransportFrameBounds(t *testing.T) {
 	got, err := readDirectFrame(c1)
 	if err != nil || string(got) != "abc" {
 		t.Fatalf("readDirectFrame = %q, %v; want abc", got, err)
+	}
+}
+
+func unixSocketPairForTest(t *testing.T) (*net.UnixConn, *net.UnixConn) {
+	t.Helper()
+	path := peerstest.SocketPath(t)
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		t.Fatalf("listen test unix socket: %v", err)
+	}
+	defer func() { _ = ln.Close() }()
+	clientCh := make(chan *net.UnixConn, 1)
+	clientErr := make(chan error, 1)
+	go func() {
+		c, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: path, Net: "unix"})
+		if err != nil {
+			clientErr <- err
+			return
+		}
+		clientCh <- c
+	}()
+	server, err := ln.AcceptUnix()
+	if err != nil {
+		t.Fatalf("accept test unix socket: %v", err)
+	}
+	var client *net.UnixConn
+	select {
+	case client = <-clientCh:
+	case err := <-clientErr:
+		_ = server.Close()
+		t.Fatalf("dial test unix socket: %v", err)
+	case <-time.After(2 * time.Second):
+		_ = server.Close()
+		t.Fatal("dialing the test unix socket timed out")
+	}
+	t.Cleanup(func() {
+		_ = client.Close()
+		_ = server.Close()
+	})
+	return client, server
+}
+
+func TestHandoffPeerUIDAllowed(t *testing.T) {
+	client, _ := unixSocketPairForTest(t)
+	old := directPeerUID
+	t.Cleanup(func() { directPeerUID = old })
+	own := uint32(os.Geteuid())
+	cases := []struct {
+		name string
+		uid  uint32
+		err  error
+		want bool
+	}{
+		{"own uid", own, nil, true},
+		{"root broker", 0, nil, true},
+		{"other uid", own + 1, nil, false},
+		{"credential error", own, errors.New("peercred unavailable"), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			directPeerUID = func(*net.UnixConn) (uint32, error) { return tc.uid, tc.err }
+			if got := handoffPeerUIDAllowed(client); got != tc.want {
+				t.Fatalf("handoffPeerUIDAllowed = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestHandoffPeerUIDRefusedBeforeHello(t *testing.T) {
+	path := peerstest.SocketPath(t)
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		t.Fatalf("listen handoff test socket: %v", err)
+	}
+	defer func() { _ = ln.Close() }()
+	serverRead := make(chan int, 1)
+	go func() {
+		conn, err := ln.AcceptUnix()
+		if err != nil {
+			serverRead <- -1
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_ = conn.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+		buf := make([]byte, 64)
+		n, _ := conn.Read(buf)
+		serverRead <- n
+	}()
+	old := directPeerUID
+	directPeerUID = func(*net.UnixConn) (uint32, error) { return uint32(os.Geteuid()) + 1, nil }
+	t.Cleanup(func() { directPeerUID = old })
+	token := make([]byte, 32)
+	_, _ = rand.Read(token)
+	h := &localpb.TransferHandoff{
+		Endpoint: path, Token: token, OfferId: "offer-1", AgentId: "agent-1", Role: "sender",
+	}
+	direct, granted, err := (&Engine{}).clientDirectHandoff(context.Background(), h, "agent-1", "offer-1", "sender")
+	if err == nil || granted || direct != nil {
+		t.Fatalf("clientDirectHandoff = %v, %v, %v; want a refusal before hello", direct, granted, err)
+	}
+	if n := <-serverRead; n != 0 {
+		t.Fatalf("the handoff server received %d bytes, want none before the peer uid check", n)
+	}
+}
+
+func sendGrantFrame(t *testing.T, conn *net.UnixConn, fd int, prefix int, body []byte) {
+	t.Helper()
+	frame := make([]byte, 4+len(body))
+	binary.BigEndian.PutUint32(frame[:4], uint32(len(body)))
+	copy(frame[4:], body)
+	if prefix <= 0 || prefix > len(frame) {
+		prefix = len(frame)
+	}
+	raw, err := conn.SyscallConn()
+	if err != nil {
+		t.Fatalf("SyscallConn: %v", err)
+	}
+	var sendErr error
+	var sent int
+	if err := raw.Write(func(s uintptr) bool {
+		n, e := unix.SendmsgN(int(s), frame[:prefix], unix.UnixRights(fd), nil, 0)
+		if e == unix.EAGAIN || e == unix.EWOULDBLOCK {
+			return false
+		}
+		if e != nil {
+			sendErr = e
+			return true
+		}
+		sent = n
+		return true
+	}); err != nil {
+		t.Fatalf("send grant prefix: %v", err)
+	}
+	if sendErr != nil {
+		t.Fatalf("sendmsg grant prefix: %v", sendErr)
+	}
+	rest := frame[sent:]
+	for len(rest) > 0 {
+		n, err := conn.Write(rest)
+		if err != nil {
+			t.Fatalf("write grant remainder: %v", err)
+		}
+		rest = rest[n:]
+	}
+}
+
+func TestRecvHandoffGrantFragmentedDelivery(t *testing.T) {
+	client, server := unixSocketPairForTest(t)
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM, 0)
+	if err != nil {
+		t.Fatalf("socketpair: %v", err)
+	}
+	defer func() { _ = unix.Close(fds[1]) }()
+	body, err := proto.Marshal(&localpb.DirectTransferGrant{Ready: true})
+	if err != nil {
+		t.Fatalf("marshal grant: %v", err)
+	}
+	go func() {
+		sendGrantFrame(t, server, fds[0], 2, body)
+		_ = unix.Close(fds[0])
+	}()
+	direct, granted, err := recvHandoffGrant(client)
+	if err != nil || !granted || direct == nil {
+		t.Fatalf("recvHandoffGrant = %v, %v, %v; want a granted socket", direct, granted, err)
+	}
+	if _, err := direct.Write([]byte("x")); err != nil {
+		t.Fatalf("writing through the received descriptor: %v", err)
+	}
+	buf := make([]byte, 1)
+	if _, err := unix.Read(fds[1], buf); err != nil || string(buf) != "x" {
+		t.Fatalf("reading the peer of the received descriptor = %q, %v; want x", buf, err)
+	}
+	_ = direct.Close()
+	_ = server.Close()
+}
+
+func TestRecvHandoffGrantLocalFailureAfterGrantIsGranted(t *testing.T) {
+	client, server := unixSocketPairForTest(t)
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM, 0)
+	if err != nil {
+		t.Fatalf("socketpair: %v", err)
+	}
+	defer func() { _ = unix.Close(fds[1]) }()
+	body := []byte{0xff}
+	go func() {
+		sendGrantFrame(t, server, fds[0], 0, body)
+		_ = unix.Close(fds[0])
+	}()
+	direct, granted, err := recvHandoffGrant(client)
+	if err == nil || !granted || direct != nil {
+		t.Fatalf("recvHandoffGrant = %v, %v, %v; want granted true and a local error", direct, granted, err)
+	}
+	_ = server.Close()
+}
+
+type stalledTransferStream struct {
+	localpb.Local_TransferClient
+	recv func() (*localpb.TransferDown, error)
+}
+
+func (s *stalledTransferStream) Recv() (*localpb.TransferDown, error) { return s.recv() }
+
+func TestRecvHandoffAnswerBounded(t *testing.T) {
+	old := handoffAnswerTimeout
+	handoffAnswerTimeout = 30 * time.Millisecond
+	t.Cleanup(func() { handoffAnswerTimeout = old })
+	stream := &stalledTransferStream{recv: func() (*localpb.TransferDown, error) {
+		time.Sleep(time.Second)
+		return nil, nil
+	}}
+	started := time.Now()
+	_, err := recvHandoffAnswer(context.Background(), stream)
+	if err == nil || status.Code(err) != codes.Unavailable {
+		t.Fatalf("recvHandoffAnswer = %v, want an Unavailable timeout", err)
+	}
+	if elapsed := time.Since(started); elapsed > 500*time.Millisecond {
+		t.Fatalf("recvHandoffAnswer waited %s, want the bounded timeout", elapsed)
 	}
 }

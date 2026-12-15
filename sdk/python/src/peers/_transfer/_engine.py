@@ -345,6 +345,7 @@ class Engine:
         self._timers: set[asyncio.Task[None]] = set()
         self._cleanups: set[asyncio.Task[None]] = set()
         self._answer_sends: set[asyncio.Task[None]] = set()
+        self._worker_waiting: set[asyncio.Task[Any]] = set()
         self._policy: _policy.Policy | None = None
         self._seq = 0
         self._closed = False
@@ -2091,15 +2092,21 @@ class Engine:
         life; ``terminal`` also ends them.
         """
         self._remember_progress(record)
+        current = asyncio.current_task()
         if terminal:
             record.life_event.set()
-            current = asyncio.current_task()
             others = [t for t in record.channel_timers if t is not current]
             for task in others:
                 task.cancel()
             if others:
                 await asyncio.gather(*others, return_exceptions=True)
             record.channel_timers = [t for t in record.channel_timers if t is current]
+        channel = record.channel_task
+        if channel is not None and channel is not current:
+            record.channel_task = None
+            channel.cancel()
+            if channel not in self._worker_waiting:
+                await asyncio.gather(channel, return_exceptions=True)
         session = record.session
         record.session = None
         if session is not None:
@@ -2410,23 +2417,32 @@ class Engine:
         task: asyncio.Future[Any] = asyncio.ensure_future(
             asyncio.to_thread(function, *args, **kwargs)
         )
+        current = asyncio.current_task()
+        if current is not None:
+            self._worker_waiting.add(current)
         try:
-            return await asyncio.shield(task)
-        except asyncio.CancelledError:
-            while not task.done():
-                try:
-                    await asyncio.shield(task)
-                except asyncio.CancelledError:
-                    continue
-                except BaseException:
-                    pass
-            if not task.cancelled() and task.exception() is None and on_cancel:
-                try:
-                    on_cancel(task.result())
-                except Exception as exc:
-                    # A cleanup error must not replace the cancellation.
-                    self._logger.warning("cleanup after cancellation failed: %s", exc)
-            raise
+            try:
+                return await asyncio.shield(task)
+            except asyncio.CancelledError:
+                while not task.done():
+                    try:
+                        await asyncio.shield(task)
+                    except asyncio.CancelledError:
+                        continue
+                    except BaseException:
+                        pass
+                if not task.cancelled() and task.exception() is None and on_cancel:
+                    try:
+                        on_cancel(task.result())
+                    except Exception as exc:
+                        # A cleanup error must not replace the cancellation.
+                        self._logger.warning(
+                            "cleanup after cancellation failed: %s", exc
+                        )
+                raise
+        finally:
+            if current is not None:
+                self._worker_waiting.discard(current)
 
     def _spawn(self, coroutine: Coroutine[Any, Any, Any]) -> None:
         if self._closed:

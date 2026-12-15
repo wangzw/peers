@@ -704,8 +704,8 @@ it("returns the direct-copy functions of a complete addon and wraps their callba
       calls.push(`send:${fd}:${data.length}:${passFd}`);
       callback(null);
     },
-    directRecvFrame(fd, _timeoutMs, callback) {
-      calls.push(`recv:${fd}`);
+    directRecvFrame(fd, _timeoutMs, maxFrame, callback) {
+      calls.push(`recv:${fd}:${maxFrame}`);
       callback(null, frame);
     },
     directIsReadOnly(fd) {
@@ -723,7 +723,7 @@ it("returns the direct-copy functions of a complete addon and wraps their callba
   await expect(direct!.accept(11, 5)).resolves.toEqual(connection);
   await expect(direct!.connect("/tmp/s", 5)).resolves.toEqual(connection);
   await direct!.sendFrame(7, new Uint8Array([1, 2, 3]), -1, 5);
-  await expect(direct!.recvFrame(7, 5)).resolves.toEqual(frame);
+  await expect(direct!.recvFrame(7, 5, 4096)).resolves.toEqual(frame);
   expect(direct!.isReadOnly(7)).toBe(true);
   direct!.registerFd?.(7);
   expect(calls).toEqual([
@@ -732,7 +732,7 @@ it("returns the direct-copy functions of a complete addon and wraps their callba
     "accept",
     "connect:/tmp/s",
     "send:7:3:-1",
-    "recv:7",
+    "recv:7:4096",
     "readonly:7",
     "register:7",
   ]);
@@ -742,12 +742,12 @@ it("returns the direct-copy functions of a complete addon and wraps their callba
     directAccept(_listenFd, _timeoutMs, callback) {
       callback(Object.assign(new Error("timed out"), { code: "ETIMEDOUT" }));
     },
-    directRecvFrame(_fd, _timeoutMs, callback) {
+    directRecvFrame(_fd, _timeoutMs, _maxFrame, callback) {
       callback(Object.assign(new Error("timed out"), { code: "ETIMEDOUT" }));
     },
   } as Partial<DirectAddon>);
   await expect(timeout!.accept(11, 5)).resolves.toBeNull();
-  await expect(timeout!.recvFrame(7, 5)).resolves.toBeNull();
+  await expect(timeout!.recvFrame(7, 5, 4096)).resolves.toBeNull();
 
   const failing = directFunctions({
     ...complete,
@@ -760,7 +760,7 @@ it("returns the direct-copy functions of a complete addon and wraps their callba
     directSendFrame(_fd, _data, _passFd, _timeoutMs, callback) {
       callback(Object.assign(new Error("closed"), { code: "EPIPE" }));
     },
-    directRecvFrame(_fd, _timeoutMs, callback) {
+    directRecvFrame(_fd, _timeoutMs, _maxFrame, callback) {
       callback(null);
     },
   } as Partial<DirectAddon>);
@@ -769,7 +769,7 @@ it("returns the direct-copy functions of a complete addon and wraps their callba
   await expect(failing!.sendFrame(7, new Uint8Array([1]), -1, 5)).rejects.toMatchObject({
     code: "EPIPE",
   });
-  await expect(failing!.recvFrame(7, 5)).resolves.toBeNull();
+  await expect(failing!.recvFrame(7, 5, 4096)).resolves.toBeNull();
 
   const noConnection = directFunctions({
     ...complete,

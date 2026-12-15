@@ -167,7 +167,7 @@ export class HandoffListener {
   private async handle(fd: number): Promise<void> {
     let entry: { session: DirectSession; grantFd: number } | undefined;
     try {
-      const frame = await this.io.recvFrame(fd, 2_000);
+      const frame = await this.io.recvFrame(fd, 2_000, 4096);
       if (frame === null || frame.fd >= 0) {
         return;
       }

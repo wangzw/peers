@@ -13,6 +13,7 @@ import (
 
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/runlog"
+	"github.com/wangzw/peers/internal/testkit/socktest"
 )
 
 // blockingListener blocks Accept until Close, so a test can serve a Broker
@@ -177,6 +178,30 @@ func TestStartComponentsStopsPendingOnFailure(t *testing.T) {
 	}
 	if got := order.list(); !equalStrings(got, want) {
 		t.Fatalf("unwind order = %v, want %v", got, want)
+	}
+}
+
+func TestUnwindStopsBrokerHandoffListener(t *testing.T) {
+	dir := socktest.Dir(t)
+	cfg := newFakeConfig(dir)
+	lc := newBrokerLifecycle(cfg, Deps{Config: cfg, Topics: newFakeTopics(), Logger: quietLogger()}, &Assembly{})
+	lc.loaded = true
+	if step, err := lc.assemble(context.Background(), nil); err != nil {
+		t.Fatalf("assemble: %v (step %q)", err, step)
+	}
+	if lc.broker == nil || lc.broker.handoff == nil {
+		t.Fatal("assemble created no Broker handoff listener")
+	}
+	sockPath := filepath.Join(dir, handoffSocketName)
+	if _, err := os.Stat(sockPath); err != nil {
+		t.Fatalf("handoff listener path %s: %v", sockPath, err)
+	}
+	lc.unwind()
+	if _, err := os.Stat(sockPath); !os.IsNotExist(err) {
+		t.Fatalf("handoff listener path %s still exists after unwind: %v", sockPath, err)
+	}
+	if lc.broker != nil {
+		t.Fatal("unwind left the Broker attached")
 	}
 }
 

@@ -934,6 +934,33 @@ func (t *offerTable) setDirectTransport(sender, receiver offerKey, on bool) {
 	}
 }
 
+// directPairCurrent reports whether both local entries still exist, remain
+// accepted and are inside their deadlines at now.
+func (t *offerTable) directPairCurrent(sender, receiver offerKey, now time.Time) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, k := range []offerKey{sender, receiver} {
+		entry, ok := t.entries[k]
+		if !ok || entry.state != offerStateAccepted || !now.Before(t.deadlineLocked(entry)) {
+			return false
+		}
+	}
+	return true
+}
+
+// expireDirectPair ends any of the named entries whose deadline passed at now.
+func (t *offerTable) expireDirectPair(keys []offerKey, now time.Time) {
+	t.mu.Lock()
+	var finished []finishedTransfer
+	for _, k := range keys {
+		if entry, ok := t.entries[k]; ok && !now.Before(t.deadlineLocked(entry)) {
+			t.endLocked(entry, "expired", "expired", 0, now, &finished, endExpired)
+		}
+	}
+	t.mu.Unlock()
+	t.logAll(finished)
+}
+
 // deadlineOf returns when k's entry ends by its own clocks.
 func (t *offerTable) deadlineOf(k offerKey) (time.Time, bool) {
 	t.mu.Lock()
