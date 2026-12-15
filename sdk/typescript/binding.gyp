@@ -2,7 +2,7 @@
   "targets": [
     {
       "target_name": "peers",
-      "sources": ["native/peercred.c", "native/files.c"],
+      "sources": ["native/peercred.c", "native/files.c", "native/direct.c"],
       "defines": ["NAPI_VERSION=8"],
       "cflags": ["-Wall", "-Wextra"],
       "conditions": [

@@ -36,6 +36,7 @@ import {
   AuditEventKind,
   FileAcceptSchema,
   FileContentSchema,
+  LocalDirectCopySchema,
   FileDeclineSchema,
   FileMessageSchema,
   FileResultSchema,
@@ -64,6 +65,18 @@ import {
   type OpenChannel,
 } from "./channel.js";
 import { agreeSecret, ephemeralKeyPair, type EphemeralKey } from "./seal.js";
+import {
+  cleanupDirect,
+  closeDirectConnection,
+  closeDirectListener,
+  createDirectState,
+  createSenderDirectState,
+  runDirectReceiver,
+  runDirectSender,
+  type DirectRecvOutcome,
+  type DirectSendOutcome,
+  type DirectState,
+} from "./direct.js";
 import { BLOCK_SIZE } from "./records.js";
 import { MAX_TIMEOUT_MS, delay } from "./timers.js";
 
@@ -204,6 +217,8 @@ interface Record {
   seq: number;
   senderKey?: EphemeralKey;
   receiverKey?: EphemeralKey;
+  direct?: DirectState;
+  acceptKey?: Uint8Array;
   channelAbort?: AbortController;
   securityReport?: Promise<void>;
   resumeTimer?: Scheduled;
@@ -389,6 +404,10 @@ export class Engine {
       record.token = randomBytes(32);
       if (record.delivery === "channel") {
         record.receiverKey = ephemeralKeyPair();
+        const direct = createDirectState();
+        if (direct !== undefined) {
+          record.direct = direct;
+        }
       }
       record.state = "accepted";
       this.startTimer(policy.resumeWindow, () => {
@@ -403,6 +422,14 @@ export class Engine {
           value: create(FileAcceptSchema, {
             token: record.token,
             ...(record.receiverKey === undefined ? {} : { key: record.receiverKey.publicKey }),
+            ...(record.direct === undefined
+              ? {}
+              : {
+                  localDirectCopy: create(LocalDirectCopySchema, {
+                    socketPath: record.direct.socketPath,
+                    token: new Uint8Array(record.direct.token),
+                  }),
+                }),
           }),
         },
       });
@@ -418,6 +445,9 @@ export class Engine {
       );
       if (record.delivery === "channel" && record.receiverKey !== undefined) {
         this.startChannelRecv(record);
+        if (record.direct !== undefined) {
+          this.startDirectRecv(record);
+        }
       }
       return directory.path;
     } finally {
@@ -539,6 +569,9 @@ export class Engine {
     const active = [...this.records.values()].filter((record) => ACTIVE.has(record.state));
     for (const record of this.records.values()) {
       record.channelAbort?.abort();
+      if (record.direct !== undefined) {
+        cleanupDirect(record.direct);
+      }
       this.stopChannelLife(record);
     }
     if (this.channelRuns.size > 0) {
@@ -760,6 +793,19 @@ export class Engine {
     }
     record.state = "accepted";
     if (record.delivery === "channel") {
+      if (accept.localDirectCopy !== undefined) {
+        const direct = createSenderDirectState(
+          accept.localDirectCopy.socketPath,
+          new Uint8Array(accept.localDirectCopy.token),
+        );
+        if (direct !== undefined) {
+          record.direct = direct;
+          record.acceptKey = new Uint8Array(accept.key);
+          this.emit("accepted", record);
+          this.startDirectSend(record);
+          return undefined;
+        }
+      }
       const senderKey = record.senderKey;
       let secret: Uint8Array;
       try {
@@ -1306,6 +1352,263 @@ export class Engine {
     record.reason = reason;
   }
 
+  // -- direct copy --------------------------------------------------------
+
+  private startDirectRecv(record: Record): void {
+    const direct = record.direct;
+    const part = record.part;
+    if (direct === undefined || part === undefined || record.offer === undefined) {
+      return;
+    }
+    this.startChannelLife(record);
+    const signal = AbortSignal.any([direct.abort.signal, this.waitSignal]);
+    const run = this.spawn(async () => {
+      const outcome = await runDirectReceiver({
+        offerId: record.offerId,
+        offer: record.offer!,
+        size: record.size,
+        sha256: record.sha256,
+        direct,
+        signal,
+        now: () => this.now(),
+        verified: () => part.verified,
+        writeAt: (offset, data) => {
+          part.writeAt(offset, data);
+        },
+        finish: () => part.finish(record.sha256),
+        report: (kind) => {
+          record.securityReport = this.host.securityEvent(
+            kind === "token_rejected"
+              ? AuditEventKind.FILE_TOKEN_REJECTED
+              : AuditEventKind.FILE_CONTENT_MISMATCH,
+            "",
+            record.offerId,
+          );
+        },
+        reportProgress: async (offset) => {
+          const local = this.host.local();
+          if (local === undefined) {
+            throw new ConnectError("the agent is not registered", ConnectCode.Unavailable);
+          }
+          await local.reportFileProgress(
+            {
+              agentId: this.host.agentId(),
+              offerId: record.offerId,
+              verifiedOffset: BigInt(offset),
+            },
+            { signal: this.waitSignal },
+          );
+        },
+        claimDirect: () => this.claimDirectPath(record),
+        onTransferring: () => {
+          if (record.state === "accepted") {
+            record.state = "transferring";
+          }
+        },
+        onProgress: (verifiedBytes) => {
+          this.markChannelProgress(record);
+          if (!TERMINAL.has(record.state)) {
+            record.bytes = verifiedBytes;
+          }
+        },
+      });
+      await this.finishDirectRecv(record, outcome);
+    });
+    this.channelRuns.add(run);
+    void run.finally(() => this.channelRuns.delete(run));
+  }
+
+  private startDirectSend(record: Record): void {
+    const direct = record.direct;
+    const source = record.source;
+    if (direct === undefined || source === undefined) {
+      return;
+    }
+    this.startChannelLife(record);
+    const signal = AbortSignal.any([direct.abort.signal, this.waitSignal]);
+    const run = this.spawn(async () => {
+      let outcome: DirectSendOutcome;
+      if (direct.token.length !== 32 || direct.socketPath === "") {
+        outcome = { state: "fallback" };
+      } else {
+        outcome = await runDirectSender({
+          offerId: record.offerId,
+          size: record.size,
+          direct,
+          source,
+          signal,
+          onTransferring: () => {
+            if (record.state === "accepted") {
+              record.state = "transferring";
+            }
+          },
+          onProgress: (acknowledged) => {
+            if (acknowledged >= record.size) {
+              direct.full = true;
+              record.resumeTimer?.cancel();
+              record.resumeTimer = undefined;
+            } else {
+              this.markChannelProgress(record);
+            }
+            if (!TERMINAL.has(record.state)) {
+              record.bytes = Math.min(acknowledged, record.size);
+            }
+          },
+        });
+      }
+      await this.finishDirectSend(record, outcome);
+    });
+    this.channelRuns.add(run);
+    void run.finally(() => this.channelRuns.delete(run));
+  }
+
+  private async finishDirectRecv(record: Record, outcome: DirectRecvOutcome): Promise<void> {
+    if (TERMINAL.has(record.state) || record.direct?.claimed === "sealed") {
+      return;
+    }
+    switch (outcome.state) {
+      case "completed":
+        this.completeDirectRecv(record, outcome.localPath);
+        this.finishRecord(record);
+        return;
+      case "failed": {
+        const report = record.securityReport;
+        record.securityReport = undefined;
+        await this.failIncoming(record, outcome.reason, undefined, outcome.security);
+        await report;
+        if (outcome.silent !== true) {
+          void this.tellResult(record, "failed", outcome.reason, outcome.security);
+        }
+        return;
+      }
+      case "cancelled":
+        this.endLocal(record, "cancelled", "cancelled");
+        this.emit("cancelled", record);
+        return;
+      case "expired":
+        this.endLocal(record, "expired", "expired");
+        this.emit("expired", record);
+        return;
+      case "stopped":
+        if (!TERMINAL.has(record.state)) {
+          this.endLocal(record, "cancelled", "cancelled");
+          this.emit("cancelled", record);
+        }
+        return;
+    }
+  }
+
+  private completeDirectRecv(record: Record, localPath: string): void {
+    if (TERMINAL.has(record.state)) {
+      return;
+    }
+    record.part = undefined;
+    record.directory?.close();
+    record.directory = undefined;
+    this.stopChannelLife(record);
+    record.senderKey = undefined;
+    record.receiverKey = undefined;
+    record.state = "completed";
+    record.bytes = record.size;
+    record.localPath = localPath;
+    record.completed = { outcome: "completed", reason: "", security: false };
+    this.emit("received", record);
+    void this.tellResult(record, "completed", "", false);
+  }
+
+  private async finishDirectSend(record: Record, outcome: DirectSendOutcome): Promise<void> {
+    if (outcome.state === "fallback") {
+      if (record.direct !== undefined) {
+        cleanupDirect(record.direct);
+        record.direct = undefined;
+      }
+      if (this.closedOrClosing()) {
+        if (!TERMINAL.has(record.state)) {
+          this.endLocal(record, "cancelled", "cancelled");
+          this.emit("cancelled", record);
+        }
+        return;
+      }
+      if (TERMINAL.has(record.state)) {
+        return;
+      }
+      const senderKey = record.senderKey;
+      const acceptKey = record.acceptKey;
+      record.acceptKey = undefined;
+      let secret: Uint8Array;
+      try {
+        if (senderKey === undefined || acceptKey === undefined) {
+          throw new Error("the sender has no key pair");
+        }
+        secret = agreeSecret(senderKey.privateKey, acceptKey);
+      } catch {
+        this.failOutgoing(record, "protocol_error");
+        void this.tellResult(record, "failed", "protocol_error", false);
+        return;
+      }
+      this.startChannelSend(record, secret);
+      return;
+    }
+    if (TERMINAL.has(record.state)) {
+      return;
+    }
+    switch (outcome.state) {
+      case "completed":
+        this.finishRecord(record);
+        record.state = "completed";
+        record.bytes = outcome.bytes;
+        this.emit("completed", record);
+        return;
+      case "failed":
+        this.failOutgoing(record, outcome.reason);
+        return;
+      case "cancelled":
+        this.endLocal(record, "cancelled", "cancelled");
+        this.emit("cancelled", record);
+        return;
+      case "expired":
+        this.endLocal(record, "expired", "expired");
+        this.emit("expired", record);
+        return;
+    }
+  }
+
+  private claimDirectPath(record: Record): boolean {
+    const direct = record.direct;
+    if (direct === undefined) {
+      return true;
+    }
+    if (direct.claimed !== undefined && direct.claimed !== "direct") {
+      return false;
+    }
+    direct.claimed = "direct";
+    closeDirectListener(direct);
+    record.channelAbort?.abort();
+    if (record.state === "accepted") {
+      record.state = "transferring";
+    }
+    return true;
+  }
+
+  private claimSealedPath(record: Record): boolean {
+    const direct = record.direct;
+    if (direct !== undefined) {
+      if (direct.claimed === "direct") {
+        return false;
+      }
+      if (direct.claimed === undefined) {
+        direct.claimed = "sealed";
+        direct.abort.abort();
+        closeDirectListener(direct);
+        closeDirectConnection(direct);
+      }
+    }
+    if (record.state === "accepted") {
+      record.state = "transferring";
+    }
+    return true;
+  }
+
   // -- channel transfers --------------------------------------------------
 
   private startChannelSend(record: Record, secret: Uint8Array): void {
@@ -1435,6 +1738,7 @@ export class Engine {
             record.offerId,
           );
         },
+        claimSealed: () => this.claimSealedPath(record),
         onTransferring: () => {
           if (record.state === "accepted") {
             record.state = "transferring";
@@ -1469,6 +1773,7 @@ export class Engine {
         return;
       }
       record.channelAbort?.abort();
+      record.direct?.abort.abort();
       this.channelLost(record);
     });
   }
@@ -1488,6 +1793,7 @@ export class Engine {
         return;
       }
       record.channelAbort?.abort();
+      record.direct?.abort.abort();
       if (record.state === "accepted") {
         // A token nobody presented, or a channel sender with no Ready.
         record.reason = "expired";
@@ -1568,6 +1874,9 @@ export class Engine {
   }
 
   private async finishChannelRecv(record: Record, outcome: ChannelOutcome): Promise<void> {
+    if (record.direct?.claimed === "direct") {
+      return;
+    }
     if (outcome.state === "completed") {
       this.completeChannelRecv(record, outcome.localPath);
       this.finishRecord(record);
@@ -1610,6 +1919,11 @@ export class Engine {
   private finishRecord(record: Record): void {
     record.channelAbort?.abort();
     record.channelAbort = undefined;
+    if (record.direct !== undefined) {
+      cleanupDirect(record.direct);
+      record.direct = undefined;
+    }
+    record.acceptKey = undefined;
     this.stopChannelLife(record);
     record.senderKey = undefined;
     record.receiverKey = undefined;

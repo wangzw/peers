@@ -23,7 +23,9 @@ import { promisify } from "node:util";
 
 import {
   AuditEventKind,
+  DirectCopySourceSchema,
   FileOfferSchema,
+  type DirectCopySource,
   type FileOffer,
 } from "../gen/pkg/peers/localpb/local_pb.js";
 import { nativeFileFunctions, type FileFunctions } from "../native.js";
@@ -133,9 +135,10 @@ export class Source {
   private readonly pathType: string;
   private size: number;
   private readonly note: string;
-  private readonly mode: number;
-  private readonly uid: number;
-  private readonly ownerName: string;
+  private mode: number;
+  private uid: number;
+  private gid: number;
+  private ownerName: string;
   private modified: string;
   private dev: bigint;
   private ino: bigint;
@@ -163,6 +166,7 @@ export class Source {
       note: string;
       mode: number;
       uid: number;
+      gid: number;
       ownerName: string;
     },
     identity: { dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint; ctimeNs: bigint },
@@ -178,6 +182,7 @@ export class Source {
     this.note = fields.note;
     this.mode = fields.mode;
     this.uid = fields.uid;
+    this.gid = fields.gid;
     this.ownerName = fields.ownerName;
     this.modified = rfc3339(identity.mtimeNs);
     this.dev = identity.dev;
@@ -218,6 +223,12 @@ export class Source {
     this.ino = status.ino;
     this.sizeBig = status.size;
     this.size = Number(status.size);
+    this.mode = Number(status.mode & 0o7777n);
+    this.uid = Number(status.uid);
+    this.gid = Number(status.gid);
+    this.ownerName = ownerWithin(
+      replaceInvalid(this.files.getpwuidName(this.uid)),
+    );
     this.mtimeNs = status.mtimeNs;
     this.ctimeNs = status.ctimeNs;
     this.modified = rfc3339(status.mtimeNs);
@@ -275,6 +286,34 @@ export class Source {
       note: this.note,
       mediaType: mediaTypeOf(this.name),
     });
+  }
+
+  /**
+   * Returns the sender's direct-copy source message and its read-only
+   * descriptor for SCM_RIGHTS.
+   */
+  directSource(offerId: string, token: Uint8Array): { message: DirectCopySource; fd: number } {
+    const second = 1_000_000_000n;
+    const message = create(DirectCopySourceSchema, {
+      offerId,
+      token: new Uint8Array(token),
+      size: BigInt(this.size),
+      sha256: this.digest,
+      blockSha256: this.blockHashes.map((hash) => Buffer.from(hash, "hex")),
+      stat: {
+        dev: this.dev,
+        ino: this.ino,
+        size: this.sizeBig,
+        mode: this.mode,
+        uid: this.uid,
+        gid: this.gid,
+        mtimeSec: this.mtimeNs / second,
+        mtimeNsec: Number(this.mtimeNs % second),
+        ctimeSec: this.ctimeNs / second,
+        ctimeNsec: Number(this.ctimeNs % second),
+      },
+    });
+    return { message, fd: this.fd };
   }
 
   /** Throws `SourceChangedError` when the file's identity or times differ from those hashing recorded. */
@@ -462,6 +501,7 @@ export function openSource(policy: Policy, request: SourceRequest): Source {
         note: request.note,
         mode: Number(status.mode & 0o7777n),
         uid: Number(status.uid),
+        gid: Number(status.gid),
         ownerName,
       },
       {

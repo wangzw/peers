@@ -40,7 +40,9 @@ import {
   DisconnectResponseSchema,
   ErrorCode,
   ErrorDetailSchema,
+  FileAcceptSchema,
   FileEventResponseSchema,
+  FileMessageSchema,
   FilePolicySchema,
   GetConfigResponseSchema,
   HelloResponseSchema,
@@ -50,6 +52,7 @@ import {
   ListBrokersResponseSchema,
   ListTopicsResponseSchema,
   Local,
+  ReportFileProgressResponseSchema,
   SendResponseSchema,
   SetConfigResponseSchema,
   StatusResponseSchema,
@@ -72,6 +75,7 @@ import {
   type ListBrokersRequest,
   type ListTopicsRequest,
   type NotRegisteredReason,
+  type ReportFileProgressRequest,
   type SendRequest,
   type SetConfigRequest,
   type StatusRequest,
@@ -191,6 +195,8 @@ export interface Handlers {
   getFilePolicy?: Handler<FilePolicyRequest, typeof FilePolicySchema>;
   /** Answers ReportFileEvent. */
   reportFileEvent?: Handler<FileEventRequest, typeof FileEventResponseSchema>;
+  /** Answers ReportFileProgress. */
+  reportFileProgress?: Handler<ReportFileProgressRequest, typeof ReportFileProgressResponseSchema>;
   /**
    * Serves Audit, writing the events the test wants. The server ends the stream
    * when the iterable ends.
@@ -352,7 +358,7 @@ export class FakeBroker {
    * and `sender_allowed` set, and answers `not_found` when no agent has it.
    * A text send is answered by the previous handler, or with success.
    */
-  relayFiles(): void {
+  relayFiles(options: { keepDirectCopy?: boolean } = {}): void {
     const previous = this.handlers.send;
     this.handlers.send = async (request) => {
       if (request.file === undefined) {
@@ -413,13 +419,32 @@ export class FakeBroker {
       }
       this.deliverySeq += 1;
       const deliveryId = BigInt(this.deliverySeq);
+      // A local direct-copy block is local-only; this fake Broker stands in for
+      // one whose parties are ineligible unless a test asks to keep it.
+      let deliveredFile = request.file;
+      if (
+        options.keepDirectCopy !== true &&
+        deliveredFile.kind.case === "accept" &&
+        deliveredFile.kind.value.localDirectCopy !== undefined
+      ) {
+        deliveredFile = create(FileMessageSchema, {
+          offerId: deliveredFile.offerId,
+          kind: {
+            case: "accept",
+            value: create(FileAcceptSchema, {
+              token: deliveredFile.kind.value.token,
+              key: deliveredFile.kind.value.key,
+            }),
+          },
+        });
+      }
       await target.deliver({
         deliveryId,
         messageId: request.messageId === "" ? randomUUID() : request.messageId,
         sender: sender?.displayAddress ?? "",
         text: "",
         timeLimitMs: 30_000,
-        file: request.file,
+        file: deliveredFile,
         senderUniqueAddress: senderAddress,
         senderAllowed: kind === "offer",
       });
@@ -542,6 +567,13 @@ export class FakeBroker {
         this.answer<typeof FileEventResponseSchema>(
           "ReportFileEvent",
           "reportFileEvent",
+          request,
+          context,
+        ),
+      reportFileProgress: (request, context) =>
+        this.answer<typeof ReportFileProgressResponseSchema>(
+          "ReportFileProgress",
+          "reportFileProgress",
           request,
           context,
         ),

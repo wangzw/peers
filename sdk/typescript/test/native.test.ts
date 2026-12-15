@@ -23,9 +23,11 @@ import {
   accountLockHeld,
   connectChecked,
   descriptorCloseOnExec,
+  directFunctions,
   fileFunctions,
   loadNative,
   nativeFileFunctions,
+  type DirectAddon,
   type FileFunctions,
   type NativeAddon,
 } from "../src/native.js";
@@ -676,4 +678,106 @@ it("returns the file functions of a complete addon and undefined for an incomple
     expect(fileFunctions(partial)).toBeUndefined();
   }
   expect(fileFunctions({})).toBeUndefined();
+});
+
+it("returns the direct-copy functions of a complete addon and wraps their callbacks", async () => {
+  const connection = { fd: 7, uid: 1000 };
+  const frame = { data: Buffer.from([1, 2]), fd: -1 };
+  const calls: string[] = [];
+  const complete: DirectAddon = {
+    directListen(path) {
+      calls.push(`listen:${path}`);
+      return 11;
+    },
+    directClose(fd) {
+      calls.push(`close:${fd}`);
+    },
+    directAccept(_listenFd, _timeoutMs, callback) {
+      calls.push("accept");
+      callback(null, connection);
+    },
+    directConnect(path, _timeoutMs, callback) {
+      calls.push(`connect:${path}`);
+      callback(null, connection);
+    },
+    directSendFrame(fd, data, passFd, _timeoutMs, callback) {
+      calls.push(`send:${fd}:${data.length}:${passFd}`);
+      callback(null);
+    },
+    directRecvFrame(fd, _timeoutMs, callback) {
+      calls.push(`recv:${fd}`);
+      callback(null, frame);
+    },
+    directIsReadOnly(fd) {
+      calls.push(`readonly:${fd}`);
+      return true;
+    },
+  };
+  const direct = directFunctions(complete);
+  expect(direct).toBeDefined();
+  expect(direct!.listen("/tmp/s")).toBe(11);
+  direct!.close(11);
+  await expect(direct!.accept(11, 5)).resolves.toEqual(connection);
+  await expect(direct!.connect("/tmp/s", 5)).resolves.toEqual(connection);
+  await direct!.sendFrame(7, new Uint8Array([1, 2, 3]), -1, 5);
+  await expect(direct!.recvFrame(7, 5)).resolves.toEqual(frame);
+  expect(direct!.isReadOnly(7)).toBe(true);
+  expect(calls).toEqual([
+    "listen:/tmp/s",
+    "close:11",
+    "accept",
+    "connect:/tmp/s",
+    "send:7:3:-1",
+    "recv:7",
+    "readonly:7",
+  ]);
+
+  const timeout = directFunctions({
+    ...complete,
+    directAccept(_listenFd, _timeoutMs, callback) {
+      callback(Object.assign(new Error("timed out"), { code: "ETIMEDOUT" }));
+    },
+    directRecvFrame(_fd, _timeoutMs, callback) {
+      callback(Object.assign(new Error("timed out"), { code: "ETIMEDOUT" }));
+    },
+  } as Partial<DirectAddon>);
+  await expect(timeout!.accept(11, 5)).resolves.toBeNull();
+  await expect(timeout!.recvFrame(7, 5)).resolves.toBeNull();
+
+  const failing = directFunctions({
+    ...complete,
+    directAccept(_listenFd, _timeoutMs, callback) {
+      callback(Object.assign(new Error("closed"), { code: "ECANCELED" }));
+    },
+    directConnect(_path, _timeoutMs, callback) {
+      callback(Object.assign(new Error("refused"), { code: "ECONNREFUSED" }));
+    },
+    directSendFrame(_fd, _data, _passFd, _timeoutMs, callback) {
+      callback(Object.assign(new Error("closed"), { code: "EPIPE" }));
+    },
+    directRecvFrame(_fd, _timeoutMs, callback) {
+      callback(null);
+    },
+  } as Partial<DirectAddon>);
+  await expect(failing!.accept(11, 5)).rejects.toMatchObject({ code: "ECANCELED" });
+  await expect(failing!.connect("/tmp/s", 5)).rejects.toMatchObject({ code: "ECONNREFUSED" });
+  await expect(failing!.sendFrame(7, new Uint8Array([1]), -1, 5)).rejects.toMatchObject({
+    code: "EPIPE",
+  });
+  await expect(failing!.recvFrame(7, 5)).resolves.toBeNull();
+
+  const noConnection = directFunctions({
+    ...complete,
+    directConnect(_path, _timeoutMs, callback) {
+      callback(null);
+    },
+  } as Partial<DirectAddon>);
+  await expect(noConnection!.connect("/tmp/s", 5)).rejects.toThrow(/no connection/);
+
+  for (const key of Object.keys(complete)) {
+    const partial: Partial<DirectAddon> = { ...complete };
+    delete partial[key as keyof DirectAddon];
+    expect(directFunctions(partial)).toBeUndefined();
+  }
+  expect(directFunctions({})).toBeUndefined();
 });

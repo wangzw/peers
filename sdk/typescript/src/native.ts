@@ -120,6 +120,149 @@ export interface NativeAddon {
   descriptorCloseOnExec(fd: number): boolean;
 }
 
+/** One connected direct-copy socket and the uid of its server process. */
+export interface DirectConnection {
+  /** The connected socket's descriptor, close-on-exec. */
+  readonly fd: number;
+  /** The uid of the process at the other end of the socket. */
+  readonly uid: number;
+}
+
+/** One received direct-copy frame and its optional SCM_RIGHTS descriptor. */
+export interface DirectFrame {
+  /** The frame's bytes. */
+  readonly data: Buffer;
+  /** The one received descriptor, or -1 when the frame carried none. */
+  readonly fd: number;
+}
+
+/** The direct-copy socket functions the addon exports, callback style. */
+export interface DirectAddon {
+  directListen(path: string): number;
+  directClose(fd: number): void;
+  directAccept(
+    listenFd: number,
+    timeoutMs: number,
+    callback: (error: Error | null | undefined, connection?: DirectConnection) => void,
+  ): void;
+  directConnect(
+    path: string,
+    timeoutMs: number,
+    callback: (error: Error | null | undefined, connection?: DirectConnection) => void,
+  ): void;
+  directSendFrame(
+    fd: number,
+    data: Uint8Array,
+    passFd: number,
+    timeoutMs: number,
+    callback: (error: Error | null | undefined) => void,
+  ): void;
+  directRecvFrame(
+    fd: number,
+    timeoutMs: number,
+    callback: (error: Error | null | undefined, frame?: DirectFrame) => void,
+  ): void;
+  directIsReadOnly(fd: number): boolean;
+}
+
+/** The promise-based direct-copy socket functions the engine uses. */
+export interface DirectFunctions {
+  /** Binds and listens on a private Unix socket path, returning its descriptor. */
+  listen(path: string): number;
+  /** Closes a direct socket descriptor and cancels operations using it. */
+  close(fd: number): void;
+  /** Accepts a connection; resolves null on timeout. */
+  accept(listenFd: number, timeoutMs: number): Promise<DirectConnection | null>;
+  /** Connects to a Unix socket path and returns its descriptor and peer uid. */
+  connect(path: string, timeoutMs: number): Promise<DirectConnection>;
+  /** Sends one frame, attaching `passFd` as SCM_RIGHTS when non-negative. */
+  sendFrame(fd: number, data: Uint8Array, passFd: number, timeoutMs: number): Promise<void>;
+  /** Receives one frame; resolves null on timeout. */
+  recvFrame(fd: number, timeoutMs: number): Promise<DirectFrame | null>;
+  /** Reports whether a received descriptor is read-only. */
+  isReadOnly(fd: number): boolean;
+}
+
+function errnoCode(error: unknown): string | undefined {
+  return (error as { code?: string }).code;
+}
+
+/**
+ * Returns the direct-copy socket functions when `addon` has all of them, as an
+ * addon built by an earlier release does not.
+ */
+export function directFunctions(addon: Partial<DirectAddon>): DirectFunctions | undefined {
+  const names = [
+    "directListen",
+    "directClose",
+    "directAccept",
+    "directConnect",
+    "directSendFrame",
+    "directRecvFrame",
+    "directIsReadOnly",
+  ] as const;
+  for (const name of names) {
+    if (typeof addon[name] !== "function") {
+      return undefined;
+    }
+  }
+  const raw = addon as DirectAddon;
+  const callAccept = <T>(
+    start: (callback: (error: Error | null | undefined, value?: T) => void) => void,
+    timeoutIsNull: boolean,
+  ): Promise<T | null> =>
+    new Promise<T | null>((resolve, reject) => {
+      start((error, value) => {
+        if (error) {
+          if (timeoutIsNull && errnoCode(error) === "ETIMEDOUT") {
+            resolve(null);
+          } else {
+            reject(error);
+          }
+        } else {
+          resolve(value ?? null);
+        }
+      });
+    });
+  return {
+    listen: (path) => raw.directListen(path),
+    close: (fd) => raw.directClose(fd),
+    accept: (listenFd, timeoutMs) =>
+      callAccept<DirectConnection>(
+        (callback) => raw.directAccept(listenFd, timeoutMs, callback),
+        true,
+      ),
+    connect: (path, timeoutMs) =>
+      new Promise<DirectConnection>((resolve, reject) => {
+        raw.directConnect(path, timeoutMs, (error, connection) => {
+          if (error) {
+            reject(error);
+          } else if (connection === undefined) {
+            reject(new Error("@wangzw85/peers: the native addon returned no connection"));
+          } else {
+            resolve(connection);
+          }
+        });
+      }),
+    sendFrame: (fd, data, passFd, timeoutMs) =>
+      new Promise<void>((resolve, reject) => {
+        raw.directSendFrame(fd, data, passFd, timeoutMs, (error) => {
+          if (error) {
+            reject(error);
+          } else {
+            resolve();
+          }
+        });
+      }),
+    recvFrame: (fd, timeoutMs) =>
+      callAccept<DirectFrame>(
+        (callback) => raw.directRecvFrame(fd, timeoutMs, callback),
+        true,
+      ) as Promise<DirectFrame | null>,
+    isReadOnly: (fd) => raw.directIsReadOnly(fd),
+  };
+}
+
 /** The host facts `loadNative` refuses on and the loader it finds the addon with. */
 export interface LoadFacts {
   platform: string;
@@ -229,6 +372,27 @@ const addon = loadNative({
  * installation from this value.
  */
 export const nativeFileFunctions: FileFunctions | undefined = fileFunctions(addon);
+
+/**
+ * The loaded addon's direct-copy socket functions, or undefined when this
+ * installation's addon lacks them.
+ */
+export const nativeDirectFunctions: DirectFunctions | undefined = directFunctions(
+  addon as Partial<DirectAddon>,
+);
+
+/**
+ * Returns the loaded addon's direct-copy socket functions. It throws when the
+ * installation's addon lacks them.
+ */
+export function directIO(): DirectFunctions {
+  if (nativeDirectFunctions === undefined) {
+    throw new Error(
+      "@wangzw85/peers: the addon has no direct-copy socket functions; reinstall @wangzw85/peers",
+    );
+  }
+  return nativeDirectFunctions;
+}
 
 /**
  * Connects a Unix socket at `path` within `timeoutMs` and resolves with the

@@ -527,6 +527,11 @@ export interface ReceiverOptions {
   writeAt(offset: number, data: Uint8Array): void;
   finish(): string;
   report(kind: "token_rejected" | "content_mismatch"): void;
+  /**
+   * Claims the sealed path before Ready is sent; returning false aborts the
+   * attempt because the direct path already won.
+   */
+  claimSealed?(): boolean;
   onTransferring(): void;
   onProgress(verified: number): void;
   onCompleted(localPath: string): void;
@@ -619,6 +624,9 @@ async function receiveOnce(
       if (record.record.case === "start") {
         if (connection !== undefined) {
           return receiveFail(options, stream, connection, "protocol_error", false);
+        }
+        if (options.claimSealed !== undefined && !options.claimSealed()) {
+          return { state: "cancelled" };
         }
         const started = startSession(options, stream, record.record.value);
         if (started.outcome !== undefined || started.connection === undefined) {
