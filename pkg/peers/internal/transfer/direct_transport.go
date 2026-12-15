@@ -172,11 +172,17 @@ func recvHandoffGrant(conn *net.UnixConn) (*net.UnixConn, bool, error) {
 	oob := make([]byte, unix.CmsgSpace(16))
 	var frame []byte
 	gotFD := -1
+	granted := false
 	closeFD := func() {
 		if gotFD >= 0 {
+			granted = true
 			_ = unix.Close(gotFD)
 			gotFD = -1
 		}
+	}
+	fail := func(err error) (*net.UnixConn, bool, error) {
+		closeFD()
+		return nil, granted, err
 	}
 	frameComplete := func() (int, bool, error) {
 		if len(frame) < directTransportHeader {
@@ -200,8 +206,7 @@ func recvHandoffGrant(conn *net.UnixConn) (*net.UnixConn, bool, error) {
 		complete := false
 		total, complete, err = frameComplete()
 		if err != nil {
-			closeFD()
-			return nil, gotFD >= 0, err
+			return fail(err)
 		}
 		if complete {
 			break
@@ -215,24 +220,20 @@ func recvHandoffGrant(conn *net.UnixConn) (*net.UnixConn, bool, error) {
 			}
 			return true
 		}); err != nil {
-			closeFD()
-			return nil, gotFD >= 0, err
+			return fail(err)
 		}
 		if recvErr != nil {
-			closeFD()
-			return nil, gotFD >= 0, recvErr
+			return fail(recvErr)
 		}
 		if oobn > 0 {
 			msgs, merr := unix.ParseSocketControlMessage(oob[:oobn])
 			if merr != nil {
-				closeFD()
-				return nil, gotFD >= 0, merr
+				return fail(merr)
 			}
 			for i := range msgs {
 				fds, ferr := unix.ParseUnixRights(&msgs[i])
 				if ferr != nil {
-					closeFD()
-					return nil, gotFD >= 0, ferr
+					return fail(ferr)
 				}
 				for _, f := range fds {
 					if gotFD < 0 {
@@ -245,32 +246,27 @@ func recvHandoffGrant(conn *net.UnixConn) (*net.UnixConn, bool, error) {
 			}
 		}
 		if n == 0 {
-			closeFD()
-			return nil, false, io.EOF
+			return fail(io.EOF)
 		}
 		frame = append(frame, buf[:n]...)
 		if len(frame) > directTransportHeader+directTransportMaxFrame {
-			closeFD()
-			return nil, gotFD >= 0, errDirectFrame
+			return fail(errDirectFrame)
 		}
 	}
 	if gotFD < 0 {
 		return nil, false, errDirectHandoff
 	}
-	granted := true
+	granted = true
 	if _, _, err := frameComplete(); err != nil {
-		closeFD()
-		return nil, granted, err
+		return fail(err)
 	}
 	if total > len(frame) {
-		closeFD()
-		return nil, granted, errDirectFrame
+		return fail(errDirectFrame)
 	}
 	body := frame[directTransportHeader:total]
 	grant := &localpb.DirectTransferGrant{}
 	if err := proto.Unmarshal(body, grant); err != nil || !grant.GetReady() {
-		closeFD()
-		return nil, granted, errDirectHandoff
+		return fail(errDirectHandoff)
 	}
 	f := os.NewFile(uintptr(gotFD), "peers-direct-transport")
 	gotFD = -1

@@ -90,6 +90,7 @@ type handoffServer struct {
 	sendGrant    func(*net.UnixConn, int) error
 	stop         chan struct{}
 	stopOnce     sync.Once
+	closeListen  sync.Once
 
 	auditMu   sync.Mutex
 	lastAudit map[uint64]time.Time
@@ -353,6 +354,61 @@ func (h *handoffServer) stopServe() {
 	})
 }
 
+func (h *handoffServer) closeHandoffListener() {
+	h.closeListen.Do(func() {
+		h.mu.Lock()
+		ln, sock := h.ln, h.sock
+		h.mu.Unlock()
+		if sock != nil {
+			_ = sock.Close(true)
+		} else if ln != nil {
+			_ = ln.Close()
+		}
+	})
+}
+
+func (h *handoffServer) setSendGrant(fn func(*net.UnixConn, int) error) {
+	h.mu.Lock()
+	h.sendGrant = fn
+	h.mu.Unlock()
+}
+
+func (h *handoffServer) grantSender() func(*net.UnixConn, int) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.sendGrant == nil {
+		return sendHandoffGrant
+	}
+	return h.sendGrant
+}
+
+func (h *handoffServer) setMaxConns(n int) {
+	h.mu.Lock()
+	h.maxConns = n
+	h.mu.Unlock()
+}
+
+func (h *handoffServer) setMaxPerUID(n int) {
+	h.mu.Lock()
+	h.maxPerUID = n
+	h.mu.Unlock()
+}
+
+func (h *handoffServer) setHelloTimeout(d time.Duration) {
+	h.mu.Lock()
+	h.helloTimeout = d
+	h.mu.Unlock()
+}
+
+func (h *handoffServer) helloTimeoutValue() time.Duration {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.helloTimeout <= 0 {
+		return handoffHelloReadTimeout
+	}
+	return h.helloTimeout
+}
+
 func (h *handoffServer) isStopped() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -364,6 +420,7 @@ func (h *handoffServer) disable() {
 	h.disabled = true
 	h.mu.Unlock()
 	h.stopServe()
+	h.closeHandoffListener()
 }
 
 func (h *handoffServer) overCapacity() bool {
@@ -583,11 +640,7 @@ func callerActorAccount(caller Caller) (string, string) {
 // handleConn authenticates one handoff connection and hands it to its session's
 // coordinator when valid.
 func (h *handoffServer) handleConn(conn *net.UnixConn, caller Caller) {
-	timeout := h.helloTimeout
-	if timeout <= 0 {
-		timeout = handoffHelloReadTimeout
-	}
-	_ = conn.SetReadDeadline(time.Now().Add(timeout))
+	_ = conn.SetReadDeadline(time.Now().Add(h.helloTimeoutValue()))
 	hello, err := readHandoffHello(conn)
 	_ = conn.SetReadDeadline(time.Time{})
 	if err != nil {
@@ -647,9 +700,7 @@ func (h *handoffServer) close() {
 	for _, c := range conns {
 		_ = c.Close()
 	}
-	if h.sock != nil {
-		_ = h.sock.Close(true)
-	}
+	h.closeHandoffListener()
 	h.wg.Wait()
 }
 

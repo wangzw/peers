@@ -161,7 +161,7 @@ export interface DirectAddon {
     fd: number,
     timeoutMs: number,
     maxFrame: number,
-    callback: (error: Error | null | undefined, frame?: DirectFrame) => void,
+    callback: (error: Error | null | undefined, frame?: DirectFrame, sawFd?: boolean) => void,
   ): void;
   directIsReadOnly(fd: number): boolean;
   /** Registers a descriptor the addon received, so its frame calls accept it. */
@@ -266,10 +266,33 @@ export function directFunctions(addon: Partial<DirectAddon>): DirectFunctions | 
         });
       }),
     recvFrame: (fd, timeoutMs, maxFrame) =>
-      callAccept<DirectFrame>(
-        (callback) => raw.directRecvFrame(fd, timeoutMs, maxFrame, callback),
-        true,
-      ) as Promise<DirectFrame | null>,
+      new Promise<DirectFrame | null>((resolve, reject) => {
+        raw.directRecvFrame(fd, timeoutMs, maxFrame, (error, frame, sawFd) => {
+          if (error === null || error === undefined) {
+            resolve(frame ?? null);
+            return;
+          }
+          if (errnoCode(error) === "ETIMEDOUT" && sawFd !== true) {
+            resolve(null);
+            return;
+          }
+          if (sawFd === true) {
+            const wrapped = new Error(error.message) as Error & {
+              code?: string;
+              fdSeen?: boolean;
+            };
+            wrapped.name = error.name;
+            const code = errnoCode(error);
+            if (code !== undefined) {
+              wrapped.code = code;
+            }
+            wrapped.fdSeen = true;
+            reject(wrapped);
+            return;
+          }
+          reject(error);
+        });
+      }),
     isReadOnly: (fd) => raw.directIsReadOnly(fd),
   };
   if (typeof raw.directRegisterFd === "function") {

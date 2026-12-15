@@ -20,6 +20,7 @@ import socket
 import stat
 import struct
 from array import array
+from collections.abc import Callable
 from typing import Any, cast
 
 from grpclib.const import Status
@@ -46,6 +47,14 @@ class HandshakeError(Exception):
 
 class FrameError(Exception):
     """A direct-copy socket frame that does not decode or is out of bounds."""
+
+
+class HandoffGrantError(FrameError):
+    """A handoff grant frame that failed after a descriptor was received."""
+
+    def __init__(self, message: str, *, fd_seen: bool = False) -> None:
+        super().__init__(message)
+        self.fd_seen = fd_seen
 
 
 # -- framed direct-copy messages ---------------------------------------------
@@ -246,6 +255,7 @@ async def send_handoff_hello(
 
 async def recv_handoff_grant(
     sock: socket.socket,
+    on_fd: Callable[[], None] | None = None,
 ) -> tuple[local_pb2.DirectTransferGrant, int]:
     """Read the Broker's framed ``DirectTransferGrant`` and its socketpair fd.
 
@@ -276,6 +286,8 @@ async def recv_handoff_grant(
                 for received_fd in received:
                     if fd < 0:
                         fd = received_fd
+                        if on_fd is not None:
+                            on_fd()
                     else:
                         os.close(received_fd)
             if not chunk:
@@ -283,7 +295,7 @@ async def recv_handoff_grant(
             if len(data) < _HEADER_BYTES:
                 continue
             length = int.from_bytes(data[:_HEADER_BYTES], "big")
-            if length > _HANDOFF_MAX_FRAME_BYTES:
+            if length == 0 or length > _HANDOFF_MAX_FRAME_BYTES:
                 raise FrameError("the direct-transfer grant is out of bounds")
             total = _HEADER_BYTES + length
             if len(data) < total:
@@ -301,9 +313,14 @@ async def recv_handoff_grant(
                     f"the direct-transfer grant does not decode: {exc}"
                 ) from exc
             return grant, fd
-    except BaseException:
+    except BaseException as exc:
+        seen = fd >= 0
         if fd >= 0:
             os.close(fd)
+        if isinstance(exc, asyncio.CancelledError):
+            raise
+        if seen and not isinstance(exc, HandoffGrantError):
+            raise HandoffGrantError(str(exc), fd_seen=True) from exc
         raise
 
 

@@ -19,7 +19,15 @@ import { nativeDirectFunctions, type DirectFunctions } from "../../src/native.js
 import { ErrorStatus, socketDir, type TransferHandler } from "../../src/testing.js";
 
 /** One direct handoff grant the fake Broker answers with. */
-export type GrantMode = "ready" | "not-ready" | "none" | "no-fd";
+export type GrantMode =
+  | "ready"
+  | "not-ready"
+  | "none"
+  | "no-fd"
+  | "bad-header"
+  | "bad-body"
+  | "truncated"
+  | "partial";
 
 export type Role = "sender" | "receiver";
 
@@ -132,6 +140,7 @@ export async function connectedPair(
 export class HandoffListener {
   private readonly io: DirectFunctions;
   private readonly listenerFd: number;
+  private readonly heldFds: number[] = [];
   private readonly sessions = new Map<string, { session: DirectSession; grantFd: number }>();
   private closed = false;
   readonly hellos: DirectTransferHello[] = [];
@@ -166,6 +175,7 @@ export class HandoffListener {
 
   private async handle(fd: number): Promise<void> {
     let entry: { session: DirectSession; grantFd: number } | undefined;
+    let keepOpen = false;
     try {
       const frame = await this.io.recvFrame(fd, 2_000, 4096);
       if (frame === null || frame.fd >= 0) {
@@ -216,17 +226,37 @@ export class HandoffListener {
           await this.io.sendFrame(fd, lengthPrefixed(body), entry.grantFd, 2_000);
           return;
         }
+        case "bad-header": {
+          await this.io.sendFrame(fd, Buffer.from([0, 0, 0, 0]), entry.grantFd, 2_000);
+          return;
+        }
+        case "bad-body": {
+          await this.io.sendFrame(fd, Buffer.from([0, 0, 0, 1, 0xff]), entry.grantFd, 2_000);
+          return;
+        }
+        case "truncated": {
+          await this.io.sendFrame(fd, Buffer.from([0, 0, 0, 5, 0xff]), entry.grantFd, 2_000);
+          return;
+        }
+        case "partial": {
+          await this.io.sendFrame(fd, Buffer.from([0, 0]), -1, 2_000);
+          this.heldFds.push(fd);
+          keepOpen = true;
+          return;
+        }
       }
     } catch {
       // An unfinished handshake closes its connection; the adapter falls back.
     } finally {
-      // The grant descriptor is a duplicate of the adapter's socket endpoint:
-      // native close shuts the endpoint down, so the fixture keeps its copy
-      // until DirectHandoffBroker.close closes all descriptors.
-      try {
-        this.io.close(fd);
-      } catch {
-        // The connection is already closed.
+      if (!keepOpen) {
+        // The grant descriptor is a duplicate of the adapter's socket endpoint:
+        // native close shuts the endpoint down, so the fixture keeps its copy
+        // until DirectHandoffBroker.close closes all descriptors.
+        try {
+          this.io.close(fd);
+        } catch {
+          // The connection is already closed.
+        }
       }
     }
   }
@@ -240,6 +270,13 @@ export class HandoffListener {
       this.io.close(this.listenerFd);
     } catch {
       // The listener is already closed.
+    }
+    for (const fd of this.heldFds.splice(0)) {
+      try {
+        this.io.close(fd);
+      } catch {
+        // The connection is already closed.
+      }
     }
   }
 }

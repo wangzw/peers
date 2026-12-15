@@ -518,7 +518,7 @@ func TestDirectTransportGrantLocalFailureRetriesWithoutWaiting(t *testing.T) {
 	started := time.Now()
 	_, _, content := p.startChannelTransfer(t)
 	p.awaitBoth(t)
-	if elapsed := time.Since(started); elapsed > 5*time.Second {
+	if elapsed := time.Since(started); elapsed > 2*time.Second {
 		t.Fatalf("the transfer took %s after a local grant failure, want an immediate retry without the fallback wait", elapsed)
 	}
 	got, err := os.ReadFile(p.bEng.Transfers().Incoming[0].LocalPath)
@@ -904,6 +904,31 @@ func sendGrantFrame(t *testing.T, conn *net.UnixConn, fd int, prefix int, body [
 	}
 }
 
+func sendRawBytesWithFD(t *testing.T, conn *net.UnixConn, data []byte, fd int) {
+	t.Helper()
+	raw, err := conn.SyscallConn()
+	if err != nil {
+		t.Fatalf("SyscallConn: %v", err)
+	}
+	var sendErr error
+	if err := raw.Write(func(s uintptr) bool {
+		_, e := unix.SendmsgN(int(s), data, unix.UnixRights(fd), nil, 0)
+		if e == unix.EAGAIN || e == unix.EWOULDBLOCK {
+			return false
+		}
+		if e != nil {
+			sendErr = e
+			return true
+		}
+		return true
+	}); err != nil {
+		t.Fatalf("sendmsg raw: %v", err)
+	}
+	if sendErr != nil {
+		t.Fatalf("sendmsg raw: %v", sendErr)
+	}
+}
+
 func TestRecvHandoffGrantFragmentedDelivery(t *testing.T) {
 	client, server := unixSocketPairForTest(t)
 	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM, 0)
@@ -915,8 +940,17 @@ func TestRecvHandoffGrantFragmentedDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal grant: %v", err)
 	}
+	frame := make([]byte, 4+len(body))
+	binary.BigEndian.PutUint32(frame[:4], uint32(len(body)))
+	copy(frame[4:], body)
 	go func() {
-		sendGrantFrame(t, server, fds[0], 2, body)
+		// The first recvmsg sees two header bytes with no descriptor; the
+		// descriptor travels with the rest of the frame in a later recvmsg.
+		if _, err := server.Write(frame[:2]); err != nil {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+		sendRawBytesWithFD(t, server, frame[2:], fds[0])
 		_ = unix.Close(fds[0])
 	}()
 	direct, granted, err := recvHandoffGrant(client)
@@ -932,6 +966,62 @@ func TestRecvHandoffGrantFragmentedDelivery(t *testing.T) {
 	}
 	_ = direct.Close()
 	_ = server.Close()
+}
+
+func TestRecvHandoffGrantMalformedAfterFDIsGranted(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		raw   []byte
+		close bool
+	}{
+		{"zero header", []byte{0, 0, 0, 0}, false},
+		{"overlong header", []byte{0, 0, 0x10, 0x01}, false},
+		{"truncated body", []byte{0, 0, 0, 5, 0xff}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, server := unixSocketPairForTest(t)
+			fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM, 0)
+			if err != nil {
+				t.Fatalf("socketpair: %v", err)
+			}
+			defer func() { _ = unix.Close(fds[1]) }()
+			go func() {
+				sendRawBytesWithFD(t, server, tc.raw, fds[0])
+				_ = unix.Close(fds[0])
+				if tc.close {
+					_ = server.Close()
+				}
+			}()
+			direct, granted, err := recvHandoffGrant(client)
+			if err == nil || !granted || direct != nil {
+				t.Fatalf("recvHandoffGrant = %v, %v, %v; want granted true with a local error", direct, granted, err)
+			}
+			_ = server.Close()
+		})
+	}
+}
+
+func TestRecvHandoffGrantTimeoutAfterFDIsGranted(t *testing.T) {
+	client, server := unixSocketPairForTest(t)
+	defer func() { _ = server.Close() }()
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM, 0)
+	if err != nil {
+		t.Fatalf("socketpair: %v", err)
+	}
+	defer func() { _ = unix.Close(fds[1]) }()
+	sendRawBytesWithFD(t, server, []byte{0, 0, 0, 100, 0x08}, fds[0])
+	_ = unix.Close(fds[0])
+	if err := client.SetDeadline(time.Now().Add(50 * time.Millisecond)); err != nil {
+		t.Fatalf("set deadline: %v", err)
+	}
+	started := time.Now()
+	direct, granted, err := recvHandoffGrant(client)
+	if err == nil || !granted || direct != nil {
+		t.Fatalf("recvHandoffGrant = %v, %v, %v; want granted true with a timeout error", direct, granted, err)
+	}
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("recvHandoffGrant waited %s, want the deadline bound", elapsed)
+	}
 }
 
 func TestRecvHandoffGrantLocalFailureAfterGrantIsGranted(t *testing.T) {

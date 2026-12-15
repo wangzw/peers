@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -626,9 +628,9 @@ func TestDirectHandoffPartialGrantFailureRetries(t *testing.T) {
 		senderStream, receiverStream := openDirectStreams(t, tb, a, b, offerID, true, true)
 		senderHandoff := recvTransferHandoff(t, senderStream)
 		receiverHandoff := recvTransferHandoff(t, receiverStream)
-		tb.b.handoff.sendGrant = func(*net.UnixConn, int) error {
+		tb.b.handoff.setSendGrant(func(*net.UnixConn, int) error {
 			return errors.New("injected first grant failure")
-		}
+		})
 		senderConn := connectHandoff(t, senderHandoff.GetEndpoint(), helloFor(senderHandoff))
 		defer func() { _ = senderConn.Close() }()
 		receiverConn := connectHandoff(t, receiverHandoff.GetEndpoint(), helloFor(receiverHandoff))
@@ -648,14 +650,14 @@ func TestDirectHandoffPartialGrantFailureRetries(t *testing.T) {
 		var calls atomic.Int32
 		secondStarted := make(chan struct{})
 		releaseSecond := make(chan struct{})
-		tb.b.handoff.sendGrant = func(conn *net.UnixConn, fd int) error {
+		tb.b.handoff.setSendGrant(func(conn *net.UnixConn, fd int) error {
 			if calls.Add(1) == 1 {
 				return original(conn, fd)
 			}
 			close(secondStarted)
 			<-releaseSecond
 			return errors.New("injected second grant failure")
-		}
+		})
 		senderConn := connectHandoff(t, senderHandoff.GetEndpoint(), helloFor(senderHandoff))
 		defer func() { _ = senderConn.Close() }()
 		receiverConn := connectHandoff(t, receiverHandoff.GetEndpoint(), helloFor(receiverHandoff))
@@ -787,7 +789,7 @@ func TestDirectHandoffExpiryDuringDelayedAuth(t *testing.T) {
 func TestDirectHandoffConnectionLimits(t *testing.T) {
 	t.Run("per uid limit", func(t *testing.T) {
 		tb := newTransferBroker(t)
-		tb.b.handoff.maxPerUID = 1
+		tb.b.handoff.setMaxPerUID(1)
 		a := registerAgentAs(t, tb, nil, "alice")
 		b := registerAgentAs(t, tb, nil, "bob")
 		const offerID = "11111111-2222-4333-8444-555555555725"
@@ -809,9 +811,9 @@ func TestDirectHandoffConnectionLimits(t *testing.T) {
 			t.Fatalf("dial second handoff connection: %v", err)
 		}
 		defer func() { _ = second.Close() }()
-		_ = second.SetReadDeadline(time.Now().Add(time.Second))
-		if _, err := second.Read(make([]byte, 1)); err == nil {
-			t.Fatal("the over-limit handoff connection stayed open")
+		expectPromptClose(t, second)
+		if conns, byUID := handoffTrackedCounts(tb); conns != 1 || byUID != 1 {
+			t.Fatalf("tracked handoff connections = %d (by uid %d), want 1/1", conns, byUID)
 		}
 		if events := auditsOf(tb.cfg, config.EventFileTransferRefused); len(events) != 0 {
 			t.Fatalf("over-limit connection wrote audits: %+v", events)
@@ -820,7 +822,7 @@ func TestDirectHandoffConnectionLimits(t *testing.T) {
 
 	t.Run("global limit", func(t *testing.T) {
 		tb := newTransferBroker(t)
-		tb.b.handoff.maxConns = 1
+		tb.b.handoff.setMaxConns(1)
 		a := registerAgentAs(t, tb, nil, "alice")
 		b := registerAgentAs(t, tb, nil, "bob")
 		const offerID = "11111111-2222-4333-8444-555555555726"
@@ -842,16 +844,16 @@ func TestDirectHandoffConnectionLimits(t *testing.T) {
 			t.Fatalf("dial second handoff connection: %v", err)
 		}
 		defer func() { _ = second.Close() }()
-		_ = second.SetReadDeadline(time.Now().Add(time.Second))
-		if _, err := second.Read(make([]byte, 1)); err == nil {
-			t.Fatal("the over-limit handoff connection stayed open")
+		expectPromptClose(t, second)
+		if conns, byUID := handoffTrackedCounts(tb); conns != 1 || byUID != 1 {
+			t.Fatalf("tracked handoff connections = %d (by uid %d), want 1/1", conns, byUID)
 		}
 	})
 }
 
 func TestDirectHandoffHelloDeadline(t *testing.T) {
 	tb := newTransferBroker(t)
-	tb.b.handoff.helloTimeout = 50 * time.Millisecond
+	tb.b.handoff.setHelloTimeout(50 * time.Millisecond)
 	a := registerAgentAs(t, tb, nil, "alice")
 	b := registerAgentAs(t, tb, nil, "bob")
 	const offerID = "11111111-2222-4333-8444-555555555727"
@@ -1063,26 +1065,100 @@ func TestHandoffServeDisablesAfterRepeatedAcceptErrors(t *testing.T) {
 	}
 }
 
+func TestHandoffDisableClosesListener(t *testing.T) {
+	tb := newTransferBroker(t)
+	path := filepath.Join(tb.cfg.Paths().RuntimeDir, handoffSocketName)
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("handoff listener path %s: %v", path, err)
+	}
+	tb.b.handoff.disable()
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("disabled handoff listener path %s still exists: %v", path, err)
+	}
+	type result struct {
+		conn *net.UnixConn
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		conn, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: path, Net: "unix"})
+		done <- result{conn, err}
+	}()
+	select {
+	case r := <-done:
+		if r.err == nil {
+			_ = r.conn.Close()
+			t.Fatal("dialing the disabled handoff listener succeeded")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("dialing the disabled handoff listener blocked")
+	}
+}
+
 func TestDirectTransportFlagClearedForFallback(t *testing.T) {
 	tb := newTransferBroker(t)
+	tb.cfg.setValue("files.resume_window", config.Value{Kind: config.KindDuration, Duration: 2 * time.Second})
 	a := registerAgentAs(t, tb, nil, "alice")
 	b := registerAgentAs(t, tb, nil, "bob")
 	const offerID = "11111111-2222-4333-8444-555555555733"
 	admitLocalPairSize(t, tb.b, a.id, b.id, a.uniqueAddress, b.uniqueAddress, offerID, 1000)
+	ctxSender, cancelSender := context.WithCancel(context.Background())
+	defer cancelSender()
+	ctxReceiver, cancelReceiver := context.WithCancel(context.Background())
+	defer cancelReceiver()
+	senderStream, err := tb.client.Transfer(ctxSender)
+	if err != nil {
+		t.Fatalf("sender Transfer: %v", err)
+	}
+	if err := senderStream.Send(transferOpenDirect(string(a.id), offerID, b.uniqueAddress)); err != nil {
+		t.Fatalf("send sender open: %v", err)
+	}
+	receiverStream, err := tb.client.Transfer(ctxReceiver)
+	if err != nil {
+		t.Fatalf("receiver Transfer: %v", err)
+	}
+	if err := receiverStream.Send(transferOpenDirect(string(b.id), offerID, a.uniqueAddress)); err != nil {
+		t.Fatalf("send receiver open: %v", err)
+	}
+	senderHandoff := recvTransferHandoff(t, senderStream)
+	receiverHandoff := recvTransferHandoff(t, receiverStream)
+	senderConn := connectHandoff(t, senderHandoff.GetEndpoint(), helloFor(senderHandoff))
+	defer func() { _ = senderConn.Close() }()
+	receiverConn := connectHandoff(t, receiverHandoff.GetEndpoint(), helloFor(receiverHandoff))
+	defer func() { _ = receiverConn.Close() }()
+	senderDirect := recvHandoffGrantTest(t, senderConn)
+	defer func() { _ = senderDirect.Close() }()
+	receiverDirect := recvHandoffGrantTest(t, receiverConn)
+	defer func() { _ = receiverDirect.Close() }()
 	outKey := offerKey{side: localOfferSide, sender: string(a.id), offerID: offerID, dir: outgoing}
-	inKey := offerKey{side: localOfferSide, sender: string(a.id), offerID: offerID, dir: incoming}
-	tb.b.offers.setDirectTransport(outKey, inKey, true)
+	waitFor(t, "the direct transport mark", func() bool {
+		tb.b.offers.mu.Lock()
+		defer tb.b.offers.mu.Unlock()
+		entry, ok := tb.b.offers.entries[outKey]
+		return ok && entry.directTransport
+	})
 	ctxB := agentCallerContext(t, tb, b.id)
 	if _, err := tb.b.ReportFileProgress(ctxB, &localpb.ReportFileProgressRequest{
 		AgentId: string(b.id), OfferId: offerID, VerifiedOffset: 1000,
 	}); err != nil {
-		t.Fatalf("ReportFileProgress while direct transport is marked: %v", err)
+		t.Fatalf("ReportFileProgress while direct transport is active: %v", err)
 	}
 	directDeadline, ok := tb.b.offers.deadlineOf(outKey)
 	if !ok {
 		t.Fatal("the direct entry has no deadline")
 	}
-	tb.b.offers.setDirectTransport(outKey, inKey, false)
+	cancelSender()
+	waitFor(t, "the direct transport mark cleared after the control stream ended", func() bool {
+		tb.b.offers.mu.Lock()
+		defer tb.b.offers.mu.Unlock()
+		entry, ok := tb.b.offers.entries[outKey]
+		return ok && !entry.directTransport
+	})
+	if _, err := tb.b.ReportFileProgress(ctxB, &localpb.ReportFileProgressRequest{
+		AgentId: string(b.id), OfferId: offerID, VerifiedOffset: 1000,
+	}); err == nil || errorDetailOf(t, err).GetCode() != localpb.ErrorCode_ERROR_CODE_REFUSED {
+		t.Fatalf("ReportFileProgress after direct control ended = %v, want refused", err)
+	}
 	fallbackDeadline, ok := tb.b.offers.deadlineOf(outKey)
 	if !ok {
 		t.Fatal("the cleared entry has no deadline")
@@ -1090,45 +1166,108 @@ func TestDirectTransportFlagClearedForFallback(t *testing.T) {
 	if !fallbackDeadline.Before(directDeadline) {
 		t.Fatalf("fallback deadline = %v, want before the direct-transfer deadline %v", fallbackDeadline, directDeadline)
 	}
-	if _, err := tb.b.ReportFileProgress(ctxB, &localpb.ReportFileProgressRequest{
-		AgentId: string(b.id), OfferId: offerID, VerifiedOffset: 1000,
-	}); err == nil || errorDetailOf(t, err).GetCode() != localpb.ErrorCode_ERROR_CODE_REFUSED {
-		t.Fatalf("ReportFileProgress after clearing direct transport = %v, want refused", err)
-	}
 }
 
 func TestDirectHandoffFallbackCancelRace(t *testing.T) {
 	tb := newTransferBroker(t)
 	a := registerAgentAs(t, tb, nil, "alice")
 	b := registerAgentAs(t, tb, nil, "bob")
-	const offerID = "11111111-2222-4333-8444-555555555734"
-	admitLocalPairSize(t, tb.b, a.id, b.id, a.uniqueAddress, b.uniqueAddress, offerID, 1000)
-	ctxSender, cancelSender := context.WithCancel(context.Background())
-	defer cancelSender()
-	ctxReceiver, cancelReceiver := context.WithCancel(context.Background())
-	defer cancelReceiver()
-	sender, err := tb.client.Transfer(ctxSender)
-	if err != nil {
-		t.Fatalf("sender Transfer: %v", err)
+	for i := 0; i < 8; i++ {
+		offerID := fmt.Sprintf("11111111-2222-4333-8444-%012d", 900+i)
+		admitLocalPairSize(t, tb.b, a.id, b.id, a.uniqueAddress, b.uniqueAddress, offerID, 1000)
+		ctxReceiver, cancelReceiver := context.WithCancel(context.Background())
+		receiver, err := tb.client.Transfer(ctxReceiver)
+		if err != nil {
+			cancelReceiver()
+			t.Fatalf("iteration %d receiver Transfer: %v", i, err)
+		}
+		if err := receiver.Send(transferOpen(string(b.id), offerID, a.uniqueAddress)); err != nil {
+			cancelReceiver()
+			t.Fatalf("iteration %d send receiver open: %v", i, err)
+		}
+		key := localJoinKey{offerID: offerID, dir: incoming}
+		waitFor(t, "the receiver stream published", func() bool {
+			tb.b.offers.transfers.mu.Lock()
+			defer tb.b.offers.transfers.mu.Unlock()
+			_, ok := tb.b.offers.transfers.locals[key]
+			return ok
+		})
+		ctxSender, cancelSender := context.WithCancel(context.Background())
+		sender, err := tb.client.Transfer(ctxSender)
+		if err != nil {
+			cancelSender()
+			cancelReceiver()
+			t.Fatalf("iteration %d sender Transfer: %v", i, err)
+		}
+		if err := sender.Send(transferOpenDirect(string(a.id), offerID, b.uniqueAddress)); err != nil {
+			cancelSender()
+			cancelReceiver()
+			t.Fatalf("iteration %d send sender open: %v", i, err)
+		}
+		senderEnd := startStreamEnd(sender)
+		receiverEnd := startStreamEnd(receiver)
+		go cancelSender()
+		timer := time.AfterFunc(100*time.Millisecond, cancelReceiver)
+		select {
+		case <-senderEnd:
+		case <-time.After(2 * time.Second):
+			timer.Stop()
+			cancelReceiver()
+			t.Fatalf("iteration %d sender stream did not end", i)
+		}
+		select {
+		case <-receiverEnd:
+		case <-time.After(2 * time.Second):
+			timer.Stop()
+			t.Fatalf("iteration %d receiver stream did not end", i)
+		}
+		timer.Stop()
+		cancelSender()
+		cancelReceiver()
 	}
-	if err := sender.Send(transferOpenDirect(string(a.id), offerID, b.uniqueAddress)); err != nil {
-		t.Fatalf("send sender open: %v", err)
+}
+
+func expectPromptClose(t *testing.T, conn *net.UnixConn) {
+	t.Helper()
+	if err := conn.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatalf("set read deadline: %v", err)
 	}
-	receiver, err := tb.client.Transfer(ctxReceiver)
-	if err != nil {
-		t.Fatalf("receiver Transfer: %v", err)
+	started := time.Now()
+	_, err := conn.Read(make([]byte, 1))
+	if err == nil {
+		t.Fatal("the over-limit handoff connection stayed open")
 	}
-	if err := receiver.Send(transferOpen(string(b.id), offerID, a.uniqueAddress)); err != nil {
-		t.Fatalf("send receiver open: %v", err)
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		t.Fatalf("the over-limit handoff connection timed out instead of closing promptly: %v", err)
 	}
-	if got := recvOpenedWithTimeout(t, receiver); got != localpb.TransferPath_TRANSFER_PATH_LOCAL {
-		t.Fatalf("receiver fallback path = %v, want local", got)
+	if elapsed := time.Since(started); elapsed > 500*time.Millisecond {
+		t.Fatalf("the over-limit handoff connection took %s to close, want promptly", elapsed)
 	}
-	if got := recvOpenedWithTimeout(t, sender); got != localpb.TransferPath_TRANSFER_PATH_LOCAL {
-		t.Fatalf("sender fallback path = %v, want local", got)
+}
+
+func handoffTrackedCounts(tb *testBroker) (int, int) {
+	tb.b.handoff.mu.Lock()
+	defer tb.b.handoff.mu.Unlock()
+	byUID := 0
+	for _, n := range tb.b.handoff.byUID {
+		byUID += n
 	}
-	cancelSender()
-	expectTransferStreamCode(t, receiver, codes.Unavailable)
+	return len(tb.b.handoff.conns), byUID
+}
+
+func startStreamEnd(stream localpb.Local_TransferClient) <-chan struct{} {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			_, err := stream.Recv()
+			if err != nil {
+				return
+			}
+		}
+	}()
+	return done
 }
 
 func waitFor(t *testing.T, what string, cond func() bool) {

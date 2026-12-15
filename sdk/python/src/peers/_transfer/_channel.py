@@ -478,7 +478,12 @@ async def _try_handoff(
         return None
     handoff_sock: socket.socket | None = None
     fd = -1
+    grant_fd_seen = False
     deadline = _engine._now() + HANDOFF_TIMEOUT
+
+    def mark_grant_fd() -> None:
+        nonlocal grant_fd_seen
+        grant_fd_seen = True
 
     async def step(awaitable: Awaitable[Any]) -> Any:
         remaining = deadline - _engine._now()
@@ -506,13 +511,33 @@ async def _try_handoff(
                 role=role,
             )
             await step(_direct.send_handoff_hello(handoff_sock, hello))
-            grant, fd = await step(_direct.recv_handoff_grant(handoff_sock))
+            grant, fd = await step(
+                _direct.recv_handoff_grant(handoff_sock, mark_grant_fd)
+            )
         except asyncio.CancelledError:
             raise
-        except BaseException:
+        except _direct.HandoffGrantError as exc:
+            if exc.fd_seen:
+                raise ConnectionError(
+                    "the direct-transfer handoff failed after receiving its descriptor"
+                ) from exc
+            return None
+        except TimeoutError as exc:
+            if grant_fd_seen:
+                raise ConnectionError(
+                    "the direct-transfer handoff timed out after receiving its descriptor"
+                ) from exc
+            return None
+        except BaseException as exc:
+            if grant_fd_seen:
+                raise ConnectionError(
+                    "the direct-transfer handoff failed after receiving its descriptor"
+                ) from exc
             return None
         if not grant.ready:
-            return None
+            raise ConnectionError(
+                "the direct-transfer grant was not ready after receiving its descriptor"
+            )
         adopted = fd
         fd = -1
         try:

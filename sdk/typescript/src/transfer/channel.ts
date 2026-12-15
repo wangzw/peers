@@ -124,6 +124,11 @@ export interface ChannelOpenerOptions {
    * milliseconds; defaults to and is capped at HANDOFF_OPEN_TIMEOUT_MS.
    */
   readonly handoffTimeoutMs?: number;
+  /**
+   * The longest time for the whole handoff exchange, in milliseconds; defaults
+   * to and is capped at HANDOFF_TIMEOUT_MS.
+   */
+  readonly handoffStepTimeoutMs?: number;
 }
 
 /** The kind of ending a Transfer stream had. */
@@ -1585,28 +1590,50 @@ function ownEffectiveUid(): number | undefined {
   return Number.isInteger(uid) && uid >= 0 ? uid : undefined;
 }
 
-function raceSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+class HandoffStepTimeoutError extends Error {}
+
+function raceHandoffStep<T>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+  timeoutMs: number,
+): Promise<T> {
   if (signal.aborted) {
     promise.catch(() => undefined);
     return Promise.reject(connectErrorForKind("cancelled"));
   }
   return new Promise<T>((resolve, reject) => {
-    const onAbort = (): void => {
+    let settled = false;
+    const timer = setTimeout(() => {
       promise.catch(() => undefined);
-      reject(connectErrorForKind("cancelled"));
-    };
+      finish(() => reject(new HandoffStepTimeoutError()));
+    }, Math.max(1, timeoutMs));
+    function finish(act: () => void): void {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      signal.removeEventListener("abort", onAbort);
+      act();
+    }
+    function onAbort(): void {
+      promise.catch(() => undefined);
+      finish(() => reject(connectErrorForKind("cancelled")));
+    }
     signal.addEventListener("abort", onAbort, { once: true });
     promise.then(
-      (value) => {
-        signal.removeEventListener("abort", onAbort);
-        resolve(value);
-      },
-      (error) => {
-        signal.removeEventListener("abort", onAbort);
-        reject(error);
-      },
+      (value) => finish(() => resolve(value)),
+      (error) => finish(() => reject(error)),
     );
   });
+}
+
+function handoffErrorSawFD(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    (error as { fdSeen?: unknown }).fdSeen === true
+  );
 }
 
 async function tryDirectHandoff(
@@ -1618,6 +1645,7 @@ async function tryDirectHandoff(
   pump: DownPump,
   queue: RequestQueue,
   signal: AbortSignal,
+  timeoutMs: number,
 ): Promise<HandoffResult> {
   if (handoff.endpoint === "" || handoff.token.length !== 32) {
     return { kind: "fallback" };
@@ -1642,11 +1670,20 @@ async function tryDirectHandoff(
   let handoffFd: number | undefined;
   let socketFd = -1;
   let registered = false;
+  const deadline = Date.now() + timeoutMs;
+  const step = <T>(promise: Promise<T>): Promise<T> => {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      promise.catch(() => undefined);
+      return Promise.reject(new HandoffStepTimeoutError());
+    }
+    return raceHandoffStep(promise, signal, remaining);
+  };
   try {
     let connection: DirectConnection;
-    const connecting = io.connect(handoff.endpoint, HANDOFF_TIMEOUT_MS);
+    const connecting = io.connect(handoff.endpoint, timeoutMs);
     try {
-      connection = await raceSignal(connecting, signal);
+      connection = await step(connecting);
     } catch (error) {
       connecting.then(
         (late) => {
@@ -1678,37 +1715,36 @@ async function tryDirectHandoff(
       role: resolvedRole,
     });
     const body = toBinary(DirectTransferHelloSchema, hello);
-    await raceSignal(
-      io.sendFrame(handoffFd, handoffFrame(body), -1, HANDOFF_TIMEOUT_MS),
-      signal,
-    );
+    await step(io.sendFrame(handoffFd, handoffFrame(body), -1, timeoutMs));
     if (signal.aborted) {
       throw connectErrorForKind("cancelled");
     }
-    const reply = await raceSignal(
-      io.recvFrame(handoffFd, HANDOFF_TIMEOUT_MS, HANDOFF_MAX_FRAME_BYTES),
-      signal,
-    );
+    const reply = await step(io.recvFrame(handoffFd, timeoutMs, HANDOFF_MAX_FRAME_BYTES));
     if (signal.aborted) {
       throw connectErrorForKind("cancelled");
     }
     if (reply === null) {
       return { kind: "fallback" };
     }
-    if (reply.fd >= 0) {
+    const sawGrantedFD = reply.fd >= 0;
+    if (sawGrantedFD) {
       socketFd = reply.fd;
     }
-    if (socketFd < 0 || reply.data.length === 0 || reply.data.length > HANDOFF_MAX_FRAME_BYTES) {
-      return { kind: "fallback" };
+    if (
+      !sawGrantedFD ||
+      reply.data.length === 0 ||
+      reply.data.length > HANDOFF_MAX_FRAME_BYTES
+    ) {
+      return sawGrantedFD ? { kind: "retry" } : { kind: "fallback" };
     }
     let grant;
     try {
       grant = fromBinary(DirectTransferGrantSchema, reply.data);
     } catch {
-      return { kind: "fallback" };
+      return { kind: "retry" };
     }
     if (!grant.ready) {
-      return { kind: "fallback" };
+      return { kind: "retry" };
     }
     if (signal.aborted) {
       throw connectErrorForKind("cancelled");
@@ -1738,6 +1774,9 @@ async function tryDirectHandoff(
     }
     if (error instanceof ConnectError && error.code === ConnectCode.Canceled) {
       throw error;
+    }
+    if (error instanceof HandoffStepTimeoutError || handoffErrorSawFD(error)) {
+      return { kind: "retry" };
     }
     return { kind: "fallback" };
   } finally {
@@ -1820,6 +1859,10 @@ export function channelOpener(
     1,
     Math.min(options.handoffTimeoutMs ?? HANDOFF_OPEN_TIMEOUT_MS, HANDOFF_OPEN_TIMEOUT_MS),
   );
+  const handoffStepTimeoutMs = Math.max(
+    1,
+    Math.min(options.handoffStepTimeoutMs ?? HANDOFF_TIMEOUT_MS, HANDOFF_TIMEOUT_MS),
+  );
   return async (offerId, peer, signal, role) => {
     const client = local();
     if (client === undefined) {
@@ -1863,6 +1906,7 @@ export function channelOpener(
             pump,
             queue,
             signal,
+            handoffStepTimeoutMs,
           );
         } catch (error) {
           queue.end();

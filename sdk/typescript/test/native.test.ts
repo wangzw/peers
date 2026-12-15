@@ -771,6 +771,27 @@ it("returns the direct-copy functions of a complete addon and wraps their callba
   });
   await expect(failing!.recvFrame(7, 5, 4096)).resolves.toBeNull();
 
+  const sawFd = directFunctions({
+    ...complete,
+    directRecvFrame(_fd, _timeoutMs, _maxFrame, callback) {
+      callback(Object.assign(new Error("closed"), { code: "ECONNRESET" }), undefined, true);
+    },
+  } as Partial<DirectAddon>);
+  await expect(sawFd!.recvFrame(7, 5, 4096)).rejects.toMatchObject({
+    code: "ECONNRESET",
+    fdSeen: true,
+  });
+  const timeoutAfterFd = directFunctions({
+    ...complete,
+    directRecvFrame(_fd, _timeoutMs, _maxFrame, callback) {
+      callback(Object.assign(new Error("timed out"), { code: "ETIMEDOUT" }), undefined, true);
+    },
+  } as Partial<DirectAddon>);
+  await expect(timeoutAfterFd!.recvFrame(7, 5, 4096)).rejects.toMatchObject({
+    code: "ETIMEDOUT",
+    fdSeen: true,
+  });
+
   const noConnection = directFunctions({
     ...complete,
     directConnect(_path, _timeoutMs, callback) {

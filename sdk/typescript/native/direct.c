@@ -902,6 +902,7 @@ typedef struct {
   unsigned char *data;
   size_t len;
   int out_fd;
+  int saw_fd;
   int error;
   napi_ref callback;
   napi_async_work work;
@@ -973,6 +974,14 @@ static int recv_exact(int slot, int fd, unsigned char *buf, size_t want, int64_t
   return 0;
 }
 
+static void recv_close_fd(recv_args *args, int *out_fd) {
+  if (*out_fd >= 0) {
+    args->saw_fd = 1;
+    close(*out_fd);
+    *out_fd = -1;
+  }
+}
+
 static void recv_execute(napi_env env, void *work_data) {
   (void)env;
   recv_args *args = work_data;
@@ -987,9 +996,7 @@ static void recv_execute(napi_env env, void *work_data) {
   unsigned char header[4];
   int err = recv_exact(slot, args->fd, header, sizeof(header), &deadline, &started, &out_fd);
   if (err != 0) {
-    if (out_fd >= 0) {
-      close(out_fd);
-    }
+    recv_close_fd(args, &out_fd);
     slot_release(slot);
     args->error = err;
     return;
@@ -997,18 +1004,14 @@ static void recv_execute(napi_env env, void *work_data) {
   uint32_t length = ((uint32_t)header[0] << 24) | ((uint32_t)header[1] << 16) |
                     ((uint32_t)header[2] << 8) | (uint32_t)header[3];
   if (length == 0 || length > args->max_frame) {
-    if (out_fd >= 0) {
-      close(out_fd);
-    }
+    recv_close_fd(args, &out_fd);
     slot_release(slot);
     args->error = EMSGSIZE;
     return;
   }
   unsigned char *data = malloc(length);
   if (data == NULL) {
-    if (out_fd >= 0) {
-      close(out_fd);
-    }
+    recv_close_fd(args, &out_fd);
     slot_release(slot);
     args->error = ENOMEM;
     return;
@@ -1016,9 +1019,7 @@ static void recv_execute(napi_env env, void *work_data) {
   err = recv_exact(slot, args->fd, data, length, &deadline, &started, &out_fd);
   slot_release(slot);
   if (err != 0) {
-    if (out_fd >= 0) {
-      close(out_fd);
-    }
+    recv_close_fd(args, &out_fd);
     free(data);
     args->error = err;
     return;
@@ -1026,13 +1027,16 @@ static void recv_execute(napi_env env, void *work_data) {
   args->data = data;
   args->len = length;
   args->out_fd = out_fd;
+  if (out_fd >= 0) {
+    args->saw_fd = 1;
+  }
 }
 
 static void recv_complete(napi_env env, napi_status status, void *data) {
   recv_args *args = data;
   napi_value callback;
   napi_value global;
-  napi_value argv[2];
+  napi_value argv[3];
   napi_value ignored;
   int err = status == napi_ok ? args->error : ECANCELED;
   if (err == 0) {
@@ -1046,13 +1050,15 @@ static void recv_complete(napi_env env, napi_status status, void *data) {
     napi_set_named_property(env, result, "fd", fd);
     napi_get_undefined(env, &argv[0]);
     argv[1] = result;
+    napi_get_boolean(env, args->out_fd >= 0, &argv[2]);
   } else {
     argv[0] = make_error(env, err);
     napi_get_undefined(env, &argv[1]);
+    napi_get_boolean(env, args->saw_fd != 0, &argv[2]);
   }
   if (napi_get_reference_value(env, args->callback, &callback) == napi_ok &&
       napi_get_global(env, &global) == napi_ok) {
-    napi_call_function(env, global, callback, 2, argv, &ignored);
+    napi_call_function(env, global, callback, 3, argv, &ignored);
   } else if (err == 0 && args->out_fd >= 0) {
     close(args->out_fd);
   }

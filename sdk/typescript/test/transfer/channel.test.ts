@@ -101,7 +101,11 @@ async function waitUntil(
 async function directPair(
   options: Partial<DirectHandoffOptions> = {},
   directTransport = true,
-  clientOptions: { senderIo?: DirectFunctions; receiverIo?: DirectFunctions } = {},
+  clientOptions: {
+    senderIo?: DirectFunctions;
+    receiverIo?: DirectFunctions;
+    senderHandoffStepTimeoutMs?: number;
+  } = {},
 ): Promise<{
   senderOpen: ReturnType<typeof opener>;
   receiverOpen: ReturnType<typeof opener>;
@@ -128,6 +132,9 @@ async function directPair(
     senderOpen: channelOpener(() => client, () => "sender", {
       directTransport,
       ...(clientOptions.senderIo === undefined ? {} : { io: clientOptions.senderIo }),
+      ...(clientOptions.senderHandoffStepTimeoutMs === undefined
+        ? {}
+        : { handoffStepTimeoutMs: clientOptions.senderHandoffStepTimeoutMs }),
     }),
     receiverOpen: channelOpener(() => client, () => "receiver", {
       directTransport,
@@ -4154,7 +4161,7 @@ describe("a direct-transport channel transfer", () => {
     },
   );
 
-  it.each(["not-ready", "none", "no-fd"] as const)(
+  it.each(["none", "no-fd"] as const)(
     "falls back to the sealed Transfer stream when the handoff fails with %s",
     { timeout: 15_000 },
     async (grant) => {
@@ -4908,6 +4915,36 @@ describe("a direct-transport channel transfer", () => {
     ).rejects.toMatchObject({ code: ConnectCode.Unavailable });
     expect(calls).toEqual([]);
   });
+
+  it.each(["not-ready", "bad-header", "bad-body", "truncated"] as const)(
+    "returns a retryable error promptly after a post-grant %s failure",
+    { timeout: 10_000 },
+    async (grant) => {
+      const context = await directPair({ mode: "single", grant });
+      const started = Date.now();
+      await expect(
+        context.senderOpen(OFFER_ID, "receiver", new AbortController().signal, "sender"),
+      ).rejects.toMatchObject({ code: ConnectCode.Unavailable });
+      expect(Date.now() - started).toBeLessThan(1_500);
+    },
+  );
+
+  it(
+    "times out a handoff grant frame that stalls after its first bytes",
+    { timeout: 5_000 },
+    async () => {
+      const context = await directPair({ mode: "single", grant: "partial" }, true, {
+        senderHandoffStepTimeoutMs: 80,
+      });
+      const started = Date.now();
+      await expect(
+        context.senderOpen(OFFER_ID, "receiver", new AbortController().signal, "sender"),
+      ).rejects.toMatchObject({ code: ConnectCode.Unavailable });
+      const elapsed = Date.now() - started;
+      expect(elapsed).toBeGreaterThanOrEqual(50);
+      expect(elapsed).toBeLessThan(1_000);
+    },
+  );
 
   it("aborts a handoff connect wait promptly", async () => {
     const base = nativeDirectFunctions;

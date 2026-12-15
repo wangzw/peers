@@ -1328,7 +1328,11 @@ def test_direct_verify_source_rejects_invalid_inputs(tmp_path: Path) -> None:
 
 
 def _grant_frame(ready: bool) -> bytes:
-    body = bytes(local_pb2.DirectTransferGrant(ready=ready).SerializeToString())
+    body = (
+        bytes(local_pb2.DirectTransferGrant(ready=True).SerializeToString())
+        if ready
+        else b"\x08\x00"
+    )
     return len(body).to_bytes(4, "big") + body
 
 
@@ -1477,6 +1481,37 @@ async def test_recv_handoff_grant_rejects_a_malformed_grant() -> None:
         await _send_grant_with_fd(server, b"\x00\x00\x00\x01\xff", end_a.fileno())
         with pytest.raises(_direct.FrameError):
             await _direct.recv_handoff_grant(client)
+    finally:
+        _direct._close_socket(client)
+        _direct._close_socket(server)
+        _direct._close_socket(end_a)
+        _direct._close_socket(end_b)
+
+
+@pytest.mark.parametrize(
+    ("raw", "close_after"),
+    [
+        (b"\x00\x00\x00\x00", False),
+        ((4097).to_bytes(4, "big"), False),
+        (b"\x00\x00\x00\x05\xff", True),
+        (b"\x00\x00\x00\x01\xff", False),
+    ],
+    ids=["zero-header", "overlong-header", "truncated-body", "malformed-body"],
+)
+async def test_recv_handoff_grant_marks_fd_seen_after_a_malformed_grant(
+    raw: bytes, close_after: bool
+) -> None:
+    client, server = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    end_a, end_b = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    client.setblocking(False)
+    server.setblocking(False)
+    try:
+        await _send_grant_with_fd(server, raw, end_a.fileno())
+        if close_after:
+            _direct._close_socket(server)
+        with pytest.raises(_direct.HandoffGrantError) as caught:
+            await _direct.recv_handoff_grant(client)
+        assert caught.value.fd_seen
     finally:
         _direct._close_socket(client)
         _direct._close_socket(server)

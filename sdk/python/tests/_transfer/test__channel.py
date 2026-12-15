@@ -8,6 +8,7 @@ import os
 import secrets
 import socket
 import threading
+import time
 from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -3289,13 +3290,59 @@ async def test_direct_transport_carries_records_over_the_socketpair(
 
 
 @pytest.mark.parametrize(
+    ("options", "close_after"),
+    [
+        ({"ready": False, "with_fd": True}, False),
+        ({"raw_grant": b"\x00\x00\x00\x00", "with_fd": True}, False),
+        ({"raw_grant": (4097).to_bytes(4, "big"), "with_fd": True}, False),
+        ({"raw_grant": b"\x00\x00\x00\x05\xff", "with_fd": True}, True),
+        ({"raw_grant": b"\x00\x00\x00\x01\xff", "with_fd": True}, False),
+        (
+            {
+                "raw_grant": (100).to_bytes(4, "big") + b"\x08\x00",
+                "with_fd": True,
+            },
+            False,
+        ),
+    ],
+    ids=[
+        "not-ready",
+        "zero-header",
+        "overlong-header",
+        "truncated-body",
+        "malformed-body",
+        "stalled-body-after-fd",
+    ],
+)
+async def test_handoff_post_grant_failures_retry_without_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+    socket_dir: str,
+    options: dict[str, Any],
+    close_after: bool,
+) -> None:
+    path = os.path.join(socket_dir, "h")
+    monkeypatch.setattr(_connection, "euid_of_process", lambda: 1000)
+    monkeypatch.setattr(_connection, "peer_uid", lambda sock: 1000)
+    monkeypatch.setattr(_channel, "HANDOFF_TIMEOUT", 0.3)
+    engine: Any = _HandoffEngine()
+    record = _handoff_record()
+    handoff = _handoff_message(path)
+    async with _HandoffServer(path, close_after_grant=close_after, **options) as server:
+        started = time.monotonic()
+        with pytest.raises(ConnectionError):
+            await _channel._try_handoff(engine, record, _ControlStream(), handoff)
+        elapsed = time.monotonic() - started
+        assert elapsed < 2.0
+        assert server.hellos
+
+
+@pytest.mark.parametrize(
     "options",
     [
         {"missing_endpoint": True},
-        {"grant_ready": False},
         {"send_fd": False},
     ],
-    ids=["missing_endpoint", "not_ready", "no_fd"],
+    ids=["missing_endpoint", "no_fd"],
 )
 async def test_handoff_failure_falls_back_to_the_sealed_stream(
     tmp_path: Path, options: dict[str, Any], socket_dir: str
@@ -3748,11 +3795,15 @@ class _HandoffServer:
         send_grant: bool = True,
         ready: bool = True,
         with_fd: bool = True,
+        raw_grant: bytes | None = None,
+        close_after_grant: bool = False,
     ) -> None:
         self.path = path
         self.send_grant = send_grant
         self.ready = ready
         self.with_fd = with_fd
+        self.raw_grant = raw_grant
+        self.close_after_grant = close_after_grant
         self.hellos: list[local_pb2.DirectTransferHello] = []
         self.connections = 0
         self.header_received = False
@@ -3825,9 +3876,12 @@ class _HandoffServer:
             if not self.send_grant:
                 await asyncio.Event().wait()
                 return
-            grant = local_pb2.DirectTransferGrant(ready=self.ready)
-            encoded = grant.SerializeToString()
-            frame = len(encoded).to_bytes(4, "big") + encoded
+            if self.raw_grant is not None:
+                frame = self.raw_grant
+            else:
+                grant = local_pb2.DirectTransferGrant(ready=self.ready)
+                encoded = grant.SerializeToString()
+                frame = len(encoded).to_bytes(4, "big") + encoded
             if self.with_fd:
                 granted, peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
                 granted.setblocking(False)
@@ -3853,6 +3907,9 @@ class _HandoffServer:
                     await _direct.send_bytes(conn, frame[sent:])
             else:
                 await _direct.send_bytes(conn, frame)
+            if self.close_after_grant:
+                await asyncio.sleep(0.02)
+                _direct._close_socket(conn)
         except asyncio.CancelledError:
             raise
         except Exception:

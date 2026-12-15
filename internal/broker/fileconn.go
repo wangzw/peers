@@ -981,10 +981,7 @@ func (b *Broker) tryLocalDirectHandoff(sender, receiver *localEnd, abort <-chan 
 		b.handoff.abort(sessions...)
 		return false, err
 	}
-	sendGrant := b.handoff.sendGrant
-	if sendGrant == nil {
-		sendGrant = sendHandoffGrant
-	}
+	sendGrant := b.handoff.grantSender()
 	// Once a grant send is attempted, a failure ends both streams as a lost
 	// connection so the adapters reopen and resume; it never falls back to
 	// TransferOpened on those streams because a side may already hold its end.
