@@ -73,6 +73,7 @@ import {
   createSenderDirectState,
   runDirectReceiver,
   runDirectSender,
+  sendDirectOutcome,
   type DirectRecvOutcome,
   type DirectSendOutcome,
   type DirectState,
@@ -517,6 +518,10 @@ export class Engine {
     if (!ACTIVE.has(record.state)) {
       return;
     }
+    if (record.direct !== undefined) {
+      await this.cancelDirectTransfer(record, options);
+      return;
+    }
     this.endLocal(record, "cancelled", "cancelled");
     this.emit("cancelled", record);
     const message = create(FileMessageSchema, {
@@ -534,6 +539,44 @@ export class Engine {
       this.now() + this.resume(),
       options,
     );
+  }
+
+  /** Ends a direct-copy transfer after telling the peer before closing its socket. */
+  private async cancelDirectTransfer(record: Record, options: CallOptions): Promise<void> {
+    const direct = record.direct;
+    if (direct === undefined) {
+      return;
+    }
+    direct.ending = "cancelled";
+    record.channelAbort?.abort();
+    record.channelAbort = undefined;
+    this.stopChannelLife(record);
+    record.state = "cancelled";
+    record.reason = "cancelled";
+    this.emit("cancelled", record);
+    direct.abort.abort();
+    try {
+      if (record.incoming && direct.claimed === "direct" && direct.connFd !== undefined) {
+        await sendDirectOutcome(direct, "cancelled", "cancelled").catch(() => undefined);
+      }
+      const message = create(FileMessageSchema, {
+        offerId: record.offerId,
+        kind: {
+          case: "result",
+          value: create(FileResultSchema, { outcome: "cancelled", reason: "cancelled" }),
+        },
+      });
+      await this.sendNowOrResend(
+        record,
+        message,
+        randomUUID(),
+        "result",
+        this.now() + this.resume(),
+        options,
+      );
+    } finally {
+      this.finishRecord(record);
+    }
   }
 
   /** The agent's active and finished transfers, newest finished first. */
@@ -1279,6 +1322,39 @@ export class Engine {
     if (TERMINAL.has(record.state)) {
       return;
     }
+    const direct = record.direct;
+    if (direct !== undefined && !wasOffered) {
+      direct.ending = "expired";
+      record.channelAbort?.abort();
+      record.channelAbort = undefined;
+      this.stopChannelLife(record);
+      record.state = "expired";
+      record.reason = "expired";
+      this.emit("expired", record);
+      direct.abort.abort();
+      try {
+        if (record.incoming && direct.claimed === "direct" && direct.connFd !== undefined) {
+          await sendDirectOutcome(direct, "expired", "expired").catch(() => undefined);
+        }
+        if (tell) {
+          const message = create(FileMessageSchema, {
+            offerId: record.offerId,
+            kind: {
+              case: "result",
+              value: create(FileResultSchema, { outcome: "expired", reason: "expired" }),
+            },
+          });
+          try {
+            await this.sendFileMessage(record.peer, message, randomUUID());
+          } catch (error) {
+            this.host.logger.warn("expiry could not be sent", { error });
+          }
+        }
+      } finally {
+        this.finishRecord(record);
+      }
+      return;
+    }
     this.finishRecord(record);
     record.state = "expired";
     record.reason = "expired";
@@ -1324,6 +1400,7 @@ export class Engine {
     this.finishRecord(record);
     record.state = "failed";
     record.reason = reason;
+    record.securityWarning = SECURITY_REASONS.has(reason);
     this.emit("failed", record);
   }
 
@@ -1396,7 +1473,7 @@ export class Engine {
               offerId: record.offerId,
               verifiedOffset: BigInt(offset),
             },
-            { signal: this.waitSignal },
+            { signal },
           );
         },
         claimDirect: () => this.claimDirectPath(record),
@@ -1792,17 +1869,13 @@ export class Engine {
       if (TERMINAL.has(record.state) || this.closedOrClosing()) {
         return;
       }
-      record.channelAbort?.abort();
-      record.direct?.abort.abort();
       if (record.state === "accepted") {
         // A token nobody presented, or a channel sender with no Ready.
-        record.reason = "expired";
-        this.finishRecord(record);
-        record.state = "expired";
-        this.emit("expired", record);
-        void this.tellResult(record, "expired", "expired", false);
+        void this.expire(record, true);
         return;
       }
+      record.channelAbort?.abort();
+      record.direct?.abort.abort();
       this.channelLost(record);
     });
   }

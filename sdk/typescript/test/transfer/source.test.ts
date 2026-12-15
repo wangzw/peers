@@ -2,6 +2,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
+  fstatSync,
   mkdirSync,
   mkdtempSync,
   realpathSync,
@@ -944,6 +945,45 @@ describe("openSource", () => {
       utimesSync(file, future, future);
       expect(() => source.readBlock(0, Buffer.alloc(BLOCK_SIZE))).toThrow(SourceChangedError);
       expect(() => source.unchanged()).toThrow(SourceChangedError);
+    } finally {
+      source.close();
+    }
+  });
+
+  it("keeps the source descriptor open for a direct copy and normalizes negative times", async () => {
+    const dir = workDir();
+    const file = join(dir, "direct.bin");
+    writeFileSync(file, Buffer.alloc(750_001, 3));
+    const past = new Date(-1500);
+    utimesSync(file, past, past);
+    const source = openSource(policy(), {
+      path: file,
+      workDir: dir,
+      note: "",
+      report: recorder().report,
+    });
+    try {
+      await source.hash();
+      const direct = source.directSource("offer-1", Buffer.alloc(32));
+      const st = statSync(file, { bigint: true });
+      const second = 1_000_000_000n;
+      const expectedSec = st.mtimeNs / second - (st.mtimeNs % second < 0n ? 1n : 0n);
+      const expectedNsec = Number(st.mtimeNs - expectedSec * second);
+      expect(direct.message.stat).toBeDefined();
+      expect(direct.message.stat!.mtimeSec).toBe(expectedSec);
+      expect(direct.message.stat!.mtimeNsec).toBe(expectedNsec);
+      expect(direct.message.stat!.mtimeSec).toBeLessThan(0n);
+      expect(direct.message.stat!.mtimeNsec).toBeGreaterThanOrEqual(0);
+      expect(direct.message.stat!.mtimeNsec).toBeLessThan(1_000_000_000);
+      expect(direct.message.stat!.mtimeSec * second + BigInt(direct.message.stat!.mtimeNsec)).toBe(
+        st.mtimeNs,
+      );
+      expect(() => fstatSync(direct.fd, { bigint: true })).not.toThrow();
+      source.close();
+      expect(() => fstatSync(direct.fd, { bigint: true })).not.toThrow();
+      expect(() => source.directSource("offer-2", Buffer.alloc(32))).toThrow("source is closed");
+      source.releaseDirect();
+      expect(() => fstatSync(direct.fd, { bigint: true })).toThrow();
     } finally {
       source.close();
     }

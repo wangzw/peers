@@ -147,6 +147,7 @@ interface BrokerOptions {
   transfer?: TransferHandler;
   mutateAccept?: (accept: { localDirectCopy?: { socketPath: string; token: Uint8Array } }) => void;
   onProgress?: ProgressBehavior;
+  holdResultDelivery?: Promise<void>;
 }
 
 class DirectBroker {
@@ -156,6 +157,7 @@ class DirectBroker {
   readonly byAddress = new Map<string, Harness>();
   readonly byAgentId = new Map<string, Harness>();
   readonly securityEvents: { kind: AuditEventKind; detail: string; offerId: string }[] = [];
+  readonly endedResults = new Map<string, { outcome: string; reason: string }>();
   progress: ReportFileProgressRequest[] = [];
 
   private constructor(fake: FakeBroker, policy: FilePolicy, options: BrokerOptions) {
@@ -179,6 +181,16 @@ class DirectBroker {
       },
       reportFileProgress: async (request) => {
         const broker = holder.current!;
+        const ended = broker.endedResults.get(request.offerId);
+        if (ended !== undefined) {
+          if (ended.outcome === "cancelled") {
+            throw new ConnectError("ended", ConnectCode.Canceled);
+          }
+          if (ended.outcome === "expired") {
+            throw new ConnectError("ended", ConnectCode.DeadlineExceeded);
+          }
+          throw ErrorStatus(ErrorCode.CONNECTION_LOST, "ended");
+        }
         broker.progress.push(request);
         await broker.options.onProgress?.(request, broker.progress.length);
         return {};
@@ -218,19 +230,32 @@ class DirectBroker {
           throw ErrorStatus(ErrorCode.NOT_FOUND, `no such agent ${request.toAddress}`);
         }
         const sender = broker.byAgentId.get(request.agentId);
-        await target.engine.deliverFile(
-          {
-            deliveryId: 1n,
-            messageId: "00000000-0000-4000-8000-000000000001",
-            sender: "",
-            text: "",
-            timeLimitMs: 30_000,
-            file: request.file,
-            senderUniqueAddress: sender?.uniqueAddressOf() ?? "",
-            senderAllowed: true,
-          },
-          new AbortController().signal,
-        );
+        const deliver = async (): Promise<void> => {
+          await target.engine.deliverFile(
+            {
+              deliveryId: 1n,
+              messageId: "00000000-0000-4000-8000-000000000001",
+              sender: "",
+              text: "",
+              timeLimitMs: 30_000,
+              file: request.file,
+              senderUniqueAddress: sender?.uniqueAddressOf() ?? "",
+              senderAllowed: true,
+            },
+            new AbortController().signal,
+          );
+        };
+        if (request.file.kind.case === "result") {
+          broker.endedResults.set(request.file.offerId, {
+            outcome: request.file.kind.value.outcome,
+            reason: request.file.kind.value.reason,
+          });
+          if (broker.options.holdResultDelivery !== undefined) {
+            void broker.options.holdResultDelivery.then(deliver).catch(() => undefined);
+            return {};
+          }
+        }
+        await deliver();
         return {};
       },
     });
@@ -842,39 +867,293 @@ describe("direct-copy outcomes and lifetimes", () => {
     });
   }
 
-  it("cancels a direct copy and ends both sides", { timeout: 20_000 }, async () => {
-    const records: Uint8Array[] = [];
-    let releaseProgress: (() => void) | undefined;
-    const gate = new Promise<void>((resolve) => {
-      releaseProgress = resolve;
+  for (const canceler of ["sender", "receiver"] as const) {
+    it(`cancels a direct copy from the ${canceler} without a failed event`, { timeout: 20_000 }, async () => {
+      const records: Uint8Array[] = [];
+      let releaseProgress: (() => void) | undefined;
+      let releaseResult: (() => void) | undefined;
+      const progressGate = new Promise<void>((resolve) => {
+        releaseProgress = resolve;
+      });
+      const resultGate = new Promise<void>((resolve) => {
+        releaseResult = resolve;
+      });
+      const { broker, work, a, b } = await setup(testPolicy(), {
+        transfer: recordingSplice(records),
+        holdResultDelivery: resultGate,
+        onProgress: async (_request, index) => {
+          if (index === 1) {
+            await progressGate;
+          }
+        },
+      });
+      cleanups.push(() => {
+        releaseProgress?.();
+        releaseResult?.();
+      });
+      const path = join(work, "cancel.bin");
+      await writeFile(path, patternBytes(1_200_000));
+      const offer = await a.engine.sendFile(UNIQUE_B, path);
+      await waitFor(() => b.events.some((event) => event.kind === "offered"), "the offer");
+      await b.engine.acceptFile(offer.offerId);
+      await waitFor(() => broker.progress.length >= 1, "the first progress report");
+      if (canceler === "sender") {
+        await a.engine.cancelTransfer(offer.offerId);
+        releaseProgress?.();
+      } else {
+        await b.engine.cancelTransfer(offer.offerId);
+      }
+      await waitFor(
+        () => a.engine.transfers().outgoing[0]?.state === "cancelled",
+        "the sender cancellation",
+      );
+      await waitFor(
+        () => b.engine.transfers().incoming[0]?.state === "cancelled",
+        "the receiver cancellation",
+      );
+      releaseProgress?.();
+      releaseResult?.();
+      expect(records).toHaveLength(0);
+      expect(a.events.filter((event) => event.kind === "failed")).toEqual([]);
+      expect(b.events.filter((event) => event.kind === "failed")).toEqual([]);
+      expect(a.engine.transfers().outgoing[0]?.reason).toBe("cancelled");
+      expect(b.engine.transfers().incoming[0]?.reason).toBe("cancelled");
     });
-    const recordsBroker = recordingSplice(records);
-    const { broker, work, a, b } = await setup(testPolicy(), {
-      transfer: recordsBroker,
-      onProgress: async (_request, index) => {
-        if (index === 1) {
-          await gate;
-        }
+  }
+
+  it("falls back to the sealed path when the sender leaves before progress(0)", { timeout: 20_000 }, async () => {
+    const io = nativeDirectFunctions;
+    if (io === undefined) {
+      throw new Error("the native addon lacks direct-copy functions");
+    }
+    const records: Uint8Array[] = [];
+    const proxyDir = await socketDir();
+    const proxyPath = join(proxyDir, "s");
+    const proxyListener = io.listen(proxyPath);
+    let receiverPath = "";
+    try {
+      const { broker, work, a, b } = await setup(testPolicy(), {
+        transfer: recordingSplice(records),
+        mutateAccept: (accept) => {
+          receiverPath = accept.localDirectCopy!.socketPath;
+          accept.localDirectCopy = create(LocalDirectCopySchema, {
+            socketPath: proxyPath,
+            token: new Uint8Array(accept.localDirectCopy!.token),
+          });
+        },
+      });
+      const path = join(work, "preack.bin");
+      const content = patternBytes(800_000);
+      await writeFile(path, content);
+      const offer = await a.engine.sendFile(UNIQUE_B, path);
+      await waitFor(() => b.events.some((event) => event.kind === "offered"), "the offer");
+      await b.engine.acceptFile(offer.offerId);
+      const proxySide = await io.accept(proxyListener, 5_000);
+      expect(proxySide).not.toBeNull();
+      const source = await io.recvFrame(proxySide!.fd, 5_000);
+      expect(source).not.toBeNull();
+      const toReceiver = await io.connect(receiverPath, 5_000);
+      await io.sendFrame(toReceiver.fd, source!.data, source!.fd, 5_000);
+      if (source!.fd >= 0) {
+        closeSync(source!.fd);
+      }
+      // Close both connections before the receiver's progress(0) can arrive.
+      io.close(toReceiver.fd);
+      io.close(proxySide!.fd);
+      await waitFor(() => b.events.some((event) => event.kind === "received"), "the received event");
+      await waitFor(() => a.events.some((event) => event.kind === "completed"), "the completion");
+      const received = b.events.find((event) => event.kind === "received")!;
+      expect(readFileSync(received.transfer.localPath).equals(content)).toBe(true);
+      expect(records.length).toBeGreaterThan(0);
+      expect(broker.progress).toHaveLength(0);
+    } finally {
+      io.close(proxyListener);
+      try {
+        unlinkSync(proxyPath);
+      } catch {
+        // Already removed.
+      }
+      try {
+        rmdirSync(proxyDir);
+      } catch {
+        // Already removed.
+      }
+    }
+  });
+
+  it("sets a security warning when a direct outcome fails with checksum_mismatch", { timeout: 20_000 }, async () => {
+    const io = nativeDirectFunctions;
+    if (io === undefined) {
+      throw new Error("the native addon lacks direct-copy functions");
+    }
+    const work = await mkdtemp(join(tmpdir(), "peers-direct-warning-"));
+    const broker = await DirectBroker.start(testPolicy(), { send: "record" });
+    cleanups.push(async () => {
+      await broker.stop();
+      await rm(work, { recursive: true, force: true });
+    });
+    const a = broker.register({ agentId: "agent-a", uniqueAddress: UNIQUE_A, workDir: work });
+    const path = join(work, "warning.bin");
+    const content = patternBytes(800_000);
+    writeFileSync(path, content);
+    const offer = await a.engine.sendFile(UNIQUE_B, path);
+    await waitFor(() => a.events.some((event) => event.kind === "offer_sent"), "the offer");
+    const dir = await socketDir();
+    const socketPath = join(dir, "s");
+    const listenerFd = io.listen(socketPath);
+    const token = randomBytes(32);
+    const accept = create(FileMessageSchema, {
+      offerId: offer.offerId,
+      kind: {
+        case: "accept",
+        value: {
+          token: randomBytes(32),
+          key: randomBytes(32),
+          localDirectCopy: { socketPath, token },
+        },
       },
     });
-    cleanups.push(() => releaseProgress?.());
-    const path = join(work, "cancel.bin");
-    await writeFile(path, patternBytes(1_200_000));
+    try {
+      await a.engine.deliverFile(
+        {
+          deliveryId: 1n,
+          messageId: "00000000-0000-4000-8000-000000000003",
+          sender: "",
+          text: "",
+          timeLimitMs: 30_000,
+          file: accept,
+          senderUniqueAddress: UNIQUE_B,
+          senderAllowed: false,
+        },
+        new AbortController().signal,
+      );
+      const connection = await io.accept(listenerFd, 5_000);
+      expect(connection).not.toBeNull();
+      const sourceFrame = await io.recvFrame(connection!.fd, 5_000);
+      expect(sourceFrame).not.toBeNull();
+      if (sourceFrame!.fd >= 0) {
+        closeSync(sourceFrame!.fd);
+      }
+      const send = async (message: unknown): Promise<void> => {
+        await io.sendFrame(connection!.fd, frameOf(message), -1, 5_000);
+      };
+      await send(create(DirectCopyMessageSchema, {
+        msg: { case: "progress", value: { verifiedOffset: 0n } },
+      }));
+      await send(create(DirectCopyMessageSchema, {
+        msg: {
+          case: "outcome",
+          value: { outcome: "failed", reason: "checksum_mismatch", bytes: 0n },
+        },
+      }));
+      await waitFor(
+        () => a.engine.transfers().outgoing[0]?.state === "failed",
+        "the sender failure",
+      );
+      expect(a.engine.transfers().outgoing[0]?.reason).toBe("checksum_mismatch");
+      expect(a.engine.transfers().outgoing[0]?.securityWarning).toBe(true);
+      const failed = a.events.find((event) => event.kind === "failed");
+      expect(failed?.transfer.securityWarning).toBe(true);
+      io.close(connection!.fd);
+    } finally {
+      io.close(listenerFd);
+      try {
+        unlinkSync(socketPath);
+      } catch {
+        // Already removed.
+      }
+      try {
+        rmdirSync(dir);
+      } catch {
+        // Already removed.
+      }
+    }
+  });
+
+  it("tells the peer the expired result before closing the direct socket", { timeout: 15_000 }, async () => {
+    const io = nativeDirectFunctions;
+    if (io === undefined) {
+      throw new Error("the native addon lacks direct-copy functions");
+    }
+    const work = await mkdtemp(join(tmpdir(), "peers-direct-expire-"));
+    const broker = await DirectBroker.start(testPolicy(250), { send: "record" });
+    cleanups.push(async () => {
+      await broker.stop();
+      await rm(work, { recursive: true, force: true });
+    });
+    const a = broker.register({ agentId: "agent-a", uniqueAddress: UNIQUE_A, workDir: work });
+    const path = join(work, "expire.bin");
+    writeFileSync(path, patternBytes(800_000));
     const offer = await a.engine.sendFile(UNIQUE_B, path);
-    await waitFor(() => b.events.some((event) => event.kind === "offered"), "the offer");
-    await b.engine.acceptFile(offer.offerId);
-    await waitFor(() => broker.progress.length >= 1, "the first progress report");
-    await a.engine.cancelTransfer(offer.offerId);
-    await waitFor(
-      () => a.engine.transfers().outgoing[0]?.state === "cancelled",
-      "the sender cancellation",
-    );
-    await waitFor(
-      () => b.engine.transfers().incoming[0]?.state === "cancelled",
-      "the receiver cancellation",
-    );
-    releaseProgress?.();
-    expect(records).toHaveLength(0);
+    await waitFor(() => a.events.some((event) => event.kind === "offer_sent"), "the offer");
+    const dir = await socketDir();
+    const socketPath = join(dir, "s");
+    const listenerFd = io.listen(socketPath);
+    const token = randomBytes(32);
+    const accept = create(FileMessageSchema, {
+      offerId: offer.offerId,
+      kind: {
+        case: "accept",
+        value: {
+          token: randomBytes(32),
+          key: randomBytes(32),
+          localDirectCopy: { socketPath, token },
+        },
+      },
+    });
+    try {
+      await a.engine.deliverFile(
+        {
+          deliveryId: 1n,
+          messageId: "00000000-0000-4000-8000-000000000004",
+          sender: "",
+          text: "",
+          timeLimitMs: 30_000,
+          file: accept,
+          senderUniqueAddress: UNIQUE_B,
+          senderAllowed: false,
+        },
+        new AbortController().signal,
+      );
+      const connection = await io.accept(listenerFd, 5_000);
+      expect(connection).not.toBeNull();
+      const sourceFrame = await io.recvFrame(connection!.fd, 5_000);
+      expect(sourceFrame).not.toBeNull();
+      if (sourceFrame!.fd >= 0) {
+        closeSync(sourceFrame!.fd);
+      }
+      await waitFor(
+        () => a.engine.transfers().outgoing[0]?.state === "expired",
+        "the sender expiry",
+      );
+      expect(a.engine.transfers().outgoing[0]?.reason).toBe("expired");
+      expect(a.events.filter((event) => event.kind === "failed")).toEqual([]);
+      expect(a.events.some((event) => event.kind === "expired")).toBe(true);
+      await waitFor(
+        () =>
+          broker
+            .sends(a)
+            .some(
+              (send) =>
+                send.file?.kind.case === "result" &&
+                send.file.kind.value.outcome === "expired",
+            ),
+        "the expired result",
+      );
+      io.close(connection!.fd);
+    } finally {
+      io.close(listenerFd);
+      try {
+        unlinkSync(socketPath);
+      } catch {
+        // Already removed.
+      }
+      try {
+        rmdirSync(dir);
+      } catch {
+        // Already removed.
+      }
+    }
   });
 
   it("keeps waiting for the result after full-size progress", { timeout: 20_000 }, async () => {
@@ -1053,6 +1332,113 @@ describe("the direct-copy socket primitives", () => {
       } catch {
         // Already removed.
       }
+    }
+  });
+});
+
+describe("native direct-copy cancellation and cleanup", () => {
+  it("interrupts a pending receive when its socket is closed", { timeout: 10_000 }, async () => {
+    const io = nativeDirectFunctions;
+    if (io === undefined) {
+      throw new Error("the native addon lacks direct-copy functions");
+    }
+    const dir = await socketDir();
+    const socketPath = join(dir, "s");
+    const listener = io.listen(socketPath);
+    try {
+      const accepting = io.accept(listener, 5_000);
+      const connecting = io.connect(socketPath, 5_000);
+      const [connection, accepted] = await Promise.all([connecting, accepting]);
+      expect(accepted).not.toBeNull();
+      const pending = io.recvFrame(accepted!.fd, 30_000);
+      const expectation = expect(pending).rejects.toMatchObject({ code: "ECANCELED" });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      const started = Date.now();
+      io.close(accepted!.fd);
+      await expectation;
+      expect(Date.now() - started).toBeLessThan(1_000);
+      io.close(connection.fd);
+    } finally {
+      io.close(listener);
+      try {
+        unlinkSync(socketPath);
+      } catch {
+        // Already removed.
+      }
+      try {
+        rmdirSync(dir);
+      } catch {
+        // Already removed.
+      }
+    }
+  });
+
+  it("removes the socket path when no descriptor slot is free", { timeout: 20_000 }, async () => {
+    const io = nativeDirectFunctions;
+    if (io === undefined) {
+      throw new Error("the native addon lacks direct-copy functions");
+    }
+    const dir = await socketDir();
+    const fds: number[] = [];
+    const paths: string[] = [];
+    try {
+      let failure: unknown;
+      let failedPath = "";
+      for (let i = 0; i < 2048; i += 1) {
+        const path = join(dir, `s${i.toString(36)}`);
+        try {
+          fds.push(io.listen(path));
+          paths.push(path);
+        } catch (error) {
+          failure = error;
+          failedPath = path;
+          break;
+        }
+      }
+      expect(failure).toMatchObject({ code: "ENFILE" });
+      expect(failedPath).not.toBe("");
+      expect(existsSync(failedPath)).toBe(false);
+    } finally {
+      for (const fd of fds) {
+        io.close(fd);
+      }
+      for (const path of paths) {
+        try {
+          unlinkSync(path);
+        } catch {
+          // Already removed.
+        }
+      }
+      try {
+        rmdirSync(dir);
+      } catch {
+        // Already removed.
+      }
+    }
+  });
+
+  it("closes an engine during a pending direct handshake within the bound", { timeout: 15_000 }, async () => {
+    const io = nativeDirectFunctions;
+    if (io === undefined) {
+      throw new Error("the native addon lacks direct-copy functions");
+    }
+    const srcDir = await mkdtemp(join(tmpdir(), "peers-direct-close-"));
+    cleanups.push(() => rm(srcDir, { recursive: true, force: true }));
+    const path = join(srcDir, "src.bin");
+    writeFileSync(path, patternBytes(800_000));
+    const fixture = await receiverFixture(path);
+    const raw = await rawConnect(fixture.directCopy.socketPath);
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      const started = Date.now();
+      const outcome = await Promise.race([
+        fixture.b.engine.close().then(() => "closed"),
+        new Promise<string>((resolve) => setTimeout(() => resolve("timeout"), 3_000)),
+      ]);
+      expect(outcome).toBe("closed");
+      expect(Date.now() - started).toBeLessThan(2_000);
+    } finally {
+      io.close(raw);
     }
   });
 });
@@ -1522,6 +1908,57 @@ describe("runDirectReceiver failure and refusal paths", () => {
     expect(io.closed).toContain(950);
   });
 
+  it("keeps listening after handshake resets and copies a valid source", async () => {
+    const { result, events, io, sourceClosed } = await runReceiverCase((context) => {
+      const euid = process.geteuid!();
+      context.io.acceptSteps = [
+        { fd: 301, uid: euid },
+        { fd: 302, uid: euid },
+        { fd: 303, uid: euid },
+        { fd: 304, uid: euid },
+      ];
+      context.io.recvSteps = [
+        { error: errnoError("ECONNRESET") },
+        { error: errnoError("EPIPE") },
+        { error: errnoError("EBADF") },
+        { data: context.fixture.payloadFor(context.offerId, context.token), fd: context.sourceFd },
+      ];
+    });
+    expect(result).toEqual({ state: "completed", localPath: "/published" });
+    expect(events.claims).toBe(1);
+    expect(events.transfers).toBe(1);
+    expect(io.closed).toEqual(expect.arrayContaining([301, 302, 303, 304]));
+    expect(sourceClosed).toBe(true);
+  });
+
+  it("keeps listening after a failed acknowledgement and copies a later source", async () => {
+    let secondFd = -1;
+    const { result, events, io, sourceClosed } = await runReceiverCase((context) => {
+      const euid = process.geteuid!();
+      secondFd = context.fixture.openFd();
+      context.io.acceptSteps = [
+        { fd: 310, uid: euid },
+        { fd: 311, uid: euid },
+      ];
+      context.io.recvSteps = [
+        { data: context.fixture.payloadFor(context.offerId, context.token), fd: context.sourceFd },
+        { data: context.fixture.payloadFor(context.offerId, context.token), fd: secondFd },
+      ];
+      context.io.sendHook = (call) => {
+        if (call === 1) {
+          throw errnoError("EPIPE");
+        }
+      };
+    });
+    expect(result).toEqual({ state: "completed", localPath: "/published" });
+    expect(events.claims).toBe(1);
+    expect(events.transfers).toBe(1);
+    expect(io.closed).toContain(310);
+    expect(io.closed).toContain(311);
+    expect(sourceClosed).toBe(true);
+    expect(() => closeSync(secondFd)).toThrow();
+  });
+
   it("refuses a read-only descriptor check that fails and stops on canceled accept", async () => {
     const { result, events, io, sourceClosed } = await runReceiverCase((context) => {
       context.io.readOnly = false;
@@ -1595,17 +2032,15 @@ describe("runDirectReceiver failure and refusal paths", () => {
     });
   }
 
-  it("ends a direct copy when sending the acknowledgement fails", async () => {
+  it("keeps listening when sending the acknowledgement fails", async () => {
     const { result, events, io, sourceClosed } = await runReceiverCase((context) => {
       context.io.sendHook = () => {
         throw errnoError("EPIPE");
       };
     });
-    expect(result).toEqual({
-      state: "failed",
-      reason: "connection_lost",
-      security: false,
-    });
+    expect(result).toEqual({ state: "stopped" });
+    expect(events.claims).toBe(0);
+    expect(events.transfers).toBe(0);
     expect(events.writes).toHaveLength(0);
     expect(io.closed).toContain(300);
     expect(sourceClosed).toBe(true);
@@ -1625,6 +2060,31 @@ describe("runDirectReceiver failure and refusal paths", () => {
       security: false,
     });
     expect(events.writes).toHaveLength(1);
+    expect(io.closed).toContain(300);
+    expect(sourceClosed).toBe(true);
+  });
+
+  it("ends cancelled when a progress frame fails after the Broker ended the offer", async () => {
+    let reports = 0;
+    const { result, io, sourceClosed } = await runReceiverCase((context) => {
+      context.io.sendHook = (call) => {
+        if (call === 2) {
+          throw errnoError("EPIPE");
+        }
+      };
+      return {
+        reportProgress: async (offset) => {
+          reports += 1;
+          context.events.progressReports.push(offset);
+          if (reports === 2) {
+            throw new ConnectError("ended", ConnectCode.Canceled);
+          }
+        },
+      };
+    });
+    expect(result).toEqual({ state: "cancelled" });
+    expect(lastOutcome(io)).toMatchObject({ outcome: "cancelled" });
+    expect(reports).toBe(2);
     expect(io.closed).toContain(300);
     expect(sourceClosed).toBe(true);
   });
@@ -1798,6 +2258,7 @@ interface SenderEvents {
   transfers: number;
   progress: number[];
   sourceCalls: number;
+  releases: number;
 }
 
 interface SenderContext {
@@ -1820,7 +2281,7 @@ async function runSenderCase(configure?: (context: SenderContext) => Partial<Dir
     abort: new AbortController(),
   };
   const controller = new AbortController();
-  const events: SenderEvents = { transfers: 0, progress: [], sourceCalls: 0 };
+  const events: SenderEvents = { transfers: 0, progress: [], sourceCalls: 0, releases: 0 };
   const offerId = "offer-1";
   io.connectSteps = [{ fd: 201, uid: process.geteuid!() }];
   const source = {
@@ -1836,6 +2297,9 @@ async function runSenderCase(configure?: (context: SenderContext) => Partial<Dir
         }),
         fd: 42,
       };
+    },
+    releaseDirect: () => {
+      events.releases += 1;
     },
   } as unknown as Source;
   const base: DirectSendOptions = {
@@ -1888,6 +2352,36 @@ describe("runDirectSender handshake and outcome paths", () => {
     });
     expect(result).toEqual({ state: "cancelled" });
     expect(events.sourceCalls).toBe(0);
+  });
+
+  it("returns cancelled when stopped after connecting before sending the source", async () => {
+    const { result, events, io } = await runSenderCase((context) => {
+      context.io.connect = async () => {
+        context.controller.abort();
+        return { fd: 201, uid: process.geteuid!() };
+      };
+    });
+    expect(result).toEqual({ state: "cancelled" });
+    expect(events.sourceCalls).toBe(0);
+    expect(io.closed).toEqual([201]);
+  });
+
+  it("releases the source descriptor after sending or failing to send the source", async () => {
+    const sent = await runSenderCase((context) => {
+      context.io.recvSteps = [
+        { data: progressPayload(0), fd: -1 },
+        { data: outcomePayload("completed", "", 10n), fd: -1 },
+      ];
+    });
+    expect(sent.result).toEqual({ state: "completed", bytes: 10 });
+    expect(sent.events.releases).toBe(1);
+    const failed = await runSenderCase((context) => {
+      context.io.sendHook = () => {
+        throw errnoError("EPIPE");
+      };
+    });
+    expect(failed.result).toEqual({ state: "fallback" });
+    expect(failed.events.releases).toBe(1);
   });
 
   it("falls back when the server runs under another uid", async () => {

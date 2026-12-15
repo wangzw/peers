@@ -62,6 +62,8 @@ export interface DirectState {
   claimed?: "direct" | "sealed";
   full?: boolean;
   closed: boolean;
+  ending?: "cancelled" | "expired";
+  sendChain?: Promise<void>;
   readonly abort: AbortController;
 }
 
@@ -212,6 +214,34 @@ function progressFrame(offset: number): Buffer {
       msg: { case: "progress", value: { verifiedOffset: BigInt(offset) } },
     }),
   );
+}
+
+/** Queues one frame so progress and an outcome cannot interleave on the socket. */
+function queueSend(
+  direct: DirectState,
+  fd: number,
+  data: Uint8Array,
+  passFd = -1,
+  timeoutMs = SEND_TIMEOUT_MS,
+): Promise<void> {
+  const run = (direct.sendChain ?? Promise.resolve())
+    .catch(() => undefined)
+    .then(() => direct.io.sendFrame(fd, data, passFd, timeoutMs));
+  direct.sendChain = run.catch(() => undefined);
+  return run;
+}
+
+/** Sends one DirectCopyOutcome to the connected peer, best effort. */
+export function sendDirectOutcome(
+  direct: DirectState,
+  outcome: string,
+  reason: string,
+  bytes = 0,
+): Promise<void> {
+  if (direct.connFd === undefined) {
+    return Promise.resolve();
+  }
+  return queueSend(direct, direct.connFd, outcomeFrame(outcome, reason, bytes));
 }
 
 function errnoCode(error: unknown): string | undefined {
@@ -403,6 +433,13 @@ export async function runDirectReceiver(options: DirectRecvOptions): Promise<Dir
       sourceFd = -1;
     }
   };
+  const stopOutcome = (): DirectRecvOutcome => {
+    closeSource();
+    if (direct.ending === undefined && direct.connFd === connectionFd && connectionFd >= 0) {
+      closeConnection();
+    }
+    return { state: "stopped" };
+  };
   const fail = async (
     reason: string,
     security: boolean,
@@ -414,7 +451,8 @@ export async function runDirectReceiver(options: DirectRecvOptions): Promise<Dir
     }
     if (tellOutcome && connectionFd >= 0) {
       try {
-        await io.sendFrame(
+        await queueSend(
+          direct,
           connectionFd,
           outcomeFrame("failed", reason),
           -1,
@@ -428,10 +466,49 @@ export async function runDirectReceiver(options: DirectRecvOptions): Promise<Dir
     closeConnection();
     return { state: "failed", reason, security, ...(silent ? { silent: true } : {}) };
   };
+  const endFromReport = async (error: unknown): Promise<DirectRecvOutcome> => {
+    if (direct.ending !== undefined || options.signal.aborted || direct.closed) {
+      return stopOutcome();
+    }
+    if (error instanceof ConnectError && error.code === ConnectCode.Canceled) {
+      await queueSend(
+        direct,
+        connectionFd,
+        outcomeFrame("cancelled", "cancelled"),
+        -1,
+        SEND_TIMEOUT_MS,
+      ).catch(() => undefined);
+      closeSource();
+      closeConnection();
+      return { state: "cancelled" };
+    }
+    if (error instanceof ConnectError && error.code === ConnectCode.DeadlineExceeded) {
+      await queueSend(
+        direct,
+        connectionFd,
+        outcomeFrame("expired", "expired"),
+        -1,
+        SEND_TIMEOUT_MS,
+      ).catch(() => undefined);
+      closeSource();
+      closeConnection();
+      return { state: "expired" };
+    }
+    await queueSend(
+      direct,
+      connectionFd,
+      outcomeFrame("failed", "connection_lost"),
+      -1,
+      SEND_TIMEOUT_MS,
+    ).catch(() => undefined);
+    closeSource();
+    closeConnection();
+    return { state: "failed", reason: "connection_lost", security: false, silent: true };
+  };
 
   for (;;) {
     if (options.signal.aborted || direct.closed) {
-      return { state: "stopped" };
+      return stopOutcome();
     }
     if (direct.listenerFd === undefined) {
       return { state: "stopped" };
@@ -457,9 +534,9 @@ export async function runDirectReceiver(options: DirectRecvOptions): Promise<Dir
     let frame;
     try {
       frame = await io.recvFrame(accepted.fd, HANDSHAKE_TIMEOUT_MS);
-    } catch (error) {
+    } catch {
       closeConnection();
-      if (options.signal.aborted || direct.closed || isCanceled(error)) {
+      if (options.signal.aborted || direct.closed) {
         return { state: "stopped" };
       }
       continue;
@@ -492,17 +569,31 @@ export async function runDirectReceiver(options: DirectRecvOptions): Promise<Dir
       continue;
     }
     sourceFd = frame.fd;
+    try {
+      await queueSend(direct, accepted.fd, progressFrame(0), -1, SEND_TIMEOUT_MS);
+    } catch {
+      closeSource();
+      closeConnection();
+      if (options.signal.aborted || direct.closed || direct.ending !== undefined) {
+        return { state: "stopped" };
+      }
+      continue;
+    }
+    if (direct.ending !== undefined) {
+      closeSource();
+      return { state: "stopped" };
+    }
+    if (options.signal.aborted || direct.closed) {
+      closeSource();
+      closeConnection();
+      return { state: "stopped" };
+    }
     if (!options.claimDirect()) {
       closeSource();
       closeConnection();
       return { state: "stopped" };
     }
     options.onTransferring();
-    try {
-      await io.sendFrame(accepted.fd, progressFrame(0), -1, SEND_TIMEOUT_MS);
-    } catch {
-      return fail("connection_lost", false);
-    }
 
     const block = Buffer.alloc(BLOCK_SIZE);
     let verified = 0;
@@ -510,10 +601,8 @@ export async function runDirectReceiver(options: DirectRecvOptions): Promise<Dir
     const blocks = source.blockSha256;
     const expected = source.stat;
     while (verified < options.size) {
-      if (options.signal.aborted || direct.closed) {
-        closeSource();
-        closeConnection();
-        return { state: "stopped" };
+      if (options.signal.aborted || direct.closed || direct.ending !== undefined) {
+        return stopOutcome();
       }
       options.beforeBlockRead?.(verified);
       let st: BigIntStats;
@@ -551,40 +640,24 @@ export async function runDirectReceiver(options: DirectRecvOptions): Promise<Dir
       try {
         await options.reportProgress(verified);
       } catch (error) {
-        if (options.signal.aborted || direct.closed) {
-          closeSource();
-          closeConnection();
-          return { state: "stopped" };
-        }
-        if (error instanceof ConnectError && error.code === ConnectCode.Canceled) {
-          await io.sendFrame(accepted.fd, outcomeFrame("cancelled", "cancelled"), -1, SEND_TIMEOUT_MS).catch(() => undefined);
-          closeSource();
-          closeConnection();
-          return { state: "cancelled" };
-        }
-        if (error instanceof ConnectError && error.code === ConnectCode.DeadlineExceeded) {
-          await io.sendFrame(accepted.fd, outcomeFrame("expired", "expired"), -1, SEND_TIMEOUT_MS).catch(() => undefined);
-          closeSource();
-          closeConnection();
-          return { state: "expired" };
-        }
-        await io.sendFrame(
-          accepted.fd,
-          outcomeFrame("failed", "connection_lost"),
-          -1,
-          SEND_TIMEOUT_MS,
-        ).catch(() => undefined);
-        closeSource();
-        closeConnection();
-        return { state: "failed", reason: "connection_lost", security: false, silent: true };
+        return endFromReport(error);
+      }
+      if (direct.ending !== undefined || options.signal.aborted || direct.closed) {
+        return stopOutcome();
       }
       try {
-        await io.sendFrame(accepted.fd, progressFrame(verified), -1, SEND_TIMEOUT_MS);
+        await queueSend(direct, accepted.fd, progressFrame(verified), -1, SEND_TIMEOUT_MS);
       } catch {
-        if (options.signal.aborted || direct.closed) {
-          closeSource();
-          closeConnection();
-          return { state: "stopped" };
+        if (direct.ending !== undefined || options.signal.aborted || direct.closed) {
+          return stopOutcome();
+        }
+        try {
+          await options.reportProgress(verified);
+        } catch (error) {
+          return endFromReport(error);
+        }
+        if (direct.ending !== undefined || options.signal.aborted || direct.closed) {
+          return stopOutcome();
         }
         return fail("connection_lost", false);
       }
@@ -606,7 +679,8 @@ export async function runDirectReceiver(options: DirectRecvOptions): Promise<Dir
       return fail(reason, securityOf(reason));
     }
     try {
-      await io.sendFrame(
+      await queueSend(
+        direct,
         accepted.fd,
         outcomeFrame("completed", "", options.size),
         -1,
@@ -644,17 +718,31 @@ export type DirectSendOutcome =
 export async function runDirectSender(options: DirectSendOptions): Promise<DirectSendOutcome> {
   const direct = options.direct;
   const io = direct.io;
-  if (options.signal.aborted || direct.closed) {
-    return { state: "cancelled" };
+  const canceledOutcome = (): DirectSendOutcome => ({
+    state: direct.ending === "expired" ? "expired" : "cancelled",
+  });
+  if (options.signal.aborted || direct.closed || direct.ending !== undefined) {
+    return canceledOutcome();
   }
   let connection;
   try {
     connection = await io.connect(direct.socketPath, CONNECT_TIMEOUT_MS);
   } catch {
+    if (direct.ending !== undefined) {
+      return canceledOutcome();
+    }
     if (options.signal.aborted || direct.closed) {
       return { state: "cancelled" };
     }
     return { state: "fallback" };
+  }
+  if (direct.closed) {
+    try {
+      io.close(connection.fd);
+    } catch {
+      // The descriptor is already closed.
+    }
+    return canceledOutcome();
   }
   direct.connFd = connection.fd;
   const closeConnection = (): void => {
@@ -667,6 +755,18 @@ export async function runDirectSender(options: DirectSendOptions): Promise<Direc
       // The descriptor is already closed.
     }
   };
+  const localStop = (): DirectSendOutcome => {
+    if (direct.ending !== undefined) {
+      return canceledOutcome();
+    }
+    if (!direct.closed) {
+      closeConnection();
+    }
+    return { state: "cancelled" };
+  };
+  if (options.signal.aborted || direct.ending !== undefined) {
+    return localStop();
+  }
   if (connection.uid !== process.geteuid!()) {
     closeConnection();
     return { state: "fallback" };
@@ -675,44 +775,53 @@ export async function runDirectSender(options: DirectSendOptions): Promise<Direc
   try {
     built = options.source.directSource(options.offerId, direct.token);
   } catch {
-    closeConnection();
-    return { state: "fallback" };
-  }
-  let frame: Buffer;
-  try {
-    frame = encodeFrame(
-      create(DirectCopyMessageSchema, {
-        msg: { case: "source", value: built.message },
-      }),
-    );
-  } catch {
-    closeConnection();
-    return { state: "fallback" };
-  }
-  try {
-    await io.sendFrame(connection.fd, frame, built.fd, SEND_TIMEOUT_MS);
-  } catch {
-    closeConnection();
-    if (options.signal.aborted || direct.closed) {
-      return { state: "cancelled" };
+    if (options.signal.aborted || direct.closed || direct.ending !== undefined) {
+      return localStop();
     }
+    closeConnection();
     return { state: "fallback" };
+  }
+  try {
+    let frame: Buffer;
+    try {
+      frame = encodeFrame(
+        create(DirectCopyMessageSchema, {
+          msg: { case: "source", value: built.message },
+        }),
+      );
+    } catch {
+      if (options.signal.aborted || direct.closed || direct.ending !== undefined) {
+        return localStop();
+      }
+      closeConnection();
+      return { state: "fallback" };
+    }
+    try {
+      await queueSend(direct, connection.fd, frame, built.fd, SEND_TIMEOUT_MS);
+    } catch {
+      if (options.signal.aborted || direct.closed || direct.ending !== undefined) {
+        return localStop();
+      }
+      closeConnection();
+      return { state: "fallback" };
+    }
+  } finally {
+    options.source.releaseDirect?.();
   }
 
   let acked = false;
   for (;;) {
-    if (options.signal.aborted || direct.closed) {
-      closeConnection();
-      return { state: "cancelled" };
+    if (options.signal.aborted || direct.closed || direct.ending !== undefined) {
+      return localStop();
     }
     let received;
     try {
       received = await io.recvFrame(connection.fd, POLL_TIMEOUT_MS);
     } catch {
-      closeConnection();
-      if (options.signal.aborted || direct.closed) {
-        return { state: "cancelled" };
+      if (options.signal.aborted || direct.closed || direct.ending !== undefined) {
+        return localStop();
       }
+      closeConnection();
       if (!acked) {
         return { state: "fallback" };
       }
@@ -721,6 +830,12 @@ export async function runDirectSender(options: DirectSendOptions): Promise<Direc
     if (received === null) {
       continue;
     }
+    if (options.signal.aborted || direct.closed || direct.ending !== undefined) {
+      if (received.fd >= 0) {
+        closeSync(received.fd);
+      }
+      return localStop();
+    }
     if (received.fd >= 0) {
       closeSync(received.fd);
     }
@@ -728,6 +843,9 @@ export async function runDirectSender(options: DirectSendOptions): Promise<Direc
     try {
       message = fromBinary(DirectCopyMessageSchema, received.data);
     } catch {
+      if (options.signal.aborted || direct.closed || direct.ending !== undefined) {
+        return localStop();
+      }
       closeConnection();
       if (!acked) {
         return { state: "fallback" };

@@ -152,6 +152,7 @@ export class Source {
   private closed = false;
   private closeRequested = false;
   private hashing = false;
+  private directUsers = 0;
 
   constructor(
     fd: number,
@@ -209,7 +210,7 @@ export class Source {
       await this.hashOnce(signal);
     } finally {
       this.hashing = false;
-      if (this.closeRequested) {
+      if (this.closeRequested && this.directUsers === 0) {
         this.finishClose();
       }
     }
@@ -293,27 +294,51 @@ export class Source {
    * descriptor for SCM_RIGHTS.
    */
   directSource(offerId: string, token: Uint8Array): { message: DirectCopySource; fd: number } {
-    const second = 1_000_000_000n;
-    const message = create(DirectCopySourceSchema, {
-      offerId,
-      token: new Uint8Array(token),
-      size: BigInt(this.size),
-      sha256: this.digest,
-      blockSha256: this.blockHashes.map((hash) => Buffer.from(hash, "hex")),
-      stat: {
-        dev: this.dev,
-        ino: this.ino,
-        size: this.sizeBig,
-        mode: this.mode,
-        uid: this.uid,
-        gid: this.gid,
-        mtimeSec: this.mtimeNs / second,
-        mtimeNsec: Number(this.mtimeNs % second),
-        ctimeSec: this.ctimeNs / second,
-        ctimeNsec: Number(this.ctimeNs % second),
-      },
-    });
-    return { message, fd: this.fd };
+    if (this.closed || this.closeRequested) {
+      throw new Error("the source is closed");
+    }
+    this.directUsers += 1;
+    try {
+      const mtime = splitNanoseconds(this.mtimeNs);
+      const ctime = splitNanoseconds(this.ctimeNs);
+      const message = create(DirectCopySourceSchema, {
+        offerId,
+        token: new Uint8Array(token),
+        size: BigInt(this.size),
+        sha256: this.digest,
+        blockSha256: this.blockHashes.map((hash) => Buffer.from(hash, "hex")),
+        stat: {
+          dev: this.dev,
+          ino: this.ino,
+          size: this.sizeBig,
+          mode: this.mode,
+          uid: this.uid,
+          gid: this.gid,
+          mtimeSec: mtime.seconds,
+          mtimeNsec: mtime.nanos,
+          ctimeSec: ctime.seconds,
+          ctimeNsec: ctime.nanos,
+        },
+      });
+      return { message, fd: this.fd };
+    } catch (error) {
+      this.directUsers -= 1;
+      throw error;
+    }
+  }
+
+  /**
+   * Releases one direct-copy use of the descriptor, closing the source when a
+   * close was requested and no hash or direct send still uses it.
+   */
+  releaseDirect(): void {
+    if (this.directUsers === 0) {
+      return;
+    }
+    this.directUsers -= 1;
+    if (this.directUsers === 0 && this.closeRequested && !this.hashing) {
+      this.finishClose();
+    }
   }
 
   /** Throws `SourceChangedError` when the file's identity or times differ from those hashing recorded. */
@@ -376,7 +401,7 @@ export class Source {
       return;
     }
     this.closeRequested = true;
-    if (!this.hashing) {
+    if (!this.hashing && this.directUsers === 0) {
       this.finishClose();
     }
   }
@@ -798,6 +823,18 @@ async function readExactly(
 /** sha256 returns the lowercase hexadecimal SHA-256 of the bytes. */
 function sha256(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
+}
+
+/** Splits a nanosecond timestamp into floor seconds and a non-negative remainder. */
+function splitNanoseconds(nanos: bigint): { seconds: bigint; nanos: number } {
+  const second = 1_000_000_000n;
+  let seconds = nanos / second;
+  let remainder = nanos % second;
+  if (remainder < 0n) {
+    seconds -= 1n;
+    remainder += second;
+  }
+  return { seconds, nanos: Number(remainder) };
 }
 
 /** rfc3339 writes a nanosecond timestamp as an RFC 3339 date and time in UTC. */

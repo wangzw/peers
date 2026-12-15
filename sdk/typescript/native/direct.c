@@ -128,6 +128,7 @@ static void close_registered(int fd) {
   for (int i = 0; i < DIRECT_SLOTS; i++) {
     if (slots[i].fd == fd && !slots[i].closed) {
       slots[i].closed = 1;
+      shutdown(fd, SHUT_RDWR);
       close(fd);
       if (slots[i].refs == 0) {
         slots[i].fd = -1;
@@ -253,6 +254,36 @@ static int wait_fd(int fd, short events, int64_t deadline) {
   }
 }
 
+/* wait_slot_fd polls in short slices so close_registered wakes a wait. */
+static int wait_slot_fd(int slot, int fd, short events, int64_t deadline) {
+  const int64_t slice_ms = 50;
+  for (;;) {
+    pthread_mutex_lock(&slots_mu);
+    if (!slot_active_locked(slot, fd)) {
+      pthread_mutex_unlock(&slots_mu);
+      errno = ECANCELED;
+      return -1;
+    }
+    pthread_mutex_unlock(&slots_mu);
+    int64_t now = now_ms();
+    int64_t until = now + slice_ms;
+    if (deadline >= 0 && deadline < until) {
+      until = deadline;
+    }
+    if (wait_fd(fd, events, until) < 0) {
+      if (errno != ETIMEDOUT) {
+        return -1;
+      }
+      if (deadline >= 0 && now_ms() >= deadline) {
+        errno = ETIMEDOUT;
+        return -1;
+      }
+      continue;
+    }
+    return 0;
+  }
+}
+
 static int64_t deadline_for(int timeout_ms) {
   if (timeout_ms < 0) {
     return -1;
@@ -307,12 +338,14 @@ static napi_value direct_listen(napi_env env, napi_callback_info info) {
     throw_errno(env, err);
     return NULL;
   }
-  free(path);
   if (slot_register(fd) < 0) {
     close(fd);
+    unlink(path);
+    free(path);
     throw_errno(env, ENFILE);
     return NULL;
   }
+  free(path);
   napi_value result;
   napi_create_int32(env, fd, &result);
   return result;
@@ -373,7 +406,7 @@ static void accept_execute(napi_env env, void *data) {
   }
   int64_t deadline = deadline_for(args->timeout_ms);
   for (;;) {
-    if (wait_fd(args->listen_fd, POLLIN, deadline) < 0) {
+    if (wait_slot_fd(slot, args->listen_fd, POLLIN, deadline) < 0) {
       args->error = errno;
       break;
     }
@@ -722,7 +755,7 @@ static void send_execute(napi_env env, void *data) {
     if (args->sent >= args->len) {
       break;
     }
-    if (wait_fd(args->fd, POLLOUT, deadline) < 0) {
+    if (wait_slot_fd(slot, args->fd, POLLOUT, deadline) < 0) {
       args->error = errno;
       break;
     }
@@ -876,7 +909,7 @@ typedef struct {
 static int recv_exact(int slot, int fd, unsigned char *buf, size_t want, int64_t deadline, int *out_fd) {
   size_t got = 0;
   while (got < want) {
-    if (wait_fd(fd, POLLIN, deadline) < 0) {
+    if (wait_slot_fd(slot, fd, POLLIN, deadline) < 0) {
       return errno;
     }
     pthread_mutex_lock(&slots_mu);
