@@ -800,7 +800,10 @@ async def test_no_progress_within_the_resume_window_fails(
         assert clock.time <= 3
         await _await_failure(h)
         assert _failed_event(h.sender_events), h.sender_events
-        await until(lambda: _failed_event(h.receiver_events))
+        await h.drive(lambda: _failed_event(h.receiver_events))
+        receiver = h.receiver.transfers().incoming[0]
+        assert receiver.state is TransferState.FAILED
+        assert receiver.reason == "connection_lost"
 
 
 def test_stream_end_classification() -> None:
