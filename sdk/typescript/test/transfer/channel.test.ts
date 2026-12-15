@@ -4930,12 +4930,41 @@ describe("a direct-transport channel transfer", () => {
   );
 
   it(
-    "times out a handoff grant frame that stalls after its first bytes",
+    "falls back when a handoff grant frame stalls after its first bytes",
     { timeout: 5_000 },
     async () => {
-      const context = await directPair({ mode: "single", grant: "partial" }, true, {
-        senderHandoffStepTimeoutMs: 80,
-      });
+      const context = await directPair(
+        { mode: "single", fallback: true, grant: "partial" },
+        true,
+        { senderHandoffStepTimeoutMs: 80 },
+      );
+      const started = Date.now();
+      const stream = await context.senderOpen(
+        OFFER_ID,
+        "receiver",
+        new AbortController().signal,
+        "sender",
+      );
+      try {
+        expect(stream.direct).toBe(false);
+        const elapsed = Date.now() - started;
+        expect(elapsed).toBeGreaterThanOrEqual(50);
+        expect(elapsed).toBeLessThan(1_000);
+      } finally {
+        await stream.close();
+      }
+    },
+  );
+
+  it(
+    "returns a retryable error when a grant stalls in its body after the descriptor arrived",
+    { timeout: 5_000 },
+    async () => {
+      const context = await directPair(
+        { mode: "single", fallback: true, grant: "partial-body" },
+        true,
+        { senderHandoffStepTimeoutMs: 80 },
+      );
       const started = Date.now();
       await expect(
         context.senderOpen(OFFER_ID, "receiver", new AbortController().signal, "sender"),
@@ -4943,6 +4972,70 @@ describe("a direct-transport channel transfer", () => {
       const elapsed = Date.now() - started;
       expect(elapsed).toBeGreaterThanOrEqual(50);
       expect(elapsed).toBeLessThan(1_000);
+    },
+  );
+
+  it.each(["connect", "send", "recv"] as const)(
+    "falls back when the handoff %s stalls before a descriptor",
+    { timeout: 5_000 },
+    async (stage) => {
+      const base = nativeDirectFunctions;
+      if (base === undefined) {
+        throw new Error("the native addon lacks direct-copy functions");
+      }
+      const fakeFd = 424_243;
+      const closed: number[] = [];
+      const io: DirectFunctions = {
+        ...base,
+        connect() {
+          if (stage === "connect") {
+            return new Promise(() => undefined);
+          }
+          return Promise.resolve({ fd: fakeFd, uid: process.geteuid!() });
+        },
+        sendFrame() {
+          if (stage === "send") {
+            return new Promise(() => undefined);
+          }
+          return Promise.resolve();
+        },
+        recvFrame() {
+          if (stage === "recv") {
+            return new Promise<null>((resolve) => {
+              setTimeout(() => resolve(null), 200);
+            });
+          }
+          return Promise.resolve(null);
+        },
+        close(fd) {
+          closed.push(fd);
+          if (fd !== fakeFd) {
+            base.close(fd);
+          }
+        },
+      };
+      const context = await directPair({ mode: "single", fallback: true }, true, {
+        senderIo: io,
+        senderHandoffStepTimeoutMs: 80,
+      });
+      const started = Date.now();
+      const stream = await context.senderOpen(
+        OFFER_ID,
+        "receiver",
+        new AbortController().signal,
+        "sender",
+      );
+      try {
+        expect(stream.direct).toBe(false);
+        const elapsed = Date.now() - started;
+        expect(elapsed).toBeGreaterThanOrEqual(40);
+        expect(elapsed).toBeLessThan(1_000);
+        if (stage !== "connect") {
+          expect(closed).toContain(fakeFd);
+        }
+      } finally {
+        await stream.close();
+      }
     },
   );
 

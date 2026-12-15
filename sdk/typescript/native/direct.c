@@ -898,6 +898,7 @@ static napi_value direct_send_frame(napi_env env, napi_callback_info info) {
 typedef struct {
   int fd;
   int timeout_ms;
+  int hard_timeout_ms;
   uint32_t max_frame;
   unsigned char *data;
   size_t len;
@@ -910,14 +911,18 @@ typedef struct {
 
 /*
  * recv_exact reads want bytes. Before the first byte arrives, *deadline bounds
- * the wait; once any byte has arrived, the wait is unbounded until the frame
- * is complete, the slot closes or the socket fails, so a frame is never left
- * half-read.
+ * the wait; once any byte has arrived, the wait is unbounded unless the caller
+ * set hard_deadline, which bounds the whole frame until it is complete, the
+ * slot closes or the socket fails, so a frame is never left half-read.
  */
-static int recv_exact(int slot, int fd, unsigned char *buf, size_t want, int64_t *deadline, bool *started, int *out_fd) {
+static int recv_exact(int slot, int fd, unsigned char *buf, size_t want, int64_t *deadline, int64_t hard_deadline, bool *started, int *out_fd) {
   size_t got = 0;
   while (got < want) {
-    if (wait_slot_fd(slot, fd, POLLIN, *deadline) < 0) {
+    int64_t wait_deadline = *deadline;
+    if (hard_deadline >= 0 && (wait_deadline < 0 || hard_deadline < wait_deadline)) {
+      wait_deadline = hard_deadline;
+    }
+    if (wait_slot_fd(slot, fd, POLLIN, wait_deadline) < 0) {
       return errno;
     }
     pthread_mutex_lock(&slots_mu);
@@ -991,10 +996,11 @@ static void recv_execute(napi_env env, void *work_data) {
     return;
   }
   int64_t deadline = deadline_for(args->timeout_ms);
+  int64_t hard_deadline = deadline_for(args->hard_timeout_ms);
   bool started = false;
   int out_fd = -1;
   unsigned char header[4];
-  int err = recv_exact(slot, args->fd, header, sizeof(header), &deadline, &started, &out_fd);
+  int err = recv_exact(slot, args->fd, header, sizeof(header), &deadline, hard_deadline, &started, &out_fd);
   if (err != 0) {
     recv_close_fd(args, &out_fd);
     slot_release(slot);
@@ -1016,7 +1022,7 @@ static void recv_execute(napi_env env, void *work_data) {
     args->error = ENOMEM;
     return;
   }
-  err = recv_exact(slot, args->fd, data, length, &deadline, &started, &out_fd);
+  err = recv_exact(slot, args->fd, data, length, &deadline, hard_deadline, &started, &out_fd);
   slot_release(slot);
   if (err != 0) {
     recv_close_fd(args, &out_fd);
@@ -1069,8 +1075,8 @@ static void recv_complete(napi_env env, napi_status status, void *data) {
 }
 
 static napi_value direct_recv_frame(napi_env env, napi_callback_info info) {
-  size_t argc = 4;
-  napi_value argv[4];
+  size_t argc = 5;
+  napi_value argv[5];
   napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
   if (argc < 4) {
     napi_throw_type_error(env, NULL, "directRecvFrame requires (fd, timeoutMs, maxFrame, callback)");
@@ -1078,6 +1084,7 @@ static napi_value direct_recv_frame(napi_env env, napi_callback_info info) {
   }
   int32_t fd = 0;
   int64_t timeout = 0;
+  int64_t hard_timeout = -1;
   double max_frame = 0;
   napi_valuetype type;
   if (napi_get_value_int32(env, argv[0], &fd) != napi_ok || fd < 0) {
@@ -1101,6 +1108,16 @@ static napi_value direct_recv_frame(napi_env env, napi_callback_info info) {
     napi_throw_type_error(env, NULL, "callback must be a function");
     return NULL;
   }
+  if (argc >= 5) {
+    napi_typeof(env, argv[4], &type);
+    if (type != napi_undefined && type != napi_null) {
+      if (type != napi_number || napi_get_value_int64(env, argv[4], &hard_timeout) != napi_ok ||
+          hard_timeout < 0) {
+        napi_throw_range_error(env, "ERANGE", "hardTimeoutMs must be a non-negative number");
+        return NULL;
+      }
+    }
+  }
   recv_args *args = calloc(1, sizeof(*args));
   if (args == NULL) {
     napi_throw_error(env, "ENOMEM", "out of memory");
@@ -1108,6 +1125,7 @@ static napi_value direct_recv_frame(napi_env env, napi_callback_info info) {
   }
   args->fd = fd;
   args->timeout_ms = timeout > INT_MAX ? INT_MAX : (int)timeout;
+  args->hard_timeout_ms = hard_timeout > INT_MAX ? INT_MAX : (int)hard_timeout;
   args->max_frame = (uint32_t)max_frame;
   args->out_fd = -1;
   if (napi_create_reference(env, argv[3], 1, &args->callback) != napi_ok) {

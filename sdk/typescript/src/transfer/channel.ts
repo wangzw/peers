@@ -1628,6 +1628,30 @@ function raceHandoffStep<T>(
   });
 }
 
+function raceHandoffAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    promise.catch(() => undefined);
+    return Promise.reject(connectErrorForKind("cancelled"));
+  }
+  return new Promise<T>((resolve, reject) => {
+    function onAbort(): void {
+      promise.catch(() => undefined);
+      reject(connectErrorForKind("cancelled"));
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
 function handoffErrorSawFD(error: unknown): boolean {
   return (
     typeof error === "object" &&
@@ -1719,7 +1743,14 @@ async function tryDirectHandoff(
     if (signal.aborted) {
       throw connectErrorForKind("cancelled");
     }
-    const reply = await step(io.recvFrame(handoffFd, timeoutMs, HANDOFF_MAX_FRAME_BYTES));
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      return { kind: "fallback" };
+    }
+    const reply = await raceHandoffAbort(
+      io.recvFrame(handoffFd, remaining, HANDOFF_MAX_FRAME_BYTES, remaining),
+      signal,
+    );
     if (signal.aborted) {
       throw connectErrorForKind("cancelled");
     }
@@ -1741,10 +1772,10 @@ async function tryDirectHandoff(
     try {
       grant = fromBinary(DirectTransferGrantSchema, reply.data);
     } catch {
-      return { kind: "retry" };
+      return sawGrantedFD ? { kind: "retry" } : { kind: "fallback" };
     }
     if (!grant.ready) {
-      return { kind: "retry" };
+      return sawGrantedFD ? { kind: "retry" } : { kind: "fallback" };
     }
     if (signal.aborted) {
       throw connectErrorForKind("cancelled");
@@ -1775,7 +1806,7 @@ async function tryDirectHandoff(
     if (error instanceof ConnectError && error.code === ConnectCode.Canceled) {
       throw error;
     }
-    if (error instanceof HandoffStepTimeoutError || handoffErrorSawFD(error)) {
+    if (handoffErrorSawFD(error)) {
       return { kind: "retry" };
     }
     return { kind: "fallback" };

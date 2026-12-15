@@ -791,6 +791,16 @@ it("returns the direct-copy functions of a complete addon and wraps their callba
     code: "ETIMEDOUT",
     fdSeen: true,
   });
+  let receivedHardTimeout: number | undefined;
+  const hardBounded = directFunctions({
+    ...complete,
+    directRecvFrame(_fd, _timeoutMs, _maxFrame, callback, hardTimeoutMs) {
+      receivedHardTimeout = hardTimeoutMs;
+      callback(null, frame);
+    },
+  } as Partial<DirectAddon>);
+  await expect(hardBounded!.recvFrame(7, 5, 4096, 123)).resolves.toEqual(frame);
+  expect(receivedHardTimeout).toBe(123);
 
   const noConnection = directFunctions({
     ...complete,

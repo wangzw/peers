@@ -3879,8 +3879,12 @@ class _HandoffServer:
             if self.raw_grant is not None:
                 frame = self.raw_grant
             else:
-                grant = local_pb2.DirectTransferGrant(ready=self.ready)
-                encoded = grant.SerializeToString()
+                if self.ready:
+                    encoded = bytes(
+                        local_pb2.DirectTransferGrant(ready=True).SerializeToString()
+                    )
+                else:
+                    encoded = b"\x08\x00"
                 frame = len(encoded).to_bytes(4, "big") + encoded
             if self.with_fd:
                 granted, peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)

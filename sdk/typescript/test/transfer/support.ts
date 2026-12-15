@@ -27,7 +27,8 @@ export type GrantMode =
   | "bad-header"
   | "bad-body"
   | "truncated"
-  | "partial";
+  | "partial"
+  | "partial-body";
 
 export type Role = "sender" | "receiver";
 
@@ -240,6 +241,12 @@ export class HandoffListener {
         }
         case "partial": {
           await this.io.sendFrame(fd, Buffer.from([0, 0]), -1, 2_000);
+          this.heldFds.push(fd);
+          keepOpen = true;
+          return;
+        }
+        case "partial-body": {
+          await this.io.sendFrame(fd, Buffer.from([0, 0, 0, 2, 0x08]), entry.grantFd, 2_000);
           this.heldFds.push(fd);
           keepOpen = true;
           return;

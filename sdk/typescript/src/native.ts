@@ -162,6 +162,7 @@ export interface DirectAddon {
     timeoutMs: number,
     maxFrame: number,
     callback: (error: Error | null | undefined, frame?: DirectFrame, sawFd?: boolean) => void,
+    hardTimeoutMs?: number,
   ): void;
   directIsReadOnly(fd: number): boolean;
   /** Registers a descriptor the addon received, so its frame calls accept it. */
@@ -182,9 +183,16 @@ export interface DirectFunctions {
   sendFrame(fd: number, data: Uint8Array, passFd: number, timeoutMs: number): Promise<void>;
   /**
    * Receives one frame whose body is at most `maxFrame` bytes; resolves null
-   * when the poll timeout passes before any byte of the frame arrives.
+   * when the poll timeout passes before any byte of the frame arrives, or with
+   * `hardTimeoutMs` when the whole-frame deadline passes before a descriptor
+   * arrives. A failure or timeout after a descriptor rejects with `fdSeen`.
    */
-  recvFrame(fd: number, timeoutMs: number, maxFrame: number): Promise<DirectFrame | null>;
+  recvFrame(
+    fd: number,
+    timeoutMs: number,
+    maxFrame: number,
+    hardTimeoutMs?: number,
+  ): Promise<DirectFrame | null>;
   /** Reports whether a received descriptor is read-only. */
   isReadOnly(fd: number): boolean;
   /**
@@ -265,33 +273,39 @@ export function directFunctions(addon: Partial<DirectAddon>): DirectFunctions | 
           }
         });
       }),
-    recvFrame: (fd, timeoutMs, maxFrame) =>
+    recvFrame: (fd, timeoutMs, maxFrame, hardTimeoutMs) =>
       new Promise<DirectFrame | null>((resolve, reject) => {
-        raw.directRecvFrame(fd, timeoutMs, maxFrame, (error, frame, sawFd) => {
-          if (error === null || error === undefined) {
-            resolve(frame ?? null);
-            return;
-          }
-          if (errnoCode(error) === "ETIMEDOUT" && sawFd !== true) {
-            resolve(null);
-            return;
-          }
-          if (sawFd === true) {
-            const wrapped = new Error(error.message) as Error & {
-              code?: string;
-              fdSeen?: boolean;
-            };
-            wrapped.name = error.name;
-            const code = errnoCode(error);
-            if (code !== undefined) {
-              wrapped.code = code;
+        raw.directRecvFrame(
+          fd,
+          timeoutMs,
+          maxFrame,
+          (error, frame, sawFd) => {
+            if (error === null || error === undefined) {
+              resolve(frame ?? null);
+              return;
             }
-            wrapped.fdSeen = true;
-            reject(wrapped);
-            return;
-          }
-          reject(error);
-        });
+            if (errnoCode(error) === "ETIMEDOUT" && sawFd !== true) {
+              resolve(null);
+              return;
+            }
+            if (sawFd === true) {
+              const wrapped = new Error(error.message) as Error & {
+                code?: string;
+                fdSeen?: boolean;
+              };
+              wrapped.name = error.name;
+              const code = errnoCode(error);
+              if (code !== undefined) {
+                wrapped.code = code;
+              }
+              wrapped.fdSeen = true;
+              reject(wrapped);
+              return;
+            }
+            reject(error);
+          },
+          hardTimeoutMs,
+        );
       }),
     isReadOnly: (fd) => raw.directIsReadOnly(fd),
   };
