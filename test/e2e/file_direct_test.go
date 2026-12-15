@@ -190,6 +190,7 @@ func TestREQFileTransfer026_DirectCopyReceiverGone(t *testing.T) {
 	if line["path"] != "local" || line["outcome"] != "cancelled" || line["reason"] != "cancelled" {
 		t.Fatalf("the run log line = %v, want local cancelled cancelled", line)
 	}
+	fileRecvRequireEmpty(t, filepath.Join(receiverWorkdir, ".peers-received"))
 	fileDirectNoSecurityEvent(t, host, offer.OfferID)
 }
 
