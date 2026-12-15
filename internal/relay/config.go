@@ -68,6 +68,8 @@ type Config struct {
 // limitSet holds the limits block or one relay user's overrides; a zero field
 // in an override means the limit was not set. controlConnections is zero when
 // the file sets none, which the engine reads as four times registrations.
+// quotaSet and quotaPeriodSet distinguish an explicit quota of 0, and an
+// explicit period, from an absent override.
 type limitSet struct {
 	registrations           int
 	relayedConnections      int
@@ -77,6 +79,10 @@ type limitSet struct {
 	bandwidth               int64
 	linkConnectionBandwidth int64
 	fileConnectionBandwidth int64
+	quota                   int64
+	quotaSet                bool
+	quotaPeriod             relayserver.QuotaPeriod
+	quotaPeriodSet          bool
 }
 
 type configKeyFormat int
@@ -92,6 +98,7 @@ const (
 	formatDuration
 	formatBool
 	formatDataDir
+	formatQuotaPeriod
 )
 
 // configKey is one key of the relay configuration file. def is the default as
@@ -118,20 +125,6 @@ var obsoleteKeys = map[string]bool{
 	"relay.tls_cert_file": true,
 	"relay.tls_key_file":  true,
 }
-
-// quotaKeys are the traffic quota's keys. The quota is not implemented, so a
-// file setting one is refused with its own reason; the keys stay out of the key
-// table so the reference page does not list them.
-var quotaKeys = map[string]bool{
-	"limits.quota":                    true,
-	"limits.quota_period":             true,
-	"user_limits.<user>.quota":        true,
-	"user_limits.<user>.quota_period": true,
-}
-
-// quotaNotImplemented is the reason a file setting a traffic quota key is
-// refused.
-const quotaNotImplemented = "the traffic quota is not implemented in this release"
 
 var configKeyTable = []configKey{
 	{name: "relay.address", format: formatAddress, doc: "The address Brokers use to reach this relay, as host or host:port; the port defaults to 443.", empty: true},
@@ -162,6 +155,8 @@ var configKeyTable = []configKey{
 	{name: "limits.bandwidth", format: formatInt, doc: "Bytes per second each relay user may send.", def: strconv.FormatInt(relayserver.DefaultLimits().Bandwidth, 10), minInt: 1},
 	{name: "limits.link_connection_bandwidth", format: formatInt, doc: "Bytes per second each relay user may send over one relayed connection whose connection type is link.", def: strconv.FormatInt(relayserver.DefaultLimits().LinkConnectionBandwidth, 10), minInt: 1},
 	{name: "limits.file_connection_bandwidth", format: formatInt, doc: "Bytes per second each relay user may send over one relayed connection whose connection type is file.", def: strconv.FormatInt(relayserver.DefaultLimits().FileConnectionBandwidth, 10), minInt: 1},
+	{name: "limits.quota", format: formatInt, doc: "Payload bytes each relay user may send through the relay in one calendar quota period (day from 00:00 UTC, week from Monday 00:00 UTC, month from the first day 00:00 UTC); 0 means no quota.", def: strconv.FormatInt(relayserver.DefaultLimits().Quota, 10), minInt: 0},
+	{name: "limits.quota_period", format: formatQuotaPeriod, doc: "Calendar period the traffic quota covers, in UTC: day from 00:00, week from Monday 00:00 or month from the first day 00:00.", def: string(relayserver.DefaultLimits().QuotaPeriod)},
 	{name: "user_limits.<user>.registrations", format: formatInt, doc: "Override of limits.registrations for one relay user; unset, the limits value applies.", derived: true, minInt: 1},
 	{name: "user_limits.<user>.relayed_connections", format: formatInt, doc: "Override of limits.relayed_connections for one relay user; unset, the limits value applies.", derived: true, minInt: 1},
 	{name: "user_limits.<user>.control_connections", format: formatInt, doc: "Override of limits.control_connections for one relay user; unset, the limits value applies.", derived: true, minInt: 1},
@@ -170,6 +165,8 @@ var configKeyTable = []configKey{
 	{name: "user_limits.<user>.bandwidth", format: formatInt, doc: "Override of limits.bandwidth for one relay user; unset, the limits value applies.", derived: true, minInt: 1},
 	{name: "user_limits.<user>.link_connection_bandwidth", format: formatInt, doc: "Override of limits.link_connection_bandwidth for one relay user; unset, the limits value applies.", derived: true, minInt: 1},
 	{name: "user_limits.<user>.file_connection_bandwidth", format: formatInt, doc: "Override of limits.file_connection_bandwidth for one relay user; unset, the limits value applies.", derived: true, minInt: 1},
+	{name: "user_limits.<user>.quota", format: formatInt, doc: "Override of limits.quota for one relay user; 0 means no quota for that user.", derived: true, minInt: 0},
+	{name: "user_limits.<user>.quota_period", format: formatQuotaPeriod, doc: "Override of limits.quota_period for one relay user; unset, the limits value applies.", derived: true},
 	{name: "log.level", format: formatLogLevel, doc: "Log level: debug, info, warn or error.", def: "info"},
 	{name: "update.check", format: formatBool, doc: "Whether to check GitHub for a newer release.", def: "true"},
 	{name: "update.check_interval", format: formatDuration, doc: "Interval between the checks, at least 1h.", def: "24h", minDur: time.Hour},
@@ -213,6 +210,8 @@ func defaultConfig() Config {
 			bandwidth:               dl.Bandwidth,
 			linkConnectionBandwidth: dl.LinkConnectionBandwidth,
 			fileConnectionBandwidth: dl.FileConnectionBandwidth,
+			quota:                   dl.Quota,
+			quotaPeriod:             dl.QuotaPeriod,
 		},
 		userLimits:        make(map[string]limitSet),
 		logLevel:          "info",
@@ -423,12 +422,9 @@ func (c *Config) applyUserLimitsCollecting(key, node *yaml.Node, errs *[]configE
 				*errs = append(*errs, configError{leaf.Line, fmt.Errorf("user_limits.%s.%s at line %d: unknown key", user.Value, leaf.Value, leaf.Line)})
 				continue
 			}
-			value, err := parseInt(spec, leaf.Line, entry.Content[j+1])
-			if err != nil {
+			if err := applyUserLimit(&limits, leaf.Value, spec, leaf.Line, entry.Content[j+1]); err != nil {
 				*errs = append(*errs, configError{leaf.Line, err})
-				continue
 			}
-			setUserLimit(&limits, leaf.Value, value)
 		}
 		c.userLimits[user.Value] = limits
 	}
@@ -547,6 +543,12 @@ func (l *limitSet) override(o limitSet) {
 	if o.fileConnectionBandwidth != 0 {
 		l.fileConnectionBandwidth = o.fileConnectionBandwidth
 	}
+	if o.quotaSet {
+		l.quota = o.quota
+	}
+	if o.quotaPeriodSet {
+		l.quotaPeriod = o.quotaPeriod
+	}
 }
 
 // relayLimits returns the engine limits in force for one relay user.
@@ -561,6 +563,8 @@ func (c Config) relayLimits(user string) relayserver.Limits {
 		Bandwidth:               l.bandwidth,
 		LinkConnectionBandwidth: l.linkConnectionBandwidth,
 		FileConnectionBandwidth: l.fileConnectionBandwidth,
+		Quota:                   l.quota,
+		QuotaPeriod:             l.quotaPeriod,
 	}
 }
 
@@ -725,9 +729,6 @@ func (c *Config) applySection(key, node *yaml.Node) error {
 	for i := 0; i+1 < len(node.Content); i += 2 {
 		leaf := node.Content[i]
 		full := key.Value + "." + leaf.Value
-		if quotaKeys[full] {
-			return keyError(full, leaf.Line, quotaNotImplemented)
-		}
 		if obsoleteKeys[full] {
 			c.markObsolete(full)
 			continue
@@ -765,42 +766,61 @@ func (c *Config) applyUserLimits(key, node *yaml.Node) error {
 		var limits limitSet
 		for j := 0; j+1 < len(entry.Content); j += 2 {
 			leaf := entry.Content[j]
-			if quotaKeys["user_limits.<user>."+leaf.Value] {
-				return keyError("user_limits."+user.Value+"."+leaf.Value, leaf.Line, quotaNotImplemented)
-			}
 			spec, ok := configKeySpecs["user_limits.<user>."+leaf.Value]
 			if !ok {
 				return fmt.Errorf("user_limits.%s.%s at line %d: unknown key", user.Value, leaf.Value, leaf.Line)
 			}
-			value, err := parseInt(spec, leaf.Line, entry.Content[j+1])
-			if err != nil {
+			actual := *spec
+			actual.name = "user_limits." + user.Value + "." + leaf.Value
+			if err := applyUserLimit(&limits, leaf.Value, &actual, leaf.Line, entry.Content[j+1]); err != nil {
 				return err
 			}
-			setUserLimit(&limits, leaf.Value, value)
 		}
 		c.userLimits[user.Value] = limits
 	}
 	return nil
 }
 
-func setUserLimit(limits *limitSet, leaf string, value int) {
-	switch leaf {
-	case "registrations":
-		limits.registrations = value
-	case "relayed_connections":
-		limits.relayedConnections = value
-	case "control_connections":
-		limits.controlConnections = value
-	case "attempts_per_minute":
-		limits.attemptsPerMinute = value
-	case "dials_per_target_per_minute":
-		limits.dialsPerTarget = value
-	case "bandwidth":
-		limits.bandwidth = int64(value)
-	case "link_connection_bandwidth":
-		limits.linkConnectionBandwidth = int64(value)
-	case "file_connection_bandwidth":
-		limits.fileConnectionBandwidth = int64(value)
+// applyUserLimit sets one per-user limit from node on limits.
+func applyUserLimit(limits *limitSet, leaf string, spec *configKey, line int, node *yaml.Node) error {
+	switch spec.format {
+	case formatInt:
+		value, err := parseInt(spec, line, node)
+		if err != nil {
+			return err
+		}
+		switch leaf {
+		case "registrations":
+			limits.registrations = value
+		case "relayed_connections":
+			limits.relayedConnections = value
+		case "control_connections":
+			limits.controlConnections = value
+		case "attempts_per_minute":
+			limits.attemptsPerMinute = value
+		case "dials_per_target_per_minute":
+			limits.dialsPerTarget = value
+		case "bandwidth":
+			limits.bandwidth = int64(value)
+		case "link_connection_bandwidth":
+			limits.linkConnectionBandwidth = int64(value)
+		case "file_connection_bandwidth":
+			limits.fileConnectionBandwidth = int64(value)
+		case "quota":
+			limits.quota = int64(value)
+			limits.quotaSet = true
+		}
+		return nil
+	case formatQuotaPeriod:
+		period, err := parseQuotaPeriod(spec, line, node)
+		if err != nil {
+			return err
+		}
+		limits.quotaPeriod = period
+		limits.quotaPeriodSet = true
+		return nil
+	default:
+		return keyError(spec.name, line, "is not a per-user limit")
 	}
 }
 
@@ -838,6 +858,9 @@ func (c *Config) setKey(spec *configKey, line int, node *yaml.Node) error {
 			c.limits.linkConnectionBandwidth = int64(value)
 		case "limits.file_connection_bandwidth":
 			c.limits.fileConnectionBandwidth = int64(value)
+		case "limits.quota":
+			c.limits.quota = int64(value)
+			c.limits.quotaSet = true
 		default:
 			panic("relay: unhandled integer key " + spec.name)
 		}
@@ -922,6 +945,13 @@ func (c *Config) setKey(spec *configKey, line int, node *yaml.Node) error {
 		}
 		c.dataDir = filepath.Clean(value)
 		c.dataDirSet = true
+	case formatQuotaPeriod:
+		value, err := parseQuotaPeriod(spec, line, node)
+		if err != nil {
+			return err
+		}
+		c.limits.quotaPeriod = value
+		c.limits.quotaPeriodSet = true
 	case formatGatewayList:
 		prefixes, err := parseGatewayList(spec, line, node)
 		if err != nil {
@@ -1004,9 +1034,25 @@ func parseInt(spec *configKey, line int, node *yaml.Node) (int, error) {
 		return 0, keyError(spec.name, line, "must be a YAML integer")
 	}
 	if value < spec.minInt {
+		if spec.minInt == 0 {
+			return 0, keyError(spec.name, line, "must be 0 or greater")
+		}
 		return 0, keyError(spec.name, line, "must be greater than 0")
 	}
 	return int(value), nil
+}
+
+func parseQuotaPeriod(spec *configKey, line int, node *yaml.Node) (relayserver.QuotaPeriod, error) {
+	value, err := parseConfigString(spec, line, node)
+	if err != nil {
+		return "", err
+	}
+	switch period := relayserver.QuotaPeriod(value); period {
+	case relayserver.QuotaPeriodDay, relayserver.QuotaPeriodWeek, relayserver.QuotaPeriodMonth:
+		return period, nil
+	default:
+		return "", keyError(spec.name, line, "must be day, week or month")
+	}
 }
 
 func parseDuration(spec *configKey, line int, node *yaml.Node) (time.Duration, error) {
@@ -1249,6 +1295,10 @@ limits:
   # Bytes per second each relay user may send over one relayed connection whose
   # connection type is file.
   file_connection_bandwidth: 524288
+  # Payload bytes each relay user may send through the relay in one calendar quota period (day from 00:00 UTC, week from Monday 00:00 UTC, month from the first day 00:00 UTC); 0 means no quota.
+  quota: 0
+  # Calendar period the traffic quota covers, in UTC: day from 00:00, week from Monday 00:00 or month from the first day 00:00.
+  quota_period: month
 
 # Per-user overrides of the limits above; an unset limit uses its limits value.
 # An entry for a user not in the users and keys file has no effect.
@@ -1262,6 +1312,8 @@ limits:
 #     bandwidth: 1048576
 #     link_connection_bandwidth: 1048576
 #     file_connection_bandwidth: 524288
+#     quota: 10485760
+#     quota_period: day
 
 log:
   # Log level: debug, info, warn or error.

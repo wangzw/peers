@@ -98,6 +98,7 @@ type RelayUsageRecord struct {
 	RelayedConnectionsOpened int64
 	ThrottledMS              int64
 	Since                    time.Time
+	Quota                    int64
 	QuotaUsed                int64
 	QuotaResetsAt            time.Time
 }
@@ -597,6 +598,9 @@ func relayUsageRecords(fields map[string]json.RawMessage, name string) ([]RelayU
 			return nil, fmt.Errorf("field %q entry %d: %w", name, index, err)
 		}
 		if record.Since, err = relayTime(entry, "since", false); err != nil {
+			return nil, fmt.Errorf("field %q entry %d: %w", name, index, err)
+		}
+		if record.Quota, err = relayInt64(entry, "quota"); err != nil {
 			return nil, fmt.Errorf("field %q entry %d: %w", name, index, err)
 		}
 		if record.QuotaUsed, err = relayInt64(entry, "quota_used"); err != nil {

@@ -84,14 +84,17 @@ type relayMemoryDocument struct {
 
 // relayStatusUsageDocument mirrors one relay user's usage record.
 type relayStatusUsageDocument struct {
-	User                     string `json:"user"`
-	Registrations            int    `json:"registrations"`
-	RelayedConnections       int    `json:"relayed_connections"`
-	ControlConnections       int    `json:"control_connections"`
-	BytesSent                int64  `json:"bytes_sent"`
-	RelayedConnectionsOpened int64  `json:"relayed_connections_opened"`
-	ThrottledMS              int64  `json:"throttled_ms"`
-	Since                    string `json:"since,omitempty"`
+	User                     string  `json:"user"`
+	Registrations            int     `json:"registrations"`
+	RelayedConnections       int     `json:"relayed_connections"`
+	ControlConnections       int     `json:"control_connections"`
+	BytesSent                int64   `json:"bytes_sent"`
+	RelayedConnectionsOpened int64   `json:"relayed_connections_opened"`
+	ThrottledMS              int64   `json:"throttled_ms"`
+	Since                    string  `json:"since,omitempty"`
+	Quota                    *int64  `json:"quota,omitempty"`
+	QuotaUsed                *int64  `json:"quota_used,omitempty"`
+	QuotaResetsAt            *string `json:"quota_resets_at,omitempty"`
 }
 
 // relayWarningDocument mirrors one warning of the status record.
@@ -229,6 +232,14 @@ func relayUsageDocuments(usage []service.RelayUserUsage) []relayStatusUsageDocum
 		}
 		if !u.Since.IsZero() {
 			entry.Since = formatRelayTime(u.Since)
+		}
+		if u.Quota > 0 {
+			entry.Quota = int64Ptr(u.Quota)
+			entry.QuotaUsed = int64Ptr(u.QuotaUsed)
+			if !u.QuotaResetsAt.IsZero() {
+				resets := formatRelayTime(u.QuotaResetsAt)
+				entry.QuotaResetsAt = &resets
+			}
 		}
 		out = append(out, entry)
 	}

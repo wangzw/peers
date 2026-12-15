@@ -959,6 +959,162 @@ func TestStatusUsageRecordJSON(t *testing.T) {
 	}
 }
 
+// TestWriteStatusUsageQuota checks that a relay user with a quota writes the
+// quota, quota_used and quota_resets_at fields, that a user without a quota
+// writes none of them even with leftover quota counters, and that ReadStatus
+// reads the three fields back.
+func TestWriteStatusUsageQuota(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "relay-status.json")
+	resets := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	st := Status{PID: 1, Usage: []UserUsage{
+		{
+			User:          "alice",
+			BytesSent:     8192,
+			Quota:         10485760,
+			QuotaUsed:     2048,
+			QuotaResetsAt: resets,
+		},
+		{
+			User:          "bob",
+			QuotaUsed:     5,
+			QuotaResetsAt: resets,
+		},
+	}}
+	if err := writeStatusFile(path, st); err != nil {
+		t.Fatalf("writeStatusFile: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw struct {
+		Usage []map[string]json.RawMessage `json:"usage"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatalf("the record is not a JSON object: %v", err)
+	}
+	if len(raw.Usage) != 2 {
+		t.Fatalf("usage holds %d records, want 2", len(raw.Usage))
+	}
+	alice := raw.Usage[0]
+	for key, want := range map[string]int64{
+		"quota": 10485760, "quota_used": 2048,
+	} {
+		rawValue, ok := alice[key]
+		if !ok {
+			t.Fatalf("alice's usage record has no %q field", key)
+		}
+		var got int64
+		if err := json.Unmarshal(rawValue, &got); err != nil {
+			t.Fatalf("%s is not an integer: %v", key, err)
+		}
+		if got != want {
+			t.Errorf("%s = %d, want %d", key, got, want)
+		}
+	}
+	var resetsText string
+	if err := json.Unmarshal(alice["quota_resets_at"], &resetsText); err != nil {
+		t.Fatalf("quota_resets_at is not a string: %v", err)
+	}
+	if resetsText != "2027-01-01T00:00:00Z" {
+		t.Errorf("quota_resets_at = %q, want 2027-01-01T00:00:00Z", resetsText)
+	}
+	bob := raw.Usage[1]
+	for _, key := range []string{"quota", "quota_used", "quota_resets_at"} {
+		if _, ok := bob[key]; ok {
+			t.Errorf("bob's usage record holds %q although he has no quota", key)
+		}
+	}
+
+	read, err := ReadStatus(path)
+	if err != nil {
+		t.Fatalf("ReadStatus: %v", err)
+	}
+	if len(read.Usage) != 2 {
+		t.Fatalf("read usage holds %d records, want 2", len(read.Usage))
+	}
+	got := read.Usage[0]
+	if got.Quota != 10485760 || got.QuotaUsed != 2048 || !got.QuotaResetsAt.Equal(resets) {
+		t.Errorf("read alice = quota %d used %d resets %v, want 10485760, 2048, %v",
+			got.Quota, got.QuotaUsed, got.QuotaResetsAt, resets)
+	}
+	if read.Usage[1].Quota != 0 || read.Usage[1].QuotaUsed != 0 || !read.Usage[1].QuotaResetsAt.IsZero() {
+		t.Errorf("read bob = %+v, want no quota fields", read.Usage[1])
+	}
+}
+
+// statusFixedClock is a relayserver.Clock fixed at one time for the status
+// record tests.
+type statusFixedClock struct{ now time.Time }
+
+func (c statusFixedClock) Now() time.Time { return c.now }
+func (c statusFixedClock) NewTimer(d time.Duration) relayserver.Timer {
+	return statusFixedTimer{timer: time.NewTimer(d)}
+}
+
+type statusFixedTimer struct{ timer *time.Timer }
+
+func (t statusFixedTimer) C() <-chan time.Time { return t.timer.C }
+func (t statusFixedTimer) Stop() bool          { return t.timer.Stop() }
+
+// TestStatusWriterUsageQuota checks that the status writer carries the
+// engine's quota limit and reset time for a user with a quota and none for a
+// user without one, using the engine clock for an idle user even when the
+// status record's own time is later.
+func TestStatusWriterUsageQuota(t *testing.T) {
+	file := &relayusers.File{Users: []relayusers.User{{Name: "alice"}, {Name: "bob"}, {Name: "carol"}}}
+	cfg := loadRelayConfig(t, `limits:
+  quota: 10485760
+  quota_period: day
+user_limits:
+  bob:
+    quota: 0
+`)
+	prog := &program{mode: relayserver.ModeOff, loggedWarnings: make(map[string]string)}
+	prog.setUsers(file)
+	prog.cfg.Store(&cfg)
+	store := usageSnapshotStore{snapshot: relayserver.UsageSnapshot{Users: map[string]relayserver.UserUsage{
+		"alice": {Since: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), BytesSent: 4096},
+		"bob":   {Since: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), BytesSent: 7},
+	}}}
+	engineCfg := cfg.engineConfig(nil)
+	engineCfg.Address = "relay.example.test:17444"
+	engineCfg.Mode = relayserver.ModeOff
+	engineNow := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	srv, err := relayserver.New(engineCfg, relayserver.Deps{
+		Users:        newRelayUserSource(file),
+		Limits:       configLimitSource{cfg: &prog.cfg},
+		Usage:        store,
+		DialerTagKey: [32]byte{1},
+		Clock:        statusFixedClock{now: engineNow},
+	})
+	if err != nil {
+		t.Fatalf("relayserver.New: %v", err)
+	}
+	w := &statusWriter{srv: srv, prog: prog, version: "test", level: "user", log: testRelayLog(new(bytes.Buffer))}
+	// The status record's own time is a day later than the engine clock; the
+	// quota reset time must still follow the engine clock.
+	st := w.snapshot(time.Date(2026, 12, 6, 10, 15, 0, 0, time.UTC))
+	if len(st.Usage) != 3 {
+		t.Fatalf("usage holds %d records, want 3", len(st.Usage))
+	}
+	resets := time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC)
+	alice := st.Usage[0]
+	if alice.User != "alice" || alice.Quota != 10485760 || !alice.QuotaResetsAt.Equal(resets) {
+		t.Errorf("alice's usage = %+v, want quota 10485760 resets %v", alice, resets)
+	}
+	bob := st.Usage[1]
+	if bob.User != "bob" || bob.Quota != 0 || bob.QuotaUsed != 0 || !bob.QuotaResetsAt.IsZero() {
+		t.Errorf("bob's usage = %+v, want no quota fields for an explicit zero override", bob)
+	}
+	// An idle user with the global quota carries its quota and reset time too.
+	carol := st.Usage[2]
+	if carol.User != "carol" || carol.Quota != 10485760 || carol.QuotaUsed != 0 ||
+		!carol.QuotaResetsAt.Equal(resets) {
+		t.Errorf("carol's usage = %+v, want quota 10485760 used 0 resets %v", carol, resets)
+	}
+}
+
 // TestReadStatusUsage checks that ReadStatus reads the usage field and that a
 // record without it reads as no usage.
 func TestReadStatusUsage(t *testing.T) {

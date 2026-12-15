@@ -233,11 +233,34 @@ func (l *localNode) readConfigMaybe() ([]byte, bool) {
 
 func (l *localNode) writeFile(t testing.TB, path string, data []byte, mode uint32) {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatalf("harness: node %s: creating the directory of %s: %v", l.name, path, err)
 	}
-	if err := os.WriteFile(path, data, os.FileMode(mode)); err != nil {
-		t.Fatalf("harness: node %s: writing %s: %v", l.name, path, err)
+	// Write a complete file and rename it into place so a reader that rereads
+	// the file never sees an empty or partial value.
+	tmp, err := os.CreateTemp(dir, ".ap-write-*")
+	if err != nil {
+		t.Fatalf("harness: node %s: creating a temporary file in %s: %v", l.name, dir, err)
+	}
+	tmpName := tmp.Name()
+	cleanup := func() { _ = os.Remove(tmpName) }
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		t.Fatalf("harness: node %s: writing %s: %v", l.name, tmpName, err)
+	}
+	if err := tmp.Close(); err != nil {
+		cleanup()
+		t.Fatalf("harness: node %s: closing %s: %v", l.name, tmpName, err)
+	}
+	if err := os.Chmod(tmpName, os.FileMode(mode)); err != nil {
+		cleanup()
+		t.Fatalf("harness: node %s: setting mode of %s: %v", l.name, tmpName, err)
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		cleanup()
+		t.Fatalf("harness: node %s: renaming %s to %s: %v", l.name, tmpName, path, err)
 	}
 }
 

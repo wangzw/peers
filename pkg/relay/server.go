@@ -128,7 +128,7 @@ func New(cfg Config, d Deps) (*Server, error) {
 	}
 	clock := d.Clock
 	if clock == nil {
-		clock = SystemClock()
+		clock = defaultClock()
 	}
 	reader := d.Rand
 	if reader == nil {
@@ -158,8 +158,51 @@ func New(cfg Config, d Deps) (*Server, error) {
 	s.ledger.setRelayLimits(cfg.MaxRelayedConnections, cfg.Bandwidth)
 	s.admission = newAdmission(admissionConfigFrom(cfg), clock.Now)
 	s.meter = newMeter(d.Usage, d.Events, clock.Now)
+	s.meter.limits = s.effectiveQuotaLimit
+	s.meter.onQuotaExhausted = s.handleQuotaExhausted
+	s.ledger.setMeter(s.meter)
 	s.sessions = newSessions()
 	return s, nil
+}
+
+// effectiveQuotaLimit returns the quota limit in force for user. The meter
+// calls it without the meter's mutex held.
+func (s *Server) effectiveQuotaLimit(user string) quotaLimit {
+	s.ledger.mu.Lock()
+	defer s.ledger.mu.Unlock()
+	return quotaLimitOf(s.ledger.limitsFor(user))
+}
+
+// handleQuotaExhausted reports user's used-up quota, when emit asks for it, and
+// closes every established relayed connection of the user when closeConnections
+// asks for it. A counted crossing message in flight defers the close to its
+// finishCrossing callback. It is called outside every engine lock.
+func (s *Server) handleQuotaExhausted(user string, quota int64, resetsAt time.Time, emit, closeConnections bool) {
+	if emit {
+		s.emit(QuotaUsedUp{User: user, Quota: quota, ResetsAt: resetsAt})
+	}
+	if closeConnections {
+		s.closeUserConnections(user)
+	}
+}
+
+// closeUserConnections cancels every paired dial of user with cause
+// quotaExhausted. It holds the ledger mutex only to collect the cancellations.
+func (s *Server) closeUserConnections(user string) {
+	var cancels []context.CancelCauseFunc
+	s.ledger.mu.Lock()
+	for _, d := range s.dials {
+		if !d.paired || d.ended || d.cancel == nil {
+			continue
+		}
+		if d.dialerUser == user || d.targetUser == user {
+			cancels = append(cancels, d.cancel)
+		}
+	}
+	s.ledger.mu.Unlock()
+	for _, cancel := range cancels {
+		cancel(causeQuotaExhausted)
+	}
 }
 
 // admissionConfigFrom derives admission's configuration from cfg.
@@ -359,13 +402,10 @@ func (s *Server) Snapshot() Snapshot {
 	snap.PendingDials = counts.pendingDials
 	snap.RelayedConnections = counts.relayedConnections
 	snap.RelayThrottledConnections = counts.relayBandwidthWaits
-	quota := make(map[string]int64)
-	for user := range counts.users {
-		quota[user] = s.ledger.limitsFor(user).Quota
-	}
 	s.ledger.mu.Unlock()
 
-	usage := s.meter.usage()
+	usage, now := s.meter.usageAt()
+	snap.Now = now
 	snap.ThrottledConnections = s.meter.throttledNow()
 	snap.BytesForwarded = usage.Relay.BytesForwarded
 	snap.Warnings = s.warnings(admissionState)
@@ -377,6 +417,12 @@ func (s *Server) Snapshot() Snapshot {
 	for name := range usage.Users {
 		names[name] = struct{}{}
 	}
+	quotaLimits := make(map[string]quotaLimit, len(names))
+	s.ledger.mu.Lock()
+	for name := range names {
+		quotaLimits[name] = quotaLimitOf(s.ledger.limitsFor(name))
+	}
+	s.ledger.mu.Unlock()
 	for name := range names {
 		held := counts.users[name]
 		userUsage := usage.Users[name]
@@ -390,8 +436,10 @@ func (s *Server) Snapshot() Snapshot {
 			Throttled:                userUsage.Throttled,
 			Since:                    userUsage.Since,
 		}
-		if quota[name] > 0 {
+		if lim := quotaLimits[name]; lim.quota > 0 {
+			record.Quota = lim.quota
 			record.QuotaUsed = userUsage.QuotaUsed
+			_, record.QuotaResetsAt = periodBounds(lim.period, now)
 		}
 		snap.Usage = append(snap.Usage, record)
 	}

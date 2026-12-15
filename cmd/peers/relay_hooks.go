@@ -176,6 +176,9 @@ func relayUsageForService(usage []relay.UserUsage) []service.RelayUserUsage {
 			RelayedConnectionsOpened: u.RelayedConnectionsOpened,
 			Throttled:                u.Throttled,
 			Since:                    u.Since,
+			Quota:                    u.Quota,
+			QuotaUsed:                u.QuotaUsed,
+			QuotaResetsAt:            u.QuotaResetsAt,
 		}
 	}
 	return out

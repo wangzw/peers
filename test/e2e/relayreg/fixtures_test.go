@@ -54,6 +54,13 @@ type relayClusterSpec struct {
 	// trusting the self-signed certificate, while a RelayNode.Entry defaults
 	// to trusting it.
 	RelayMode harness.RelayMode
+	// RelayClockOffset sets PEERS_TEST_RELAY_CLOCK_OFFSET_FILE on every relay
+	// to a file under its account's ~/.peers directory, so a test can move the
+	// relay's clock with setRelayClockAt. RelayClockStart gives the UTC time
+	// the file holds before the relay starts, for a relay whose clock starts
+	// at a fixed time; the zero or absent entry starts at the system clock.
+	RelayClockOffset bool
+	RelayClockStart  map[string]time.Time
 }
 
 // unissuedKey is a relay API key of the valid form that no relay issues, for a
@@ -70,13 +77,14 @@ type relayUserEntry struct {
 // relayCluster is a started relay topology: the cluster, the product relays,
 // the Broker nodes and the keys issued for the users.
 type relayCluster struct {
-	c       *harness.Cluster
-	relays  map[string]*harness.RelayNode
-	paths   map[string]relay.Paths
-	brokers map[string]*harness.Node
-	entries map[string][]harness.RelayEntry
-	keys    map[string]map[string]string
-	keyIDs  map[string]map[string]string
+	c            *harness.Cluster
+	relays       map[string]*harness.RelayNode
+	paths        map[string]relay.Paths
+	brokers      map[string]*harness.Node
+	entries      map[string][]harness.RelayEntry
+	keys         map[string]map[string]string
+	keyIDs       map[string]map[string]string
+	clockOffsets map[string]string
 }
 
 // startRelayCluster starts the relay topology spec names and, unless disabled,
@@ -93,13 +101,14 @@ func startRelayCluster(t *testing.T, spec relayClusterSpec) *relayCluster {
 	c := harness.Up(t, topology)
 
 	rc := &relayCluster{
-		c:       c,
-		relays:  map[string]*harness.RelayNode{},
-		paths:   map[string]relay.Paths{},
-		brokers: map[string]*harness.Node{},
-		entries: spec.Entries,
-		keys:    map[string]map[string]string{},
-		keyIDs:  map[string]map[string]string{},
+		c:            c,
+		relays:       map[string]*harness.RelayNode{},
+		paths:        map[string]relay.Paths{},
+		brokers:      map[string]*harness.Node{},
+		entries:      spec.Entries,
+		keys:         map[string]map[string]string{},
+		keyIDs:       map[string]map[string]string{},
+		clockOffsets: map[string]string{},
 	}
 
 	relayNames := []string{"relay1", "relay2"}[:spec.Relays]
@@ -108,6 +117,19 @@ func startRelayCluster(t *testing.T, spec relayClusterSpec) *relayCluster {
 	for _, name := range relayNames {
 		rspec := spec.RelaySpec[name]
 		rspec.ConfigYAML = harness.ConfigYAML(rspec.ConfigYAML, spec.RelayConfig[name])
+		if spec.RelayClockOffset {
+			offsetPath := filepath.Join(c.Node(name).AccountHome(), ".peers", "relay-clock-offset")
+			env := make(map[string]string, len(rspec.Env)+1)
+			for key, value := range rspec.Env {
+				env[key] = value
+			}
+			env["PEERS_TEST_RELAY_CLOCK_OFFSET_FILE"] = offsetPath
+			rspec.Env = env
+			rc.clockOffsets[name] = offsetPath
+			if at, ok := spec.RelayClockStart[name]; ok && !at.IsZero() {
+				c.Node(name).WriteFile(t, offsetPath, []byte(time.Until(at).String()+"\n"), 0o600)
+			}
+		}
 		rn := c.StartRelayNode(t, name, rspec)
 		rc.relays[name] = rn
 		rc.paths[name] = relayPaths(t, name, c.Node(name), rspec.Env)
@@ -168,6 +190,19 @@ func (rc *relayCluster) relay(t *testing.T, name string) *harness.RelayNode {
 		t.Fatalf("no relay named %q", name)
 	}
 	return rn
+}
+
+// setRelayClockAt moves the named relay's test-build clock to at by writing
+// the Go duration it adds to Now, as PEERS_TEST_RELAY_CLOCK_OFFSET_FILE names
+// it. The harness writes the file atomically, so a relay rereading it sees
+// either the old offset or the new one.
+func (rc *relayCluster) setRelayClockAt(t *testing.T, relayName string, at time.Time) {
+	t.Helper()
+	path, ok := rc.clockOffsets[relayName]
+	if !ok {
+		t.Fatalf("relay %q has no clock offset file: start the cluster with RelayClockOffset", relayName)
+	}
+	rc.c.Node(relayName).WriteFile(t, path, []byte(time.Until(at).String()+"\n"), 0o600)
 }
 
 // broker returns the Broker node named name.

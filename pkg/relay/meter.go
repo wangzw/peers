@@ -59,12 +59,25 @@ type heldNow struct {
 }
 
 // meter counts usage per relay user and relay-wide. One mutex guards its
-// counters; the store and the sink are called outside it.
+// counters; the store, the sink, the quota limit source and the quota
+// exhaustion callback are called outside it. The limit source is read before
+// the mutex is taken, so the ledger mutex is never acquired while the meter's
+// mutex is held.
 type meter struct {
 	mu    sync.Mutex
 	store UsageStore
 	sink  EventSink
 	now   func() time.Time
+
+	// limits returns the effective quota limit of a user. It is called without
+	// m.mu held; nil means no quota and a month period.
+	limits func(user string) quotaLimit
+	// onQuotaExhausted reports a user whose quota is used up. emit asks the
+	// caller to emit the period's QuotaUsedUp event now; closeConnections asks
+	// it to close the user's established connections now, false while a counted
+	// message crossing the quota is still being forwarded. It is called without
+	// m.mu held.
+	onQuotaExhausted func(user string, quota int64, resetsAt time.Time, emit, closeConnections bool)
 
 	// saving is closed when the save in progress returns. A save that finds
 	// one in progress waits for it instead of running a second Save.
@@ -88,6 +101,13 @@ type meter struct {
 
 type meterUser struct {
 	usage UserUsage
+	// quotaNotified reports that QuotaUsedUp was emitted for the current
+	// period and quota.
+	quotaNotified bool
+	// quotaPending counts counted messages that crossed the quota and whose
+	// forwarding has not yet completed. Closing the user's connections waits
+	// until it returns to zero.
+	quotaPending int
 
 	intervalBytes     int64
 	intervalOpened    int64
@@ -136,45 +156,180 @@ func (m *meter) adopt(snapshot UsageSnapshot) {
 	for user, usage := range snapshot.Users {
 		m.users[user] = &meterUser{usage: usage}
 	}
-	month := monthStart(m.now())
-	for _, user := range m.users {
-		if user.usage.QuotaPeriodStart.Before(month) {
-			user.usage.QuotaUsed = 0
-			user.usage.QuotaPeriodStart = month
-		}
-	}
 }
 
+// quotaFor returns the normalized effective quota limit of user. It must be
+// called without m.mu held.
+func (m *meter) quotaFor(user string) quotaLimit {
+	if m.limits == nil {
+		return quotaLimit{period: QuotaPeriodMonth}
+	}
+	q := m.limits(user)
+	if q.quota < 0 {
+		q.quota = 0
+	}
+	switch q.period {
+	case QuotaPeriodDay, QuotaPeriodWeek, QuotaPeriodMonth:
+	default:
+		q.period = QuotaPeriodMonth
+	}
+	return q
+}
+
+// limitsFor returns the normalized quota limit of every named user. It must be
+// called without m.mu held.
+func (m *meter) limitsFor(names []string) map[string]quotaLimit {
+	out := make(map[string]quotaLimit, len(names))
+	for _, name := range names {
+		out[name] = m.quotaFor(name)
+	}
+	return out
+}
+
+// addResult reports how an add affected the user's quota.
+type addResult struct {
+	quota           int64
+	resetsAt        time.Time
+	exhaustedBefore bool
+	exhaustedAfter  bool
+	// crossed reports that this message moved the count from below the quota
+	// to at or past it; the caller must forward it and then call finishCrossing,
+	// including on any early return.
+	crossed bool
+	// pending reports that another counted message is still being forwarded, so
+	// the caller must not close connections yet.
+	pending bool
+	// emit asks the caller to emit QuotaUsedUp now; it is set only when no
+	// message is pending.
+	emit bool
+}
+
+// add counts n bytes for user with the limit in force when the method is
+// called.
 func (m *meter) add(user string, n int64) {
-	now := m.now()
+	m.addCounted(user, n, m.quotaFor(user))
+}
+
+// addCounted checks and counts n bytes for user with lim, taking the time
+// under m.mu. A message when the quota is already used up is not counted and
+// returns exhaustedBefore. The message that brings the count to or past the
+// quota is counted, marks the user's quota as having a forwarding message in
+// flight, and returns crossed; the caller forwards it and then calls
+// finishCrossing. No event is claimed for a crossing message until finishCrossing
+// or a later check, so an early return cannot lose it.
+func (m *meter) addCounted(user string, n int64, lim quotaLimit) addResult {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	now := m.now()
+	var res addResult
+	res.quota = lim.quota
+	_, res.resetsAt = periodBounds(lim.period, now)
 	if !m.gone[user] {
-		u := m.userLocked(user, now)
-		m.rollQuotaLocked(u, now)
+		u := m.userLocked(user, now, lim.period)
+		m.rollQuotaLocked(u, now, lim)
+		res.exhaustedBefore = lim.quota > 0 && u.usage.QuotaUsed >= lim.quota
+		if res.exhaustedBefore {
+			res.exhaustedAfter = true
+			res.pending = u.quotaPending > 0
+			if !res.pending && !u.quotaNotified {
+				u.quotaNotified = true
+				res.emit = true
+			}
+			return res
+		}
 		u.usage.BytesSent += n
 		u.usage.QuotaUsed += n
 		u.intervalBytes += n
+		m.relay.BytesForwarded += n
+		m.relayIntervalBytes += n
+		m.dirty = true
+		res.exhaustedAfter = lim.quota > 0 && u.usage.QuotaUsed >= lim.quota
+		if res.exhaustedAfter {
+			res.crossed = true
+			u.quotaPending++
+		}
+		return res
 	}
 	m.relay.BytesForwarded += n
 	m.relayIntervalBytes += n
 	m.dirty = true
+	return res
+}
+
+// finishCrossing records that a counted crossing message has finished its
+// forwarding attempt, whether or not the write succeeded, and reports what the
+// caller must do now. It takes the emission decision once per user and period
+// and asks to close connections only when no other crossing message is still in
+// flight.
+func (m *meter) finishCrossing(user string, res addResult) (quota int64, resetsAt time.Time, emit, closeConnections bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	quota, resetsAt = res.quota, res.resetsAt
+	u := m.users[user]
+	if u == nil {
+		return quota, resetsAt, true, true
+	}
+	if u.quotaPending > 0 {
+		u.quotaPending--
+	}
+	if !u.quotaNotified {
+		u.quotaNotified = true
+		emit = true
+	}
+	return quota, resetsAt, emit, u.quotaPending == 0
+}
+
+// quotaState rolls user's quota with lim at the time read under m.mu and
+// reports whether it is used up. It is called with the ledger mutex held and
+// takes no callback: lim is the effective limit the ledger read. emit reports
+// that this check is the first to find the quota used up in the period; it is
+// false while a crossing message is still in flight, because finishCrossing
+// takes the emission. pending reports that a crossing message is in flight, so
+// the caller must not close connections yet. The roll and the reported reset
+// time use the same time reading.
+func (m *meter) quotaState(user string, lim quotaLimit) (exhausted bool, resetsAt time.Time, emit, pending bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	u := m.users[user]
+	if u == nil {
+		return false, time.Time{}, false, false
+	}
+	now := m.now()
+	m.rollQuotaLocked(u, now, lim)
+	if lim.quota <= 0 || u.usage.QuotaUsed < lim.quota {
+		u.quotaNotified = false
+		return false, time.Time{}, false, false
+	}
+	_, resetsAt = periodBounds(lim.period, now)
+	pending = u.quotaPending > 0
+	if !pending && !u.quotaNotified {
+		u.quotaNotified = true
+		emit = true
+	}
+	return true, resetsAt, emit, pending
 }
 
 func (m *meter) opened(dialerUser, targetUser string) {
-	now := m.now()
+	dialerLim := m.quotaFor(dialerUser)
+	targetLim := dialerLim
+	if targetUser != dialerUser {
+		targetLim = m.quotaFor(targetUser)
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	now := m.now()
 	delete(m.gone, dialerUser)
 	delete(m.gone, targetUser)
-	dialer := m.userLocked(dialerUser, now)
+	dialer := m.userLocked(dialerUser, now, dialerLim.period)
+	m.rollQuotaLocked(dialer, now, dialerLim)
 	dialer.usage.RelayedConnectionsOpened++
 	dialer.intervalOpened++
 	if targetUser == dialerUser {
 		dialer.usage.RelayedConnectionsOpened++
 		dialer.intervalOpened++
 	} else {
-		target := m.userLocked(targetUser, now)
+		target := m.userLocked(targetUser, now, targetLim.period)
+		m.rollQuotaLocked(target, now, targetLim)
 		target.usage.RelayedConnectionsOpened++
 		target.intervalOpened++
 	}
@@ -184,13 +339,15 @@ func (m *meter) opened(dialerUser, targetUser string) {
 }
 
 func (m *meter) throttled(user string, d time.Duration) {
-	now := m.now()
+	lim := m.quotaFor(user)
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	now := m.now()
 	if m.gone[user] {
 		return
 	}
-	u := m.userLocked(user, now)
+	u := m.userLocked(user, now, lim.period)
+	m.rollQuotaLocked(u, now, lim)
 	u.usage.Throttled += d
 	u.intervalThrottled += d
 	m.dirty = true
@@ -209,8 +366,22 @@ func (m *meter) save() {
 			m.mu.Unlock()
 			return
 		}
+		names := m.userNamesLocked()
+		m.mu.Unlock()
+		lims := m.limitsFor(names)
+		m.mu.Lock()
+		if m.saving != nil {
+			finished := m.saving
+			m.mu.Unlock()
+			<-finished
+			continue
+		}
+		if !m.dirty || m.store == nil {
+			m.mu.Unlock()
+			return
+		}
 		now := m.now()
-		m.rollQuotaLockedAll(now)
+		m.rollAllLocked(now, lims)
 		snapshot := m.snapshotLocked(now)
 		store := m.store
 		m.dirty = false
@@ -232,11 +403,23 @@ func (m *meter) save() {
 }
 
 func (m *meter) usage() UsageSnapshot {
-	now := m.now()
+	snapshot, _ := m.usageAt()
+	return snapshot
+}
+
+// usageAt returns the usage snapshot and the engine time it was taken at. The
+// quota roll and the snapshot's saved time use the same time reading, taken
+// under m.mu after the limits are read.
+func (m *meter) usageAt() (UsageSnapshot, time.Time) {
+	m.mu.Lock()
+	names := m.userNamesLocked()
+	m.mu.Unlock()
+	lims := m.limitsFor(names)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.rollQuotaLockedAll(now)
-	return m.snapshotLocked(now)
+	now := m.now()
+	m.rollAllLocked(now, lims)
+	return m.snapshotLocked(now), now
 }
 
 func (m *meter) throttledNow() int {
@@ -253,9 +436,7 @@ func (m *meter) active(user string) {
 }
 
 func (m *meter) emitUsage(held map[string]heldNow, relayedConnections int) {
-	now := m.now()
 	m.mu.Lock()
-	m.rollQuotaLockedAll(now)
 	names := make(map[string]bool, len(m.users)+len(held)+len(m.activeUsers))
 	for name := range m.users {
 		names[name] = true
@@ -266,20 +447,37 @@ func (m *meter) emitUsage(held map[string]heldNow, relayedConnections int) {
 	for name := range held {
 		names[name] = true
 	}
+	m.mu.Unlock()
+
+	list := make([]string, 0, len(names))
+	for name := range names {
+		list = append(list, name)
+	}
+	lims := m.limitsFor(list)
+
+	m.mu.Lock()
+	now := m.now()
+	m.rollAllLocked(now, lims)
 	lines := make([]UsageLine, 0, len(names))
 	for name := range names {
 		heldNow := held[name]
 		active := m.activeUsers[name]
+		lim := lims[name]
 		u := m.users[name]
 		if u == nil {
 			if !active && heldNow.registrations == 0 && heldNow.relayedConnections == 0 {
 				continue
 			}
-			lines = append(lines, UsageLine{
+			line := UsageLine{
 				User:               name,
 				RelayedConnections: heldNow.relayedConnections,
 				Registrations:      heldNow.registrations,
-			})
+			}
+			if lim.quota > 0 {
+				zero := int64(0)
+				line.QuotaUsed = &zero
+			}
+			lines = append(lines, line)
 			delete(m.activeUsers, name)
 			continue
 		}
@@ -287,7 +485,7 @@ func (m *meter) emitUsage(held map[string]heldNow, relayedConnections int) {
 			heldNow.registrations == 0 && heldNow.relayedConnections == 0 {
 			continue
 		}
-		lines = append(lines, UsageLine{
+		line := UsageLine{
 			User:                     name,
 			BytesSent:                u.intervalBytes,
 			BytesSentTotal:           u.usage.BytesSent,
@@ -295,7 +493,12 @@ func (m *meter) emitUsage(held map[string]heldNow, relayedConnections int) {
 			RelayedConnectionsOpened: int(u.intervalOpened),
 			Registrations:            heldNow.registrations,
 			Throttled:                u.intervalThrottled,
-		})
+		}
+		if lim.quota > 0 {
+			used := u.usage.QuotaUsed
+			line.QuotaUsed = &used
+		}
+		lines = append(lines, line)
 		u.intervalBytes = 0
 		u.intervalOpened = 0
 		u.intervalThrottled = 0
@@ -360,11 +563,21 @@ func (m *meter) waiting(delta int) {
 	}
 }
 
-func (m *meter) userLocked(name string, now time.Time) *meterUser {
+// userNamesLocked returns the names of the meter's users. The caller holds
+// m.mu.
+func (m *meter) userNamesLocked() []string {
+	names := make([]string, 0, len(m.users))
+	for name := range m.users {
+		names = append(names, name)
+	}
+	return names
+}
+
+func (m *meter) userLocked(name string, now time.Time, period QuotaPeriod) *meterUser {
 	u := m.users[name]
 	if u == nil {
 		u = &meterUser{}
-		u.usage.QuotaPeriodStart = monthStart(now)
+		u.usage.QuotaPeriodStart, _ = periodBounds(period, now)
 		m.users[name] = u
 	}
 	if u.usage.Since.IsZero() {
@@ -373,23 +586,35 @@ func (m *meter) userLocked(name string, now time.Time) *meterUser {
 	return u
 }
 
-func (m *meter) rollQuotaLockedAll(now time.Time) {
-	month := monthStart(now)
-	for _, u := range m.users {
-		if u.usage.QuotaPeriodStart.Before(month) {
-			u.usage.QuotaUsed = 0
-			u.usage.QuotaPeriodStart = month
-			m.dirty = true
+// rollAllLocked rolls every user the limits map names. A user the map does not
+// name keeps its stored period start. The caller holds m.mu.
+func (m *meter) rollAllLocked(now time.Time, limits map[string]quotaLimit) {
+	for name, u := range m.users {
+		lim, ok := limits[name]
+		if !ok {
+			continue
 		}
+		m.rollQuotaLocked(u, now, lim)
 	}
 }
 
-func (m *meter) rollQuotaLocked(u *meterUser, now time.Time) {
-	month := monthStart(now)
-	if u.usage.QuotaPeriodStart.Before(month) {
+// rollQuotaLocked resets a user's quota count when the current period under
+// the user's effective period differs from the stored period start. It reports
+// whether it changed the stored counters. The caller holds m.mu.
+func (m *meter) rollQuotaLocked(u *meterUser, now time.Time, lim quotaLimit) bool {
+	changed := false
+	start, _ := periodBounds(lim.period, now)
+	if !u.usage.QuotaPeriodStart.Equal(start) {
 		u.usage.QuotaUsed = 0
-		u.usage.QuotaPeriodStart = month
+		u.usage.QuotaPeriodStart = start
+		u.quotaNotified = false
+		m.dirty = true
+		changed = true
 	}
+	if lim.quota <= 0 || u.usage.QuotaUsed < lim.quota {
+		u.quotaNotified = false
+	}
+	return changed
 }
 
 func (m *meter) snapshotLocked(savedAt time.Time) UsageSnapshot {
@@ -402,9 +627,4 @@ func (m *meter) snapshotLocked(savedAt time.Time) UsageSnapshot {
 		snapshot.Users[name] = u.usage
 	}
 	return snapshot
-}
-
-func monthStart(t time.Time) time.Time {
-	t = t.UTC()
-	return time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, time.UTC)
 }

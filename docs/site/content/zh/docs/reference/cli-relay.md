@@ -82,14 +82,14 @@ peers-relay user add <user> [flags]
 peers-relay user list [flags]
 ```
 
-先输出一行，说明用户与密钥文件的位置以及用量各列的来源，然后输出表格，列为 `NAME`、`STATE`（`enabled` 或 `disabled`）、`KEYS`（未撤销的中继 API 密钥数量）、`REGISTRATIONS`（该中继用户持有的中继注册数）、`CONNECTIONS`（它打开着的中继连接数）、`SENT`（它已发出的载荷字节数，用二进制单位）、`QUOTA` 与 `NOTE`，按名称排序；这一版还不能设置流量配额，所以 `QUOTA` 为 `-`。备注为空时写 `-`。没有任何用户时，在首行之后输出 `Relay users: none`。
+先输出一行，说明用户与密钥文件的位置以及用量各列的来源，然后输出表格，列为 `NAME`、`STATE`（`enabled` 或 `disabled`）、`KEYS`（未撤销的中继 API 密钥数量）、`REGISTRATIONS`（该中继用户持有的中继注册数）、`CONNECTIONS`（它打开着的中继连接数）、`SENT`（它已发出的载荷字节数，用二进制单位）、`QUOTA` 与 `NOTE`，按名称排序；中继运行时，设有流量配额的中继用户在 `QUOTA` 一列按二进制单位显示 `<used> / <quota>`，没有配额的以及中继没在运行时写 `-`。备注为空时写 `-`。没有任何用户时，在首行之后输出 `Relay users: none`。
 
-中继运行时，首行为 `Relay users in the <level>-level relay's users file <path>:`，`REGISTRATIONS`、`CONNECTIONS` 与 `SENT` 取自它的状态记录；记录里没有列出的用户，这三列都写 `-`。中继没在运行时，`REGISTRATIONS` 与 `CONNECTIONS` 为 `-`，`SENT` 取自已保存的用量，已保存的用量里没有该用户或尚未保存过用量时写 `0 B`；此时首行是 `Relay users in the <level>-level relay's users file <path> (the relay is not running; usage as saved at <saved_at>):`、`Relay users in the <level>-level relay's users file <path> (the relay is not running; no usage saved yet):` 与 `Relay users in the <level>-level relay's users file <path> (usage not shown: <reason>):` 三者之一。状态记录、用量文件或配置文件读不出来，或者 `relay.data_dir` 的值无效时，用量各列都写 `-`，这不算命令失败。
+中继运行时，首行为 `Relay users in the <level>-level relay's users file <path>:`，`REGISTRATIONS`、`CONNECTIONS`、`SENT` 与 `QUOTA` 取自它的状态记录；记录里没有列出的用户，这几列都写 `-`。中继没在运行时，`REGISTRATIONS`、`CONNECTIONS` 与 `QUOTA` 为 `-`，`SENT` 取自已保存的用量，已保存的用量里没有该用户或尚未保存过用量时写 `0 B`；此时首行是 `Relay users in the <level>-level relay's users file <path> (the relay is not running; usage as saved at <saved_at>):`、`Relay users in the <level>-level relay's users file <path> (the relay is not running; no usage saved yet):` 与 `Relay users in the <level>-level relay's users file <path> (usage not shown: <reason>):` 三者之一。状态记录、用量文件或配置文件读不出来，或者 `relay.data_dir` 的值无效时，用量各列都写 `-`，这不算命令失败。
 
 带 `--json` 时，命令改为输出一行 JSON 文档，不再输出表格，最前面的成员是 `"format": 1`：
 
 ```json
-{"format":1,"level":"system","users_file":"/etc/peers/relay-users.yaml","usage":{"source":"running"},"users":[{"name":"alice","state":"enabled","keys":2,"note":"home lab","registrations":2,"relayed_connections":1,"bytes_sent":4096}]}
+{"format":1,"level":"system","users_file":"/etc/peers/relay-users.yaml","usage":{"source":"running"},"users":[{"name":"alice","state":"enabled","keys":2,"note":"home lab","registrations":2,"relayed_connections":1,"bytes_sent":4096,"quota":10485760,"quota_used":4096,"quota_resets_at":"2027-01-01T00:00:00Z"}]}
 ```
 
 文档的成员如下：
@@ -110,8 +110,11 @@ peers-relay user list [flags]
 | `users[].registrations` | 数字 | 见下文 | 该用户持有的中继注册数。 |
 | `users[].relayed_connections` | 数字 | 见下文 | 该用户打开着的中继连接数。 |
 | `users[].bytes_sent` | 数字 | 见下文 | 该用户已发出的载荷字节数。 |
+| `users[].quota` | 数字 | 见下文 | 该用户一个配额周期内可发送的载荷字节数；仅在来源为正在运行的中继且该用户设有流量配额时出现。 |
+| `users[].quota_used` | 数字 | 见下文 | 该用户当前配额周期内已发送的载荷字节数；与 `quota` 同时出现。 |
+| `users[].quota_resets_at` | 字符串 | 见下文 | 该用户当前配额周期结束的时间，RFC 3339 UTC；与 `quota` 同时出现。 |
 
-用量来源给不出的数值会被省略，绝不写成 `0`。中继运行时，这三个数值都取自它的状态记录，记录里没有列出的用户一个都没有。中继没在运行时，`registrations` 与 `relayed_connections` 省略，`bytes_sent` 取已保存的值；已保存的用量里没有该用户或尚未保存过用量时，该值为 `0`。用量不可用时，这三个都不出现。
+用量来源给不出的数值会被省略，绝不写成 `0`。中继运行时，`registrations`、`relayed_connections` 与 `bytes_sent` 取自它的状态记录，记录里没有列出的用户一个都没有；`quota`、`quota_used` 与 `quota_resets_at` 只在用户设有流量配额时出现。中继没在运行时，`registrations`、`relayed_connections` 与这三个配额成员省略，`bytes_sent` 取已保存的值；已保存的用量里没有该用户或尚未保存过用量时，该值为 `0`。用量不可用时，这些都不出现。
 
 - `--json` 把结果作为一行 JSON 文档输出，不再输出表格。
 
@@ -262,7 +265,7 @@ peers-relay config list [flags]
 peers-relay config get <key> [flags]
 ```
 
-打印指定的配置项：先打印 `<key> = <value>` 一行，下一行是缩进四个空格的键描述；取值写法与 `peers-relay config list` 相同；地址按规范形式打印，带端口。未知的键会失败。已废弃的键 `relay.tls_cert_file` 与 `relay.tls_key_file` 会失败，并指出该键已不再使用；配额键会失败，说明尚未实现。shell 补全会给出固定键。需要对所在级别配置文件的读权限，规则见 `peers-relay config list`。
+打印指定的配置项：先打印 `<key> = <value>` 一行，下一行是缩进四个空格的键描述；取值写法与 `peers-relay config list` 相同；地址按规范形式打印，带端口。未知的键会失败。已废弃的键 `relay.tls_cert_file` 与 `relay.tls_key_file` 会失败，并指出该键已不再使用。shell 补全会给出固定键。需要对所在级别配置文件的读权限，规则见 `peers-relay config list`。
 
 - `--json` 打印与 `peers-relay config list` 相同的文档，只含一项。例如：
 
@@ -400,12 +403,12 @@ Warnings:
 
 Usage (<n>):
   USER   REGISTRATIONS  CONNECTIONS  SENT   QUOTA
-  <user>  <n>            <n>          <bytes>  -
+  <user>  <n>            <n>          <bytes>  <used> / <quota>
 
 Update: <available> available (running <version>); run [sudo ]peers update
 ```
 
-`state` 为 `running (pid <pid>)` 表示中继的状态记录描述了正在运行并对外提供服务的中继；为 `running (pid <pid>), not serving` 表示记录描述的中继因 `listen` 为空而运行、不提供任何服务；为 `running (pid <pid>); its status record cannot be read: <reason>` 表示该级别的某个路径上存在记录、但读取器拒绝了它；为 `starting` 表示服务管理器在运行中继而尚无记录描述它；为 `not running; start it with [sudo ]peers-relay start` 表示已安装但已停止或被禁用。`bytes forwarded:` 行、`memory:` 行与 `Usage` 一节只在中继运行时出现；记录为每个中继用户给出一行 `Usage`，没有中继用户时这一节写作 `Usage: none`。
+`state` 为 `running (pid <pid>)` 表示中继的状态记录描述了正在运行并对外提供服务的中继；为 `running (pid <pid>), not serving` 表示记录描述的中继因 `listen` 为空而运行、不提供任何服务；为 `running (pid <pid>); its status record cannot be read: <reason>` 表示该级别的某个路径上存在记录、但读取器拒绝了它；为 `starting` 表示服务管理器在运行中继而尚无记录描述它；为 `not running; start it with [sudo ]peers-relay start` 表示已安装但已停止或被禁用。`bytes forwarded:` 行、`memory:` 行与 `Usage` 一节只在中继运行时出现；记录为每个中继用户给出一行 `Usage`，没有中继用户时这一节写作 `Usage: none`。`Usage` 一节里，设有流量配额的中继用户在 `QUOTA` 一列按二进制单位显示 `<used> / <quota>`，没有配额的写 `-`。
 
 `note:` 一行只在记录的 `updated_at` 已超过 30 秒时出现，并给出该时间。`address:` 只在记录带有地址时出现，`tls:` 只在记录带有部署模式时出现：`self_signed`，记录带有有效期时附上生成证书的有效期截止时间；放在网关后面时为 `off`。`listen:` 是绑定的地址。`data dir:` 是运行中的中继所用的数据目录：`relay.data_dir` 指定的目录，或该级别的默认目录。`pending restart:` 只在 `pending_restart` 非空时出现，按记录顺序列出将在下次启动时生效的改动键，各键以 `, ` 连接。`Warnings:` 只在记录带有警告时出现，前面空一行，每条警告一行，按记录顺序排列。`Update:` 只在有可用版本时出现，前面空一行。只有对外提供服务的中继会打印 `address:`、`tls:`、`listen:` 和各计数；运行但不提供服务的中继只打印 `note:`、`version:`、`started:`、`Warnings:` 与 `Update:`；记录读不出来时不打印其余任何行。
 
@@ -416,7 +419,7 @@ Update: <available> available (running <version>); run [sudo ]peers update
 带 `--json` 时，命令改为写出一个文档，替代上面的文字：标准输出上一行紧凑 JSON，第一个成员为值为 1 的 `format`，遵循上面该标志条目给出的规则：
 
 ```json
-{"format":1,"service":"relay","level":"system","state":"running","pid":4242,"stale":false,"record":{"pid":4242,"version":"{{< release >}}","started_at":"2026-12-09T10:00:00Z","updated_at":"2026-12-09T10:05:00Z","listen":":17444","address":"relay.example.com:17444","tls":"self_signed","self_signed_not_after":"2027-03-03T00:00:00Z","config_digest":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","obsolete_keys":[],"config_error":"","users_error":"","users":2,"keys":3,"connections":5,"unauthenticated":1,"evictions":0,"registrations":4,"pending_dials":0,"relayed_connections":1,"max_relayed_connections":512,"throttled_connections":0,"relay_throttled_connections":0,"bytes_forwarded":1258291,"memory":{"per_relayed_connection":245760},"usage":[{"user":"alice","registrations":1,"relayed_connections":2,"control_connections":3,"bytes_sent":2048,"relayed_connections_opened":0,"throttled_ms":0}],"warnings":[]}}
+{"format":1,"service":"relay","level":"system","state":"running","pid":4242,"stale":false,"record":{"pid":4242,"version":"{{< release >}}","started_at":"2026-12-09T10:00:00Z","updated_at":"2026-12-09T10:05:00Z","listen":":17444","address":"relay.example.com:17444","tls":"self_signed","self_signed_not_after":"2027-03-03T00:00:00Z","config_digest":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","obsolete_keys":[],"config_error":"","users_error":"","users":2,"keys":3,"connections":5,"unauthenticated":1,"evictions":0,"registrations":4,"pending_dials":0,"relayed_connections":1,"max_relayed_connections":512,"throttled_connections":0,"relay_throttled_connections":0,"bytes_forwarded":1258291,"memory":{"per_relayed_connection":245760},"usage":[{"user":"alice","registrations":1,"relayed_connections":2,"control_connections":3,"bytes_sent":4096,"relayed_connections_opened":0,"throttled_ms":0,"quota":10485760,"quota_used":4096,"quota_resets_at":"2027-01-01T00:00:00Z"}],"warnings":[]}}
 ```
 
 | 成员 | 类型 | 出现时机 | 含义 |
@@ -430,7 +433,7 @@ Update: <available> available (running <version>); run [sudo ]peers update
 | `detail` | 字符串 | `record_unreadable` | 记录读不出来的原因。 |
 | `record` | 对象 | 记录描述该中继时 | 记录中文字会显示的各字段，另加 `obsolete_keys`、`config_error`、`users_error`、`config_digest`、`warnings`、`usage` 与 `available_version`，按[状态记录文件]({{< relref "docs/reference/files" >}})的字段名命名；只属于对外提供服务的中继的字段，在中继运行而不提供服务时略去，与文字一致。 |
 
-`record.usage` 按记录顺序每个中继用户一项，成员名与状态记录文件一致；`record.warnings` 每条警告一项，给出 `code` 与 `message`。`record.obsolete_keys` 总是存在，给出采用的配置文件设置的不再使用的键，没有时写 `[]`；`record.config_error` 与 `record.users_error` 总是存在，给出磁盘上的配置文件或用户与密钥文件未被采用的原因，采用时为空。没有项目的列表写作 `[]`，其余值不适用的成员略去。
+`record.usage` 按记录顺序每个中继用户一项，成员名与状态记录文件一致，设有流量配额的用户还带有 `quota`、`quota_used` 与 `quota_resets_at`；`record.warnings` 每条警告一项，给出 `code` 与 `message`。`record.obsolete_keys` 总是存在，给出采用的配置文件设置的不再使用的键，没有时写 `[]`；`record.config_error` 与 `record.users_error` 总是存在，给出磁盘上的配置文件或用户与密钥文件未被采用的原因，采用时为空。没有项目的列表写作 `[]`，其余值不适用的成员略去。
 
 中继未在运行或根本没有安装时，写出下面之一，标准错误为空，以退出码 1 结束：
 

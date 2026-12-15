@@ -100,6 +100,8 @@ func TestListConfigValues(t *testing.T) {
 		checkConfigEntry(t, byKey, "limits.control_connections", int64(256))
 		checkConfigEntry(t, byKey, "limits.link_connection_bandwidth", int64(1048576))
 		checkConfigEntry(t, byKey, "limits.file_connection_bandwidth", int64(524288))
+		checkConfigEntry(t, byKey, "limits.quota", int64(0))
+		checkConfigEntry(t, byKey, "limits.quota_period", "month")
 		checkConfigEntry(t, byKey, "log.level", "info")
 		checkConfigEntry(t, byKey, "update.check", true)
 		checkConfigEntry(t, byKey, "update.check_interval", "24h0m0s")
@@ -118,10 +120,68 @@ func TestListConfigValues(t *testing.T) {
 		if byKey["update.check"].Type != ConfigTypeBool {
 			t.Errorf("update.check type = %q, want %q", byKey["update.check"].Type, ConfigTypeBool)
 		}
+		if byKey["limits.quota"].Type != ConfigTypeInt {
+			t.Errorf("limits.quota type = %q, want %q", byKey["limits.quota"].Type, ConfigTypeInt)
+		}
+		if byKey["limits.quota_period"].Type != ConfigTypeString {
+			t.Errorf("limits.quota_period type = %q, want %q", byKey["limits.quota_period"].Type, ConfigTypeString)
+		}
 		for key := range byKey {
-			if strings.Contains(key, "tls_cert_file") || strings.Contains(key, "tls_key_file") || strings.Contains(key, "quota") {
-				t.Errorf("list returned the obsolete or quota key %s", key)
+			if strings.Contains(key, "tls_cert_file") || strings.Contains(key, "tls_key_file") {
+				t.Errorf("list returned the obsolete key %s", key)
 			}
+		}
+	})
+
+	t.Run("quota overrides including explicit zero", func(t *testing.T) {
+		path := writeRelayConfig(t, `limits:
+  quota: 10485760
+  quota_period: day
+user_limits:
+  alice:
+    quota: 0
+  bob:
+    quota_period: week
+`)
+		entries, err := ListConfigValues(path, "/srv/level-data")
+		if err != nil {
+			t.Fatalf("ListConfigValues: %v", err)
+		}
+		if got := len(entries); got != fixedConfigKeyCount()+2 {
+			t.Fatalf("list returned %d entries, want %d", got, fixedConfigKeyCount()+2)
+		}
+		byKey := configEntriesByKey(t, entries)
+		checkConfigEntry(t, byKey, "limits.quota", int64(10485760))
+		checkConfigEntry(t, byKey, "limits.quota_period", "day")
+		checkConfigEntry(t, byKey, "user_limits.alice.quota", int64(0))
+		checkConfigEntry(t, byKey, "user_limits.bob.quota_period", "week")
+		if _, ok := byKey["user_limits.alice.quota_period"]; ok {
+			t.Error("list returned a per-user quota period the file does not set")
+		}
+		if _, ok := byKey["user_limits.bob.quota"]; ok {
+			t.Error("list returned a per-user quota the file does not set")
+		}
+
+		entry, err := GetConfigValue(path, "/srv/level-data", "user_limits.alice.quota")
+		if err != nil {
+			t.Fatalf("GetConfigValue(user_limits.alice.quota): %v", err)
+		}
+		if !reflect.DeepEqual(entry.Value, int64(0)) {
+			t.Errorf("user_limits.alice.quota = %#v, want 0", entry.Value)
+		}
+		entry, err = GetConfigValue(path, "/srv/level-data", "user_limits.carol.quota")
+		if err != nil {
+			t.Fatalf("GetConfigValue(user_limits.carol.quota): %v", err)
+		}
+		if !reflect.DeepEqual(entry.Value, int64(10485760)) {
+			t.Errorf("user_limits.carol.quota = %#v, want the effective 10485760", entry.Value)
+		}
+		entry, err = GetConfigValue(path, "/srv/level-data", "user_limits.carol.quota_period")
+		if err != nil {
+			t.Fatalf("GetConfigValue(user_limits.carol.quota_period): %v", err)
+		}
+		if !reflect.DeepEqual(entry.Value, "day") {
+			t.Errorf("user_limits.carol.quota_period = %#v, want the effective day", entry.Value)
 		}
 	})
 
@@ -209,6 +269,8 @@ func TestGetConfigValue(t *testing.T) {
 		"limits.registrations":             int64(64),
 		"limits.link_connection_bandwidth": int64(1048576),
 		"limits.file_connection_bandwidth": int64(524288),
+		"limits.quota":                     int64(0),
+		"limits.quota_period":              "month",
 	} {
 		entry, err := GetConfigValue(path, "/srv/level-data", key)
 		if err != nil {
@@ -226,11 +288,9 @@ func TestGetConfigValue(t *testing.T) {
 	}
 
 	for key, want := range map[string][]string{
-		"relay.nosuch":            {"unknown configuration key"},
-		"relay.tls_cert_file":     {"no longer used"},
-		"relay.tls_key_file":      {"no longer used"},
-		"limits.quota":            {quotaNotImplemented},
-		"user_limits.alice.quota": {quotaNotImplemented},
+		"relay.nosuch":        {"unknown configuration key"},
+		"relay.tls_cert_file": {"no longer used"},
+		"relay.tls_key_file":  {"no longer used"},
 	} {
 		if _, err := GetConfigValue(path, "/srv/level-data", key); err == nil {
 			t.Errorf("GetConfigValue(%s) = nil error", key)
@@ -292,12 +352,16 @@ func TestSetConfigValueKinds(t *testing.T) {
 		{"limits.bandwidth", "2097152", int64(2097152)},
 		{"limits.link_connection_bandwidth", "4194304", int64(4194304)},
 		{"limits.file_connection_bandwidth", "131072", int64(131072)},
+		{"limits.quota", "10485760", int64(10485760)},
+		{"limits.quota_period", "day", "day"},
 		{"log.level", "debug", "debug"},
 		{"update.check", "false", false},
 		{"update.check_interval", "12h", "12h0m0s"},
 		{"user_limits.alice.registrations", "128", int64(128)},
 		{"user_limits.alice.link_connection_bandwidth", "3145728", int64(3145728)},
 		{"user_limits.alice.file_connection_bandwidth", "262144", int64(262144)},
+		{"user_limits.alice.quota", "0", int64(0)},
+		{"user_limits.alice.quota_period", "week", "week"},
 	}
 	for _, tc := range cases {
 		t.Run(strings.ReplaceAll(tc.key, ".", "_"), func(t *testing.T) {

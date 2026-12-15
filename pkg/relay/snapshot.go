@@ -4,6 +4,9 @@ import "time"
 
 // Snapshot is a consistent copy of the engine's live state.
 type Snapshot struct {
+	// Now is the engine clock's time when the snapshot was taken, the same
+	// time the quota counters were rolled at.
+	Now time.Time
 	// Connections is the number of open connections of a served listener.
 	Connections int
 	// Unauthenticated is the number of connections held before authentication.
@@ -61,6 +64,9 @@ type UsageRecord struct {
 	Throttled time.Duration
 	// Since is when the user's counters began.
 	Since time.Time
+	// Quota is the payload bytes per quota period the user may send; set only
+	// for a relay user with a quota.
+	Quota int64
 	// QuotaUsed is set only for a relay user with a quota.
 	QuotaUsed int64
 	// QuotaResetsAt is set only for a relay user with a quota.

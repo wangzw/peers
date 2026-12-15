@@ -773,3 +773,35 @@ func TestExportedTypeShapes(t *testing.T) {
 
 	var _ = (func(string) (struct{}, error))(Decode[struct{}])
 }
+
+// TestLocalNodeWriteFileReplacesFileAtomically checks that a local node's
+// WriteFile installs a temporary file with a rename instead of truncating and
+// rewriting the existing file in place, so a reader rereading it sees either
+// the old complete content or the new complete content.
+func TestLocalNodeWriteFileReplacesFileAtomically(t *testing.T) {
+	host := NewLocalHost(t, LocalOptions{Name: "write-atomic"})
+	path := filepath.Join(host.AccountHome(), ".peers", "atomic-write")
+	host.WriteFile(t, path, []byte("first"), 0o600)
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat first write: %v", err)
+	}
+	host.WriteFile(t, path, []byte("second"), 0o600)
+	after, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat second write: %v", err)
+	}
+	if os.SameFile(before, after) {
+		t.Fatal("WriteFile updated the existing file in place; want a temporary file renamed over it")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read second write: %v", err)
+	}
+	if string(data) != "second" {
+		t.Errorf("written content = %q, want second", data)
+	}
+	if mode := after.Mode().Perm(); mode != 0o600 {
+		t.Errorf("written file mode = %o, want 600", mode)
+	}
+}

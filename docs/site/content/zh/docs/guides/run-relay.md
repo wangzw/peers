@@ -105,7 +105,7 @@ peers-relay user add alice --issue-key
 
 中继为每个中继用户、每条连接以及整台中继分别设上限。这些上限都在中继的配置文件里设置，`user_limits.<user>` 可以为某个中继用户覆盖对应的用户级上限。[中继配置]({{< relref "/docs/reference/relay-configuration" >}})列出全部键及其默认值。
 
-- 每个中继用户：中继注册（relay registration）数、中继连接（relayed connection）数、控制面连接数、每分钟注册与拨号尝试次数、每分钟对同一个会合标识的拨号次数，以及每秒发送的字节数。
+- 每个中继用户：中继注册（relay registration）数、中继连接（relayed connection）数、控制面连接数、每分钟注册与拨号尝试次数、每分钟对同一个会合标识的拨号次数、每秒发送的字节数，以及流量配额，即一个日历周期内可发送的载荷字节数。
 - 每条连接：握手时间、空闲时间、注册的保活时间，以及一条中继连接按其连接类型（链路或文件传输）的带宽。
 - 整台中继：打开的连接数、未认证连接数、中继连接数和带宽。
 
@@ -117,7 +117,7 @@ peers-relay user add alice --issue-key
 
 一个 Broker 经一台中继、面向所有对端的中继文件传输连接，最多是该 Broker 的中继用户 `limits.relayed_connections` 的一半，向下取整，至少为 1。
 
-流量配额（traffic quota）按中继用户分别计算，这一版只有设计、尚未实现。配置文件设置 `limits.quota` 或 `limits.quota_period`，或在 `user_limits.<user>` 下设置这两项时，中继会拒绝该文件，原因为 `the traffic quota is not implemented in this release`。
+每个中继用户还有流量配额（traffic quota）：一个日历周期内经中继可发送的载荷字节数，由 `limits.quota` 按字节设置，`limits.quota_period` 取 `day`、`week` 或 `month`（都按 UTC 计：一天从 00:00 开始，一周从周一 00:00 开始，一个月从当月 1 日 00:00 开始）；`0` 表示不设配额。`user_limits.<user>.quota` 与 `user_limits.<user>.quota_period` 为单个中继用户覆盖配额与周期，显式写 `0` 表示该用户不设配额。配额用完之后，该用户的拨号以 `relay refused: this relay user's traffic quota is used up: relay <name> (<host:port>): until <RFC 3339 UTC>` 失败，向它注册发起的拨号以 `relay cannot join the connection at this time` 失败，它的中继连接以 WebSocket 关闭码 4003、原因 `quota_exhausted` 关闭。计数在下一个周期开始时清零；把配额降到已发送字节数以下，在下次拨号或下一条转发消息时生效。
 
 ## 估算中继的内存
 
@@ -151,19 +151,19 @@ go test -run '^$' -bench '^BenchmarkMemoryPerRelayedConnection$' -benchtime 1x .
 
 Usage (2):
   USER   REGISTRATIONS  CONNECTIONS  SENT   QUOTA
-  alice  1              2            2 KiB  -
+  alice  1              2            4 KiB  4 KiB / 10 MiB
   bob    0              0            0 B    -
 ```
 
-`REGISTRATIONS` 是该中继用户持有的中继注册数，`CONNECTIONS` 是它打开着的中继连接数，`SENT` 是它已发出的载荷字节数。这一版还不能设置流量配额，所以 `QUOTA` 固定为 `-`。`bytes forwarded:` 行、`memory:` 行与 `Usage` 一节只在中继运行时出现；没有中继用户时，这一节写作 `Usage: none`。
+`REGISTRATIONS` 是该中继用户持有的中继注册数，`CONNECTIONS` 是它打开着的中继连接数，`SENT` 是它已发出的载荷字节数。设有流量配额的中继用户，`QUOTA` 一列按命令的字节格式显示 `<used> / <quota>`；没有配额的写 `-`。`bytes forwarded:` 行、`memory:` 行与 `Usage` 一节只在中继运行时出现；没有中继用户时，这一节写作 `Usage: none`。
 
-`peers-relay user list` 的表格增加了 `REGISTRATIONS`、`CONNECTIONS`、`SENT` 与 `QUOTA` 四列。中继运行时，首行为 `Relay users in the <level>-level relay's users file <path>:`，各项计数来自正在运行的中继；记录里没有列出的中继用户，这三列都写 `-`：
+`peers-relay user list` 的表格增加了 `REGISTRATIONS`、`CONNECTIONS`、`SENT` 与 `QUOTA` 四列。中继运行时，首行为 `Relay users in the <level>-level relay's users file <path>:`，各项计数来自正在运行的中继；记录里没有列出的中继用户，这几列都写 `-`。中继运行时，设有流量配额的用户在 `QUOTA` 一列显示 `<used> / <quota>`；没有配额的用户以及中继没在运行时都写 `-`：
 
 ```text
 Relay users in the <level>-level relay's users file <path>:
-  NAME   STATE     KEYS  REGISTRATIONS  CONNECTIONS  SENT   QUOTA  NOTE
-  alice  enabled   2     2              1            4 KiB  -      home lab
-  carol  disabled  0     -              -            -      -      -
+  NAME   STATE     KEYS  REGISTRATIONS  CONNECTIONS  SENT   QUOTA           NOTE
+  alice  enabled   2     2              1            4 KiB  4 KiB / 10 MiB  home lab
+  carol  disabled  0     -              -            -      -               -
 ```
 
 中继没在运行时，`REGISTRATIONS` 与 `CONNECTIONS` 为 `-`，`SENT` 取自已保存的用量；已保存的用量里没有该用户，或尚未保存过用量时写 `0 B`。此时首行是下面三种之一：
@@ -176,10 +176,10 @@ Relay users in the <level>-level relay's users file <path> (usage not shown: <re
 
 最后一种在状态记录或用量文件读不出来时出现；这不算命令失败，此时用量各列都写 `-`。
 
-每经过一个 `relay.usage_log_interval`（默认 15 分钟），中继为每个有用量的中继用户写一行 `relay: usage`，给出距上一行之间发出的字节数与打开的中继连接数、累计发出的字节数、当前的中继连接数与中继注册数，以及等待带宽的时间：
+每经过一个 `relay.usage_log_interval`（默认 15 分钟），中继为每个有用量的中继用户写一行 `relay: usage`，给出距上一行之间发出的字节数与打开的中继连接数、累计发出的字节数、当前的中继连接数与中继注册数、等待带宽的时间，以及设有流量配额的用户在当前配额周期内已用的字节数：
 
 ```json
-{"time":"2026-12-05T10:00:00Z","level":"INFO","event":"relay: usage","user":"alice","bytes_sent":1000,"bytes_sent_total":5000,"relayed_connections":2,"relayed_connections_opened":1,"registrations":3,"throttled":"1.5s"}
+{"time":"2026-12-05T10:00:00Z","level":"INFO","event":"relay: usage","user":"alice","bytes_sent":1000,"bytes_sent_total":5000,"relayed_connections":2,"relayed_connections_opened":1,"registrations":3,"throttled":"1.5s","quota_used":5000}
 ```
 
 中继把计数保存到 `<data dir>/usage.json`，有计数变化时每分钟保存一次，正常停止时再保存一次，并把上一次的保存留作 `usage.json.bak`，所以崩溃最多丢失最后一分钟的计数。读不出来的文件会另存为 `usage.json.unreadable-<UTC 时间>`；中继改用备份继续计数并给出 `usage_restored` 警告，两份都不可用时从零开始并给出 `usage_reset` 警告。中继对 `usage.json` 和 `usage.json.bak` 分别计数，各保留最新的三个另存文件，更早的删除。从用户与密钥文件里移除的中继用户会丢掉计数，再次添加时从零开始。
@@ -209,7 +209,7 @@ Warnings:
 
 Usage (<n>):
   USER   REGISTRATIONS  CONNECTIONS  SENT   QUOTA
-  <user>  <n>            <n>          <bytes>  -
+  <user>  <n>            <n>          <bytes>  <used> / <quota>
 ```
 
 `tls` 是部署模式：`self_signed` 后面给出中继生成的证书有效期截止时间，放在网关后面时为 `off`。`connections` 给出打开的 TCP 连接数、其中尚未认证的连接数，以及启动以来被逐出的连接数。`relayed connections` 给出当前正在转发的中继连接数及其上限 `relay.max_relayed_connections`，以及有多少条在等待带宽。`pending restart` 列出改动后将在下次启动时生效的键。`Warnings:` 逐行列出中继提出的每条警告。

@@ -38,6 +38,8 @@ description: "中继读取一个 YAML 配置文件，每个键的类型、默认
 | `limits.bandwidth` | 整数，至少 1，按中继用户，单位为字节每秒 | `1048576` | 立即 | 每个中继用户可发送的字节速率。 |
 | `limits.link_connection_bandwidth` | 整数，至少 1，单位为字节每秒，针对一条连接类型为 `link` 的中继连接 | `1048576` | 立即 | 每个中继用户经一条连接类型为 link 的中继连接可发送的字节速率。 |
 | `limits.file_connection_bandwidth` | 整数，至少 1，单位为字节每秒，针对一条连接类型为 `file` 的中继连接 | `524288` | 立即 | 每个中继用户经一条连接类型为 file 的中继连接可发送的字节速率。 |
+| `limits.quota` | 整数，至少 0，每个中继用户每个配额周期的载荷字节数；0 表示不设配额 | `0` | 立即 | 每个中继用户在一个日历配额周期内经中继可发送的载荷字节数：一天从 00:00 UTC、一周从周一 00:00 UTC、一个月从当月 1 日 00:00 UTC 开始。 |
+| `limits.quota_period` | 字符串：`day`、`week` 或 `month`，按 UTC 计 | `month` | 立即 | 流量配额覆盖的日历周期：一天从 00:00 UTC、一周从周一 00:00 UTC、一个月从当月 1 日 00:00 UTC 开始。 |
 | `user_limits.<user>.registrations` | 同 `limits.registrations`，针对中继用户 `<user>` | 推导得出 | 立即 | 覆盖一个中继用户的 `limits.registrations`。 |
 | `user_limits.<user>.relayed_connections` | 同 `limits.relayed_connections`，针对中继用户 `<user>` | 推导得出 | 立即 | 覆盖一个中继用户的 `limits.relayed_connections`。 |
 | `user_limits.<user>.control_connections` | 同 `limits.control_connections`，针对中继用户 `<user>` | 推导得出 | 立即 | 覆盖一个中继用户的 `limits.control_connections`。 |
@@ -46,6 +48,8 @@ description: "中继读取一个 YAML 配置文件，每个键的类型、默认
 | `user_limits.<user>.bandwidth` | 同 `limits.bandwidth`，针对中继用户 `<user>` | 推导得出 | 立即 | 覆盖一个中继用户的 `limits.bandwidth`。 |
 | `user_limits.<user>.link_connection_bandwidth` | 同 `limits.link_connection_bandwidth`，针对中继用户 `<user>` | 推导得出 | 立即 | 覆盖一个中继用户的 `limits.link_connection_bandwidth`。 |
 | `user_limits.<user>.file_connection_bandwidth` | 同 `limits.file_connection_bandwidth`，针对中继用户 `<user>` | 推导得出 | 立即 | 覆盖一个中继用户的 `limits.file_connection_bandwidth`。 |
+| `user_limits.<user>.quota` | 整数，至少 0，同 `limits.quota`，针对中继用户 `<user>`；0 表示该用户不设配额 | 推导得出 | 立即 | 覆盖一个中继用户的 `limits.quota`；显式写 0 会把全局配额覆盖为不设配额。 |
+| `user_limits.<user>.quota_period` | 字符串：`day`、`week` 或 `month`，同 `limits.quota_period`，针对中继用户 `<user>` | 推导得出 | 立即 | 覆盖一个中继用户的 `limits.quota_period`。 |
 | `log.level` | 字符串：`debug`、`info`、`warn` 或 `error` | `info` | 立即 | 运行日志级别。 |
 | `update.check` | 布尔 | `true` | 立即 | 中继是否定期检查 GitHub 上是否有更新的正式发布版本。 |
 | `update.check_interval` | 时长，至少 `1h` | `24h` | 立即 | 中继检查新版本的间隔。 |
@@ -83,4 +87,4 @@ ReadWritePaths=/srv/peers-relay
 
 ## 生成的配置文件
 
-`peers-relay install` 只在文件不存在时写入模板，已存在的文件不改。模板每个键列出一次，每个键上方有一行说明。有固定默认值的键直接写出取值；`relay.address`、`relay.listen`、`relay.data_dir`、`relay.trusted_gateways`、`limits.control_connections` 和一个 `user_limits` 条目写成注释并附示例。模板的开头注释说明，未设置 `relay.address` 时中继不提供任何服务，并且除 `relay.tls` 或 `relay.listen` 另有说明外，以自签名证书监听端口，`relay.address` 没写端口时为 443，写了端口时为 17444。不再使用的键和流量配额相关的键不在模板里。
+`peers-relay install` 只在文件不存在时写入模板，已存在的文件不改。模板每个键列出一次，每个键上方有一行说明。有固定默认值的键直接写出取值；`relay.address`、`relay.listen`、`relay.data_dir`、`relay.trusted_gateways`、`limits.control_connections` 和一个 `user_limits` 条目写成注释并附示例。`limits.quota` 上方的注释说明，配额统计中继用户在一个日历周期内发送的载荷字节数：一天从 00:00 UTC、一周从周一 00:00 UTC、一个月从当月 1 日 00:00 UTC 开始；`limits.quota` 与 `limits.quota_period` 按默认值写出，`user_limits.<user>.quota` 与 `user_limits.<user>.quota_period` 出现在注释的 `user_limits` 示例里。模板的开头注释说明，未设置 `relay.address` 时中继不提供任何服务，并且除 `relay.tls` 或 `relay.listen` 另有说明外，以自签名证书监听端口，`relay.address` 没写端口时为 443，写了端口时为 17444。不再使用的键不在模板里。

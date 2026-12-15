@@ -47,7 +47,7 @@ func TestParseRelayStatus(t *testing.T) {
 			{"code": "users_watch_failed", "message": "the users file watch failed"}
 		],
 		"usage": [
-			{"user": "alice", "registrations": 1, "relayed_connections": 2, "control_connections": 3, "bytes_sent": 123456789, "relayed_connections_opened": 37, "throttled_ms": 5120, "since": "2026-11-01T08:00:00Z", "quota_used": 2345678, "quota_resets_at": "2027-01-01T00:00:00Z"}
+			{"user": "alice", "registrations": 1, "relayed_connections": 2, "control_connections": 3, "bytes_sent": 123456789, "relayed_connections_opened": 37, "throttled_ms": 5120, "since": "2026-11-01T08:00:00Z", "quota": 10485760, "quota_used": 2345678, "quota_resets_at": "2027-01-01T00:00:00Z"}
 		],
 		"certificate_fingerprint": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 		"unknown_field": true
@@ -132,6 +132,7 @@ func TestParseRelayStatus(t *testing.T) {
 		RelayedConnectionsOpened: 37,
 		ThrottledMS:              5120,
 		Since:                    time.Date(2026, 11, 1, 8, 0, 0, 0, time.UTC),
+		Quota:                    10485760,
 		QuotaUsed:                2345678,
 		QuotaResetsAt:            time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC),
 	}

@@ -148,11 +148,17 @@ func (c *reqContext) runDataConnection(conn *relayws.Conn, parsed parsedToken) {
 	d.arrivals++
 	second := d.arrivals == 2
 	var ctx context.Context
+	var spliceRefusal refusal
 	if second {
 		if ref := s.ledger.splice(d.reservation); !ref.ok() {
 			d.failed = true
 			d.ended = true
-			s.refuseDialOnRegistrationLocked(d.reg, relayproto.LimitRelayedConnections, d.dialerTag)
+			spliceRefusal = ref
+			limit := relayproto.LimitRelayedConnections
+			if ref.limit == limitQuota {
+				limit = relayproto.LimitQuota
+			}
+			s.refuseDialOnRegistrationLocked(d.reg, limit, d.dialerTag)
 			s.ledger.release(d.reservation)
 			delete(s.dials, d.id)
 		} else {
@@ -170,17 +176,24 @@ func (c *reqContext) runDataConnection(conn *relayws.Conn, parsed parsedToken) {
 	failed := d.failed
 	s.ledger.mu.Unlock()
 
+	if spliceRefusal.quotaUser != "" {
+		s.handleQuotaExhausted(spliceRefusal.quotaUser, spliceRefusal.quota, spliceRefusal.quotaResetsAt, spliceRefusal.quotaEmit, !spliceRefusal.quotaPending)
+	}
 	if !second {
 		c.waitPair(d, conn, cfg)
 		return
 	}
 	if failed {
+		message := "the target relay user holds the most relayed connections it may"
+		if spliceRefusal.limit == limitQuota {
+			message = "the target relay user's traffic quota is used up"
+		}
 		refuseConn(dialerConn, relayproto.CodeTargetUnavailable, relayproto.ErrorObject{
-			Message: "the target relay user holds the most relayed connections it may",
+			Message: message,
 			Cause:   relayproto.CauseTargetBusy,
 		})
 		refuseConn(targetConn, relayproto.CodeTargetUnavailable, relayproto.ErrorObject{
-			Message: "the target relay user holds the most relayed connections it may",
+			Message: message,
 			Cause:   relayproto.CauseTargetBusy,
 		})
 		s.emitDialFailed(d, "target_busy")

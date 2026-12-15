@@ -82,14 +82,14 @@ A usage error exits with code 2; any other failure exits with code 1.
 peers-relay user list [flags]
 ```
 
-Prints a first line naming the users and keys file and where the usage columns came from, then a table with the columns `NAME`, `STATE` (`enabled` or `disabled`), `KEYS` (the number of relay API keys that are not revoked), `REGISTRATIONS`, `CONNECTIONS`, `SENT`, `QUOTA` and `NOTE`, sorted by name. `REGISTRATIONS` is the relay registrations the user holds, `CONNECTIONS` its open relayed connections, and `SENT` the payload bytes it has sent, in binary units; `QUOTA` is `-` in this release, because a traffic quota cannot be set. An empty note is written `-`. With no user the command prints `Relay users: none` after the first line.
+Prints a first line naming the users and keys file and where the usage columns came from, then a table with the columns `NAME`, `STATE` (`enabled` or `disabled`), `KEYS` (the number of relay API keys that are not revoked), `REGISTRATIONS`, `CONNECTIONS`, `SENT`, `QUOTA` and `NOTE`, sorted by name. `REGISTRATIONS` is the relay registrations the user holds, `CONNECTIONS` its open relayed connections, and `SENT` the payload bytes it has sent, in binary units; `QUOTA` shows `<used> / <quota>` in binary units for a relay user with a traffic quota while the relay runs, and `-` for a user without one or when the relay does not run. An empty note is written `-`. With no user the command prints `Relay users: none` after the first line.
 
-While a relay runs, the first line is `Relay users in the <level>-level relay's users file <path>:`, and `REGISTRATIONS`, `CONNECTIONS` and `SENT` come from its status record; a user the record does not list shows `-` in all three. While no relay runs, `REGISTRATIONS` and `CONNECTIONS` are `-` and `SENT` comes from the saved usage, `0 B` for a user the saved usage does not hold or when nothing was saved, and the first line is one of `Relay users in the <level>-level relay's users file <path> (the relay is not running; usage as saved at <saved_at>):`, `Relay users in the <level>-level relay's users file <path> (the relay is not running; no usage saved yet):` and `Relay users in the <level>-level relay's users file <path> (usage not shown: <reason>):`. An unreadable status record, usage file or configuration file, or an invalid `relay.data_dir`, leaves the usage columns `-` and is not a failure of the command.
+While a relay runs, the first line is `Relay users in the <level>-level relay's users file <path>:`, and `REGISTRATIONS`, `CONNECTIONS`, `SENT` and `QUOTA` come from its status record; a user the record does not list shows `-` in every column. While no relay runs, `REGISTRATIONS`, `CONNECTIONS` and `QUOTA` are `-` and `SENT` comes from the saved usage, `0 B` for a user the saved usage does not hold or when nothing was saved, and the first line is one of `Relay users in the <level>-level relay's users file <path> (the relay is not running; usage as saved at <saved_at>):`, `Relay users in the <level>-level relay's users file <path> (the relay is not running; no usage saved yet):` and `Relay users in the <level>-level relay's users file <path> (usage not shown: <reason>):`. An unreadable status record, usage file or configuration file, or an invalid `relay.data_dir`, leaves the usage columns `-` and is not a failure of the command.
 
 With `--json` the command writes one JSON document on a line instead of the table, `"format": 1` first:
 
 ```json
-{"format":1,"level":"system","users_file":"/etc/peers/relay-users.yaml","usage":{"source":"running"},"users":[{"name":"alice","state":"enabled","keys":2,"note":"home lab","registrations":2,"relayed_connections":1,"bytes_sent":4096}]}
+{"format":1,"level":"system","users_file":"/etc/peers/relay-users.yaml","usage":{"source":"running"},"users":[{"name":"alice","state":"enabled","keys":2,"note":"home lab","registrations":2,"relayed_connections":1,"bytes_sent":4096,"quota":10485760,"quota_used":4096,"quota_resets_at":"2027-01-01T00:00:00Z"}]}
 ```
 
 The document's members are:
@@ -110,8 +110,11 @@ The document's members are:
 | `users[].registrations` | number | see below | The relay registrations the user holds. |
 | `users[].relayed_connections` | number | see below | The user's open relayed connections. |
 | `users[].bytes_sent` | number | see below | The payload bytes the user has sent. |
+| `users[].quota` | number | see below | The payload bytes the user may send in one quota period; present only while the source is the running relay and the user has a traffic quota. |
+| `users[].quota_used` | number | see below | The payload bytes the user has sent in the current quota period; present with `quota`. |
+| `users[].quota_resets_at` | string | see below | When the user's current quota period ends, in RFC 3339 UTC; present with `quota`. |
 
-A count the usage source does not give is left out and never written as `0`. While the relay runs, all three counts come from its status record, and a user the record does not list has none of them. While it does not run, `registrations` and `relayed_connections` are left out and `bytes_sent` is the saved value, `0` for a user the saved usage does not hold or when nothing was saved. When the usage is unavailable, none of the three is present.
+A count the usage source does not give is left out and never written as `0`. While the relay runs, `registrations`, `relayed_connections` and `bytes_sent` come from its status record, and a user the record does not list has none of them; `quota`, `quota_used` and `quota_resets_at` are present only when the user has a traffic quota. While it does not run, `registrations`, `relayed_connections` and the three quota members are left out and `bytes_sent` is the saved value, `0` for a user the saved usage does not hold or when nothing was saved. When the usage is unavailable, none of them is present.
 
 - `--json` prints the result as one JSON document instead of the table.
 
@@ -262,7 +265,7 @@ A usage error exits with code 2; any other failure exits with code 1.
 peers-relay config get <key> [flags]
 ```
 
-Prints the named configuration item as its `<key> = <value>` line followed by the key's description indented four spaces, with the value spellings of `peers-relay config list`; an address is in canonical form, with its port. An unknown key fails. The obsolete keys `relay.tls_cert_file` and `relay.tls_key_file` fail, each naming the key as no longer used, and a quota key fails as not implemented. The shell completion offers the fixed keys. The command needs read permission on the configuration file of its level, as `peers-relay config list` states.
+Prints the named configuration item as its `<key> = <value>` line followed by the key's description indented four spaces, with the value spellings of `peers-relay config list`; an address is in canonical form, with its port. An unknown key fails. The obsolete keys `relay.tls_cert_file` and `relay.tls_key_file` fail, each naming the key as no longer used. The shell completion offers the fixed keys. The command needs read permission on the configuration file of its level, as `peers-relay config list` states.
 
 - `--json` prints the same document as `peers-relay config list`, with one entry. For example:
 
@@ -400,12 +403,12 @@ Warnings:
 
 Usage (<n>):
   USER   REGISTRATIONS  CONNECTIONS  SENT   QUOTA
-  <user>  <n>            <n>          <bytes>  -
+  <user>  <n>            <n>          <bytes>  <used> / <quota>
 
 Update: <available> available (running <version>); run [sudo ]peers update
 ```
 
-`state` is `running (pid <pid>)` when the relay's status record describes the running service and it serves, `running (pid <pid>), not serving` when the record describes a relay that holds because its `listen` is empty, `running (pid <pid>); its status record cannot be read: <reason>` when a record exists at one of the level's paths but the reader refused it, `starting` when the service manager runs the relay and no record describes it, and `not running; start it with [sudo ]peers-relay start` when it is installed but stopped or disabled. The `bytes forwarded:` line, the `memory:` line and the `Usage` section appear only while the relay runs; the record gives one `Usage` row per relay user, and the section reads `Usage: none` when it lists none.
+`state` is `running (pid <pid>)` when the relay's status record describes the running service and it serves, `running (pid <pid>), not serving` when the record describes a relay that holds because its `listen` is empty, `running (pid <pid>); its status record cannot be read: <reason>` when a record exists at one of the level's paths but the reader refused it, `starting` when the service manager runs the relay and no record describes it, and `not running; start it with [sudo ]peers-relay start` when it is installed but stopped or disabled. The `bytes forwarded:` line, the `memory:` line and the `Usage` section appear only while the relay runs; the record gives one `Usage` row per relay user, and the section reads `Usage: none` when it lists none. In the `Usage` section, `QUOTA` shows `<used> / <quota>` in binary units for a relay user with a traffic quota and `-` for one without a quota.
 
 `note:` appears only when the record's `updated_at` is more than 30 seconds old and gives that time. `address:` appears only when the record carries an address, and `tls:` only when it carries a deployment mode: `self_signed`, with the date until which the generated certificate is valid when the record carries one, or `off` behind a gateway. `listen:` is the bound address. `data dir:` is the data directory the running relay uses: the directory `relay.data_dir` names, or the level's default. `pending restart:` appears only when `pending_restart` is not empty and names the changed keys that take effect at the next start, in record order, joined by `, `. `Warnings:` appears after a blank line only when the record carries warnings, one message per line in record order. `Update:` appears after a blank line only when the relay reports an available version. Only a serving relay prints `address:`, `tls:`, `listen:` and the counts; a holding relay prints only `note:`, `version:`, `started:`, `Warnings:` and `Update:`; an unreadable record prints nothing else.
 
@@ -416,7 +419,7 @@ Text the relay supplies is printed with the same escapes as text the Broker supp
 With `--json`, the command writes one document instead of the text above, one compact line on standard output whose first member is `format` 1, under the rules the flag's paragraph gives above:
 
 ```json
-{"format":1,"service":"relay","level":"system","state":"running","pid":4242,"stale":false,"record":{"pid":4242,"version":"{{< release >}}","started_at":"2026-12-09T10:00:00Z","updated_at":"2026-12-09T10:05:00Z","listen":":17444","address":"relay.example.com:17444","tls":"self_signed","self_signed_not_after":"2027-03-03T00:00:00Z","config_digest":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","obsolete_keys":[],"config_error":"","users_error":"","users":2,"keys":3,"connections":5,"unauthenticated":1,"evictions":0,"registrations":4,"pending_dials":0,"relayed_connections":1,"max_relayed_connections":512,"throttled_connections":0,"relay_throttled_connections":0,"bytes_forwarded":1258291,"memory":{"per_relayed_connection":245760},"usage":[{"user":"alice","registrations":1,"relayed_connections":2,"control_connections":3,"bytes_sent":2048,"relayed_connections_opened":0,"throttled_ms":0}],"warnings":[]}}
+{"format":1,"service":"relay","level":"system","state":"running","pid":4242,"stale":false,"record":{"pid":4242,"version":"{{< release >}}","started_at":"2026-12-09T10:00:00Z","updated_at":"2026-12-09T10:05:00Z","listen":":17444","address":"relay.example.com:17444","tls":"self_signed","self_signed_not_after":"2027-03-03T00:00:00Z","config_digest":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","obsolete_keys":[],"config_error":"","users_error":"","users":2,"keys":3,"connections":5,"unauthenticated":1,"evictions":0,"registrations":4,"pending_dials":0,"relayed_connections":1,"max_relayed_connections":512,"throttled_connections":0,"relay_throttled_connections":0,"bytes_forwarded":1258291,"memory":{"per_relayed_connection":245760},"usage":[{"user":"alice","registrations":1,"relayed_connections":2,"control_connections":3,"bytes_sent":4096,"relayed_connections_opened":0,"throttled_ms":0,"quota":10485760,"quota_used":4096,"quota_resets_at":"2027-01-01T00:00:00Z"}],"warnings":[]}}
 ```
 
 | Member | Type | When present | Meaning |
@@ -430,7 +433,7 @@ With `--json`, the command writes one document instead of the text above, one co
 | `detail` | string | `record_unreadable` | The reason the record cannot be read. |
 | `record` | object | while a record describes the relay | The record's fields the text shows, plus `obsolete_keys`, `config_error`, `users_error`, `config_digest`, `warnings`, `usage` and `available_version`, named as the [status record file]({{< relref "docs/reference/files" >}}) names them; the fields that belong only to a serving relay are left out for a holding one, as the text leaves them out. |
 
-`record.usage` is one item per relay user in the record's order, with the members the status record file names, and `record.warnings` is one item per warning with `code` and `message`. `record.obsolete_keys` is always present and lists the obsolete keys the adopted configuration file sets, `[]` when it sets none; `record.config_error` and `record.users_error` are always present and give why the configuration file or the users and keys file on disk is not adopted, empty while it is. A list with no items is `[]`, and any other member whose value does not apply is left out.
+`record.usage` is one item per relay user in the record's order, with the members the status record file names, including `quota`, `quota_used` and `quota_resets_at` for a user with a traffic quota, and `record.warnings` is one item per warning with `code` and `message`. `record.obsolete_keys` is always present and lists the obsolete keys the adopted configuration file sets, `[]` when it sets none; `record.config_error` and `record.users_error` are always present and give why the configuration file or the users and keys file on disk is not adopted, empty while it is. A list with no items is `[]`, and any other member whose value does not apply is left out.
 
 A relay that is not running or not installed writes one of these documents, nothing to standard error and exits with code 1:
 

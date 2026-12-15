@@ -135,12 +135,16 @@ func (a *app) printRelayUsage(usage []service.RelayUserUsage) {
 	_, _ = fmt.Fprintf(a.stdout, "Usage (%d):\n", len(usage))
 	rows := make([][]string, len(usage))
 	for i, u := range usage {
+		quota := "-"
+		if u.Quota > 0 {
+			quota = relay.FormatBytes(u.QuotaUsed) + " / " + relay.FormatBytes(u.Quota)
+		}
 		rows[i] = []string{
 			escapeRelayText(u.User),
 			strconv.Itoa(u.Registrations),
 			strconv.Itoa(u.RelayedConnections),
 			relay.FormatBytes(u.BytesSent),
-			"-",
+			quota,
 		}
 	}
 	_ = writeRelayTable(a.stdout, []string{"USER", "REGISTRATIONS", "CONNECTIONS", "SENT", "QUOTA"}, rows)

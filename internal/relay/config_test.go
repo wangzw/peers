@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wangzw/peers/internal/relay/relayusers"
 	"github.com/wangzw/peers/internal/testkit/refpage"
 	relayserver "github.com/wangzw/peers/pkg/relay"
 	"github.com/wangzw/peers/pkg/relay/relayaddr"
@@ -76,6 +77,10 @@ func configValueText(t *testing.T, c Config, name string) string {
 		return strconv.FormatInt(c.limits.linkConnectionBandwidth, 10)
 	case "limits.file_connection_bandwidth":
 		return strconv.FormatInt(c.limits.fileConnectionBandwidth, 10)
+	case "limits.quota":
+		return strconv.FormatInt(c.limits.quota, 10)
+	case "limits.quota_period":
+		return string(c.limits.quotaPeriod)
 	case "log.level":
 		return c.logLevel
 	case "update.check":
@@ -282,8 +287,8 @@ func TestConfigValueRules(t *testing.T) {
 		{"zero limits bandwidth", "limits:\n  bandwidth: -1\n", "limits.bandwidth", "must be greater than 0"},
 		{"zero link connection bandwidth", "limits:\n  link_connection_bandwidth: 0\n", "limits.link_connection_bandwidth", "must be greater than 0"},
 		{"negative file connection bandwidth", "limits:\n  file_connection_bandwidth: -1\n", "limits.file_connection_bandwidth", "must be greater than 0"},
-		{"zero user link connection bandwidth", "user_limits:\n  alice:\n    link_connection_bandwidth: 0\n", "user_limits.<user>.link_connection_bandwidth", "must be greater than 0"},
-		{"zero user file connection bandwidth", "user_limits:\n  alice:\n    file_connection_bandwidth: -1\n", "user_limits.<user>.file_connection_bandwidth", "must be greater than 0"},
+		{"zero user link connection bandwidth", "user_limits:\n  alice:\n    link_connection_bandwidth: 0\n", "user_limits.alice.link_connection_bandwidth", "must be greater than 0"},
+		{"zero user file connection bandwidth", "user_limits:\n  alice:\n    file_connection_bandwidth: -1\n", "user_limits.alice.file_connection_bandwidth", "must be greater than 0"},
 		{"zero handshake", "relay:\n  handshake_timeout: 0s\n", "relay.handshake_timeout", "must be greater than 0"},
 		{"short heartbeat", "relay:\n  heartbeat_interval: 4s\n", "relay.heartbeat_interval", "must be at least 5s"},
 		{"long heartbeat", "relay:\n  heartbeat_interval: 61s\n", "relay.heartbeat_interval", "must be at most 1m"},
@@ -303,10 +308,10 @@ func TestConfigValueRules(t *testing.T) {
 		{"invalid log level", "log:\n  level: verbose\n", "log.level", "must be one of debug, info, warn, error"},
 		{"empty listen", "relay:\n  listen: \"\"\n", "relay.listen", "missing value"},
 		{"relay.example", "relay:\n  example: 1\n", "relay.example", "unknown key"},
-		{"limits.quota", "limits:\n  quota: 1\n", "limits.quota", "the traffic quota is not implemented in this release"},
-		{"limits.quota_period", "limits:\n  quota_period: day\n", "limits.quota_period", "the traffic quota is not implemented in this release"},
-		{"user quota", "user_limits:\n  alice:\n    quota: 1\n", "user_limits.alice.quota", "the traffic quota is not implemented in this release"},
-		{"user quota_period", "user_limits:\n  alice:\n    quota_period: day\n", "user_limits.alice.quota_period", "the traffic quota is not implemented in this release"},
+		{"negative quota", "limits:\n  quota: -1\n", "limits.quota", "must be 0 or greater"},
+		{"invalid quota period", "limits:\n  quota_period: year\n", "limits.quota_period", "must be day, week or month"},
+		{"negative user quota", "user_limits:\n  alice:\n    quota: -1\n", "user_limits.alice.quota", "must be 0 or greater"},
+		{"invalid user quota period", "user_limits:\n  alice:\n    quota_period: year\n", "user_limits.alice.quota_period", "must be day, week or month"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -329,68 +334,112 @@ func TestConfigValueRules(t *testing.T) {
 	}
 }
 
-// quotaReasonText is the reason a configuration file setting a key of the
-// traffic quota is refused.
-const quotaReasonText = "the traffic quota is not implemented in this release"
-
-// TestConfigQuotaKeys checks that each key of the traffic quota is refused with
-// its own reason in the form of the unknown-key error, that another unknown key
-// keeps the unknown-key reason, and that a reload with a quota key is not
-// adopted and sets config_error.
+// TestConfigQuotaKeys checks that the four traffic quota keys load, that a
+// per-user override replaces the global value in both directions including an
+// explicit quota of 0, that an invalid period names the key, and that a reload
+// reporting the changes lists the quota keys.
 func TestConfigQuotaKeys(t *testing.T) {
-	cases := []struct {
-		name    string
-		content string
-		key     string
-	}{
-		{"limits.quota", "limits:\n  quota: 10485760\n", "limits.quota"},
-		{"limits.quota_period", "limits:\n  quota_period: day\n", "limits.quota_period"},
-		{"user quota", "user_limits:\n  alice:\n    quota: 10485760\n", "user_limits.alice.quota"},
-		{"user quota_period", "user_limits:\n  alice:\n    quota_period: day\n", "user_limits.alice.quota_period"},
+	cfg := loadRelayConfig(t, `limits:
+  quota: 10485760
+  quota_period: day
+user_limits:
+  alice:
+    quota: 0
+  bob:
+    quota_period: week
+`)
+	global := cfg.relayLimits("carol")
+	if global.Quota != 10485760 || global.QuotaPeriod != relayserver.QuotaPeriodDay {
+		t.Errorf("carol's limits = quota %d period %q, want 10485760 day", global.Quota, global.QuotaPeriod)
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			path := writeRelayConfig(t, tc.content)
-			_, err := LoadConfig(path)
-			if err == nil {
-				t.Fatalf("LoadConfig accepted %q", tc.content)
-			}
-			msg := err.Error()
-			if !strings.HasPrefix(msg, path+": ") {
-				t.Errorf("error %q does not begin with the file path", msg)
-			}
-			if !strings.Contains(msg, tc.key+" at line ") {
-				t.Errorf("error %q does not name %q with its line", msg, tc.key)
-			}
-			if !strings.Contains(msg, quotaReasonText) {
-				t.Errorf("error %q does not contain the quota reason", msg)
-			}
-			if strings.Contains(msg, "unknown key") {
-				t.Errorf("error %q uses the unknown-key reason", msg)
-			}
-		})
+	alice := cfg.relayLimits("alice")
+	if alice.Quota != 0 || alice.QuotaPeriod != relayserver.QuotaPeriodDay {
+		t.Errorf("alice's limits = quota %d period %q, want 0 day (explicit zero overrides the global quota)", alice.Quota, alice.QuotaPeriod)
+	}
+	bob := cfg.relayLimits("bob")
+	if bob.Quota != 10485760 || bob.QuotaPeriod != relayserver.QuotaPeriodWeek {
+		t.Errorf("bob's limits = quota %d period %q, want 10485760 week", bob.Quota, bob.QuotaPeriod)
 	}
 
-	t.Run("another unknown key keeps its reason", func(t *testing.T) {
+	t.Run("explicit zero override in the other direction", func(t *testing.T) {
+		cfg := loadRelayConfig(t, `limits:
+  quota: 0
+user_limits:
+  alice:
+    quota: 2048
+`)
+		if got := cfg.relayLimits("alice").Quota; got != 2048 {
+			t.Errorf("alice's quota = %d, want 2048", got)
+		}
+		if got := cfg.relayLimits("bob").Quota; got != 0 {
+			t.Errorf("bob's quota = %d, want 0", got)
+		}
+	})
+
+	t.Run("invalid period names the key", func(t *testing.T) {
+		path := writeRelayConfig(t, "limits:\n  quota_period: year\n")
+		_, err := LoadConfig(path)
+		if err == nil {
+			t.Fatal("LoadConfig accepted an invalid quota period")
+		}
+		msg := err.Error()
+		if !strings.Contains(msg, "limits.quota_period at line 2") || !strings.Contains(msg, "must be day, week or month") {
+			t.Errorf("error = %q, want the key, its line and the allowed periods", msg)
+		}
+	})
+
+	t.Run("unknown quota key keeps its reason", func(t *testing.T) {
 		path := writeRelayConfig(t, "limits:\n  quota_bytes: 1\n")
 		_, err := LoadConfig(path)
 		if err == nil {
 			t.Fatal("LoadConfig accepted an unknown key")
 		}
-		msg := err.Error()
-		if !strings.Contains(msg, "limits.quota_bytes at line 2: unknown key") {
+		if msg := err.Error(); !strings.Contains(msg, "limits.quota_bytes at line 2: unknown key") {
 			t.Errorf("error %q does not keep the unknown-key reason", msg)
-		}
-		if strings.Contains(msg, quotaReasonText) {
-			t.Errorf("error %q used the quota reason for an unknown key", msg)
 		}
 	})
 
-	t.Run("reload is not adopted", func(t *testing.T) {
-		path := writeRelayConfig(t, "limits:\n  quota: 1\n")
+	t.Run("reload reports the quota changes", func(t *testing.T) {
+		old := loadRelayConfig(t, "limits:\n  quota: 0\n")
+		now := loadRelayConfig(t, `limits:
+  quota: 10485760
+  quota_period: day
+user_limits:
+  alice:
+    quota: 0
+`)
+		changes := map[string][2]any{}
+		for _, change := range configChanges(old, now) {
+			changes[change.key] = [2]any{change.old, change.new}
+		}
+		if got := changes["limits.quota"]; got != [2]any{int64(0), int64(10485760)} {
+			t.Errorf("limits.quota change = %v, want 0 -> 10485760", got)
+		}
+		if got := changes["limits.quota_period"]; got != [2]any{"month", "day"} {
+			t.Errorf("limits.quota_period change = %v, want month -> day", got)
+		}
+		if got := changes["user_limits.alice.quota"]; got != [2]any{int64(0), int64(0)} {
+			t.Errorf("user_limits.alice.quota change = %v, want 0 -> 0", got)
+		}
+	})
+
+	t.Run("reload adopts the quota configuration", func(t *testing.T) {
+		path := writeRelayConfig(t, "relay:\n  address: relay.example.test:17444\n  tls: off\nlimits:\n  quota: 1\n")
 		var buf bytes.Buffer
-		p := &program{configPath: path}
+		file := &relayusers.File{}
+		cfg := loadRelayConfig(t, "relay:\n  address: relay.example.test:17444\n  tls: off\nlimits:\n  quota: 1\n")
+		p := &program{configPath: path, mode: relayserver.ModeOff, startCfg: cfg, loggedWarnings: map[string]string{}}
 		p.log = testRelayLog(&buf)
+		p.cfg.Store(&cfg)
+		srv, err := relayserver.New(cfg.engineConfig(nil), relayserver.Deps{
+			Users:        newRelayUserSource(file),
+			Limits:       configLimitSource{cfg: &p.cfg},
+			DialerTagKey: [32]byte{1},
+		})
+		if err != nil {
+			t.Fatalf("relayserver.New: %v", err)
+		}
+		p.server = srv
 		w := &configWatcher{
 			prog:  p,
 			paths: Paths{ConfigFile: path},
@@ -399,11 +448,11 @@ func TestConfigQuotaKeys(t *testing.T) {
 		}
 		w.applyConfig()
 		configError, _, _, _ := p.configStatus()
-		if want := "limits.quota at line 2: " + quotaReasonText; !strings.Contains(configError, want) {
-			t.Errorf("config_error = %q, want it to contain %q", configError, want)
+		if configError != "" {
+			t.Errorf("config_error = %q, want none", configError)
 		}
-		if _, pending, _, _ := p.configStatus(); len(pending) != 0 {
-			t.Errorf("pending_restart = %v, want none", pending)
+		if got := p.cfg.Load().relayLimits("alice").Quota; got != 1 {
+			t.Errorf("adopted quota = %d, want 1", got)
 		}
 	})
 }
@@ -534,10 +583,10 @@ user_limits:
     file_connection_bandwidth: 4096
   empty: {}
 `)
-	if got, want := cfg.limitsFor("alice"), (limitSet{registrations: 5, relayedConnections: 32, attemptsPerMinute: 600, dialsPerTarget: 120, bandwidth: 1048576, linkConnectionBandwidth: 2097152, fileConnectionBandwidth: 262144}); got != want {
+	if got, want := cfg.limitsFor("alice"), (limitSet{registrations: 5, relayedConnections: 32, attemptsPerMinute: 600, dialsPerTarget: 120, bandwidth: 1048576, linkConnectionBandwidth: 2097152, fileConnectionBandwidth: 262144, quotaPeriod: relayserver.QuotaPeriodMonth}); got != want {
 		t.Errorf("limitsFor(alice) = %+v, want %+v", got, want)
 	}
-	if got, want := cfg.limitsFor("bob"), (limitSet{registrations: 64, relayedConnections: 32, attemptsPerMinute: 600, dialsPerTarget: 120, bandwidth: 8192, linkConnectionBandwidth: 2097152, fileConnectionBandwidth: 4096}); got != want {
+	if got, want := cfg.limitsFor("bob"), (limitSet{registrations: 64, relayedConnections: 32, attemptsPerMinute: 600, dialsPerTarget: 120, bandwidth: 8192, linkConnectionBandwidth: 2097152, fileConnectionBandwidth: 4096, quotaPeriod: relayserver.QuotaPeriodMonth}); got != want {
 		t.Errorf("limitsFor(bob) = %+v, want %+v", got, want)
 	}
 	if got := cfg.relayLimits("bob"); got.FileConnectionBandwidth != 4096 || got.LinkConnectionBandwidth != 2097152 {
@@ -632,9 +681,21 @@ func TestConfigTemplate(t *testing.T) {
 			t.Errorf("key %s is named %d times in the template, want 1", spec.name, got)
 		}
 	}
-	for _, absent := range []string{"tls_cert_file", "tls_key_file", "quota"} {
+	for _, absent := range []string{"tls_cert_file", "tls_key_file"} {
 		if strings.Contains(template, absent) {
 			t.Errorf("the template holds %q", absent)
+		}
+	}
+	for _, want := range []string{
+		"quota: 0\n",
+		"quota_period: month\n",
+		"Payload bytes each relay user may send through the relay in one calendar quota period (day from 00:00 UTC, week from Monday 00:00 UTC, month from the first day 00:00 UTC); 0 means no quota.",
+		"Calendar period the traffic quota covers, in UTC: day from 00:00, week from Monday 00:00 or month from the first day 00:00.",
+		"#     quota: 10485760\n",
+		"#     quota_period: day\n",
+	} {
+		if !strings.Contains(template, want) {
+			t.Errorf("the template does not hold %q", want)
 		}
 	}
 	for _, want := range []string{

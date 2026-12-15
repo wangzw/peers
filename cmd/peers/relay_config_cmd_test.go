@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -304,6 +307,77 @@ func TestRelayConfigSetUnadoptedTimeout(t *testing.T) {
 	want := "cannot confirm that the running system-level relay (pid 4242) adopted the change: it did not report adopting it within 10s; check the relay's log"
 	if !strings.Contains(stderr.String(), want) {
 		t.Errorf("stderr = %q, want it to contain %q", stderr.String(), want)
+	}
+}
+
+// TestRelayConfigQuotaCommandsWire runs the real peers-relay config list, get
+// and set over a temporary configuration file for the four traffic quota keys,
+// including an explicit zero per-user override.
+func TestRelayConfigQuotaCommandsWire(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "relay.yaml")
+	if err := os.WriteFile(configPath, relay.ConfigTemplate(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	statusPath := filepath.Join(dir, "relay-status.json")
+	d := realDeps("dev")
+	d.relayConfigPaths = func(int) (relay.Paths, error) {
+		return relay.Paths{Level: relay.LevelUser, ConfigFile: configPath, DataDir: dir, StatusFile: statusPath}, nil
+	}
+	d.relayStatusFile = func(int) (string, error) { return statusPath, nil }
+	run := func(args ...string) (string, string, int) {
+		stdout := new(bytes.Buffer)
+		stderr := new(bytes.Buffer)
+		a := &app{stdin: strings.NewReader(""), stdout: stdout, stderr: stderr, version: "dev", deps: d}
+		code := a.runRelay(context.Background(), args)
+		return stdout.String(), stderr.String(), code
+	}
+
+	out, stderr, code := run("config", "get", "limits.quota")
+	if code != exitOK {
+		t.Fatalf("config get limits.quota = %d (stderr %q)", code, stderr)
+	}
+	if want := "limits.quota = 0\n"; !strings.HasPrefix(out, want) {
+		t.Errorf("config get limits.quota = %q, want it to begin with %q", out, want)
+	}
+	out, stderr, code = run("config", "get", "limits.quota_period")
+	if code != exitOK {
+		t.Fatalf("config get limits.quota_period = %d (stderr %q)", code, stderr)
+	}
+	if want := "limits.quota_period = month\n"; !strings.HasPrefix(out, want) {
+		t.Errorf("config get limits.quota_period = %q, want it to begin with %q", out, want)
+	}
+
+	for _, set := range [][2]string{
+		{"limits.quota", "10485760"},
+		{"limits.quota_period", "day"},
+		{"user_limits.alice.quota", "0"},
+		{"user_limits.alice.quota_period", "week"},
+	} {
+		out, stderr, code = run("config", "set", set[0], set[1])
+		if code != exitOK {
+			t.Fatalf("config set %s %s = %d (stderr %q, stdout %q)", set[0], set[1], code, stderr, out)
+		}
+		if !strings.Contains(out, "Changed "+set[0]) {
+			t.Errorf("config set %s output = %q, want the change line", set[0], out)
+		}
+	}
+	out, stderr, code = run("config", "list")
+	if code != exitOK {
+		t.Fatalf("config list = %d (stderr %q)", code, stderr)
+	}
+	for _, want := range []string{
+		"limits.quota = 10485760\n",
+		"limits.quota_period = day\n",
+		"user_limits.alice.quota = 0\n",
+		"user_limits.alice.quota_period = week\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("config list does not contain %q:\n%s", want, out)
+		}
+	}
+	if _, stderr, code := run("config", "get", "limits.quota_period"); code != exitOK || stderr != "" {
+		t.Errorf("final config get = %d (stderr %q)", code, stderr)
 	}
 }
 

@@ -26,6 +26,7 @@ type ledger struct {
 
 	clock                 Clock
 	limits                LimitSource
+	meter                 *meter
 	maxRelayedConnections int
 	relayBandwidth        int64
 
@@ -101,11 +102,20 @@ type dialReq struct {
 	target       string
 }
 
-// refusal is a refused check. The zero value admits.
+// refusal is a refused check. The zero value admits. quotaUser, quota,
+// quotaResetsAt, quotaEmit and quotaPending carry a quota refusal's user and
+// state so the caller can emit QuotaUsedUp and close the user's connections
+// after releasing the ledger mutex; quotaPending defers the close while a
+// counted crossing message is still being forwarded.
 type refusal struct {
-	limit      limitName
-	retryAfter time.Duration
-	target     bool
+	limit         limitName
+	retryAfter    time.Duration
+	target        bool
+	quotaUser     string
+	quota         int64
+	quotaResetsAt time.Time
+	quotaEmit     bool
+	quotaPending  bool
 }
 
 func (r refusal) ok() bool { return r.limit == "" }
@@ -116,6 +126,7 @@ const (
 	limitRegistrations         limitName = "registrations"
 	limitRelayedConnections    limitName = "relayed_connections"
 	limitAttempts              limitName = "attempts_per_minute"
+	limitQuota                 limitName = "quota"
 	limitPendingDials          limitName = "pending_dials"
 	limitTargetShare           limitName = "target_share"
 	limitControlConnections    limitName = "control_connections"
@@ -173,6 +184,33 @@ func (l *ledger) user(name string) *ledgerUser {
 // setLimits replaces the source of per-user limits.
 func (l *ledger) setLimits(src LimitSource) {
 	l.limits = src
+}
+
+// setMeter sets the meter the quota checks read.
+func (l *ledger) setMeter(m *meter) {
+	l.meter = m
+}
+
+// quotaRefusal returns the refusal a quota check produced for user under lim.
+// The meter reads the time for the roll and the reset time under its own mutex.
+// Caller holds l.mu.
+func (l *ledger) quotaRefusal(user string, lim Limits, target bool) (refusal, bool) {
+	if l.meter == nil || lim.Quota <= 0 {
+		return refusal{}, false
+	}
+	exhausted, resets, emit, pending := l.meter.quotaState(user, quotaLimitOf(lim))
+	if !exhausted {
+		return refusal{}, false
+	}
+	return refusal{
+		limit:         limitQuota,
+		target:        target,
+		quotaUser:     user,
+		quota:         lim.Quota,
+		quotaResetsAt: resets,
+		quotaEmit:     emit,
+		quotaPending:  pending,
+	}, true
 }
 
 // setRelayLimits sets the relay-wide caps.

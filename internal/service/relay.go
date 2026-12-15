@@ -144,6 +144,9 @@ type RelayUserUsage struct {
 	RelayedConnectionsOpened int64         // cumulative relayed connections the user opened
 	Throttled                time.Duration // time the user's sides waited for bandwidth
 	Since                    time.Time     // when the relay began counting the user; zero while it has not
+	Quota                    int64         // payload bytes the user may send in one quota period; 0 without a quota
+	QuotaUsed                int64         // payload bytes the user sent in the current quota period
+	QuotaResetsAt            time.Time     // when the user's current quota period ends; zero without a quota
 }
 
 // RelayCondition is the state of the relay service at one level.

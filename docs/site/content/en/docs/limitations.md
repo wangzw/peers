@@ -11,7 +11,6 @@ Some things you might expect `peers` to do, it does not.
 - **Run on native Windows.** `peers` runs on macOS and Linux, on amd64 and arm64. See the [security model]({{< relref "security.md" >}}).
 - **Talk to other A2A agents.** `peers` implements no A2A endpoint, so it cannot exchange messages with an external A2A agent; it supports none of A2A's tasks, streaming or push notifications.
 - **Chain relays.** A connection passes through one relay; relays do not chain.
-- **Set a relay user's traffic quota.** A per-user traffic quota is designed but not enforced: the relay refuses a configuration that sets `limits.quota` or `limits.quota_period`, also under `user_limits.<user>`, and `QUOTA` reads `-` in `peers-relay user list`. See [Run a relay]({{< relref "guides/run-relay.md" >}}).
 - **Keep working across an update of Claude Code, Codex or opencode.** `peers` relies on interfaces of Claude Code, Codex and opencode that those programs do not promise to keep, so an update of one of them can stop delivery until `peers` follows.
 - **Get a status from a Codex or opencode agent.** A Codex or opencode agent reports no status and is always listed as idle, even while it works.
 - **End a Codex or opencode agent at once.** Quitting Codex or closing an opencode terminal does not end its agent: it stays registered until its MCP server exits. See [Use `peers` from Codex]({{< relref "guides/codex.md" >}}) and [Use `peers` from opencode]({{< relref "guides/opencode.md" >}}).

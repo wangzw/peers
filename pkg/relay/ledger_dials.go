@@ -93,6 +93,10 @@ func (l *ledger) dial(req dialReq) (*reservation, refusal) {
 		return nil, r
 	}
 
+	if qr, exhausted := l.quotaRefusal(req.dialer, dl, false); exhausted {
+		return nil, qr
+	}
+
 	if req.target == "" {
 		return nil, refusal{limit: limitTargetNotRegistered}
 	}
@@ -117,9 +121,19 @@ func (l *ledger) dial(req dialReq) (*reservation, refusal) {
 	}
 
 	target := l.user(req.target)
-	if target.relayedConnections+target.selfReserved >= l.limitsFor(req.target).RelayedConnections {
+	targetLimits := l.limitsFor(req.target)
+	if target.relayedConnections+target.selfReserved >= targetLimits.RelayedConnections {
 		l.maybeDrop(req.target, now)
 		return nil, refusal{limit: limitRelayedConnections, target: true}
+	}
+	// A same-user dial was already checked against the dialer's quota; checking
+	// the target's quota again is the same quota and could refuse it as a busy
+	// target if it crossed between the two checks.
+	if req.target != req.dialer {
+		if qr, exhausted := l.quotaRefusal(req.target, targetLimits, true); exhausted {
+			l.maybeDrop(req.target, now)
+			return nil, qr
+		}
 	}
 
 	dialer.relayedConnections++
@@ -162,8 +176,12 @@ func (l *ledger) splice(r *reservation) refusal {
 			r.selfReserved = false
 		}
 	} else {
-		if target.relayedConnections+target.selfReserved >= l.limitsFor(r.target).RelayedConnections {
+		targetLimits := l.limitsFor(r.target)
+		if target.relayedConnections+target.selfReserved >= targetLimits.RelayedConnections {
 			return refusal{limit: limitRelayedConnections, target: true}
+		}
+		if qr, exhausted := l.quotaRefusal(r.target, targetLimits, true); exhausted {
+			return qr
 		}
 		target.relayedConnections++
 	}

@@ -97,8 +97,8 @@ func ListConfigValues(path, defaultDataDir string) ([]ConfigEntry, error) {
 }
 
 // GetConfigValue returns the entry for one key of the relay configuration file
-// at path. An unknown key, an obsolete key and a quota key each fail with their
-// own reason. An unset per-user limit shows the effective limit for its user.
+// at path. An unknown key and an obsolete key each fail with their own reason.
+// An unset per-user limit shows the effective limit for its user.
 func GetConfigValue(path, defaultDataDir, key string) (ConfigEntry, error) {
 	ref, err := parseConfigKeyRef(key)
 	if err != nil {
@@ -324,7 +324,7 @@ func (r configKeyRef) nextStart() bool {
 func (r configKeyRef) entry(cfg Config, defaultDataDir string) ConfigEntry {
 	if r.user != "" {
 		return ConfigEntry{
-			Key: r.name, Type: ConfigTypeInt,
+			Key: r.name, Type: configTypeName(r.spec.format),
 			Value: userLimitValue(cfg, r.user, r.leaf),
 			Doc:   r.spec.doc,
 		}
@@ -353,14 +353,11 @@ func (r configKeyRef) presentIn(root *yaml.Node) bool {
 	return ok
 }
 
-// parseConfigKeyRef resolves a key a caller named. An obsolete key, a quota key
-// and an unknown key each fail with their own reason.
+// parseConfigKeyRef resolves a key a caller named. An obsolete key and an
+// unknown key each fail with their own reason.
 func parseConfigKeyRef(key string) (configKeyRef, error) {
 	if obsoleteKeys[key] {
 		return configKeyRef{}, fmt.Errorf("%s is no longer used", key)
-	}
-	if quotaKeys[key] {
-		return configKeyRef{}, fmt.Errorf("%s: %s", key, quotaNotImplemented)
 	}
 	if spec, ok := configKeySpecs[key]; ok {
 		if i := strings.IndexByte(key, '.'); i >= 0 {
@@ -374,9 +371,6 @@ func parseConfigKeyRef(key string) (configKeyRef, error) {
 			relayUser, leaf := parts[1], parts[2]
 			if obsoleteKeys["user_limits."+leaf] {
 				return configKeyRef{}, fmt.Errorf("%s is no longer used", key)
-			}
-			if quotaKeys["user_limits.<user>."+leaf] {
-				return configKeyRef{}, fmt.Errorf("%s: %s", key, quotaNotImplemented)
 			}
 			if spec, ok := configKeySpecs["user_limits.<user>."+leaf]; ok && validRelayUserName(relayUser) {
 				return configKeyRef{
@@ -404,6 +398,8 @@ func configTypeName(format configKeyFormat) string {
 		return ConfigTypeBool
 	case formatGatewayList:
 		return ConfigTypeStringList
+	case formatQuotaPeriod:
+		return ConfigTypeString
 	default:
 		return ConfigTypeString
 	}
@@ -478,6 +474,10 @@ func configValue(cfg Config, spec *configKey, defaultDataDir string) any {
 		return cfg.limits.linkConnectionBandwidth
 	case "limits.file_connection_bandwidth":
 		return cfg.limits.fileConnectionBandwidth
+	case "limits.quota":
+		return cfg.limits.quota
+	case "limits.quota_period":
+		return string(cfg.limits.quotaPeriod)
 	case "log.level":
 		return cfg.logLevel
 	case "update.check":
@@ -504,11 +504,11 @@ func userLimitEntries(cfg Config) []ConfigEntry {
 			if !ok {
 				continue
 			}
-			if value := limitField(override, leaf); value != 0 {
+			if userLimitSet(override, leaf) {
 				entries = append(entries, ConfigEntry{
 					Key:   "user_limits." + name + "." + leaf,
-					Type:  ConfigTypeInt,
-					Value: value,
+					Type:  configTypeName(spec.format),
+					Value: userLimitOverrideValue(override, leaf),
 					Doc:   spec.doc,
 				})
 			}
@@ -527,11 +527,40 @@ func userLimitLeaf(name string) (string, bool) {
 }
 
 // userLimitValue returns the limit that applies to one relay user's leaf.
-func userLimitValue(cfg Config, relayUser, leaf string) int64 {
-	return limitField(cfg.limitsFor(relayUser), leaf)
+func userLimitValue(cfg Config, relayUser, leaf string) any {
+	effective := cfg.limitsFor(relayUser)
+	switch leaf {
+	case "quota":
+		return effective.quota
+	case "quota_period":
+		return string(effective.quotaPeriod)
+	}
+	return limitField(effective, leaf)
 }
 
-// limitField returns the named limit of l.
+// userLimitSet reports whether override sets leaf.
+func userLimitSet(override limitSet, leaf string) bool {
+	switch leaf {
+	case "quota":
+		return override.quotaSet
+	case "quota_period":
+		return override.quotaPeriodSet
+	}
+	return limitField(override, leaf) != 0
+}
+
+// userLimitOverrideValue returns the value override sets for leaf.
+func userLimitOverrideValue(override limitSet, leaf string) any {
+	switch leaf {
+	case "quota":
+		return override.quota
+	case "quota_period":
+		return string(override.quotaPeriod)
+	}
+	return limitField(override, leaf)
+}
+
+// limitField returns the named integer limit of l.
 func limitField(l limitSet, leaf string) int64 {
 	switch leaf {
 	case "registrations":

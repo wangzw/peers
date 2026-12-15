@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wangzw/peers/internal/service"
 	"github.com/wangzw/peers/internal/testkit/refpage"
@@ -132,6 +133,67 @@ func TestRelayStatusJSONDocuments(t *testing.T) {
 				t.Fatalf("stdout = %q, want %q", stdout, tc.want)
 			}
 		})
+	}
+}
+
+// TestRelayStatusJSONUsageQuota checks that usage records of a user with a
+// quota carry quota, quota_used and quota_resets_at, and a user without one
+// carries none of them.
+func TestRelayStatusJSONUsageQuota(t *testing.T) {
+	record := relayStatusRecord()
+	record.Usage = []service.RelayUserUsage{
+		{
+			User:               "alice",
+			Registrations:      1,
+			RelayedConnections: 2,
+			BytesSent:          2048,
+			Quota:              10485760,
+			QuotaUsed:          2048,
+			QuotaResetsAt:      time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC),
+		},
+		{User: "bob"},
+	}
+	stdout, stderr, code := runRelayStatusJSON(t, 1000,
+		service.RelayView{Condition: service.RelayRunning, PID: 4242, Record: record})
+	if code != exitOK || stderr != "" {
+		t.Fatalf("run = %d (stderr %q), want 0 with empty stderr", code, stderr)
+	}
+	var doc struct {
+		Record struct {
+			Usage []map[string]json.RawMessage `json:"usage"`
+		} `json:"record"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+		t.Fatalf("decode %q: %v", stdout, err)
+	}
+	if len(doc.Record.Usage) != 2 {
+		t.Fatalf("usage holds %d records, want 2", len(doc.Record.Usage))
+	}
+	alice := doc.Record.Usage[0]
+	for key, want := range map[string]int64{"quota": 10485760, "quota_used": 2048} {
+		raw, ok := alice[key]
+		if !ok {
+			t.Fatalf("alice's JSON usage record has no %q member", key)
+		}
+		var got int64
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatalf("%s is not an integer: %v", key, err)
+		}
+		if got != want {
+			t.Errorf("%s = %d, want %d", key, got, want)
+		}
+	}
+	var resets string
+	if err := json.Unmarshal(alice["quota_resets_at"], &resets); err != nil {
+		t.Fatalf("quota_resets_at is not a string: %v", err)
+	}
+	if resets != "2027-01-01T00:00:00Z" {
+		t.Errorf("quota_resets_at = %q, want 2027-01-01T00:00:00Z", resets)
+	}
+	for _, key := range []string{"quota", "quota_used", "quota_resets_at"} {
+		if _, ok := doc.Record.Usage[1][key]; ok {
+			t.Errorf("bob's JSON usage record holds %q without a quota", key)
+		}
 	}
 }
 

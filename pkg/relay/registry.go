@@ -587,10 +587,23 @@ func (c *reqContext) handleDials() {
 	}
 	reservation, ref := c.s.ledger.dial(dialReq{dialer: c.user, rendezvousID: req.RendezvousID, target: target})
 	if !ref.ok() {
-		if ref.limit == limitRelayedConnections && ref.target && reg != nil && !reg.stopped {
-			c.s.refuseDialOnRegistrationLocked(reg, relayproto.LimitRelayedConnections, dialerTag(c.s.deps.DialerTagKey, c.user, reg.user))
+		if ref.target && reg != nil && !reg.stopped {
+			var limit relayproto.Limit
+			switch ref.limit {
+			case limitRelayedConnections:
+				limit = relayproto.LimitRelayedConnections
+			case limitQuota:
+				limit = relayproto.LimitQuota
+			}
+			if limit != "" {
+				c.s.refuseDialOnRegistrationLocked(reg, limit, dialerTag(c.s.deps.DialerTagKey, c.user, reg.user))
+			}
 		}
+		quotaUser, quota, resets, emit, pending := ref.quotaUser, ref.quota, ref.quotaResetsAt, ref.quotaEmit, ref.quotaPending
 		c.s.ledger.mu.Unlock()
+		if quotaUser != "" {
+			c.s.handleQuotaExhausted(quotaUser, quota, resets, emit, !pending)
+		}
 		c.refuseLedger(ref, req.RendezvousID)
 		return
 	}

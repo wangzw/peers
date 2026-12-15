@@ -373,7 +373,10 @@ func TestRelayServiceHooksReadStatus(t *testing.T) {
       "bytes_sent": 2048,
       "relayed_connections_opened": 4,
       "throttled_ms": 1500,
-      "since": "2026-12-03T09:00:00Z"
+      "since": "2026-12-03T09:00:00Z",
+      "quota": 10485760,
+      "quota_used": 2048,
+      "quota_resets_at": "2027-01-01T00:00:00Z"
     },
     {
       "user": "bob",
@@ -437,6 +440,9 @@ func TestRelayServiceHooksReadStatus(t *testing.T) {
 				RelayedConnectionsOpened: 4,
 				Throttled:                1500 * time.Millisecond,
 				Since:                    time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC),
+				Quota:                    10485760,
+				QuotaUsed:                2048,
+				QuotaResetsAt:            time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC),
 			},
 			{User: "bob"},
 		},

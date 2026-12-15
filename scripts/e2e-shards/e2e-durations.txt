@@ -544,6 +544,7 @@ github.com/wangzw/peers/test/e2e/harness TestLocalEnvCarriesCoverageDir 0.00
 github.com/wangzw/peers/test/e2e/harness TestLocalHostCleanupKillsDetached 0.39
 github.com/wangzw/peers/test/e2e/harness TestLocalHostCleanupStopsBroker 0.40
 github.com/wangzw/peers/test/e2e/harness TestLocalHostEnvIsolates 0.24
+github.com/wangzw/peers/test/e2e/harness TestLocalNodeWriteFileReplacesFileAtomically 2.01
 github.com/wangzw/peers/test/e2e/harness TestLocalOracleReusesOneConnection 0.01
 github.com/wangzw/peers/test/e2e/harness TestLocalSessionExtraMCPArgs 0.14
 github.com/wangzw/peers/test/e2e/harness TestLocalSessionOnReleaseBeforeAgentType 0.25
@@ -1065,6 +1066,9 @@ github.com/wangzw/peers/test/e2e/relayreg TestREQRelay044_KeyNeverListed 16.65
 github.com/wangzw/peers/test/e2e/relayreg TestREQRelay047And048_SupersedingRegistration 13.30
 github.com/wangzw/peers/test/e2e/relayreg TestREQRelay050_SupersededOnOldConnectionIsIgnored 25.76
 github.com/wangzw/peers/test/e2e/relayreg TestREQRelay054_PerUserOverride 16.59
+github.com/wangzw/peers/test/e2e/relayreg TestREQRelay054_QuotaDisplay 20.92
+github.com/wangzw/peers/test/e2e/relayreg TestREQRelay054_QuotaOverride 24.84
+github.com/wangzw/peers/test/e2e/relayreg TestREQRelay054_QuotaPeriodOverride 27.62
 github.com/wangzw/peers/test/e2e/relayreg TestREQRelay060_StartFailures 7.76
 github.com/wangzw/peers/test/e2e/relayreg TestREQRelay066_BandwidthThrottlesAndStaysOpen 28.55
 github.com/wangzw/peers/test/e2e/relayreg TestREQRelay066_LongWaitKeepsConnection 10.65
@@ -1093,6 +1097,8 @@ github.com/wangzw/peers/test/e2e/relayreg TestREQRelay094_SelfDialCountsTwice 9.
 github.com/wangzw/peers/test/e2e/relayreg TestREQRelay095_PerConnectionMemory 9.38
 github.com/wangzw/peers/test/e2e/relayreg TestREQRelay096_StartupMemoryCheck 11.26
 github.com/wangzw/peers/test/e2e/relayreg TestREQRelay097_UsageVisible 10.38
+github.com/wangzw/peers/test/e2e/relayreg TestREQRelay099_QuotaAcceptance 53.36
+github.com/wangzw/peers/test/e2e/relayreg TestREQRelay099_ZeroQuotaNotLimited 11.82
 github.com/wangzw/peers/test/e2e/relayreg TestREQRelay101_DigestCheckFindsSilentChange 61.92
 github.com/wangzw/peers/test/e2e/relayreg TestREQRelay101_WatchFailureFallsBack 12.24
 github.com/wangzw/peers/test/e2e/relayreg TestREQRelay102_ReplacementUnderLoad 18.42

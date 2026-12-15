@@ -183,13 +183,16 @@ type relayUsageDocument struct {
 }
 
 type relayUserEntry struct {
-	Name               string `json:"name"`
-	State              string `json:"state"`
-	Keys               int    `json:"keys"`
-	Note               string `json:"note"`
-	Registrations      *int   `json:"registrations,omitempty"`
-	RelayedConnections *int   `json:"relayed_connections,omitempty"`
-	BytesSent          *int64 `json:"bytes_sent,omitempty"`
+	Name               string  `json:"name"`
+	State              string  `json:"state"`
+	Keys               int     `json:"keys"`
+	Note               string  `json:"note"`
+	Registrations      *int    `json:"registrations,omitempty"`
+	RelayedConnections *int    `json:"relayed_connections,omitempty"`
+	BytesSent          *int64  `json:"bytes_sent,omitempty"`
+	Quota              *int64  `json:"quota,omitempty"`
+	QuotaUsed          *int64  `json:"quota_used,omitempty"`
+	QuotaResetsAt      *string `json:"quota_resets_at,omitempty"`
 }
 
 func newRelayUserListDocument(lvl relay.Level, path string, listing relay.UsageListing, users []relayUserRow) relayUserListDocument {
@@ -207,6 +210,17 @@ func newRelayUserListDocument(lvl relay.Level, path string, listing relay.UsageL
 		}
 		entry := relayUserEntry{Name: user.Name, State: state, Keys: user.Keys, Note: user.Note}
 		entry.Registrations, entry.RelayedConnections, entry.BytesSent = relayUsageCounts(listing, user.Name)
+		if listing.Running && listing.Unavailable == "" {
+			if u, ok := listing.Users[user.Name]; ok && u.Quota > 0 {
+				quota, used := u.Quota, u.QuotaUsed
+				entry.Quota = &quota
+				entry.QuotaUsed = &used
+				if !u.QuotaResetsAt.IsZero() {
+					resets := u.QuotaResetsAt.UTC().Format(time.RFC3339)
+					entry.QuotaResetsAt = &resets
+				}
+			}
+		}
 		doc.Users = append(doc.Users, entry)
 	}
 	return doc
@@ -267,9 +281,10 @@ func relayUserListFirstLine(lvl relay.Level, path string, listing relay.UsageLis
 
 // relayUsageCells returns a relay user's REGISTRATIONS, CONNECTIONS, SENT and
 // QUOTA cells. While the relay runs they come from its status record; while it
-// does not, only the saved byte count is known. A user without a usage entry
-// shows "-" for every held count and "0 B" for SENT while the relay is not
-// running.
+// does not, only the saved byte count is known. QUOTA shows the used and limit
+// bytes only while the relay runs and the user has a quota, and "-" otherwise.
+// A user without a usage entry shows "-" for every held count and "0 B" for
+// SENT while the relay is not running.
 func relayUsageCells(listing relay.UsageListing, user string) (registrations, connections, sent, quota string) {
 	if listing.Unavailable != "" {
 		return "-", "-", "-", "-"
@@ -279,7 +294,11 @@ func relayUsageCells(listing relay.UsageListing, user string) (registrations, co
 		if !ok {
 			return "-", "-", "-", "-"
 		}
-		return strconv.Itoa(u.Registrations), strconv.Itoa(u.RelayedConnections), relay.FormatBytes(u.BytesSent), "-"
+		quota = "-"
+		if u.Quota > 0 {
+			quota = relay.FormatBytes(u.QuotaUsed) + " / " + relay.FormatBytes(u.Quota)
+		}
+		return strconv.Itoa(u.Registrations), strconv.Itoa(u.RelayedConnections), relay.FormatBytes(u.BytesSent), quota
 	}
 	if !ok {
 		return "-", "-", "0 B", "-"

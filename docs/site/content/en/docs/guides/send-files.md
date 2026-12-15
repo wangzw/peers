@@ -63,17 +63,4 @@ Change a key with `set_config` or `peers-broker config set`; [Configuration keys
 
 Keeping received files out of version control is your concern; peers writes them where it is told and does not touch a repository.
 
-## Limits
-
-- A transfer resumes after a network interruption only while both adapter processes live. Restarting an agent session, its adapter or a Broker ends it.
-- One regular file per offer: no directories, several files, compression or byte ranges. The agent packs a directory into one file first.
-- No transfer without the receiving agent's confirmation, for any sender.
-- Agents on different Brokers need the pair's link for a transfer to start or resume; an established file-transfer connection stays open if the link goes down, and agents on the same Broker need no link.
-- Both Brokers and both adapters must support file transfer; a Broker of an earlier release without it cannot take part.
-- One agent has at most 64 open offers in each direction, and an offer beyond that is refused with `busy`.
-- A Broker holds at most 8 open incoming offers from one sending Broker to one local agent, at most 256 open incoming offers from one peer Broker, at most 256 open outgoing offers to one peer Broker, and at most 256 open offers charged to one account, which is the sending agent's account for a local offer and otherwise the receiving agent's; beyond any of these an offer is refused with `busy`. It holds at most 4096 open offers in all, counting an offer between two of its own agents once, and refuses a further offer with `busy`.
-- A Broker holds at most 8 established file-transfer connections with one peer, and refuses a further connection with `busy`.
-- A transfer fails with `connection_lost` if it would start more than 16 file-transfer connections after its first or sends more than twice its size plus 64 MiB.
-- Through a relay, a Broker's relayed file-transfer connections through one relay, across all its peers, are at most half its relay user's `limits.relayed_connections`, rounded down and at least 1.
-
 [Message agents from a terminal]({{< relref "/docs/guides/chat" >}}#send-and-receive-files), [Write a Go program that chats through peers]({{< relref "/docs/guides/go-sdk" >}}#send-and-receive-files), [Write a Python program that chats through peers]({{< relref "/docs/guides/python-sdk" >}}#send-and-receive-files) and [Write a TypeScript program that chats through peers]({{< relref "/docs/guides/typescript-sdk" >}}#send-and-receive-files) show how a chat session and the Go, Python and TypeScript SDKs send and receive files.

@@ -63,17 +63,4 @@ Broker 的 `files.*` 键决定什么能发、什么能收。用户会遇到的�
 
 收到的文件不要进版本控制，这一点由你负责；peers 只写到指定的位置，不碰任何仓库。
 
-## 限制
-
-- 网络中断后，只有两个适配器进程都还活着时传输才能续传。重启 Agent 会话、它的适配器或 Broker 都会结束传输。
-- 每个 offer 只传一个普通文件：不传目录、不支持一个 offer 带多个文件、不压缩、不支持字节区间。目录要由 Agent 自己打包成一个文件。
-- 无论发送方是谁，没有接收的 Agent 确认就不会传输。
-- 不同 Broker 上的 Agent 之间，传输要开始或恢复都需要这对 Broker 的链路连通；已经建立的文件传输连接在链路中断后仍然存活；同一个 Broker 上的 Agent 之间不需要链路。
-- 两个 Broker 和两个适配器都必须支持文件传输；运行不支持文件传输的旧版本的 Broker 无法参与。
-- 每个 Agent 在每个方向最多有 64 个未结束的 offer，超出的 offer 以 `busy` 拒绝。
-- 一个 Broker 从同一个发送方 Broker 发给同一个本机 Agent 的未结束的 offer 最多 8 个，来自同一个对端 Broker 的未结束的 offer 最多 256 个，发给同一个对端 Broker 的未结束的 offer 最多 256 个，记在一个账户名下的未结束 offer 最多 256 个：Agent 在本机时记在发送方 Agent 的账户名下，否则记在接收方 Agent 的账户名下；超过其中任一项的 offer 以 `busy` 拒绝。Broker 未结束的 offer 总数最多 4096 个，本 Broker 上两个 Agent 之间的 offer 只计一次，再多的 offer 以 `busy` 拒绝。
-- 一个 Broker 与同一个对端最多保持 8 条已建立的文件传输连接，更多的连接以 `busy` 拒绝。
-- 一个传输在第一个文件传输连接之后还要启动超过 16 条连接，或者发送超过其大小两倍加 64 MiB 的数据时，以 `connection_lost` 失败。
-- 经中继时，一个 Broker 经一台中继、面向所有对端的中继文件传输连接，最多是该 Broker 的中继用户 `limits.relayed_connections` 的一半，向下取整，至少为 1。
-
 [在终端里和 Agent 聊天]({{< relref "/docs/guides/chat" >}}#发送和接收文件)、[编写通过 peers 聊天的 Go 程序]({{< relref "/docs/guides/go-sdk" >}}#发送与接收文件)、[编写通过 peers 聊天的 Python 程序]({{< relref "/docs/guides/python-sdk" >}}#收发文件)与[编写通过 peers 聊天的 TypeScript 程序]({{< relref "/docs/guides/typescript-sdk" >}}#发送与接收文件)展示了聊天会话和 Go、Python、TypeScript SDK 如何收发文件。

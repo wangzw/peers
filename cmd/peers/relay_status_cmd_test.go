@@ -338,6 +338,34 @@ func TestRelayStatusPrintsServingFields(t *testing.T) {
 	}
 }
 
+// TestRelayStatusPrintsQuotaUsage checks that the Usage section's QUOTA column
+// shows the used bytes and the limit while the user has a quota, and "-" for a
+// user without one.
+func TestRelayStatusPrintsQuotaUsage(t *testing.T) {
+	record := relayStatusRecord()
+	record.Usage = []service.RelayUserUsage{
+		{
+			User:               "alice",
+			Registrations:      1,
+			RelayedConnections: 2,
+			BytesSent:          2048,
+			Quota:              10485760,
+			QuotaUsed:          2048,
+			QuotaResetsAt:      time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC),
+		},
+		{User: "bob"},
+	}
+	usageBlock := "\n" +
+		"Usage (2):\n" +
+		"  USER   REGISTRATIONS  CONNECTIONS  SENT   QUOTA\n" +
+		"  alice  1              2            2 KiB  2 KiB / 10 MiB\n" +
+		"  bob    0              0            0 B    -\n"
+	runRelayStatus(t,
+		service.RelayView{Condition: service.RelayRunning, PID: 4242, Record: record},
+		1000, exitOK, servingLines("relay.example.com:17444",
+			"self_signed (self-signed certificate valid until 2027-03-03T00:00:00Z)", "")+usageBlock)
+}
+
 // TestRelayStatusPrintsWarnings checks that each warning is printed as its
 // message under Warnings in record order, and that no block appears without
 // warnings.

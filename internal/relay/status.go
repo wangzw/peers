@@ -64,6 +64,9 @@ type UserUsage struct {
 	Throttled time.Duration
 	// Since is when the relay began counting the user; zero while it has not.
 	Since time.Time
+	// Quota is the payload bytes the user may send in one quota period; set
+	// only for a user with a quota.
+	Quota int64
 	// QuotaUsed is the payload bytes the user sent in the current quota
 	// period; set only for a user with a quota.
 	QuotaUsed int64
@@ -124,6 +127,7 @@ type userUsageJSON struct {
 	RelayedConnectionsOpened int64      `json:"relayed_connections_opened"`
 	ThrottledMS              int64      `json:"throttled_ms"`
 	Since                    *time.Time `json:"since,omitempty"`
+	Quota                    *int64     `json:"quota,omitempty"`
 	QuotaUsed                *int64     `json:"quota_used,omitempty"`
 	QuotaResetsAt            *time.Time `json:"quota_resets_at,omitempty"`
 }
@@ -145,7 +149,9 @@ func (u UserUsage) MarshalJSON() ([]byte, error) {
 		since := u.Since.UTC()
 		out.Since = &since
 	}
-	if u.QuotaUsed != 0 || !u.QuotaResetsAt.IsZero() {
+	if u.Quota > 0 {
+		quota := u.Quota
+		out.Quota = &quota
 		used := u.QuotaUsed
 		out.QuotaUsed = &used
 		if !u.QuotaResetsAt.IsZero() {
@@ -175,6 +181,9 @@ func (u *UserUsage) UnmarshalJSON(data []byte) error {
 	if in.Since != nil {
 		u.Since = *in.Since
 	}
+	if in.Quota != nil {
+		u.Quota = *in.Quota
+	}
 	if in.QuotaUsed != nil {
 		u.QuotaUsed = *in.QuotaUsed
 	}
@@ -188,6 +197,13 @@ func (u *UserUsage) UnmarshalJSON(data []byte) error {
 // holds, sorted by name, taking the engine's counters for a user it holds and
 // zeros otherwise. A user the adopted file does not name is left out.
 func usageRecords(file *relayusers.File, engine []relayserver.UsageRecord) []UserUsage {
+	return usageRecordsWithQuota(file, engine, nil)
+}
+
+// usageRecordsWithQuota is usageRecords with a source of the quota limit and
+// reset time for a user the engine holds no record for, so an idle user with a
+// quota still shows its quota.
+func usageRecordsWithQuota(file *relayusers.File, engine []relayserver.UsageRecord, quota func(user string) (int64, time.Time)) []UserUsage {
 	if file == nil {
 		return []UserUsage{}
 	}
@@ -203,7 +219,7 @@ func usageRecords(file *relayusers.File, engine []relayserver.UsageRecord) []Use
 	out := make([]UserUsage, 0, len(names))
 	for _, name := range names {
 		r := held[name]
-		out = append(out, UserUsage{
+		entry := UserUsage{
 			User:                     name,
 			Registrations:            r.Registrations,
 			RelayedConnections:       r.RelayedConnections,
@@ -212,9 +228,17 @@ func usageRecords(file *relayusers.File, engine []relayserver.UsageRecord) []Use
 			RelayedConnectionsOpened: r.RelayedConnectionsOpened,
 			Throttled:                r.Throttled,
 			Since:                    r.Since,
+			Quota:                    r.Quota,
 			QuotaUsed:                r.QuotaUsed,
 			QuotaResetsAt:            r.QuotaResetsAt,
-		})
+		}
+		if entry.Quota == 0 && quota != nil {
+			if limit, resets := quota(name); limit > 0 {
+				entry.Quota = limit
+				entry.QuotaResetsAt = resets
+			}
+		}
+		out = append(out, entry)
 	}
 	return out
 }
@@ -686,7 +710,17 @@ func (w *statusWriter) snapshot(now time.Time) Status {
 		BytesForwarded:            snap.BytesForwarded,
 		Memory:                    memory,
 		Warnings:                  warnings,
-		Usage:                     usageRecords(w.prog.users.Load(), snap.Usage),
+		Usage: usageRecordsWithQuota(w.prog.users.Load(), snap.Usage, func(user string) (int64, time.Time) {
+			cfg := w.prog.cfg.Load()
+			if cfg == nil {
+				return 0, time.Time{}
+			}
+			lim := cfg.relayLimits(user)
+			if lim.Quota <= 0 {
+				return 0, time.Time{}
+			}
+			return lim.Quota, quotaResetsAt(lim.QuotaPeriod, snap.Now)
+		}),
 	}
 	if w.prog.mode == relayserver.ModeSelfSigned {
 		st.SelfSignedNotAfter = w.prog.selfSignedNotAfter()
@@ -726,9 +760,24 @@ func usageHeldCounts(in []UserUsage) []UserUsage {
 			Registrations:      u.Registrations,
 			RelayedConnections: u.RelayedConnections,
 			ControlConnections: u.ControlConnections,
+			Quota:              u.Quota,
 		}
 	}
 	return out
+}
+
+// quotaResetsAt returns the end of the UTC quota period containing now.
+func quotaResetsAt(period relayserver.QuotaPeriod, now time.Time) time.Time {
+	t := now.UTC()
+	switch period {
+	case relayserver.QuotaPeriodDay:
+		return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC).AddDate(0, 0, 1)
+	case relayserver.QuotaPeriodWeek:
+		sinceMonday := (int(t.Weekday()) + 6) % 7
+		return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC).AddDate(0, 0, -sinceMonday).AddDate(0, 0, 7)
+	default:
+		return time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, time.UTC).AddDate(0, 1, 0)
+	}
 }
 
 // timePtr returns a pointer to t, or nil when t is zero.

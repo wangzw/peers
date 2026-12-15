@@ -35,3 +35,20 @@ func TestLimitsResolvedPerConnectionBandwidth(t *testing.T) {
 		t.Fatalf("resolved per-connection bandwidth = %d, %d; want 4096, 2048", got.LinkConnectionBandwidth, got.FileConnectionBandwidth)
 	}
 }
+
+// TestLimitsResolvedQuota checks that a negative quota becomes zero, a positive
+// one is kept and an unknown quota period becomes a month.
+func TestLimitsResolvedQuota(t *testing.T) {
+	got := Limits{Quota: -1, QuotaPeriod: "year"}.resolved()
+	if got.Quota != 0 || got.QuotaPeriod != QuotaPeriodMonth {
+		t.Fatalf("resolved negative quota = %d, %q; want 0, month", got.Quota, got.QuotaPeriod)
+	}
+	got = Limits{Quota: 10485760, QuotaPeriod: QuotaPeriodWeek}.resolved()
+	if got.Quota != 10485760 || got.QuotaPeriod != QuotaPeriodWeek {
+		t.Fatalf("resolved explicit quota = %d, %q; want 10485760, week", got.Quota, got.QuotaPeriod)
+	}
+	got = (Limits{}).resolved()
+	if got.Quota != 0 || got.QuotaPeriod != QuotaPeriodMonth {
+		t.Fatalf("resolved default quota = %d, %q; want 0, month", got.Quota, got.QuotaPeriod)
+	}
+}

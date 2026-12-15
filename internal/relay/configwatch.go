@@ -423,7 +423,12 @@ func configChanges(old, now Config) []configChange {
 	for _, user := range sortedLimitUsers(old, now) {
 		for i := range configKeyTable {
 			leaf, ok := userLimitLeaf(configKeyTable[i].name)
-			if !ok || limitField(old.userLimits[user], leaf) == limitField(now.userLimits[user], leaf) {
+			if !ok {
+				continue
+			}
+			oldSet := userLimitSet(old.userLimits[user], leaf)
+			newSet := userLimitSet(now.userLimits[user], leaf)
+			if oldSet == newSet && (!oldSet || reflect.DeepEqual(userLimitOverrideValue(old.userLimits[user], leaf), userLimitOverrideValue(now.userLimits[user], leaf))) {
 				continue
 			}
 			changes = append(changes, configChange{

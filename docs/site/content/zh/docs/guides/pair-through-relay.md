@@ -174,8 +174,9 @@ peers broker connect relay://relay.example.net:443/<rendezvous id> --key <key>
 | `target not registered at the relay: relay <name> (<host:port>)`，以及附加句 `; the relay states that its address is <canonical>, and relay addresses must use the spelling of the relay's own address` | 对方 Broker 在该中继上没有注册。检查它的 Relays 表；它可能仍在 `registering`，设了 `register: false`，或已经丢失注册。 |
 | `the endpoint reached through relay <host:port> is not the Broker the address names; it presented fingerprint <fingerprint>` | 拨号方在出示自己的证书或任何配对材料之前就停下了；没有建立信任，双方都不保存对方。句中给出的指纹就是应答方的身份。检查中继的 `host:port` 与密钥，重新发起配对。 |
 | `relay refused: this relay user exceeded a limit: relay <name> (<host:port>): <limit> (<value>)`，中继给出等待时间时后面还有 `; retry after <duration>` | 这个中继用户在中继上超过了某个上限。按给出的时间等待，或请中继管理员提高上限。该上限是 `registrations`、`relayed connections`、`attempts per minute`、`pending dials to one relay user`、`share of one relay user's relayed connections`（不显示数值）、`control-plane connections` 或 `dials to this target per minute` 之一。 |
+| `relay refused: this relay user's traffic quota is used up: relay <name> (<host:port>): until <RFC 3339 UTC>` | 这个中继用户的流量配额在当前周期内已经用完。等到给出的时间，或请中继管理员提高配额。 |
 | `relay is full: relay <name> (<host:port>) carries as many connections as it allows` | 中继承载的中继连接数已达到它允许的上限。稍后再试，或请中继管理员提高 `relay.max_relayed_connections`。 |
-| `relay cannot join the connection at this time: relay <name> (<host:port>): <cause>` | 中继无法把两条数据连接汇合到一起。原因是 `the target is at a limit of its relay user`、`the target did not answer`、`the target declined`、`the data connection started too late`、`the data connection was already taken` 或 `the other side did not connect` 之一。稍后再试；若是上限，请管理员提高。 |
+| `relay cannot join the connection at this time: relay <name> (<host:port>): <cause>` | 中继无法把两条数据连接汇合到一起。原因是 `the target is at a limit of its relay user`（目标中继用户的中继连接数或流量配额已用完）、`the target did not answer`、`the target declined`、`the data connection started too late`、`the data connection was already taken` 或 `the other side did not connect` 之一。稍后再试；若是上限，请管理员提高。 |
 
 某个中继用户中继连接的分得份额是该目标中继用户 `limits.relayed_connections` 的一半，向下取整，至少为 1。一个 Broker 经一台中继、面向所有对端的中继文件传输连接，同样最多是该 Broker 的中继用户 `limits.relayed_connections` 的一半。
 

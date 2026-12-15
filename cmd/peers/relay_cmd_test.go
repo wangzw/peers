@@ -253,10 +253,37 @@ func TestRelayUserList(t *testing.T) {
 				"  carol  disabled  0     -              -            -      -      -\n",
 		},
 		{
+			name: "running relay with quota",
+			usage: func(relay.Paths) relay.UsageListing {
+				return relay.UsageListing{Running: true, Users: map[string]relay.UserUsage{
+					"alice": {User: "alice", Registrations: 2, RelayedConnections: 1, BytesSent: 4096,
+						Quota: 10485760, QuotaUsed: 2048, QuotaResetsAt: time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)},
+				}}
+			},
+			want: "Relay users in the system-level relay's users file /etc/peers/relay-users.yaml:\n" +
+				"  NAME   STATE     KEYS  REGISTRATIONS  CONNECTIONS  SENT   QUOTA           NOTE\n" +
+				"  alice  enabled   2     2              1            4 KiB  2 KiB / 10 MiB  home lab\n" +
+				"  carol  disabled  0     -              -            -      -               -\n",
+		},
+		{
+			name: "running relay with a zero used quota",
+			usage: func(relay.Paths) relay.UsageListing {
+				return relay.UsageListing{Running: true, Users: map[string]relay.UserUsage{
+					"alice": {User: "alice", Registrations: 2, RelayedConnections: 1, BytesSent: 4096,
+						Quota: 10485760, QuotaUsed: 0, QuotaResetsAt: time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)},
+				}}
+			},
+			want: "Relay users in the system-level relay's users file /etc/peers/relay-users.yaml:\n" +
+				"  NAME   STATE     KEYS  REGISTRATIONS  CONNECTIONS  SENT   QUOTA         NOTE\n" +
+				"  alice  enabled   2     2              1            4 KiB  0 B / 10 MiB  home lab\n" +
+				"  carol  disabled  0     -              -            -      -             -\n",
+		},
+		{
 			name: "usage as saved at",
 			usage: func(relay.Paths) relay.UsageListing {
 				return relay.UsageListing{SavedAt: time.Date(2026, 12, 5, 10, 15, 0, 0, time.UTC),
-					Users: map[string]relay.UserUsage{"alice": {BytesSent: 245760}}}
+					Users: map[string]relay.UserUsage{"alice": {BytesSent: 245760,
+						Quota: 10485760, QuotaUsed: 2048, QuotaResetsAt: time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)}}}
 			},
 			want: "Relay users in the system-level relay's users file /etc/peers/relay-users.yaml" +
 				" (the relay is not running; usage as saved at 2026-12-05T10:15:00Z):\n" +
@@ -363,10 +390,21 @@ func TestRelayUserListJSON(t *testing.T) {
 			want: `{"format":1,"level":"system","users_file":"/etc/peers/relay-users.yaml","usage":{"source":"running"},"users":[{"name":"alice","state":"enabled","keys":2,"note":"home lab","registrations":2,"relayed_connections":1,"bytes_sent":4096},{"name":"carol","state":"disabled","keys":0,"note":""}]}` + "\n",
 		},
 		{
+			name: "running relay with quota",
+			usage: func(relay.Paths) relay.UsageListing {
+				return relay.UsageListing{Running: true, Users: map[string]relay.UserUsage{
+					"alice": {User: "alice", Registrations: 2, RelayedConnections: 1, BytesSent: 4096,
+						Quota: 10485760, QuotaUsed: 2048, QuotaResetsAt: time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)},
+				}}
+			},
+			want: `{"format":1,"level":"system","users_file":"/etc/peers/relay-users.yaml","usage":{"source":"running"},"users":[{"name":"alice","state":"enabled","keys":2,"note":"home lab","registrations":2,"relayed_connections":1,"bytes_sent":4096,"quota":10485760,"quota_used":2048,"quota_resets_at":"2027-01-01T00:00:00Z"},{"name":"carol","state":"disabled","keys":0,"note":""}]}` + "\n",
+		},
+		{
 			name: "usage as saved at",
 			usage: func(relay.Paths) relay.UsageListing {
 				return relay.UsageListing{SavedAt: time.Date(2026, 12, 5, 10, 15, 0, 0, time.UTC),
-					Users: map[string]relay.UserUsage{"alice": {BytesSent: 245760}}}
+					Users: map[string]relay.UserUsage{"alice": {BytesSent: 245760,
+						Quota: 10485760, QuotaUsed: 2048, QuotaResetsAt: time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)}}}
 			},
 			want: `{"format":1,"level":"system","users_file":"/etc/peers/relay-users.yaml","usage":{"source":"saved","saved_at":"2026-12-05T10:15:00Z"},"users":[{"name":"alice","state":"enabled","keys":2,"note":"home lab","bytes_sent":245760},{"name":"carol","state":"disabled","keys":0,"note":"","bytes_sent":0}]}` + "\n",
 		},
@@ -409,14 +447,15 @@ func TestRelayUserListJSON(t *testing.T) {
 			d.relayPaths = func(int) (relay.Paths, error) { return relay.Paths{Level: relay.LevelSystem}, nil }
 			d.relayUsage = func(relay.Paths) relay.UsageListing {
 				return relay.UsageListing{Running: true, Users: map[string]relay.UserUsage{
-					"alice": {Registrations: 0, RelayedConnections: 0, BytesSent: 0},
+					"alice": {Registrations: 0, RelayedConnections: 0, BytesSent: 0,
+						Quota: 10485760, QuotaUsed: 0, QuotaResetsAt: time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)},
 				}}
 			}
 		})
 		if code := a.runRelay(context.Background(), []string{"user", "list", "--json"}); code != exitOK {
 			t.Fatalf("run(relay user list --json) = %d, want %d (stderr %q)", code, exitOK, stderr.String())
 		}
-		want := `{"format":1,"level":"system","users_file":"/etc/peers/relay-users.yaml","usage":{"source":"running"},"users":[{"name":"alice","state":"enabled","keys":1,"note":"","registrations":0,"relayed_connections":0,"bytes_sent":0},{"name":"bob","state":"disabled","keys":0,"note":""}]}` + "\n"
+		want := `{"format":1,"level":"system","users_file":"/etc/peers/relay-users.yaml","usage":{"source":"running"},"users":[{"name":"alice","state":"enabled","keys":1,"note":"","registrations":0,"relayed_connections":0,"bytes_sent":0,"quota":10485760,"quota_used":0,"quota_resets_at":"2027-01-01T00:00:00Z"},{"name":"bob","state":"disabled","keys":0,"note":""}]}` + "\n"
 		if got := stdout.String(); got != want {
 			t.Errorf("stdout = %q, want %q", got, want)
 		}

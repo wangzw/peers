@@ -105,7 +105,7 @@ The key is shown once, followed by the `peers relay add` command that connects a
 
 A relay limits each relay user, each connection and the relay as a whole. Every limit is set in the relay's configuration file, and `user_limits.<user>` overrides a per-user limit for one relay user. [Relay configuration]({{< relref "/docs/reference/relay-configuration" >}}) lists every key and its default.
 
-- Per relay user: relay registrations, relayed connections, control-plane connections, registration and dial attempts per minute, dials to one rendezvous id per minute, and bytes sent per second.
+- Per relay user: relay registrations, relayed connections, control-plane connections, registration and dial attempts per minute, dials to one rendezvous id per minute, bytes sent per second, and the traffic quota, the payload bytes it may send in one calendar period.
 - Per connection: handshake time, idle time, registration keepalive time, and the bandwidth of one relayed connection by its connection type, a link or a file transfer.
 - Relay-wide: open connections, unauthenticated connections, relayed connections and bandwidth.
 
@@ -117,7 +117,7 @@ Every payload byte counts against the bandwidth limit of the relay user of the s
 
 A Broker's relayed file-transfer connections through one relay, across all its peers, are at most half its relay user's `limits.relayed_connections`, rounded down and at least 1.
 
-A per-user traffic quota is designed but not implemented in this release. A configuration file that sets `limits.quota` or `limits.quota_period`, also under `user_limits.<user>`, is refused with the reason `the traffic quota is not implemented in this release`.
+Each relay user also has a traffic quota: the payload bytes it may send through the relay in one calendar period, set by `limits.quota` in bytes and `limits.quota_period` to `day`, `week` or `month` (all UTC: a day starts at 00:00, a week on Monday 00:00, and a month on the first day 00:00); `0` means no quota. `user_limits.<user>.quota` and `user_limits.<user>.quota_period` override the quota and period for one relay user, and an explicit `0` sets no quota for that user. When the quota is used up, the user's dials fail with `relay refused: this relay user's traffic quota is used up: relay <name> (<host:port>): until <RFC 3339 UTC>`, dials to its registrations fail with `relay cannot join the connection at this time`, and its relayed connections close with WebSocket close code 4003 and reason `quota_exhausted`. The count resets at the start of the next period; a quota lowered below the bytes already sent applies at the next dial or forwarded message.
 
 ## Size the relay's memory
 
@@ -151,19 +151,19 @@ In `peers-relay status`, right after the relayed connections come two lines for 
 
 Usage (2):
   USER   REGISTRATIONS  CONNECTIONS  SENT   QUOTA
-  alice  1              2            2 KiB  -
+  alice  1              2            4 KiB  4 KiB / 10 MiB
   bob    0              0            0 B    -
 ```
 
-`REGISTRATIONS` is the registrations the relay user holds, `CONNECTIONS` its open relayed connections, and `SENT` the payload bytes it has sent. `QUOTA` is `-` in this release, because a traffic quota cannot be set. The `bytes forwarded:` line, the `memory:` line and the `Usage` section appear only while a relay runs, and with no relay user the section reads `Usage: none`.
+`REGISTRATIONS` is the registrations the relay user holds, `CONNECTIONS` its open relayed connections, and `SENT` the payload bytes it has sent. `QUOTA` shows `<used> / <quota>` for a relay user with a traffic quota, using the commands' byte formatting, and `-` for a user without one. The `bytes forwarded:` line, the `memory:` line and the `Usage` section appear only while a relay runs, and with no relay user the section reads `Usage: none`.
 
-`peers-relay user list` adds the columns `REGISTRATIONS`, `CONNECTIONS`, `SENT` and `QUOTA` to its table. While the relay runs, the first line is `Relay users in the <level>-level relay's users file <path>:` and the counts come from the running relay; a relay user the record does not list shows `-` in all three:
+`peers-relay user list` adds the columns `REGISTRATIONS`, `CONNECTIONS`, `SENT` and `QUOTA` to its table. While the relay runs, the first line is `Relay users in the <level>-level relay's users file <path>:` and the counts come from the running relay; a relay user the record does not list shows `-` in every column. `QUOTA` shows `<used> / <quota>` for a user with a traffic quota while the relay runs and `-` for a user without one or when the relay does not run:
 
 ```text
 Relay users in the <level>-level relay's users file <path>:
-  NAME   STATE     KEYS  REGISTRATIONS  CONNECTIONS  SENT   QUOTA  NOTE
-  alice  enabled   2     2              1            4 KiB  -      home lab
-  carol  disabled  0     -              -            -      -      -
+  NAME   STATE     KEYS  REGISTRATIONS  CONNECTIONS  SENT   QUOTA           NOTE
+  alice  enabled   2     2              1            4 KiB  4 KiB / 10 MiB  home lab
+  carol  disabled  0     -              -            -      -               -
 ```
 
 While it does not run, `REGISTRATIONS` and `CONNECTIONS` are `-` and `SENT` comes from the saved usage, `0 B` for a relay user the saved usage does not hold or when nothing was saved. The first line is then one of:
@@ -176,10 +176,10 @@ Relay users in the <level>-level relay's users file <path> (usage not shown: <re
 
 The last form appears when the status record or the usage file cannot be read; it is not a failure of the command, and the usage columns are then `-`.
 
-Every `relay.usage_log_interval`, 15 minutes by default, the relay writes one `relay: usage` line for each relay user with traffic, giving the bytes sent and the relayed connections opened since the previous line, the cumulative bytes sent, the current relayed connections and registrations, and the time waited for bandwidth:
+Every `relay.usage_log_interval`, 15 minutes by default, the relay writes one `relay: usage` line for each relay user with traffic, giving the bytes sent and the relayed connections opened since the previous line, the cumulative bytes sent, the current relayed connections and registrations, the time waited for bandwidth and, for a user with a traffic quota, the bytes used in the current quota period:
 
 ```json
-{"time":"2026-12-05T10:00:00Z","level":"INFO","event":"relay: usage","user":"alice","bytes_sent":1000,"bytes_sent_total":5000,"relayed_connections":2,"relayed_connections_opened":1,"registrations":3,"throttled":"1.5s"}
+{"time":"2026-12-05T10:00:00Z","level":"INFO","event":"relay: usage","user":"alice","bytes_sent":1000,"bytes_sent_total":5000,"relayed_connections":2,"relayed_connections_opened":1,"registrations":3,"throttled":"1.5s","quota_used":5000}
 ```
 
 The relay saves the counters to `<data dir>/usage.json` every minute while a count changed, and at an orderly stop, keeping the previous save as `usage.json.bak`, so a crash loses at most the last minute. A file it cannot read is set aside as `usage.json.unreadable-<UTC time>`, and the relay continues from the backup, warning `usage_restored`, or from zero, warning `usage_reset`, when neither is usable. The relay keeps the three newest set-aside files of each name, `usage.json` and `usage.json.bak` counted separately, and removes the older ones. A relay user removed from the users and keys file loses its counters, so adding it again starts from zero.
@@ -209,7 +209,7 @@ Warnings:
 
 Usage (<n>):
   USER   REGISTRATIONS  CONNECTIONS  SENT   QUOTA
-  <user>  <n>            <n>          <bytes>  -
+  <user>  <n>            <n>          <bytes>  <used> / <quota>
 ```
 
 `tls` is the deployment mode: `self_signed` with the date until which the relay's generated certificate is valid, or `off` behind a gateway. `connections` counts open TCP connections, the unauthenticated ones and those evicted since start. `relayed connections` gives those forwarding now against `relay.max_relayed_connections` and how many wait for bandwidth. `pending restart` names changed keys that apply at the next start. `Warnings:` lists each warning the relay raises, one per line.

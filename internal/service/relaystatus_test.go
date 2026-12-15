@@ -745,6 +745,33 @@ func TestDescribeRelayFindsAVersion1Record(t *testing.T) {
 	})
 }
 
+// TestDescribeRelayUsageQuotaFields checks that a running relay's status
+// record keeps each relay user's quota, quota used and quota reset time in the
+// view, and leaves them zero for a user without a quota.
+func TestDescribeRelayUsageQuotaFields(t *testing.T) {
+	livePID := os.Getpid()
+	record := relayStatusRecord(t, livePID)
+	resets := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	record.Usage = []RelayUserUsage{
+		{User: "alice", BytesSent: 2048, Quota: 10485760, QuotaUsed: 4096, QuotaResetsAt: resets},
+		{User: "bob"},
+	}
+	opts := linuxRelayOptions(t, false, strconv.Itoa(livePID))
+	writeInstalledUnit(t, opts)
+	opts.Now = func() time.Time { return record.UpdatedAt.Add(5 * time.Second) }
+	opts.Relay.ReadStatus = relayRecordReader(record, nil)
+	view, err := DescribeRelay(opts)
+	if err != nil {
+		t.Fatalf("DescribeRelay: %v", err)
+	}
+	if view.Condition != RelayRunning {
+		t.Fatalf("Condition = %v, want RelayRunning", view.Condition)
+	}
+	if got, want := view.Record.Usage, record.Usage; !reflect.DeepEqual(got, want) {
+		t.Errorf("usage = %+v, want %+v", got, want)
+	}
+}
+
 func relayStatusRecord(t *testing.T, pid int) RelayStatus {
 	t.Helper()
 	return RelayStatus{

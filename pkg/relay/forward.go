@@ -463,12 +463,28 @@ func (f *forwarding) forwardMessage(d *direction, n int) bool {
 	if f.stopped() {
 		return false
 	}
+	lim := f.m.quotaFor(d.fromUser)
+	if f.stopped() {
+		return false
+	}
+	res := f.m.addCounted(d.fromUser, int64(n), lim)
+	if res.exhaustedBefore {
+		f.quotaUsedUp(d.fromUser, res)
+		return false
+	}
 	if d.fromIs {
 		f.fromDialer += int64(n)
 	} else {
 		f.fromTarget += int64(n)
 	}
-	f.m.add(d.fromUser, int64(n))
+	completed := false
+	if res.crossed {
+		defer func() {
+			if !completed {
+				f.finishQuotaCrossing(d.fromUser, res)
+			}
+		}()
+	}
 
 	d.ping.pause()
 	d.frame.pause()
@@ -484,7 +500,7 @@ func (f *forwarding) forwardMessage(d *direction, n int) bool {
 	}
 	if err != nil {
 		f.cancelOnParentCause()
-		if f.isTerminated() {
+		if f.isTerminated() || res.crossed {
 			return false
 		}
 		f.endSide(d.fromIs, causeSelfClosed)
@@ -498,10 +514,15 @@ func (f *forwarding) forwardMessage(d *direction, n int) bool {
 	err = f.writeWithTimeout(d.toIs, func() error { return d.to.WriteMessage(d.buf[:n]) })
 	if err != nil {
 		f.cancelOnParentCause()
-		if f.isTerminated() {
+		if f.isTerminated() || res.crossed {
 			return false
 		}
 		f.endSide(d.toIs, causeSelfClosed)
+		return false
+	}
+	if res.crossed {
+		completed = true
+		f.finishQuotaCrossing(d.fromUser, res)
 		return false
 	}
 	d.ping.resume()
@@ -509,6 +530,38 @@ func (f *forwarding) forwardMessage(d *direction, n int) bool {
 	f.idle.resume()
 	f.idle.reset()
 	return true
+}
+
+// quotaUsedUp reports that user's quota is already used up and this message is
+// dropped. When another counted message is still crossing the quota, it waits
+// for that forward to close the user's connections rather than closing one
+// before the crossing message is forwarded. Otherwise it declares the quota
+// close cause first, then emits and closes the user's other connections.
+func (f *forwarding) quotaUsedUp(user string, res addResult) {
+	if res.pending {
+		if res.emit && f.m.onQuotaExhausted != nil {
+			f.m.onQuotaExhausted(user, res.quota, res.resetsAt, true, false)
+		}
+		<-f.connCtx.Done()
+		f.cancelOnParentCause()
+		return
+	}
+	f.terminate(causeQuotaExhausted, causeQuotaExhausted, causeQuotaExhausted)
+	if f.m.onQuotaExhausted != nil {
+		f.m.onQuotaExhausted(user, res.quota, res.resetsAt, res.emit, true)
+	}
+}
+
+// finishQuotaCrossing ends this connection with the quota close cause and
+// completes the meter's crossing record. It declares the cause with terminate
+// before emitting the event and closing the user's other connections, so a
+// concurrent close frame or timeout cannot replace quota_exhausted.
+func (f *forwarding) finishQuotaCrossing(user string, res addResult) {
+	f.terminate(causeQuotaExhausted, causeQuotaExhausted, causeQuotaExhausted)
+	quota, resetsAt, emit, closeConnections := f.m.finishCrossing(user, res)
+	if f.m.onQuotaExhausted != nil {
+		f.m.onQuotaExhausted(user, quota, resetsAt, emit, closeConnections)
+	}
 }
 
 func (f *forwarding) ping(d *direction) {

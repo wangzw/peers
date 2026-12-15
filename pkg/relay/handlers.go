@@ -377,6 +377,22 @@ func (c *reqContext) refuseLedger(ref refusal, rendezvousID string) {
 			Message: "the relay user holds the most relayed connections it may",
 			Limit:   relayproto.LimitRelayedConnections,
 		})
+	case limitQuota:
+		if ref.target {
+			c.noteRefusal(relayproto.CodeTargetUnavailable, relayproto.LimitQuota, relayproto.CauseTargetBusy, rendezvousID)
+			c.refuse(relayproto.CodeTargetUnavailable, relayproto.ErrorObject{
+				Message: "the target relay user's traffic quota is used up",
+				Cause:   relayproto.CauseTargetBusy,
+			})
+			return
+		}
+		resets := ref.quotaResetsAt.UTC()
+		c.noteRefusal(relayproto.CodeQuotaExhausted, relayproto.LimitQuota, "", rendezvousID)
+		c.refuse(relayproto.CodeQuotaExhausted, relayproto.ErrorObject{
+			Message:  "this relay user's traffic quota is used up",
+			Limit:    relayproto.LimitQuota,
+			ResetsAt: &resets,
+		})
 	case limitPendingDials:
 		c.noteRefusal(relayproto.CodeUserLimit, relayproto.LimitPendingDials, "", rendezvousID)
 		c.refuse(relayproto.CodeUserLimit, relayproto.ErrorObject{
@@ -456,6 +472,12 @@ func (c *reqContext) handleMe() {
 			ControlConnections: int64(held.controlConnections),
 			BytesSent:          userUsage.BytesSent,
 		},
+	}
+	if limits.Quota > 0 {
+		used := userUsage.QuotaUsed
+		_, resets := periodBounds(limits.QuotaPeriod, c.s.clock.Now())
+		resp.Usage.QuotaUsed = &used
+		resp.Usage.QuotaResetsAt = &resets
 	}
 	c.writeJSON(http.StatusOK, resp)
 }
