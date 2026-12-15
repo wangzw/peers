@@ -2,6 +2,12 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.15.0] - 2026-12-15
+
+### Added
+
+- Direct file transfer between adapters of different operating-system accounts on one Broker: a channel file transfer between two local adapters that both declare direct transport, other than a same-uid direct copy, has the Broker give each adapter one end of a fresh `AF_UNIX` `SOCK_STREAM` socketpair through a one-time handoff, and the adapters exchange length-prefixed sealed `TransferRecord` records directly over the socketpair with the existing X25519, HKDF-SHA256 and ChaCha20-Poly1305 sealing. The Broker creates a `handoff.sock` listener in its runtime directory with the same mode and group as its local socket, bounds open handoff connections to 32 Broker-wide and 8 per connecting uid, authenticates each adapter by its peer credential (`SO_PEERCRED` on Linux, `LOCAL_PEERCRED` on macOS), and issues each side a one-time 32-byte token bound to the offer, agent, role and the uid that opened that side's `Transfer` stream; before writing its hello an adapter validates the handoff fields and the handoff socket's peer uid, and the Broker gives each side an `SCM_RIGHTS` socketpair end only after both pass. A dropped direct-transport socket resumes from the receiver's verified offset through new `Transfer` streams and a new handoff or splice attempt. When the capability is absent, the handoff fails before any grant is sent or its 10-second wait expires, the Broker is embedded or cannot create the listener, or the same-uid direct copy applies, the transfer uses the sealed local splice through the Broker; a failure after a grant send is attempted ends both streams with retryable `connection_lost`. Direct transport is not limited by `files.bandwidth` or the reverse per-connection rate; the Broker keeps authorization, offer checks, expiry, progress reporting and audit and carries no file content. The Go, Python and TypeScript SDKs implement it, the conformance and end-to-end suites cover it, and the English and Chinese website pages document it.
+
 ## [0.14.0] - 2026-12-15
 
 ### Added
