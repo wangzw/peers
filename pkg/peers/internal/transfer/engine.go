@@ -137,6 +137,10 @@ type entry struct {
 	// directAcked is true on the sender once the receiver's direct handshake
 	// acknowledgement arrived.
 	directAcked bool
+	// directAckDone is closed when the receiver's zero-offset acknowledgement
+	// has finished being written; directAckSent records that it was written.
+	directAckDone chan struct{}
+	directAckSent bool
 	// directFull is true on the sender once the receiver reported every byte
 	// verified; the resume window no longer runs while the receiver publishes.
 	directFull bool
@@ -372,6 +376,13 @@ func (e *Engine) Close() {
 func (e *Engine) closeTransfers(ctx context.Context, finished []*entry) {
 	var messages []closeMessage
 	var publishing []*entry
+	type directClose struct {
+		ent     *entry
+		direct  *directState
+		wait    chan struct{}
+		outcome string
+	}
+	var directCloses []directClose
 	for _, ent := range finished {
 		e.mu.Lock()
 		if ent.publishing {
@@ -407,12 +418,33 @@ func (e *Engine) closeTransfers(ctx context.Context, finished []*entry) {
 				fm = &localpb.FileMessage{OfferId: offerID, Kind: &localpb.FileMessage_Result{Result: &localpb.FileResult{Outcome: "cancelled", Reason: "cancelled"}}}
 			}
 		}
+		if ent.incoming && ent.direct != nil &&
+			(ent.pathWon == "direct" || ent.directAckSent || ent.directAckDone != nil) {
+			outcome := "cancelled"
+			if ent.state == StateExpired {
+				outcome = "expired"
+			}
+			directCloses = append(directCloses, directClose{
+				ent: ent, direct: ent.direct, wait: ent.directAckDone, outcome: outcome,
+			})
+		}
 		e.mu.Unlock()
 		if fm != nil {
 			msgID := randomUUID()
 			messages = append(messages, closeMessage{send: func(ctx context.Context) {
 				_ = e.sendFileMessage(ctx, peer, fm, msgID)
 			}})
+		}
+	}
+	for _, dc := range directCloses {
+		if dc.wait != nil {
+			<-dc.wait
+		}
+		e.mu.Lock()
+		sent := dc.ent.pathWon == "direct" || dc.ent.directAckSent
+		e.mu.Unlock()
+		if sent {
+			sendDirectOutcome(dc.direct, dc.outcome, dc.outcome, 0)
 		}
 	}
 

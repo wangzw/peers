@@ -96,6 +96,22 @@ func directPeerUIDMatches(conn *net.UnixConn) bool {
 	return err == nil && uid == uint32(os.Geteuid())
 }
 
+// directOutcomeAfterAck waits for an in-flight zero-offset acknowledgement and
+// reports whether the sender could have received it, so a terminal path sends
+// the direct outcome before closing the socket.
+func (e *Engine) directOutcomeAfterAck(ent *entry, incoming bool, wait chan struct{}, already bool) bool {
+	if !incoming {
+		return false
+	}
+	if wait != nil {
+		<-wait
+	}
+	e.mu.Lock()
+	sent := ent.pathWon == "direct" || ent.directAckSent
+	e.mu.Unlock()
+	return already || sent
+}
+
 // sendDirectOutcome tells the sending side the final direct-copy outcome over
 // the direct socket, when a connection is open.
 func sendDirectOutcome(d *directState, outcome, reason string, n uint64) {

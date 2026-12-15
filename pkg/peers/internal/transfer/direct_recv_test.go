@@ -638,3 +638,82 @@ func TestDirectReceiverPeerUIDMismatchIgnored(t *testing.T) {
 		t.Fatalf("result = %+v, want completed with %d bytes", result, len(content))
 	}
 }
+
+// holdAfterDirectAck blocks the receiver after it writes progress(0) and
+// before it claims the direct path.
+func holdAfterDirectAck(t *testing.T) (entered <-chan struct{}, release func()) {
+	t.Helper()
+	old := afterDirectAck
+	ackEntered := make(chan struct{})
+	ackRelease := make(chan struct{})
+	var enteredOnce, releaseOnce sync.Once
+	afterDirectAck = func() {
+		enteredOnce.Do(func() { close(ackEntered) })
+		<-ackRelease
+	}
+	t.Cleanup(func() { afterDirectAck = old })
+	return ackEntered, func() { releaseOnce.Do(func() { close(ackRelease) }) }
+}
+
+func TestDirectCopyReceiverCancelAfterAckBeforeClaim(t *testing.T) {
+	entered, release := holdAfterDirectAck(t)
+	p := newDirectPair(t, nil, nil)
+	t.Cleanup(release)
+	offerID, _, _ := p.start(t, directChannelSize)
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the receiver did not write its direct-copy acknowledgement")
+	}
+	waitDirectState(t, p.aEng, false, offerID, StateTransferring)
+
+	done := make(chan error, 1)
+	go func() {
+		done <- p.bEng.CancelTransfer(context.Background(), offerID)
+	}()
+	waitDirectState(t, p.bEng, true, offerID, StateCancelled)
+	release()
+	if err := <-done; err != nil {
+		t.Fatalf("CancelTransfer: %v", err)
+	}
+	waitDirectState(t, p.aEng, false, offerID, StateCancelled)
+	assertNoDirectFailedEvent(t, p.aSink, "sender")
+	assertNoDirectFailedEvent(t, p.bSink, "receiver")
+	if records := p.sink.all(); len(records) != 0 {
+		t.Fatalf("a sealed transfer carried %d records, want direct copy", len(records))
+	}
+	assertNoReceivedFiles(t, p.dir)
+}
+
+func TestDirectCopyReceiverExpireAfterAckBeforeClaim(t *testing.T) {
+	entered, release := holdAfterDirectAck(t)
+	p := newDirectPair(t, nil, nil)
+	t.Cleanup(release)
+	offerID, _, _ := p.start(t, directChannelSize)
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the receiver did not write its direct-copy acknowledgement")
+	}
+	waitDirectState(t, p.aEng, false, offerID, StateTransferring)
+
+	ent := p.bEng.lookup(offerID)
+	if ent == nil {
+		t.Fatal("the receiver has no entry for the offer")
+	}
+	done := make(chan struct{})
+	go func() {
+		p.bEng.resumeExpired(ent)
+		close(done)
+	}()
+	waitDirectState(t, p.bEng, true, offerID, StateExpired)
+	release()
+	<-done
+	waitDirectState(t, p.aEng, false, offerID, StateExpired)
+	assertNoDirectFailedEvent(t, p.aSink, "sender")
+	assertNoDirectFailedEvent(t, p.bSink, "receiver")
+	if records := p.sink.all(); len(records) != 0 {
+		t.Fatalf("a sealed transfer carried %d records, want direct copy", len(records))
+	}
+	assertNoReceivedFiles(t, p.dir)
+}

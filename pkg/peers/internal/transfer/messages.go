@@ -1470,7 +1470,8 @@ func (e *Engine) CancelTransfer(ctx context.Context, offerID string) error {
 		return nil
 	}
 	sendResult := ent.state != StateHashing || ent.offerSent
-	directOutcome := incoming && ent.pathWon == "direct"
+	directOutcome := incoming && (ent.pathWon == "direct" || ent.directAckSent)
+	directWait := ent.directAckDone
 	peer := ent.peer
 	ent.reason = "cancelled"
 	ent.resultMsgID = randomUUID()
@@ -1483,6 +1484,7 @@ func (e *Engine) CancelTransfer(ctx context.Context, offerID string) error {
 	}
 
 	releaseResources(ent, part, dir, src, nil)
+	directOutcome = e.directOutcomeAfterAck(ent, incoming, directWait, directOutcome)
 	if directOutcome {
 		sendDirectOutcome(direct, "cancelled", "cancelled", 0)
 	}

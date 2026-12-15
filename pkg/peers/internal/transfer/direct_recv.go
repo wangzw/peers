@@ -109,19 +109,34 @@ func (e *Engine) directRecvConn(ent *entry, l *directListener, conn *net.UnixCon
 		_ = sfile.Close()
 		return false, false
 	}
+	ackDone := make(chan struct{})
+	ent.directAckDone = ackDone
 	e.mu.Unlock()
 	if hook := beforeDirectAck; hook != nil {
 		hook(conn)
 	}
-	if err := writeDirectProgress(conn, 0); err != nil {
+	err = writeDirectProgress(conn, 0)
+	if hook := afterDirectAck; hook != nil {
+		hook()
+	}
+	e.mu.Lock()
+	if ent.directAckDone == ackDone {
+		ent.directAckDone = nil
+	}
+	if err == nil {
+		ent.directAckSent = true
+	}
+	close(ackDone)
+	if err != nil {
+		e.mu.Unlock()
 		_ = sfile.Close()
 		return false, true
 	}
-	e.mu.Lock()
 	if e.closed || ent.state.terminal() || ent.pathWon != "" || ent.direct == nil || ent.direct.listener != l {
+		terminal := ent.incoming && (ent.state.terminal() || e.closed)
 		e.mu.Unlock()
 		_ = sfile.Close()
-		return false, false
+		return terminal, false
 	}
 	ent.pathWon = "direct"
 	ent.direct.listener = nil
@@ -139,6 +154,11 @@ func (e *Engine) directRecvConn(ent *entry, l *directListener, conn *net.UnixCon
 // beforeDirectAck runs before the receiver writes its zero-offset progress
 // acknowledgement. Tests set it to fail the connection before the ack.
 var beforeDirectAck func(conn *net.UnixConn)
+
+// afterDirectAck runs after the receiver writes its zero-offset progress
+// acknowledgement and before it claims the direct path. Tests set it to hold
+// the transfer between the acknowledgement and the claim.
+var afterDirectAck func()
 
 // beforeDirectBlockRead runs before each block's stat recheck and read. Tests
 // set it to change the source; production code leaves it nil.

@@ -172,6 +172,7 @@ func (e *Engine) resumeExpired(ent *entry) {
 	var direct *directState
 	var ev *Event
 	var directOutcome bool
+	var directWait chan struct{}
 
 	e.mu.Lock()
 	ent.resumeTimer = nil
@@ -197,11 +198,13 @@ func (e *Engine) resumeExpired(ent *entry) {
 		outcome, reason = "failed", "connection_lost"
 		ev = e.failLocked(ent, "connection_lost", KindFailed)
 	}
-	directOutcome = ent.incoming && ent.pathWon == "direct"
+	directOutcome = ent.incoming && (ent.pathWon == "direct" || ent.directAckSent)
+	directWait = ent.directAckDone
 	part, dir, src, direct = takeResourcesLocked(ent)
 	e.mu.Unlock()
 
 	releaseResources(ent, part, dir, src, nil)
+	directOutcome = e.directOutcomeAfterAck(ent, ent.incoming, directWait, directOutcome)
 	if directOutcome {
 		sendDirectOutcome(direct, outcome, reason, 0)
 	}
@@ -218,6 +221,7 @@ func (e *Engine) totalExpired(ent *entry) {
 	var src *Source
 	var direct *directState
 	var directOutcome bool
+	var directWait chan struct{}
 
 	e.mu.Lock()
 	ent.totalTimer = nil
@@ -229,11 +233,13 @@ func (e *Engine) totalExpired(ent *entry) {
 	msgID = ent.resultMsgID
 	peer, offerID = ent.peer, ent.offerID
 	ev := e.failLocked(ent, "connection_lost", KindFailed)
-	directOutcome = ent.incoming && ent.pathWon == "direct"
+	directOutcome = ent.incoming && (ent.pathWon == "direct" || ent.directAckSent)
+	directWait = ent.directAckDone
 	part, dir, src, direct = takeResourcesLocked(ent)
 	e.mu.Unlock()
 
 	releaseResources(ent, part, dir, src, nil)
+	directOutcome = e.directOutcomeAfterAck(ent, ent.incoming, directWait, directOutcome)
 	if directOutcome {
 		sendDirectOutcome(direct, "failed", "connection_lost", 0)
 	}
