@@ -801,6 +801,15 @@ it("returns the direct-copy functions of a complete addon and wraps their callba
   } as Partial<DirectAddon>);
   await expect(hardBounded!.recvFrame(7, 5, 4096, 123)).resolves.toEqual(frame);
   expect(receivedHardTimeout).toBe(123);
+  expect(direct!.recvFdSeen).toBeUndefined();
+  const seenBound = directFunctions({
+    ...complete,
+    directRecvFdSeen(fd) {
+      return fd === 7;
+    },
+  } as Partial<DirectAddon>);
+  expect(seenBound!.recvFdSeen?.(7)).toBe(true);
+  expect(seenBound!.recvFdSeen?.(8)).toBe(false);
 
   const noConnection = directFunctions({
     ...complete,

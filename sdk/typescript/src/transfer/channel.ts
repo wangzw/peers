@@ -26,6 +26,7 @@ import type { LocalClient } from "../localclient/connector.js";
 import {
   nativeDirectFunctions,
   type DirectConnection,
+  type DirectFrame,
   type DirectFunctions,
 } from "../native.js";
 import {
@@ -1628,30 +1629,6 @@ function raceHandoffStep<T>(
   });
 }
 
-function raceHandoffAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) {
-    promise.catch(() => undefined);
-    return Promise.reject(connectErrorForKind("cancelled"));
-  }
-  return new Promise<T>((resolve, reject) => {
-    function onAbort(): void {
-      promise.catch(() => undefined);
-      reject(connectErrorForKind("cancelled"));
-    }
-    signal.addEventListener("abort", onAbort, { once: true });
-    promise.then(
-      (value) => {
-        signal.removeEventListener("abort", onAbort);
-        resolve(value);
-      },
-      (error) => {
-        signal.removeEventListener("abort", onAbort);
-        reject(error);
-      },
-    );
-  });
-}
-
 function handoffErrorSawFD(error: unknown): boolean {
   return (
     typeof error === "object" &&
@@ -1747,19 +1724,46 @@ async function tryDirectHandoff(
     if (remaining <= 0) {
       return { kind: "fallback" };
     }
-    const reply = await raceHandoffAbort(
-      io.recvFrame(handoffFd, remaining, HANDOFF_MAX_FRAME_BYTES, remaining),
-      signal,
-    );
-    if (signal.aborted) {
-      throw connectErrorForKind("cancelled");
+    let receiving: Promise<DirectFrame | null> | undefined;
+    let reply: DirectFrame | null;
+    try {
+      receiving = io.recvFrame(handoffFd, remaining, HANDOFF_MAX_FRAME_BYTES, remaining);
+      reply = await step(receiving);
+    } catch (error) {
+      receiving?.then(
+        (late) => {
+          if (late !== null && late.fd >= 0) {
+            try {
+              closeSync(late.fd);
+            } catch {
+              // The descriptor is already closed.
+            }
+          }
+        },
+        () => undefined,
+      );
+      if (signal.aborted) {
+        throw connectErrorForKind("cancelled");
+      }
+      if (error instanceof HandoffStepTimeoutError) {
+        return io.recvFdSeen?.(handoffFd) === true
+          ? { kind: "retry" }
+          : { kind: "fallback" };
+      }
+      throw error;
     }
     if (reply === null) {
+      if (signal.aborted) {
+        throw connectErrorForKind("cancelled");
+      }
       return { kind: "fallback" };
     }
     const sawGrantedFD = reply.fd >= 0;
     if (sawGrantedFD) {
       socketFd = reply.fd;
+    }
+    if (signal.aborted) {
+      throw connectErrorForKind("cancelled");
     }
     if (
       !sawGrantedFD ||

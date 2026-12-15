@@ -165,6 +165,8 @@ export interface DirectAddon {
     hardTimeoutMs?: number,
   ): void;
   directIsReadOnly(fd: number): boolean;
+  /** Reports whether an in-flight or last frame receive saw a descriptor. */
+  directRecvFdSeen?(fd: number): boolean;
   /** Registers a descriptor the addon received, so its frame calls accept it. */
   directRegisterFd?(fd: number): void;
 }
@@ -195,6 +197,8 @@ export interface DirectFunctions {
   ): Promise<DirectFrame | null>;
   /** Reports whether a received descriptor is read-only. */
   isReadOnly(fd: number): boolean;
+  /** Reports whether the addon's receive on `fd` has seen a descriptor. */
+  recvFdSeen?(fd: number): boolean;
   /**
    * Registers a descriptor the addon received with SCM_RIGHTS so `sendFrame`,
    * `recvFrame` and `close` accept it. Absent on an addon built earlier.
@@ -309,6 +313,10 @@ export function directFunctions(addon: Partial<DirectAddon>): DirectFunctions | 
       }),
     isReadOnly: (fd) => raw.directIsReadOnly(fd),
   };
+  if (typeof raw.directRecvFdSeen === "function") {
+    const recvFdSeen = raw.directRecvFdSeen.bind(raw);
+    functions.recvFdSeen = (fd: number): boolean => recvFdSeen(fd);
+  }
   if (typeof raw.directRegisterFd === "function") {
     const register = raw.directRegisterFd.bind(raw);
     functions.registerFd = (fd: number): void => {

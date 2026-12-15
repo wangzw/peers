@@ -49,6 +49,7 @@ typedef struct {
 } fd_slot;
 
 static fd_slot slots[DIRECT_SLOTS];
+static int recv_fd_seen[DIRECT_SLOTS];
 static bool slots_ready = false;
 static pthread_mutex_t slots_mu = PTHREAD_MUTEX_INITIALIZER;
 
@@ -60,6 +61,7 @@ static void slots_ensure_locked(void) {
     slots[i].fd = -1;
     slots[i].closed = 0;
     slots[i].refs = 0;
+    recv_fd_seen[i] = 0;
   }
   slots_ready = true;
 }
@@ -947,6 +949,9 @@ static int recv_exact(int slot, int fd, unsigned char *buf, size_t want, int64_t
         if (cmsg->cmsg_level == SOL_SOCKET && cmsg->cmsg_type == SCM_RIGHTS &&
             cmsg->cmsg_len >= CMSG_LEN(sizeof(int))) {
           size_t count = (cmsg->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+          if (count > 0 && slot >= 0 && slot < DIRECT_SLOTS) {
+            recv_fd_seen[slot] = 1;
+          }
           int *fds = (int *)CMSG_DATA(cmsg);
           for (size_t i = 0; i < count; i++) {
             if (*out_fd < 0) {
@@ -995,6 +1000,11 @@ static void recv_execute(napi_env env, void *work_data) {
     args->error = errno;
     return;
   }
+  pthread_mutex_lock(&slots_mu);
+  if (slot < DIRECT_SLOTS) {
+    recv_fd_seen[slot] = 0;
+  }
+  pthread_mutex_unlock(&slots_mu);
   int64_t deadline = deadline_for(args->timeout_ms);
   int64_t hard_deadline = deadline_for(args->hard_timeout_ms);
   bool started = false;
@@ -1147,6 +1157,32 @@ static napi_value direct_recv_frame(napi_env env, napi_callback_info info) {
   return undefined;
 }
 
+/* -- directRecvFdSeen --------------------------------------------------- */
+
+static napi_value direct_recv_fd_seen(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value argv[1];
+  napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+  int32_t fd = -1;
+  if (argc < 1 || napi_get_value_int32(env, argv[0], &fd) != napi_ok || fd < 0) {
+    napi_throw_type_error(env, NULL, "directRecvFdSeen requires (fd)");
+    return NULL;
+  }
+  bool seen = false;
+  pthread_mutex_lock(&slots_mu);
+  slots_ensure_locked();
+  for (int i = 0; i < DIRECT_SLOTS; i++) {
+    if (slots[i].fd == fd && !slots[i].closed) {
+      seen = recv_fd_seen[i] != 0;
+      break;
+    }
+  }
+  pthread_mutex_unlock(&slots_mu);
+  napi_value result;
+  napi_get_boolean(env, seen, &result);
+  return result;
+}
+
 /* -- directRegisterFd --------------------------------------------------- */
 
 static napi_value direct_register_fd(napi_env env, napi_callback_info info) {
@@ -1183,6 +1219,7 @@ napi_value transfer_direct_init(napi_env env, napi_value exports) {
       {"directConnect", NULL, direct_connect, NULL, NULL, NULL, napi_default, NULL},
       {"directSendFrame", NULL, direct_send_frame, NULL, NULL, NULL, napi_default, NULL},
       {"directRecvFrame", NULL, direct_recv_frame, NULL, NULL, NULL, napi_default, NULL},
+      {"directRecvFdSeen", NULL, direct_recv_fd_seen, NULL, NULL, NULL, napi_default, NULL},
       {"directIsReadOnly", NULL, direct_is_read_only, NULL, NULL, NULL, napi_default, NULL},
       {"directRegisterFd", NULL, direct_register_fd, NULL, NULL, NULL, napi_default, NULL},
   };

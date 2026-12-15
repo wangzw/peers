@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { closeSync, fstatSync, openSync } from "node:fs";
 import net from "node:net";
 
 import { createClient, ConnectError, Code as ConnectCode, type Client } from "@connectrpc/connect";
@@ -33,7 +34,7 @@ import {
   unmarshalBody,
   unmarshalRecord,
 } from "../../src/transfer/records.js";
-import { nativeDirectFunctions, type DirectFunctions } from "../../src/native.js";
+import { nativeDirectFunctions, type DirectFrame, type DirectFunctions } from "../../src/native.js";
 import { DirectHandoffBroker, type DirectHandoffOptions } from "./support.js";
 import { MAX_TIMEOUT_MS } from "../../src/transfer/timers.js";
 import { SealSession, agreeSecret, ephemeralKeyPair, publicKeyOf } from "../../src/transfer/seal.js";
@@ -5002,7 +5003,7 @@ describe("a direct-transport channel transfer", () => {
         recvFrame() {
           if (stage === "recv") {
             return new Promise<null>((resolve) => {
-              setTimeout(() => resolve(null), 200);
+              setTimeout(() => resolve(null), 1_000);
             });
           }
           return Promise.resolve(null);
@@ -5029,7 +5030,7 @@ describe("a direct-transport channel transfer", () => {
         expect(stream.direct).toBe(false);
         const elapsed = Date.now() - started;
         expect(elapsed).toBeGreaterThanOrEqual(40);
-        expect(elapsed).toBeLessThan(1_000);
+        expect(elapsed).toBeLessThan(300);
         if (stage !== "connect") {
           expect(closed).toContain(fakeFd);
         }
@@ -5038,6 +5039,54 @@ describe("a direct-transport channel transfer", () => {
       }
     },
   );
+
+  it("closes a grant descriptor when cancellation races its adoption", async () => {
+    const base = nativeDirectFunctions;
+    if (base === undefined) {
+      throw new Error("the native addon lacks direct-copy functions");
+    }
+    const fakeFd = 424_244;
+    const grantFd = openSync("/dev/null", "r");
+    const closed: number[] = [];
+    const controller = new AbortController();
+    const io: DirectFunctions = {
+      ...base,
+      connect() {
+        return Promise.resolve({ fd: fakeFd, uid: process.geteuid!() });
+      },
+      sendFrame() {
+        return Promise.resolve();
+      },
+      recvFrame() {
+        return new Promise<DirectFrame>((resolve) => {
+          queueMicrotask(() => {
+            resolve({ data: Buffer.from([0x08, 0x01]), fd: grantFd });
+            queueMicrotask(() => controller.abort());
+          });
+        });
+      },
+      close(fd) {
+        closed.push(fd);
+        if (fd !== fakeFd) {
+          base.close(fd);
+        }
+      },
+    };
+    const context = await directPair({ mode: "single" }, true, { senderIo: io });
+    try {
+      await expect(
+        context.senderOpen(OFFER_ID, "receiver", controller.signal, "sender"),
+      ).rejects.toMatchObject({ code: ConnectCode.Canceled });
+      expect(closed).toContain(fakeFd);
+      expect(() => fstatSync(grantFd)).toThrow();
+    } finally {
+      try {
+        closeSync(grantFd);
+      } catch {
+        // The descriptor is already closed.
+      }
+    }
+  });
 
   it("aborts a handoff connect wait promptly", async () => {
     const base = nativeDirectFunctions;
