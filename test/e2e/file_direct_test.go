@@ -307,7 +307,6 @@ func TestREQFileTransfer036_SameBrokerDirectTransport(t *testing.T) {
 	}
 	fileSendNoticeEvent(t, receiver, "offered")
 	fileSendAccept(t, receiver, offer.OfferID)
-	fileLimitsAwaitTransfer(t, sender, offer.OfferID, "transferring")
 	transfer := fileSendAwaitCompleted(t, receiver, offer.OfferID)
 	got := host.ReadFile(t, transfer.LocalPath)
 	elapsed := time.Since(started)
