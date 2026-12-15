@@ -251,7 +251,7 @@ func (s *scenario) startContainerBroker(h *brokerHandle) error {
 
 	binary := programRoot + "/bin/peers-broker"
 	env := []string{"HOME=/home/conformance"}
-	if h.opts.ProtocolVersion != 0 {
+	if h.opts.ProtocolVersion != 0 || h.opts.ForceSealed || h.opts.DropLocalAfter > 0 {
 		testenv, err := peersPath(s.mode, true)
 		if err != nil {
 			return err
@@ -260,7 +260,15 @@ func (s *scenario) startContainerBroker(h *brokerHandle) error {
 		if err := s.copyFileIntoContainer(testenv, binary); err != nil {
 			return err
 		}
-		env = append(env, "PEERS_TEST_LOCAL_PROTOCOL_VERSION="+strconv.Itoa(int(h.opts.ProtocolVersion)))
+		if h.opts.ProtocolVersion != 0 {
+			env = append(env, "PEERS_TEST_LOCAL_PROTOCOL_VERSION="+strconv.Itoa(int(h.opts.ProtocolVersion)))
+		}
+		if h.opts.ForceSealed {
+			env = append(env, "PEERS_TEST_FILE_FORCE_SEALED=1")
+		}
+		if h.opts.DropLocalAfter > 0 {
+			env = append(env, "PEERS_TEST_FILE_DROP_LOCAL_AFTER="+strconv.FormatInt(h.opts.DropLocalAfter, 10))
+		}
 	}
 
 	h.pidFile = "/tmp/peers-broker-" + strconv.FormatInt(time.Now().UnixNano(), 10) + ".pid"

@@ -4,7 +4,9 @@ package e2e
 
 import (
 	"bytes"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -47,8 +49,33 @@ func fileDirectNoSecurityEvent(t *testing.T, host *harness.Node, offerID string)
 	for _, event := range fileLimitsAuditEvents(t, host) {
 		switch event.GetEvent() {
 		case localpb.AuditEventKind_AUDIT_EVENT_KIND_FILE_CONTENT_MISMATCH,
-			localpb.AuditEventKind_AUDIT_EVENT_KIND_FILE_TOKEN_REJECTED:
+			localpb.AuditEventKind_AUDIT_EVENT_KIND_FILE_TOKEN_REJECTED,
+			localpb.AuditEventKind_AUDIT_EVENT_KIND_FILE_SEND_REFUSED,
+			localpb.AuditEventKind_AUDIT_EVENT_KIND_FILE_WRITE_REFUSED,
+			localpb.AuditEventKind_AUDIT_EVENT_KIND_FILE_TRANSFER_REFUSED:
 			t.Fatalf("the audit log holds security event %v for offer %s, want none", event.GetEvent(), offerID)
+		}
+	}
+}
+
+// fileDirectBrokerHoldsNoFile checks that the Broker process holds no open
+// descriptor of the source or the receiving directory while the transfer runs.
+func fileDirectBrokerHoldsNoFile(t *testing.T, pid int, forbidden []string) {
+	t.Helper()
+	fdDir := filepath.Join("/proc", strconv.Itoa(pid), "fd")
+	entries, err := os.ReadDir(fdDir)
+	if err != nil {
+		t.Fatalf("listing the Broker's descriptors in %s: %v", fdDir, err)
+	}
+	for _, entry := range entries {
+		target, err := os.Readlink(filepath.Join(fdDir, entry.Name()))
+		if err != nil {
+			continue
+		}
+		for _, path := range forbidden {
+			if target == path || strings.HasPrefix(target, path+string(os.PathSeparator)) {
+				t.Fatalf("the Broker holds descriptor %s -> %s during the direct copy", entry.Name(), target)
+			}
 		}
 	}
 }
@@ -61,7 +88,12 @@ func TestREQFileTransfer036_SameBrokerDirectCopy(t *testing.T) {
 	t.Parallel()
 	host := fileDirectHost(t, "files:\n  bandwidth: 1024\n")
 	sender, _, senderWorkdir := fileSendSender(t, host, "alpha", nil)
-	receiver, receiverOut, _ := fileSendReceiver(t, host, "beta")
+	receiverWorkdir := fileLimitsWorkspace(t, host)
+	directMarker := filepath.Join(receiverWorkdir, "direct-copy-done")
+	receiver, receiverOut := fileLimitsWorker(t, host, "beta", receiverWorkdir, map[string]string{
+		"PEERS_TEST_FILE_DIRECT_COPY_DONE_MARKER": directMarker,
+		"PEERS_TEST_FILE_DIRECT_COPY_PAUSE_AFTER": "65536:1000",
+	})
 
 	data := fileRecvPattern(5 << 20)
 	const marker = "DIRECT-COPY-SAME-UID-BROKER-CONTENT-MARKER-036"
@@ -74,13 +106,33 @@ func TestREQFileTransfer036_SameBrokerDirectCopy(t *testing.T) {
 		t.Fatalf("the 5 MiB offer uses delivery %q, want channel", offer.Delivery)
 	}
 	fileSendNoticeEvent(t, receiver, "offered")
-	transfer, got := fileSendReceive(t, receiver, host, offer.OfferID)
+	accepted := fileSendAccept(t, receiver, offer.OfferID)
+	if accepted.Directory == "" {
+		t.Fatal("accept_file returned an empty receiving directory")
+	}
+	fileLimitsAwaitTransfer(t, sender, offer.OfferID, "transferring")
+	fileLimitsAwaitTransfer(t, receiver, offer.OfferID, "transferring")
+	pid := host.BrokerPID(t)
+	receiveDir := filepath.Join(receiverWorkdir, ".peers-received")
+	for i := 0; i < 5; i++ {
+		fileDirectBrokerHoldsNoFile(t, pid, []string{path, receiveDir})
+		time.Sleep(100 * time.Millisecond)
+	}
+	fileSendNoticeEvent(t, receiver, "received")
+	transfer := fileSendAwaitCompleted(t, receiver, offer.OfferID)
+	if transfer.LocalPath == "" {
+		t.Fatalf("the completed transfer names no local path: %+v", transfer)
+	}
+	got := host.ReadFile(t, transfer.LocalPath)
 	elapsed := time.Since(started)
 	if !bytes.Equal(got, data) {
 		t.Fatalf("the received file holds %d bytes with another digest, want %d bytes intact", len(got), len(data))
 	}
 	if transfer.Bytes != int64(len(data)) {
 		t.Errorf("the transfer reports %d bytes, want %d", transfer.Bytes, len(data))
+	}
+	if direct, err := os.ReadFile(directMarker); err != nil || string(direct) != "direct" {
+		t.Fatalf("the direct-copy marker = %q, %v; want the direct path to have run", direct, err)
 	}
 	// At files.bandwidth 1024 a 5 MiB transfer through a Broker meter would
 	// take over an hour; direct copy finishes in seconds.
@@ -97,6 +149,46 @@ func TestREQFileTransfer036_SameBrokerDirectCopy(t *testing.T) {
 	log := string(host.BrokerLog(t))
 	if strings.Contains(log, marker) {
 		t.Fatal("the Broker run log carries the file content marker")
+	}
+	fileDirectNoSecurityEvent(t, host, offer.OfferID)
+}
+
+// TestREQFileTransfer026_DirectCopyReceiverGone checks that ending the
+// receiving session during a direct copy makes the sender learn cancelled
+// within two seconds and records the transfer as cancelled.
+func TestREQFileTransfer026_DirectCopyReceiverGone(t *testing.T) {
+	t.Parallel()
+	host := fileDirectHost(t, "files:\n  bandwidth: 1048576\n")
+	sender, _, senderWorkdir := fileSendSender(t, host, "alpha", nil)
+	receiverWorkdir := fileLimitsWorkspace(t, host)
+	receiver, receiverOut := fileLimitsWorker(t, host, "beta", receiverWorkdir, map[string]string{
+		"PEERS_TEST_FILE_DIRECT_COPY_PAUSE_AFTER": "65536:15000",
+	})
+	data := fileRecvPattern(5 << 20)
+	path := fileRecvWrite(t, host, senderWorkdir, "receiver-gone.bin", data, 0o644)
+
+	offer := fileSendSend(t, sender, receiverOut.SelfUniqueAddress, path, "")
+	if offer.Delivery != "channel" {
+		t.Fatalf("the 5 MiB offer uses delivery %q, want channel", offer.Delivery)
+	}
+	fileSendNoticeEvent(t, receiver, "offered")
+	fileSendAccept(t, receiver, offer.OfferID)
+	fileLimitsWaitEvent(t, sender, "accepted", 10*time.Second, "offer_sent")
+	fileLimitsAwaitTransfer(t, sender, offer.OfferID, "transferring")
+	fileLimitsAwaitTransfer(t, receiver, offer.OfferID, "transferring")
+
+	started := time.Now()
+	receiver.End(t)
+	_, cancelled := fileLimitsWaitEvent(t, sender, "cancelled", 2*time.Second)
+	if got := fileLimitsReason(cancelled); got != "cancelled" {
+		t.Fatalf("the sender's cancellation reason = %q, want cancelled: %v", got, cancelled)
+	}
+	if elapsed := time.Since(started); elapsed > 2*time.Second {
+		t.Fatalf("the sender learned the receiver ended after %s, want within 2s", elapsed)
+	}
+	line := fileDirectLogLine(t, host, offer.OfferID)
+	if line["path"] != "local" || line["outcome"] != "cancelled" || line["reason"] != "cancelled" {
+		t.Fatalf("the run log line = %v, want local cancelled cancelled", line)
 	}
 	fileDirectNoSecurityEvent(t, host, offer.OfferID)
 }

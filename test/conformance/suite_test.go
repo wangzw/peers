@@ -555,6 +555,14 @@ type brokerOptions struct {
 	// ProtocolVersion, when nonzero, runs the peers_testenv build with
 	// PEERS_TEST_LOCAL_PROTOCOL_VERSION set.
 	ProtocolVersion uint32
+	// ForceSealed runs the peers_testenv build with
+	// PEERS_TEST_FILE_FORCE_SEALED=1, so local accepts lose their direct-copy
+	// block and use the sealed path.
+	ForceSealed bool
+	// DropLocalAfter runs the peers_testenv build with
+	// PEERS_TEST_FILE_DROP_LOCAL_AFTER=bytes, dropping the first local splice
+	// once that many sender-to-receiver bytes passed.
+	DropLocalAfter int64
 }
 
 const (

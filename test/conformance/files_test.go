@@ -28,6 +28,7 @@ const rawOfferID = "7c1e9a21-4b8d-4c3e-9f2a-6d5b1e0c8a47"
 func TestConformanceFiles(t *testing.T) {
 	forEachPair(t, "inline", testFileInline)
 	forEachPair(t, "channel", testFileChannel)
+	forEachPair(t, "channel-sealed", testFileChannelSealed)
 	forEachPair(t, "decline", testFileDecline)
 	forEachPair(t, "cancel", testFileCancel)
 	forEachPair(t, "offer-waits", testFileOfferWaits)
@@ -50,15 +51,20 @@ func TestConformanceFiles(t *testing.T) {
 // own files.* values with the defaults that name host paths cleared so a test
 // directory under an entry of the default lists is not refused.
 func fileBrokerOptions(extra map[string]string) brokerOptions {
+	return fileBrokerOptionsWith(brokerOptions{Config: extra})
+}
+
+func fileBrokerOptionsWith(base brokerOptions) brokerOptions {
 	config := map[string]string{
 		"files.no_write_dirs": "[]",
 		"files.never_send":    "[]",
 		"files.min_free_mib":  "0",
 	}
-	for key, value := range extra {
+	for key, value := range base.Config {
 		config[key] = value
 	}
-	return brokerOptions{Config: config}
+	base.Config = config
+	return base
 }
 
 func startFileAgent(t *testing.T, s *scenario, lang *language, name, fileHandler string, topics []string) *driverHandle {
@@ -691,8 +697,13 @@ func fullUniqueFor(short, fingerprint string) string {
 
 func testFileTransfer(t *testing.T, senderLang, receiverLang *language, delivery string, size int) {
 	t.Helper()
+	testFileTransferBroker(t, senderLang, receiverLang, delivery, size, brokerOptions{})
+}
+
+func testFileTransferBroker(t *testing.T, senderLang, receiverLang *language, delivery string, size int, opts brokerOptions) {
+	t.Helper()
 	s := newScenario(t, senderLang)
-	broker := s.StartBroker(fileBrokerOptions(nil))
+	broker := s.StartBroker(fileBrokerOptionsWith(opts))
 	sender := startFileAgent(t, s, senderLang, "sender", "record", []string{"files"})
 	receiver := startFileAgent(t, s, receiverLang, "receiver", "record", []string{"files"})
 	_ = driverState(t, sender, "sender-state")
@@ -796,6 +807,13 @@ func testFileInline(t *testing.T, senderLang, receiverLang *language) {
 
 func testFileChannel(t *testing.T, senderLang, receiverLang *language) {
 	testFileTransfer(t, senderLang, receiverLang, "channel", 1_048_575)
+}
+
+func testFileChannelSealed(t *testing.T, senderLang, receiverLang *language) {
+	testFileTransferBroker(t, senderLang, receiverLang, "channel", 1_048_575, brokerOptions{
+		ForceSealed:    true,
+		DropLocalAfter: 131072,
+	})
 }
 
 func testFileDecline(t *testing.T, senderLang, receiverLang *language) {
