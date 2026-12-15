@@ -6,7 +6,7 @@ An [agent](../../glossary.md) needs to hand a file, such as a build artifact, a 
 
 ## Scope
 
-This document covers [file transfer](../../glossary.md) between two agents: making an [offer](../../glossary.md) and what it tells the receiver, the checks on an offer's values, the receiving side's filter and the receiving agent's confirmation, the limits on open offers, the [receive token](../../glossary.md) and the checks on what arrives, inline delivery and the [file-transfer connection](../../glossary.md), resuming after a network interruption, the limits on a transfer's progress and lifetime, the [receiving directory](../../glossary.md) and the names and permissions of received files, the [never-send list](../../glossary.md) and the [no-write list](../../glossary.md), the receiving directory's quota and free space, the Broker's bandwidth limit on file-transfer connections, security events and what agents and users see, the MCP tools, the [SDKs](../../glossary.md) and the [command-line client](../../glossary.md). The relay's per-connection bandwidth limits and the [connection type](../../glossary.md) a relay learns from a dial are specified in [Relay](prd-relay.md); visibility is specified in [Topic](prd-topics.md).
+This document covers [file transfer](../../glossary.md) between two agents: making an [offer](../../glossary.md) and what it tells the receiver, the checks on an offer's values, the receiving side's filter and the receiving agent's confirmation, the limits on open offers, the [receive token](../../glossary.md) and the checks on what arrives, inline delivery, the [file-transfer connection](../../glossary.md) and direct copy between two same-uid adapters of one Broker, resuming after a network interruption, the limits on a transfer's progress and lifetime, the [receiving directory](../../glossary.md) and the names and permissions of received files, the [never-send list](../../glossary.md) and the [no-write list](../../glossary.md), the receiving directory's quota and free space, the Broker's bandwidth limit on file-transfer connections it forwards between two Brokers, security events and what agents and users see, the MCP tools, the [SDKs](../../glossary.md) and the [command-line client](../../glossary.md). The relay's per-connection bandwidth limits and the [connection type](../../glossary.md) a relay learns from a dial are specified in [Relay](prd-relay.md); visibility is specified in [Topic](prd-topics.md).
 
 ### Out of Scope
 
@@ -33,7 +33,7 @@ This document covers [file transfer](../../glossary.md) between two agents: maki
 | Sending agent | Offers files its adapter's account can read to agents visible to it, cancels its transfers and lists them. |
 | Receiving agent | Accepts, declines and cancels the offers that reach it, lists its transfers, and renames, re-modes or moves a received file with its own tools. No file is written without its acceptance. |
 | [adapter](../../glossary.md) | Reads the offered file on the sending side and writes the received file on the receiving side, under the adapter process's own account, enforcing the parts of the file policy of the Broker it uses that the Broker does not apply itself. |
-| Broker | Checks the values of offers and answers, carries offers, answers and inline content on the link, establishes file-transfer connections and forwards their bytes without reading them, enforces which agent and peer an offer is between, applies `files.accept_from`, limits each file-transfer connection's bandwidth and records security events. It reads and writes no file content. |
+| Broker | Checks the values of offers and answers, carries offers, answers and inline content on the link, establishes file-transfer connections between two Brokers and forwards their bytes without reading them, enforces which agent and peer an offer is between, applies `files.accept_from`, limits the bandwidth of each file-transfer connection it forwards between two Brokers and records security events. For a direct copy between two same-uid adapters of one Broker it keeps the local accept block only for eligible parties, carries progress reports and the result, and receives no content, descriptor or direct-copy socket frame. It reads and writes no file content. |
 | User | Sets the file policy as configuration with the permission configuration changes require, and approves or rejects an agent's tool calls through its agent program's own permission settings. |
 
 ## Functional Requirements
@@ -234,9 +234,9 @@ A pending offer MUST expire at the earlier of the lifetime the sending side gave
 
 When the receiving adapter exits or its agent's registration ends, the sending agent MUST be told within 2 seconds, with `receiver_gone` for a pending offer and `cancelled` for a transfer in progress, when the adapter can still send; otherwise the sending side MUST fail the offer when it expires, and the transfer when `files.resume_window` has passed. This applies to a direct copy between two adapters of one Broker as to a transfer over a file-transfer connection.
 
-- **Acceptance**: B's session ends with one pending offer and one transfer in progress: within 2 seconds A receives `receiver_gone` for the offer and `cancelled` for the transfer. When B's adapter is killed instead, A's offer fails at its expiry and A's transfer after `files.resume_window`.
+- **Acceptance**: B's session ends with one pending offer and one transfer in progress: within 2 seconds A receives `receiver_gone` for the offer and `cancelled` for the transfer. When B's adapter is killed instead, A's offer fails at its expiry and A's transfer after `files.resume_window`. In a direct copy between two same-uid adapters of one Broker, ending B's session or registration ends A's direct-copy transfer `cancelled` within 2 seconds and leaves no partial file.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/file_limits_test.go` `TestREQFileTransfer026_ReceiverGoneAndResume`
+- **E2E test**: `test/e2e/file_limits_test.go` `TestREQFileTransfer026_ReceiverGoneAndResume`; `test/e2e/file_direct_test.go` `TestREQFileTransfer026_DirectCopyReceiverGone`
 
 ### REQ-file-transfer-027
 
@@ -256,11 +256,11 @@ A Broker MUST accept a file transfer message, and a file-transfer connection, fo
 
 ### REQ-file-transfer-029
 
-On accepting an offer the receiving side MUST issue a receive token, and MUST discard content that does not present the token it issued for that offer, delete any partial data and end the transfer with `token_rejected`.
+On accepting an offer the receiving side MUST issue a receive token, and MUST discard content that does not present the token it issued for that offer, delete any partial data and end the transfer with `token_rejected`. A channel accept that offers direct copy also carries a separate direct-copy token in `local_direct_copy.token`, distinct from the receive token; a direct-copy handshake presents that direct-copy token, and one that does not match is refused before content moves so that the sender falls back to the sealed path (`REQ-file-transfer-036`).
 
-- **Acceptance**: A test sending adapter presents a token different from the one B issued, once with inline content and once on a file-transfer connection: B's receiving directory holds no file and no partial data, both agents receive a failure notice with `token_rejected`, and the transfer is not retried.
+- **Acceptance**: A test sending adapter presents a token different from the one B issued, once with inline content and once on a file-transfer connection: B's receiving directory holds no file and no partial data, both agents receive a failure notice with `token_rejected`, and the transfer is not retried. A direct-copy handshake that presents a direct-copy token different from the one B issued is refused, copies no content, and makes the sender fall back to the sealed path.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/file_hostile_test.go` `TestREQFileTransfer029_WrongToken`
+- **E2E test**: `test/e2e/file_hostile_test.go` `TestREQFileTransfer029_WrongToken`; `pkg/peers/internal/transfer/direct_send_test.go` `TestDirectCopyFallsBackOnTokenRefusal`
 
 ### REQ-file-transfer-030
 
@@ -288,19 +288,19 @@ Content or a file-transfer connection that presents the token of a transfer that
 
 ### REQ-file-transfer-033
 
-A receive token MUST expire `files.resume_window` after the accept when no content and no file-transfer connection presenting it has arrived, and the transfer MUST then fail with `expired`; a file-transfer connection that presents no token MUST NOT delay the expiry.
+A receive token MUST expire `files.resume_window` after the accept when no content and no file-transfer connection presenting it has arrived, or, for a direct copy, when no verified progress has been reported through `ReportFileProgress`, and the transfer MUST then fail with `expired`; a file-transfer connection that presents no token MUST NOT delay the expiry, and neither a direct-copy socket connection that has not passed the handshake nor one whose receiver has reported no verified progress.
 
-- **Acceptance**: With `files.resume_window` at 1 minute, a test sending adapter receives the accept and sends nothing: no earlier than 60 seconds and within 70 seconds after the accept, both agents receive a failure notice with `expired`. The same holds when the test sending adapter opens a file-transfer connection every 20 seconds and presents no token on it.
+- **Acceptance**: With `files.resume_window` at 1 minute, a test sending adapter receives the accept and sends nothing: no earlier than 60 seconds and within 70 seconds after the accept, both agents receive a failure notice with `expired`. The same holds when the test sending adapter opens a file-transfer connection every 20 seconds and presents no token on it, and for a direct-copy accept whose receiver reports no verified progress before the window ends.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/file_hostile_test.go` `TestREQFileTransfer033_TokenExpiry`
+- **E2E test**: `test/e2e/file_hostile_test.go` `TestREQFileTransfer033_TokenExpiry`; `internal/broker/fileprogress_rpc_test.go` `TestReportFileProgressReturnsEndedStatus`
 
 ### REQ-file-transfer-034
 
-A file of at most 750 000 bytes MUST travel inside a message on the [link](../../glossary.md) between the two Brokers, and a larger file over a file-transfer connection.
+A file of at most 750 000 bytes MUST travel inside a message on the [link](../../glossary.md), or within one Broker like a link message; a larger file between two Brokers MUST travel over a file-transfer connection, and a larger file between two agents of one Broker MUST use the same-Broker path of `REQ-file-transfer-036`: the sealed local path through the Broker or a direct copy between same-uid adapters.
 
-- **Acceptance**: A sends files of 750 000 and 750 001 bytes: `list_transfers` and the run log give inline delivery for the first and a file-transfer connection for the second, and both arrive intact.
+- **Acceptance**: A sends files of 750 000 and 750 001 bytes between two Brokers: `list_transfers` and the run log give inline delivery for the first and a file-transfer connection for the second, and both arrive intact. A larger file between two agents of one Broker uses that same-Broker path and not a file-transfer connection.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/file_receive_test.go` `TestREQFileTransfer034_DeliveryPaths`
+- **E2E test**: `test/e2e/file_receive_test.go` `TestREQFileTransfer034_DeliveryPaths`; `test/e2e/file_direct_test.go` `TestREQFileTransfer036_SameBrokerDirectCopy`
 
 ### REQ-file-transfer-035
 
@@ -322,13 +322,13 @@ Two agents of one Broker MUST be able to transfer a file without any connection 
 
 The file's content MUST be read only by the sending agent's adapter and written only by the receiving agent's adapter, each under its own account; a Broker MUST NOT read or write it. When the two adapters run under the same OS uid on the same host, the sending adapter MAY pass the receiving adapter a read-only descriptor of the source file over a private Unix socket; the Broker MUST NOT receive or open that descriptor.
 
-- **Acceptance**: With a system Broker running as root, alice sends a file of mode 0600 to bob's agent on another host: the received file is owned by bob's account, and at no point during the transfer does either Broker process hold an open descriptor of the sent or the received file. In a direct copy between two adapters of one account, the receiver reads the source through the descriptor it received and writes its own part file, and the Broker holds no descriptor of either.
+- **Acceptance**: With a system Broker running as root, alice sends a file of mode 0600 to bob's agent on another host: the received file is owned by bob's account, and at no point during the transfer does either Broker process hold an open descriptor of the sent or the received file. In a direct copy between two adapters of one account, the receiver reads the source through the descriptor it received and writes its own part file, the Broker holds no descriptor of either, and a completed direct copy records none of the five file security events.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/system/file_limits_test.go` `TestREQFileTransfer037_ContentUnderEachAccount`; `test/e2e/file_direct_test.go` `TestREQFileTransfer036_SameBrokerDirectCopy`
 
 ### REQ-file-transfer-038
 
-A Broker or a relay MUST NOT be able to read the content a file-transfer connection carries, and a Broker MUST NOT receive the content of a direct copy between two adapters of one Broker. The adapters MUST seal the records of a file-transfer connection; a direct copy MUST carry content only over the adapters' private Unix socket, without deriving connection keys or using sealed records or a Broker transport stream.
+A Broker or a relay MUST NOT be able to read the content a file-transfer connection carries, and a Broker MUST NOT receive the content of a direct copy between two adapters of one Broker. The adapters MUST seal the records of a file-transfer connection; a direct copy MUST carry content only over the adapters' private Unix socket, without deriving connection keys or sending sealed records or content on a Broker transport stream. The receiver MAY keep a standby sealed `Transfer` stream open beside its listener until one path wins, and MUST abandon that stream without sending a record when direct copy wins.
 
 - **Acceptance**: Transfer a 5 MiB file of a known pattern through a relay behind a test gateway, recording every byte each Broker writes to the network and every byte the relay forwards: the pattern occurs in none of them, and the run logs of both Brokers and the relay's log hold no part of it. In a direct copy of a 5 MiB file between two adapters of one Broker, the Broker's log holds none of the pattern, and the run log records the path as `local`.
 - **Status**: Implemented
@@ -636,7 +636,7 @@ A Python program on Linux or macOS MUST be able to do through the Python SDK, an
 
 - **Acceptance**: The conformance suite runs, for each language, a send, a receive, a decline, a resume after an interruption, a size mismatch, data that fails its integrity check and a receiving directory replaced by a symbolic link between accept and completion, with the same results as the Go SDK.
 - **Status**: Implemented
-- **E2E test**: `test/conformance/files_test.go` `TestConformanceFiles` (the scenarios: `inline`, `channel`, `decline`, `cancel`, `offer-waits`, `no-handler`, `honest`, `resume-after-drop`, `wrong-size`, `wrong-hash`, `excess`, `short-data`, `bad-tag`, `stall`, `pause-before-end`, `bad-offset-and-length`, `unparseable-body`)
+- **E2E test**: `test/conformance/files_test.go` `TestConformanceFiles` (the scenarios: `inline`, `channel`, `channel-sealed`, `decline`, `cancel`, `offer-waits`, `no-handler`, `honest`, `resume-after-drop`, `wrong-size`, `wrong-hash`, `excess`, `short-data`, `bad-tag`, `stall`, `pause-before-end`, `bad-offset-and-length`, `unparseable-body`)
 
 ### REQ-file-transfer-077
 
@@ -906,17 +906,17 @@ The receiving side MUST check, before writing content, that it ends within the o
 
 The sending side MUST end with `protocol_error` a transfer whose receiving side acknowledges more bytes than were sent or fewer than it acknowledged before, acknowledges on one file-transfer connection more often than once per 4 MiB sent on that connection plus once per 10 seconds it has been open plus twice, or asks to continue from an offset below the bytes it acknowledged or above the bytes sent or the offered size. A direct copy does not use these per-connection acknowledgements; its sending side MUST end with `protocol_error` a direct copy whose receiving side reports progress beyond the file's size or sends a message other than progress or outcome after acknowledging the handshake.
 
-- **Acceptance**: A test receiving adapter, in separate cases, acknowledges bytes not yet sent, acknowledges fewer bytes than before, acknowledges every piece of a 32 MiB file sent at the default `files.bandwidth`, and answers a new connection's start with offset 0 after acknowledging 8 MiB: A's transfer fails with `protocol_error` in each case.
+- **Acceptance**: A test receiving adapter, in separate cases, acknowledges bytes not yet sent, acknowledges fewer bytes than before, acknowledges every piece of a 32 MiB file sent at the default `files.bandwidth`, and answers a new connection's start with offset 0 after acknowledging 8 MiB: A's transfer fails with `protocol_error` in each case. In a direct copy, a test receiving side reports progress beyond the file's size in one case and sends a message other than progress or outcome after acknowledging the handshake in another: A's transfer fails with `protocol_error` in each case and no file-transfer connection is opened.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/file_hostile_test.go` `TestREQFileTransfer110_BadAcks`
+- **E2E test**: `test/e2e/file_hostile_test.go` `TestREQFileTransfer110_BadAcks`; `pkg/peers/internal/transfer/direct_send_test.go` `TestDirectSenderProtocolErrorAfterAck`
 
 ### REQ-file-transfer-111
 
-The sending side MUST fail with `connection_lost` a transfer that would start more than 16 file-transfer connections after its first, or that has sent more than twice its size plus 64 MiB. A direct copy between two adapters of one Broker opens no file-transfer connection and does not resume after its handshake; it is bounded by the accepted transfer's total and progress lifetimes.
+The sending side MUST fail with `connection_lost` a transfer that would start more than 16 file-transfer connections after its first, or that has sent more than twice its size plus 64 MiB. A direct copy between two adapters of one Broker opens no file-transfer connection and does not resume after its handshake; a direct-copy socket failure after the handshake ends the transfer with `connection_lost` without starting another attempt, and the transfer is bounded by the accepted transfer's total and progress lifetimes.
 
-- **Acceptance**: A test receiving adapter accepts a 32 MiB file and drops each connection after taking 1 MiB and acknowledging it: A's transfer fails with `connection_lost` instead of starting an 18th connection. A test receiving adapter accepts a 32 MiB file and drops each connection after taking 30 MiB without acknowledging any: A's transfer fails with `connection_lost` having sent at most 128 MiB.
+- **Acceptance**: A test receiving adapter accepts a 32 MiB file and drops each connection after taking 1 MiB and acknowledging it: A's transfer fails with `connection_lost` instead of starting an 18th connection. A test receiving adapter accepts a 32 MiB file and drops each connection after taking 30 MiB without acknowledging any: A's transfer fails with `connection_lost` having sent at most 128 MiB. In a direct copy, a failed outcome or socket loss after acknowledged progress ends the sending transfer with the stated reason or `connection_lost`, opens no file-transfer connection, starts no resume attempt, and sends no result of its own.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/file_hostile_test.go` `TestREQFileTransfer111_ReceiveDrops`
+- **E2E test**: `test/e2e/file_hostile_test.go` `TestREQFileTransfer111_ReceiveDrops`; `pkg/peers/internal/transfer/direct_send_test.go` `TestDirectSenderEndsOnOutcomeFailureAfterAck`; `test/e2e/file_direct_test.go` `TestREQFileTransfer036_SameBrokerDirectCopy`
 
 ### REQ-file-transfer-112
 
@@ -968,9 +968,9 @@ When the other Broker does not open the file-transfer connection of an accepted 
 
 ### REQ-file-transfer-118
 
-A Broker MUST close a file-transfer connection, direct, relayed or between two of its own agents, over which nothing passed in either direction for 120 seconds, and the transfer MUST treat it as a dropped connection. A direct copy between two adapters of one Broker uses no Broker file-transfer connection; its progress and lifetime rules apply as to any accepted transfer.
+A Broker MUST close a file-transfer connection it forwards between two Brokers, direct or relayed, or a local splice between two agents of its own, over which nothing passed in either direction for 120 seconds, and the transfer MUST treat it as a dropped connection. A direct copy between two adapters of one Broker opens no file-transfer connection and no Broker splice for its content; its progress and lifetime rules apply as to any accepted transfer.
 
-- **Acceptance**: With `files.stall_timeout` and `files.resume_window` at 10 minutes on both sides, a test sending adapter and a test receiving adapter exchange the start of a file-transfer connection and then send nothing, once over a direct path, once through a relay and once between two agents of one Broker: each Broker closes the connection no earlier than 120 seconds and within 130 seconds after the last record passed.
+- **Acceptance**: With `files.stall_timeout` and `files.resume_window` at 10 minutes on both sides, a test sending adapter and a test receiving adapter exchange the start of a file-transfer connection and then send nothing, once over a direct path between two Brokers, once through a relay and once as a sealed local splice between two agents of one Broker: each Broker closes the connection or splice no earlier than 120 seconds and within 130 seconds after the last record passed. A direct copy opens no connection or splice for the Broker to close.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/file_hostile_test.go` `TestREQFileTransfer118_IdleClose`
 
@@ -984,11 +984,11 @@ The receiving side MUST acknowledge the bytes it verified on a file-transfer con
 
 ## Data Requirements
 
-An offer, a receive token and the state of a transfer are kept in the memory of the two adapters, and an offer's sending and receiving agents and state in the memory of the Brokers on its path, until the transfer ends, and the ids of ended offers for 1 hour after they ended (`REQ-file-transfer-028`, `REQ-file-transfer-101`); none is written to disk, and a receive token is neither stored nor logged by a Broker. A Broker and a relay keep no file content. Partial data lives only in the receiving directory, under a name beginning with `.`, until it is published or deleted. The audit log keeps the security events of `REQ-file-transfer-064`, and the run log one line per transfer without paths or content (`REQ-file-transfer-069`). The source information an offer gives, paths and owner name included, reaches the receiving agent and its session.
+An offer, a receive token and the state of a transfer are kept in the memory of the two adapters, and an offer's sending and receiving agents and state in the memory of the Brokers on its path, until the transfer ends, and the ids of ended offers for 1 hour after they ended (`REQ-file-transfer-028`, `REQ-file-transfer-101`); none is written to disk, and a receive token or a direct-copy token is neither stored nor logged by a Broker. A Broker and a relay keep no file content. Partial data lives only in the receiving directory, under a name beginning with `.`, until it is published or deleted. The audit log keeps the security events of `REQ-file-transfer-064`, and the run log one line per transfer without paths or content (`REQ-file-transfer-069`). The source information an offer gives, paths and owner name included, reaches the receiving agent and its session.
 
 ## External Interface Requirements
 
-Agent2Agent Protocol ([REF-a2a](../../references.md)): the file transfer messages on the link are A2A 1.0.0 Messages (`REQ-file-transfer-003`). SDKs: the piece size, the acknowledgement frequency and the bounds on reconnections and bytes resent (`REQ-file-transfer-108`, `REQ-file-transfer-110`, `REQ-file-transfer-111`, `REQ-file-transfer-119`) are the contract between the sending and receiving sides of SDKs in different languages, which the conformance suite runs against each other (`REQ-file-transfer-076`). Relay: a file-transfer connection through a relay declares its connection type in the dial, and the relay applies the per-connection bandwidth of that type (`REQ-relay-133`, `REQ-relay-134`, `REQ-relay-135`).
+Agent2Agent Protocol ([REF-a2a](../../references.md)): the file transfer messages on the link are A2A 1.0.0 Messages (`REQ-file-transfer-003`). SDKs: the piece size, the acknowledgement frequency and the bounds on reconnections and bytes resent (`REQ-file-transfer-108`, `REQ-file-transfer-110`, `REQ-file-transfer-111`, `REQ-file-transfer-119`) are the contract between the sending and receiving sides of SDKs in different languages for sealed file-transfer connections; direct copy has its own contract in `REQ-file-transfer-036`, `REQ-file-transfer-110` and `REQ-file-transfer-111`, and the conformance suite runs both sealed-path and direct-copy scenarios against each other (`REQ-file-transfer-076`). Relay: a file-transfer connection through a relay declares its connection type in the dial, and the relay applies the per-connection bandwidth of that type (`REQ-relay-133`, `REQ-relay-134`, `REQ-relay-135`).
 
 ## Assumptions and Dependencies
 
@@ -997,5 +997,5 @@ Agent2Agent Protocol ([REF-a2a](../../references.md)): the file transfer message
 - A received file is not excluded from version control; the receiving agent renames, re-modes or moves it with its own tools, under its agent program's own permission settings.
 - The Broker's total of open offers (`REQ-file-transfer-092`) refuses every sender once reached; reaching it takes at least 16 accounts or peers at their own limit of 256 (`REQ-file-transfer-091`, `REQ-file-transfer-112`, `REQ-file-transfer-113`).
 - The checks of `REQ-file-transfer-048` cover the receiving directory's last component only: a directory above it that another account can write lets that account replace the receiving directory, and voids those checks.
-- A transfer lasts at most its size divided by 64 KiB per second plus `files.resume_window` (`REQ-file-transfer-105`), so a `files.bandwidth` below 64 KiB/s, or a relayed path slower than that, fails a transfer large enough for the difference to exceed `files.resume_window`.
+- A transfer lasts at most its size divided by 64 KiB per second plus `files.resume_window` (`REQ-file-transfer-105`). A transfer forwarded between two Brokers whose `files.bandwidth` or relayed path is slower than 64 KiB/s can fail from this bound when the difference exceeds `files.resume_window`; a transfer between two agents of one Broker is not limited by `files.bandwidth` (`REQ-file-transfer-063`), so a `files.bandwidth` below 64 KiB/s does not by itself cause that failure, though the same total bound applies to its sealed path and direct copy.
 - A relayed file-transfer connection is charged to its relay user's bandwidth, usage and traffic quota and counts against its limit on relayed connections (`REQ-relay-066`, `REQ-relay-024`): two concurrent relayed transfers at the default per-connection limit fill a relay user's default bandwidth, which the link then shares.
