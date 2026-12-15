@@ -100,7 +100,6 @@ func fileDirectSystemZeroFile(t *testing.T, object map[string]any, size int) {
 // the direct path.
 func TestREQFileTransfer036_SystemBrokerDirectCopy(t *testing.T) {
 	if !syscontainer.InContainer() {
-		t.Parallel()
 		syscontainer.Run(t, syscontainer.Plain, syscontainer.AsRoot("REQ-broker-config-118"))
 		return
 	}
