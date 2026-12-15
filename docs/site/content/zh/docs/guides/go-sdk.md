@@ -84,7 +84,7 @@ for _, r := range results {
 
 ## 发送与接收文件
 
-`SendFile` 把一个普通文件发给另一个 Agent。它先从 Broker 取文件策略、检查文件路径，然后返回，此时传输处于 `TransferHashing`；哈希计算和发送 offer 在后台继续。不超过 750 000 字节的文件在一条消息里内联传输；更大的文件经 `channel` 投递，走文件传输连接，或者在同一个 Broker 上同一账户的适配器之间直接复制；文件传输连接在两个适配器进程都还活着时从已核实的偏移继续，直接复制不续传。`Handler` 同时实现了 `FileHandler` 的程序通过 `HandleFile` 得知每次传输，并且只有调用 `AcceptFile` 才接受一个入站 offer，`AcceptFile` 返回接收目录。`DeclineFile` 拒绝 offer，`CancelTransfer` 结束一次传输，`Transfers` 按从新到旧列出该 Agent 的活动传输和已结束传输。
+`SendFile` 把一个普通文件发给另一个 Agent。它先从 Broker 取文件策略、检查文件路径，然后返回，此时传输处于 `TransferHashing`；哈希计算和发送 offer 在后台继续。不超过 750 000 字节的文件在一条消息里内联传输；更大的文件经 `channel` 投递，走文件传输连接，在同一个 Broker 上同一账户的适配器之间直接复制，或者在同一个 Broker 上的适配器之间直接传输加密记录；文件传输连接或直接传输的 socket 在两个适配器进程都还活着时从已核实的偏移继续，直接复制不续传。`Handler` 同时实现了 `FileHandler` 的程序通过 `HandleFile` 得知每次传输，并且只有调用 `AcceptFile` 才接受一个入站 offer，`AcceptFile` 返回接收目录。`DeclineFile` 拒绝 offer，`CancelTransfer` 结束一次传输，`Transfers` 按从新到旧列出该 Agent 的活动传输和已结束传输。
 
 ```go
 type bot struct{ agent *peers.Agent }

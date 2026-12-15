@@ -21,6 +21,7 @@ Broker 把配置、身份、对端表、名录和审计日志放在固定位置�
 | `~/.peers/audit.log` | 审计日志，权限 `0600`。 |
 | `~/.peers/audit.log.1` … `~/.peers/audit.log.<log.audit_keep>` | 轮转出的审计日志代，权限 `0600`；写入一条记录会使文件超过 [`log.audit_max_mib`]({{< relref "docs/reference/configuration" >}}#配置键) MiB 时先轮转，保留最新的 [`log.audit_keep`]({{< relref "docs/reference/configuration" >}}#配置键) 代。 |
 | `/tmp/peers-<uid>/broker.sock` | 本机 socket，权限 `0600`。 |
+| `/tmp/peers-<uid>/handoff.sock` | 直接传输的交接监听 socket，权限和属组与本机 socket 相同。 |
 | `/tmp/peers-<uid>/broker.lock` | 账户锁，保证每个账户至多一个 Broker。 |
 | `/tmp/peers-<uid>/update.lock` | 更新锁，`peers update` 更新本账户的用户级时持有。 |
 
@@ -46,7 +47,9 @@ Broker 每分钟把账户锁、运行时目录与本机 socket 的时间戳设�
 | `/var/log/peers/audit.log` | 审计日志，权限 `0600`。 |
 | `/var/log/peers/audit.log.1` … `/var/log/peers/audit.log.<log.audit_keep>` | 轮转出的审计日志代，权限 `0600`，同样按 [`log.audit_max_mib`]({{< relref "docs/reference/configuration" >}}#配置键) 与 [`log.audit_keep`]({{< relref "docs/reference/configuration" >}}#配置键) 的规则。 |
 | `/run/peers/broker.sock` | 本机 socket，Linux。 |
+| `/run/peers/handoff.sock` | 直接传输的交接监听 socket，Linux，权限和属组与本机 socket 相同。 |
 | `/var/run/peers/broker.sock` | 本机 socket，macOS。 |
+| `/var/run/peers/handoff.sock` | 直接传输的交接监听 socket，macOS，权限和属组与本机 socket 相同。 |
 | `/run/peers/broker.lock` 或 `/var/run/peers/broker.lock` | 账户锁，与 socket 在同一目录。 |
 | `/run/peers/update.lock` 或 `/var/run/peers/update.lock` | 更新锁，`peers update` 更新系统级时持有。 |
 
@@ -96,6 +99,10 @@ Agent 收到的文件写在接收目录下：`files.receive_dir`，相对路径�
 ### 直接复制 socket 目录
 
 同一个 Broker 上两个同 uid 适配器直接复制文件时，接收方适配器在进程临时目录下创建一个私有临时目录 `peers-dc-*`，第一个临时目录放不下 socket 路径或不可用时改用 `/tmp`；目录权限为 `0700`。目录中的监听 socket 名为 `s`，权限 `0600`，完整路径不超过 103 字节。发送方连接这个 socket 并交出只读源描述符；传输结束或改走密封路径时，接收方删除该 socket 和目录。适配器在传输中被 `SIGKILL` 杀死或崩溃时，可能留下 `peers-dc-*` 目录和其中的 `s` socket，应在适配器退出后手工删除。直接复制的部分文件与发布文件仍遵守上文的规则。
+
+### 直接传输交接 socket
+
+能绑定运行时目录的 Broker 启动时会在其中创建交接监听 socket `handoff.sock`，权限和属组与本机 socket 相同，停止时删除；嵌入式 Broker 不创建。每次直接传输时，两个适配器短暂连接这个监听 socket，出示一次性令牌，再通过 `SCM_RIGHTS` 各收到 Broker 新建的 Unix socketpair 的一端；Broker 随即关闭交接连接和自己手里的两端。适配器不为直接传输创建任何文件：记录只在 socketpair 上传递。
 
 ## 中继服务
 

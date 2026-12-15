@@ -40,9 +40,9 @@ The adapters exchange encrypted records over the socket under X25519 keys, as on
 
 ### Direct transfer between adapters of different accounts
 
-Two adapters of one Broker whose agents belong to different accounts transfer the file directly through a handoff between their processes.
+Two adapters of one Broker whose agents belong to different accounts exchange sealed records over a Broker-brokered Unix socketpair and a one-time authenticated handoff, adopted separately in [ADR-file-local-direct-transport](adr-file-local-direct-transport.md).
 
-**Not adopted**: the two adapters run under different uids, so neither can receive the other's open descriptor or use the other's private Unix socket, and a Broker-mediated handoff that keeps the Broker from reading content needs its own authenticated transport. Transfers between different accounts keep the sealed Broker path.
+**Not adopted for this direct copy**: the two adapters run under different uids, so neither can receive the other's open descriptor or use the other's private Unix socket; that path keeps the adapters' sealing and is a different transport.
 
 ### Adapters of the same account copy directly between themselves
 
@@ -63,11 +63,11 @@ Adopt direct copy for a channel file transfer between two agents of one Broker w
 
 ## Consequences
 
-A same-Broker transfer between adapters of one account moves no content through the Broker and is not slowed by a limit meant for forwarded connections; a transfer between different accounts or different Brokers uses the sealed file-transfer path unchanged.
+A same-Broker transfer between adapters of one account moves no content through the Broker and is not slowed by a limit meant for forwarded connections; a transfer between adapters of different accounts uses the sealed direct transport of [ADR-file-local-direct-transport](adr-file-local-direct-transport.md), which moves no record through the Broker and is not limited by `files.bandwidth` either, or its sealed local splice fallback, and a transfer between different Brokers uses the sealed file-transfer connection unchanged.
 
 **Costs accepted:**
 
-- Direct copy requires one Broker, one host and the same OS uid for both registering adapters; different accounts, different Brokers and remote agents take the sealed path, and a transfer between two uids or hosts still passes through the Broker and its bandwidth limit.
+- Direct copy requires one Broker, one host and the same OS uid for both registering adapters; different accounts use the sealed direct transport over a Broker-brokered socketpair ([ADR-file-local-direct-transport](adr-file-local-direct-transport.md)) or its sealed local splice fallback, and a transfer between different Brokers still passes through the Brokers and their bandwidth limits.
 - A direct copy does not resume after its handshake is acknowledged. A socket failure after that ends the transfer with `connection_lost`; only a handshake failure before content moves falls back to the sealed path.
 - The same OS account remains the isolation boundary: processes of that account can already read each other's files. The private socket directory, socket mode, peer-credential check and direct-copy token protect the path, while an adapter killed during a transfer may leave its private socket directory and socket file behind.
 - Every SDK implements Unix-socket listening and connection, peer-credential checks and `SCM_RIGHTS` descriptor passing; the TypeScript SDK needs native addon functions for them.

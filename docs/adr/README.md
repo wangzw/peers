@@ -59,6 +59,7 @@ This directory records the architecture decisions in force in peers whose reason
 | [Carry large files on a separate connection the Brokers forward](adr-file-channel-forwarded-by-brokers.md) |
 | [Seal file-transfer records end to end in the adapters with a key agreed by X25519](adr-file-records-sealed-by-adapters.md) |
 | [Copy same-uid files directly between adapters of one Broker](adr-file-local-direct-copy.md) |
+| [Transfer sealed records directly between adapters of one Broker through a Broker-brokered Unix socketpair](adr-file-local-direct-transport.md) |
 
 ## Trust and links
 

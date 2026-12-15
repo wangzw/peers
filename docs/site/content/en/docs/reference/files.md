@@ -21,6 +21,7 @@ The Broker keeps its configuration, identity, peer table, directory and audit lo
 | `~/.peers/audit.log` | Audit log, mode `0600`. |
 | `~/.peers/audit.log.1` … `~/.peers/audit.log.<log.audit_keep>` | Rotated audit generations, mode `0600`; the audit log rotates before a record would push it past [`log.audit_max_mib`]({{< relref "docs/reference/configuration" >}}#keys) MiB, and the newest [`log.audit_keep`]({{< relref "docs/reference/configuration" >}}#keys) generations are kept. |
 | `/tmp/peers-<uid>/broker.sock` | Local socket, mode `0600`. |
+| `/tmp/peers-<uid>/handoff.sock` | Direct-transport handoff listener, same mode and group as the local socket. |
 | `/tmp/peers-<uid>/broker.lock` | Account lock that allows one Broker per account. |
 | `/tmp/peers-<uid>/update.lock` | The update lock, held while `peers update` updates this account's user level. |
 
@@ -46,7 +47,9 @@ Every minute, the Broker sets the account lock, the runtime directory and the lo
 | `/var/log/peers/audit.log` | Audit log, mode `0600`. |
 | `/var/log/peers/audit.log.1` … `/var/log/peers/audit.log.<log.audit_keep>` | Rotated audit generations, mode `0600`, by the same [`log.audit_max_mib`]({{< relref "docs/reference/configuration" >}}#keys) and [`log.audit_keep`]({{< relref "docs/reference/configuration" >}}#keys) rule. |
 | `/run/peers/broker.sock` | Local socket, on Linux. |
+| `/run/peers/handoff.sock` | Direct-transport handoff listener, on Linux, same mode and group as the local socket. |
 | `/var/run/peers/broker.sock` | Local socket, on macOS. |
+| `/var/run/peers/handoff.sock` | Direct-transport handoff listener, on macOS, same mode and group as the local socket. |
 | `/run/peers/broker.lock` or `/var/run/peers/broker.lock` | Account lock, in the same directory as the socket. |
 | `/run/peers/update.lock` or `/var/run/peers/update.lock` | The update lock, held while `peers update` updates the system level. |
 
@@ -96,6 +99,10 @@ A received file is published under a random name `peers-<id2>` with mode `0600`,
 ### Direct-copy socket directory
 
 During a direct copy between two same-uid adapters of one Broker, the receiving adapter creates a private temporary directory named `peers-dc-*` under the process's temporary directory, falling back to `/tmp` when the first base leaves no room for a socket path or cannot be used; the directory has mode `0700`. Inside it the listening socket is named `s`, has mode `0600`, and its full path is at most 103 bytes. The sender connects to that socket and passes its read-only source descriptor; the receiver removes the socket and the directory when the transfer ends or the sealed path wins. An adapter killed with `SIGKILL` or crashing during a transfer can leave the `peers-dc-*` directory and its `s` socket behind; remove them by hand after the adapter exits. A direct copy's part file and published file follow the rules above.
+
+### Direct-transport handoff socket
+
+A Broker that can bind its runtime directory creates a handoff listener `handoff.sock` there at startup, with the local socket's mode and group, and removes it when it stops; an embedded Broker creates none. Each direct transport's adapters connect briefly to that listener, present a one-time token, and receive one end of a Broker-created Unix socketpair through `SCM_RIGHTS`; the Broker closes the handoff connection and its copies of the pair. The adapters create no file for a direct transport: the records travel only on the socketpair.
 
 ## Relay service
 
