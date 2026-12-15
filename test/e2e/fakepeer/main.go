@@ -328,14 +328,19 @@ func (t *topicFrames) recordDigests(peer pairing.Fingerprint, payload []byte) {
 func (t *topicFrames) peer() (pairing.Fingerprint, []byte, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if !t.have {
-		return pairing.Fingerprint{}, nil, false
+	if t.have {
+		if salt, ok := t.salts[t.last]; ok {
+			return t.last, append([]byte(nil), salt...), true
+		}
 	}
-	salt, ok := t.salts[t.last]
-	if !ok {
-		return pairing.Fingerprint{}, nil, false
+	// A sole linked peer's salt is enough, because a digest needs only the salt
+	// and the two fingerprints, not the peer's TopicDigests.
+	if len(t.salts) == 1 {
+		for peer, salt := range t.salts {
+			return peer, append([]byte(nil), salt...), true
+		}
 	}
-	return t.last, append([]byte(nil), salt...), true
+	return pairing.Fingerprint{}, nil, false
 }
 
 func (t *topicFrames) echo(l *link.Link, e *emitter) {

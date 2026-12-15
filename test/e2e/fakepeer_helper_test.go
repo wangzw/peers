@@ -575,6 +575,30 @@ func (f *fakePeer) recordListVersions(t *testing.T, publisher, kind, object stri
 	return out
 }
 
+// TestFakePeerSendsTopicDigestsBeforePeerDigests checks that a fake peer sends
+// TopicDigests once its only link is up, before the peer sends its own
+// TopicDigests. A system test sends digests right after linked, which can beat
+// the Broker's first TopicDigests.
+func TestFakePeerSendsTopicDigestsBeforePeerDigests(t *testing.T) {
+	t.Parallel()
+	const key = "static-pairing-key-before-peer-digests"
+	acceptor := startFakePeerWithKey(t, key)
+	address := acceptor.Listen(t)
+	dialer := startFakePeer(t)
+	dialer.Pair(t, address, key)
+	dialer.WaitLinked(t, harness.EventTimeout)
+	sent := dialer.SendTopicDigests(t, "t1")
+	if sent.Peer != acceptor.fingerprint {
+		t.Fatalf("digests_sent named peer %q, want the linked peer %q", sent.Peer, acceptor.fingerprint)
+	}
+	if len(sent.Sent) != 1 || len(sent.Want) != 1 {
+		t.Fatalf("digests_sent carried %d sent and %d want digests, want 1 each", len(sent.Sent), len(sent.Want))
+	}
+	if len(sent.Topics) != 1 || sent.Topics[0] != "t1" {
+		t.Fatalf("digests_sent carried topics %v, want [t1]", sent.Topics)
+	}
+}
+
 func (f *fakePeer) close() {
 	_ = f.stdin.Close()
 	done := make(chan struct{})

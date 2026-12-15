@@ -112,6 +112,7 @@ github.com/wangzw/peers/test/e2e TestDiscoveryRevokeWithin60s 10.49
 github.com/wangzw/peers/test/e2e TestEchoedTopicDigestsRevealNothing 0.22
 github.com/wangzw/peers/test/e2e TestEmbeddedBroker 29.02
 github.com/wangzw/peers/test/e2e TestEphemeralPeers 31.34
+github.com/wangzw/peers/test/e2e TestFakePeerSendsTopicDigestsBeforePeerDigests 1.39
 github.com/wangzw/peers/test/e2e TestInfraBlock 3.83
 github.com/wangzw/peers/test/e2e TestInfraCutRestore 8.54
 github.com/wangzw/peers/test/e2e TestInfraDialProxyRecording 11.07
