@@ -93,6 +93,10 @@ Files an agent receives are written under the receiving directory: `files.receiv
 
 A received file is published under a random name `peers-<id2>` with mode `0600`, owned by the receiving account. Nothing is replaced, and the sender's offered name, path, permission bits and owner are never applied. While a transfer runs, its bytes go into a part file `.peers-part-<id1>` with mode `0600` and the offered size, and the part file becomes the published file only after the size and SHA-256 match the offer. `<id1>` and `<id2>` are independent 26-character values of `a`–`z` and `2`–`7`, so the part file's name reveals nothing of the published name. A failed or cancelled transfer deletes its part file. An engine removes the part files of a process that died when it opens the directory and before each quota scan; a part file locked by a live transfer stays.
 
+### Direct-copy socket directory
+
+During a direct copy between two same-uid adapters of one Broker, the receiving adapter creates a private temporary directory named `peers-dc-*` under the process's temporary directory, falling back to `/tmp` when the first base leaves no room for a socket path or cannot be used; the directory has mode `0700`. Inside it the listening socket is named `s`, has mode `0600`, and its full path is at most 103 bytes. The sender connects to that socket and passes its read-only source descriptor; the receiver removes the socket and the directory when the transfer ends or the sealed path wins. An adapter killed with `SIGKILL` or crashing during a transfer can leave the `peers-dc-*` directory and its `s` socket behind; remove them by hand after the adapter exits. A direct copy's part file and published file follow the rules above.
+
 ## Relay service
 
 The relay service keeps its own files, with no path shared with the Broker service. The installer writes the configuration file and the users and keys file from templates when they do not exist and never changes an existing one; the relay creates the runtime files.
