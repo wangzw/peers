@@ -250,6 +250,7 @@ class _Transfer:
     direct_token: Bytes = b""
     direct_path: str = ""
     direct_choice: str = ""
+    direct_ack_wait: asyncio.Event | None = None
     direct_acked: bool = False
     direct_full: bool = False
     direct_timers_started: bool = False
@@ -1648,13 +1649,55 @@ class Engine:
                 if pre is not None:
                     await pre()
                 self._cancel_timer(record)
+                has_direct = (
+                    record.direct_conn is not None
+                    or record.direct_listener is not None
+                    or record.direct_tasks
+                )
+                if has_direct:
+                    from . import _direct
+
+                    await _direct.cancel_tasks(self, record)
+                announced = result is not None and self._may_announce(send_when_closing)
+                if (
+                    record.incoming
+                    and record.direct_choice == "direct"
+                    and record.direct_conn is not None
+                    and record.state in (TransferState.CANCELLED, TransferState.EXPIRED)
+                ):
+                    from . import _direct
+
+                    outcome = (
+                        "cancelled"
+                        if record.state is TransferState.CANCELLED
+                        else "expired"
+                    )
+                    await _direct._send_outcome_best_effort(
+                        record.direct_conn, outcome, record.reason or outcome, 0
+                    )
+                result_sent = False
+                if announced and result is not None and record.direct_conn is not None:
+                    outcome, reason, security = result
+                    if best_effort:
+                        await self._send_result_best_effort(
+                            record, outcome, reason, security
+                        )
+                    else:
+                        await self._notify_result(
+                            record,
+                            outcome,
+                            reason,
+                            security,
+                            timeout=self._remaining(result_deadline),
+                        )
+                    result_sent = True
                 await self._close_channel(record, terminal=True)
                 await self._release(record, force=force_release)
                 if close_source:
                     await self._close_source(record)
                 if audit is not None:
                     await self._audit(audit, record.offer_id)
-                if result is not None and self._may_announce(send_when_closing):
+                if announced and result is not None and not result_sent:
                     outcome, reason, security = result
                     if best_effort:
                         await self._send_result_best_effort(

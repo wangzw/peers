@@ -514,7 +514,7 @@ async def _receiver_conn(
             uid = _connection.peer_uid(conn)
         except OSError:
             return True
-        if uid != os.geteuid():
+        if uid != _connection.euid_of_process():
             return True
         try:
             source, fd = await recv_source(conn)
@@ -539,7 +539,36 @@ async def _receiver_conn(
             )
         except HandshakeError:
             return True
-        # Claim the direct path synchronously before any further await.
+        # Send the handshake acknowledgement before claiming the direct path:
+        # a sender that fails before receiving it falls back to the sealed path,
+        # so the listener and the sealed stream must stay ready until it is
+        # written.  The pending marker keeps the sealed path from claiming
+        # while this send is in flight.
+        wait = asyncio.Event()
+        record.direct_ack_wait = wait
+        record.direct_choice = "direct-pending"
+        try:
+            await send_progress(conn, 0)
+        except asyncio.CancelledError:
+            if record.direct_choice == "direct-pending":
+                record.direct_choice = ""
+            raise
+        except BaseException:
+            if record.direct_choice == "direct-pending":
+                record.direct_choice = ""
+            return True
+        finally:
+            if record.direct_ack_wait is wait:
+                record.direct_ack_wait = None
+            wait.set()
+        if (
+            engine._closed
+            or record.state not in _ACTIVE_STATES
+            or record.publishing
+            or record.direct_listener is not listener
+        ):
+            record.direct_choice = ""
+            return False
         record.direct_choice = "direct"
         record.direct_conn = conn
         record.direct_listener = None
@@ -550,13 +579,6 @@ async def _receiver_conn(
             engine._cancel_timer(record)
             engine._mark_progress(record)
             _start_lifetimes(engine, record)
-        try:
-            await send_progress(conn, 0)
-        except asyncio.CancelledError:
-            raise
-        except BaseException:
-            await _fail_incoming(engine, record, conn, "connection_lost", None)
-            return False
         await _receiver_copy(engine, record, conn, fd, source, expected)
         return False
     finally:
@@ -639,7 +661,7 @@ async def _receiver_copy(
         except asyncio.CancelledError:
             raise
         except BaseException:
-            await _fail_incoming(engine, record, conn, "connection_lost", None)
+            await _progress_write_failed(engine, record, conn, verified)
             return
     try:
         final = await engine._run_thread(_file_identity, fd)
@@ -650,6 +672,36 @@ async def _receiver_copy(
         await _fail_incoming(engine, record, conn, "source_changed", None)
         return
     await _publish(engine, record, conn)
+
+
+async def _progress_write_failed(
+    engine: _engine.Engine,
+    record: _engine._Transfer,
+    conn: socket.socket,
+    verified: int,
+) -> None:
+    """Handle a progress write failure after checking whether the Broker ended it.
+
+    A local cancel or expiry sends the Broker result before closing the direct
+    socket; the socket may therefore fail just before that result arrives. Ask
+    the Broker for the entry's ended status before reporting connection_lost.
+    """
+    if record.state in _TERMINAL:
+        return
+    try:
+        await engine._stub.ReportFileProgress(
+            local_pb2.ReportFileProgressRequest(
+                agent_id=engine._agent_id,
+                offer_id=record.offer_id,
+                verified_offset=verified,
+            )
+        )
+    except asyncio.CancelledError:
+        raise
+    except BaseException as exc:
+        await _ended_status(engine, record, conn, exc)
+        return
+    await _fail_incoming(engine, record, conn, "connection_lost", None)
 
 
 async def _fail_incoming(
@@ -756,7 +808,11 @@ async def _sender(engine: _engine.Engine, record: _engine._Transfer) -> None:
         if not record.direct_path or len(record.direct_token) != 32:
             await _fallback(engine, record)
             return
-        sock = _connection.new_direct_socket()
+        try:
+            sock = _connection.new_direct_socket()
+        except OSError:
+            await _fallback(engine, record)
+            return
         try:
             await _connection.connect_direct(sock, record.direct_path)
         except asyncio.CancelledError:
@@ -772,9 +828,9 @@ async def _sender(engine: _engine.Engine, record: _engine._Transfer) -> None:
             _close_socket(sock)
             await _fallback(engine, record)
             return
-        if peer != os.geteuid() or not _sender_live(engine, record):
+        if peer != _connection.euid_of_process() or not _sender_live(engine, record):
             _close_socket(sock)
-            if peer != os.geteuid():
+            if peer != _connection.euid_of_process():
                 await _fallback(engine, record)
             return
         record.direct_conn = sock
@@ -933,8 +989,9 @@ def _handle_outcome(
 # -- lifecycle ---------------------------------------------------------------
 
 
-async def close(engine: _engine.Engine, record: _engine._Transfer) -> None:
-    """Cancel direct-copy work and close its sockets and listener."""
+async def cancel_tasks(engine: _engine.Engine, record: _engine._Transfer) -> None:
+    """Stop direct-copy work without closing its connection or listener."""
+    del engine
     current = asyncio.current_task()
     tasks = [task for task in record.direct_tasks if task is not current]
     record.direct_tasks = [task for task in record.direct_tasks if task is current]
@@ -942,6 +999,11 @@ async def close(engine: _engine.Engine, record: _engine._Transfer) -> None:
         task.cancel()
     if tasks:
         await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def close(engine: _engine.Engine, record: _engine._Transfer) -> None:
+    """Cancel direct-copy work and close its sockets and listener."""
+    await cancel_tasks(engine, record)
     conn = record.direct_conn
     record.direct_conn = None
     if conn is not None:
@@ -954,11 +1016,17 @@ async def close(engine: _engine.Engine, record: _engine._Transfer) -> None:
 
 async def claim_sealed(engine: _engine.Engine, record: _engine._Transfer) -> bool:
     """Claim the sealed path for a receiver; false when direct copy already won."""
+    if record.direct_choice == "direct-pending":
+        wait = record.direct_ack_wait
+        if wait is not None:
+            await wait.wait()
     if record.direct_choice == "direct":
         await engine._close_channel(record, terminal=False)
         return False
     if record.direct_choice == "sealed":
         return True
+    if engine._closed or record.state not in _ACTIVE_STATES or record.publishing:
+        return False
     record.direct_choice = "sealed"
     await close(engine, record)
     return True

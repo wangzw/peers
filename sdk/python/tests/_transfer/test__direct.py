@@ -717,6 +717,274 @@ async def test_direct_copy_receiver_reports_write_and_publish_failures(
         assert await asyncio.to_thread(os.listdir, directory) == []
 
 
+async def test_direct_cancel_sender_ends_both_cancelled(
+    tmp_path: Path,
+) -> None:
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    calls = 0
+    holder: list[Harness] = []
+
+    async def progress_handler(
+        request: local_pb2.ReportFileProgressRequest,
+    ) -> local_pb2.ReportFileProgressResponse:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            entered.set()
+            await release.wait()
+            return local_pb2.ReportFileProgressResponse()
+        assert holder
+        for sent in holder[0].history:
+            if sent.file.HasField("result") and sent.file.offer_id == request.offer_id:
+                outcome = sent.file.result.outcome
+                if outcome == "cancelled":
+                    raise GRPCError(Status.CANCELLED, "the offer was cancelled")
+                if outcome == "expired":
+                    raise GRPCError(Status.DEADLINE_EXCEEDED, "the offer expired")
+        return local_pb2.ReportFileProgressResponse()
+
+    content = b"m" * CHANNEL_SIZE
+    async with harness(
+        tmp_path, keep_direct_copy=True, progress_handler=progress_handler
+    ) as h:
+        holder.append(h)
+        path = write_file(tmp_path, "big.bin", content)
+        offer = await h.sender.send_file(RECEIVER_ADDR, str(path))
+        await h.settle()
+        directory = await h.receiver.accept_file(offer.offer_id)
+        await h.drive(
+            lambda: (
+                entered.is_set()
+                and h.sender.transfers().outgoing[0].state is TransferState.TRANSFERRING
+            )
+        )
+        await h.sender.cancel_transfer(offer.offer_id)
+        release.set()
+        await until(
+            lambda: (
+                h.sender.transfers().outgoing[0].state is TransferState.CANCELLED
+                and h.receiver.transfers().incoming[0].state is TransferState.CANCELLED
+            )
+        )
+        await h.sender.wait_settled()
+        await h.receiver.wait_settled()
+        assert calls >= 2
+        assert FileEventKind.CANCELLED in h.kinds(h.sender_events)
+        assert FileEventKind.CANCELLED in h.kinds(h.receiver_events)
+        assert FileEventKind.FAILED not in h.kinds(h.sender_events)
+        assert FileEventKind.FAILED not in h.kinds(h.receiver_events)
+        assert published_files(directory) == []
+
+
+async def test_direct_cancel_receiver_ends_both_cancelled(
+    tmp_path: Path,
+) -> None:
+    entered = asyncio.Event()
+    gate = asyncio.Event()
+
+    async def hold_progress(
+        request: local_pb2.ReportFileProgressRequest,
+    ) -> local_pb2.ReportFileProgressResponse:
+        del request
+        if not entered.is_set():
+            entered.set()
+            await gate.wait()
+        return local_pb2.ReportFileProgressResponse()
+
+    content = b"n" * CHANNEL_SIZE
+    async with harness(
+        tmp_path, keep_direct_copy=True, progress_handler=hold_progress
+    ) as h:
+        path = write_file(tmp_path, "big.bin", content)
+        offer = await h.sender.send_file(RECEIVER_ADDR, str(path))
+        await h.settle()
+        directory = await h.receiver.accept_file(offer.offer_id)
+        await h.drive(
+            lambda: (
+                entered.is_set()
+                and h.sender.transfers().outgoing[0].state is TransferState.TRANSFERRING
+            )
+        )
+        await h.receiver.cancel_transfer(offer.offer_id)
+        await h.drive(
+            lambda: (
+                h.sender.transfers().outgoing[0].state is TransferState.CANCELLED
+                and h.receiver.transfers().incoming[0].state is TransferState.CANCELLED
+            )
+        )
+        await h.sender.wait_settled()
+        await h.receiver.wait_settled()
+        assert FileEventKind.CANCELLED in h.kinds(h.sender_events)
+        assert FileEventKind.CANCELLED in h.kinds(h.receiver_events)
+        assert FileEventKind.FAILED not in h.kinds(h.sender_events)
+        assert FileEventKind.FAILED not in h.kinds(h.receiver_events)
+        results = [request for request in h.history if request.file.HasField("result")]
+        assert any(result.file.result.outcome == "cancelled" for result in results)
+        assert published_files(directory) == []
+
+
+async def test_direct_sender_disconnect_before_ack_keeps_sealed_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    disconnected = asyncio.Event()
+    original_recv = _direct.recv_frame
+    original_progress = _direct.send_progress
+    first = True
+
+    async def disconnect_before_ack(sock: socket.socket) -> Any:
+        nonlocal first
+        if first:
+            first = False
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            sock.close()
+            disconnected.set()
+            raise EOFError("the sender disconnected before progress(0)")
+        return await original_recv(sock)
+
+    async def hold_initial_progress(sock: socket.socket, offset: int) -> None:
+        if offset == 0:
+            await disconnected.wait()
+            await asyncio.sleep(0)
+        await original_progress(sock, offset)
+
+    monkeypatch.setattr(_direct, "recv_frame", disconnect_before_ack)
+    monkeypatch.setattr(_direct, "send_progress", hold_initial_progress)
+    content = b"k" * CHANNEL_SIZE
+    async with harness(tmp_path, keep_direct_copy=True) as h:
+        path = write_file(tmp_path, "big.bin", content)
+        offer = await h.sender.send_file(RECEIVER_ADDR, str(path))
+        await h.settle()
+        directory = await h.receiver.accept_file(offer.offer_id)
+        await h.drive(
+            lambda: (
+                h.sender.transfers().outgoing[0].state is TransferState.COMPLETED
+                and h.receiver.transfers().incoming[0].state is TransferState.COMPLETED
+            )
+        )
+        published = published_files(directory)
+        assert len(published) == 1
+        assert published[0].read_bytes() == content
+        assert h.receiver._transfers[offer.offer_id].direct_choice == "sealed"
+        assert h.progress == []
+
+
+async def test_direct_sender_falls_back_on_socket_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail_socket() -> socket.socket:
+        raise OSError("cannot create a direct-copy socket")
+
+    monkeypatch.setattr(_connection, "new_direct_socket", fail_socket)
+    content = b"z" * CHANNEL_SIZE
+    async with harness(tmp_path, keep_direct_copy=True) as h:
+        path = write_file(tmp_path, "big.bin", content)
+        offer = await h.sender.send_file(RECEIVER_ADDR, str(path))
+        await h.settle()
+        directory = await h.receiver.accept_file(offer.offer_id)
+        await h.drive(
+            lambda: (
+                h.sender.transfers().outgoing[0].state is TransferState.COMPLETED
+                and h.receiver.transfers().incoming[0].state is TransferState.COMPLETED
+            )
+        )
+        published = published_files(directory)
+        assert len(published) == 1
+        assert published[0].read_bytes() == content
+        assert h.receiver._transfers[offer.offer_id].direct_choice == "sealed"
+        assert h.progress == []
+
+
+async def test_direct_sender_falls_back_on_peer_uid_mismatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = _connection.peer_uid
+
+    def wrong_uid(sock: socket.socket) -> int:
+        return original(sock) + 1
+
+    monkeypatch.setattr(_connection, "peer_uid", wrong_uid)
+    content = b"u" * CHANNEL_SIZE
+    async with harness(tmp_path, keep_direct_copy=True) as h:
+        path = write_file(tmp_path, "big.bin", content)
+        offer = await h.sender.send_file(RECEIVER_ADDR, str(path))
+        await h.settle()
+        directory = await h.receiver.accept_file(offer.offer_id)
+        await h.drive(
+            lambda: (
+                h.sender.transfers().outgoing[0].state is TransferState.COMPLETED
+                and h.receiver.transfers().incoming[0].state is TransferState.COMPLETED
+            )
+        )
+        published = published_files(directory)
+        assert len(published) == 1
+        assert published[0].read_bytes() == content
+        assert h.receiver._transfers[offer.offer_id].direct_choice == "sealed"
+        assert h.progress == []
+
+
+async def test_direct_receiver_ignores_peer_uid_mismatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = _connection.peer_uid
+    calls = 0
+
+    def first_wrong_uid(sock: socket.socket) -> int:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return original(sock) + 1
+        return original(sock)
+
+    monkeypatch.setattr(_connection, "peer_uid", first_wrong_uid)
+    content = b"w" * CHANNEL_SIZE
+    async with _receiver_only(tmp_path, content) as (
+        h,
+        offer_id,
+        directory,
+        path,
+        data,
+        direct_copy,
+    ):
+        record = h.receiver._transfers[offer_id]
+        assert record.offer is not None
+        message, _ = _source_for(offer_id, direct_copy.token, record.offer.sha256, path)
+        sock = await _raw_connect(direct_copy)
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            await _direct.send_frame_with_fd(
+                sock, local_pb2.DirectCopyMessage(source=message), fd
+            )
+            await _expect_closed(sock)
+        finally:
+            os.close(fd)
+            sock.close()
+        await until(lambda: record.direct_conn is None)
+        assert calls == 1
+        assert record.state is TransferState.ACCEPTED
+        assert record.direct_choice == ""
+        assert record.direct_listener is not None
+        sock = await _raw_connect(direct_copy)
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            await _direct.send_frame_with_fd(
+                sock, local_pb2.DirectCopyMessage(source=message), fd
+            )
+            await until(lambda: record.state is TransferState.COMPLETED)
+            await h.receiver.wait_settled()
+        finally:
+            os.close(fd)
+            sock.close()
+        assert calls == 2
+        assert record.direct_choice == "direct"
+        published = published_files(directory)
+        assert len(published) == 1
+        assert published[0].read_bytes() == data
+
+
 async def test_direct_parse_frame_prefix_errors_on_split_and_bad_frames() -> None:
     left, right = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
     left.setblocking(False)
