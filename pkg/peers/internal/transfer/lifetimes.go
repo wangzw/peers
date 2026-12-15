@@ -171,6 +171,7 @@ func (e *Engine) resumeExpired(ent *entry) {
 	var src *Source
 	var direct *directState
 	var ev *Event
+	var directOutcome bool
 
 	e.mu.Lock()
 	ent.resumeTimer = nil
@@ -196,12 +197,17 @@ func (e *Engine) resumeExpired(ent *entry) {
 		outcome, reason = "failed", "connection_lost"
 		ev = e.failLocked(ent, "connection_lost", KindFailed)
 	}
+	directOutcome = ent.incoming && ent.pathWon == "direct"
 	part, dir, src, direct = takeResourcesLocked(ent)
 	e.mu.Unlock()
 
-	releaseResources(ent, part, dir, src, direct)
+	releaseResources(ent, part, dir, src, nil)
+	if directOutcome {
+		sendDirectOutcome(direct, outcome, reason, 0)
+	}
 	e.enqueueEvent(ev)
 	e.sendResult(ent, peer, offerID, outcome, reason, 0, false, msgID)
+	closeDirectState(direct)
 }
 
 // totalExpired ends an accepted transfer whose total lifetime passed.
@@ -211,6 +217,7 @@ func (e *Engine) totalExpired(ent *entry) {
 	var dir *ReceiveDir
 	var src *Source
 	var direct *directState
+	var directOutcome bool
 
 	e.mu.Lock()
 	ent.totalTimer = nil
@@ -222,10 +229,15 @@ func (e *Engine) totalExpired(ent *entry) {
 	msgID = ent.resultMsgID
 	peer, offerID = ent.peer, ent.offerID
 	ev := e.failLocked(ent, "connection_lost", KindFailed)
+	directOutcome = ent.incoming && ent.pathWon == "direct"
 	part, dir, src, direct = takeResourcesLocked(ent)
 	e.mu.Unlock()
 
-	releaseResources(ent, part, dir, src, direct)
+	releaseResources(ent, part, dir, src, nil)
+	if directOutcome {
+		sendDirectOutcome(direct, "failed", "connection_lost", 0)
+	}
 	e.enqueueEvent(ev)
 	e.sendResult(ent, peer, offerID, "failed", "connection_lost", 0, false, msgID)
+	closeDirectState(direct)
 }

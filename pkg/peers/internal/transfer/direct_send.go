@@ -3,7 +3,6 @@ package transfer
 import (
 	"errors"
 	"net"
-	"os"
 
 	"golang.org/x/sys/unix"
 
@@ -52,8 +51,7 @@ func (e *Engine) runDirectSend(ent *entry) {
 		e.directFallback(ent)
 		return
 	}
-	uid, err := unixPeerUID(conn)
-	if err != nil || uid != uint32(os.Geteuid()) {
+	if !directPeerUIDMatches(conn) {
 		_ = conn.Close()
 		e.directFallback(ent)
 		return
@@ -126,6 +124,19 @@ func (e *Engine) runDirectSend(ent *entry) {
 				return
 			}
 		case *localpb.DirectCopyMessage_Outcome:
+			e.mu.Lock()
+			acked := ent.directAcked
+			terminal := e.closed || ent.state.terminal()
+			e.mu.Unlock()
+			if terminal {
+				_ = conn.Close()
+				return
+			}
+			if !acked {
+				_ = conn.Close()
+				e.directFallback(ent)
+				return
+			}
 			e.directHandleOutcome(ent, kind.Outcome)
 			return
 		default:

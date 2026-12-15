@@ -1470,6 +1470,7 @@ func (e *Engine) CancelTransfer(ctx context.Context, offerID string) error {
 		return nil
 	}
 	sendResult := ent.state != StateHashing || ent.offerSent
+	directOutcome := incoming && ent.pathWon == "direct"
 	peer := ent.peer
 	ent.reason = "cancelled"
 	ent.resultMsgID = randomUUID()
@@ -1481,13 +1482,19 @@ func (e *Engine) CancelTransfer(ctx context.Context, offerID string) error {
 		ent.sendMu.Unlock()
 	}
 
-	releaseResources(ent, part, dir, src, direct)
+	releaseResources(ent, part, dir, src, nil)
+	if directOutcome {
+		sendDirectOutcome(direct, "cancelled", "cancelled", 0)
+	}
 	e.enqueueEvent(ev)
 	if !sendResult {
+		closeDirectState(direct)
 		return nil
 	}
 	fm := &localpb.FileMessage{OfferId: offerID, Kind: &localpb.FileMessage_Result{Result: &localpb.FileResult{Outcome: "cancelled", Reason: "cancelled"}}}
-	if err := e.sendFileMessage(ctx, peer, fm, msgID); err != nil {
+	err := e.sendFileMessage(ctx, peer, fm, msgID)
+	closeDirectState(direct)
+	if err != nil {
 		e.log.Warn("adapter: sending a file cancel failed", "offer_id", offerID, "error", err)
 		e.startResend(e.resultResend(ent, fm, msgID), err)
 	}

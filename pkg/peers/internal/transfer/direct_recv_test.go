@@ -3,9 +3,11 @@ package transfer
 import (
 	"bytes"
 	"context"
+	"net"
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -409,5 +411,230 @@ func TestDirectCopySurvivesPublicationBeyondResumeWindow(t *testing.T) {
 	}
 	if !bytes.Equal(got, content) {
 		t.Fatal("received content differs after the publication wait")
+	}
+}
+
+func TestDirectCopyReceiverBeforeAckFallback(t *testing.T) {
+	old := beforeDirectAck
+	var once sync.Once
+	beforeDirectAck = func(conn *net.UnixConn) {
+		once.Do(func() { _ = conn.Close() })
+	}
+	t.Cleanup(func() { beforeDirectAck = old })
+
+	p := newDirectPair(t, nil, nil)
+	offerID, _, content := p.start(t, directChannelSize)
+	p.awaitBoth(t)
+
+	incoming := p.bEng.Transfers().Incoming
+	if len(incoming) != 1 || incoming[0].OfferID != offerID || incoming[0].State != StateCompleted || incoming[0].Bytes != int64(len(content)) {
+		t.Fatalf("incoming = %+v, want completed over the sealed fallback", incoming)
+	}
+	if got := p.sink.all(); len(got) == 0 {
+		t.Fatal("the sealed fallback carried no records")
+	}
+	if progress := p.bLocal.recordedProgress(); len(progress) != 0 {
+		t.Errorf("the receiver reported direct progress %v after the pre-ack fallback", progress)
+	}
+}
+
+func assertNoDirectFailedEvent(t *testing.T, sink *reportSink, side string) {
+	t.Helper()
+	for _, ev := range sink.events() {
+		if ev.Kind == KindFailed {
+			t.Fatalf("%s reported failed %q, want cancelled without a failed event", side, ev.Transfer.Reason)
+		}
+	}
+}
+
+func TestDirectCopyCancelSenderAsyncBroker(t *testing.T) {
+	p := newDirectPair(t, nil, nil)
+	path, _ := writePatternFile(t, directChannelSize)
+
+	progressStarted := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseCopy := func() { releaseOnce.Do(func() { close(release) }) }
+	defer releaseCopy()
+	var gate sync.Mutex
+	gated := false
+	p.bLocal.setProgressFn(func(*localpb.ReportFileProgressRequest) error {
+		gate.Lock()
+		first := !gated
+		gated = true
+		gate.Unlock()
+		if first {
+			close(progressStarted)
+			<-release
+		}
+		return nil
+	})
+
+	offer, err := p.aEng.SendFile(context.Background(), p.bAddr, path, Options{})
+	if err != nil {
+		t.Fatalf("SendFile: %v", err)
+	}
+	if ev := p.aSink.next(t); ev.Kind != KindOfferSent {
+		t.Fatalf("sender report = %v, want offer_sent", ev.Kind)
+	}
+	if ev := p.bSink.next(t); ev.Kind != KindOffered {
+		t.Fatalf("receiver report = %v, want offered", ev.Kind)
+	}
+	if _, err := p.bEng.AcceptFile(context.Background(), offer.OfferID); err != nil {
+		t.Fatalf("AcceptFile: %v", err)
+	}
+	select {
+	case <-progressStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the direct copy never reported progress")
+	}
+
+	// Deliver the cancel result to the receiver asynchronously, after the
+	// Broker-side entry is already ended for progress reports.
+	p.aLocal.setSend(func(req *localpb.SendRequest) error {
+		fm := req.GetFile()
+		if fm == nil {
+			return nil
+		}
+		if fm.GetResult() != nil {
+			p.bLocal.setProgressFn(func(*localpb.ReportFileProgressRequest) error {
+				return status.Error(codes.Canceled, "the offer ended")
+			})
+			file := proto.Clone(fm).(*localpb.FileMessage)
+			go func() {
+				time.Sleep(100 * time.Millisecond)
+				after := p.bEng.Dispatch(&localpb.Delivery{File: file, SenderUniqueAddress: p.aAddr, SenderAllowed: true})
+				if after != nil {
+					after()
+				}
+			}()
+			return nil
+		}
+		after := p.bEng.Dispatch(&localpb.Delivery{File: fm, SenderUniqueAddress: p.aAddr, SenderAllowed: true})
+		if after != nil {
+			after()
+		}
+		return nil
+	})
+
+	if err := p.aEng.CancelTransfer(context.Background(), offer.OfferID); err != nil {
+		t.Fatalf("CancelTransfer: %v", err)
+	}
+	releaseCopy()
+	waitDirectState(t, p.aEng, false, offer.OfferID, StateCancelled)
+	waitDirectState(t, p.bEng, true, offer.OfferID, StateCancelled)
+	assertNoDirectFailedEvent(t, p.aSink, "sender")
+	assertNoDirectFailedEvent(t, p.bSink, "receiver")
+	assertNoReceivedFiles(t, p.dir)
+}
+
+func TestDirectCopyCancelReceiverAsyncBroker(t *testing.T) {
+	p := newDirectPair(t, nil, nil)
+	path, _ := writePatternFile(t, directChannelSize)
+
+	progressStarted := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseCopy := func() { releaseOnce.Do(func() { close(release) }) }
+	defer releaseCopy()
+	var gate sync.Mutex
+	gated := false
+	p.bLocal.setProgressFn(func(*localpb.ReportFileProgressRequest) error {
+		gate.Lock()
+		first := !gated
+		gated = true
+		gate.Unlock()
+		if first {
+			close(progressStarted)
+			<-release
+		}
+		return nil
+	})
+
+	offer, err := p.aEng.SendFile(context.Background(), p.bAddr, path, Options{})
+	if err != nil {
+		t.Fatalf("SendFile: %v", err)
+	}
+	if ev := p.aSink.next(t); ev.Kind != KindOfferSent {
+		t.Fatalf("sender report = %v, want offer_sent", ev.Kind)
+	}
+	if ev := p.bSink.next(t); ev.Kind != KindOffered {
+		t.Fatalf("receiver report = %v, want offered", ev.Kind)
+	}
+	if _, err := p.bEng.AcceptFile(context.Background(), offer.OfferID); err != nil {
+		t.Fatalf("AcceptFile: %v", err)
+	}
+	select {
+	case <-progressStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the direct copy never reported progress")
+	}
+
+	p.bLocal.setSend(func(req *localpb.SendRequest) error {
+		fm := req.GetFile()
+		if fm == nil {
+			return nil
+		}
+		if fm.GetResult() != nil {
+			file := proto.Clone(fm).(*localpb.FileMessage)
+			go func() {
+				time.Sleep(100 * time.Millisecond)
+				after := p.aEng.Dispatch(&localpb.Delivery{File: file, SenderUniqueAddress: p.bAddr, SenderAllowed: true})
+				if after != nil {
+					after()
+				}
+			}()
+			return nil
+		}
+		after := p.aEng.Dispatch(&localpb.Delivery{File: fm, SenderUniqueAddress: p.bAddr, SenderAllowed: true})
+		if after != nil {
+			after()
+		}
+		return nil
+	})
+
+	if err := p.bEng.CancelTransfer(context.Background(), offer.OfferID); err != nil {
+		t.Fatalf("CancelTransfer: %v", err)
+	}
+	releaseCopy()
+	waitDirectState(t, p.aEng, false, offer.OfferID, StateCancelled)
+	waitDirectState(t, p.bEng, true, offer.OfferID, StateCancelled)
+	assertNoDirectFailedEvent(t, p.aSink, "sender")
+	assertNoDirectFailedEvent(t, p.bSink, "receiver")
+	assertNoReceivedFiles(t, p.dir)
+}
+
+func TestDirectReceiverPeerUIDMismatchIgnored(t *testing.T) {
+	oldUID := directPeerUID
+	var calls atomic.Int32
+	directPeerUID = func(conn *net.UnixConn) (uint32, error) {
+		if calls.Add(1) == 1 {
+			return uint32(os.Geteuid()) + 1, nil
+		}
+		return oldUID(conn)
+	}
+	t.Cleanup(func() { directPeerUID = oldUID })
+
+	path, content := writePatternFile(t, directChannelSize)
+	fx := newDirectRecvFixture(t, path)
+	msg, f, _ := directSourceForFile(t, fx.offer, fx.offerID, fx.directCopy.GetToken(), path)
+	defer func() { _ = f.Close() }()
+
+	bad := dialDirectCopy(t, fx.directCopy)
+	waitConnectionClosed(t, bad, func(b []byte) (int, error) { return bad.Read(b) })
+	if list := fx.e.Transfers().Incoming; len(list) != 1 || list[0].State != StateAccepted {
+		t.Fatalf("after a peer uid mismatch the transfer is %+v, want accepted", list)
+	}
+	for _, req := range fx.local.recordedSends() {
+		if r := req.GetFile().GetResult(); r != nil {
+			t.Fatalf("a peer uid mismatch sent a result %+v, want none", r)
+		}
+	}
+
+	conn := dialDirectCopy(t, fx.directCopy)
+	sendDirectSourceRaw(t, conn, msg, int(f.Fd()))
+	result := waitDirectResult(t, fx.local, fx.offerID)
+	if result.GetOutcome() != "completed" || result.GetBytes() != uint64(len(content)) {
+		t.Fatalf("result = %+v, want completed with %d bytes", result, len(content))
 	}
 }

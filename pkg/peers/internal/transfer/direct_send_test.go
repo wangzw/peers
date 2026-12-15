@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
@@ -284,6 +285,201 @@ func TestDirectSenderEndsOnOutcomeFailureAfterAck(t *testing.T) {
 	for _, req := range local.recordedSends() {
 		if fm := req.GetFile(); fm != nil && fm.GetOfferId() == offer.OfferID && fm.GetResult() != nil {
 			t.Errorf("the sender sent a result %+v for a direct-copy outcome, want none", fm.GetResult())
+		}
+	}
+}
+
+func TestDirectSenderOutcomeBeforeAckFallsBack(t *testing.T) {
+	old := directSocketBases
+	directSocketBases = func() []string { return []string{peerstest.SocketDir(t)} }
+	t.Cleanup(func() { directSocketBases = old })
+	listener, err := newDirectListener()
+	if err != nil {
+		t.Fatalf("newDirectListener: %v", err)
+	}
+	defer listener.close()
+	token := bytes.Repeat([]byte{0x66}, 32)
+
+	e, local, sink, _, _, offer := senderDirectSetup(t, nil)
+	opened := make(chan struct{}, 1)
+	local.setTransferClient(dialTransferServer(t, peerstest.Handlers{
+		Transfer: func(stream localpb.Local_TransferServer) error {
+			select {
+			case opened <- struct{}{}:
+			default:
+			}
+			<-stream.Context().Done()
+			return nil
+		},
+	}))
+	accept := &localpb.FileMessage{OfferId: offer.OfferID, Kind: &localpb.FileMessage_Accept{Accept: &localpb.FileAccept{
+		Token:           bytes.Repeat([]byte{0x44}, 32),
+		Key:             bytes.Repeat([]byte{0x55}, 32),
+		LocalDirectCopy: &localpb.LocalDirectCopy{SocketPath: listener.path, Token: token},
+	}}}
+	after := e.Dispatch(&localpb.Delivery{File: accept, SenderUniqueAddress: "bob [bb]@" + testFingerprint})
+	if after == nil {
+		t.Fatal("accept produced no answer")
+	}
+	after()
+	if err := listener.ln.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatalf("set deadline: %v", err)
+	}
+	conn, err := listener.ln.AcceptUnix()
+	if err != nil {
+		t.Fatalf("accept direct connection: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+	_, sfile, err := readDirectSource(conn)
+	if err != nil {
+		t.Fatalf("readDirectSource: %v", err)
+	}
+	_ = sfile.Close()
+	if err := writeDirectMessage(conn, &localpb.DirectCopyMessage{Msg: &localpb.DirectCopyMessage_Outcome{Outcome: &localpb.DirectCopyOutcome{
+		Outcome: "completed",
+		Bytes:   uint64(directChannelSize),
+	}}}); err != nil {
+		t.Fatalf("write outcome before ack: %v", err)
+	}
+	select {
+	case <-opened:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the sender did not fall back to the sealed path")
+	}
+	if list := e.Transfers().Outgoing; len(list) == 1 && list[0].State.terminal() {
+		t.Fatalf("sender state = %v, want the direct outcome before ack ignored for fallback", list[0].State)
+	}
+	for _, ev := range sink.events() {
+		if ev.Kind == KindCompleted || ev.Kind == KindFailed {
+			t.Fatalf("sender reported %v for an outcome before ack, want fallback", ev.Kind)
+		}
+	}
+}
+
+func TestDirectSenderProtocolErrorAfterAck(t *testing.T) {
+	cases := []struct {
+		name string
+		bad  func(offerID string, size uint64) *localpb.DirectCopyMessage
+	}{
+		{"progress beyond size", func(string, uint64) *localpb.DirectCopyMessage {
+			return &localpb.DirectCopyMessage{Msg: &localpb.DirectCopyMessage_Progress{Progress: &localpb.DirectCopyProgress{VerifiedOffset: uint64(directChannelSize) + 1}}}
+		}},
+		{"unexpected message", func(offerID string, size uint64) *localpb.DirectCopyMessage {
+			return &localpb.DirectCopyMessage{Msg: &localpb.DirectCopyMessage_Source{Source: &localpb.DirectCopySource{OfferId: offerID, Size: size}}}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			old := directSocketBases
+			directSocketBases = func() []string { return []string{peerstest.SocketDir(t)} }
+			t.Cleanup(func() { directSocketBases = old })
+			listener, err := newDirectListener()
+			if err != nil {
+				t.Fatalf("newDirectListener: %v", err)
+			}
+			defer listener.close()
+			token := bytes.Repeat([]byte{0x77}, 32)
+
+			e, local, _, _, _, offer := senderDirectSetup(t, nil)
+			accept := &localpb.FileMessage{OfferId: offer.OfferID, Kind: &localpb.FileMessage_Accept{Accept: &localpb.FileAccept{
+				Token:           bytes.Repeat([]byte{0x44}, 32),
+				Key:             bytes.Repeat([]byte{0x55}, 32),
+				LocalDirectCopy: &localpb.LocalDirectCopy{SocketPath: listener.path, Token: token},
+			}}}
+			after := e.Dispatch(&localpb.Delivery{File: accept, SenderUniqueAddress: "bob [bb]@" + testFingerprint})
+			if after == nil {
+				t.Fatal("accept produced no answer")
+			}
+			after()
+			if err := listener.ln.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				t.Fatalf("set deadline: %v", err)
+			}
+			conn, err := listener.ln.AcceptUnix()
+			if err != nil {
+				t.Fatalf("accept direct connection: %v", err)
+			}
+			defer func() { _ = conn.Close() }()
+			_, sfile, err := readDirectSource(conn)
+			if err != nil {
+				t.Fatalf("readDirectSource: %v", err)
+			}
+			_ = sfile.Close()
+			if err := writeDirectMessage(conn, &localpb.DirectCopyMessage{Msg: &localpb.DirectCopyMessage_Progress{Progress: &localpb.DirectCopyProgress{VerifiedOffset: 0}}}); err != nil {
+				t.Fatalf("write ack progress: %v", err)
+			}
+			if err := writeDirectMessage(conn, tc.bad(offer.OfferID, uint64(directChannelSize))); err != nil {
+				t.Fatalf("write bad direct message: %v", err)
+			}
+			tr := waitDirectState(t, e, false, offer.OfferID, StateFailed)
+			if tr.Reason != "protocol_error" || tr.SecurityWarning {
+				t.Fatalf("failed transfer = %+v, want protocol_error without a warning", tr)
+			}
+			for _, req := range local.recordedSends() {
+				if fm := req.GetFile(); fm != nil && fm.GetOfferId() == offer.OfferID && fm.GetResult() != nil {
+					t.Errorf("the sender sent a result %+v after a direct protocol error, want none", fm.GetResult())
+				}
+			}
+		})
+	}
+}
+
+func TestDirectSenderPeerUIDMismatchFallsBack(t *testing.T) {
+	oldUID := directPeerUID
+	directPeerUID = func(*net.UnixConn) (uint32, error) {
+		return uint32(os.Geteuid()) + 1, nil
+	}
+	t.Cleanup(func() { directPeerUID = oldUID })
+	oldBases := directSocketBases
+	directSocketBases = func() []string { return []string{peerstest.SocketDir(t)} }
+	t.Cleanup(func() { directSocketBases = oldBases })
+	listener, err := newDirectListener()
+	if err != nil {
+		t.Fatalf("newDirectListener: %v", err)
+	}
+	defer listener.close()
+	token := bytes.Repeat([]byte{0x88}, 32)
+
+	e, local, sink, _, _, offer := senderDirectSetup(t, nil)
+	opened := make(chan struct{}, 1)
+	local.setTransferClient(dialTransferServer(t, peerstest.Handlers{
+		Transfer: func(stream localpb.Local_TransferServer) error {
+			select {
+			case opened <- struct{}{}:
+			default:
+			}
+			<-stream.Context().Done()
+			return nil
+		},
+	}))
+	accept := &localpb.FileMessage{OfferId: offer.OfferID, Kind: &localpb.FileMessage_Accept{Accept: &localpb.FileAccept{
+		Token:           bytes.Repeat([]byte{0x44}, 32),
+		Key:             bytes.Repeat([]byte{0x55}, 32),
+		LocalDirectCopy: &localpb.LocalDirectCopy{SocketPath: listener.path, Token: token},
+	}}}
+	after := e.Dispatch(&localpb.Delivery{File: accept, SenderUniqueAddress: "bob [bb]@" + testFingerprint})
+	if after == nil {
+		t.Fatal("accept produced no answer")
+	}
+	after()
+	if err := listener.ln.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatalf("set deadline: %v", err)
+	}
+	conn, err := listener.ln.AcceptUnix()
+	if err != nil {
+		t.Fatalf("accept direct connection: %v", err)
+	}
+	_ = conn.Close()
+	select {
+	case <-opened:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the sender did not fall back after a peer uid mismatch")
+	}
+	if list := e.Transfers().Outgoing; len(list) == 1 && list[0].State.terminal() {
+		t.Fatalf("sender state = %v, want fallback after a peer uid mismatch", list[0].State)
+	}
+	for _, ev := range sink.events() {
+		if ev.Kind == KindFailed || ev.Kind == KindCompleted {
+			t.Fatalf("sender reported %v after a peer uid mismatch, want fallback", ev.Kind)
 		}
 	}
 }

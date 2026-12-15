@@ -80,8 +80,7 @@ func (e *Engine) runDirectRecv(ent *entry) {
 // directRecvConn handles one direct-copy connection. It returns whether the
 // direct path was claimed and, when not claimed, whether to keep listening.
 func (e *Engine) directRecvConn(ent *entry, l *directListener, conn *net.UnixConn) (claimed, keepListening bool) {
-	uid, err := unixPeerUID(conn)
-	if err != nil || uid != uint32(os.Geteuid()) {
+	if !directPeerUIDMatches(conn) {
 		return false, true
 	}
 	src, sfile, err := readDirectSource(conn)
@@ -110,6 +109,20 @@ func (e *Engine) directRecvConn(ent *entry, l *directListener, conn *net.UnixCon
 		_ = sfile.Close()
 		return false, false
 	}
+	e.mu.Unlock()
+	if hook := beforeDirectAck; hook != nil {
+		hook(conn)
+	}
+	if err := writeDirectProgress(conn, 0); err != nil {
+		_ = sfile.Close()
+		return false, true
+	}
+	e.mu.Lock()
+	if e.closed || ent.state.terminal() || ent.pathWon != "" || ent.direct == nil || ent.direct.listener != l {
+		e.mu.Unlock()
+		_ = sfile.Close()
+		return false, false
+	}
 	ent.pathWon = "direct"
 	ent.direct.listener = nil
 	if ent.state == StateAccepted {
@@ -118,15 +131,14 @@ func (e *Engine) directRecvConn(ent *entry, l *directListener, conn *net.UnixCon
 	e.endChannelConnLocked(ent)
 	e.mu.Unlock()
 	l.close()
-	if err := writeDirectProgress(conn, 0); err != nil {
-		e.directRecvFail(ent, conn, "connection_lost")
-		_ = sfile.Close()
-		return true, false
-	}
 	e.directRecvCopy(ent, conn, sfile, src)
 	_ = sfile.Close()
 	return true, false
 }
+
+// beforeDirectAck runs before the receiver writes its zero-offset progress
+// acknowledgement. Tests set it to fail the connection before the ack.
+var beforeDirectAck func(conn *net.UnixConn)
 
 // beforeDirectBlockRead runs before each block's stat recheck and read. Tests
 // set it to change the source; production code leaves it nil.
@@ -213,9 +225,14 @@ func (e *Engine) directRecvCopy(ent *entry, conn *net.UnixConn, sfile *os.File, 
 			return
 		}
 		if err := writeDirectProgress(conn, verified); err != nil {
+			if berr := e.reportFileProgress(e.ctx, local, agentID, offerID, verified); berr != nil {
+				e.directRecvReportEnded(ent, conn, berr)
+				return
+			}
 			e.directRecvFail(ent, conn, "connection_lost")
 			return
 		}
+		testDirectCopyPause(verified)
 		testDirectCopyChangeSource(sfile, verified)
 	}
 	got, err := directFileStat(sfile)
@@ -365,6 +382,7 @@ func (e *Engine) directRecvPublish(ent *entry, conn *net.UnixConn, size uint64, 
 			Bytes:   size,
 		}}})
 	}
+	testDirectCopyCompleted()
 
 	e.mu.Lock()
 	receiveDir := ""

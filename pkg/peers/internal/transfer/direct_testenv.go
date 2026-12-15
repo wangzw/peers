@@ -5,10 +5,15 @@ package transfer
 import (
 	"os"
 	"strconv"
+	"strings"
 	"sync"
+	"time"
 )
 
-var directTestChangeOnce sync.Once
+var (
+	directTestChangeOnce sync.Once
+	directTestPauseOnce  sync.Once
+)
 
 // testDirectCopyChangeSource changes the source after the receiver verified
 // limit bytes when PEERS_TEST_FILE_DIRECT_COPY_CHANGE_AFTER names that byte
@@ -34,6 +39,41 @@ func testDirectCopyChangeSource(f *os.File, verified uint64) {
 		_, _ = out.Write([]byte("x"))
 		_ = out.Close()
 	})
+}
+
+// testDirectCopyPause blocks the receiver after it verified limit bytes when
+// PEERS_TEST_FILE_DIRECT_COPY_PAUSE_AFTER names that byte count, or
+// limit:milliseconds, so an end-to-end test can end the receiving session or
+// inspect the Broker while a direct copy runs.
+func testDirectCopyPause(verified uint64) {
+	value := os.Getenv("PEERS_TEST_FILE_DIRECT_COPY_PAUSE_AFTER")
+	if value == "" {
+		return
+	}
+	limitText, durationText, hasDuration := strings.Cut(value, ":")
+	limit, err := strconv.ParseUint(limitText, 10, 64)
+	if err != nil || verified < limit {
+		return
+	}
+	delay := 15 * time.Second
+	if hasDuration {
+		ms, err := strconv.ParseInt(durationText, 10, 64)
+		if err != nil || ms < 0 {
+			return
+		}
+		delay = time.Duration(ms) * time.Millisecond
+	}
+	directTestPauseOnce.Do(func() { time.Sleep(delay) })
+}
+
+// testDirectCopyCompleted writes PEERS_TEST_FILE_DIRECT_COPY_DONE_MARKER after
+// a direct copy publishes, proving the direct path ran.
+func testDirectCopyCompleted() {
+	path := os.Getenv("PEERS_TEST_FILE_DIRECT_COPY_DONE_MARKER")
+	if path == "" {
+		return
+	}
+	_ = os.WriteFile(path, []byte("direct"), 0o600)
 }
 
 // testDirectCopyHashMismatch makes the receiver's final digest differ from the

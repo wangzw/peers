@@ -85,6 +85,30 @@ type directState struct {
 	token      []byte
 }
 
+// directPeerUID reads the peer's uid on a direct-copy socket; tests replace it
+// to exercise the uid checks.
+var directPeerUID = unixPeerUID
+
+// directPeerUIDMatches reports whether conn's peer runs under this process's
+// effective uid.
+func directPeerUIDMatches(conn *net.UnixConn) bool {
+	uid, err := directPeerUID(conn)
+	return err == nil && uid == uint32(os.Geteuid())
+}
+
+// sendDirectOutcome tells the sending side the final direct-copy outcome over
+// the direct socket, when a connection is open.
+func sendDirectOutcome(d *directState, outcome, reason string, n uint64) {
+	if d == nil || d.conn == nil {
+		return
+	}
+	_ = writeDirectMessage(d.conn, &localpb.DirectCopyMessage{Msg: &localpb.DirectCopyMessage_Outcome{Outcome: &localpb.DirectCopyOutcome{
+		Outcome: outcome,
+		Reason:  reason,
+		Bytes:   n,
+	}}})
+}
+
 // closeDirectState closes a direct-copy socket and listener. It is safe to call
 // more than once.
 func closeDirectState(d *directState) {
