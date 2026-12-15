@@ -211,9 +211,9 @@ func (e *Engine) acceptResend(ent *entry, token []byte, msgID string) *sendAttem
 			}
 			ent.reason = "expired"
 			ev := e.endLocked(ent, StateExpired, KindExpired)
-			part, dir, src := takeResourcesLocked(ent)
+			part, dir, src, direct := takeResourcesLocked(ent)
 			e.mu.Unlock()
-			releaseResources(ent, part, dir, src)
+			releaseResources(ent, part, dir, src, direct)
 			e.enqueueEvent(ev)
 		},
 	}

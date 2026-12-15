@@ -248,6 +248,10 @@ func (d *delivery) processDeliver(ctx context.Context, peer peerID, req deliverR
 func (d *delivery) processFileDeliver(ctx context.Context, peer peerID, req deliverRequest, target agentView, name, sig string, deadline time.Time) *deliverpb.DeliverResult {
 	now := d.now()
 	file := req.File
+	if accept := file.GetAccept(); accept != nil && accept.GetLocalDirectCopy() != nil {
+		// A peer's accept never carries the local-only block.
+		accept.LocalDirectCopy = nil
+	}
 
 	var failed string
 	if offer := file.GetOffer(); offer != nil {

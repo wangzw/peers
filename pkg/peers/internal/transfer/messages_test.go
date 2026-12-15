@@ -28,13 +28,15 @@ import (
 type fakeLocal struct {
 	localpb.LocalClient
 
-	mu       sync.Mutex
-	sends    []*localpb.SendRequest
-	sendCtxs []context.Context
-	reports  []*localpb.FileEventRequest
-	sendFn   func(*localpb.SendRequest) error
-	ctxFn    func(context.Context, *localpb.SendRequest) error
-	policyFn func(*localpb.FilePolicyRequest) (*localpb.FilePolicy, error)
+	mu         sync.Mutex
+	sends      []*localpb.SendRequest
+	sendCtxs   []context.Context
+	reports    []*localpb.FileEventRequest
+	progress   []*localpb.ReportFileProgressRequest
+	sendFn     func(*localpb.SendRequest) error
+	ctxFn      func(context.Context, *localpb.SendRequest) error
+	policyFn   func(*localpb.FilePolicyRequest) (*localpb.FilePolicy, error)
+	progressFn func(*localpb.ReportFileProgressRequest) error
 
 	transferClient localpb.LocalClient
 	recordSink     *recordSink
@@ -125,6 +127,31 @@ func (f *fakeLocal) ReportFileEvent(_ context.Context, req *localpb.FileEventReq
 	f.reports = append(f.reports, req)
 	f.mu.Unlock()
 	return &localpb.FileEventResponse{}, nil
+}
+
+func (f *fakeLocal) ReportFileProgress(_ context.Context, req *localpb.ReportFileProgressRequest, _ ...grpc.CallOption) (*localpb.ReportFileProgressResponse, error) {
+	f.mu.Lock()
+	f.progress = append(f.progress, req)
+	fn := f.progressFn
+	f.mu.Unlock()
+	if fn != nil {
+		if err := fn(req); err != nil {
+			return nil, err
+		}
+	}
+	return &localpb.ReportFileProgressResponse{}, nil
+}
+
+func (f *fakeLocal) recordedProgress() []*localpb.ReportFileProgressRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]*localpb.ReportFileProgressRequest(nil), f.progress...)
+}
+
+func (f *fakeLocal) setProgressFn(fn func(*localpb.ReportFileProgressRequest) error) {
+	f.mu.Lock()
+	f.progressFn = fn
+	f.mu.Unlock()
 }
 
 func (f *fakeLocal) recordedSends() []*localpb.SendRequest {
@@ -847,6 +874,11 @@ func routeFunc(dst *Engine, senderAddr string, allowed bool) func(*localpb.SendR
 	return func(req *localpb.SendRequest) error {
 		if req.GetFile() == nil {
 			return nil
+		}
+		// This route stands in for a Broker whose parties are not eligible for a
+		// direct copy, so it strips the local-only block as such a Broker does.
+		if accept := req.GetFile().GetAccept(); accept != nil && accept.GetLocalDirectCopy() != nil {
+			accept.LocalDirectCopy = nil
 		}
 		after := dst.Dispatch(&localpb.Delivery{
 			File:                req.GetFile(),

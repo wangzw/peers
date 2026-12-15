@@ -196,8 +196,25 @@ func (e *Engine) handleStart(ent *entry, conn *channelConn, rc recvContext, star
 	}
 
 	e.mu.Lock()
+	if e.closed || ent.state.terminal() {
+		e.mu.Unlock()
+		e.endChannelConn(ent)
+		return channelStop, nil
+	}
+	if ent.pathWon == "direct" {
+		e.mu.Unlock()
+		e.endChannelConn(ent)
+		return channelStop, nil
+	}
+	ent.pathWon = "sealed"
+	var direct *directState
+	if ent.direct != nil {
+		direct = ent.direct
+		ent.direct = nil
+	}
 	part := ent.part
 	e.mu.Unlock()
+	closeDirectState(direct)
 	if part == nil {
 		// No Ready was sent on this connection, so the Abort must be clear and
 		// may carry only protocol_error.
@@ -495,6 +512,7 @@ func (e *Engine) recvFail(ent *entry, conn *channelConn, reason string, report l
 	var part *Part
 	var dir *ReceiveDir
 	var src *Source
+	var direct *directState
 	e.mu.Lock()
 	if e.closed || ent.state.terminal() {
 		e.mu.Unlock()
@@ -504,9 +522,9 @@ func (e *Engine) recvFail(ent *entry, conn *channelConn, reason string, report l
 	ent.resultMsgID = msgID
 	peer, offerID := ent.peer, ent.offerID
 	failed := e.failLocked(ent, reason, KindFailed)
-	part, dir, src = takeResourcesLocked(ent)
+	part, dir, src, direct = takeResourcesLocked(ent)
 	e.mu.Unlock()
-	releaseResources(ent, part, dir, src)
+	releaseResources(ent, part, dir, src, direct)
 	// Enqueue the report only after the part file is gone, so an observer of
 	// the failed event never finds it still held.
 	e.enqueueEvent(failed)
@@ -550,6 +568,13 @@ func (e *Engine) channelRecvEnded(ent *entry, err error) channelOutcome {
 		e.endChannelConn(ent)
 		return channelStop
 	}
+	e.mu.Lock()
+	stopped := e.closed || ent.state.terminal() || ent.pathWon == "direct"
+	e.mu.Unlock()
+	if stopped {
+		e.endChannelConn(ent)
+		return channelStop
+	}
 	switch classifyStreamEnd(err) {
 	case streamCancelled:
 		e.channelEnded(ent, StateCancelled, KindCancelled)
@@ -574,7 +599,16 @@ func (e *Engine) channelRecvEnded(ent *entry, err error) channelOutcome {
 // acceptResendChannel retries one channel accept, which carries the receiver's
 // key, and opens the receiving stream once an attempt succeeds.
 func (e *Engine) acceptResendChannel(ent *entry, token, key []byte, msgID string) *sendAttempt {
-	fm := &localpb.FileMessage{OfferId: ent.offerID, Kind: &localpb.FileMessage_Accept{Accept: &localpb.FileAccept{Token: token, Key: key}}}
+	e.mu.Lock()
+	var localDirect *localpb.LocalDirectCopy
+	if ent.direct != nil && ent.direct.listener != nil {
+		localDirect = &localpb.LocalDirectCopy{
+			SocketPath: ent.direct.socketPath,
+			Token:      append([]byte(nil), ent.direct.token...),
+		}
+	}
+	e.mu.Unlock()
+	fm := &localpb.FileMessage{OfferId: ent.offerID, Kind: &localpb.FileMessage_Accept{Accept: &localpb.FileAccept{Token: token, Key: key, LocalDirectCopy: localDirect}}}
 	return &sendAttempt{
 		ent:   ent,
 		peer:  ent.peer,
@@ -597,21 +631,27 @@ func (e *Engine) acceptResendChannel(ent *entry, token, key []byte, msgID string
 			}
 			ent.reason = "expired"
 			ev := e.endLocked(ent, StateExpired, KindExpired)
-			part, dir, src := takeResourcesLocked(ent)
+			part, dir, src, direct := takeResourcesLocked(ent)
 			e.mu.Unlock()
-			releaseResources(ent, part, dir, src)
+			releaseResources(ent, part, dir, src, direct)
 			e.enqueueEvent(ev)
 		},
 	}
 }
 
 // afterAcceptSent starts a channel transfer's receiving side once the accept's
-// send succeeded, so the Broker holds the offer as accepted.
+// send succeeded, so the Broker holds the offer as accepted. When the receiver
+// offered a direct copy, it also waits on its direct listener; whichever path
+// establishes first wins.
 func (e *Engine) afterAcceptSent(ent *entry) {
 	e.mu.Lock()
 	channel := ent.delivery == deliveryChannel
+	direct := ent.direct != nil && ent.direct.listener != nil && ent.pathWon == ""
 	e.mu.Unlock()
 	if channel {
 		e.startChannelRecv(ent)
+		if direct {
+			e.startDirectRecv(ent)
+		}
 	}
 }

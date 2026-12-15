@@ -1,0 +1,198 @@
+package broker
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/peer"
+	"google.golang.org/grpc/status"
+
+	"github.com/wangzw/peers/pkg/peers/localpb"
+)
+
+func callerContextWith(c Caller) context.Context {
+	return peer.NewContext(context.Background(), &peer.Peer{AuthInfo: &callerAuthInfo{caller: c}})
+}
+
+func agentCallerContext(t *testing.T, tb *testBroker, id AgentID) context.Context {
+	t.Helper()
+	snap, ok := tb.b.lookupAgent(id)
+	if !ok {
+		t.Fatalf("agent %q is not registered", id)
+	}
+	return callerContextWith(snap.Caller)
+}
+
+func admitDirectCopyLocalPair(t *testing.T, tb *testBroker, a, b *testAdapter, offerID string, size uint64) (outKey, inKey offerKey) {
+	t.Helper()
+	admitLocalPairSize(t, tb.b, a.id, b.id, a.uniqueAddress, b.uniqueAddress, offerID, size)
+	outKey = offerKey{side: localOfferSide, sender: string(a.id), offerID: offerID, dir: outgoing}
+	inKey = offerKey{side: localOfferSide, sender: string(a.id), offerID: offerID, dir: incoming}
+	tb.b.offers.mu.Lock()
+	if e := tb.b.offers.entries[outKey]; e != nil {
+		e.directCopy = true
+	}
+	if e := tb.b.offers.entries[inKey]; e != nil {
+		e.directCopy = true
+	}
+	tb.b.offers.mu.Unlock()
+	return outKey, inKey
+}
+
+func TestReportFileProgressExtendsOfferAndPair(t *testing.T) {
+	tb := newTransferBroker(t)
+	a := registerAgentAs(t, tb, nil, "alice")
+	b := registerAgentAs(t, tb, nil, "bob")
+	const offerID = "11111111-2222-4333-8444-555555555601"
+	const size = 1000
+	outKey, inKey := admitDirectCopyLocalPair(t, tb, a, b, offerID, size)
+	ctx := agentCallerContext(t, tb, b.id)
+	now := tb.clock.Now().Add(10 * time.Second)
+	tb.clock.Advance(10 * time.Second)
+
+	resp, err := tb.b.ReportFileProgress(ctx, &localpb.ReportFileProgressRequest{
+		AgentId:        string(b.id),
+		OfferId:        offerID,
+		VerifiedOffset: 512,
+	})
+	if err != nil || resp == nil {
+		t.Fatalf("ReportFileProgress = %v, %v; want the empty answer", resp, err)
+	}
+	tb.b.offers.mu.Lock()
+	for _, key := range []offerKey{outKey, inKey} {
+		e := tb.b.offers.entries[key]
+		if e == nil {
+			tb.b.offers.mu.Unlock()
+			t.Fatalf("entry %+v ended", key)
+		}
+		if !e.lastToReceiver.Equal(now) {
+			t.Errorf("entry %+v progress = %v, want %v", key, e.lastToReceiver, now)
+		}
+	}
+	if got := tb.b.offers.entries[inKey].directVerified; got != 512 {
+		t.Errorf("directVerified = %d, want 512", got)
+	}
+	tb.b.offers.mu.Unlock()
+
+	// A repeat at the same offset still extends progress; a lower offset or one
+	// past the size is refused without changing it.
+	tb.clock.Advance(time.Second)
+	now = tb.clock.Now()
+	if _, err := tb.b.ReportFileProgress(ctx, &localpb.ReportFileProgressRequest{AgentId: string(b.id), OfferId: offerID, VerifiedOffset: 512}); err != nil {
+		t.Fatalf("repeated offset: %v", err)
+	}
+	for _, offset := range []uint64{256, size + 1} {
+		if _, err := tb.b.ReportFileProgress(ctx, &localpb.ReportFileProgressRequest{AgentId: string(b.id), OfferId: offerID, VerifiedOffset: offset}); err == nil {
+			t.Fatalf("offset %d accepted", offset)
+		} else if detail := errorDetailOf(t, err); detail.GetCode() != localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT {
+			t.Fatalf("offset %d code = %v, want invalid_argument", offset, detail.GetCode())
+		}
+	}
+	tb.b.offers.mu.Lock()
+	if got := tb.b.offers.entries[inKey].directVerified; got != 512 {
+		t.Errorf("directVerified after refusals = %d, want 512", got)
+	}
+	if got := tb.b.offers.entries[outKey].lastToReceiver; !got.Equal(now) {
+		t.Errorf("outgoing progress = %v, want %v after the repeated report", got, now)
+	}
+	tb.b.offers.mu.Unlock()
+}
+
+func TestReportFileProgressRefusesWrongCallerAndOffer(t *testing.T) {
+	tb := newTransferBroker(t)
+	a := registerAgentAs(t, tb, nil, "alice")
+	b := registerAgentAs(t, tb, nil, "bob")
+	const offerID = "11111111-2222-4333-8444-555555555602"
+	admitDirectCopyLocalPair(t, tb, a, b, offerID, 1000)
+	ctxB := agentCallerContext(t, tb, b.id)
+	ctxA := agentCallerContext(t, tb, a.id)
+	snapB, _ := tb.b.lookupAgent(b.id)
+
+	refused := func(name string, ctx context.Context, agentID, id string, want localpb.ErrorCode) {
+		t.Helper()
+		t.Run(name, func(t *testing.T) {
+			_, err := tb.b.ReportFileProgress(ctx, &localpb.ReportFileProgressRequest{
+				AgentId:        agentID,
+				OfferId:        id,
+				VerifiedOffset: 1,
+			})
+			if err == nil {
+				t.Fatal("accepted")
+			}
+			if detail := errorDetailOf(t, err); detail.GetCode() != want {
+				t.Fatalf("code = %v, want %v (%v)", detail.GetCode(), want, err)
+			}
+		})
+	}
+	refused("bad offer id", ctxB, string(b.id), "not-a-uuid", localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT)
+	refused("unknown offer", ctxB, string(b.id), "11111111-2222-4333-8444-555555555699", localpb.ErrorCode_ERROR_CODE_REFUSED)
+	refused("sender side reports", ctxA, string(a.id), offerID, localpb.ErrorCode_ERROR_CODE_REFUSED)
+	otherUID := snapB.Caller
+	otherUID.UID++
+	refused("agent of another account", callerContextWith(otherUID), string(b.id), offerID, localpb.ErrorCode_ERROR_CODE_REFUSED)
+	otherPID := snapB.Caller
+	otherPID.PID++
+	refused("agent held by another adapter", callerContextWith(otherPID), string(b.id), offerID, localpb.ErrorCode_ERROR_CODE_REFUSED)
+	otherAgent := callerContextWith(snapB.Caller)
+	refused("agent id of another agent", otherAgent, string(a.id), offerID, localpb.ErrorCode_ERROR_CODE_REFUSED)
+
+	t.Run("offer without direct copy", func(t *testing.T) {
+		plain := newTransferBroker(t)
+		pa := registerAgentAs(t, plain, nil, "alice")
+		pb := registerAgentAs(t, plain, nil, "bob")
+		const plainID = "11111111-2222-4333-8444-555555555603"
+		admitLocalPairSize(t, plain.b, pa.id, pb.id, pa.uniqueAddress, pb.uniqueAddress, plainID, 1000)
+		_, err := plain.b.ReportFileProgress(agentCallerContext(t, plain, pb.id), &localpb.ReportFileProgressRequest{
+			AgentId: string(pb.id), OfferId: plainID, VerifiedOffset: 1,
+		})
+		if err == nil || errorDetailOf(t, err).GetCode() != localpb.ErrorCode_ERROR_CODE_REFUSED {
+			t.Fatalf("non-direct offer progress error = %v, want refused", err)
+		}
+	})
+}
+
+func TestReportFileProgressReturnsEndedStatus(t *testing.T) {
+	const offerID = "11111111-2222-4333-8444-555555555604"
+	req := func(agent AgentID) *localpb.ReportFileProgressRequest {
+		return &localpb.ReportFileProgressRequest{AgentId: string(agent), OfferId: offerID, VerifiedOffset: 1}
+	}
+	t.Run("cancelled", func(t *testing.T) {
+		tb := newTransferBroker(t)
+		a := registerAgentAs(t, tb, nil, "alice")
+		b := registerAgentAs(t, tb, nil, "bob")
+		_, inKey := admitDirectCopyLocalPair(t, tb, a, b, offerID, 1000)
+		endEntryCancelled(t, tb.b, inKey, tb.clock.Now())
+		_, err := tb.b.ReportFileProgress(agentCallerContext(t, tb, b.id), req(b.id))
+		if status.Code(err) != codes.Canceled {
+			t.Fatalf("ended status = %v, want Canceled", err)
+		}
+	})
+	t.Run("expired", func(t *testing.T) {
+		tb := newTransferBroker(t)
+		a := registerAgentAs(t, tb, nil, "alice")
+		b := registerAgentAs(t, tb, nil, "bob")
+		admitDirectCopyLocalPair(t, tb, a, b, offerID, 1000)
+		tb.clock.Advance(6 * time.Minute)
+		_, err := tb.b.ReportFileProgress(agentCallerContext(t, tb, b.id), req(b.id))
+		if status.Code(err) != codes.DeadlineExceeded {
+			t.Fatalf("ended status = %v, want DeadlineExceeded", err)
+		}
+	})
+	t.Run("unregistered", func(t *testing.T) {
+		tb := newTransferBroker(t)
+		a := registerAgentAs(t, tb, nil, "alice")
+		b := registerAgentAs(t, tb, nil, "bob")
+		admitDirectCopyLocalPair(t, tb, a, b, offerID, 1000)
+		ctx := agentCallerContext(t, tb, b.id)
+		tb.b.offers.endAgent(b.id, tb.clock.Now())
+		_, err := tb.b.ReportFileProgress(ctx, req(b.id))
+		if status.Code(err) != codes.Unavailable {
+			t.Fatalf("ended status = %v, want Unavailable", err)
+		}
+		if detail := errorDetailOf(t, err); detail.GetCode() != localpb.ErrorCode_ERROR_CODE_CONNECTION_LOST {
+			t.Fatalf("detail code = %v, want connection_lost", detail.GetCode())
+		}
+	})
+}

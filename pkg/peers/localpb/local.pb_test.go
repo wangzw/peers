@@ -376,7 +376,75 @@ func TestFileTransferDescriptor(t *testing.T) {
 			[]field{
 				{"token", 1, protoreflect.BytesKind, "", "", false},
 				{"key", 2, protoreflect.BytesKind, "", "", false},
+				{"local_direct_copy", 3, protoreflect.MessageKind, "internal.broker.localpb.LocalDirectCopy", "", false},
 			},
+		},
+		{
+			"internal.broker.localpb.LocalDirectCopy",
+			[]field{
+				{"socket_path", 1, protoreflect.StringKind, "", "", false},
+				{"token", 2, protoreflect.BytesKind, "", "", false},
+			},
+		},
+		{
+			"internal.broker.localpb.DirectCopyMessage",
+			[]field{
+				{"source", 1, protoreflect.MessageKind, "internal.broker.localpb.DirectCopySource", "msg", false},
+				{"progress", 2, protoreflect.MessageKind, "internal.broker.localpb.DirectCopyProgress", "msg", false},
+				{"outcome", 3, protoreflect.MessageKind, "internal.broker.localpb.DirectCopyOutcome", "msg", false},
+			},
+		},
+		{
+			"internal.broker.localpb.DirectCopySource",
+			[]field{
+				{"offer_id", 1, protoreflect.StringKind, "", "", false},
+				{"token", 2, protoreflect.BytesKind, "", "", false},
+				{"size", 3, protoreflect.Uint64Kind, "", "", false},
+				{"sha256", 4, protoreflect.StringKind, "", "", false},
+				{"block_sha256", 5, protoreflect.BytesKind, "", "", true},
+				{"stat", 6, protoreflect.MessageKind, "internal.broker.localpb.DirectCopyStat", "", false},
+			},
+		},
+		{
+			"internal.broker.localpb.DirectCopyStat",
+			[]field{
+				{"dev", 1, protoreflect.Uint64Kind, "", "", false},
+				{"ino", 2, protoreflect.Uint64Kind, "", "", false},
+				{"size", 3, protoreflect.Uint64Kind, "", "", false},
+				{"mode", 4, protoreflect.Uint32Kind, "", "", false},
+				{"uid", 5, protoreflect.Uint32Kind, "", "", false},
+				{"gid", 6, protoreflect.Uint32Kind, "", "", false},
+				{"mtime_sec", 7, protoreflect.Int64Kind, "", "", false},
+				{"mtime_nsec", 8, protoreflect.Int32Kind, "", "", false},
+				{"ctime_sec", 9, protoreflect.Int64Kind, "", "", false},
+				{"ctime_nsec", 10, protoreflect.Int32Kind, "", "", false},
+			},
+		},
+		{
+			"internal.broker.localpb.DirectCopyProgress",
+			[]field{
+				{"verified_offset", 1, protoreflect.Uint64Kind, "", "", false},
+			},
+		},
+		{
+			"internal.broker.localpb.DirectCopyOutcome",
+			[]field{
+				{"outcome", 1, protoreflect.StringKind, "", "", false},
+				{"reason", 2, protoreflect.StringKind, "", "", false},
+				{"bytes", 3, protoreflect.Uint64Kind, "", "", false},
+			},
+		},
+		{
+			"internal.broker.localpb.ReportFileProgressRequest",
+			[]field{
+				{"agent_id", 1, protoreflect.StringKind, "", "", false},
+				{"offer_id", 2, protoreflect.StringKind, "", "", false},
+				{"verified_offset", 3, protoreflect.Uint64Kind, "", "", false},
+			},
+		},
+		{
+			"internal.broker.localpb.ReportFileProgressResponse",
+			nil,
 		},
 		{
 			"internal.broker.localpb.FileDecline",
@@ -706,6 +774,7 @@ func TestFileTransferDescriptor(t *testing.T) {
 			{"Transfer", true, true, "internal.broker.localpb.TransferUp", "internal.broker.localpb.TransferDown"},
 			{"GetFilePolicy", false, false, "internal.broker.localpb.FilePolicyRequest", "internal.broker.localpb.FilePolicy"},
 			{"ReportFileEvent", false, false, "internal.broker.localpb.FileEventRequest", "internal.broker.localpb.FileEventResponse"},
+			{"ReportFileProgress", false, false, "internal.broker.localpb.ReportFileProgressRequest", "internal.broker.localpb.ReportFileProgressResponse"},
 		}
 		for _, c := range cases {
 			md := svc.Methods().ByName(c.method)

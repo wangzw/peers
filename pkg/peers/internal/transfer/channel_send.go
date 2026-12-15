@@ -181,7 +181,7 @@ const (
 func (e *Engine) channelLive(ent *entry) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.closed || ent.state.terminal() {
+	if e.closed || ent.state.terminal() || ent.pathWon == "direct" {
 		return false
 	}
 	return ent.state == StateAccepted || ent.state == StateTransferring
@@ -294,6 +294,7 @@ func (e *Engine) channelEnded(ent *entry, state State, kind EventKind) {
 	var part *Part
 	var dir *ReceiveDir
 	var src *Source
+	var direct *directState
 	e.mu.Lock()
 	if e.closed || ent.state.terminal() {
 		e.mu.Unlock()
@@ -305,9 +306,9 @@ func (e *Engine) channelEnded(ent *entry, state State, kind EventKind) {
 		ent.reason = "expired"
 	}
 	ev := e.endLocked(ent, state, kind)
-	part, dir, src = takeResourcesLocked(ent)
+	part, dir, src, direct = takeResourcesLocked(ent)
 	e.mu.Unlock()
-	releaseResources(ent, part, dir, src)
+	releaseResources(ent, part, dir, src, direct)
 	e.enqueueEvent(ev)
 }
 
@@ -742,15 +743,16 @@ func (e *Engine) abortEnd(ent *entry, reason string) {
 	var part *Part
 	var dir *ReceiveDir
 	var src *Source
+	var direct *directState
 	e.mu.Lock()
 	if e.closed || ent.state.terminal() {
 		e.mu.Unlock()
 		return
 	}
 	ev := e.failLocked(ent, reason, KindFailed)
-	part, dir, src = takeResourcesLocked(ent)
+	part, dir, src, direct = takeResourcesLocked(ent)
 	e.mu.Unlock()
-	releaseResources(ent, part, dir, src)
+	releaseResources(ent, part, dir, src, direct)
 	e.enqueueEvent(ev)
 }
 

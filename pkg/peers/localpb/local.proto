@@ -32,6 +32,11 @@ service Local {
   rpc GetFilePolicy(FilePolicyRequest) returns (FilePolicy);
   // buf:lint:ignore RPC_REQUEST_STANDARD_NAME
   rpc ReportFileEvent(FileEventRequest) returns (FileEventResponse);
+  // ReportFileProgress records the verified offset of a direct copy the
+  // receiver is copying from the sender's descriptor. It answers empty while
+  // the offer is open and errors with the ended status of the Transfer stream
+  // when the offer was cancelled, expired or otherwise ended.
+  rpc ReportFileProgress(ReportFileProgressRequest) returns (ReportFileProgressResponse);
 }
 
 message HelloRequest {
@@ -858,6 +863,86 @@ message FileAccept {
   bytes token = 1;
   // key is the receiver's X25519 public key, 32 bytes, channel delivery only.
   bytes key = 2;
+  // local_direct_copy asks a sending adapter on the same Broker and the same
+  // OS uid to copy the file directly from its descriptor. It is local-only:
+  // the Broker keeps it only when both agents are eligible and strips it from
+  // every accept that leaves this Broker or reaches an ineligible party.
+  LocalDirectCopy local_direct_copy = 3;
+}
+
+// LocalDirectCopy is the receiving adapter's private Unix socket for a direct
+// copy between two adapters of one Broker that run as the same OS uid.
+message LocalDirectCopy {
+  // socket_path is the absolute path of the receiver's listening socket, in a
+  // directory only its uid can access, within the Unix socket path limit.
+  string socket_path = 1;
+  // token is 32 random bytes the sender presents in its first direct-copy
+  // message.
+  bytes token = 2;
+}
+
+// DirectCopyMessage is one message on the direct-copy Unix socket between two
+// adapters. Every message is framed as a 4-byte big-endian length followed by
+// this message's serialized protobuf bytes.
+message DirectCopyMessage {
+  oneof msg {
+    // source is the sender's first message; its first bytes carry the sender's
+    // read-only source descriptor in an SCM_RIGHTS ancillary message.
+    DirectCopySource source = 1;
+    // progress is the receiver's report of bytes verified and written.
+    DirectCopyProgress progress = 2;
+    // outcome is the receiver's final outcome of the direct copy.
+    DirectCopyOutcome outcome = 3;
+  }
+}
+
+// DirectCopySource is the sender's first direct-copy message.
+message DirectCopySource {
+  // offer_id must equal the offer the direct copy is for.
+  string offer_id = 1;
+  // token is the 32 random bytes from the accept's local_direct_copy.
+  bytes token = 2;
+  // size is the offered file's size.
+  uint64 size = 3;
+  // sha256 is the offered file's 64 lowercase hexadecimal digits.
+  string sha256 = 4;
+  // block_sha256 holds one 32-byte SHA-256 digest per 65 536-byte block,
+  // computed while hashing the offered file.
+  repeated bytes block_sha256 = 5;
+  // stat is the source descriptor's identity at hashing.
+  DirectCopyStat stat = 6;
+}
+
+// DirectCopyStat is the source descriptor's identity at hashing.
+message DirectCopyStat {
+  uint64 dev = 1;
+  uint64 ino = 2;
+  uint64 size = 3;
+  // mode is the permission bits from 0 to 07777.
+  uint32 mode = 4;
+  uint32 uid = 5;
+  uint32 gid = 6;
+  int64 mtime_sec = 7;
+  int32 mtime_nsec = 8;
+  int64 ctime_sec = 9;
+  int32 ctime_nsec = 10;
+}
+
+// DirectCopyProgress is the receiver's verified progress.
+message DirectCopyProgress {
+  // verified_offset is the number of bytes verified and written to the part
+  // file.
+  uint64 verified_offset = 1;
+}
+
+// DirectCopyOutcome is the receiver's final outcome.
+message DirectCopyOutcome {
+  // outcome is completed, failed, cancelled or expired.
+  string outcome = 1;
+  // reason is the result reason for a failed outcome.
+  string reason = 2;
+  // bytes is the number of bytes transferred.
+  uint64 bytes = 3;
 }
 
 // FileDecline is the receiver's refusal of an offer.
@@ -1078,6 +1163,19 @@ message FileEventRequest {
 
 // FileEventResponse is the empty answer to a file event report.
 message FileEventResponse {}
+
+// ReportFileProgressRequest reports a direct-copy receiver's verified offset.
+message ReportFileProgressRequest {
+  // agent_id is the calling agent's ID.
+  string agent_id = 1;
+  // offer_id names the accepted offer.
+  string offer_id = 2;
+  // verified_offset is the number of bytes verified and written.
+  uint64 verified_offset = 3;
+}
+
+// ReportFileProgressResponse is the empty answer while the offer is open.
+message ReportFileProgressResponse {}
 
 // FileSecurityEvents counts the file security events the Broker saw.
 message FileSecurityEvents {

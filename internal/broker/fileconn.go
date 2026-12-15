@@ -85,8 +85,10 @@ func transferPathOf(via string) localpb.TransferPath {
 
 // fileDirection is one direction of a joined file transfer.
 type fileDirection struct {
-	src            recordSource
-	dst            recordSink
+	src recordSource
+	dst recordSink
+	// meter limits the direction's bandwidth; nil passes records without a
+	// wait, as a same-Broker splice does.
 	meter          *fileMeter
 	towardReceiver bool
 	key            offerKey
@@ -202,23 +204,25 @@ func (c *fileCopy) copyOne(d fileDirection) {
 				c.armExpiry()
 			}
 		}
-		wait := d.meter.reserve(len(rec), c.clock.Now())
-		if wait > 0 {
-			c.beginWait()
-			if c.offers != nil {
-				// A record waiting for tokens is activity the Broker is causing: the
-				// wait's end is the entry's next progress, so the progress bound does
-				// not run while it waits.
-				c.offers.recordProgress(c.expiryKeys, c.clock.Now().Add(wait))
+		if d.meter != nil {
+			wait := d.meter.reserve(len(rec), c.clock.Now())
+			if wait > 0 {
+				c.beginWait()
+				if c.offers != nil {
+					// A record waiting for tokens is activity the Broker is causing: the
+					// wait's end is the entry's next progress, so the progress bound does
+					// not run while it waits.
+					c.offers.recordProgress(c.expiryKeys, c.clock.Now().Add(wait))
+				}
 			}
-		}
-		ok := c.wait(wait)
-		if wait > 0 {
-			c.endWait()
-			c.settleWaitProgress(ok)
-		}
-		if !ok {
-			return
+			ok := c.wait(wait)
+			if wait > 0 {
+				c.endWait()
+				c.settleWaitProgress(ok)
+			}
+			if !ok {
+				return
+			}
 		}
 		select {
 		case <-c.done:
@@ -805,12 +809,7 @@ func (b *Broker) spliceLocal(mine, partner *localEnd) error {
 		return end
 	}
 
-	dirs := localFileDirections(
-		sender.stream, receiver.stream,
-		newFileMeter(b.fileBandwidth, fileToReceiverMin),
-		newFileMeter(func() float64 { return fileToSenderRate }, fileToSenderMin),
-		sender.key, sender.end, receiver.end,
-	)
+	dirs := localFileDirections(sender.stream, receiver.stream, sender.key, sender.end, receiver.end)
 	err := copy.run(dirs)
 	partner.deliver(err)
 	return err
@@ -974,12 +973,13 @@ func peerFileDirections(stream transferStream, dc link.DataConn, toReceiver, toS
 	}
 }
 
-// localFileDirections builds the two directions of a local splice: the content
-// from the sending agent to the receiving agent takes the receiver meter.
-func localFileDirections(senderStream, receiverStream transferStream, toReceiver, toSender *fileMeter, senderKey offerKey, senderEnd, receiverEnd *transferEnd) []fileDirection {
+// localFileDirections builds the two directions of a local splice. Neither
+// direction takes a meter: files.bandwidth and the reverse rate apply only to
+// file-transfer connections the Broker forwards between two Brokers.
+func localFileDirections(senderStream, receiverStream transferStream, senderKey offerKey, senderEnd, receiverEnd *transferEnd) []fileDirection {
 	return []fileDirection{
-		{src: streamSource{senderStream}, dst: streamSink{receiverStream}, meter: toReceiver, towardReceiver: true, key: senderKey, end: senderEnd},
-		{src: streamSource{receiverStream}, dst: streamSink{senderStream}, meter: toSender, end: receiverEnd},
+		{src: streamSource{senderStream}, dst: streamSink{receiverStream}, towardReceiver: true, key: senderKey, end: senderEnd},
+		{src: streamSource{receiverStream}, dst: streamSink{senderStream}, end: receiverEnd},
 	}
 }
 

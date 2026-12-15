@@ -107,6 +107,7 @@ func statOf(info os.FileInfo) (sourceStat, error) {
 		ctime: st.Ctimespec,
 		mode:  uint32(st.Mode) & 0o7777,
 		uid:   st.Uid,
+		gid:   st.Gid,
 	}, nil
 }
 

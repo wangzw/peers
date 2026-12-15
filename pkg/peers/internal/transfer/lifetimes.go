@@ -126,6 +126,7 @@ func (e *Engine) offerExpired(ent *entry) {
 	var part *Part
 	var dir *ReceiveDir
 	var src *Source
+	var direct *directState
 
 	e.mu.Lock()
 	ent.offerTimer = nil
@@ -143,10 +144,10 @@ func (e *Engine) offerExpired(ent *entry) {
 		peer, offerID, decline = ent.peer, ent.offerID, true
 	}
 	ev := e.endLocked(ent, StateExpired, KindExpired)
-	part, dir, src = takeResourcesLocked(ent)
+	part, dir, src, direct = takeResourcesLocked(ent)
 	e.mu.Unlock()
 
-	releaseResources(ent, part, dir, src)
+	releaseResources(ent, part, dir, src, direct)
 	e.enqueueEvent(ev)
 	if decline {
 		e.sendDecline(peer, offerID, "expired", "")
@@ -161,6 +162,7 @@ func (e *Engine) resumeExpired(ent *entry) {
 	var part *Part
 	var dir *ReceiveDir
 	var src *Source
+	var direct *directState
 	var ev *Event
 
 	e.mu.Lock()
@@ -187,10 +189,10 @@ func (e *Engine) resumeExpired(ent *entry) {
 		outcome, reason = "failed", "connection_lost"
 		ev = e.failLocked(ent, "connection_lost", KindFailed)
 	}
-	part, dir, src = takeResourcesLocked(ent)
+	part, dir, src, direct = takeResourcesLocked(ent)
 	e.mu.Unlock()
 
-	releaseResources(ent, part, dir, src)
+	releaseResources(ent, part, dir, src, direct)
 	e.enqueueEvent(ev)
 	e.sendResult(ent, peer, offerID, outcome, reason, 0, false, msgID)
 }
@@ -201,6 +203,7 @@ func (e *Engine) totalExpired(ent *entry) {
 	var part *Part
 	var dir *ReceiveDir
 	var src *Source
+	var direct *directState
 
 	e.mu.Lock()
 	ent.totalTimer = nil
@@ -212,10 +215,10 @@ func (e *Engine) totalExpired(ent *entry) {
 	msgID = ent.resultMsgID
 	peer, offerID = ent.peer, ent.offerID
 	ev := e.failLocked(ent, "connection_lost", KindFailed)
-	part, dir, src = takeResourcesLocked(ent)
+	part, dir, src, direct = takeResourcesLocked(ent)
 	e.mu.Unlock()
 
-	releaseResources(ent, part, dir, src)
+	releaseResources(ent, part, dir, src, direct)
 	e.enqueueEvent(ev)
 	e.sendResult(ent, peer, offerID, "failed", "connection_lost", 0, false, msgID)
 }

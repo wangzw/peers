@@ -990,12 +990,88 @@ class FileOwner(_message.Message):
     def __init__(self, uid: _Optional[int] = ..., name: _Optional[str] = ...) -> None: ...
 
 class FileAccept(_message.Message):
-    __slots__ = ("token", "key")
+    __slots__ = ("token", "key", "local_direct_copy")
     TOKEN_FIELD_NUMBER: _ClassVar[int]
     KEY_FIELD_NUMBER: _ClassVar[int]
+    LOCAL_DIRECT_COPY_FIELD_NUMBER: _ClassVar[int]
     token: bytes
     key: bytes
-    def __init__(self, token: _Optional[bytes] = ..., key: _Optional[bytes] = ...) -> None: ...
+    local_direct_copy: LocalDirectCopy
+    def __init__(self, token: _Optional[bytes] = ..., key: _Optional[bytes] = ..., local_direct_copy: _Optional[_Union[LocalDirectCopy, _Mapping]] = ...) -> None: ...
+
+class LocalDirectCopy(_message.Message):
+    __slots__ = ("socket_path", "token")
+    SOCKET_PATH_FIELD_NUMBER: _ClassVar[int]
+    TOKEN_FIELD_NUMBER: _ClassVar[int]
+    socket_path: str
+    token: bytes
+    def __init__(self, socket_path: _Optional[str] = ..., token: _Optional[bytes] = ...) -> None: ...
+
+class DirectCopyMessage(_message.Message):
+    __slots__ = ("source", "progress", "outcome")
+    SOURCE_FIELD_NUMBER: _ClassVar[int]
+    PROGRESS_FIELD_NUMBER: _ClassVar[int]
+    OUTCOME_FIELD_NUMBER: _ClassVar[int]
+    source: DirectCopySource
+    progress: DirectCopyProgress
+    outcome: DirectCopyOutcome
+    def __init__(self, source: _Optional[_Union[DirectCopySource, _Mapping]] = ..., progress: _Optional[_Union[DirectCopyProgress, _Mapping]] = ..., outcome: _Optional[_Union[DirectCopyOutcome, _Mapping]] = ...) -> None: ...
+
+class DirectCopySource(_message.Message):
+    __slots__ = ("offer_id", "token", "size", "sha256", "block_sha256", "stat")
+    OFFER_ID_FIELD_NUMBER: _ClassVar[int]
+    TOKEN_FIELD_NUMBER: _ClassVar[int]
+    SIZE_FIELD_NUMBER: _ClassVar[int]
+    SHA256_FIELD_NUMBER: _ClassVar[int]
+    BLOCK_SHA256_FIELD_NUMBER: _ClassVar[int]
+    STAT_FIELD_NUMBER: _ClassVar[int]
+    offer_id: str
+    token: bytes
+    size: int
+    sha256: str
+    block_sha256: _containers.RepeatedScalarFieldContainer[bytes]
+    stat: DirectCopyStat
+    def __init__(self, offer_id: _Optional[str] = ..., token: _Optional[bytes] = ..., size: _Optional[int] = ..., sha256: _Optional[str] = ..., block_sha256: _Optional[_Iterable[bytes]] = ..., stat: _Optional[_Union[DirectCopyStat, _Mapping]] = ...) -> None: ...
+
+class DirectCopyStat(_message.Message):
+    __slots__ = ("dev", "ino", "size", "mode", "uid", "gid", "mtime_sec", "mtime_nsec", "ctime_sec", "ctime_nsec")
+    DEV_FIELD_NUMBER: _ClassVar[int]
+    INO_FIELD_NUMBER: _ClassVar[int]
+    SIZE_FIELD_NUMBER: _ClassVar[int]
+    MODE_FIELD_NUMBER: _ClassVar[int]
+    UID_FIELD_NUMBER: _ClassVar[int]
+    GID_FIELD_NUMBER: _ClassVar[int]
+    MTIME_SEC_FIELD_NUMBER: _ClassVar[int]
+    MTIME_NSEC_FIELD_NUMBER: _ClassVar[int]
+    CTIME_SEC_FIELD_NUMBER: _ClassVar[int]
+    CTIME_NSEC_FIELD_NUMBER: _ClassVar[int]
+    dev: int
+    ino: int
+    size: int
+    mode: int
+    uid: int
+    gid: int
+    mtime_sec: int
+    mtime_nsec: int
+    ctime_sec: int
+    ctime_nsec: int
+    def __init__(self, dev: _Optional[int] = ..., ino: _Optional[int] = ..., size: _Optional[int] = ..., mode: _Optional[int] = ..., uid: _Optional[int] = ..., gid: _Optional[int] = ..., mtime_sec: _Optional[int] = ..., mtime_nsec: _Optional[int] = ..., ctime_sec: _Optional[int] = ..., ctime_nsec: _Optional[int] = ...) -> None: ...
+
+class DirectCopyProgress(_message.Message):
+    __slots__ = ("verified_offset",)
+    VERIFIED_OFFSET_FIELD_NUMBER: _ClassVar[int]
+    verified_offset: int
+    def __init__(self, verified_offset: _Optional[int] = ...) -> None: ...
+
+class DirectCopyOutcome(_message.Message):
+    __slots__ = ("outcome", "reason", "bytes")
+    OUTCOME_FIELD_NUMBER: _ClassVar[int]
+    REASON_FIELD_NUMBER: _ClassVar[int]
+    BYTES_FIELD_NUMBER: _ClassVar[int]
+    outcome: str
+    reason: str
+    bytes: int
+    def __init__(self, outcome: _Optional[str] = ..., reason: _Optional[str] = ..., bytes: _Optional[int] = ...) -> None: ...
 
 class FileDecline(_message.Message):
     __slots__ = ("reason", "note")
@@ -1182,6 +1258,20 @@ class FileEventRequest(_message.Message):
     def __init__(self, agent_id: _Optional[str] = ..., kind: _Optional[_Union[AuditEventKind, str]] = ..., offer_id: _Optional[str] = ..., detail: _Optional[str] = ...) -> None: ...
 
 class FileEventResponse(_message.Message):
+    __slots__ = ()
+    def __init__(self) -> None: ...
+
+class ReportFileProgressRequest(_message.Message):
+    __slots__ = ("agent_id", "offer_id", "verified_offset")
+    AGENT_ID_FIELD_NUMBER: _ClassVar[int]
+    OFFER_ID_FIELD_NUMBER: _ClassVar[int]
+    VERIFIED_OFFSET_FIELD_NUMBER: _ClassVar[int]
+    agent_id: str
+    offer_id: str
+    verified_offset: int
+    def __init__(self, agent_id: _Optional[str] = ..., offer_id: _Optional[str] = ..., verified_offset: _Optional[int] = ...) -> None: ...
+
+class ReportFileProgressResponse(_message.Message):
     __slots__ = ()
     def __init__(self) -> None: ...
 

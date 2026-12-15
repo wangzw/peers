@@ -56,7 +56,7 @@ type sourceStat struct {
 	size            int64
 	mtime, ctime    syscall.Timespec
 	mode            uint32
-	uid             uint32
+	uid, gid        uint32
 }
 
 // Source is a file opened and checked for one offer.

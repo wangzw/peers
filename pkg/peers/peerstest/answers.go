@@ -240,6 +240,11 @@ func (r *FileRoute) Send(ctx context.Context, req *localpb.SendRequest) (*localp
 		return resp, nil
 	}
 
+	if accept := fm.GetAccept(); accept != nil && accept.GetLocalDirectCopy() != nil {
+		// A local-only direct-copy block never crosses a link or reaches an
+		// ineligible party; this fake Broker strips it as a remote Broker does.
+		accept.LocalDirectCopy = nil
+	}
 	reason, action := r.checkLocked(from, destID, fm)
 	if reason != "" {
 		err := routeError(codes.InvalidArgument, localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, reason)

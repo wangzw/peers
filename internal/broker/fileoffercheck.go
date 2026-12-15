@@ -19,6 +19,9 @@ const (
 	maxOwnerBytes     = 256
 	maxMediaTypeBytes = 127
 	maxFileSize       = 1<<53 - 1
+	// maxDirectCopyPathBytes is the longest direct-copy Unix socket path that
+	// binds on both supported platforms.
+	maxDirectCopyPathBytes = 103
 )
 
 // The closed sets of the file messages' reasons and outcomes.
@@ -225,6 +228,23 @@ func kindCheck(m *localpb.FileMessage) string {
 		// The offer check covers an offer.
 	default:
 		return "kind"
+	}
+	return ""
+}
+
+// directCopyCheck checks a kept LocalDirectCopy block and returns the failed
+// member's name, or "" when it is valid.
+func directCopyCheck(dc *localpb.LocalDirectCopy) string {
+	if dc == nil {
+		return ""
+	}
+	if len(dc.GetToken()) != 32 {
+		return "local_direct_copy.token"
+	}
+	path := dc.GetSocketPath()
+	if path == "" || len(path) > maxDirectCopyPathBytes || !strings.HasPrefix(path, "/") ||
+		strings.ContainsRune(path, 0) {
+		return "local_direct_copy.socket_path"
 	}
 	return ""
 }

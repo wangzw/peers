@@ -322,18 +322,20 @@ func (e *Engine) cleanupSource(ent *entry) {
 }
 
 // takeResourcesLocked clears and returns an entry's file resources; the caller
-// holds e.mu and releases them under ent.opMu.
-func takeResourcesLocked(ent *entry) (part *Part, dir *ReceiveDir, src *Source) {
-	part, dir, src = ent.part, ent.dir, ent.source
-	ent.part, ent.dir, ent.source = nil, nil, nil
+// holds e.mu and releases them with releaseResources. direct is closed first so
+// a direct-copy goroutine blocked on its socket stops before opMu is taken.
+func takeResourcesLocked(ent *entry) (part *Part, dir *ReceiveDir, src *Source, direct *directState) {
+	part, dir, src, direct = ent.part, ent.dir, ent.source, ent.direct
+	ent.part, ent.dir, ent.source, ent.direct = nil, nil, nil, nil
 	ent.inline = nil
-	return part, dir, src
+	ent.acceptKey = nil
+	return part, dir, src, direct
 }
 
-// releaseResources frees file resources under ent.opMu.
-func releaseResources(ent *entry, part *Part, dir *ReceiveDir, src *Source) {
+// releaseResources frees file resources under ent.opMu, then closes the
+// direct-copy socket and listener.
+func releaseResources(ent *entry, part *Part, dir *ReceiveDir, src *Source, direct *directState) {
 	ent.opMu.Lock()
-	defer ent.opMu.Unlock()
 	if part != nil {
 		_ = part.Abort()
 	}
@@ -343,6 +345,8 @@ func releaseResources(ent *entry, part *Part, dir *ReceiveDir, src *Source) {
 	if src != nil {
 		_ = src.Close()
 	}
+	ent.opMu.Unlock()
+	closeDirectState(direct)
 }
 
 // Dispatch acts on one file delivery and returns a function the caller runs
@@ -520,6 +524,21 @@ func (e *Engine) handleAccept(ev *localpb.Delivery) func() {
 		ent.peer = peer
 	}
 	if ent.delivery == deliveryChannel {
+		if dc := accept.GetLocalDirectCopy(); dc != nil {
+			// The receiver asked for a direct copy. No key is used on that path;
+			// the receiver's public key is kept for a fallback to the sealed path.
+			ent.acceptKey = append([]byte(nil), accept.GetKey()...)
+			ent.direct = &directState{
+				socketPath: dc.GetSocketPath(),
+				token:      append([]byte(nil), dc.GetToken()...),
+			}
+			e.stopOfferBoundLocked(ent)
+			e.markProgressLocked(ent)
+			e.armTotalBoundLocked(ent)
+			e.transitionLocked(ent, StateAccepted, KindAccepted)
+			e.mu.Unlock()
+			return func() { e.startDirectSend(ent) }
+		}
 		var secret []byte
 		var keyErr error
 		if ent.privateKey != nil {
@@ -532,9 +551,9 @@ func (e *Engine) handleAccept(ev *localpb.Delivery) func() {
 			msgID := randomUUID()
 			ent.resultMsgID = msgID
 			peer, offerID := ent.peer, ent.offerID
-			part, dir, src := takeResourcesLocked(ent)
+			part, dir, src, direct := takeResourcesLocked(ent)
 			e.mu.Unlock()
-			releaseResources(ent, part, dir, src)
+			releaseResources(ent, part, dir, src, direct)
 			e.enqueueEvent(ev)
 			return func() {
 				e.sendResult(ent, peer, offerID, "failed", "protocol_error", 0, false, msgID)
@@ -582,9 +601,9 @@ func (e *Engine) handleDecline(ev *localpb.Delivery) func() {
 	ent.reason = decline.GetReason()
 	ent.srcInfo = &SourceInfo{DeclineNote: decline.GetNote()}
 	event := e.endLocked(ent, StateDeclined, KindDeclined)
-	part, dir, src := takeResourcesLocked(ent)
+	part, dir, src, direct := takeResourcesLocked(ent)
 	e.mu.Unlock()
-	releaseResources(ent, part, dir, src)
+	releaseResources(ent, part, dir, src, direct)
 	e.enqueueEvent(event)
 	return nil
 }
@@ -671,11 +690,27 @@ func (e *Engine) AcceptFile(ctx context.Context, offerID string) (string, error)
 			return "", &Error{Code: "invalid_argument", Text: "cannot make the receive key: " + err.Error()}
 		}
 	}
+	var direct *directState
+	if offer.GetDelivery() == deliveryChannel {
+		directToken := make([]byte, 32)
+		if _, rndErr := rand.Read(directToken); rndErr != nil {
+			_ = part.Abort()
+			_ = dir.Close()
+			release()
+			return "", &Error{Code: "invalid_argument", Text: "cannot issue direct-copy token: " + rndErr.Error()}
+		}
+		if l, lerr := newDirectListener(); lerr == nil {
+			direct = &directState{listener: l, socketPath: l.path, token: directToken}
+		} else {
+			e.log.Warn("adapter: direct copy unavailable; using the sealed channel", "offer_id", offerID, "error", lerr)
+		}
+	}
 
 	e.mu.Lock()
 	if e.closed || ent.state != StateOffered {
 		state := ent.state
 		e.mu.Unlock()
+		closeDirectState(direct)
 		_ = part.Abort()
 		_ = dir.Close()
 		if state != StateOffered {
@@ -687,6 +722,7 @@ func (e *Engine) AcceptFile(ctx context.Context, offerID string) (string, error)
 	ent.part = part
 	ent.dir = dir
 	ent.privateKey = priv
+	ent.direct = direct
 	ent.acceptMsgID = randomUUID()
 	ent.deciding = false
 	msgID := ent.acceptMsgID
@@ -698,7 +734,11 @@ func (e *Engine) AcceptFile(ctx context.Context, offerID string) (string, error)
 	e.transitionLocked(ent, StateAccepted, 0)
 	e.mu.Unlock()
 
-	fm := &localpb.FileMessage{OfferId: offerID, Kind: &localpb.FileMessage_Accept{Accept: &localpb.FileAccept{Token: token, Key: pub}}}
+	var localDirect *localpb.LocalDirectCopy
+	if direct != nil {
+		localDirect = &localpb.LocalDirectCopy{SocketPath: direct.socketPath, Token: append([]byte(nil), direct.token...)}
+	}
+	fm := &localpb.FileMessage{OfferId: offerID, Kind: &localpb.FileMessage_Accept{Accept: &localpb.FileAccept{Token: token, Key: pub, LocalDirectCopy: localDirect}}}
 	err = e.sendFileMessage(ctx, peer, fm, msgID)
 
 	e.mu.Lock()
@@ -721,9 +761,9 @@ func (e *Engine) AcceptFile(ctx context.Context, offerID string) (string, error)
 	default:
 		ent.reason = "expired"
 		ev := e.endLocked(ent, StateExpired, KindExpired)
-		rp, rd, rs := takeResourcesLocked(ent)
+		rp, rd, rs, rdc := takeResourcesLocked(ent)
 		e.mu.Unlock()
-		releaseResources(ent, rp, rd, rs)
+		releaseResources(ent, rp, rd, rs, rdc)
 		e.enqueueEvent(ev)
 	}
 	return dirPath, nil
@@ -976,9 +1016,9 @@ func (e *Engine) senderFail(ent *entry, reason string) {
 	peer := ent.peer
 	offerID := ent.offerID
 	msgID := ent.resultMsgID
-	part, dir, src := takeResourcesLocked(ent)
+	part, dir, src, direct := takeResourcesLocked(ent)
 	e.mu.Unlock()
-	releaseResources(ent, part, dir, src)
+	releaseResources(ent, part, dir, src, direct)
 	e.enqueueEvent(ev)
 	e.sendResult(ent, peer, offerID, "failed", reason, 0, securityReason(reason), msgID)
 }
@@ -1024,10 +1064,11 @@ func (e *Engine) failContent(ent *entry, offerID, peer, reason string, held bool
 	}
 	if e.closed {
 		// Close leaves a publication's resources to this path.
-		part, dir, src := takeResourcesLocked(ent)
+		part, dir, src, direct := takeResourcesLocked(ent)
 		e.mu.Unlock()
 		if held {
 			ent.opMu.Unlock()
+			closeDirectState(direct)
 			if part != nil {
 				_ = part.Abort()
 			}
@@ -1035,7 +1076,7 @@ func (e *Engine) failContent(ent *entry, offerID, peer, reason string, held bool
 				_ = dir.Close()
 			}
 		} else {
-			releaseResources(ent, part, dir, src)
+			releaseResources(ent, part, dir, src, direct)
 		}
 		return nil
 	}
@@ -1044,10 +1085,11 @@ func (e *Engine) failContent(ent *entry, offerID, peer, reason string, held bool
 		ent.resultMsgID = randomUUID()
 	}
 	msgID := ent.resultMsgID
-	failPart, failDir, failSrc := takeResourcesLocked(ent)
+	failPart, failDir, failSrc, failDirect := takeResourcesLocked(ent)
 	e.mu.Unlock()
 	if held {
 		ent.opMu.Unlock()
+		closeDirectState(failDirect)
 		if failPart != nil {
 			_ = failPart.Abort()
 		}
@@ -1055,7 +1097,7 @@ func (e *Engine) failContent(ent *entry, offerID, peer, reason string, held bool
 			_ = failDir.Close()
 		}
 	} else {
-		releaseResources(ent, failPart, failDir, failSrc)
+		releaseResources(ent, failPart, failDir, failSrc, failDirect)
 	}
 	e.enqueueEvent(ev)
 	security := securityReason(reason)
@@ -1317,6 +1359,7 @@ func (e *Engine) handleResult(ev *localpb.Delivery) func() {
 	var part *Part
 	var dir *ReceiveDir
 	var src *Source
+	var direct *directState
 	var event *Event
 	var resend *localpb.FileMessage
 	var resendMsgID, resendPeer string
@@ -1332,24 +1375,24 @@ func (e *Engine) handleResult(ev *localpb.Delivery) func() {
 			resend, resendMsgID, resendPeer = ent.contentMsg, ent.contentMsgID, ent.peer
 		}
 		event = e.endLocked(ent, StateCompleted, KindCompleted)
-		part, dir, src = takeResourcesLocked(ent)
+		part, dir, src, direct = takeResourcesLocked(ent)
 	case "failed":
 		event = e.failLocked(ent, res.GetReason(), KindFailed)
-		part, dir, src = takeResourcesLocked(ent)
+		part, dir, src, direct = takeResourcesLocked(ent)
 	case "cancelled":
 		ent.reason = "cancelled"
 		event = e.endLocked(ent, StateCancelled, KindCancelled)
-		part, dir, src = takeResourcesLocked(ent)
+		part, dir, src, direct = takeResourcesLocked(ent)
 	case "expired":
 		ent.reason = "expired"
 		event = e.endLocked(ent, StateExpired, KindExpired)
-		part, dir, src = takeResourcesLocked(ent)
+		part, dir, src, direct = takeResourcesLocked(ent)
 	}
 	e.mu.Unlock()
 
 	// releaseResources waits for an in-flight write to finish, then frees the
 	// part file and the source, so a result and a write never race.
-	releaseResources(ent, part, dir, src)
+	releaseResources(ent, part, dir, src, direct)
 	e.enqueueEvent(event)
 	if resend != nil {
 		e.sendHookContent(resendPeer, resend, resendMsgID)
@@ -1432,13 +1475,13 @@ func (e *Engine) CancelTransfer(ctx context.Context, offerID string) error {
 	ent.resultMsgID = randomUUID()
 	msgID := ent.resultMsgID
 	ev := e.endLocked(ent, StateCancelled, KindCancelled)
-	part, dir, src := takeResourcesLocked(ent)
+	part, dir, src, direct := takeResourcesLocked(ent)
 	e.mu.Unlock()
 	if !incoming {
 		ent.sendMu.Unlock()
 	}
 
-	releaseResources(ent, part, dir, src)
+	releaseResources(ent, part, dir, src, direct)
 	e.enqueueEvent(ev)
 	if !sendResult {
 		return nil

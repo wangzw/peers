@@ -129,6 +129,17 @@ type entry struct {
 	offer *localpb.FileOffer
 	// source is the open outgoing file.
 	source *Source
+	// direct is the direct-copy state of an eligible same-Broker transfer.
+	direct *directState
+	// pathWon is the receiving side's direct-copy path choice: "" until one
+	// path claims the transfer, then "direct" or "sealed".
+	pathWon string
+	// directAcked is true on the sender once the receiver's direct handshake
+	// acknowledgement arrived.
+	directAcked bool
+	// acceptKey is the receiver's X25519 public key from a channel accept,
+	// kept until a direct-copy attempt falls back to the sealed path.
+	acceptKey []byte
 	// inline is the outgoing hashed buffer for an inline delivery.
 	inline []byte
 	// contentMsg is the inline content message this transfer sent, kept for the
@@ -514,12 +525,12 @@ func goid() uint64 {
 // under e.mu, then freed under ent.opMu so an in-flight write finishes first.
 func (e *Engine) cleanupEntry(ent *entry) {
 	e.mu.Lock()
-	part, dir, src, res := ent.part, ent.dir, ent.source, ent.reservation
+	part, dir, src, res, direct := ent.part, ent.dir, ent.source, ent.reservation, ent.direct
 	ent.part, ent.dir, ent.source, ent.reservation, ent.inline = nil, nil, nil, nil, nil
+	ent.direct, ent.acceptKey = nil, nil
 	e.mu.Unlock()
 
 	ent.opMu.Lock()
-	defer ent.opMu.Unlock()
 	if part != nil {
 		_ = part.Abort()
 	}
@@ -532,6 +543,8 @@ func (e *Engine) cleanupEntry(ent *entry) {
 	if src != nil {
 		_ = src.Close()
 	}
+	ent.opMu.Unlock()
+	closeDirectState(direct)
 }
 
 // Transfers returns the agent's transfers, newest first.

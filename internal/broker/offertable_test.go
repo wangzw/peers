@@ -1790,3 +1790,94 @@ func testAnswerSourceIsLocal(m *localpb.FileMessage, from offerDir) bool {
 	}
 	return false
 }
+
+// TestOfferTableLocalRateIgnoresBandwidth checks that a same-Broker entry's
+// total bound assumes 64 KiB/s and never reads files.bandwidth, while a peer
+// entry follows the lower rate.
+func TestOfferTableLocalRateIgnoresBandwidth(t *testing.T) {
+	f := newOfferTableFixture(t)
+	f.table.bandwidth = func() float64 { return 1 }
+	if got := f.table.transferRateFor(localOfferSide); got != 65536 {
+		t.Fatalf("local rate = %v, want 65536", got)
+	}
+	if got := f.table.transferRateFor(offerSide(testFingerprint)); got != 1 {
+		t.Fatalf("peer rate = %v, want 1", got)
+	}
+	id := "11111111-2222-4333-8444-555555555555"
+	out := f.localEntry(id, outgoing, offerTestA, offerTestB)
+	in := f.localEntry(id, incoming, offerTestB, offerTestA)
+	for _, e := range []*offerEntry{&out, &in} {
+		e.state = offerStateAccepted
+		e.acceptedAt = f.now
+		// Keep the progress bound far away so the total bound decides.
+		e.lastToReceiver = f.now.Add(24 * time.Hour)
+	}
+	if err := f.table.admitPair(out, in, f.now); err != nil {
+		t.Fatalf("admitPair: %v", err)
+	}
+	got := f.table.deadlineLocked(f.table.entries[out.key])
+	want := f.now.Add(saturatingAdd(durationForSize(forwardedBytes(out.size), 65536), 5*time.Minute))
+	if !got.Equal(want) {
+		t.Fatalf("local deadline = %v, want %v at 64 KiB/s regardless of files.bandwidth", got, want)
+	}
+	f.table.bandwidth = func() float64 { return 1 << 20 }
+	if got2 := f.table.deadlineLocked(f.table.entries[out.key]); !got2.Equal(want) {
+		t.Fatalf("local deadline after bandwidth change = %v, want %v", got2, want)
+	}
+}
+
+// TestOfferTableAcceptSetsDirectCopyState checks that an accepted local pair
+// with a LocalDirectCopy block records direct copy on both entries and accepts
+// source_changed from the receiving side.
+func TestOfferTableAcceptSetsDirectCopyState(t *testing.T) {
+	const id = "11111111-2222-4333-8444-555555555555"
+	accept := &localpb.FileMessage{OfferId: id, Kind: &localpb.FileMessage_Accept{Accept: &localpb.FileAccept{
+		Token: make([]byte, 32),
+		Key:   make([]byte, 32),
+		LocalDirectCopy: &localpb.LocalDirectCopy{
+			SocketPath: "/home/alice/dc.sock",
+			Token:      make([]byte, 32),
+		},
+	}}}
+	build := func(t *testing.T) (*offerTableFixture, offerEntry) {
+		f := newOfferTableFixture(t)
+		out := f.localEntry(id, outgoing, offerTestA, offerTestB)
+		in := f.localEntry(id, incoming, offerTestB, offerTestA)
+		for _, e := range []*offerEntry{&out, &in} {
+			e.delivery = "channel"
+			e.size = 1000
+		}
+		if err := f.table.admitPair(out, in, f.now); err != nil {
+			t.Fatalf("admitPair: %v", err)
+		}
+		return f, in
+	}
+
+	t.Run("with direct copy", func(t *testing.T) {
+		f, in := build(t)
+		if _, _, _, member := f.table.prepareAnswer(offerTestB, id, in.other, accept, true, "m1", f.now); member != "" {
+			t.Fatalf("accept failed: %s", member)
+		}
+		if out := f.table.entries[offerKey{side: localOfferSide, sender: string(offerTestA), offerID: id, dir: outgoing}]; out == nil || !out.directCopy {
+			t.Fatalf("outgoing entry directCopy = %+v, want true", out)
+		}
+		if e := f.table.entries[in.key]; e == nil || !e.directCopy {
+			t.Fatalf("incoming entry directCopy = %+v, want true", e)
+		}
+		result := &localpb.FileMessage{OfferId: id, Kind: &localpb.FileMessage_Result{Result: &localpb.FileResult{Outcome: "failed", Reason: "source_changed"}}}
+		if _, _, _, member := f.table.prepareAnswer(offerTestB, id, in.other, result, true, "m2", f.now); member != "" {
+			t.Fatalf("source_changed from the receiver refused: %s", member)
+		}
+	})
+	t.Run("without direct copy", func(t *testing.T) {
+		f, in := build(t)
+		plain := &localpb.FileMessage{OfferId: id, Kind: &localpb.FileMessage_Accept{Accept: &localpb.FileAccept{Token: make([]byte, 32), Key: make([]byte, 32)}}}
+		if _, _, _, member := f.table.prepareAnswer(offerTestB, id, in.other, plain, true, "m1", f.now); member != "" {
+			t.Fatalf("accept failed: %s", member)
+		}
+		result := &localpb.FileMessage{OfferId: id, Kind: &localpb.FileMessage_Result{Result: &localpb.FileResult{Outcome: "failed", Reason: "source_changed"}}}
+		if _, _, _, member := f.table.prepareAnswer(offerTestB, id, in.other, result, true, "m2", f.now); member != "kind" {
+			t.Fatalf("source_changed from the receiver member = %q, want kind", member)
+		}
+	})
+}

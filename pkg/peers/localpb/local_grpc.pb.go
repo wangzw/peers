@@ -19,26 +19,27 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	Local_Hello_FullMethodName            = "/internal.broker.localpb.Local/Hello"
-	Local_RegisterAgent_FullMethodName    = "/internal.broker.localpb.Local/RegisterAgent"
-	Local_Register_FullMethodName         = "/internal.broker.localpb.Local/Register"
-	Local_ListAgents_FullMethodName       = "/internal.broker.localpb.Local/ListAgents"
-	Local_Send_FullMethodName             = "/internal.broker.localpb.Local/Send"
-	Local_JoinTopic_FullMethodName        = "/internal.broker.localpb.Local/JoinTopic"
-	Local_LeaveTopic_FullMethodName       = "/internal.broker.localpb.Local/LeaveTopic"
-	Local_ListTopics_FullMethodName       = "/internal.broker.localpb.Local/ListTopics"
-	Local_ListBrokers_FullMethodName      = "/internal.broker.localpb.Local/ListBrokers"
-	Local_Connect_FullMethodName          = "/internal.broker.localpb.Local/Connect"
-	Local_Disconnect_FullMethodName       = "/internal.broker.localpb.Local/Disconnect"
-	Local_CreatePairingKey_FullMethodName = "/internal.broker.localpb.Local/CreatePairingKey"
-	Local_GetConfig_FullMethodName        = "/internal.broker.localpb.Local/GetConfig"
-	Local_SetConfig_FullMethodName        = "/internal.broker.localpb.Local/SetConfig"
-	Local_Status_FullMethodName           = "/internal.broker.localpb.Local/Status"
-	Local_UpdateStatus_FullMethodName     = "/internal.broker.localpb.Local/UpdateStatus"
-	Local_Audit_FullMethodName            = "/internal.broker.localpb.Local/Audit"
-	Local_Transfer_FullMethodName         = "/internal.broker.localpb.Local/Transfer"
-	Local_GetFilePolicy_FullMethodName    = "/internal.broker.localpb.Local/GetFilePolicy"
-	Local_ReportFileEvent_FullMethodName  = "/internal.broker.localpb.Local/ReportFileEvent"
+	Local_Hello_FullMethodName              = "/internal.broker.localpb.Local/Hello"
+	Local_RegisterAgent_FullMethodName      = "/internal.broker.localpb.Local/RegisterAgent"
+	Local_Register_FullMethodName           = "/internal.broker.localpb.Local/Register"
+	Local_ListAgents_FullMethodName         = "/internal.broker.localpb.Local/ListAgents"
+	Local_Send_FullMethodName               = "/internal.broker.localpb.Local/Send"
+	Local_JoinTopic_FullMethodName          = "/internal.broker.localpb.Local/JoinTopic"
+	Local_LeaveTopic_FullMethodName         = "/internal.broker.localpb.Local/LeaveTopic"
+	Local_ListTopics_FullMethodName         = "/internal.broker.localpb.Local/ListTopics"
+	Local_ListBrokers_FullMethodName        = "/internal.broker.localpb.Local/ListBrokers"
+	Local_Connect_FullMethodName            = "/internal.broker.localpb.Local/Connect"
+	Local_Disconnect_FullMethodName         = "/internal.broker.localpb.Local/Disconnect"
+	Local_CreatePairingKey_FullMethodName   = "/internal.broker.localpb.Local/CreatePairingKey"
+	Local_GetConfig_FullMethodName          = "/internal.broker.localpb.Local/GetConfig"
+	Local_SetConfig_FullMethodName          = "/internal.broker.localpb.Local/SetConfig"
+	Local_Status_FullMethodName             = "/internal.broker.localpb.Local/Status"
+	Local_UpdateStatus_FullMethodName       = "/internal.broker.localpb.Local/UpdateStatus"
+	Local_Audit_FullMethodName              = "/internal.broker.localpb.Local/Audit"
+	Local_Transfer_FullMethodName           = "/internal.broker.localpb.Local/Transfer"
+	Local_GetFilePolicy_FullMethodName      = "/internal.broker.localpb.Local/GetFilePolicy"
+	Local_ReportFileEvent_FullMethodName    = "/internal.broker.localpb.Local/ReportFileEvent"
+	Local_ReportFileProgress_FullMethodName = "/internal.broker.localpb.Local/ReportFileProgress"
 )
 
 // LocalClient is the client API for Local service.
@@ -69,6 +70,11 @@ type LocalClient interface {
 	GetFilePolicy(ctx context.Context, in *FilePolicyRequest, opts ...grpc.CallOption) (*FilePolicy, error)
 	// buf:lint:ignore RPC_REQUEST_STANDARD_NAME
 	ReportFileEvent(ctx context.Context, in *FileEventRequest, opts ...grpc.CallOption) (*FileEventResponse, error)
+	// ReportFileProgress records the verified offset of a direct copy the
+	// receiver is copying from the sender's descriptor. It answers empty while
+	// the offer is open and errors with the ended status of the Transfer stream
+	// when the offer was cancelled, expired or otherwise ended.
+	ReportFileProgress(ctx context.Context, in *ReportFileProgressRequest, opts ...grpc.CallOption) (*ReportFileProgressResponse, error)
 }
 
 type localClient struct {
@@ -297,6 +303,16 @@ func (c *localClient) ReportFileEvent(ctx context.Context, in *FileEventRequest,
 	return out, nil
 }
 
+func (c *localClient) ReportFileProgress(ctx context.Context, in *ReportFileProgressRequest, opts ...grpc.CallOption) (*ReportFileProgressResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ReportFileProgressResponse)
+	err := c.cc.Invoke(ctx, Local_ReportFileProgress_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // LocalServer is the server API for Local service.
 // All implementations must embed UnimplementedLocalServer
 // for forward compatibility.
@@ -325,6 +341,11 @@ type LocalServer interface {
 	GetFilePolicy(context.Context, *FilePolicyRequest) (*FilePolicy, error)
 	// buf:lint:ignore RPC_REQUEST_STANDARD_NAME
 	ReportFileEvent(context.Context, *FileEventRequest) (*FileEventResponse, error)
+	// ReportFileProgress records the verified offset of a direct copy the
+	// receiver is copying from the sender's descriptor. It answers empty while
+	// the offer is open and errors with the ended status of the Transfer stream
+	// when the offer was cancelled, expired or otherwise ended.
+	ReportFileProgress(context.Context, *ReportFileProgressRequest) (*ReportFileProgressResponse, error)
 	mustEmbedUnimplementedLocalServer()
 }
 
@@ -394,6 +415,9 @@ func (UnimplementedLocalServer) GetFilePolicy(context.Context, *FilePolicyReques
 }
 func (UnimplementedLocalServer) ReportFileEvent(context.Context, *FileEventRequest) (*FileEventResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ReportFileEvent not implemented")
+}
+func (UnimplementedLocalServer) ReportFileProgress(context.Context, *ReportFileProgressRequest) (*ReportFileProgressResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ReportFileProgress not implemented")
 }
 func (UnimplementedLocalServer) mustEmbedUnimplementedLocalServer() {}
 func (UnimplementedLocalServer) testEmbeddedByValue()               {}
@@ -736,6 +760,24 @@ func _Local_ReportFileEvent_Handler(srv interface{}, ctx context.Context, dec fu
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Local_ReportFileProgress_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReportFileProgressRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(LocalServer).ReportFileProgress(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Local_ReportFileProgress_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(LocalServer).ReportFileProgress(ctx, req.(*ReportFileProgressRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // Local_ServiceDesc is the grpc.ServiceDesc for Local service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -806,6 +848,10 @@ var Local_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ReportFileEvent",
 			Handler:    _Local_ReportFileEvent_Handler,
+		},
+		{
+			MethodName: "ReportFileProgress",
+			Handler:    _Local_ReportFileProgress_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

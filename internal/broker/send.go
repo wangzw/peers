@@ -400,6 +400,16 @@ func (d *delivery) sendLocal(ctx context.Context, caller agentView, addr parsedA
 // sendFileLocal hands a file message to a local target after its checks, its
 // offer table work and the local file quota.
 func (d *delivery) sendFileLocal(ctx context.Context, caller, target agentView, name string, file *localpb.FileMessage, msgID string, deadline time.Time) error {
+	if accept := file.GetAccept(); accept != nil && accept.GetLocalDirectCopy() != nil {
+		if caller.UID != target.UID {
+			// Direct copy is local-only: an ineligible accept leaves without the
+			// block, before any validation, audit or hand-off sees it.
+			accept.LocalDirectCopy = nil
+		} else if member := directCopyCheck(accept.GetLocalDirectCopy()); member != "" {
+			d.auditFileRefused(&caller, nil, nil, file.GetOfferId(), member)
+			return notSent(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "file message has an invalid %s", member)
+		}
+	}
 	if ok, retryAfter := d.inbound.takeLocal(caller.ID, target.ID); !ok {
 		secs := inboundRetrySeconds(retryAfter)
 		unit := "seconds"

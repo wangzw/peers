@@ -17,6 +17,12 @@ func (d *delivery) sendToPeer(ctx context.Context, r peerSend) (err error) {
 	ctx, cancel := context.WithDeadline(ctx, r.Budget.Deadline)
 	defer cancel()
 
+	// Direct copy is local-only: an accept leaving this Broker never carries the
+	// block, before any validation, audit, offer-table change or encoding sees it.
+	if accept := r.File.GetAccept(); accept != nil && accept.GetLocalDirectCopy() != nil {
+		accept.LocalDirectCopy = nil
+	}
+
 	// A file offer is admitted once the target is resolved, and an answer moves
 	// its entry at the start of the hand-off. A definite failure aborts the
 	// change; delivery_unknown keeps it, so a resend goes out again. A finished

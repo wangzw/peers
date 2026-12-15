@@ -260,3 +260,31 @@ func TestKindCheck(t *testing.T) {
 		})
 	}
 }
+
+func TestDirectCopyCheck(t *testing.T) {
+	valid := &localpb.LocalDirectCopy{SocketPath: "/home/alice/dc.sock", Token: make([]byte, 32)}
+	if got := directCopyCheck(nil); got != "" {
+		t.Errorf("nil block = %q, want valid", got)
+	}
+	if got := directCopyCheck(valid); got != "" {
+		t.Errorf("valid block = %q, want valid", got)
+	}
+	cases := []struct {
+		name string
+		dc   *localpb.LocalDirectCopy
+		want string
+	}{
+		{"short token", &localpb.LocalDirectCopy{SocketPath: valid.SocketPath, Token: make([]byte, 31)}, "local_direct_copy.token"},
+		{"empty path", &localpb.LocalDirectCopy{SocketPath: "", Token: valid.Token}, "local_direct_copy.socket_path"},
+		{"relative path", &localpb.LocalDirectCopy{SocketPath: "dc.sock", Token: valid.Token}, "local_direct_copy.socket_path"},
+		{"path with NUL", &localpb.LocalDirectCopy{SocketPath: "/home/a\x00b", Token: valid.Token}, "local_direct_copy.socket_path"},
+		{"long path", &localpb.LocalDirectCopy{SocketPath: "/" + strings.Repeat("a", 104), Token: valid.Token}, "local_direct_copy.socket_path"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := directCopyCheck(tc.dc); got != tc.want {
+				t.Fatalf("directCopyCheck = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

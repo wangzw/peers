@@ -1073,3 +1073,68 @@ func TestSendFileAcceptPeerBusyIsDeliveryUnknown(t *testing.T) {
 		t.Fatalf("the peer received %d requests, want 1", *calls)
 	}
 }
+
+// TestSendPeerStripsLocalDirectCopy checks that an accept leaving this Broker
+// drops the local-only direct-copy block before encoding and leaves the offer
+// entry without direct-copy state.
+func TestSendPeerStripsLocalDirectCopy(t *testing.T) {
+	f := newSendPeerFixture(t, pairing.RoleDialer)
+	f.net.setUp(f.self, f.peer, true)
+	caller := f.caller("api-worker", "1a2b3c")
+	f.share(caller.ID, "t1")
+	f.member(remoteMember{Name: "frontend", Ref: "abc123"}, "t1")
+	const id = "11111111-2222-4333-8444-555555555555"
+	offers := newOfferTable(
+		func() time.Time { return time.Now() },
+		func() time.Duration { return 5 * time.Minute },
+		func() time.Duration { return 30 * time.Minute },
+		slog.Default(),
+		func(offerSide) string { return "direct" },
+	)
+	f.delivery.deps.Offers = offers
+	now := time.Now()
+	other := FormatUniqueFull("frontend", "abc123", [32]byte(f.peer))
+	if err := offers.admit(offerEntry{
+		key:          offerKey{side: offerSide(f.peer.String()), sender: "frontend\x00sender", offerID: id, dir: incoming},
+		local:        AgentID(caller.ID),
+		localAddress: "api-worker [1a2b3c]",
+		accountKey:   1,
+		other:        other,
+		delivery:     "channel",
+		size:         1000,
+		state:        offerStateOffered,
+		offeredAt:    now,
+		offersUntil:  now.Add(time.Hour),
+	}, now); err != nil {
+		t.Fatalf("admit: %v", err)
+	}
+	var got deliverRequest
+	f.handle(deliveredAnswer(t, &got))
+	addr, ok := parseTarget("frontend@hostB")
+	if !ok {
+		t.Fatal("parseTarget rejected the target address")
+	}
+	accept := channelAcceptWithDirect(id, validDirectCopyBlock(0x66))
+	now = time.Now()
+	err := f.delivery.sendToPeer(context.Background(), peerSend{
+		Caller:    caller,
+		Peer:      f.peer,
+		Addr:      addr,
+		MessageID: sendPeerMsgID,
+		File:      accept,
+		Budget:    sendBudget{Start: now, Deadline: now.Add(time.Second)},
+	})
+	if err != nil {
+		t.Fatalf("sendToPeer: %v", err)
+	}
+	if got.File == nil || got.File.GetAccept() == nil {
+		t.Fatalf("delivered file = %v, want an accept", got.File)
+	}
+	if dc := got.File.GetAccept().GetLocalDirectCopy(); dc != nil {
+		t.Fatalf("the peer's accept carried direct-copy block %v", dc)
+	}
+	entry, ok := offers.entryFor(AgentID(caller.ID), id)
+	if !ok || entry.state != offerStateAccepted || entry.directCopy {
+		t.Fatalf("entry after accept = %+v %v, want accepted without direct copy", entry, ok)
+	}
+}

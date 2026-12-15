@@ -80,6 +80,13 @@ type offerEntry struct {
 	// reported marks the adapter report kinds the Broker accepted for this
 	// offer, so each kind is recorded at most once.
 	reported map[string]bool
+	// directCopy records that the receiver asked for a direct copy and both
+	// parties were eligible on this Broker, so the transfer may report
+	// source_changed from the receiving side and verified progress.
+	directCopy bool
+	// directVerified is the highest verified offset a direct-copy receiver
+	// reported to the Broker.
+	directVerified uint64
 }
 
 const (
@@ -237,6 +244,10 @@ type offerTombstone struct {
 	messageID  string
 	answerKind string
 	expires    time.Time
+	directCopy bool
+	// end carries how the entry ended, so a late progress report returns the
+	// ended status of a direct-copy offer that is already gone from the table.
+	end *transferEnd
 }
 
 // offerSettings reads the file settings the table uses.
@@ -567,6 +578,7 @@ func (t *offerTable) prepareAnswer(local AgentID, offerID, other string, m *loca
 			entry.state = offerStateAccepted
 			entry.acceptedAt = now
 			entry.lastToReceiver = now
+			entry.directCopy = k.Accept.GetLocalDirectCopy() != nil
 			t.mirrorAcceptedLocked(entry, now)
 		case *localpb.FileMessage_Decline:
 			pre = snapshotEntry(entry)
@@ -729,6 +741,9 @@ func validateAnswerLocked(m *localpb.FileMessage, entry *offerEntry, expiring bo
 	case *localpb.FileMessage_Accept:
 		if entry.state != offerStateOffered || expiring {
 			return "offer"
+		}
+		if kind.Accept.GetLocalDirectCopy() != nil && entry.delivery != "channel" {
+			return "local_direct_copy"
 		}
 		if entry.delivery == "channel" {
 			if len(kind.Accept.GetKey()) != 32 {
@@ -1012,6 +1027,51 @@ func (t *offerTable) setProgress(keys []offerKey, at time.Time) {
 	}
 }
 
+// reportProgress records a direct-copy receiver's verified offset for the
+// accepted incoming entry of local and its local pair, extending both progress
+// clocks, and returns the ended status when the offer already ended. An offer
+// that is not an accepted direct-copy incoming entry is refused.
+func (t *offerTable) reportProgress(local AgentID, offerID string, verified uint64, now time.Time) error {
+	t.mu.Lock()
+	var finished []finishedTransfer
+	t.expireLocked(now, &finished)
+	var err error
+	rec, ok := t.heldByLocalLocked(local, offerID)
+	switch {
+	case ok && rec.entry != nil:
+		entry := rec.entry
+		switch {
+		case entry.key.side != localOfferSide || entry.key.dir != incoming || !entry.directCopy:
+			err = toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_REFUSED,
+				"offer %s is not a direct-copy offer for this agent", offerID))
+		case entry.state != offerStateAccepted:
+			err = toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_REFUSED,
+				"offer %s is not accepted", offerID))
+		case verified > entry.size:
+			err = toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT,
+				"verified offset %d is beyond the offer size", verified))
+		case verified < entry.directVerified:
+			err = toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT,
+				"verified offset %d is below the reported offset", verified))
+		default:
+			entry.directVerified = verified
+			t.extendProgressLocked(entry, now)
+			if paired := t.pairedLocalLocked(entry); paired != nil {
+				t.extendProgressLocked(paired, now)
+			}
+		}
+	case ok && rec.tomb != nil && rec.tomb.key.side == localOfferSide && rec.tomb.key.dir == incoming &&
+		rec.tomb.directCopy && rec.tomb.end != nil:
+		err = rec.tomb.end.status()
+	default:
+		err = toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_REFUSED,
+			"no direct-copy offer %s for this agent", offerID))
+	}
+	t.mu.Unlock()
+	t.logAll(finished)
+	return err
+}
+
 // extendProgressLocked moves entry's progress clock forward to at, never back.
 func (t *offerTable) extendProgressLocked(entry *offerEntry, at time.Time) {
 	if entry.lastToReceiver.Before(at) {
@@ -1082,7 +1142,7 @@ func (t *offerTable) deadlineLocked(entry *offerEntry) time.Time {
 	if entry.state == offerStateOffered {
 		return entry.offersUntil.Add(offerExpiryGrace)
 	}
-	total := entry.acceptedAt.Add(saturatingAdd(durationForSize(forwardedBytes(entry.size), t.transferRate()), t.resumeWindow()))
+	total := entry.acceptedAt.Add(saturatingAdd(durationForSize(forwardedBytes(entry.size), t.transferRateFor(entry.key.side)), t.resumeWindow()))
 	progress := entry.lastToReceiver.Add(t.resumeWindow())
 	if progress.Before(total) {
 		return progress
@@ -1114,8 +1174,19 @@ func forwardedBytes(size uint64) uint64 {
 	return dataBytes + control
 }
 
+// transferRateFor returns the rate an accepted entry's total bound assumes:
+// 64 KiB per second for a transfer between two agents of this Broker, which
+// files.bandwidth never limits, and otherwise the lower of 64 KiB per second
+// and files.bandwidth.
+func (t *offerTable) transferRateFor(side offerSide) float64 {
+	if side == localOfferSide {
+		return float64(fileToReceiverMin)
+	}
+	return t.transferRate()
+}
+
 // transferRate returns the lower of 64 KiB per second and files.bandwidth, the
-// rate an accepted entry's derived duration assumes.
+// rate an accepted peer entry's derived duration assumes.
 func (t *offerTable) transferRate() float64 {
 	rate := float64(65536)
 	if t.bandwidth != nil {
@@ -1174,6 +1245,7 @@ func (t *offerTable) mirrorAcceptedLocked(entry *offerEntry, now time.Time) {
 	paired.lastToReceiver = now
 	paired.answerMsgID = entry.answerMsgID
 	paired.answerKind = entry.answerKind
+	paired.directCopy = entry.directCopy
 }
 
 // endLocked ends entry with a tombstone, ends the paired entry of a local
@@ -1263,6 +1335,8 @@ func (t *offerTable) addTombstoneLocked(entry *offerEntry, now time.Time) {
 		messageID:  messageID,
 		answerKind: answerKind,
 		expires:    now.Add(retention()),
+		directCopy: entry.directCopy,
+		end:        entry.end,
 	}
 	t.tombstones[tomb.key] = tomb
 	t.tombOrder = append(t.tombOrder, tomb)
@@ -1526,7 +1600,10 @@ func kindSideCheck(m *localpb.FileMessage, entry offerEntry, sourceIsLocal bool)
 		case "failed":
 			switch kind.Result.GetReason() {
 			case "source_changed":
-				return senderIsOffering
+				// A direct-copy receiver reports source_changed from its own
+				// reads of the sender's descriptor; the Broker records no
+				// security event for it.
+				return senderIsOffering || entry.directCopy
 			case "token_rejected", "size_mismatch", "checksum_mismatch", "write_failed", "no_space":
 				return !senderIsOffering
 			default:

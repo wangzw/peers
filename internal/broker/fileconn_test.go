@@ -794,52 +794,23 @@ func TestFileSpliceLocalStreams(t *testing.T) {
 	}
 }
 
-// TestFileSpliceReceivingDirectionBandwidth checks that the content direction
-// is charged before a record is written onward.
-func TestFileSpliceReceivingDirectionBandwidth(t *testing.T) {
+// TestFileSpliceReceivingDirectionNotMetered checks that a same-Broker splice
+// forwards records with no files.bandwidth wait, even at one byte per second.
+func TestFileSpliceReceivingDirectionNotMetered(t *testing.T) {
 	tb := newTransferBroker(t)
-	tb.cfg.setValue("files.bandwidth", config.Value{Kind: config.KindInt, Int: 1 << 20})
-	a := registerAgentAs(t, tb, nil, "alice")
-	b := registerAgentAs(t, tb, nil, "bob")
-	admitLocalPair(t, tb.b, a.id, b.id, a.uniqueAddress, b.uniqueAddress, transferTestOffer)
-
-	aStream := sendTransferUp(t, tb.client, transferOpen(string(a.id), transferTestOffer, b.uniqueAddress))
-	bStream := sendTransferUp(t, tb.client, transferOpen(string(b.id), transferTestOffer, a.uniqueAddress))
-	recvTransferOpened(t, aStream)
-	recvTransferOpened(t, bStream)
-
-	// Sixteen one-byte records cost sixteen 64 KiB charges, one second's worth
-	// of the 1 MiB/s bucket.
-	for i := 0; i < 16; i++ {
+	tb.cfg.setValue("files.bandwidth", config.Value{Kind: config.KindInt, Int: 1})
+	_, _, aStream, bStream := openLocalSplice(t, tb, transferTestOffer)
+	const records = 32
+	for i := 0; i < records; i++ {
 		if err := aStream.Send(transferRecord([]byte{byte(i)})); err != nil {
 			t.Fatalf("send record %d: %v", i, err)
 		}
 	}
-	for i := 0; i < 16; i++ {
-		if got := recvTransferRecord(t, bStream); got[0] != byte(i) {
+	for i := 0; i < records; i++ {
+		got := recvTransferRecord(t, bStream)
+		if len(got) != 1 || got[0] != byte(i) {
 			t.Fatalf("record %d = %v", i, got)
 		}
-	}
-	if err := aStream.Send(transferRecord([]byte{16})); err != nil {
-		t.Fatalf("send the seventeenth record: %v", err)
-	}
-	next := startRecv(bStream)
-	select {
-	case got := <-next:
-		t.Fatalf("the seventeenth record arrived early: %v", got)
-	case <-time.After(20 * time.Millisecond):
-	}
-	tb.clock.Advance(62500 * time.Microsecond)
-	select {
-	case got := <-next:
-		if got.err != nil {
-			t.Fatalf("Recv: %v", got.err)
-		}
-		if len(got.rec) != 1 || got.rec[0] != 16 {
-			t.Fatalf("record = %v, want 16", got.rec)
-		}
-	case <-time.After(eventTimeout):
-		t.Fatal("the seventeenth record did not arrive after the wait")
 	}
 }
 
@@ -1162,38 +1133,29 @@ func assertStreamsEndGRPC(t *testing.T, first, second localpb.Local_TransferClie
 	}
 }
 
-// TestFileSpliceBandwidthWaitIsActivity checks that a record waiting for
-// bandwidth tokens counts as activity: at a low bandwidth with the default resume
-// window the progress bound does not run during the wait, so a transfer with
-// several records completes on the injected clock inside its total bound.
-func TestFileSpliceBandwidthWaitIsActivity(t *testing.T) {
+// TestFileSpliceLowBandwidthNoWait checks that at files.bandwidth 1 a
+// same-Broker splice forwards every record at once, with no token wait.
+func TestFileSpliceLowBandwidthNoWait(t *testing.T) {
 	tb := newTransferBroker(t)
 	tb.cfg.setValue("files.bandwidth", config.Value{Kind: config.KindInt, Int: 1})
+	_, _, aStream, bStream := openLocalSpliceSize(t, tb, transferTestOffer, 8*fileToReceiverMin)
 	const records = 3
-	// The total bound leaves room for all three 64 KiB charges.
-	a, _, aStream, bStream := openLocalSpliceSize(t, tb, transferTestOffer, 8*fileToReceiverMin)
-	key := offerKey{side: localOfferSide, sender: string(a.id), offerID: transferTestOffer, dir: outgoing}
 	for i := 0; i < records; i++ {
 		if err := aStream.Send(transferRecord([]byte{byte(i)})); err != nil {
 			t.Fatalf("send %d: %v", i, err)
 		}
 	}
-	// advanceOneRecord steps the clock only while the record is in its token wait,
-	// so neither the idle limit nor the progress bound runs between records.
 	for i := 0; i < records; i++ {
-		got, endErr := advanceOneRecord(t, tb, key, bStream)
-		if endErr != nil {
-			t.Fatalf("record %d ended under the total bound: %v", i, endErr)
-		}
+		got := recvTransferRecord(t, bStream)
 		if len(got) != 1 || got[0] != byte(i) {
 			t.Fatalf("record %d = %v, want %d", i, got, i)
 		}
 	}
 }
 
-// TestFileSpliceFilesBandwidthHotReload checks that a changed files.bandwidth
-// applies to the next charge of a running transfer.
-func TestFileSpliceFilesBandwidthHotReload(t *testing.T) {
+// TestFileSpliceIgnoresFilesBandwidthHotReload checks that changing
+// files.bandwidth does not throttle a same-Broker splice.
+func TestFileSpliceIgnoresFilesBandwidthHotReload(t *testing.T) {
 	tb := newTransferBroker(t)
 	tb.cfg.setValue("files.bandwidth", config.Value{Kind: config.KindInt, Int: 1 << 20})
 	_, _, aStream, bStream := openLocalSplice(t, tb, transferTestOffer)
@@ -1206,36 +1168,20 @@ func TestFileSpliceFilesBandwidthHotReload(t *testing.T) {
 	for i := 0; i < 16; i++ {
 		recvTransferRecord(t, bStream)
 	}
-	// Raise the rate before the next charge; 64 KiB then waits 31.25 ms.
-	tb.cfg.setValue("files.bandwidth", config.Value{Kind: config.KindInt, Int: 2 << 20})
+	tb.cfg.setValue("files.bandwidth", config.Value{Kind: config.KindInt, Int: 1})
 	if err := aStream.Send(transferRecord([]byte{16})); err != nil {
 		t.Fatalf("send the seventeenth record: %v", err)
 	}
-	next := startRecv(bStream)
-	select {
-	case got := <-next:
-		t.Fatalf("the record arrived before its wait: %v", got)
-	case <-time.After(20 * time.Millisecond):
-	}
-	tb.clock.Advance(31250 * time.Microsecond)
-	select {
-	case got := <-next:
-		if got.err != nil {
-			t.Fatalf("Recv: %v", got.err)
-		}
-		if len(got.rec) != 1 || got.rec[0] != 16 {
-			t.Fatalf("record = %v, want 16", got.rec)
-		}
-	case <-time.After(eventTimeout):
-		t.Fatal("the record did not arrive after the new rate's wait")
+	if got := recvTransferRecord(t, bStream); len(got) != 1 || got[0] != 16 {
+		t.Fatalf("record = %v, want 16", got)
 	}
 }
 
-// TestFileSpliceTwoTransfersKeepSeparateBuckets checks that two transfers do
-// not share a bandwidth bucket.
-func TestFileSpliceTwoTransfersKeepSeparateBuckets(t *testing.T) {
+// TestFileSpliceTwoTransfersBothUnmetered checks that two same-Broker
+// transfers both pass records at files.bandwidth 1 with no bucket to wait on.
+func TestFileSpliceTwoTransfersBothUnmetered(t *testing.T) {
 	tb := newTransferBroker(t)
-	tb.cfg.setValue("files.bandwidth", config.Value{Kind: config.KindInt, Int: 1 << 20})
+	tb.cfg.setValue("files.bandwidth", config.Value{Kind: config.KindInt, Int: 1})
 	a := registerAgentAs(t, tb, nil, "alice")
 	b := registerAgentAs(t, tb, nil, "bob")
 	offerOne := "11111111-2222-4333-8444-555555555571"
@@ -1252,43 +1198,21 @@ func TestFileSpliceTwoTransfersKeepSeparateBuckets(t *testing.T) {
 	recvTransferOpened(t, twoA)
 	recvTransferOpened(t, twoB)
 
-	for i := 0; i < 16; i++ {
+	for i := 0; i < 17; i++ {
 		if err := oneA.Send(transferRecord([]byte{byte(i)})); err != nil {
 			t.Fatalf("send %d: %v", i, err)
 		}
 	}
-	for i := 0; i < 16; i++ {
-		recvTransferRecord(t, oneB)
-	}
-	if err := oneA.Send(transferRecord([]byte{99})); err != nil {
-		t.Fatalf("send the seventeenth record: %v", err)
-	}
 	if err := twoA.Send(transferRecord([]byte{42})); err != nil {
 		t.Fatalf("send on the second transfer: %v", err)
 	}
-	oneNext := startRecv(oneB)
-	twoNext := startRecv(twoB)
-	select {
-	case got := <-twoNext:
-		if got.err != nil || len(got.rec) != 1 || got.rec[0] != 42 {
-			t.Fatalf("second transfer = %v, want 42", got)
+	for i := 0; i < 17; i++ {
+		if got := recvTransferRecord(t, oneB); len(got) != 1 || got[0] != byte(i) {
+			t.Fatalf("first transfer record %d = %v, want %d", i, got, i)
 		}
-	case <-time.After(eventTimeout):
-		t.Fatal("the second transfer waited on the first transfer's bucket")
 	}
-	select {
-	case got := <-oneNext:
-		t.Fatalf("the exhausted transfer passed a record before its wait: %v", got)
-	case <-time.After(20 * time.Millisecond):
-	}
-	tb.clock.Advance(62500 * time.Microsecond)
-	select {
-	case got := <-oneNext:
-		if got.err != nil || len(got.rec) != 1 || got.rec[0] != 99 {
-			t.Fatalf("first transfer = %v, want 99", got)
-		}
-	case <-time.After(eventTimeout):
-		t.Fatal("the first transfer did not resume")
+	if got := recvTransferRecord(t, twoB); len(got) != 1 || got[0] != 42 {
+		t.Fatalf("second transfer = %v, want 42", got)
 	}
 }
 
@@ -1310,13 +1234,11 @@ func TestFilePeerDirectionsMeterContent(t *testing.T) {
 	}
 }
 
-// TestFileLocalDirectionsMeterContent checks that a local splice's content
-// direction takes the receiver meter.
-func TestFileLocalDirectionsMeterContent(t *testing.T) {
-	toReceiver := newFileMeter(func() float64 { return 1 }, 1)
-	toSender := newFileMeter(func() float64 { return 1 }, 1)
-	dirs := localFileDirections(nil, nil, toReceiver, toSender, offerKey{}, nil, nil)
-	if len(dirs) != 2 || !dirs[0].towardReceiver || dirs[0].meter != toReceiver || dirs[1].towardReceiver || dirs[1].meter != toSender {
+// TestFileLocalDirectionsNoMeter checks that a local splice's directions take
+// no meter, since same-Broker transfers have no files.bandwidth limit.
+func TestFileLocalDirectionsNoMeter(t *testing.T) {
+	dirs := localFileDirections(nil, nil, offerKey{}, nil, nil)
+	if len(dirs) != 2 || !dirs[0].towardReceiver || dirs[0].meter != nil || dirs[1].towardReceiver || dirs[1].meter != nil {
 		t.Fatalf("local directions = %+v", dirs)
 	}
 }
@@ -1698,55 +1620,23 @@ func TestFileCopyExpiredRecordNotForwarded(t *testing.T) {
 	}
 }
 
-// TestFileSpliceSingleRecordCompletesAtBandwidthOne checks that at files.bandwidth
-// 1 with the default resume window and a single-record file, the total bound
-// covers the meter's minimum charge for each of the Start, data and End records,
-// so the transfer completes on the injected clock.
-func TestFileSpliceSingleRecordCompletesAtBandwidthOne(t *testing.T) {
+// TestFileSpliceCompletesAtBandwidthOne checks that a same-Broker transfer
+// completes at files.bandwidth 1 without a token wait.
+func TestFileSpliceCompletesAtBandwidthOne(t *testing.T) {
 	tb := newTransferBroker(t)
 	tb.cfg.setValue("files.bandwidth", config.Value{Kind: config.KindInt, Int: 1})
-	a, _, aStream, bStream := openLocalSpliceSize(t, tb, transferTestOffer, 1)
-	key := offerKey{side: localOfferSide, sender: string(a.id), offerID: transferTestOffer, dir: outgoing}
+	_, _, aStream, bStream := openLocalSpliceSize(t, tb, transferTestOffer, 1)
 	for i := 0; i < 3; i++ {
 		if err := aStream.Send(transferRecord([]byte{byte(i + 1)})); err != nil {
 			t.Fatalf("send %d: %v", i, err)
 		}
 	}
 	for i := 0; i < 3; i++ {
-		rec, endErr := advanceOneRecord(t, tb, key, bStream)
-		if endErr != nil {
-			t.Fatalf("record %d ended early: %v", i, endErr)
-		}
+		rec := recvTransferRecord(t, bStream)
 		if len(rec) != 1 {
 			t.Fatalf("record %d = %v, want one byte", i, rec)
 		}
 	}
-}
-
-// advanceOneRecord advances the fake clock until the next record arrives or the
-// stream ends. Before each step it waits for the copy to be in a token wait, so at
-// files.bandwidth 1, where a wait outlasts the idle limit, the idle and expiry
-// timers stay suspended. The step is far below the resume-window margin, so a
-// record's token wait and the entry's expiry fall in separate advances and the
-// copy forwards the record before the expiry can win the wait's select.
-func advanceOneRecord(t *testing.T, tb *testBroker, key offerKey, stream localpb.Local_TransferClient) ([]byte, error) {
-	t.Helper()
-	next := startRecv(stream)
-	deadline := time.Now().Add(eventTimeout)
-	for time.Now().Before(deadline) {
-		if rec, ok := pollRecord(next); ok {
-			return rec.rec, rec.err
-		}
-		if waitArmedWithin(tb, key, 100*time.Millisecond) {
-			tb.clock.Advance(100 * time.Second)
-			continue
-		}
-		// The copy is not waiting: it forwarded the last record or is about to
-		// re-arm, so give a forward time to arrive before polling again.
-		time.Sleep(2 * time.Millisecond)
-	}
-	t.Fatal("the stream neither carried a record nor ended")
-	return nil, nil
 }
 
 // waitArmedWithin reports whether the entry's progress clock comes to lie after
@@ -2177,7 +2067,6 @@ func TestFileSpliceResumeCompletesAtLowBandwidth(t *testing.T) {
 	tb := newTransferBroker(t)
 	tb.cfg.setValue("files.bandwidth", config.Value{Kind: config.KindInt, Int: 1})
 	a, b, aStream, bStream := openLocalSpliceSize(t, tb, transferTestOffer, 64<<10)
-	key := offerKey{side: localOfferSide, sender: string(a.id), offerID: transferTestOffer, dir: outgoing}
 	record := make([]byte, 64<<10)
 	forward := func() {
 		t.Helper()
@@ -2185,8 +2074,8 @@ func TestFileSpliceResumeCompletesAtLowBandwidth(t *testing.T) {
 			if err := aStream.Send(transferRecord(record)); err != nil {
 				t.Fatalf("send %d: %v", i, err)
 			}
-			if _, endErr := advanceOneRecord(t, tb, key, bStream); endErr != nil {
-				t.Fatalf("record %d ended under the total bound: %v", i, endErr)
+			if got := recvTransferRecord(t, bStream); len(got) != len(record) {
+				t.Fatalf("record %d = %d bytes, want %d", i, len(got), len(record))
 			}
 		}
 	}
@@ -2253,5 +2142,49 @@ func TestFileCopyDoneAfterEndJudgedAtArrival(t *testing.T) {
 		}
 	case <-time.After(eventTimeout):
 		t.Fatal("a Done past the deadline was not judged at its arrival")
+	}
+}
+
+// TestFileSpliceOpenedStreamCanceledWithoutPartner checks that a local Transfer
+// stream opened and canceled before its partner arrives ends connection_lost
+// and leaves the joined registry empty.
+func TestFileSpliceOpenedStreamCanceledWithoutPartner(t *testing.T) {
+	tb := newTransferBroker(t)
+	a := registerAgentAs(t, tb, nil, "alice")
+	b := registerAgentAs(t, tb, nil, "bob")
+	admitLocalPair(t, tb.b, a.id, b.id, a.uniqueAddress, b.uniqueAddress, transferTestOffer)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stream, err := tb.client.Transfer(ctx)
+	if err != nil {
+		t.Fatalf("Transfer: %v", err)
+	}
+	if err := stream.Send(transferOpen(string(a.id), transferTestOffer, b.uniqueAddress)); err != nil {
+		t.Fatalf("send open: %v", err)
+	}
+	deadline := time.Now().Add(eventTimeout)
+	for {
+		if _, _, locals := tb.b.offers.transfers.sizes(); locals == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the local stream did not register")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	if _, err = stream.Recv(); err == nil {
+		t.Fatal("the canceled stream carried a message, want an end")
+	}
+	deadline = time.Now().Add(eventTimeout)
+	for {
+		if _, _, locals := tb.b.offers.transfers.sizes(); locals == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the canceled stream stayed in the joined registry")
+		}
+		time.Sleep(time.Millisecond)
 	}
 }

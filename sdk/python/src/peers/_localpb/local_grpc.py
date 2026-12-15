@@ -96,6 +96,10 @@ class LocalBase(abc.ABC):
     async def ReportFileEvent(self, stream: 'grpclib.server.Stream[local_pb2.FileEventRequest, local_pb2.FileEventResponse]') -> None:
         pass
 
+    @abc.abstractmethod
+    async def ReportFileProgress(self, stream: 'grpclib.server.Stream[local_pb2.ReportFileProgressRequest, local_pb2.ReportFileProgressResponse]') -> None:
+        pass
+
     def __mapping__(self) -> typing.Dict[str, grpclib.const.Handler]:
         return {
             '/internal.broker.localpb.Local/Hello': grpclib.const.Handler(
@@ -217,6 +221,12 @@ class LocalBase(abc.ABC):
                 grpclib.const.Cardinality.UNARY_UNARY,
                 local_pb2.FileEventRequest,
                 local_pb2.FileEventResponse,
+            ),
+            '/internal.broker.localpb.Local/ReportFileProgress': grpclib.const.Handler(
+                self.ReportFileProgress,
+                grpclib.const.Cardinality.UNARY_UNARY,
+                local_pb2.ReportFileProgressRequest,
+                local_pb2.ReportFileProgressResponse,
             ),
         }
 
@@ -343,4 +353,10 @@ class LocalStub:
             '/internal.broker.localpb.Local/ReportFileEvent',
             local_pb2.FileEventRequest,
             local_pb2.FileEventResponse,
+        )
+        self.ReportFileProgress = grpclib.client.UnaryUnaryMethod(
+            channel,
+            '/internal.broker.localpb.Local/ReportFileProgress',
+            local_pb2.ReportFileProgressRequest,
+            local_pb2.ReportFileProgressResponse,
         )

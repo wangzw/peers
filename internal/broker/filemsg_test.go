@@ -453,3 +453,31 @@ func TestFileMsgOmitsEmptyOptionalMembers(t *testing.T) {
 		t.Fatalf("an empty offer note was encoded")
 	}
 }
+
+// TestFileMsgLocalDirectCopyNotOnLink checks that the local-only direct-copy
+// block of an accept is never encoded in the link's A2A body.
+func TestFileMsgLocalDirectCopyNotOnLink(t *testing.T) {
+	offerID := "11111111-2222-4333-8444-555555555555"
+	accept := &localpb.FileMessage{OfferId: offerID, Kind: &localpb.FileMessage_Accept{Accept: &localpb.FileAccept{
+		Token: bytes.Repeat([]byte{0x22}, 32),
+		Key:   bytes.Repeat([]byte{0x33}, 32),
+		LocalDirectCopy: &localpb.LocalDirectCopy{
+			SocketPath: "/home/alice/dc.sock",
+			Token:      bytes.Repeat([]byte{0x44}, 32),
+		},
+	}}}
+	parts, err := encodeFileParts(accept, strings.Repeat("ab", 32))
+	if err != nil {
+		t.Fatalf("encodeFileParts: %v", err)
+	}
+	if _, ok := parts[0].GetData().GetStructValue().GetFields()["local_direct_copy"]; ok {
+		t.Fatal("the encoded accept carries local_direct_copy on the link")
+	}
+	env, failed, err := decodeFileBody(&deliverpb.Message{Role: deliverpb.Role_ROLE_USER, Parts: parts})
+	if err != nil || failed != "" {
+		t.Fatalf("decodeFileBody = %v, %q", err, failed)
+	}
+	if got := env.Message.GetAccept().GetLocalDirectCopy(); got != nil {
+		t.Fatalf("decoded accept has direct-copy block %+v, want none", got)
+	}
+}

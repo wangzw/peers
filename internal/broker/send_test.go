@@ -3733,3 +3733,193 @@ func TestSendFileCapOrderPeerBeforeAccount(t *testing.T) {
 		t.Fatalf("the peer received %d requests, want 0", *calls)
 	}
 }
+
+// channelFileOffer builds a valid channel offer for a direct-copy test.
+func channelFileOffer(id string) *localpb.FileMessage {
+	fm := fullOffer(id)
+	o := fm.GetOffer()
+	o.Size = 1000000
+	o.Delivery = "channel"
+	o.Key = bytes.Repeat([]byte{0x11}, 32)
+	return fm
+}
+
+// channelAcceptWithDirect builds a valid channel accept carrying dc.
+func channelAcceptWithDirect(id string, dc *localpb.LocalDirectCopy) *localpb.FileMessage {
+	return &localpb.FileMessage{OfferId: id, Kind: &localpb.FileMessage_Accept{Accept: &localpb.FileAccept{
+		Token:           bytes.Repeat([]byte{0x22}, 32),
+		Key:             bytes.Repeat([]byte{0x33}, 32),
+		LocalDirectCopy: dc,
+	}}}
+}
+
+func validDirectCopyBlock(tokenByte byte) *localpb.LocalDirectCopy {
+	return &localpb.LocalDirectCopy{
+		SocketPath: "/home/alice/dc.sock",
+		Token:      bytes.Repeat([]byte{tokenByte}, 32),
+	}
+}
+
+func setupDirectSendFixture(t *testing.T, offer *localpb.FileMessage, id string) (*sendFixture, *recordingAudit, agentView, *scriptedHandoff, agentView, *scriptedHandoff) {
+	t.Helper()
+	f, audit := newFileSendFixture(t)
+	offererHand := newScriptedHandoff()
+	offerer := f.addHandTarget("api-worker", offererHand)
+	receiverHand := newScriptedHandoff()
+	receiver := f.addHandTarget("frontend", receiverHand)
+	f.share(offerer.ID, "t1")
+	f.share(receiver.ID, "t1")
+	if err := f.sendFile(offerer, "frontend@hostA", offer, "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5b01"); err != nil {
+		t.Fatalf("offer: %v", err)
+	}
+	return f, audit, offerer, offererHand, receiver, receiverHand
+}
+
+// TestSendFileLocalDirectCopyEligibility checks that an eligible local accept
+// keeps the direct-copy block, an ineligible one loses it before validation and
+// hand-off, and a malformed block is refused and audited.
+func TestSendFileLocalDirectCopyEligibility(t *testing.T) {
+	const id = "11111111-2222-4333-8444-555555555701"
+	t.Run("same uid keeps the block", func(t *testing.T) {
+		f, audit, offerer, offererHand, receiver, _ := setupDirectSendFixture(t, channelFileOffer(id), id)
+		dc := validDirectCopyBlock(0x44)
+		if err := f.sendFile(receiver, "api-worker@hostA", channelAcceptWithDirect(id, dc), "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5b02"); err != nil {
+			t.Fatalf("accept: %v", err)
+		}
+		calls := offererHand.FileCalls()
+		if len(calls) != 1 {
+			t.Fatalf("the offerer took %d file hand-offs, want one accept", len(calls))
+		}
+		got := calls[0].Msg.File.GetAccept().GetLocalDirectCopy()
+		if got == nil || got.GetSocketPath() != dc.GetSocketPath() || !bytes.Equal(got.GetToken(), dc.GetToken()) {
+			t.Fatalf("accept direct-copy block = %v, want %v", got, dc)
+		}
+		for _, local := range []AgentID{AgentID(offerer.ID), AgentID(receiver.ID)} {
+			e, ok := f.delivery.deps.Offers.entryFor(local, id)
+			if !ok || !e.directCopy {
+				t.Errorf("entry of %s = %+v %v, want directCopy set", local, e, ok)
+			}
+		}
+		if len(audit.Events()) != 0 {
+			t.Errorf("audit events = %v, want none", audit.Events())
+		}
+	})
+	t.Run("different uid strips the block", func(t *testing.T) {
+		f, audit, offerer, offererHand, receiver, _ := setupDirectSendFixture(t, channelFileOffer(id), id)
+		receiver.UID++
+		f.agents.put(receiver)
+		if err := f.sendFile(receiver, "api-worker@hostA", channelAcceptWithDirect(id, validDirectCopyBlock(0x44)), "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5b03"); err != nil {
+			t.Fatalf("accept: %v", err)
+		}
+		calls := offererHand.FileCalls()
+		if len(calls) != 1 {
+			t.Fatalf("the offerer took %d file hand-offs, want one accept", len(calls))
+		}
+		if got := calls[0].Msg.File.GetAccept().GetLocalDirectCopy(); got != nil {
+			t.Fatalf("ineligible accept kept direct-copy block %v", got)
+		}
+		for _, local := range []AgentID{AgentID(offerer.ID), AgentID(receiver.ID)} {
+			e, ok := f.delivery.deps.Offers.entryFor(local, id)
+			if !ok || e.directCopy {
+				t.Errorf("entry of %s = %+v %v, want directCopy false", local, e, ok)
+			}
+		}
+		if len(audit.Events()) != 0 {
+			t.Errorf("audit events = %v, want none for a stripped block", audit.Events())
+		}
+	})
+	t.Run("malformed block is refused and audited", func(t *testing.T) {
+		f, audit, offerer, offererHand, receiver, _ := setupDirectSendFixture(t, channelFileOffer(id), id)
+		dc := validDirectCopyBlock(0x44)
+		dc.Token = dc.Token[:31]
+		err := f.sendFile(receiver, "api-worker@hostA", channelAcceptWithDirect(id, dc), "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5b04")
+		var e *Error
+		if !errors.As(err, &e) || e.Code != localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT || !strings.Contains(e.Message, "local_direct_copy.token") {
+			t.Fatalf("accept error = %v, want invalid local_direct_copy.token", err)
+		}
+		if len(offererHand.FileCalls()) != 0 {
+			t.Fatal("a malformed accept reached the offerer")
+		}
+		events := audit.Events()
+		if len(events) != 1 || events[0].Event != config.EventFileTransferRefused || !strings.Contains(events[0].Detail, "local_direct_copy.token") {
+			t.Fatalf("audit events = %+v, want one refusal naming local_direct_copy.token", events)
+		}
+		if got, ok := f.delivery.deps.Offers.entryFor(AgentID(offerer.ID), id); !ok || got.state != offerStateOffered {
+			t.Fatalf("offer entry = %+v %v, want offered", got, ok)
+		}
+	})
+	t.Run("inline offer cannot carry the block", func(t *testing.T) {
+		f, audit, offerer, offererHand, receiver, _ := setupDirectSendFixture(t, fullOffer(id), id)
+		accept := &localpb.FileMessage{OfferId: id, Kind: &localpb.FileMessage_Accept{Accept: &localpb.FileAccept{
+			Token:           bytes.Repeat([]byte{0x22}, 32),
+			LocalDirectCopy: validDirectCopyBlock(0x44),
+		}}}
+		err := f.sendFile(receiver, "api-worker@hostA", accept, "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5b05")
+		var e *Error
+		if !errors.As(err, &e) || e.Code != localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT {
+			t.Fatalf("accept error = %v, want invalid_argument", err)
+		}
+		if len(offererHand.FileCalls()) != 0 {
+			t.Fatal("an inline direct-copy accept reached the offerer")
+		}
+		events := audit.Events()
+		if len(events) != 1 || events[0].Event != config.EventFileTransferRefused || !strings.Contains(events[0].Detail, "local_direct_copy") {
+			t.Fatalf("audit events = %+v, want one refusal naming local_direct_copy", events)
+		}
+		if got, ok := f.delivery.deps.Offers.entryFor(AgentID(offerer.ID), id); !ok || got.state != offerStateOffered {
+			t.Fatalf("offer entry = %+v %v, want offered", got, ok)
+		}
+	})
+}
+
+// TestSendFileDirectCopyAcceptsReceiverSourceChanged checks that source_changed
+// from the receiving side is accepted only for a direct-copy transfer, with no
+// refusal or security event recorded.
+func TestSendFileDirectCopyAcceptsReceiverSourceChanged(t *testing.T) {
+	const id = "11111111-2222-4333-8444-555555555702"
+	sourceChanged := &localpb.FileMessage{OfferId: id, Kind: &localpb.FileMessage_Result{Result: &localpb.FileResult{Outcome: "failed", Reason: "source_changed"}}}
+
+	t.Run("direct-copy transfer accepts it", func(t *testing.T) {
+		f, audit, offerer, _, receiver, _ := setupDirectSendFixture(t, channelFileOffer(id), id)
+		if err := f.sendFile(receiver, "api-worker@hostA", channelAcceptWithDirect(id, validDirectCopyBlock(0x55)), "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5b06"); err != nil {
+			t.Fatalf("accept: %v", err)
+		}
+		if err := f.sendFile(receiver, "api-worker@hostA", sourceChanged, "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5b07"); err != nil {
+			t.Fatalf("source_changed from the receiver: %v", err)
+		}
+		if _, ok := f.delivery.deps.Offers.entryFor(AgentID(offerer.ID), id); ok {
+			t.Fatal("the offering entry survived the result")
+		}
+		if _, ok := f.delivery.deps.Offers.entryFor(AgentID(receiver.ID), id); ok {
+			t.Fatal("the receiving entry survived the result")
+		}
+		if len(audit.Events()) != 0 {
+			t.Fatalf("audit events = %+v, want none", audit.Events())
+		}
+		log := f.log.String()
+		if got := bytes.Count([]byte(log), []byte(EvFileTransferFinished)); got != 1 {
+			t.Fatalf("run log has %d finished lines, want 1: %s", got, log)
+		}
+		if !strings.Contains(log, `"reason":"source_changed"`) {
+			t.Errorf("run log = %s, want reason source_changed", log)
+		}
+	})
+	t.Run("sealed transfer refuses it", func(t *testing.T) {
+		f, audit, offerer, _, receiver, _ := setupDirectSendFixture(t, channelFileOffer(id), id)
+		if err := f.sendFile(receiver, "api-worker@hostA", channelAcceptWithDirect(id, nil), "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5b08"); err != nil {
+			t.Fatalf("accept: %v", err)
+		}
+		err := f.sendFile(receiver, "api-worker@hostA", sourceChanged, "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5b09")
+		var e *Error
+		if !errors.As(err, &e) || e.Code != localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT {
+			t.Fatalf("source_changed from the receiver error = %v, want invalid_argument", err)
+		}
+		events := audit.Events()
+		if len(events) != 1 || events[0].Event != config.EventFileTransferRefused || !strings.Contains(events[0].Detail, "kind") {
+			t.Fatalf("audit events = %+v, want one refusal naming kind", events)
+		}
+		if got, ok := f.delivery.deps.Offers.entryFor(AgentID(offerer.ID), id); !ok || got.state != offerStateAccepted {
+			t.Fatalf("offer entry = %+v %v, want accepted", got, ok)
+		}
+	})
+}
