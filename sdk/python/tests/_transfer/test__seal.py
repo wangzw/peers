@@ -207,6 +207,76 @@ def test_a_body_at_another_counter_does_not_authenticate() -> None:
         _seal.open_bytes(key, OFFER_ID, SENDER, 1, sealed)
 
 
+def test_a_short_ciphertext_does_not_authenticate() -> None:
+    key = _seal.derive_key(b"\x00" * 32, OFFER_ID, START_NONCE, READY_NONCE, SENDER)
+    for length in (0, 15):
+        with pytest.raises(_seal.NotAuthentic):
+            _seal.open_bytes(key, OFFER_ID, SENDER, 0, b"\x00" * length)
+    session = receiver_session()
+    try:
+        with pytest.raises(_seal.NotAuthentic):
+            session.open_body(b"\x00" * 15)
+    finally:
+        session.close()
+
+
+def test_a_key_of_the_wrong_length_is_refused() -> None:
+    key = _seal.derive_key(b"\x00" * 32, OFFER_ID, START_NONCE, READY_NONCE, SENDER)
+    sealed = _seal.seal_bytes(key, OFFER_ID, SENDER, 0, b"hello")
+    for length in (0, 31, 33):
+        wrong = b"\x00" * length
+        with pytest.raises(ValueError):
+            _seal.seal_bytes(wrong, OFFER_ID, SENDER, 0, b"hello")
+        with pytest.raises(ValueError):
+            _seal.open_bytes(wrong, OFFER_ID, SENDER, 0, sealed)
+    with pytest.raises(ValueError):
+        _seal.open_bytes(b"\x00" * 31, OFFER_ID, SENDER, 0, b"")
+
+
+def test_a_key_that_is_not_bytes_like_is_refused() -> None:
+    bad: Any = "k" * 32
+    with pytest.raises(TypeError):
+        _seal.seal_bytes(bad, OFFER_ID, SENDER, 0, b"hello")
+    with pytest.raises(TypeError):
+        _seal.open_bytes(bad, OFFER_ID, SENDER, 0, b"hello")
+
+
+def test_a_decryption_input_error_is_re_raised(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from nacl import bindings
+    from nacl.exceptions import ValueError as NaclValueError
+
+    def fail(*args: object) -> bytes:
+        raise NaclValueError("bad input")
+
+    monkeypatch.setattr(bindings, "crypto_aead_chacha20poly1305_ietf_decrypt", fail)
+    key = _seal.derive_key(b"\x00" * 32, OFFER_ID, START_NONCE, READY_NONCE, SENDER)
+    with pytest.raises(NaclValueError):
+        _seal.open_bytes(key, OFFER_ID, SENDER, 0, b"\x00" * 16)
+    session = receiver_session()
+    try:
+        with pytest.raises(NaclValueError):
+            session.open_body(b"\x00" * 16)
+    finally:
+        session.close()
+
+
+def test_bytes_like_inputs_are_accepted() -> None:
+    key = _seal.derive_key(b"\x00" * 32, OFFER_ID, START_NONCE, READY_NONCE, SENDER)
+    sealed = _seal.seal_bytes(bytearray(key), OFFER_ID, SENDER, 0, memoryview(b"hello"))
+    assert (
+        _seal.open_bytes(memoryview(key), OFFER_ID, SENDER, 0, bytearray(sealed))
+        == b"hello"
+    )
+    ephemeral = _seal.EphemeralKey.from_private_bytes(bytearray(SENDER_PRIVATE))
+    try:
+        secret = ephemeral.shared_secret(memoryview(ephemeral.public_bytes))
+        assert len(secret) == _seal.KEY_BYTES
+    finally:
+        ephemeral.close()
+
+
 def test_another_direction_or_offer_id_does_not_authenticate() -> None:
     key = _seal.derive_key(b"\x00" * 32, OFFER_ID, START_NONCE, READY_NONCE, SENDER)
     sealed = _seal.seal_bytes(key, OFFER_ID, SENDER, 0, b"hello")
@@ -229,6 +299,43 @@ def test_an_all_zero_or_malformed_public_key_is_refused() -> None:
             key.shared_secret(b"\x00" * 32)
         with pytest.raises(_seal.BadKey):
             key.shared_secret(b"\x01" * 31)
+    finally:
+        key.close()
+
+
+def test_a_low_order_public_key_is_refused() -> None:
+    key = _seal.EphemeralKey.from_private_bytes(SENDER_PRIVATE)
+    try:
+        low_order = bytes.fromhex(
+            "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800"
+        )
+        with pytest.raises(_seal.BadKey):
+            key.shared_secret(low_order)
+    finally:
+        key.close()
+
+
+def test_a_malformed_private_key_is_refused() -> None:
+    for raw in (b"", b"\x01" * 31, b"\x01" * 33):
+        with pytest.raises(_seal.BadKey) as raised:
+            _seal.EphemeralKey.from_private_bytes(raw)
+        assert raised.value.reason == "protocol_error"
+
+
+def test_an_all_zero_shared_secret_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from nacl import bindings
+
+    key = _seal.EphemeralKey.from_private_bytes(SENDER_PRIVATE)
+    try:
+        monkeypatch.setattr(
+            bindings,
+            "crypto_scalarmult",
+            lambda _private, _public: b"\x00" * _seal.KEY_BYTES,
+        )
+        with pytest.raises(_seal.BadKey):
+            key.shared_secret(b"\x02" * _seal.KEY_BYTES)
     finally:
         key.close()
 
@@ -318,25 +425,35 @@ def test_the_x25519_agreement_matches_rfc_7748() -> None:
 
 
 def test_the_key_derivation_matches_rfc_5869() -> None:
-    """RFC 5869 appendix A.1's HKDF-SHA256 known answer."""
-    from cryptography.hazmat.primitives import hashes
-    from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-
-    okm = HKDF(
-        algorithm=hashes.SHA256(),
-        length=42,
-        salt=bytes.fromhex("000102030405060708090a0b0c"),
-        info=bytes.fromhex("f0f1f2f3f4f5f6f7f8f9"),
-    ).derive(b"\x0b" * 22)
+    """RFC 5869 appendix A.1 and A.3's HKDF-SHA256 known answers."""
+    okm = _seal._hkdf_sha256(
+        b"\x0b" * 22,
+        bytes.fromhex("000102030405060708090a0b0c"),
+        bytes.fromhex("f0f1f2f3f4f5f6f7f8f9"),
+        42,
+    )
     assert okm.hex() == (
         "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5d"
         "b02d56ecc4c5bf34007208d5b887185865"
     )
+    empty = _seal._hkdf_sha256(b"\x0b" * 22, b"", b"", 42)
+    assert empty.hex() == (
+        "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f"
+        "3c738d2d9d201395faa4b61a96c8"
+    )
+
+
+def test_the_key_derivation_length_bounds() -> None:
+    assert _seal._hkdf_sha256(b"k", b"s", b"i", 0) == b""
+    assert len(_seal._hkdf_sha256(b"k", b"s", b"i", 255 * 32)) == 255 * 32
+    for length in (-1, 255 * 32 + 1):
+        with pytest.raises(ValueError):
+            _seal._hkdf_sha256(b"k", b"s", b"i", length)
 
 
 def test_the_sealing_matches_rfc_8439() -> None:
     """RFC 8439 section 2.8.2's ChaCha20-Poly1305 known answer."""
-    from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+    from nacl import bindings
 
     key = bytes.fromhex(
         "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f"
@@ -347,7 +464,7 @@ def test_the_sealing_matches_rfc_8439() -> None:
         b"Ladies and Gentlemen of the class of '99: If I could offer you "
         b"only one tip for the future, sunscreen would be it."
     )
-    sealed = ChaCha20Poly1305(key).encrypt(nonce, plain, aad)
+    sealed = bindings.crypto_aead_chacha20poly1305_ietf_encrypt(plain, aad, nonce, key)
     assert sealed.hex() == (
         "d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d6"
         "3dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b3"
@@ -355,4 +472,7 @@ def test_the_sealing_matches_rfc_8439() -> None:
         "bc3ff4def08e4b7a9de576d26586cec64b6116"
         "1ae10b594f09e26a7e902ecbd0600691"
     )
-    assert ChaCha20Poly1305(key).decrypt(nonce, sealed, aad) == plain
+    assert (
+        bindings.crypto_aead_chacha20poly1305_ietf_decrypt(sealed, aad, nonce, key)
+        == plain
+    )
