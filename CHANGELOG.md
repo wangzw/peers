@@ -2,6 +2,28 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.14.0] - 2026-12-15
+
+### Added
+
+- File transfer between agents: the MCP tools `send_file`, `accept_file`, `decline_file`, `cancel_transfer` and `list_transfers` offer one regular file to another agent and answer and track the offer and its transfer. The receiving agent accepts or declines every offer, and content travels inline up to 750 000 bytes or over an end-to-end encrypted file-transfer connection (X25519, HKDF-SHA256, ChaCha20-Poly1305) that resumes from the receiver's verified offset while both adapter processes live. The receiving directory, its quota and free-space reserve, the never-send and no-write lists, the bandwidth and timing keys, the open-offer and connection limits, the `files.*` configuration keys, and the five file security events and their audit target apply. The chat client adds `/sendfile`, `/accept`, `/decline`, `/cancel` and `/files` and the line-mode file operations; the Go, Python and TypeScript SDKs and their testing fakes add the file APIs; `peers-broker status` adds a file transfer line and the `file_security_events` member of its JSON; the relay adds the per-connection bandwidth keys `limits.link_connection_bandwidth` (1 MiB/s) and `limits.file_connection_bandwidth` (512 KiB/s), each with a `user_limits.<user>` override; the website adds the Send files guide and the File transfer concept page.
+- The relay's per-user traffic quota: `limits.quota` and `limits.quota_period` (a calendar day, week or month in UTC; `0` means no quota), with `user_limits.<user>` overrides. A relay refuses a dial by a relay user whose quota is used up with 403 `quota_exhausted` and the reset time, refuses dials to a quota-exhausted target as a target limit, and closes a relay user's relayed connections with 4003 `quota_exhausted` when its sent bytes reach the quota; the count resets at each period boundary. `peers-relay status` and `peers-relay user list` show the used and limit bytes in their `QUOTA` column, and the status record and `peers-relay user list --json` carry `quota`, `quota_used` and `quota_resets_at` for a relay user with a quota.
+- Same-Broker file transfer is no longer limited by `files.bandwidth`: when both agents of one Broker are served by adapter processes of the same operating-system user, a channel file transfer copies the file directly between the adapters over a private Unix socket with an `SCM_RIGHTS` source descriptor, per-block digest and stat verification, the existing quota and part-file checks, and no X25519 sealing, while the Broker keeps authorization, offer checks, expiry, progress reporting and audit; other same-Broker and cross-Broker transfers keep the sealed path. A direct copy does not resume: a handshake that fails before content moves falls back to the sealed path, and a failure after content starts ends the transfer. The measured 1 GiB same-host transfer rose from 73.9 MiB/s to 139.8 MiB/s (no sealed records). The Known limitations page and the Send files guide's Limits section were trimmed accordingly.
+
+### Changed
+
+- The relayed dial's `purpose` (`link` or `file`) is required, a breaking change: a Broker and a relay of different releases cannot relay, so upgrade a relay and every Broker that uses it together.
+- A Broker's relayed file-transfer connections through one relay are capped at half its relay user's `limits.relayed_connections`, rounded down and at least one, and share that limit with its links. A Broker holds at most 8 established file-transfer connections per peer and bounds its open offers per agent, per peer, per account and in all, refusing a further offer or connection with `busy`.
+- `files.accept_from` entries resolve to full fingerprints and agent IDs when the configuration loads or `set_config` sets it, and an offer matches only the resolved values.
+- File-transfer notices escape the quoted strings they carry, including the variation selectors that a quoted string could otherwise use, and the warning about a file name that tools load automatically also names `CLAUDE.local.md` and `AGENTS.override.md`.
+- The Python SDK adds the `cryptography` runtime dependency.
+- The website's root sitemap lists every page of every language in one `urlset`, and website pages and `llms.txt` key facts describe file transfer.
+
+### Fixed
+
+- On macOS the configuration file's root-only write check and the relay's configuration and users and keys file permission checks read the access control list through `pkg/macacl` from the open file descriptor, instead of reading the root-only `com.apple.system.Security` extended attribute: an ordinary account can run the configuration check, and the relay refuses a file whose ACL grants access to another account instead of passing on the EPERM the read raised.
+- The Python SDK's PyPI page carries the README and its project links.
+
 ## [0.13.0] - 2026-12-13
 
 ### Added
