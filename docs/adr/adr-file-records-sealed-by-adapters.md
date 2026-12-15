@@ -2,7 +2,7 @@
 
 ## Context
 
-The records of a [file-transfer connection](../glossary.md) pass through both [Brokers](../glossary.md) and, on a relayed path, a [relay](../glossary.md) ([ADR-file-channel-forwarded-by-brokers](adr-file-channel-forwarded-by-brokers.md)). Neither the Brokers nor a relay may see the content such a connection carries: a [system Broker](../glossary.md) serves several accounts, and the file is read and written only by the [adapters](../glossary.md) of the two agents' accounts ([ADR-file-content-in-adapters](adr-file-content-in-adapters.md)). The receiving side decides each offer and issues a receive token in its acceptance, and the acceptance travels on the [link](../glossary.md), where the Brokers parse it to keep track of which agent may use which transfer. The TLS between two Brokers runs end to end through a relay, so a relay sees neither plaintext nor anything inside that TLS.
+The records of a [file-transfer connection](../glossary.md) pass through both [Brokers](../glossary.md) and, on a relayed path, a [relay](../glossary.md) ([ADR-file-channel-forwarded-by-brokers](adr-file-channel-forwarded-by-brokers.md)). Neither the Brokers nor a relay may see the content such a connection carries: a [system Broker](../glossary.md) serves several accounts, and the file is read and written only by the [adapters](../glossary.md) of the two agents' accounts ([ADR-file-content-in-adapters](adr-file-content-in-adapters.md)). The receiving side decides each offer and issues a receive token in its acceptance, and the acceptance travels on the [link](../glossary.md), where the Brokers parse it to keep track of which agent may use which transfer. The TLS between two Brokers runs end to end through a relay, so a relay sees neither plaintext nor anything inside that TLS. Between two adapters of one Broker that run under the same OS uid, content may travel directly over the receiver's private Unix socket instead, with no Broker carrying it ([ADR-file-local-direct-copy](adr-file-local-direct-copy.md)).
 
 ## Options Considered
 
@@ -26,11 +26,11 @@ Each adapter makes an ephemeral X25519 key pair per transfer ([REF-x25519](../re
 
 ## Decision
 
-Adopt end-to-end sealing in the adapters: each adapter makes an ephemeral X25519 key pair per transfer, publishes its public key in the offer or the acceptance, derives per-connection, per-direction keys from the shared secret, and seals every record after the opening exchange with authenticated encryption. The private keys and the shared secret never leave the adapter's memory.
+Adopt end-to-end sealing in the adapters for every file-transfer connection and for the sealed same-Broker path: each adapter makes an ephemeral X25519 key pair per transfer, publishes its public key in the offer or the acceptance, derives per-connection, per-direction keys from the shared secret, and seals every record after the opening exchange with authenticated encryption. The private keys and the shared secret never leave the adapter's memory. A same-uid direct copy between adapters of one Broker carries no sealed record through the Broker, derives no connection key on its successful path, and uses the receiver's private Unix socket as [ADR-file-local-direct-copy](adr-file-local-direct-copy.md) records.
 
 ## Consequences
 
-The Brokers and the relay forward ciphertext only, and a Broker that merely carries or logs the offer and the acceptance learns nothing that decrypts a record.
+The Brokers and the relay forward ciphertext only, a Broker that merely carries or logs the offer and the acceptance learns nothing that decrypts a record, and a same-uid direct copy moves no content at the Broker at all.
 
 **Costs accepted:**
 
@@ -38,6 +38,7 @@ The Brokers and the relay forward ciphertext only, and a Broker that merely carr
 - Sealing proves only that a record comes from the other adapter, which holds the same keys and may itself be hostile, so each adapter still checks every record's length, offset and order against the transfer before acting on it.
 - Every SDK implements X25519, key derivation and authenticated encryption; the Python SDK depends on the `cryptography` package ([REF-pyca-cryptography](../references.md)), because its standard library has neither.
 - Inline content rides a link message and is not sealed by this layer, so the Brokers on its path carry it in plaintext, as they carry a text message.
+- A same-uid direct copy does not use this sealing; its protection is the operating-system account boundary, the private Unix socket and peer-credential check, and the receiver's verification of the source descriptor and digests, with the accept's key retained only for fallback ([ADR-file-local-direct-copy](adr-file-local-direct-copy.md)).
 
 ## Invalidation Conditions
 

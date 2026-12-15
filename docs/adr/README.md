@@ -58,6 +58,7 @@ This directory records the architecture decisions in force in peers whose reason
 | [Read and write transferred files in the adapters, never in the Broker](adr-file-content-in-adapters.md) |
 | [Carry large files on a separate connection the Brokers forward](adr-file-channel-forwarded-by-brokers.md) |
 | [Seal file-transfer records end to end in the adapters with a key agreed by X25519](adr-file-records-sealed-by-adapters.md) |
+| [Copy same-uid files directly between adapters of one Broker](adr-file-local-direct-copy.md) |
 
 ## Trust and links
 
