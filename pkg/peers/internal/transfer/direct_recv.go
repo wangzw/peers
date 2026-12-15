@@ -216,6 +216,7 @@ func (e *Engine) directRecvCopy(ent *entry, conn *net.UnixConn, sfile *os.File, 
 			e.directRecvFail(ent, conn, "connection_lost")
 			return
 		}
+		testDirectCopyChangeSource(sfile, verified)
 	}
 	got, err := directFileStat(sfile)
 	if err != nil || !sameDirectStat(got, expected) {
@@ -340,6 +341,7 @@ func (e *Engine) directRecvPublish(ent *entry, conn *net.UnixConn, size uint64, 
 		}
 		e.mu.Unlock()
 	}
+	testDirectCopyHashMismatch(part)
 	ent.opMu.Lock()
 	localPath, err := part.Finish(sha)
 	ent.opMu.Unlock()

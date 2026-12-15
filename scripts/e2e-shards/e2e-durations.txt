@@ -2216,3 +2216,7 @@ serial github.com/wangzw/peers/test/e2e/system TestREQFileTransfer015_SystemBrok
 serial github.com/wangzw/peers/test/e2e/system TestREQFileTransfer068_StatusFileSecurityCount
 serial github.com/wangzw/peers/test/e2e/system TestREQFileTransfer095_StatusJSONFileSecurityEvents
 serial github.com/wangzw/peers/test/e2e/system TestREQFileTransfer115_SystemBrokerAcceptFrom
+github.com/wangzw/peers/test/e2e TestREQFileTransfer036_SameBrokerDirectCopy 4.00
+github.com/wangzw/peers/test/e2e TestREQFileTransfer036_DirectCopySourceChanged 4.00
+github.com/wangzw/peers/test/e2e TestREQFileTransfer036_DirectCopyChecksumMismatch 4.00
+github.com/wangzw/peers/test/e2e/system TestREQFileTransfer036_SystemBrokerDirectCopy 8.00

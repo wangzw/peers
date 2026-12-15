@@ -102,7 +102,7 @@ log:
 files:
   # Senders whose offers reach the receiving agent; each entry is name [<id>]@<fingerprint>, *@<fingerprint> or *, and a list is written like ['*'] or ['*@<fingerprint>'].
   accept_from: ['*']
-  # Bytes per second per file-transfer connection toward the receiving agent that this Broker forwards; at least 1.
+  # Bytes per second per file-transfer connection toward the receiving agent that this Broker forwards between two Brokers; same-Broker transfers are not limited; at least 1.
   bandwidth: 16777216
   # Free space in MiB that must remain on the receiving directory's file system after a received file; 0 or more.
   min_free_mib: 1024

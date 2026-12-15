@@ -496,7 +496,7 @@ var keyTable = map[string]*keySpec{
 	},
 	"files.bandwidth": {
 		Name: "files.bandwidth", Kind: keyInt, Default: intValue(16777216),
-		Doc:      "Bytes per second per file-transfer connection toward the receiving agent that this Broker forwards; at least 1.",
+		Doc:      "Bytes per second per file-transfer connection toward the receiving agent that this Broker forwards between two Brokers; same-Broker transfers are not limited; at least 1.",
 		Validate: positiveInt(),
 	},
 }

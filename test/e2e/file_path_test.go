@@ -451,9 +451,9 @@ func filePathMeasureRate(t *testing.T, sender, receiver *harness.Session, sender
 }
 
 // TestREQFileTransfer063_BrokerBandwidth checks that each Broker limits every
-// file-transfer connection to files.bandwidth from the sending side to the
-// receiving side, including two agents of one Broker, and to 64 KiB/s in the
-// other direction, measured with the test sending and receiving adapter.
+// file-transfer connection it forwards between two Brokers to files.bandwidth
+// from the sending side to the receiving side and to 64 KiB/s in the other
+// direction, while two agents of one Broker are not limited.
 func TestREQFileTransfer063_BrokerBandwidth(t *testing.T) {
 	t.Parallel()
 	const size = 64 << 20
@@ -488,18 +488,18 @@ func TestREQFileTransfer063_BrokerBandwidth(t *testing.T) {
 		}
 	})
 
-	t.Run("two agents of one Broker", func(t *testing.T) {
+	t.Run("two agents of one Broker are not limited", func(t *testing.T) {
 		t.Parallel()
 		host := harness.NewLocalHost(t, harness.LocalOptions{Name: "file-path-bandwidth-local"})
-		filePathStartBroker(t, host, "fileLocal", host.FreeAddr(t), "files:\n  bandwidth: 1048576", nil)
+		filePathStartBroker(t, host, "fileLocal", host.FreeAddr(t), "files:\n  bandwidth: 65536", nil)
 		sender, _ := filePathAgent(t, host, "alpha", host.Workspace(t, "plain", "", ""), nil)
 		receiver, receiverOut := filePathAgent(t, host, "beta", host.Workspace(t, "plain", "", ""), nil)
 		source := filepath.Join(host.AccountHome(), "local-bandwidth.bin")
 		filePathCreateZeros(t, host, source, size)
-		if elapsed := filePathMeasureRate(t, sender, receiver, host, host, receiverOut.SelfUniqueAddress, source, size); elapsed < least {
-			t.Fatalf("the local transfer took %s, want at least %s", elapsed, least)
-		} else if elapsed > 90*time.Second {
-			t.Fatalf("the local transfer took %s, want at most 90s (64 MiB at 1 MiB/s permits about 64s, and the bound allows up to 40%% more)", elapsed)
+		// At 64 KiB/s a metered 64 MiB transfer would take about 17 minutes;
+		// a same-Broker transfer has no files.bandwidth limit.
+		if elapsed := filePathMeasureRate(t, sender, receiver, host, host, receiverOut.SelfUniqueAddress, source, size); elapsed > 30*time.Second {
+			t.Fatalf("the same-Broker transfer took %s with files.bandwidth 65536, want under 30s", elapsed)
 		}
 	})
 }
@@ -529,15 +529,17 @@ func TestREQFileTransfer063_TestAdapterReverse(t *testing.T) {
 			t.Fatal("the bucket check rejected at most 64 KiB per second after the first")
 		}
 	})
-	host := harness.NewLocalHost(t, harness.LocalOptions{Name: "file-path-adapter-reverse"})
-	filePathStartBroker(t, host, "fileAgentRate", host.FreeAddr(t), "", nil)
-	adapter := fileAgentStart(t, host, host.AccountHome(), nil)
+	p := filePathLocalUp(t, "", "")
+	adapter := fileAgentStart(t, p.a, p.a.AccountHome(), nil)
+	receiverAdapter := fileAgentStart(t, p.b, p.b.AccountHome(), nil)
 	adapter.Register(t, "alpha", "alpha", fileSendTopic)
-	beta := adapter.Register(t, "beta", "beta", fileSendTopic)
+	beta := receiverAdapter.Register(t, "beta", "beta", fileSendTopic)
 	betaAddress := eventString(beta, "unique_address")
 	if betaAddress == "" {
 		t.Fatal("the receiving agent registered without a unique address")
 	}
+	observer, _ := filePathAgent(t, p.a, "observer", p.a.Workspace(t, "plain", "", ""), nil)
+	fileSendWaitVisible(t, observer, betaAddress)
 	from := adapter.Mark()
 	adapter.Send(t, map[string]any{
 		"cmd": "offer", "agent": "alpha", "to": betaAddress,
@@ -546,13 +548,13 @@ func TestREQFileTransfer063_TestAdapterReverse(t *testing.T) {
 		"plan": "record_incoming", "options": map[string]any{"duration_ms": 4000},
 	})
 	offerID := adapter.WaitOfferSent(t, from, "alpha", fileAgentBound)
-	adapter.WaitOffer(t, from, "beta", offerID, fileAgentBound)
-	acceptFrom := adapter.Mark()
-	adapter.Send(t, map[string]any{
+	receiverAdapter.WaitOffer(t, 0, "beta", offerID, fileAgentBound)
+	acceptFrom := receiverAdapter.Mark()
+	receiverAdapter.Send(t, map[string]any{
 		"cmd": "accept", "agent": "beta", "offer_id": offerID,
 		"plan": "write_fast", "options": map[string]any{"duration_ms": 6000},
 	})
-	adapter.WaitEvent(t, acceptFrom, fileAgentBound, "accept_sent", func(event map[string]any) bool {
+	receiverAdapter.WaitEvent(t, acceptFrom, fileAgentBound, "accept_sent", func(event map[string]any) bool {
 		return eventOf(event) == "accept_sent" && eventBool(event, "ok")
 	})
 	done := adapter.WaitPlanDone(t, from, "alpha", offerID, "record_incoming", 20*time.Second)
