@@ -28,6 +28,8 @@ const rawOfferID = "7c1e9a21-4b8d-4c3e-9f2a-6d5b1e0c8a47"
 func TestConformanceFiles(t *testing.T) {
 	forEachPair(t, "inline", testFileInline)
 	forEachPair(t, "channel", testFileChannel)
+	forEachPair(t, "channel-direct", testFileChannelDirect)
+	forEachPair(t, "channel-handoff-fallback", testFileChannelHandoffFallback)
 	forEachPair(t, "channel-sealed", testFileChannelSealed)
 	forEachPair(t, "decline", testFileDecline)
 	forEachPair(t, "cancel", testFileCancel)
@@ -807,6 +809,19 @@ func testFileInline(t *testing.T, senderLang, receiverLang *language) {
 
 func testFileChannel(t *testing.T, senderLang, receiverLang *language) {
 	testFileTransfer(t, senderLang, receiverLang, "channel", 1_048_575)
+}
+
+func testFileChannelDirect(t *testing.T, senderLang, receiverLang *language) {
+	testFileTransferBroker(t, senderLang, receiverLang, "channel", 1_048_575, brokerOptions{
+		ForceDirectTransport: true,
+	})
+}
+
+func testFileChannelHandoffFallback(t *testing.T, senderLang, receiverLang *language) {
+	testFileTransferBroker(t, senderLang, receiverLang, "channel", 1_048_575, brokerOptions{
+		ForceDirectTransport: true,
+		HandoffFail:          true,
+	})
 }
 
 func testFileChannelSealed(t *testing.T, senderLang, receiverLang *language) {

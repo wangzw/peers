@@ -251,7 +251,7 @@ func (s *scenario) startContainerBroker(h *brokerHandle) error {
 
 	binary := programRoot + "/bin/peers-broker"
 	env := []string{"HOME=/home/conformance"}
-	if h.opts.ProtocolVersion != 0 || h.opts.ForceSealed || h.opts.DropLocalAfter > 0 {
+	if h.opts.ProtocolVersion != 0 || h.opts.ForceSealed || h.opts.DropLocalAfter > 0 || h.opts.ForceDirectTransport || h.opts.HandoffFail {
 		testenv, err := peersPath(s.mode, true)
 		if err != nil {
 			return err
@@ -268,6 +268,12 @@ func (s *scenario) startContainerBroker(h *brokerHandle) error {
 		}
 		if h.opts.DropLocalAfter > 0 {
 			env = append(env, "PEERS_TEST_FILE_DROP_LOCAL_AFTER="+strconv.FormatInt(h.opts.DropLocalAfter, 10))
+		}
+		if h.opts.ForceDirectTransport {
+			env = append(env, "PEERS_TEST_FILE_FORCE_DIRECT_TRANSPORT=1")
+		}
+		if h.opts.HandoffFail {
+			env = append(env, "PEERS_TEST_FILE_HANDOFF_FAIL=1")
 		}
 	}
 

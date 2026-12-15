@@ -228,6 +228,10 @@ github.com/wangzw/peers/test/e2e TestREQFileTransfer033_TokenExpiry 70.42
 github.com/wangzw/peers/test/e2e TestREQFileTransfer034_DeliveryPaths 3.23
 github.com/wangzw/peers/test/e2e TestREQFileTransfer035_PathFollowsLink 43.27
 github.com/wangzw/peers/test/e2e TestREQFileTransfer036_SameBroker 2.83
+github.com/wangzw/peers/test/e2e TestREQFileTransfer036_SameBrokerDirectTransport 8.00
+github.com/wangzw/peers/test/e2e TestREQFileTransfer036_DirectTransportOldCapabilityFallback 6.00
+github.com/wangzw/peers/test/e2e TestREQFileTransfer063_DirectTransportThroughput 10.00
+github.com/wangzw/peers/test/e2e TestREQFileTransfer026_DirectTransportReceiverGone 6.00
 github.com/wangzw/peers/test/e2e TestREQFileTransfer038_Confidentiality 22.68
 github.com/wangzw/peers/test/e2e TestREQFileTransfer039_RelayedTypeMismatch 22.02
 github.com/wangzw/peers/test/e2e TestREQFileTransfer040_ConnectionCap 43.47
@@ -2221,3 +2225,6 @@ github.com/wangzw/peers/test/e2e TestREQFileTransfer036_DirectCopySourceChanged 
 github.com/wangzw/peers/test/e2e TestREQFileTransfer036_DirectCopyChecksumMismatch 6.00
 github.com/wangzw/peers/test/e2e TestREQFileTransfer026_DirectCopyReceiverGone 6.00
 github.com/wangzw/peers/test/e2e/system TestREQFileTransfer036_SystemBrokerDirectCopy 8.00
+github.com/wangzw/peers/test/e2e/system TestREQFileTransfer036_SystemBrokerDirectTransport 25.00
+github.com/wangzw/peers/test/e2e/system TestREQFileTransfer036_SystemBrokerDirectTransportCancel 10.00
+github.com/wangzw/peers/test/e2e/system TestREQFileTransfer036_SystemBrokerDirectTransportStall 10.00

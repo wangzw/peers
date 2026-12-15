@@ -563,6 +563,14 @@ type brokerOptions struct {
 	// PEERS_TEST_FILE_DROP_LOCAL_AFTER=bytes, dropping the first local splice
 	// once that many sender-to-receiver bytes passed.
 	DropLocalAfter int64
+	// ForceDirectTransport runs the peers_testenv build with
+	// PEERS_TEST_FILE_FORCE_DIRECT_TRANSPORT=1, stripping local direct-copy
+	// blocks so a same-uid transfer takes the direct-transport handoff.
+	ForceDirectTransport bool
+	// HandoffFail runs the peers_testenv build with
+	// PEERS_TEST_FILE_HANDOFF_FAIL=1, so a direct-transport handoff fails
+	// before content and the transfer falls back to the sealed splice.
+	HandoffFail bool
 }
 
 const (

@@ -114,6 +114,12 @@ func (s *scenario) startHostBroker(h *brokerHandle) error {
 	if h.opts.DropLocalAfter > 0 {
 		env = append(env, "PEERS_TEST_FILE_DROP_LOCAL_AFTER="+strconv.FormatInt(h.opts.DropLocalAfter, 10))
 	}
+	if h.opts.ForceDirectTransport {
+		env = append(env, "PEERS_TEST_FILE_FORCE_DIRECT_TRANSPORT=1")
+	}
+	if h.opts.HandoffFail {
+		env = append(env, "PEERS_TEST_FILE_HANDOFF_FAIL=1")
+	}
 	cmd := exec.Command(s.peers)
 	cmd.Args = append([]string{"peers-broker", "run"}, h.opts.Args...)
 	cmd.Dir = s.work

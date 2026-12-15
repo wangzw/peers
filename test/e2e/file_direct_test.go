@@ -19,9 +19,16 @@ import (
 // configuration.
 func fileDirectHost(t *testing.T, extra string) *harness.Node {
 	t.Helper()
+	return fileDirectHostEnv(t, extra, nil)
+}
+
+// fileDirectHostEnv is fileDirectHost with extra Broker environment.
+func fileDirectHostEnv(t *testing.T, extra string, env map[string]string) *harness.Node {
+	t.Helper()
 	host := harness.NewLocalHost(t, harness.LocalOptions{Name: "file-direct"})
 	start := host.StartBroker(t, harness.BrokerSpec{
 		ConfigYAML: harness.ConfigYAML(harness.FastTimers, "broker:\n  alias: solo\n  listen: \"\"\n"+extra),
+		Env:        env,
 	})
 	if !start.Running {
 		t.Fatalf("the Broker did not start: exit code %d: %s", start.ExitCode, strings.TrimSpace(start.StderrLast))
@@ -269,4 +276,197 @@ func TestREQFileTransfer036_DirectCopyChecksumMismatch(t *testing.T) {
 	if !mismatch {
 		t.Fatal("the audit log holds no file_content_mismatch event")
 	}
+}
+
+// TestREQFileTransfer036_SameBrokerDirectTransport checks that two agents of
+// one user Broker whose transfer does not use the same-uid direct copy take
+// the direct-transport socketpair under a low files.bandwidth, record the run
+// log path local, and leave the Broker forwarding no record and holding no
+// content.
+func TestREQFileTransfer036_SameBrokerDirectTransport(t *testing.T) {
+	t.Parallel()
+	recordMarker := filepath.Join(t.TempDir(), "broker-record-marker")
+	host := fileDirectHostEnv(t, "files:\n  bandwidth: 1024\n", map[string]string{
+		"PEERS_TEST_FILE_FORCE_DIRECT_TRANSPORT": "1",
+		"PEERS_TEST_FILE_BROKER_RECORD_MARKER":   recordMarker,
+	})
+	sender, _, senderWorkdir := fileSendSender(t, host, "alpha", nil)
+	receiverWorkdir := fileLimitsWorkspace(t, host)
+	directMarker := filepath.Join(receiverWorkdir, "direct-transport-done")
+	receiver, receiverOut := fileLimitsWorker(t, host, "beta", receiverWorkdir, map[string]string{
+		"PEERS_TEST_FILE_DIRECT_TRANSPORT_DONE_MARKER": directMarker,
+	})
+	data := fileRecvPattern(5 << 20)
+	const marker = "DIRECT-TRANSPORT-SAME-UID-BROKER-CONTENT-MARKER-036"
+	copy(data, marker)
+	path := fileRecvWrite(t, host, senderWorkdir, "direct-transport.bin", data, 0o644)
+	started := time.Now()
+	offer := fileSendSend(t, sender, receiverOut.SelfUniqueAddress, path, "")
+	if offer.Delivery != "channel" {
+		t.Fatalf("the offer delivery = %q, want channel", offer.Delivery)
+	}
+	fileSendNoticeEvent(t, receiver, "offered")
+	fileSendAccept(t, receiver, offer.OfferID)
+	fileLimitsAwaitTransfer(t, sender, offer.OfferID, "transferring")
+	transfer := fileSendAwaitCompleted(t, receiver, offer.OfferID)
+	got := host.ReadFile(t, transfer.LocalPath)
+	elapsed := time.Since(started)
+	if !bytes.Equal(got, data) {
+		t.Fatalf("the received file differs from the %d-byte source", len(data))
+	}
+	if elapsed > 30*time.Second {
+		t.Fatalf("the direct transport took %s with files.bandwidth 1024, want under 30s", elapsed)
+	}
+	if direct, err := os.ReadFile(directMarker); err != nil || string(direct) != "direct" {
+		t.Fatalf("the direct-transport marker = %q, %v; want the direct path to have run", direct, err)
+	}
+	if _, err := os.Stat(recordMarker); !os.IsNotExist(err) {
+		t.Fatalf("the Broker forwarded a record of a direct-transport transfer (marker stat error %v)", err)
+	}
+	line := fileDirectLogLine(t, host, offer.OfferID)
+	if line["path"] != "local" || line["delivery"] != "channel" || line["outcome"] != "completed" || line["reason"] != "" {
+		t.Fatalf("the run log line = %v, want local channel completed with no reason", line)
+	}
+	if strings.Contains(string(host.BrokerLog(t)), marker) {
+		t.Fatal("the Broker run log carries the file content marker")
+	}
+	fileDirectNoSecurityEvent(t, host, offer.OfferID)
+}
+
+// TestREQFileTransfer036_DirectTransportOldCapabilityFallback checks that an
+// adapter without the direct-transport capability takes the sealed local
+// splice, with the Broker forwarding records and the run log path local.
+func TestREQFileTransfer036_DirectTransportOldCapabilityFallback(t *testing.T) {
+	t.Parallel()
+	recordMarker := filepath.Join(t.TempDir(), "broker-record-marker")
+	host := fileDirectHostEnv(t, "files:\n  bandwidth: 1048576\n", map[string]string{
+		"PEERS_TEST_FILE_FORCE_DIRECT_TRANSPORT": "1",
+		"PEERS_TEST_FILE_BROKER_RECORD_MARKER":   recordMarker,
+	})
+	sender, _, senderWorkdir := fileSendSender(t, host, "alpha", nil)
+	receiverWorkdir := fileLimitsWorkspace(t, host)
+	receiver, receiverOut := fileLimitsWorker(t, host, "beta", receiverWorkdir, map[string]string{
+		"PEERS_TEST_FILE_NO_DIRECT_TRANSPORT": "1",
+	})
+	data := fileRecvPattern(1 << 20)
+	path := fileRecvWrite(t, host, senderWorkdir, "old-capability.bin", data, 0o644)
+	offer := fileSendSend(t, sender, receiverOut.SelfUniqueAddress, path, "")
+	fileSendNoticeEvent(t, receiver, "offered")
+	fileSendAccept(t, receiver, offer.OfferID)
+	transfer := fileSendAwaitCompleted(t, receiver, offer.OfferID)
+	if got := host.ReadFile(t, transfer.LocalPath); !bytes.Equal(got, data) {
+		t.Fatalf("the fallback file differs from the %d-byte source", len(data))
+	}
+	if _, err := os.Stat(recordMarker); err != nil {
+		t.Fatalf("the Broker record marker = %v, want the sealed splice to have forwarded a record", err)
+	}
+	line := fileDirectLogLine(t, host, offer.OfferID)
+	if line["path"] != "local" || line["outcome"] != "completed" || line["delivery"] != "channel" {
+		t.Fatalf("the run log line = %v, want local channel completed", line)
+	}
+	fileDirectNoSecurityEvent(t, host, offer.OfferID)
+}
+
+// TestREQFileTransfer063_DirectTransportThroughput measures a same-Broker
+// transfer over the direct socketpair and over the Broker's sealed splice at
+// the same size, logs both rates, and checks that the Broker carries no record
+// only for the direct path.
+func TestREQFileTransfer063_DirectTransportThroughput(t *testing.T) {
+	t.Parallel()
+	const size = 16 << 20
+	run := func(t *testing.T, direct bool) {
+		t.Helper()
+		recordMarker := filepath.Join(t.TempDir(), "record-marker")
+		env := map[string]string{"PEERS_TEST_FILE_BROKER_RECORD_MARKER": recordMarker}
+		if direct {
+			env["PEERS_TEST_FILE_FORCE_DIRECT_TRANSPORT"] = "1"
+		} else {
+			env["PEERS_TEST_FILE_FORCE_SEALED"] = "1"
+		}
+		host := fileDirectHostEnv(t, "files:\n  bandwidth: 16777216\n", env)
+		sender, _, senderWorkdir := fileSendSender(t, host, "alpha", nil)
+		receiverWorkdir := fileLimitsWorkspace(t, host)
+		marker := filepath.Join(receiverWorkdir, "direct-transport-done")
+		receiverEnv := map[string]string{}
+		if direct {
+			receiverEnv["PEERS_TEST_FILE_DIRECT_TRANSPORT_DONE_MARKER"] = marker
+		}
+		receiver, receiverOut := fileLimitsWorker(t, host, "beta", receiverWorkdir, receiverEnv)
+		data := fileRecvPattern(size)
+		path := fileRecvWrite(t, host, senderWorkdir, "throughput.bin", data, 0o644)
+		offer := fileSendSend(t, sender, receiverOut.SelfUniqueAddress, path, "")
+		fileSendNoticeEvent(t, receiver, "offered")
+		fileSendAccept(t, receiver, offer.OfferID)
+		started := time.Now()
+		transfer := fileSendAwaitCompleted(t, receiver, offer.OfferID)
+		elapsed := time.Since(started)
+		if got := host.ReadFile(t, transfer.LocalPath); !bytes.Equal(got, data) {
+			t.Fatalf("the received file differs from the %d-byte source", len(data))
+		}
+		rate := float64(size) / (1 << 20) / elapsed.Seconds()
+		mode := "sealed splice"
+		if direct {
+			mode = "direct transport"
+		}
+		t.Logf("%s: %d MiB in %s (%.1f MiB/s)", mode, size>>20, elapsed, rate)
+		if elapsed > 60*time.Second {
+			t.Fatalf("%s took %s for %d MiB", mode, elapsed, size>>20)
+		}
+		_, markerErr := os.Stat(recordMarker)
+		if direct {
+			if _, err := os.ReadFile(marker); err != nil {
+				t.Fatalf("the direct-transport marker was not written: %v", err)
+			}
+			if !os.IsNotExist(markerErr) {
+				t.Fatalf("the Broker forwarded a record of a direct transfer (marker stat error %v)", markerErr)
+			}
+		} else if markerErr != nil {
+			t.Fatalf("the sealed splice's Broker record marker = %v, want a forwarded record", markerErr)
+		}
+	}
+	t.Run("direct transport", func(t *testing.T) { run(t, true) })
+	t.Run("sealed splice", func(t *testing.T) { run(t, false) })
+}
+
+// TestREQFileTransfer026_DirectTransportReceiverGone checks that ending the
+// receiving session during a direct-transport transfer makes the sender learn
+// cancelled within two seconds and leaves no partial file.
+func TestREQFileTransfer026_DirectTransportReceiverGone(t *testing.T) {
+	t.Parallel()
+	host := fileDirectHostEnv(t, "files:\n  bandwidth: 1048576\n", map[string]string{
+		"PEERS_TEST_FILE_FORCE_DIRECT_TRANSPORT": "1",
+	})
+	sender, _, senderWorkdir := fileSendSender(t, host, "alpha", nil)
+	receiverWorkdir := fileLimitsWorkspace(t, host)
+	receiver, receiverOut := fileLimitsWorker(t, host, "beta", receiverWorkdir, map[string]string{
+		"PEERS_TEST_FILE_DIRECT_TRANSPORT_PAUSE_AFTER": "65536:15000",
+	})
+	data := fileRecvPattern(5 << 20)
+	path := fileRecvWrite(t, host, senderWorkdir, "direct-transport-gone.bin", data, 0o644)
+
+	offer := fileSendSend(t, sender, receiverOut.SelfUniqueAddress, path, "")
+	if offer.Delivery != "channel" {
+		t.Fatalf("the 5 MiB offer uses delivery %q, want channel", offer.Delivery)
+	}
+	fileSendNoticeEvent(t, receiver, "offered")
+	fileSendAccept(t, receiver, offer.OfferID)
+	fileLimitsWaitEvent(t, sender, "accepted", 10*time.Second, "offer_sent")
+	fileLimitsAwaitTransfer(t, sender, offer.OfferID, "transferring")
+	fileLimitsAwaitTransfer(t, receiver, offer.OfferID, "transferring")
+
+	started := time.Now()
+	receiver.End(t)
+	_, cancelled := fileLimitsWaitEvent(t, sender, "cancelled", 2*time.Second)
+	if got := fileLimitsReason(cancelled); got != "cancelled" {
+		t.Fatalf("the sender's cancellation reason = %q, want cancelled: %v", got, cancelled)
+	}
+	if elapsed := time.Since(started); elapsed > 2*time.Second {
+		t.Fatalf("the sender learned the receiver ended after %s, want within 2s", elapsed)
+	}
+	line := fileDirectLogLine(t, host, offer.OfferID)
+	if line["path"] != "local" || line["outcome"] != "cancelled" || line["reason"] != "cancelled" {
+		t.Fatalf("the run log line = %v, want local cancelled cancelled", line)
+	}
+	fileRecvRequireEmpty(t, filepath.Join(receiverWorkdir, ".peers-received"))
+	fileDirectNoSecurityEvent(t, host, offer.OfferID)
 }
