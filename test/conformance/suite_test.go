@@ -571,6 +571,18 @@ type brokerOptions struct {
 	// PEERS_TEST_FILE_HANDOFF_FAIL=1, so a direct-transport handoff fails
 	// before content and the transfer falls back to the sealed splice.
 	HandoffFail bool
+	// RecordMarker names a file the peers_testenv Broker marks when it forwards
+	// a record, so a conformance scenario can prove a direct transfer used no
+	// Broker record.
+	RecordMarker string
+	// RecordDump names a file the peers_testenv Broker appends a bounded prefix
+	// of forwarded records to, so a scenario can check sealed records hold no
+	// plaintext.
+	RecordDump string
+	// DirectDump names a file the peers_testenv Broker writes a bounded prefix of
+	// direct-socket bytes to, so a scenario can check the direct socket holds no
+	// plaintext.
+	DirectDump string
 }
 
 const (

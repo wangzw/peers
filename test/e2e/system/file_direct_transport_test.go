@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -93,6 +94,7 @@ func TestREQFileTransfer036_SystemBrokerDirectTransport(t *testing.T) {
 		t.Fatalf("%s exists before any transfer", fileDirectRecordMarker)
 	}
 	const size = 1 << 20
+	runLogSizes := map[string]int{}
 
 	t.Run("direct transport under low bandwidth", func(t *testing.T) {
 		const topic = "e2e/direct-transport"
@@ -107,6 +109,7 @@ func TestREQFileTransfer036_SystemBrokerDirectTransport(t *testing.T) {
 			t.Fatalf("send_file failed: %s", text)
 		}
 		offerID := fileSendSystemOffer(t, receiver)
+		runLogSizes[offerID] = size
 		object := fileDirectSystemReceive(t, receiver, offerID)
 		local, _ := object["local"].(map[string]any)
 		receivedPath, _ := local["path"].(string)
@@ -119,6 +122,26 @@ func TestREQFileTransfer036_SystemBrokerDirectTransport(t *testing.T) {
 		}
 		if !bytes.Equal(got, data) {
 			t.Fatalf("the received file holds %d bytes with different content, want %d", len(got), len(data))
+		}
+		runLogSizes[offerID] = size
+		dirInfo, err := os.Stat(receiverWorkdir)
+		if err != nil {
+			t.Fatalf("stat receiver workdir: %v", err)
+		}
+		fileInfo, err := os.Stat(receivedPath)
+		if err != nil {
+			t.Fatalf("stat received file: %v", err)
+		}
+		dirStat, ok := dirInfo.Sys().(*syscall.Stat_t)
+		if !ok {
+			t.Fatal("receiver workdir has no owner information")
+		}
+		fileStat, ok := fileInfo.Sys().(*syscall.Stat_t)
+		if !ok {
+			t.Fatal("received file has no owner information")
+		}
+		if fileStat.Uid != dirStat.Uid {
+			t.Fatalf("received file owner uid = %d, want the receiving account uid %d", fileStat.Uid, dirStat.Uid)
 		}
 		fileDirectSystemTransfer(t, sender, offerID, "completed", "")
 		if elapsed := time.Since(started); elapsed > 30*time.Second {
@@ -155,6 +178,7 @@ func TestREQFileTransfer036_SystemBrokerDirectTransport(t *testing.T) {
 			t.Fatalf("send_file failed: %s", text)
 		}
 		offerID := fileSendSystemOffer(t, receiver)
+		runLogSizes[offerID] = 4 << 20
 		object := fileDirectSystemReceive(t, receiver, offerID)
 		local, _ := object["local"].(map[string]any)
 		receivedPath, _ := local["path"].(string)
@@ -182,6 +206,7 @@ func TestREQFileTransfer036_SystemBrokerDirectTransport(t *testing.T) {
 			t.Fatalf("send_file failed: %s", text)
 		}
 		offerID := fileSendSystemOffer(t, receiver)
+		runLogSizes[offerID] = size
 		object := fileDirectSystemReceive(t, receiver, offerID)
 		local, _ := object["local"].(map[string]any)
 		got, err := os.ReadFile(local["path"].(string))
@@ -214,6 +239,7 @@ func TestREQFileTransfer036_SystemBrokerDirectTransport(t *testing.T) {
 			t.Fatalf("send_file failed: %s", text)
 		}
 		offerID := fileSendSystemOffer(t, receiver)
+		runLogSizes[offerID] = size
 		object := fileDirectSystemReceive(t, receiver, offerID)
 		local, _ := object["local"].(map[string]any)
 		got, err := os.ReadFile(local["path"].(string))
@@ -265,6 +291,15 @@ func TestREQFileTransfer036_SystemBrokerDirectTransport(t *testing.T) {
 	}
 	if completed < 5 {
 		t.Fatalf("the run log holds %d completed local channel lines, want at least 5: %+v", completed, lines)
+	}
+	for offerID, wantBytes := range runLogSizes {
+		line := fileDirectTransportLogLine(t, lines, offerID)
+		if got, _ := line["bytes"].(float64); int64(got) != int64(wantBytes) {
+			t.Errorf("run log line for %s bytes = %v, want %d", offerID, line["bytes"], wantBytes)
+		}
+		if line["path"] != "local" || line["delivery"] != "channel" || line["outcome"] != "completed" {
+			t.Errorf("run log line for %s = %v, want local channel completed", offerID, line)
+		}
 	}
 }
 

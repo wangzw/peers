@@ -327,6 +327,9 @@ func TestREQFileTransfer036_SameBrokerDirectTransport(t *testing.T) {
 	if line["path"] != "local" || line["delivery"] != "channel" || line["outcome"] != "completed" || line["reason"] != "" {
 		t.Fatalf("the run log line = %v, want local channel completed with no reason", line)
 	}
+	if got, _ := line["bytes"].(float64); int64(got) != int64(len(data)) {
+		t.Errorf("the run log bytes = %v, want %d", line["bytes"], len(data))
+	}
 	if strings.Contains(string(host.BrokerLog(t)), marker) {
 		t.Fatal("the Broker run log carries the file content marker")
 	}
@@ -426,6 +429,41 @@ func TestREQFileTransfer063_DirectTransportThroughput(t *testing.T) {
 	}
 	t.Run("direct transport", func(t *testing.T) { run(t, true) })
 	t.Run("sealed splice", func(t *testing.T) { run(t, false) })
+	t.Run("direct transport at a bandwidth change", func(t *testing.T) {
+		const changedSize = 64 << 20
+		recordMarker := filepath.Join(t.TempDir(), "record-marker")
+		host := fileDirectHostEnv(t, "files:\n  bandwidth: 1048576\n", map[string]string{
+			"PEERS_TEST_FILE_FORCE_DIRECT_TRANSPORT": "1",
+			"PEERS_TEST_FILE_BROKER_RECORD_MARKER":   recordMarker,
+		})
+		sender, _, senderWorkdir := fileSendSender(t, host, "alpha", nil)
+		receiverWorkdir := fileLimitsWorkspace(t, host)
+		done := filepath.Join(receiverWorkdir, "direct-transport-bandwidth-done")
+		receiver, receiverOut := fileLimitsWorker(t, host, "beta", receiverWorkdir, map[string]string{
+			"PEERS_TEST_FILE_DIRECT_TRANSPORT_DONE_MARKER": done,
+		})
+		data := fileRecvPattern(changedSize)
+		path := fileRecvWrite(t, host, senderWorkdir, "bandwidth-change.bin", data, 0o600)
+		offer := fileSendSend(t, sender, receiverOut.SelfUniqueAddress, path, "")
+		fileSendNoticeEvent(t, receiver, "offered")
+		fileSendAccept(t, receiver, offer.OfferID)
+		sender.Call(t, "set_config", map[string]any{"key": "files.bandwidth", "value": "1024"}).MustOK(t)
+		started := time.Now()
+		transfer := fileSendAwaitCompleted(t, receiver, offer.OfferID)
+		elapsed := time.Since(started)
+		if got := host.ReadFile(t, transfer.LocalPath); !bytes.Equal(got, data) {
+			t.Fatalf("the received file differs from the %d-byte source", len(data))
+		}
+		if elapsed > 30*time.Second {
+			t.Fatalf("the direct transport took %s after lowering files.bandwidth to 1024, want under 30s", elapsed)
+		}
+		if marker, err := os.ReadFile(done); err != nil || string(marker) != "direct" {
+			t.Fatalf("the direct-transport marker = %q, %v; want the direct path to have run", marker, err)
+		}
+		if _, err := os.Stat(recordMarker); !os.IsNotExist(err) {
+			t.Fatalf("the Broker forwarded a record of a direct-transport transfer during a bandwidth change (marker stat error %v)", err)
+		}
+	})
 }
 
 // TestREQFileTransfer026_DirectTransportReceiverGone checks that ending the

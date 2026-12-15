@@ -120,6 +120,15 @@ func (s *scenario) startHostBroker(h *brokerHandle) error {
 	if h.opts.HandoffFail {
 		env = append(env, "PEERS_TEST_FILE_HANDOFF_FAIL=1")
 	}
+	if h.opts.RecordMarker != "" {
+		env = append(env, "PEERS_TEST_FILE_BROKER_RECORD_MARKER="+h.opts.RecordMarker)
+	}
+	if h.opts.RecordDump != "" {
+		env = append(env, "PEERS_TEST_FILE_BROKER_RECORD_DUMP="+h.opts.RecordDump)
+	}
+	if h.opts.DirectDump != "" {
+		env = append(env, "PEERS_TEST_FILE_DIRECT_SOCKET_DUMP="+h.opts.DirectDump)
+	}
 	cmd := exec.Command(s.peers)
 	cmd.Args = append([]string{"peers-broker", "run"}, h.opts.Args...)
 	cmd.Dir = s.work

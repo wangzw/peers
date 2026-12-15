@@ -251,7 +251,8 @@ func (s *scenario) startContainerBroker(h *brokerHandle) error {
 
 	binary := programRoot + "/bin/peers-broker"
 	env := []string{"HOME=/home/conformance"}
-	if h.opts.ProtocolVersion != 0 || h.opts.ForceSealed || h.opts.DropLocalAfter > 0 || h.opts.ForceDirectTransport || h.opts.HandoffFail {
+	if h.opts.ProtocolVersion != 0 || h.opts.ForceSealed || h.opts.DropLocalAfter > 0 || h.opts.ForceDirectTransport || h.opts.HandoffFail ||
+		h.opts.RecordMarker != "" || h.opts.RecordDump != "" || h.opts.DirectDump != "" {
 		testenv, err := peersPath(s.mode, true)
 		if err != nil {
 			return err
@@ -274,6 +275,15 @@ func (s *scenario) startContainerBroker(h *brokerHandle) error {
 		}
 		if h.opts.HandoffFail {
 			env = append(env, "PEERS_TEST_FILE_HANDOFF_FAIL=1")
+		}
+		if h.opts.RecordMarker != "" {
+			env = append(env, "PEERS_TEST_FILE_BROKER_RECORD_MARKER="+h.opts.RecordMarker)
+		}
+		if h.opts.RecordDump != "" {
+			env = append(env, "PEERS_TEST_FILE_BROKER_RECORD_DUMP="+h.opts.RecordDump)
+		}
+		if h.opts.DirectDump != "" {
+			env = append(env, "PEERS_TEST_FILE_DIRECT_SOCKET_DUMP="+h.opts.DirectDump)
 		}
 	}
 

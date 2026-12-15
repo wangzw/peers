@@ -3,6 +3,7 @@
 package conformance
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -702,9 +703,20 @@ func testFileTransfer(t *testing.T, senderLang, receiverLang *language, delivery
 	testFileTransferBroker(t, senderLang, receiverLang, delivery, size, brokerOptions{})
 }
 
+const conformanceContentMarker = "CONFORMANCE-SEALED-CONTENT-MARKER-076"
+
 func testFileTransferBroker(t *testing.T, senderLang, receiverLang *language, delivery string, size int, opts brokerOptions) {
 	t.Helper()
 	s := newScenario(t, senderLang)
+	evidence := opts.ForceDirectTransport
+	directScenario := opts.ForceDirectTransport && !opts.HandoffFail
+	if evidence {
+		opts.RecordMarker = filepath.Join(s.work, "broker-record-marker")
+		opts.RecordDump = filepath.Join(s.work, "broker-record-dump")
+		if directScenario {
+			opts.DirectDump = filepath.Join(s.work, "direct-socket-dump")
+		}
+	}
 	broker := s.StartBroker(fileBrokerOptionsWith(opts))
 	sender := startFileAgent(t, s, senderLang, "sender", "record", []string{"files"})
 	receiver := startFileAgent(t, s, receiverLang, "receiver", "record", []string{"files"})
@@ -712,6 +724,9 @@ func testFileTransferBroker(t *testing.T, senderLang, receiverLang *language, de
 	receiverState := driverState(t, receiver, "receiver-state")
 	uid, ownerName := scenarioFileOwner(t, s)
 	content := fileContent(size)
+	if evidence {
+		copy(content, []byte(conformanceContentMarker))
+	}
 	sha := sha256Hex(content)
 	const note = "a note"
 	sourcePath := filepath.Join(sender.work, "report.txt")
@@ -799,8 +814,51 @@ func testFileTransferBroker(t *testing.T, senderLang, receiverLang *language, de
 		t.Errorf("receiver's incoming transfer = %+v, want %+v", in, wantIn)
 	}
 	expectNoFileAudit(t, s, broker)
+	if evidence {
+		checkConformanceDirectEvidence(t, s, opts, directScenario, conformanceContentMarker)
+	}
 	sender.Exit()
 	receiver.Exit()
+}
+
+func checkConformanceDirectEvidence(t *testing.T, s *scenario, opts brokerOptions, direct bool, marker string) {
+	t.Helper()
+	markerData, markerErr := s.ReadFile("conformance", opts.RecordMarker)
+	recordData, recordErr := s.ReadFile("conformance", opts.RecordDump)
+	if direct {
+		if markerErr == nil {
+			t.Fatalf("the Broker forwarded a record of a direct transfer (marker %q = %q)", opts.RecordMarker, markerData)
+		}
+		if recordErr == nil {
+			t.Fatalf("the Broker had forwarded record data for a direct transfer (%d bytes)", len(recordData))
+		}
+		directData, err := s.ReadFile("conformance", opts.DirectDump)
+		if err != nil {
+			t.Fatalf("reading the direct-socket dump %s: %v", opts.DirectDump, err)
+		}
+		if len(directData) == 0 {
+			t.Fatal("the direct-socket dump is empty")
+		}
+		if bytes.Contains(directData, []byte(marker)) {
+			t.Fatal("the direct socket carried plaintext file content")
+		}
+		return
+	}
+	if markerErr != nil {
+		t.Fatalf("the fallback splice forwarded no record through the Broker: %v", markerErr)
+	}
+	if recordErr != nil {
+		t.Fatalf("reading the Broker forwarded-record dump %s: %v", opts.RecordDump, recordErr)
+	}
+	if len(recordData) == 0 {
+		t.Fatal("the Broker forwarded-record dump is empty")
+	}
+	if bytes.Contains(recordData, []byte(marker)) {
+		t.Fatal("the Broker forwarded-record dump holds plaintext file content")
+	}
+	if _, err := s.ReadFile("conformance", opts.DirectDump); err == nil {
+		t.Fatal("the fallback handoff wrote a direct-socket dump")
+	}
 }
 
 func testFileInline(t *testing.T, senderLang, receiverLang *language) {
