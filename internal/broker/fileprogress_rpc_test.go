@@ -2,6 +2,9 @@ package broker
 
 import (
 	"context"
+	"net"
+	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -258,5 +261,123 @@ func TestReportFileProgressAfterRealUnregister(t *testing.T) {
 	// A repeated report from the holder still gets the same ended status.
 	if _, err := tb.b.ReportFileProgress(ctxB, req); status.Code(err) != codes.Unavailable {
 		t.Fatalf("repeated ended status = %v, want Unavailable", err)
+	}
+}
+
+// TestReportFileProgressSecondPIDReregister checks that another adapter of the
+// same account that registers the same AgentID after the holder unregistered
+// is refused, since it is not one of the recorded holders of the offer.
+func TestReportFileProgressSecondPIDReregister(t *testing.T) {
+	var nextPID atomic.Int32
+	nextPID.Store(101)
+	uid := uint32(os.Geteuid())
+	tb := newTransferBroker(t, func(d *Deps) {
+		d.ReadPeerCred = func(net.Conn) (Caller, error) {
+			return Caller{UID: uid, PID: nextPID.Add(1) - 1}, nil
+		}
+	})
+	a := registerAgentAs(t, tb, nil, "alice")
+	b := registerAgentAs(t, tb, nil, "bob", withStableID("receiver-stable"))
+	const offerID = "11111111-2222-4333-8444-555555555606"
+	admitDirectCopyLocalPair(t, tb, a, b, offerID, 1000)
+	snapB, _ := tb.b.lookupAgent(b.id)
+
+	b.cancel()
+	deadline := time.Now().Add(2 * time.Second)
+	for tb.b.agentInTable(b.id) {
+		if time.Now().After(deadline) {
+			t.Fatal("the agent did not leave the table after its registration ended")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for {
+		if _, ok := tb.b.offers.entryFor(b.id, offerID); !ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the unregistered agent's offer entry did not end")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	p2Client := tb.newClient(t)
+	p2 := registerAgentAs(t, tb, p2Client, "bob", withStableID("receiver-stable"))
+	if p2.id != b.id {
+		t.Fatalf("second adapter AgentID = %q, want the original %q", p2.id, b.id)
+	}
+	snapP2, ok := tb.b.lookupAgent(p2.id)
+	if !ok {
+		t.Fatal("the second adapter's registration is not in the agent table")
+	}
+	if snapP2.Caller.PID == snapB.Caller.PID {
+		t.Fatalf("both adapters have PID %d, want distinct adapters", snapB.Caller.PID)
+	}
+	req := &localpb.ReportFileProgressRequest{AgentId: string(p2.id), OfferId: offerID, VerifiedOffset: 1}
+	_, err := tb.b.ReportFileProgress(callerContextWith(snapP2.Caller), req)
+	if err == nil {
+		t.Fatal("the second adapter was answered for an offer its PID did not hold")
+	}
+	if detail := errorDetailOf(t, err); detail.GetCode() != localpb.ErrorCode_ERROR_CODE_REFUSED {
+		t.Fatalf("second adapter error code = %v, want refused", detail.GetCode())
+	}
+}
+
+// TestReportFileProgressOpenEntryHolder checks that an open direct-copy entry
+// whose agent left the table answers only the recorded holder with the ended
+// status and refuses another caller; the recorded holder's open progress path
+// also keeps working.
+func TestReportFileProgressOpenEntryHolder(t *testing.T) {
+	f := newOfferTableFixture(t)
+	const id = "11111111-2222-4333-8444-555555555607"
+	in := f.localEntry(id, incoming, offerTestB, offerTestA)
+	in.delivery = "channel"
+	in.size = 100
+	in.state = offerStateAccepted
+	in.acceptedAt = f.now
+	in.lastToReceiver = f.now
+	in.directCopy = true
+	if err := f.table.admit(in, f.now); err != nil {
+		t.Fatalf("admit: %v", err)
+	}
+	f.table.noteRemovedHolder(offerTestB, agentHolder{UID: 1000, PIDs: []int32{101}})
+
+	holder := Caller{UID: 1000, PID: 101}
+	other := Caller{UID: 1000, PID: 102}
+	err := f.table.reportProgressMissing(offerTestB, id, holder, f.now)
+	if err == nil {
+		t.Fatal("holder reportProgressMissing succeeded on an open entry")
+	}
+	if detail := errorDetailOf(t, err); detail.GetCode() != localpb.ErrorCode_ERROR_CODE_CONNECTION_LOST {
+		t.Fatalf("holder open-entry status code = %v, want connection_lost", detail.GetCode())
+	}
+	err = f.table.reportProgressMissing(offerTestB, id, other, f.now)
+	if err == nil {
+		t.Fatal("other caller reportProgressMissing succeeded")
+	}
+	if detail := errorDetailOf(t, err); detail.GetCode() != localpb.ErrorCode_ERROR_CODE_REFUSED {
+		t.Fatalf("other caller open-entry error code = %v, want refused", detail.GetCode())
+	}
+	err = f.table.reportProgress(offerTestB, id, 50, other, f.now)
+	if err == nil {
+		t.Fatal("other caller reportProgress succeeded")
+	}
+	if detail := errorDetailOf(t, err); detail.GetCode() != localpb.ErrorCode_ERROR_CODE_REFUSED {
+		t.Fatalf("other caller progress error code = %v, want refused", detail.GetCode())
+	}
+	f.table.mu.Lock()
+	got := f.table.entries[in.key].directVerified
+	f.table.mu.Unlock()
+	if got != 0 {
+		t.Fatalf("directVerified after refused progress = %d, want 0", got)
+	}
+	if err := f.table.reportProgress(offerTestB, id, 50, holder, f.now); err != nil {
+		t.Fatalf("holder reportProgress: %v", err)
+	}
+	f.table.mu.Lock()
+	got = f.table.entries[in.key].directVerified
+	f.table.mu.Unlock()
+	if got != 50 {
+		t.Fatalf("directVerified after holder progress = %d, want 50", got)
 	}
 }

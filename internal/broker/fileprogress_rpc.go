@@ -25,7 +25,7 @@ func (b *Broker) ReportFileProgress(ctx context.Context, req *localpb.ReportFile
 		agent := b.transferAgent(caller, req.GetAgentId())
 		if agent.own && agent.held {
 			if _, ok := b.lookupAgent(agent.local); ok {
-				if err := b.offers.reportProgress(agent.local, req.GetOfferId(), req.GetVerifiedOffset(), b.deps.Clock.Now()); err != nil {
+				if err := b.offers.reportProgress(agent.local, req.GetOfferId(), req.GetVerifiedOffset(), caller, b.deps.Clock.Now()); err != nil {
 					return nil, err
 				}
 				return &localpb.ReportFileProgressResponse{}, nil

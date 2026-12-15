@@ -1881,3 +1881,51 @@ func TestOfferTableAcceptSetsDirectCopyState(t *testing.T) {
 		}
 	})
 }
+
+// TestDirectCopyDeadlineKeepsTotalAfterFinalProgress checks that once the
+// receiving adapter reports the whole file verified, the progress deadline no
+// longer ends the entry at resume_window, and a completed result after a long
+// publication is accepted.
+func TestDirectCopyDeadlineKeepsTotalAfterFinalProgress(t *testing.T) {
+	const id = "11111111-2222-4333-8444-555555555555"
+	f := newOfferTableFixture(t)
+	out := f.localEntry(id, outgoing, offerTestA, offerTestB)
+	in := f.localEntry(id, incoming, offerTestB, offerTestA)
+	for _, e := range []*offerEntry{&out, &in} {
+		e.delivery = "channel"
+		e.size = 1000
+		e.state = offerStateAccepted
+		e.acceptedAt = f.now
+		e.lastToReceiver = f.now
+		e.directCopy = true
+	}
+	if err := f.table.admitPair(out, in, f.now); err != nil {
+		t.Fatalf("admitPair: %v", err)
+	}
+	caller := Caller{UID: 1000, PID: 101}
+	if err := f.table.reportProgress(offerTestB, id, in.size, caller, f.now); err != nil {
+		t.Fatalf("final progress: %v", err)
+	}
+	entry := f.table.entries[in.key]
+	want := f.now.Add(saturatingAdd(durationForSize(forwardedBytes(in.size), 65536), 5*time.Minute))
+	if got := f.table.deadlineLocked(entry); !got.Equal(want) {
+		t.Fatalf("deadline after final progress = %v, want total %v", got, want)
+	}
+	f.advance(5*time.Minute + time.Second)
+	var finished []finishedTransfer
+	f.table.expireLocked(f.now, &finished)
+	if len(finished) != 0 {
+		t.Fatalf("finished entries = %+v, want none before the total deadline", finished)
+	}
+	if _, ok := f.table.entries[in.key]; !ok {
+		t.Fatal("the entry expired at resume_window after final progress")
+	}
+	result := &localpb.FileMessage{OfferId: id, Kind: &localpb.FileMessage_Result{Result: &localpb.FileResult{Outcome: "completed", Bytes: in.size}}}
+	_, _, done, failed := f.table.prepareAnswer(offerTestB, id, in.other, result, true, "m-done", f.now)
+	if failed != "" {
+		t.Fatalf("completed result after publication past resume_window refused: %s", failed)
+	}
+	if done == nil || done.outcome != "completed" {
+		t.Fatalf("finished result = %+v, want completed", done)
+	}
+}

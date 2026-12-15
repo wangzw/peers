@@ -1095,7 +1095,7 @@ func (t *offerTable) reportProgressMissing(local AgentID, offerID string, caller
 // accepted incoming entry of local and its local pair, extending both progress
 // clocks, and returns the ended status when the offer already ended. An offer
 // that is not an accepted direct-copy incoming entry is refused.
-func (t *offerTable) reportProgress(local AgentID, offerID string, verified uint64, now time.Time) error {
+func (t *offerTable) reportProgress(local AgentID, offerID string, verified uint64, caller Caller, now time.Time) error {
 	t.mu.Lock()
 	var finished []finishedTransfer
 	t.expireLocked(now, &finished)
@@ -1105,6 +1105,9 @@ func (t *offerTable) reportProgress(local AgentID, offerID string, verified uint
 	case ok && rec.entry != nil:
 		entry := rec.entry
 		switch {
+		case entry.hasRemovedHolder && !entry.removedHolder.matches(caller):
+			err = toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_REFUSED,
+				"agent %q is no longer registered", local))
 		case entry.key.side != localOfferSide || entry.key.dir != incoming || !entry.directCopy:
 			err = toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_REFUSED,
 				"offer %s is not a direct-copy offer for this agent", offerID))
@@ -1121,12 +1124,18 @@ func (t *offerTable) reportProgress(local AgentID, offerID string, verified uint
 			entry.directVerified = verified
 			t.extendProgressLocked(entry, now)
 			if paired := t.pairedLocalLocked(entry); paired != nil {
+				paired.directVerified = verified
 				t.extendProgressLocked(paired, now)
 			}
 		}
 	case ok && rec.tomb != nil && rec.tomb.key.side == localOfferSide && rec.tomb.key.dir == incoming &&
 		rec.tomb.directCopy && rec.tomb.end != nil:
-		err = rec.tomb.end.status()
+		if rec.tomb.hasHolder && !rec.tomb.holder.matches(caller) {
+			err = toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_REFUSED,
+				"agent %q is no longer registered", local))
+		} else {
+			err = rec.tomb.end.status()
+		}
 	default:
 		err = toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_REFUSED,
 			"no direct-copy offer %s for this agent", offerID))
@@ -1207,6 +1216,9 @@ func (t *offerTable) deadlineLocked(entry *offerEntry) time.Time {
 		return entry.offersUntil.Add(offerExpiryGrace)
 	}
 	total := entry.acceptedAt.Add(saturatingAdd(durationForSize(forwardedBytes(entry.size), t.transferRateFor(entry.key.side)), t.resumeWindow()))
+	if entry.directCopy && entry.directVerified == entry.size {
+		return total
+	}
 	progress := entry.lastToReceiver.Add(t.resumeWindow())
 	if progress.Before(total) {
 		return progress

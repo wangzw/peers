@@ -809,7 +809,7 @@ func (b *Broker) spliceLocal(mine, partner *localEnd) error {
 		return end
 	}
 
-	dirs := localFileDirections(sender.stream, receiver.stream, sender.key, sender.end, receiver.end)
+	dirs := testMaybeDropLocal(localFileDirections(sender.stream, receiver.stream, sender.key, sender.end, receiver.end))
 	err := copy.run(dirs)
 	partner.deliver(err)
 	return err
