@@ -218,20 +218,18 @@ func TestDirectSenderPassesSourceDescriptorAndLearnsProgress(t *testing.T) {
 	if tr.Bytes != int64(len(content)) {
 		t.Errorf("completed bytes = %d, want %d", tr.Bytes, len(content))
 	}
-	select {
-	case ev := <-sink.ch:
-		if ev.Kind == KindCompleted {
-			return
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		for _, ev := range sink.events() {
+			if ev.Kind == KindCompleted && ev.Transfer.State == StateCompleted && ev.Transfer.Bytes == int64(len(content)) {
+				return
+			}
 		}
-	default:
-	}
-	// The completion report may already have been delivered above.
-	for _, ev := range sink.events() {
-		if ev.Kind == KindCompleted && ev.Transfer.State == StateCompleted && ev.Transfer.Bytes == int64(len(content)) {
-			return
+		if time.Now().After(deadline) {
+			t.Fatal("the sender did not report completed")
 		}
+		time.Sleep(2 * time.Millisecond)
 	}
-	t.Fatal("the sender did not report completed")
 }
 
 func TestDirectSenderEndsOnOutcomeFailureAfterAck(t *testing.T) {
