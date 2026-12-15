@@ -35,6 +35,10 @@ const (
 	handoffMaxPerUID = 8
 	// handoffHelloReadTimeout bounds reading one DirectTransferHello.
 	handoffHelloReadTimeout = 2 * time.Second
+	// handoffGrantReceiptTimeout bounds waiting for adapters to close their
+	// handoff connections after receiving grants, so the Broker keeps its
+	// socketpair endpoints referenced until receipt even on macOS.
+	handoffGrantReceiptTimeout = 2 * time.Second
 	// handoffRefusalAuditInterval bounds refusal audit records per connecting
 	// uid.
 	handoffRefusalAuditInterval = time.Second
@@ -784,6 +788,32 @@ func sendHandoffGrant(conn *net.UnixConn, fd int) error {
 		}
 	}
 	return nil
+}
+
+// awaitHandoffGrantReceipt waits until the adapters close their handoff
+// connections after reading the grant, bounded by handoffGrantReceiptTimeout.
+// Keeping the Broker's socketpair descriptors open until then prevents macOS
+// from collecting an in-flight socket passed in an unread SCM_RIGHTS message.
+func awaitHandoffGrantReceipt(conns ...*net.UnixConn) {
+	deadline := time.Now().Add(handoffGrantReceiptTimeout)
+	var wg sync.WaitGroup
+	for _, conn := range conns {
+		if conn == nil {
+			continue
+		}
+		_ = conn.SetReadDeadline(deadline)
+		wg.Add(1)
+		go func(conn *net.UnixConn) {
+			defer wg.Done()
+			var buf [32]byte
+			for {
+				if _, err := conn.Read(buf[:]); err != nil {
+					return
+				}
+			}
+		}(conn)
+	}
+	wg.Wait()
 }
 
 // transferHandoffDown builds the Broker's handoff message for one side.

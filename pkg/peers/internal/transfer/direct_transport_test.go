@@ -293,6 +293,7 @@ func (s *directTestServer) runPair(pair *directTestPair) error {
 			s.unregisterTokens(pair)
 			return err
 		}
+		awaitTestHandoffAck(conns)
 		_ = unix.Close(fds[0])
 		_ = unix.Close(fds[1])
 		_ = conns[0].Close()
@@ -327,6 +328,31 @@ func (s *directTestServer) runPair(pair *directTestPair) error {
 		return err
 	}
 	return s.splice(pair)
+}
+
+// awaitTestHandoffAck keeps the test server's socketpair descriptors open
+// until the adapters close their handoff connections after reading the grant,
+// matching the Broker's receipt wait on macOS.
+func awaitTestHandoffAck(conns [2]*net.UnixConn) {
+	deadline := time.Now().Add(2 * time.Second)
+	var wg sync.WaitGroup
+	for _, conn := range conns {
+		if conn == nil {
+			continue
+		}
+		_ = conn.SetReadDeadline(deadline)
+		wg.Add(1)
+		go func(conn *net.UnixConn) {
+			defer wg.Done()
+			var buf [32]byte
+			for {
+				if _, err := conn.Read(buf[:]); err != nil {
+					return
+				}
+			}
+		}(conn)
+	}
+	wg.Wait()
 }
 
 func (s *directTestServer) awaitHandoffConns(pair *directTestPair) ([2]*net.UnixConn, error) {
@@ -936,6 +962,7 @@ func TestRecvHandoffGrantFragmentedDelivery(t *testing.T) {
 		t.Fatalf("socketpair: %v", err)
 	}
 	defer func() { _ = unix.Close(fds[1]) }()
+	defer func() { _ = unix.Close(fds[0]) }()
 	body, err := proto.Marshal(&localpb.DirectTransferGrant{Ready: true})
 	if err != nil {
 		t.Fatalf("marshal grant: %v", err)
@@ -951,7 +978,6 @@ func TestRecvHandoffGrantFragmentedDelivery(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 		sendRawBytesWithFD(t, server, frame[2:], fds[0])
-		_ = unix.Close(fds[0])
 	}()
 	direct, granted, err := recvHandoffGrant(client)
 	if err != nil || !granted || direct == nil {
@@ -985,9 +1011,9 @@ func TestRecvHandoffGrantMalformedAfterFDIsGranted(t *testing.T) {
 				t.Fatalf("socketpair: %v", err)
 			}
 			defer func() { _ = unix.Close(fds[1]) }()
+			defer func() { _ = unix.Close(fds[0]) }()
 			go func() {
 				sendRawBytesWithFD(t, server, tc.raw, fds[0])
-				_ = unix.Close(fds[0])
 				if tc.close {
 					_ = server.Close()
 				}
@@ -1009,8 +1035,8 @@ func TestRecvHandoffGrantTimeoutAfterFDIsGranted(t *testing.T) {
 		t.Fatalf("socketpair: %v", err)
 	}
 	defer func() { _ = unix.Close(fds[1]) }()
+	defer func() { _ = unix.Close(fds[0]) }()
 	sendRawBytesWithFD(t, server, []byte{0, 0, 0, 100, 0x08}, fds[0])
-	_ = unix.Close(fds[0])
 	if err := client.SetDeadline(time.Now().Add(50 * time.Millisecond)); err != nil {
 		t.Fatalf("set deadline: %v", err)
 	}
@@ -1031,10 +1057,10 @@ func TestRecvHandoffGrantLocalFailureAfterGrantIsGranted(t *testing.T) {
 		t.Fatalf("socketpair: %v", err)
 	}
 	defer func() { _ = unix.Close(fds[1]) }()
+	defer func() { _ = unix.Close(fds[0]) }()
 	body := []byte{0xff}
 	go func() {
 		sendGrantFrame(t, server, fds[0], 0, body)
-		_ = unix.Close(fds[0])
 	}()
 	direct, granted, err := recvHandoffGrant(client)
 	if err == nil || !granted || direct != nil {

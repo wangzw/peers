@@ -995,6 +995,7 @@ func (b *Broker) tryLocalDirectHandoff(sender, receiver *localEnd, abort <-chan 
 		b.handoff.abort(sessions...)
 		return false, toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_CONNECTION_LOST, "sending DirectTransferGrant failed: %v", err))
 	}
+	awaitHandoffGrantReceipt(sSender.conn, sReceiver.conn)
 	closePair()
 	b.handoff.abort(sessions...)
 	return true, nil

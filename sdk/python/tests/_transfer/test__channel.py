@@ -3808,6 +3808,7 @@ class _HandoffServer:
         self.connections = 0
         self.header_received = False
         self.peers: list[socket.socket] = []
+        self.grants: list[socket.socket] = []
         self._listener: socket.socket | None = None
         self._tasks: set[asyncio.Task[None]] = set()
         self._conns: list[socket.socket] = []
@@ -3837,6 +3838,9 @@ class _HandoffServer:
         for peer in self.peers:
             _direct._close_socket(peer)
         self.peers.clear()
+        for grant in self.grants:
+            _direct._close_socket(grant)
+        self.grants.clear()
         try:
             os.unlink(self.path)
         except FileNotFoundError:
@@ -3906,7 +3910,7 @@ class _HandoffServer:
                         await _direct._wait_fd(conn, write=True)
                     except InterruptedError:
                         continue
-                _direct._close_socket(granted)
+                self.grants.append(granted)
                 if sent < len(frame):
                     await _direct.send_bytes(conn, frame[sent:])
             else:

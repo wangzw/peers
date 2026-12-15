@@ -4462,13 +4462,25 @@ describe("a direct-transport channel transfer", () => {
       const expected = createHash("sha256").update(bytes).digest("hex");
       const part = new Uint8Array(bytes.length);
       let verified = 0;
+      let triggered = false;
+      const senderOpen: typeof context.senderOpen = async (offerId, peer, signal, role) => {
+        const stream = await context.senderOpen(offerId, peer, signal, role);
+        if (!triggered) {
+          triggered = true;
+          context.handoff.attempts[0]!.sender!.triggerMessage({
+            msg: { case: "opened", value: { path: TransferPath.LOCAL } },
+          });
+          await stream.next().catch(() => undefined);
+        }
+        return stream;
+      };
       const sender = runSender({
         offerId: OFFER_ID,
         peer: "receiver",
         size: bytes.length,
         token: context.token,
         secret: context.senderSecret,
-        open: context.senderOpen,
+        open: senderOpen,
         signal: new AbortController().signal,
         readBlock(offset, buffer) {
           const count = Math.min(buffer.length, bytes.length - offset);
@@ -4508,10 +4520,6 @@ describe("a direct-transport channel transfer", () => {
         onTransferring() {},
         onProgress() {},
         onCompleted() {},
-      });
-      await waitUntil(() => context.handoff.attempts.length > 0, "the first attempt");
-      context.handoff.attempts[0]!.sender!.triggerMessage({
-        msg: { case: "opened", value: { path: TransferPath.LOCAL } },
       });
       const [sent, received] = await Promise.all([sender, receiver]);
       expect(sent.state).toBe("completed");
@@ -4556,7 +4564,7 @@ describe("a direct-transport channel transfer", () => {
 
         const oversized = Buffer.alloc(4 + MAX_DATA_RECORD + 1);
         oversized.writeUInt32BE(MAX_DATA_RECORD + 1, 0);
-        await io.sendFrame(peerFd, oversized, -1, 2_000);
+        await io.sendFrame(peerFd, oversized.subarray(0, 4), -1, 2_000);
         const failure = await stream.next().catch((error: unknown) => error);
         expect(failure).toBeInstanceOf(ConnectError);
         expect((failure as ConnectError).code).toBe(ConnectCode.InvalidArgument);
