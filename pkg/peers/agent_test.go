@@ -1947,6 +1947,92 @@ func TestUniqueAddressFollowsCompletionAndChanges(t *testing.T) {
 	})
 }
 
+// TestSenderFieldFollowsCompletionAndChanges checks that the sender field is
+// set at completion, replaced or kept by changes, and reaches OnState on a
+// sender-only change.
+func TestSenderFieldFollowsCompletionAndChanges(t *testing.T) {
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{})
+	c := newFakeClient(t, path, fastWait)
+	h := &testHandler{}
+	a := register(t, c, AgentOptions{Name: "bot", StableID: "room-7"}, h)
+	t.Cleanup(a.Close)
+
+	conn := nextAgent(t, s)
+	if err := conn.Send(&localpb.AgentDown{Event: &localpb.AgentDown_RegistrationComplete{
+		RegistrationComplete: &localpb.RegistrationComplete{
+			AgentId:            "agent-1",
+			AgentAddress:       "bot@hostB",
+			AgentUniqueAddress: "bot[1]@fp",
+			AgentSenderField:   "bot@hostB#111111111111",
+			AutoJoin:           true,
+		},
+	}}); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	wantLastState(t, h, func(s State) bool { return s.Phase == Registered }, "the registered state")
+	if got := a.State().SenderField; got != "bot@hostB#111111111111" {
+		t.Fatalf("SenderField = %q, want bot@hostB#111111111111", got)
+	}
+
+	if err := conn.Changed(&localpb.AgentChangedEvent{
+		AgentAddress:     "bot@hostB",
+		AgentSenderField: "bot@hostB#222222222222",
+	}); err != nil {
+		t.Fatalf("Changed with only a sender field: %v", err)
+	}
+	st := wantLastState(t, h, func(s State) bool {
+		return s.SenderField == "bot@hostB#222222222222"
+	}, "OnState for the sender-field-only change")
+	if st.Address != "bot@hostB" || st.UniqueAddress != "bot[1]@fp" || !st.AutoJoin {
+		t.Fatalf("state after the sender-field-only change = %+v, want the other fields unchanged", st)
+	}
+
+	if err := conn.Changed(&localpb.AgentChangedEvent{
+		AgentAddress:     "renamed@hostB",
+		AgentSenderField: "renamed@hostB#333333333333",
+	}); err != nil {
+		t.Fatalf("Changed with a sender field: %v", err)
+	}
+	waitUntil(t, "the changed sender field", func() bool {
+		return a.State().SenderField == "renamed@hostB#333333333333"
+	})
+
+	if err := conn.Changed(&localpb.AgentChangedEvent{AgentAddress: "renamed2@hostB"}); err != nil {
+		t.Fatalf("Changed without a sender field: %v", err)
+	}
+	waitUntil(t, "the address change without a sender field", func() bool {
+		st := a.State()
+		return st.Address == "renamed2@hostB" && st.SenderField == "renamed@hostB#333333333333"
+	})
+}
+
+// TestSenderFieldEmptyWhenCompletionOmitsIt checks that a registration_complete
+// without a sender field leaves the state's sender field empty.
+func TestSenderFieldEmptyWhenCompletionOmitsIt(t *testing.T) {
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{})
+	c := newFakeClient(t, path, fastWait)
+	h := &testHandler{}
+	a := register(t, c, AgentOptions{Name: "bot", StableID: "room-7"}, h)
+	t.Cleanup(a.Close)
+
+	conn := nextAgent(t, s)
+	if err := conn.Send(&localpb.AgentDown{Event: &localpb.AgentDown_RegistrationComplete{
+		RegistrationComplete: &localpb.RegistrationComplete{
+			AgentId:      "agent-1",
+			AgentAddress: "bot@hostB",
+			AutoJoin:     true,
+		},
+	}}); err != nil {
+		t.Fatalf("registration_complete: %v", err)
+	}
+	waitUntil(t, "the registered state", func() bool { return a.State().Phase == Registered })
+	if got := a.State().SenderField; got != "" {
+		t.Fatalf("SenderField = %q, want empty from a Broker that does not report it", got)
+	}
+}
+
 // TestHandlerFunc checks that HandlerFunc satisfies Handler.
 func TestHandlerFunc(t *testing.T) {
 	var got Message

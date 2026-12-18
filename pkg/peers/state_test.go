@@ -36,3 +36,24 @@ func TestStateErrorEqual(t *testing.T) {
 		})
 	}
 }
+
+// TestStateEqualComparesSenderField checks that stateEqual treats two states
+// as different when only their sender fields differ.
+func TestStateEqualComparesSenderField(t *testing.T) {
+	a := State{
+		Phase:         Registered,
+		AgentID:       "agent-1",
+		Address:       "bot@hostB",
+		UniqueAddress: "bot[1]@fp",
+		AutoJoin:      true,
+		SenderField:   "bot@hostB#111111111111",
+	}
+	if !stateEqual(a, a) {
+		t.Fatal("stateEqual reports a state different from itself")
+	}
+	b := a
+	b.SenderField = "bot@hostB#222222222222"
+	if stateEqual(a, b) {
+		t.Fatalf("stateEqual(%+v, %+v) = true, want false", a, b)
+	}
+}

@@ -50,6 +50,9 @@ type State struct {
 	// AutoJoin is the Broker's automatic-join setting from
 	// registration_complete in Registered.
 	AutoJoin bool
+	// SenderField is the agent's sender field from registration_complete in
+	// Registered, replaced by each agent_changed that carries one.
+	SenderField string
 }
 
 // mismatchError reports an incompatible local interface version while keeping
@@ -96,7 +99,8 @@ func reasonName(r localpb.NotRegisteredReason) string {
 
 func stateEqual(a, b State) bool {
 	if a.Phase != b.Phase || a.AgentID != b.AgentID || a.Address != b.Address ||
-		a.UniqueAddress != b.UniqueAddress || a.AutoJoin != b.AutoJoin {
+		a.UniqueAddress != b.UniqueAddress || a.AutoJoin != b.AutoJoin ||
+		a.SenderField != b.SenderField {
 		return false
 	}
 	return errorEqual(a.Err, b.Err)
