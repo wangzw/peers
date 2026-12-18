@@ -54,29 +54,6 @@ func (h *eventRecorder) next(t *testing.T) FileEvent {
 	}
 }
 
-// nextKind waits for the next event of kind. A FileOfferSent may precede it: a
-// decline that reaches the engine while the offer's send is still in flight
-// ends the transfer before that send can report offer_sent, so the engine may
-// report the decline alone.
-func (h *eventRecorder) nextKind(t *testing.T, kind FileEventKind) FileEvent {
-	t.Helper()
-	deadline := time.After(10 * time.Second)
-	for {
-		select {
-		case e := <-h.ch:
-			if e.Kind == kind {
-				return e
-			}
-			if e.Kind != FileOfferSent {
-				t.Fatalf("file event = %v, want %v", e.Kind, kind)
-			}
-		case <-deadline:
-			t.Fatalf("file event %v did not arrive", kind)
-			return FileEvent{}
-		}
-	}
-}
-
 type sdkFixture struct {
 	s              *peerstest.Server
 	client         *Client
@@ -258,10 +235,12 @@ func TestSDKOfferWithoutFileHandlerDeclined(t *testing.T) {
 	if _, err := f.sender.SendFile(context.Background(), sdkReceiverUnique, path, FileOptions{}); err != nil {
 		t.Fatalf("SendFile: %v", err)
 	}
-	// declined not_supported, which may arrive without a preceding offer_sent.
-	dec := f.senderEvents.nextKind(t, FileDeclined)
+	if ev := f.senderEvents.next(t); ev.Kind != FileOfferSent {
+		t.Fatalf("sender first event = %v, want offer_sent", ev.Kind)
+	}
+	dec := f.senderEvents.next(t)
 	if dec.Kind != FileDeclined || dec.Transfer.Reason != "not_supported" {
-		t.Fatalf("sender event = %v/%q, want declined/not_supported", dec.Kind, dec.Transfer.Reason)
+		t.Fatalf("sender second event = %v/%q, want declined/not_supported", dec.Kind, dec.Transfer.Reason)
 	}
 	if n := len(f.receiver.Transfers().Incoming); n != 0 {
 		t.Errorf("receiver listed %d offers, want none", n)
@@ -505,9 +484,12 @@ func TestSDKDeclineFile(t *testing.T) {
 	if err := f.receiver.DeclineFile(context.Background(), offered.Transfer.OfferID, "no thanks"); err != nil {
 		t.Fatalf("DeclineFile: %v", err)
 	}
-	dec := f.senderEvents.nextKind(t, FileDeclined)
+	if ev := f.senderEvents.next(t); ev.Kind != FileOfferSent {
+		t.Fatalf("sender first report = %v, want offer_sent", ev.Kind)
+	}
+	dec := f.senderEvents.next(t)
 	if dec.Kind != FileDeclined || dec.Transfer.Reason != "declined" {
-		t.Fatalf("sender report = %v/%q, want declined/declined", dec.Kind, dec.Transfer.Reason)
+		t.Fatalf("sender second report = %v/%q, want declined/declined", dec.Kind, dec.Transfer.Reason)
 	}
 	if got := f.receiver.Transfers().Incoming[0]; got.State != TransferDeclined || got.Reason != "declined" {
 		t.Errorf("receiver transfer = %+v, want declined with reason", got)

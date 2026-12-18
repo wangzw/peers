@@ -51,7 +51,9 @@ type FileEventKind int
 const (
 	// FileOffered is an incoming offer.
 	FileOffered FileEventKind = iota + 1
-	// FileOfferSent is an outgoing offer that reached the other side.
+	// FileOfferSent is an outgoing offer its Broker accepted. It is reported at
+	// most once per transfer and precedes the transfer's FileAccepted or
+	// FileDeclined.
 	FileOfferSent
 	// FileAccepted is an offer the receiver accepted.
 	FileAccepted

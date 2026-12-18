@@ -91,12 +91,9 @@ type entry struct {
 	// sendMu orders an outgoing offer's send against a cancel, so a cancelled
 	// result never reaches the Broker before the offer it cancels.
 	sendMu sync.Mutex
-	// offerSent is true once the offer's send attempt may have reached the
-	// receiver, so a cancel knows whether to tell it.
+	// offerSent is true once offer_sent was reported for this outgoing offer,
+	// so a cancel knows whether to tell the receiver.
 	offerSent bool
-	// declineArrived is true once a decline for this outgoing offer has arrived,
-	// so the offer's own send reports nothing after it.
-	declineArrived bool
 	// publishing is true while an incoming file is being published; a cancel or
 	// a result then cannot end it, so a published file is always reported.
 	publishing bool

@@ -153,10 +153,10 @@ func resumeBound(ent *entry) time.Time {
 }
 
 // offerResend retries one offer message while the offer waits for a decision.
-func (e *Engine) offerResend(ent *entry, fm *localpb.FileMessage, msgID string) *sendAttempt {
+func (e *Engine) offerResend(ent *entry, peer string, fm *localpb.FileMessage, msgID string) *sendAttempt {
 	return &sendAttempt{
 		ent:    ent,
-		peer:   ent.peer,
+		peer:   peer,
 		fm:     fm,
 		msgID:  msgID,
 		sendMu: &ent.sendMu,

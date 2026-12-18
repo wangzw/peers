@@ -1504,8 +1504,8 @@ func TestAcceptDuringOfferSendAccepted(t *testing.T) {
 			OfferId: req.GetFile().GetOfferId(),
 			Kind:    &localpb.FileMessage_Accept{Accept: &localpb.FileAccept{Token: make([]byte, 32)}},
 		}
-		// The accept is delivered from another goroutine because the send holds
-		// sendMu; it is then ordered after the offer's transition.
+		// An engine that makes a reply wait on the offer send would deadlock if
+		// Dispatch ran here on the send goroutine.
 		go func() {
 			if after := e.Dispatch(&localpb.Delivery{File: accept, SenderUniqueAddress: "bob@" + testFingerprint}); after != nil {
 				after()
@@ -1774,57 +1774,311 @@ func TestCompletedResultRepeatedWithNewID(t *testing.T) {
 	}
 }
 
-func TestDeclineDuringHashingAccepted(t *testing.T) {
-	sink := newReportSink(1)
+// waitDecision reads reports until one ends the offer's decision or failure,
+// then returns every report delivered so far.
+func waitDecision(t *testing.T, sink *reportSink) []Event {
+	t.Helper()
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case ev := <-sink.ch:
+			switch ev.Kind {
+			case KindAccepted, KindDeclined, KindExpired, KindFailed, KindCompleted, KindCancelled:
+				return sink.events()
+			}
+		case <-deadline:
+			t.Fatal("decision report did not arrive")
+			return nil
+		}
+	}
+}
+
+// waitOfferSendIdle waits for the entry's first offer send to release sendMu
+// and for any report it enqueues after releasing it to reach the sink.
+func waitOfferSendIdle(t *testing.T, e *Engine, offerID string) {
+	t.Helper()
+	e.mu.Lock()
+	ent := e.entries[offerID]
+	e.mu.Unlock()
+	if ent == nil {
+		t.Fatalf("transfer %s is not in the table", offerID)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for !ent.sendMu.TryLock() {
+		if time.Now().After(deadline) {
+			t.Fatal("the offer send still holds sendMu")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	ent.sendMu.Unlock()
+	time.Sleep(20 * time.Millisecond)
+}
+
+// eventKinds returns the kind of each report in order.
+func eventKinds(events []Event) []EventKind {
+	kinds := make([]EventKind, len(events))
+	for i, ev := range events {
+		kinds[i] = ev.Kind
+	}
+	return kinds
+}
+
+// sameKinds reports whether events have exactly the kinds want in order.
+func sameKinds(events []Event, want []EventKind) bool {
+	if len(events) != len(want) {
+		return false
+	}
+	for i := range want {
+		if events[i].Kind != want[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// TestDeclineDuringOfferSendReportsOfferSentFirst checks that a decline
+// dispatched while the offer's first send is in flight reports offer_sent
+// first and then the decline, for a send that succeeds and one that fails
+// retryably, and that the offer is not sent again.
+func TestDeclineDuringOfferSendReportsOfferSentFirst(t *testing.T) {
+	const declineReason = "not_wanted"
+	for _, tc := range []struct {
+		name     string
+		offerErr error
+	}{
+		{name: "send succeeds"},
+		{name: "delivery unknown", offerErr: peerstestErrorStatus(codes.Unavailable, localpb.ErrorCode_ERROR_CODE_DELIVERY_UNKNOWN, "unknown")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := newFakeClock()
+			sink := newReportSink(2)
+			local := &fakeLocal{}
+			var e *Engine
+			local.setSend(func(req *localpb.SendRequest) error {
+				if req.GetFile().GetOffer() == nil {
+					return nil
+				}
+				decline := &localpb.FileMessage{OfferId: req.GetFile().GetOfferId(), Kind: &localpb.FileMessage_Decline{Decline: &localpb.FileDecline{Reason: declineReason}}}
+				dispatched := make(chan struct{})
+				go func() {
+					if after := e.Dispatch(&localpb.Delivery{File: decline, SenderUniqueAddress: "bob@hostB"}); after != nil {
+						after()
+					}
+					close(dispatched)
+				}()
+				select {
+				case <-dispatched:
+				case <-time.After(2 * time.Second):
+				}
+				return tc.offerErr
+			})
+			e = NewEngine(EngineConfig{
+				Local:   func() (localpb.LocalClient, string, bool) { return local, "a", true },
+				clock:   clock,
+				OnEvent: sink.onEvent,
+			})
+			defer e.Close()
+
+			path := writeFile(t, 8)
+			offer, err := e.SendFile(context.Background(), "bob@hostB", path, Options{})
+			if err != nil {
+				t.Fatalf("SendFile: %v", err)
+			}
+			waitDecision(t, sink)
+			waitOfferSendIdle(t, e, offer.OfferID)
+			events := sink.events()
+			if !sameKinds(events, []EventKind{KindOfferSent, KindDeclined}) {
+				t.Fatalf("reports = %v, want [offer_sent declined]", eventKinds(events))
+			}
+			if events[0].Transfer.State != StateOffered {
+				t.Errorf("offer_sent report state = %v, want offered", events[0].Transfer.State)
+			}
+			if events[1].Transfer.State != StateDeclined || events[1].Transfer.Reason != declineReason {
+				t.Fatalf("declined report = %v/%q, want declined/%q", events[1].Transfer.State, events[1].Transfer.Reason, declineReason)
+			}
+			if got := e.Transfers().Outgoing[0].State; got != StateDeclined {
+				t.Errorf("state = %v, want declined", got)
+			}
+			clock.advance(2 * time.Second)
+			if sends := sendsOfKind(local, "offer"); len(sends) != 1 {
+				t.Errorf("offer sends = %d, want only the first", len(sends))
+			}
+		})
+	}
+}
+
+// TestReplyDuringOfferSendOutlivesRefusal checks that an accept or decline
+// arriving while the offer's first send is in flight prevails over that send's
+// definite or busy refusal.
+func TestReplyDuringOfferSendOutlivesRefusal(t *testing.T) {
+	t.Run("accept then definite refusal", func(t *testing.T) {
+		sink := newReportSink(2)
+		local := &fakeLocal{}
+		var e *Engine
+		local.setSend(func(req *localpb.SendRequest) error {
+			if req.GetFile().GetOffer() == nil {
+				return nil
+			}
+			accept := &localpb.FileMessage{
+				OfferId: req.GetFile().GetOfferId(),
+				Kind:    &localpb.FileMessage_Accept{Accept: &localpb.FileAccept{Token: make([]byte, 32)}},
+			}
+			dispatched := make(chan struct{})
+			go func() {
+				if after := e.Dispatch(&localpb.Delivery{File: accept, SenderUniqueAddress: "bob@" + testFingerprint}); after != nil {
+					after()
+				}
+				close(dispatched)
+			}()
+			select {
+			case <-dispatched:
+			case <-time.After(2 * time.Second):
+			}
+			return peerstestErrorStatus(codes.InvalidArgument, localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "bad offer")
+		})
+		e = NewEngine(EngineConfig{
+			Local:   func() (localpb.LocalClient, string, bool) { return local, "a", true },
+			OnEvent: sink.onEvent,
+		})
+		defer e.Close()
+
+		path := writeFile(t, 4)
+		offer, err := e.SendFile(context.Background(), "bob@"+testFingerprint, path, Options{})
+		if err != nil {
+			t.Fatalf("SendFile: %v", err)
+		}
+		waitDecision(t, sink)
+		waitOfferSendIdle(t, e, offer.OfferID)
+		events := sink.events()
+		if !sameKinds(events, []EventKind{KindOfferSent, KindAccepted}) {
+			t.Fatalf("reports = %v, want [offer_sent accepted]", eventKinds(events))
+		}
+		state := e.Transfers().Outgoing[0].State
+		if state != StateAccepted && state != StateTransferring {
+			t.Fatalf("state = %v, want accepted or transferring", state)
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			if sends := sendsOfKind(local, "content"); len(sends) == 1 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("content was not sent after the accept during the offer send: %+v", local.recordedSends())
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	})
+
+	t.Run("decline then busy refusal", func(t *testing.T) {
+		const declineReason = "not_wanted"
+		sink := newReportSink(2)
+		local := &fakeLocal{}
+		var e *Engine
+		local.setSend(func(req *localpb.SendRequest) error {
+			if req.GetFile().GetOffer() == nil {
+				return nil
+			}
+			decline := &localpb.FileMessage{OfferId: req.GetFile().GetOfferId(), Kind: &localpb.FileMessage_Decline{Decline: &localpb.FileDecline{Reason: declineReason}}}
+			dispatched := make(chan struct{})
+			go func() {
+				if after := e.Dispatch(&localpb.Delivery{File: decline, SenderUniqueAddress: "bob@hostB"}); after != nil {
+					after()
+				}
+				close(dispatched)
+			}()
+			select {
+			case <-dispatched:
+			case <-time.After(2 * time.Second):
+			}
+			return peerstestErrorStatus(codes.ResourceExhausted, localpb.ErrorCode_ERROR_CODE_BUSY, "too many offers")
+		})
+		e = NewEngine(EngineConfig{
+			Local:   func() (localpb.LocalClient, string, bool) { return local, "a", true },
+			OnEvent: sink.onEvent,
+		})
+		defer e.Close()
+
+		path := writeFile(t, 4)
+		offer, err := e.SendFile(context.Background(), "bob@hostB", path, Options{})
+		if err != nil {
+			t.Fatalf("SendFile: %v", err)
+		}
+		waitDecision(t, sink)
+		waitOfferSendIdle(t, e, offer.OfferID)
+		events := sink.events()
+		if !sameKinds(events, []EventKind{KindOfferSent, KindDeclined}) {
+			t.Fatalf("reports = %v, want [offer_sent declined]", eventKinds(events))
+		}
+		if events[1].Transfer.State != StateDeclined || events[1].Transfer.Reason != declineReason {
+			t.Fatalf("declined report = %v/%q, want declined/%q", events[1].Transfer.State, events[1].Transfer.Reason, declineReason)
+		}
+		out := e.Transfers().Outgoing[0]
+		if out.State != StateDeclined || out.Reason != declineReason {
+			t.Errorf("state/reason = %v/%q, want declined/%q", out.State, out.Reason, declineReason)
+		}
+	})
+}
+
+// TestAcceptDuringOfferResendNoPeerRace checks that an accept arriving while
+// a retryable first offer send starts the resend does not race with the
+// resend's peer read.
+func TestAcceptDuringOfferResendNoPeerRace(t *testing.T) {
+	clock := newFakeClock()
+	sink := newReportSink(2)
 	local := &fakeLocal{}
 	var e *Engine
-	sent := make(chan struct{}, 1)
+	resendStarted := make(chan struct{})
+	acceptDone := make(chan struct{})
+	var once sync.Once
 	local.setSend(func(req *localpb.SendRequest) error {
 		if req.GetFile().GetOffer() == nil {
 			return nil
 		}
-		// A decline arrives while the offer send is still in flight. It is
-		// delivered from another goroutine because the send holds sendMu.
-		decline := &localpb.FileMessage{OfferId: req.GetFile().GetOfferId(), Kind: &localpb.FileMessage_Decline{Decline: &localpb.FileDecline{Reason: "declined"}}}
-		go func() {
-			if after := e.Dispatch(&localpb.Delivery{File: decline, SenderUniqueAddress: "bob@hostB"}); after != nil {
-				after()
-			}
-			sent <- struct{}{}
-		}()
-		// The offer send then ends delivery unknown.
+		offerID := req.GetFile().GetOfferId()
+		once.Do(func() {
+			go func() {
+				defer close(acceptDone)
+				<-resendStarted
+				accept := &localpb.FileMessage{
+					OfferId: offerID,
+					Kind:    &localpb.FileMessage_Accept{Accept: &localpb.FileAccept{Token: make([]byte, 32)}},
+				}
+				if after := e.Dispatch(&localpb.Delivery{File: accept, SenderUniqueAddress: "bob@" + testFingerprint}); after != nil {
+					after()
+				}
+			}()
+		})
 		return peerstestErrorStatus(codes.Unavailable, localpb.ErrorCode_ERROR_CODE_DELIVERY_UNKNOWN, "unknown")
 	})
 	e = NewEngine(EngineConfig{
 		Local:   func() (localpb.LocalClient, string, bool) { return local, "a", true },
+		clock:   clock,
 		OnEvent: sink.onEvent,
 	})
 	defer e.Close()
+	old := beforeOfferResend
+	beforeOfferResend = func() {
+		close(resendStarted)
+		time.Sleep(50 * time.Millisecond)
+	}
+	defer func() { beforeOfferResend = old }()
 
-	path := writeFile(t, 8)
-	offer, err := e.SendFile(context.Background(), "bob@hostB", path, Options{})
-	if err != nil {
+	path := writeFile(t, 4)
+	if _, err := e.SendFile(context.Background(), "bob@hostB", path, Options{}); err != nil {
 		t.Fatalf("SendFile: %v", err)
 	}
-	<-sent
-	// The offer's own report may precede the decline, because the retryable send
-	// leaves the offer out; the decline is the last report either way.
-	var last Event
-	deadline := time.After(300 * time.Millisecond)
-collect:
-	for {
-		select {
-		case ev := <-sink.ch:
-			last = ev
-		case <-deadline:
-			break collect
-		}
+	select {
+	case <-acceptDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the accept did not finish")
 	}
-	if last.Kind != KindDeclined || last.Transfer.State != StateDeclined {
-		t.Fatalf("last report = %v/%v, want declined/declined", last.Kind, last.Transfer.State)
+	events := waitDecision(t, sink)
+	if !sameKinds(events, []EventKind{KindOfferSent, KindAccepted}) {
+		t.Fatalf("reports = %v, want [offer_sent accepted]", eventKinds(events))
 	}
-	if got := e.Transfers().Outgoing[0].State; got != StateDeclined {
-		t.Errorf("state = %v, want declined (offer %s)", got, offer.OfferID)
+	state := e.Transfers().Outgoing[0].State
+	if state != StateAccepted && state != StateTransferring {
+		t.Fatalf("state = %v, want accepted or transferring", state)
 	}
 }
 

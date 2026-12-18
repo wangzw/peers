@@ -91,6 +91,10 @@ func (e *Engine) fetchPolicy(ctx context.Context, local localpb.LocalClient, age
 	return p, nil
 }
 
+// beforeOfferResend runs after a retryable first offer send releases the table
+// lock and before it starts the resend. Tests set it to hold the send.
+var beforeOfferResend func()
+
 // sendOffer hashes the source, builds the offer and sends it. It runs on its
 // own goroutine after SendFile returned.
 func (e *Engine) sendOffer(ent *entry, policy Policy) {
@@ -186,22 +190,25 @@ func (e *Engine) sendOffer(ent *entry, policy Policy) {
 	err = e.sendFileMessage(e.ctx, peer, fm, msgID)
 
 	e.mu.Lock()
-	if e.closed || ent.state != StateHashing || ent.declineArrived {
-		// A decline that arrived during the send, or a cancel, already ended it.
+	if e.closed || ent.state != StateHashing {
+		// A reply or lifetime expiry moved it out of hashing, or Close began.
 		e.mu.Unlock()
 		ent.sendMu.Unlock()
 		return
 	}
-	switch classifySend(err) {
+	outcome := classifySend(err)
+	switch outcome {
 	case sendOK, sendRetryable:
 		// A retryable failure leaves the offer out, waiting for a decision; the
 		// message is sent again until the lifetime ends.
-		ent.offerSent = true
-		e.transitionLocked(ent, StateOffered, KindOfferSent)
+		e.reportOfferSentLocked(ent)
 		e.mu.Unlock()
 		ent.sendMu.Unlock()
-		if classifySend(err) == sendRetryable {
-			e.startResend(e.offerResend(ent, fm, msgID), err)
+		if outcome == sendRetryable {
+			if hook := beforeOfferResend; hook != nil {
+				hook()
+			}
+			e.startResend(e.offerResend(ent, peer, fm, msgID), err)
 		}
 	case sendBusy:
 		ent.reason = "busy"
@@ -218,6 +225,17 @@ func (e *Engine) sendOffer(ent *entry, policy Policy) {
 		e.cleanupSource(ent)
 		e.enqueueEvent(ev)
 	}
+}
+
+// reportOfferSentLocked reports offer_sent for an outgoing offer whose first
+// send has begun and that has not reported it yet, moving it to offered; the
+// caller holds e.mu.
+func (e *Engine) reportOfferSentLocked(ent *entry) {
+	if ent.state != StateHashing || ent.offerMsgID == "" || ent.offerSent {
+		return
+	}
+	ent.offerSent = true
+	e.transitionLocked(ent, StateOffered, KindOfferSent)
 }
 
 // sendFileMessage sends one file message with messageID as its message id.
@@ -492,8 +510,8 @@ func (e *Engine) handleOffer(ev *localpb.Delivery) func() {
 }
 
 // handleAccept acts on an accept for an outgoing offer. An accept may arrive
-// while the offer's send is still in flight, so hashing is accepted too: the
-// accept proves the offer reached the receiver.
+// while the offer's first send is in flight; it is acted on without waiting for
+// that send and reports offer_sent first when that has not been reported.
 func (e *Engine) handleAccept(ev *localpb.Delivery) func() {
 	offerID := ev.File.GetOfferId()
 	e.mu.Lock()
@@ -502,19 +520,7 @@ func (e *Engine) handleAccept(ev *localpb.Delivery) func() {
 		e.mu.Unlock()
 		return nil
 	}
-	hashing := ent.state == StateHashing
-	e.mu.Unlock()
-	if hashing {
-		// Order an accept that arrives while the offer send is in flight after
-		// the offer's own transition, so offer_sent comes first.
-		ent.sendMu.Lock()
-		defer ent.sendMu.Unlock()
-	}
-	e.mu.Lock()
-	if ent.state != StateOffered && ent.state != StateHashing {
-		e.mu.Unlock()
-		return nil
-	}
+	e.reportOfferSentLocked(ent)
 	accept := ev.File.GetAccept()
 	ent.token = accept.GetToken()
 	if peer := ev.GetSenderUniqueAddress(); peer != "" {
@@ -575,8 +581,8 @@ func (e *Engine) handleAccept(ev *localpb.Delivery) func() {
 }
 
 // handleDecline acts on a decline for an outgoing offer. A decline may arrive
-// while the offer send is in flight, so hashing is accepted too; the send then
-// emits no offer-sent report.
+// while the offer's first send is in flight; it is acted on without waiting for
+// that send and reports offer_sent first when that has not been reported.
 func (e *Engine) handleDecline(ev *localpb.Delivery) func() {
 	offerID := ev.File.GetOfferId()
 	decline := ev.File.GetDecline()
@@ -586,18 +592,7 @@ func (e *Engine) handleDecline(ev *localpb.Delivery) func() {
 		e.mu.Unlock()
 		return nil
 	}
-	ent.declineArrived = true
-	hashing := ent.state == StateHashing
-	e.mu.Unlock()
-	if hashing {
-		ent.sendMu.Lock()
-		defer ent.sendMu.Unlock()
-	}
-	e.mu.Lock()
-	if ent.state != StateOffered && ent.state != StateHashing {
-		e.mu.Unlock()
-		return nil
-	}
+	e.reportOfferSentLocked(ent)
 	ent.reason = decline.GetReason()
 	ent.srcInfo = &SourceInfo{DeclineNote: decline.GetNote()}
 	event := e.endLocked(ent, StateDeclined, KindDeclined)
@@ -1441,9 +1436,7 @@ func (e *Engine) CancelTransfer(ctx context.Context, offerID string) error {
 	e.mu.Unlock()
 
 	// An outgoing cancel orders behind an offer send in flight, so a cancelled
-	// result never reaches the Broker before the offer it cancels. sendMu is
-	// released before the result is sent, so it never holds up an accept or a
-	// decline.
+	// result never reaches the Broker before the offer it cancels.
 	if !incoming {
 		ent.sendMu.Lock()
 	}
