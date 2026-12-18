@@ -116,6 +116,12 @@ func TestRealDepsAllWired(t *testing.T) {
 	if d.runPeerDisconnect == nil {
 		t.Error("runPeerDisconnect is nil")
 	}
+	if d.localAddressBroker == nil {
+		t.Error("localAddressBroker is nil")
+	}
+	if d.pairedAddressBrokers == nil {
+		t.Error("pairedAddressBrokers is nil")
+	}
 	if d.updateAPIBase == nil {
 		t.Error("updateAPIBase is nil")
 	}
@@ -472,6 +478,55 @@ func TestConfigListWritesKeyDescriptions(t *testing.T) {
 	if got := stdout.String(); got != want {
 		t.Errorf("config list output = %q, want %q", got, want)
 	}
+}
+
+// TestRealDepsAddressSeams checks that the address deps reach Status and
+// ListBrokers through findBroker and return what the reads give.
+func TestRealDepsAddressSeams(t *testing.T) {
+	t.Run("local Broker", func(t *testing.T) {
+		path := peerstest.SocketPath(t)
+		srv := peerstest.Start(t, path, fakelocal.SampleHandlers(nil, nil))
+		previous := findBroker
+		findBroker = fakelocal.Selector(path)
+		t.Cleanup(func() { findBroker = previous })
+
+		before := wireMethodCalls(srv, "Status")
+		got, err := realDeps("v").localAddressBroker(t.Context())
+		if err != nil {
+			t.Fatalf("localAddressBroker: %v", err)
+		}
+		var wantFP [32]byte
+		copy(wantFP[:], bytes.Repeat([]byte{0xcd}, 32))
+		if got.Alias != "hostA" || got.Fingerprint != wantFP {
+			t.Errorf("localAddressBroker = %+v, want alias hostA and fingerprint %x", got, wantFP)
+		}
+		if n := wireMethodCalls(srv, "Status") - before; n != 1 {
+			t.Errorf("localAddressBroker called Status %d times, want 1", n)
+		}
+	})
+
+	t.Run("paired Brokers", func(t *testing.T) {
+		path := peerstest.SocketPath(t)
+		peerFP := bytes.Repeat([]byte{0xab}, 32)
+		srv := peerstest.Start(t, path, fakelocal.PeerBrokerHandlers("hostB", peerFP))
+		previous := findBroker
+		findBroker = fakelocal.Selector(path)
+		t.Cleanup(func() { findBroker = previous })
+
+		before := wireMethodCalls(srv, "ListBrokers")
+		got, err := realDeps("v").pairedAddressBrokers(t.Context())
+		if err != nil {
+			t.Fatalf("pairedAddressBrokers: %v", err)
+		}
+		var wantFP [32]byte
+		copy(wantFP[:], peerFP)
+		if len(got) != 1 || got[0].Alias != "hostB" || got[0].Fingerprint != wantFP {
+			t.Errorf("pairedAddressBrokers = %+v, want one entry with alias hostB and fingerprint %x", got, wantFP)
+		}
+		if n := wireMethodCalls(srv, "ListBrokers") - before; n != 1 {
+			t.Errorf("pairedAddressBrokers called ListBrokers %d times, want 1", n)
+		}
+	})
 }
 
 // TestRealDepsPeerNames checks that the completion dep returns the paired

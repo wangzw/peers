@@ -30,6 +30,7 @@ func withGroup(cmd *cobra.Command, id string) *cobra.Command {
 // installation and hidden commands of the peers program.
 func (a *app) addClientCommands(root *cobra.Command) {
 	addPairingCommands(root, a)
+	root.AddCommand(withGroup(a.newAddressCommand(), groupMessaging))
 	root.AddCommand(withGroup(a.newChatCommand(), groupMessaging))
 	root.AddCommand(withGroup(a.newConfigRelayCommand(), groupRelay))
 	addInstallationCommands(root, a)

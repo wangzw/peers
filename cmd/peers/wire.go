@@ -143,6 +143,12 @@ func realDeps(version string) deps {
 		peerNames: func(ctx context.Context) ([]string, error) {
 			return termcmd.PeerNames(ctx, findBroker)
 		},
+		localAddressBroker: func(ctx context.Context) (termcmd.AddressBroker, error) {
+			return termcmd.LocalAddressBroker(ctx, findBroker)
+		},
+		pairedAddressBrokers: func(ctx context.Context) ([]termcmd.AddressBroker, error) {
+			return termcmd.PairedAddressBrokers(ctx, findBroker)
+		},
 
 		updateAPIBase: update.APIBase,
 		updateRun:     update.Run,
