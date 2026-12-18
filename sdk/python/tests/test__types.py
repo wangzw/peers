@@ -41,6 +41,7 @@ def test_message_and_state_fields() -> None:
     state = State(Phase.CONNECTING, None)
     assert state.agent_id == ""
     assert state.auto_join is False
+    assert state.sender_field == ""
 
 
 def test_send_result_and_record() -> None:
@@ -62,6 +63,7 @@ def test_agent_list_from_proto() -> None:
     response = local_pb2.ListAgentsResponse(
         self_address="me@host",
         self_unique_address="me [1]@fp",
+        self_sender_field="me@host#0123456789ab",
         agents=[
             local_pb2.AgentEntry(
                 address="bot@host",
@@ -87,7 +89,18 @@ def test_agent_list_from_proto() -> None:
                 status=Status.BUSY,
             )
         ],
+        self_sender="me@host#0123456789ab",
     )
+
+
+def test_agent_list_from_proto_without_a_self_sender_field() -> None:
+    response = local_pb2.ListAgentsResponse(
+        self_address="me@host",
+        self_unique_address="me [1]@fp",
+    )
+    listing = agent_list_from_proto(response)
+    assert listing.self_sender == ""
+    assert listing == AgentList("me@host", "me [1]@fp")
 
 
 def test_topic_list_from_proto() -> None:
