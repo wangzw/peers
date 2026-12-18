@@ -562,7 +562,12 @@ class Driver {
       return;
     }
     const fileHandlerMode = field(command, "file_handler");
-    if (fileHandlerMode !== "" && fileHandlerMode !== "none" && fileHandlerMode !== "record") {
+    if (
+      fileHandlerMode !== "" &&
+      fileHandlerMode !== "none" &&
+      fileHandlerMode !== "record" &&
+      fileHandlerMode !== "accept"
+    ) {
       this.fail(command, new Error(`unknown file handler "${fileHandlerMode}"`));
       return;
     }
@@ -589,7 +594,7 @@ class Driver {
     if (store !== undefined) {
       options.store = store;
     }
-    if (fileHandlerMode === "record") {
+    if (fileHandlerMode === "record" || fileHandlerMode === "accept") {
       options.fileHandler = (event) => {
         this.emit({
           event: "file",
@@ -598,6 +603,14 @@ class Driver {
           ...wireTransfer(event.transfer),
           notice: event.notice,
         });
+        if (fileHandlerMode === "accept" && event.kind === "offered") {
+          const agent = this.agent(key);
+          if (agent !== undefined) {
+            void agent.acceptFile(event.transfer.offerId).catch((err) => {
+              console.error(`accepting offer ${event.transfer.offerId}: ${errorText(err)}`);
+            });
+          }
+        }
       };
     }
 

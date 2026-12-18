@@ -864,6 +864,36 @@ func TestDriverFileCommandsMapping(t *testing.T) {
 			t.Errorf("a program with file_handler none wrote a file event %+v", ev)
 		}
 	}
+
+	// A program with the accept file handler writes the offered event and
+	// accepts the offer without an accept_file command.
+	accept := startDriver(t, bin, sock)
+	accept.do(testCommand{Cmd: "register", ID: "register", Name: "accepter", StableID: "accepter-1", Handler: "accept", FileHandler: "accept"})
+	acceptAgent := nextAgentNamed(t, srv, "accepter")
+	if err := acceptAgent.CompleteAt("agent-accept", peerstest.UniqueAddress("accepter", "driver-accept"), false); err != nil {
+		t.Fatalf("completing the registration: %v", err)
+	}
+	accept.expect(func(ev testEvent) bool { return ev.Event == "registered" }, 10*time.Second)
+	if r := accept.do(testCommand{Cmd: "wait_registered", ID: "wait", TimeoutMS: 10000}); !r.OK {
+		t.Fatalf("wait_registered = %+v, want ok", r)
+	}
+	acceptID := "55555555-5555-4555-8555-555555555555"
+	deliverTestOffer(t, acceptAgent, 1, "00000000-0000-4000-8000-000000000004", acceptID)
+	acceptOffered := accept.expect(func(ev testEvent) bool {
+		return ev.Event == "file" && ev.Kind == "offered" && ev.OfferID == acceptID
+	}, 10*time.Second)
+	if acceptOffered.Agent != "a" || acceptOffered.Peer != senderUnique || acceptOffered.Name != "report.txt" ||
+		acceptOffered.Size != 5 || acceptOffered.State != "offered" ||
+		!strings.Contains(acceptOffered.Notice, "file transfer: the other agent offers a file;") ||
+		!strings.Contains(acceptOffered.Notice, `"event":"offered"`) {
+		t.Errorf("offered event = %+v, want the offer's fields and its notice", acceptOffered)
+	}
+	autoAccept := rec.waitFile(t, 10*time.Second, "automatic accept", func(fm *localpb.FileMessage) bool {
+		return fm.GetOfferId() == acceptID && fm.GetAccept() != nil
+	})
+	if len(autoAccept.GetAccept().GetToken()) != 32 {
+		t.Errorf("accept token = %d bytes, want 32", len(autoAccept.GetAccept().GetToken()))
+	}
 }
 
 // TestDriverRawTransferRefusals checks the argument refusals that happen

@@ -1172,6 +1172,63 @@ async def file_commands(tmp_path: Path) -> None:
                 event.get("event") == "file" and event.get("agent") == "b"
                 for event in driver.events
             )
+
+            await driver.command(
+                {
+                    "cmd": "register",
+                    "id": "register-accept",
+                    "agent": "c",
+                    "name": "accepter",
+                    "stable_id": "accepter-1",
+                    "handler": "accept",
+                    "file_handler": "accept",
+                }
+            )
+            accept_conn = await broker.next_agent(timeout=5)
+            await accept_conn.complete("agent-3", "accepter@hostA")
+            awaited = await driver.command(
+                {
+                    "cmd": "wait_registered",
+                    "id": "wait-accept",
+                    "agent": "c",
+                    "timeout_ms": 5000,
+                }
+            )
+            assert awaited["ok"] is True
+            offer_id5 = "55555555-5555-4555-8555-555555555555"
+            await deliver_offer(
+                accept_conn,
+                1,
+                "00000000-0000-4000-8000-000000000004",
+                offer_id5,
+                sender_unique,
+            )
+            offered_auto = await wait_for_event(
+                driver,
+                lambda event: (
+                    event.get("event") == "file"
+                    and event.get("agent") == "c"
+                    and event.get("kind") == "offered"
+                    and event.get("offer_id") == offer_id5
+                ),
+            )
+            assert offered_auto["peer"] == sender_unique
+            assert offered_auto["name"] == "report.txt"
+            assert offered_auto["size"] == 5
+            assert offered_auto["state"] == "offered"
+            assert (
+                "file transfer: the other agent offers a file;"
+                in offered_auto["notice"]
+            )
+            accept_auto = await wait_for_send(
+                sends,
+                lambda request: (
+                    request.file.offer_id == offer_id5
+                    and request.file.WhichOneof("kind") == "accept"
+                ),
+                "automatic accept",
+            )
+            assert len(accept_auto.file.accept.token) == 32
             await driver.command({"cmd": "exit", "id": "exit"})
             assert await driver.wait() == 0
         finally:

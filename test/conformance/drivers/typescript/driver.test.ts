@@ -666,6 +666,40 @@ describe("the TypeScript driver's file commands", () => {
     expect(proc.received.some((ev) => ev["event"] === "file")).toBe(false);
   });
 
+  it("accepts every offer at once and writes a file event for each event when file_handler is accept", async () => {
+    const policy = defaultFilePolicy();
+    policy.receiveDir = join(work, "inbox");
+    policy.noWriteDirs = [];
+    policy.neverSend = [];
+    policy.minFreeMib = 0n;
+    broker = await FakeBroker.start({
+      getFilePolicy: filePolicyAnswer(policy),
+      reportFileEvent: () => ({}),
+      send: async () => ({}),
+      transfer: transferSplice(),
+    });
+    proc = new DriverProc(driver, broker.socketPath);
+    const conn = await register(proc, broker, { file_handler: "accept" });
+    const offerID = "55555555-5555-4555-8555-555555555555";
+    await deliverOffer(conn, 1n, offerID);
+    const offered = await proc.expect(
+      (ev) => ev["event"] === "file" && ev["kind"] === "offered" && ev["offer_id"] === offerID,
+    );
+    expect(offered["agent"]).toBe("a");
+    expect(offered["peer"]).toBe(uniqueSender);
+    expect(offered["name"]).toBe("report.txt");
+    expect(offered["size"]).toBe(5);
+    expect(offered["state"]).toBe("offered");
+    expect(String(offered["notice"])).toContain("file transfer: the other agent offers a file;");
+    expect(String(offered["notice"])).toContain('"event":"offered"');
+    await waitCondition(
+      () => fileSendOf(broker!.calls, offerID, "accept") !== undefined,
+      "the automatic accept",
+    );
+    const accept = fileSendOf(broker!.calls, offerID, "accept");
+    expect(accept?.file?.kind?.value?.token?.length).toBe(32);
+  });
+
   it("refuses raw_transfer as a Go-only command", async () => {
     broker = await FakeBroker.start({
       getFilePolicy: filePolicyAnswer(defaultFilePolicy()),

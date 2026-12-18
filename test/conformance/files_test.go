@@ -35,6 +35,7 @@ func TestConformanceFiles(t *testing.T) {
 	forEachPair(t, "decline", testFileDecline)
 	forEachPair(t, "cancel", testFileCancel)
 	forEachPair(t, "offer-waits", testFileOfferWaits)
+	forEachPair(t, "accept-at-once", testFileAcceptAtOnce)
 	forEachPair(t, "no-handler", testFileNoHandler)
 
 	forEachLanguage(t, "honest", testRawHonest)
@@ -153,6 +154,16 @@ func waitFileEvent(t *testing.T, d *driverHandle, kind, offerID string, timeout 
 	return d.Expect(func(ev lineproto.Event) bool {
 		return ev.Event == "file" && ev.Kind == kind && ev.OfferID == offerID
 	}, timeout)
+}
+
+func offerFileKinds(d *driverHandle, offerID string) []string {
+	var kinds []string
+	for _, ev := range d.Events() {
+		if ev.Event == "file" && ev.OfferID == offerID {
+			kinds = append(kinds, ev.Kind)
+		}
+	}
+	return kinds
 }
 
 func waitDirectoryFile(t *testing.T, s *scenario, dir string, content []byte) string {
@@ -1040,6 +1051,34 @@ func testFileOfferWaits(t *testing.T, senderLang, receiverLang *language) {
 	receiver.Exit()
 }
 
+func testFileAcceptAtOnce(t *testing.T, senderLang, receiverLang *language) {
+	s := newScenario(t, senderLang)
+	broker := s.StartBroker(fileBrokerOptions(nil))
+	sender := startFileAgent(t, s, senderLang, "sender", "record", []string{"files"})
+	receiver := startFileAgent(t, s, receiverLang, "receiver", "accept", []string{"files"})
+	receiverState := driverState(t, receiver, "receiver-state")
+	content := fileContent(1024)
+	sourcePath := filepath.Join(sender.work, "report.txt")
+	writeTransferSource(t, s, sourcePath, content)
+
+	sent := sender.Do(lineproto.Command{Cmd: "send_file", ID: "send", Agent: "a", To: receiverState.UniqueAddress, Path: sourcePath, TimeoutMS: 30000})
+	if !sent.OK || sent.OfferID == "" || sent.Delivery != "inline" || sent.Size != int64(len(content)) {
+		t.Fatalf("send_file = %+v, want ok with an offer id, inline delivery and size %d", sent, len(content))
+	}
+	offerID := sent.OfferID
+	waitFileEvent(t, sender, "completed", offerID, 30*time.Second)
+	waitFileEvent(t, receiver, "received", offerID, 30*time.Second)
+	sender.Exit()
+	if got, want := offerFileKinds(sender, offerID), []string{"offer_sent", "accepted", "completed"}; !slices.Equal(got, want) {
+		t.Errorf("sender's file events for the offer = %v, want %v", got, want)
+	}
+	if got, want := offerFileKinds(receiver, offerID), []string{"offered", "received"}; !slices.Equal(got, want) {
+		t.Errorf("receiver's file events for the offer = %v, want %v", got, want)
+	}
+	expectNoFileAudit(t, s, broker)
+	receiver.Exit()
+}
+
 func testFileNoHandler(t *testing.T, senderLang, receiverLang *language) {
 	s := newScenario(t, senderLang)
 	broker := s.StartBroker(fileBrokerOptions(nil))
@@ -1057,8 +1096,7 @@ func testFileNoHandler(t *testing.T, senderLang, receiverLang *language) {
 		t.Fatalf("send_file = %+v, want ok with an offer id", sent)
 	}
 	offerID := sent.OfferID
-	// A decline that arrives while the offer is still being sent may end the
-	// transfer before the offer_sent report, so the decline alone is expected.
+	waitFileEvent(t, sender, "offer_sent", offerID, 20*time.Second)
 	declined := waitFileEvent(t, sender, "declined", offerID, 20*time.Second)
 	checkNotice(t, declined, noticeWant{
 		kind: "declined", incoming: false, offerID: offerID, peer: receiverState.UniqueAddress,
@@ -1088,6 +1126,9 @@ func testFileNoHandler(t *testing.T, senderLang, receiverLang *language) {
 	expectEmptyReceiveDir(t, s, receiveDir)
 	expectNoFileAudit(t, s, broker)
 	sender.Exit()
+	if got, want := offerFileKinds(sender, offerID), []string{"offer_sent", "declined"}; !slices.Equal(got, want) {
+		t.Errorf("sender's file events for the offer = %v, want %v", got, want)
+	}
 }
 
 // rawScenario is the common setup of one raw_transfer scenario.

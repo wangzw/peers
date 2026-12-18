@@ -253,6 +253,7 @@ class Driver:
         self._emit = Emitter(sys.stdout.buffer)
         self._client = peers.Client(socket_path=socket)
         self._agents: dict[str, peers.Agent] = {}
+        self._accept_tasks: set[asyncio.Task[None]] = set()
 
     def agent_key(self, command: dict[str, Any]) -> str:
         key = command.get("agent")
@@ -309,7 +310,7 @@ class Driver:
 
         return handle
 
-    def file_handler(self, key: str) -> peers.FileHandler:
+    def file_handler(self, key: str, accept: bool) -> peers.FileHandler:
         def handle(event: peers.FileEvent) -> None:
             self._emit.write(
                 {
@@ -320,8 +321,25 @@ class Driver:
                     "notice": event.notice,
                 }
             )
+            if accept and event.kind is peers.FileEventKind.OFFERED:
+                self._start_accept(key, event.transfer.offer_id)
 
         return handle
+
+    def _start_accept(self, key: str, offer_id: str) -> None:
+        task = asyncio.get_running_loop().create_task(self._accept_offer(key, offer_id))
+        self._accept_tasks.add(task)
+        task.add_done_callback(self._accept_tasks.discard)
+
+    async def _accept_offer(self, key: str, offer_id: str) -> None:
+        agent = self._agents.get(key)
+        if agent is None:
+            print(f"cannot accept offer {offer_id}: no agent {key}", file=sys.stderr)
+            return
+        try:
+            await agent.accept_file(offer_id)
+        except Exception as exc:
+            print(f"accepting offer {offer_id}: {exc}", file=sys.stderr)
 
     def agent(self, key: str) -> peers.Agent | None:
         return self._agents.get(key)
@@ -425,12 +443,16 @@ class Driver:
             self.result(command, ValueError(f'unknown store "{store_kind}"'))
             return
         file_handler_mode = field(command, "file_handler")
-        if file_handler_mode not in ("", "none", "record"):
+        if file_handler_mode not in ("", "none", "record", "accept"):
             self.result(
                 command, ValueError(f'unknown file handler "{file_handler_mode}"')
             )
             return
-        file_handler = self.file_handler(key) if file_handler_mode == "record" else None
+        file_handler = (
+            self.file_handler(key, file_handler_mode == "accept")
+            if file_handler_mode in ("record", "accept")
+            else None
+        )
         topics = [peers.Topic(name=name) for name in string_list(command, "topics")]
         try:
             agent = await self._client.register(

@@ -330,7 +330,7 @@ func (d *driver) register(cmd command) {
 		return
 	}
 	switch cmd.FileHandler {
-	case "", "none", "record":
+	case "", "none", "record", "accept":
 	default:
 		d.result(cmd, fmt.Errorf("unknown file handler %q", cmd.FileHandler), nil)
 		return
@@ -359,8 +359,17 @@ func (d *driver) register(cmd command) {
 		opts.Topics = append(opts.Topics, peers.Topic{Name: name})
 	}
 	var handler peers.Handler
-	if cmd.FileHandler == "record" {
-		handler = fileHandler{d: d, key: key, mode: mode, handlerMS: cmd.HandlerMS}
+	var fh *fileHandler
+	if cmd.FileHandler == "record" || cmd.FileHandler == "accept" {
+		fh = &fileHandler{
+			d:         d,
+			key:       key,
+			mode:      mode,
+			handlerMS: cmd.HandlerMS,
+			accept:    cmd.FileHandler == "accept",
+			ready:     make(chan struct{}),
+		}
+		handler = fh
 	} else {
 		handler = peers.HandlerFunc(func(ctx context.Context, m peers.Message) peers.Outcome {
 			return d.deliverMessage(ctx, key, mode, cmd.HandlerMS, m)
@@ -372,6 +381,10 @@ func (d *driver) register(cmd command) {
 		d.result(cmd, err, nil)
 		return
 	}
+	if fh != nil {
+		fh.agent = inst
+		close(fh.ready)
+	}
 	if old := d.agents[key]; old != nil {
 		old.Close()
 	}
@@ -379,20 +392,25 @@ func (d *driver) register(cmd command) {
 	d.result(cmd, nil, nil)
 }
 
-// fileHandler is the program's Handler when its file_handler is record: it
-// treats messages as the mode says and writes a file event for every FileEvent.
+// fileHandler is the program's Handler when its file_handler is record or
+// accept: it treats messages as the mode says and writes a file event for
+// every FileEvent. With accept, it starts AcceptFile for each offer as soon as
+// the offer's event is reported.
 type fileHandler struct {
 	d         *driver
 	key       string
 	mode      string
 	handlerMS int
+	accept    bool
+	ready     chan struct{}
+	agent     *peers.Agent
 }
 
-func (h fileHandler) Deliver(ctx context.Context, m peers.Message) peers.Outcome {
+func (h *fileHandler) Deliver(ctx context.Context, m peers.Message) peers.Outcome {
 	return h.d.deliverMessage(ctx, h.key, h.mode, h.handlerMS, m)
 }
 
-func (h fileHandler) HandleFile(_ context.Context, e peers.FileEvent) {
+func (h *fileHandler) HandleFile(_ context.Context, e peers.FileEvent) {
 	t := e.Transfer
 	h.d.out.write(event{
 		Event:           "file",
@@ -410,6 +428,15 @@ func (h fileHandler) HandleFile(_ context.Context, e peers.FileEvent) {
 		SecurityWarning: t.SecurityWarning,
 		Notice:          e.Notice,
 	})
+	if h.accept && e.Kind == peers.FileOffered {
+		offerID := t.OfferID
+		go func() {
+			<-h.ready
+			if _, err := h.agent.AcceptFile(context.Background(), offerID); err != nil {
+				fmt.Fprintf(os.Stderr, "accepting offer %s: %v\n", offerID, err)
+			}
+		}()
+	}
 }
 
 // deliverMessage answers one message delivery in the registered mode.
