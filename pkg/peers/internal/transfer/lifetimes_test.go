@@ -752,6 +752,8 @@ func TestChannelResumeWindowWithoutProgress(t *testing.T) {
 	}
 }
 
+// TestChannelTokenClockNotMovedByStreams checks that repeated stream attempts
+// leave the receiver's token expiry anchored to the accept.
 func TestChannelTokenClockNotMovedByStreams(t *testing.T) {
 	clock := newFakeClock()
 	dir := filepath.Join(t.TempDir(), "inbox")
@@ -818,6 +820,11 @@ func TestChannelTokenClockNotMovedByStreams(t *testing.T) {
 	}
 	clock.advance(2 * time.Second)
 	awaitState(t, e, offerID, StateExpired, "expired")
+	// A terminal state is set before the entry's resources are released;
+	// the terminal report is enqueued only after release.
+	if ev := sink.next(t); ev.Kind != KindExpired || ev.Transfer.State != StateExpired {
+		t.Fatalf("receiver report = %v/%v, want expired/expired", ev.Kind, ev.Transfer.State)
+	}
 	e.mu.Lock()
 	ended := e.entries[offerID].ended
 	e.mu.Unlock()
@@ -1227,6 +1234,8 @@ func TestChannelBackoffWaitEndsWithTheTransfer(t *testing.T) {
 	}
 }
 
+// TestChannelTotalLifetimeReceiver checks that the receiver fails as
+// connection_lost once the total lifetime passes.
 func TestChannelTotalLifetimeReceiver(t *testing.T) {
 	clock := newFakeClock()
 	raw := channelRaw(InlineMax + 50_000)
@@ -1273,6 +1282,11 @@ func TestChannelTotalLifetimeReceiver(t *testing.T) {
 			t.Fatal("the transfer outlived its total lifetime")
 		}
 		time.Sleep(time.Millisecond)
+	}
+	// A terminal state is set before the entry's resources are released;
+	// the terminal report is enqueued only after release.
+	if ev := r.sink.next(t); ev.Kind != KindFailed || ev.Transfer.State != StateFailed {
+		t.Fatalf("receiver report = %v/%v, want failed/failed", ev.Kind, ev.Transfer.State)
 	}
 	assertPartGone(t, r.dir)
 }

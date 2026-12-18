@@ -763,6 +763,8 @@ func TestChannelBusyIsRetried(t *testing.T) {
 	awaitState(t, p.bEng, offerID, StateCompleted, "")
 }
 
+// TestChannelSourceChanged checks that a source changed after a stream drop
+// fails both engines as source_changed and leaves no part file.
 func TestChannelSourceChanged(t *testing.T) {
 	clock := newFakeClock()
 	dropped := make(chan struct{}, 1)
@@ -786,20 +788,26 @@ func TestChannelSourceChanged(t *testing.T) {
 
 	awaitState(t, p.aEng, offerID, StateFailed, "source_changed")
 	awaitState(t, p.bEng, offerID, StateFailed, "source_changed")
+	if ev := p.bSink.next(t); ev.Kind != KindFailed || ev.Transfer.State != StateFailed {
+		t.Fatalf("receiver report = %v/%v, want failed/failed", ev.Kind, ev.Transfer.State)
+	}
 	assertPartGone(t, p.dir)
 	if entries, _ := os.ReadDir(p.dir); len(entries) != 0 {
 		t.Errorf("the receiving directory holds %v after a changed source", entries)
 	}
 }
 
+// TestChannelStreamStatusEndings checks that a stream ended cancelled or
+// expired ends both engines in that state and leaves no part file.
 func TestChannelStreamStatusEndings(t *testing.T) {
 	cases := []struct {
 		name  string
 		code  codes.Code
 		state State
+		kind  EventKind
 	}{
-		{"cancelled", codes.Canceled, StateCancelled},
-		{"expired", codes.DeadlineExceeded, StateExpired},
+		{"cancelled", codes.Canceled, StateCancelled, KindCancelled},
+		{"expired", codes.DeadlineExceeded, StateExpired, KindExpired},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -807,6 +815,11 @@ func TestChannelStreamStatusEndings(t *testing.T) {
 			offerID, _, _ := p.startChannelTransfer(t)
 			awaitState(t, p.aEng, offerID, c.state, "")
 			awaitState(t, p.bEng, offerID, c.state, "")
+			// A terminal state is set before the entry's resources are released;
+			// the terminal report is enqueued only after release.
+			if ev := p.bSink.next(t); ev.Kind != c.kind || ev.Transfer.State != c.state {
+				t.Fatalf("receiver report = %v/%v, want %v/%v", ev.Kind, ev.Transfer.State, c.kind, c.state)
+			}
 			assertPartGone(t, p.dir)
 		})
 	}
