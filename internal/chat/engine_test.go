@@ -880,9 +880,11 @@ func TestDeliveryTimeLimitReportsUncertain(t *testing.T) {
 	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedbroker.Broker{})
 	conn := completeSessionRegistration(t, ts, "agent-1", "alice@hostA", false)
 
+	entered := make(chan struct{})
 	block := make(chan struct{})
 	ts.front.mu.Lock()
 	ts.front.messageFn = func(string, string, time.Time) (bool, error) {
+		close(entered)
 		<-block
 		return false, nil
 	}
@@ -893,9 +895,14 @@ func TestDeliveryTimeLimitReportsUncertain(t *testing.T) {
 		MessageId:   "11111111-1111-4111-8111-111111111111",
 		Sender:      "w@hostB",
 		Text:        "hi",
-		TimeLimitMs: 10,
+		TimeLimitMs: 1000,
 	}); err != nil {
 		t.Fatalf("Deliver: %v", err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(sessionTestTimeout):
+		t.Fatal("the message never reached the front end")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), sessionTestTimeout)
 	defer cancel()
@@ -1937,9 +1944,11 @@ func TestRecordInAtComesFromTheMessageTime(t *testing.T) {
 func TestLateDeliveryStillRecordsIncoming(t *testing.T) {
 	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedbroker.Broker{})
 	conn := registerSession(t, ts)
+	entered := make(chan struct{})
 	release := make(chan struct{})
 	ts.front.mu.Lock()
 	ts.front.messageFn = func(string, string, time.Time) (bool, error) {
+		close(entered)
 		<-release
 		return true, nil
 	}
@@ -1950,9 +1959,14 @@ func TestLateDeliveryStillRecordsIncoming(t *testing.T) {
 		MessageId:   "11111111-1111-4111-8111-111111111111",
 		Sender:      "w@hostB",
 		Text:        "hi",
-		TimeLimitMs: 10,
+		TimeLimitMs: 1000,
 	}); err != nil {
 		t.Fatalf("Deliver: %v", err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(sessionTestTimeout):
+		t.Fatal("the message never reached the front end")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), sessionTestTimeout)
 	defer cancel()

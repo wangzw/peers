@@ -572,7 +572,7 @@ func TestStoreRecordsNoLateOrPanickedDelivery(t *testing.T) {
 			h.mu.Lock()
 			h.deliver = deliver
 			h.mu.Unlock()
-			if err := conn.Deliver(&localpb.Delivery{DeliveryId: 1, MessageId: "m1", Sender: "a@b#c", Text: "hi", TimeLimitMs: 50}); err != nil {
+			if err := conn.Deliver(&localpb.Delivery{DeliveryId: 1, MessageId: "m1", Sender: "a@b#c", Text: "hi", TimeLimitMs: 1000}); err != nil {
 				t.Fatalf("Deliver: %v", err)
 			}
 			if got := recvAgentUp(t, conn).GetDeliveryReport(); got.GetOutcome() != localpb.DeliveryOutcome_DELIVERY_OUTCOME_UNCERTAIN {

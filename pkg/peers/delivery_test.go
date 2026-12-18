@@ -81,8 +81,12 @@ func TestDispatcherReportsUncertainAtTimeLimit(t *testing.T) {
 		func(r *localpb.DeliveryReport) { reports <- r },
 		slog.New(slog.DiscardHandler),
 	)
-	d.dispatch(&localpb.Delivery{DeliveryId: 11, TimeLimitMs: 30})
-	<-delivered
+	d.dispatch(&localpb.Delivery{DeliveryId: 11, TimeLimitMs: 1000})
+	select {
+	case <-delivered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the handler was not called")
+	}
 
 	var report *localpb.DeliveryReport
 	select {
@@ -112,7 +116,7 @@ func TestDispatcherReportsUncertainAtTimeLimit(t *testing.T) {
 // TestDispatcherEndsHandlerContextAtTimeLimit checks that the context handed to
 // a handler ends about time_limit_ms after the delivery was dispatched.
 func TestDispatcherEndsHandlerContextAtTimeLimit(t *testing.T) {
-	const limit = 60 * time.Millisecond
+	const limit = 1000 * time.Millisecond
 	elapsed := make(chan time.Duration, 1)
 	release := make(chan struct{})
 	reports := make(chan *localpb.DeliveryReport, 8)
