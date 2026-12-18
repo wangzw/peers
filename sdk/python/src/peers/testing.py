@@ -637,6 +637,12 @@ def _default_unique_address(address: str) -> str:
     return f"{name} [0]@{fingerprint}"
 
 
+def _default_sender_field(address: str) -> str:
+    """A well-formed sender field for *address* when a test names none."""
+    fingerprint = hashlib.sha256(address.encode("utf-8")).hexdigest()
+    return f"{address}#{fingerprint[:12]}"
+
+
 def _socket_dir(base: str) -> str:
     directory = tempfile.mkdtemp(prefix="peerstest-", dir=base)
     directory = os.path.abspath(directory)
@@ -808,6 +814,7 @@ class FakeAgentConn:
         self.agent_id = ""
         self.address = ""
         self.unique_address = ""
+        self.sender_field = ""
         self._delivery_counter = 0
         self._recv: asyncio.Queue[local_pb2.AgentUp | None] = asyncio.Queue()
         self._closed = False
@@ -865,11 +872,13 @@ class FakeAgentConn:
         *,
         unique_address: str = "",
         auto_join: bool = False,
+        sender_field: str = "",
     ) -> None:
-        """Send a registration_complete event and record the agent's addresses."""
+        """Send registration_complete, recording addresses and sender field."""
         self.agent_id = agent_id
         self.address = address
         self.unique_address = unique_address or _default_unique_address(address)
+        self.sender_field = sender_field or _default_sender_field(address)
         await self.send(
             local_pb2.AgentDown(
                 registration_complete=local_pb2.RegistrationComplete(
@@ -877,6 +886,7 @@ class FakeAgentConn:
                     agent_address=address,
                     auto_join=auto_join,
                     agent_unique_address=self.unique_address,
+                    agent_sender_field=self.sender_field,
                 )
             )
         )
@@ -897,7 +907,9 @@ class FakeAgentConn:
         )
 
     async def changed(self, event: local_pb2.AgentChangedEvent) -> None:
-        """Send an agent_changed event."""
+        """Send an agent_changed event, recording a non-empty sender field."""
+        if event.agent_sender_field:
+            self.sender_field = event.agent_sender_field
         await self.send(local_pb2.AgentDown(agent_changed=event))
 
     async def deliver(self, delivery: local_pb2.Delivery) -> None:

@@ -614,6 +614,7 @@ class Agent:
             and left.address == right.address
             and left.unique_address == right.unique_address
             and left.auto_join == right.auto_join
+            and left.sender_field == right.sender_field
             and _error_equal(left.err, right.err)
         )
 
@@ -1003,6 +1004,7 @@ class Agent:
                 address=event.agent_address,
                 unique_address=event.agent_unique_address,
                 auto_join=event.auto_join,
+                sender_field=event.agent_sender_field,
             )
         )
         self._memory.on_registration_complete(completion)
@@ -1039,6 +1041,7 @@ class Agent:
                 address=event.agent_address,
                 unique_address=event.agent_unique_address or self._state.unique_address,
                 auto_join=self._state.auto_join,
+                sender_field=event.agent_sender_field or self._state.sender_field,
             )
         )
 
