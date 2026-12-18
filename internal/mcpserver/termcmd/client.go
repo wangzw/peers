@@ -284,7 +284,7 @@ func RunPeerList(ctx context.Context, sel Selector, w io.Writer, asJSON bool) er
 	resp, err := listBrokers(ctx, client)
 	if err != nil {
 		if errorCode(err) == localpb.ErrorCode_ERROR_CODE_BROKER_DEGRADED {
-			return errors.New("the Broker cannot list other Brokers while it runs degraded (diagnostics only); run peers-broker status for the reason and the fix")
+			return errors.New(brokerDegradedListText)
 		}
 		return describedError(err)
 	}
