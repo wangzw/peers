@@ -946,26 +946,27 @@ func TestREQFileTransfer013_SendReturnsBeforeHashing(t *testing.T) {
 	fileSendDecline(t, receiver, offer.OfferID, "")
 }
 
-// fileSendSenderDeclined waits for a decline notice at the sending agent,
-// skipping the offer-sent notice that precedes it, and checks its reason.
+// fileSendSenderDeclined waits for the offer-sent notice at the sending agent
+// and then for the decline notice that follows it, both for the same offer, and
+// checks the decline's reason.
 func fileSendSenderDeclined(t *testing.T, s *harness.Session, want string) {
 	t.Helper()
-	for i := 0; i < 8; i++ {
-		_, object := fileSendNotice(t, s, fileSendOfferBound)
-		switch event, _ := object["event"].(string); event {
-		case "offer_sent":
-			continue
-		case "declined":
-			reason, _ := object["reason"].(string)
-			if want != "" && reason != want {
-				t.Fatalf("the decline reason is %q, want %q", reason, want)
-			}
-			return
-		default:
-			t.Fatalf("the sender received a %q notice, want offer_sent or declined", event)
-		}
+	_, made := fileSendNotice(t, s, fileSendOfferBound)
+	if event, _ := made["event"].(string); event != "offer_sent" {
+		t.Fatalf("the sender received a %q notice, want offer_sent: %v", event, made)
 	}
-	t.Fatal("the sender received no decline notice")
+	offerID, _ := made["offer_id"].(string)
+	_, declined := fileSendNotice(t, s, fileSendOfferBound)
+	if event, _ := declined["event"].(string); event != "declined" {
+		t.Fatalf("the sender received a %q notice after offer_sent, want declined: %v", event, declined)
+	}
+	if got, _ := declined["offer_id"].(string); got != offerID {
+		t.Fatalf("the sender's declined notice names offer %q, want %q from its offer_sent notice", got, offerID)
+	}
+	reason, _ := declined["reason"].(string)
+	if want != "" && reason != want {
+		t.Fatalf("the decline reason is %q, want %q", reason, want)
+	}
 }
 
 // fileSendResetPolicy puts the receiving Broker's file policy back to the

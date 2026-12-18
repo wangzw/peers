@@ -348,7 +348,8 @@ func TestREQFileTransfer014_PolicyAppliedAndFailingSafe(t *testing.T) {
 		if !strings.Contains(fixed, "file policy declined") {
 			t.Fatalf("the receiving agent's notice line is %q, want it to name the file policy decline", fixed)
 		}
-		_, senderObject := fileLimitsWaitEvent(t, sender, "declined", fileSendOfferBound, "offer_sent")
+		fileLimitsWaitEvent(t, sender, "offer_sent", fileSendOfferBound)
+		_, senderObject := fileLimitsWaitEvent(t, sender, "declined", fileSendOfferBound)
 		if reason := fileLimitsReason(senderObject); reason != "policy_unavailable" {
 			t.Fatalf("the sender's decline reason is %q, want policy_unavailable", reason)
 		}
@@ -495,7 +496,8 @@ func TestREQFileTransfer060_ReceiveQuota(t *testing.T) {
 	if got := fileLimitsReason(receiverObject); got != "quota" {
 		t.Fatalf("the receiver's decline reason is %q, want quota", got)
 	}
-	_, senderObject := fileLimitsWaitEvent(t, sender, "declined", fileSendOfferBound, "offer_sent")
+	fileLimitsWaitEvent(t, sender, "offer_sent", fileSendOfferBound)
+	_, senderObject := fileLimitsWaitEvent(t, sender, "declined", fileSendOfferBound)
 	if got := fileLimitsReason(senderObject); got != "quota" {
 		t.Fatalf("the sender's decline reason is %q, want quota", got)
 	}
@@ -947,7 +949,8 @@ func TestREQFileTransfer065_NonSecurityEventsUnrecorded(t *testing.T) {
 		offer := fileSendSend(t, sender, receiverOut.Self, path, "")
 		fileLimitsWaitOffer(t, receiver, offer.OfferID, fileSendOfferBound)
 		fileSendDecline(t, receiver, offer.OfferID, "")
-		fileLimitsWaitEvent(t, sender, "declined", fileSendOfferBound, "offer_sent")
+		fileLimitsWaitEvent(t, sender, "offer_sent", fileSendOfferBound)
+		fileLimitsWaitEvent(t, sender, "declined", fileSendOfferBound)
 
 		fileLimitsCheckUnchanged(t, []*harness.Node{a, b}, auditBefore, countBefore)
 	})
@@ -1023,7 +1026,8 @@ func TestREQFileTransfer065_NonSecurityEventsUnrecorded(t *testing.T) {
 		offer := fileSendSend(t, sender, receiverOut.Self, path, "")
 		fileLimitsWaitOffer(t, receiver, offer.OfferID, fileSendOfferBound)
 		fileSendAccept(t, receiver, offer.OfferID)
-		fileLimitsWaitEvent(t, sender, "accepted", fileSendOfferBound, "offer_sent")
+		fileLimitsWaitEvent(t, sender, "offer_sent", fileSendOfferBound)
+		fileLimitsWaitEvent(t, sender, "accepted", fileSendOfferBound)
 		fileLimitsAwaitTransfer(t, receiver, offer.OfferID, "transferring")
 		receiver.StopMCP(t, syscall.SIGKILL)
 
@@ -1056,7 +1060,8 @@ func TestREQFileTransfer065_NonSecurityEventsUnrecorded(t *testing.T) {
 		if got := fileLimitsReason(receiverObject); got != "quota" {
 			t.Fatalf("the receiver's decline reason is %q, want quota", got)
 		}
-		_, senderObject := fileLimitsWaitEvent(t, sender, "declined", fileSendOfferBound, "offer_sent")
+		fileLimitsWaitEvent(t, sender, "offer_sent", fileSendOfferBound)
+		_, senderObject := fileLimitsWaitEvent(t, sender, "declined", fileSendOfferBound)
 		if got := fileLimitsReason(senderObject); got != "quota" {
 			t.Fatalf("the sender's decline reason is %q, want quota", got)
 		}
@@ -1121,7 +1126,8 @@ func TestREQFileTransfer065_NonSecurityEventsUnrecorded(t *testing.T) {
 		if got, _ := receiverObject["offer_id"].(string); got != offer.OfferID {
 			t.Fatalf("the receiver's decline names offer %q, want %q", got, offer.OfferID)
 		}
-		_, senderObject := fileLimitsWaitEvent(t, sender, "declined", fileSendOfferBound, "offer_sent")
+		fileLimitsWaitEvent(t, sender, "offer_sent", fileSendOfferBound)
+		_, senderObject := fileLimitsWaitEvent(t, sender, "declined", fileSendOfferBound)
 		if got := fileLimitsReason(senderObject); got != "no_space" {
 			t.Fatalf("the sender's decline reason is %q, want no_space", got)
 		}

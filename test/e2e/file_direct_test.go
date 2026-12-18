@@ -180,7 +180,8 @@ func TestREQFileTransfer026_DirectCopyReceiverGone(t *testing.T) {
 	}
 	fileSendNoticeEvent(t, receiver, "offered")
 	fileSendAccept(t, receiver, offer.OfferID)
-	fileLimitsWaitEvent(t, sender, "accepted", 10*time.Second, "offer_sent")
+	fileLimitsWaitEvent(t, sender, "offer_sent", 10*time.Second)
+	fileLimitsWaitEvent(t, sender, "accepted", 10*time.Second)
 	fileLimitsAwaitTransfer(t, sender, offer.OfferID, "transferring")
 	fileLimitsAwaitTransfer(t, receiver, offer.OfferID, "transferring")
 
@@ -487,7 +488,8 @@ func TestREQFileTransfer026_DirectTransportReceiverGone(t *testing.T) {
 	}
 	fileSendNoticeEvent(t, receiver, "offered")
 	fileSendAccept(t, receiver, offer.OfferID)
-	fileLimitsWaitEvent(t, sender, "accepted", 10*time.Second, "offer_sent")
+	fileLimitsWaitEvent(t, sender, "offer_sent", 10*time.Second)
+	fileLimitsWaitEvent(t, sender, "accepted", 10*time.Second)
 	fileLimitsAwaitTransfer(t, sender, offer.OfferID, "transferring")
 	fileLimitsAwaitTransfer(t, receiver, offer.OfferID, "transferring")
 

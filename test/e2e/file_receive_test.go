@@ -1284,30 +1284,29 @@ func TestREQFileTransfer053_NoticeFromName(t *testing.T) {
 		t.Fatalf("the full addresses %q and %q do not end in the full fingerprints %s and %s", senderFull, receiverFull, fpA, fpB)
 	}
 	type noticeKey struct{ event, offerID string }
-	type countRange struct{ min, max int }
-	wantCounts := map[string]map[noticeKey]countRange{
+	wantCounts := map[string]map[noticeKey]int{
 		"sender": {
-			// The decline reply can overtake the first offer's own offer_sent report.
-			{"offer_sent", offer.OfferID}:  {0, 1},
-			{"declined", offer.OfferID}:    {1, 1},
-			{"offer_sent", second.OfferID}: {1, 1},
-			{"accepted", second.OfferID}:   {1, 1},
-			{"completed", second.OfferID}:  {1, 1},
+			{"offer_sent", offer.OfferID}:  1,
+			{"declined", offer.OfferID}:    1,
+			{"offer_sent", second.OfferID}: 1,
+			{"accepted", second.OfferID}:   1,
+			{"completed", second.OfferID}:  1,
 		},
 		"receiver": {
-			{"offered", offer.OfferID}:   {1, 1},
-			{"offered", second.OfferID}:  {1, 1},
-			{"received", second.OfferID}: {1, 1},
+			{"offered", offer.OfferID}:   1,
+			{"offered", second.OfferID}:  1,
+			{"received", second.OfferID}: 1,
 		},
 	}
 	sha := fileSendSHA256(data)
 	seen := map[string]map[noticeKey]int{"sender": {}, "receiver": {}}
+	senderOrder := map[noticeKey]int{}
 	for side, session := range map[string]*harness.Session{"sender": sender, "receiver": receiver} {
 		frames := session.Fake().Frames()
 		if len(frames) == 0 {
 			t.Fatalf("the %s received no notices", side)
 		}
-		for _, frame := range frames {
+		for i, frame := range frames {
 			if frame.FromName != envelope.FileNoticeSender {
 				t.Fatalf("the %s received a message from %q, want %q", side, frame.FromName, envelope.FileNoticeSender)
 			}
@@ -1315,7 +1314,13 @@ func TestREQFileTransfer053_NoticeFromName(t *testing.T) {
 			event, _ := object["event"].(string)
 			offerID, _ := object["offer_id"].(string)
 			peer, _ := object["peer"].(string)
-			seen[side][noticeKey{event, offerID}]++
+			key := noticeKey{event, offerID}
+			seen[side][key]++
+			if side == "sender" {
+				if _, ok := senderOrder[key]; !ok {
+					senderOrder[key] = i
+				}
+			}
 			if got, _ := object["sha256"].(string); got != sha {
 				t.Errorf("the %s's %s notice gives sha256 %q, want %q", side, event, got, sha)
 			}
@@ -1402,13 +1407,26 @@ func TestREQFileTransfer053_NoticeFromName(t *testing.T) {
 				t.Fatalf("the %s received %v, want %v", side, got, want)
 			}
 		}
-		for key, bounds := range want {
-			if count := got[key]; count < bounds.min || count > bounds.max {
-				if bounds.min == bounds.max {
-					t.Fatalf("the %s received %d %s notices for offer %s, want %d", side, count, key.event, key.offerID, bounds.min)
-				}
-				t.Fatalf("the %s received %d %s notices for offer %s, want %d to %d", side, count, key.event, key.offerID, bounds.min, bounds.max)
+		for key, count := range want {
+			if n := got[key]; n != count {
+				t.Fatalf("the %s received %d %s notices for offer %s, want %d", side, n, key.event, key.offerID, count)
 			}
+		}
+	}
+	for _, reply := range []struct{ offerID, event string }{
+		{offer.OfferID, "declined"},
+		{second.OfferID, "accepted"},
+	} {
+		sentAt, sent := senderOrder[noticeKey{"offer_sent", reply.offerID}]
+		if !sent {
+			t.Fatalf("the sender received no offer_sent notice for offer %s", reply.offerID)
+		}
+		replyAt, replied := senderOrder[noticeKey{reply.event, reply.offerID}]
+		if !replied {
+			t.Fatalf("the sender received no %s notice for offer %s", reply.event, reply.offerID)
+		}
+		if sentAt >= replyAt {
+			t.Fatalf("the sender received offer_sent for offer %s at frame %d, not before its %s notice at frame %d", reply.offerID, sentAt, reply.event, replyAt)
 		}
 	}
 }
@@ -2171,7 +2189,20 @@ func TestREQFileTransfer075_GoProgramNoHandler(t *testing.T) {
 	receiver, _ := fileSendWorker(t, b, "beta", receiverWork, nil)
 	path := fileRecvWrite(t, b, receiverWork, "unhandled.txt", []byte("unhandled\n"), 0o644)
 	offer := fileSendSend(t, receiver, alpha.UniqueAddress, path, "")
-	_, declined := fileRecvAwaitNotice(t, receiver, "declined", 2*fileSendOfferBound)
+	_, made := fileSendNotice(t, receiver, 2*fileSendOfferBound)
+	if event, _ := made["event"].(string); event != "offer_sent" {
+		t.Fatalf("the sending session's first file notice event is %q, want offer_sent: %v", event, made)
+	}
+	if got, _ := made["offer_id"].(string); got != offer.OfferID {
+		t.Fatalf("the sending session's offer_sent notice names offer %q, want %q", got, offer.OfferID)
+	}
+	_, declined := fileSendNotice(t, receiver, 2*fileSendOfferBound)
+	if event, _ := declined["event"].(string); event != "declined" {
+		t.Fatalf("the sending session's second file notice event is %q, want declined: %v", event, declined)
+	}
+	if got, _ := declined["offer_id"].(string); got != offer.OfferID {
+		t.Fatalf("the sending session's declined notice names offer %q, want %q", got, offer.OfferID)
+	}
 	if got, _ := declined["reason"].(string); got != "not_supported" {
 		t.Fatalf("the sending session's decline reason is %q, want not_supported", got)
 	}
