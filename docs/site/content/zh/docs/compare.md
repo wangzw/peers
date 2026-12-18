@@ -43,7 +43,7 @@ Claude Code 的 [subagent](https://code.claude.com/docs/en/sub-agents)在自己�
 
 ## peers 和单机消息工具有什么不同？
 
-有几种开源工具能连接同一台机器上的 agent 会话，途径是本地守护进程、共享的 SQLite 文件、本地 MCP 服务器或一个文件目录。`peers` 在同一台主机内也能做到，此外还能连接已配对主机上的会话。所有会话都在一台机器上时，选其中一种工具；其中三种还会为没有运行的会话保留消息，`peers` 不这样做。
+有几种开源工具能连接同一台机器上的 agent 会话，途径是本地守护进程、共享的 SQLite 文件、本地 MCP 服务器或一个文件目录。`peers` 在同一台主机内也能做到，此外还能连接已配对主机上的会话。所有会话都在一台机器上时，选其中一种工具；其中三种还会为没有运行的会话保留消息。`peers` 自己不保存消息供稍后投递：Claude Code 会话没有运行时不为它保留任何消息，Codex 或 opencode Agent 的消息则只由它自己的程序在其 MCP 服务进程存活期间保留。
 
 | 工具 | 工作方式 | 支持哪些 agent 程序 | 是否为未运行的会话保留消息 |
 |---|---|---|---|
@@ -68,7 +68,7 @@ opencode 的后台服务提供 `POST /api/session/<id>/synthetic`，把一条用
 
 ## peers 和其他跨机器消息工具有什么不同？
 
-其他开源工具也能连接不同机器上的编码 agent 会话。区别在于消息走的路径：在你的机器之间直达，经过中继或 broker，或者经过一个可以是托管服务的中心服务器。`peers` 的 Broker 直接连接，或者只经过一个读不到链路内容的中继（见[中继]({{< relref "/docs/concepts/relay" >}})）。这些工具中有几种会为未运行的会话保留消息；`peers` 不保留（见[已知限制]({{< relref "/docs/limitations" >}})）。
+其他开源工具也能连接不同机器上的编码 agent 会话。区别在于消息走的路径：在你的机器之间直达，经过中继或 broker，或者经过一个可以是托管服务的中心服务器。`peers` 的 Broker 直接连接，或者只经过一个读不到链路内容的中继（见[中继]({{< relref "/docs/concepts/relay" >}})）。这些工具中有几种会为未运行的会话保留消息；`peers` 自己不保存消息供稍后投递：Claude Code 会话没有运行时不为它保留任何消息，Codex 或 opencode Agent 的消息则只由它自己的程序在其 MCP 服务进程存活期间保留（见[已知限制]({{< relref "/docs/limitations" >}})）。
 
 | 工具 | 机器之间怎么连接 | 支持哪些 agent 程序 | 是否为未运行的会话保留消息 | 安全性（按项目自己的说法） |
 |---|---|---|---|---|
@@ -102,4 +102,4 @@ Agent 只有在同处一个 topic 时才能互相看见（见 [topic]({{< relref
 - 你想从浏览器或手机操作一个会话：用 [Remote Control](https://code.claude.com/docs/en/remote-control)。
 - 你的会话全是同一台机器上的 Codex 会话：`codex queue` 已经能让另一个本机进程把消息送进本机会话。
 - 你的会话全是同一台机器上的 opencode 会话：opencode 的 synthetic 路由可以用 `opencode api` 调用，已经能让另一个本机进程把消息加入本机会话。
-- 你需要让一条消息等待一个没有运行的会话：`peers` 不为它保留消息。消息不排队、不存储、不重投，只有发送时正在运行的会话才能收到（见[已知限制]({{< relref "/docs/limitations" >}})）。Nattermatic、hoptell、Patchcord、agmsg 和 MCP Agent Mail 会保留这样的消息（见上文）。
+- 你需要让一条消息等待一个没有运行的会话：`peers` 自己不保存消息供稍后投递，也不重投消息；Claude Code 会话没有运行时不为它保留任何消息，Codex 或 opencode Agent 的消息则只由它自己的程序在其 MCP 服务进程存活期间保留（见[已知限制]({{< relref "/docs/limitations" >}})）。Nattermatic、hoptell、Patchcord、agmsg 和 MCP Agent Mail 会保留这样的消息（见上文）。
