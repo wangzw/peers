@@ -56,13 +56,13 @@ The Broker is a real one. In the container mode, used on Linux, the suite starts
 | `TestConformanceSelection` | no Broker gives the no-Broker text, and a Broker started later is used without program action; the preferred runtime directory occupied by another account; a user socket answered by another account; the system Broker used when no user Broker runs; a system socket this account may not connect to | `REQ-sdk-002`, `REQ-broker-config-026`, `REQ-broker-config-027`, `REQ-broker-config-038` | container |
 | `TestConformanceReconnect` | a Broker restart re-registers the same unique address and restores the topics | `REQ-sdk-009` | both |
 | `TestConformanceReconnect` | after the user Broker stops, a running system Broker is not used | `REQ-broker-config-037` | container |
-| `TestConformanceMessaging` | send results; the three handler outcomes, a late handler and a raising handler as the sender's results; topic send; listings; status and rename; close removes the agent | `REQ-sdk-004` to `REQ-sdk-007`, `REQ-sdk-010`, `REQ-sdk-011` | both |
+| `TestConformanceMessaging` | send results; the three handler outcomes, a late handler and a raising handler as the sender's results; topic send; listings; the sender field in the state and the listing, equal to the `from` of a message the agent sends and another receives, before and after a rename; status and rename; close removes the agent | `REQ-sdk-004` to `REQ-sdk-007`, `REQ-sdk-010`, `REQ-sdk-011`, `REQ-sdk-021` | both |
 | `TestConformanceQuota` | beyond `broker.max_agents_per_account` the agent stays connecting with `quota_exceeded` and registers once another agent of the account closes | `REQ-agent-messaging-091` | both |
 | `TestConformanceManyAgents` | 65 agents in one driver all register | `REQ-sdk-020` | both |
 | `TestConformanceDegraded` | a Broker running with diagnostics only leaves the agent waiting with `broker_degraded`, and the agent registers after it recovers | `REQ-sdk-020` | both |
 | `TestConformanceVersionMismatch` | a Broker speaking another local protocol version leaves the agent connecting with `version_mismatch`, `wait_registered` returns it, and the driver keeps running | `REQ-sdk-012` | both |
 | `TestConformanceStore` | no store writes no file; a file store restores topics after a driver restart and holds one record per send and per accepted message; a failing store changes no result | `REQ-sdk-013`, `REQ-sdk-014` | both |
-| `TestConformanceInterop` | drivers of every language the run includes, on one Broker, exchange messages pairwise | `REQ-sdk-001`, `REQ-sdk-015`, `REQ-sdk-016`, `REQ-sdk-019` | both |
+| `TestConformanceInterop` | drivers of every language the run includes, on one Broker, exchange messages pairwise, and each receiver's `from` equals the sender driver's sender field | `REQ-sdk-001`, `REQ-sdk-015`, `REQ-sdk-016`, `REQ-sdk-019`, `REQ-sdk-021` | both |
 | `TestConformanceFiles` | the file-transfer scenarios between every ordered pair of languages (`inline`, direct-copy `channel`, direct-transport `channel-direct`, `channel-handoff-fallback` with Broker-forwarded-record and sealed-bytes evidence, `decline`, `cancel`, `offer-waits`, `no-handler`), a sealed `channel` transfer and a sealed `channel` resume after a drop over a cross-Broker or explicitly forced-sealed path, and the Go driver's `raw_transfer` plans against each receiving language (`honest`, `resume-after-drop`, `wrong-size`, `wrong-hash`, `excess`, `short-data`, `bad-tag`, `stall`, `pause-before-end`, `bad-offset-and-length`, `unparseable-body`) | `REQ-file-transfer-075`, `REQ-file-transfer-076` | both |
 
 The system-Broker scenario of `TestConformanceReconnect` runs only in the container mode: the host mode runs a test build as this account's Broker, so there is no system Broker to select.
@@ -84,7 +84,7 @@ Every command has `cmd` and `id`; an agent command also has `agent`, a key the d
 | `join_if` | `topic`, `public`, `description`, `cond` | `done` |
 | `leave` | `topic` | `joined` |
 | `leave_joined` | `topics` | `joined` |
-| `list_agents` | `topic`, `broker`, `filter_name` | `self`, `self_unique`, `agents`: `[{address, unique_address, previous_name, account, shared_topics, status}]` |
+| `list_agents` | `topic`, `broker`, `filter_name` | `self`, `self_unique`, `self_sender`, `agents`: `[{address, unique_address, previous_name, account, shared_topics, status}]` |
 | `list_topics` | none | `joined`, `public`: `[{name, description, publisher_fingerprint, publisher_alias, declarers}]` |
 | `set_status` | `status` | none |
 | `rename` | `name` | none |
@@ -108,7 +108,7 @@ Events, written as they happen:
 | `event` | Fields |
 |---|---|
 | `result` | `id`, `ok`, `sentinel`, `error`, and the result fields of the command |
-| `state` | `agent`, `phase`, `sentinel`, `error`, `unavailable_phase`, `agent_id`, `address`, `unique_address`, `auto_join` |
+| `state` | `agent`, `phase`, `sentinel`, `error`, `unavailable_phase`, `agent_id`, `address`, `unique_address`, `sender_field`, `auto_join` |
 | `registered` | `agent`, `first`, `auto_join` |
 | `membership` | `agent`, `topics` |
 | `dropped` | `agent`, `topic`, `sentinel`, `error` |

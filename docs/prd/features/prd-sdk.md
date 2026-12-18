@@ -188,6 +188,14 @@ For the same calls against the same Broker, the SDKs of all languages MUST give 
 - **Status**: Implemented
 - **E2E test**: `test/conformance/local_checks_test.go` `TestConformanceLocalChecks`; `test/conformance/selection_test.go` `TestConformanceSelection`; `test/conformance/reconnect_test.go` `TestConformanceReconnect`; `test/conformance/messaging_test.go` `TestConformanceMessaging`; `test/conformance/quota_test.go` `TestConformanceQuota`; `test/conformance/many_agents_test.go` `TestConformanceManyAgents`; `test/conformance/degraded_test.go` `TestConformanceDegraded`; `test/conformance/version_mismatch_test.go` `TestConformanceVersionMismatch`; `test/conformance/store_test.go` `TestConformanceStore`; `test/conformance/interop_test.go` `TestConformanceInterop`
 
+### REQ-sdk-021
+
+Each SDK MUST give the program the agent's own sender field, the string a recipient on the agent's Broker receives as the sender of its messages, in the agent's state and in the result of a listing.
+
+- **Acceptance**: In each language the state of a registered agent carries a non-empty sender field, the listing's own sender field equals it, a message the agent sends arrives with a sender equal to it, after a rename the state carries the new value, and against a Broker that does not report it the field is empty.
+- **Status**: Implemented
+- **E2E test**: `test/conformance/messaging_test.go` `TestConformanceMessaging`; `test/conformance/interop_test.go` `TestConformanceInterop`; `pkg/peers/agent_test.go` `TestSenderFieldEmptyWhenCompletionOmitsIt`
+
 ## External Interface Requirements
 
 The SDK is offered as:
