@@ -68,6 +68,7 @@ type Event struct {
 	AgentID          string `json:"agent_id,omitempty"`
 	Address          string `json:"address,omitempty"`
 	UniqueAddress    string `json:"unique_address,omitempty"`
+	SenderField      string `json:"sender_field,omitempty"`
 	AutoJoin         bool   `json:"auto_join,omitempty"`
 	First            bool   `json:"first,omitempty"`
 
@@ -77,6 +78,7 @@ type Event struct {
 	Done       bool          `json:"done,omitempty"`
 	Self       string        `json:"self,omitempty"`
 	SelfUnique string        `json:"self_unique,omitempty"`
+	SelfSender string        `json:"self_sender,omitempty"`
 	Agents     []AgentInfo   `json:"agents,omitempty"`
 	Public     []PublicTopic `json:"public,omitempty"`
 	Results    []SendResult  `json:"results,omitempty"`
@@ -241,9 +243,9 @@ var eventMembers = map[string]bool{
 	"event": true, "id": true, "ok": true,
 	"sentinel": true, "error": true,
 	"agent": true, "phase": true, "unavailable_phase": true, "agent_id": true,
-	"address": true, "unique_address": true, "auto_join": true, "first": true,
+	"address": true, "unique_address": true, "sender_field": true, "auto_join": true, "first": true,
 	"topics": true, "topic": true, "joined": true, "done": true,
-	"self": true, "self_unique": true, "agents": true, "public": true, "results": true,
+	"self": true, "self_unique": true, "self_sender": true, "agents": true, "public": true, "results": true,
 	"message_id": true, "from": true, "text": true, "handler": true,
 	"offer_id": true, "delivery": true, "directory": true, "kind": true,
 	"peer": true, "name": true, "sha256": true, "size": true, "bytes": true,

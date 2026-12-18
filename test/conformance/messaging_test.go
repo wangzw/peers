@@ -18,6 +18,7 @@ func TestConformanceMessaging(t *testing.T) {
 	forEachLanguage(t, "handler-outcomes", testHandlerOutcomes)
 	forEachLanguage(t, "topic-send", testTopicSend)
 	forEachLanguage(t, "listings", testListings)
+	forEachLanguage(t, "sender-field", testSenderField)
 	forEachLanguage(t, "status-and-rename", testStatusAndRename)
 	forEachLanguage(t, "close-removes-agent", testAgentRemoval)
 }
@@ -249,6 +250,66 @@ func testListings(t *testing.T, lang *language) {
 	}
 	alpha.Exit()
 	beta.Exit()
+}
+
+// testSenderField checks that the sender field the SDK reports in its state and
+// agent listing is the sender a recipient receives, before and after a rename.
+func testSenderField(t *testing.T, lang *language) {
+	s := newScenario(t, lang)
+	s.StartBroker(brokerOptions{})
+
+	sender := startAgent(t, s, lang, "sender", "accept", []string{"sender-field"})
+	receiver := startAgent(t, s, lang, "receiver", "accept", []string{"sender-field"})
+	state := sender.Do(lineproto.Command{Cmd: "state", ID: "sender-state"})
+	if !state.OK || state.SenderField == "" {
+		t.Fatalf("the sender's state = %+v, want a non-empty sender_field", state)
+	}
+	listing := sender.Do(lineproto.Command{Cmd: "list_agents", ID: "sender-list", Topic: "sender-field", TimeoutMS: 10000})
+	if !listing.OK || listing.SelfSender != state.SenderField {
+		t.Errorf("list_agents self_sender = %q, want the state's sender_field %q", listing.SelfSender, state.SenderField)
+	}
+	receiverAddress := receiver.Do(lineproto.Command{Cmd: "state", ID: "receiver-state"}).Address
+	if receiverAddress == "" {
+		t.Fatalf("the receiver has no address")
+	}
+
+	before := "before-rename"
+	result := sender.Do(lineproto.Command{Cmd: "send", ID: "send-before", To: receiverAddress, Text: before, TimeoutMS: 20000})
+	if !result.OK {
+		t.Fatalf("send before rename = %+v, want ok", result)
+	}
+	message := receiver.Expect(func(ev lineproto.Event) bool { return ev.Event == "message" && ev.Text == before }, 15*time.Second)
+	if message.From != state.SenderField {
+		t.Errorf("the received message came from %q, want the sender_field %q", message.From, state.SenderField)
+	}
+
+	if result := sender.Do(lineproto.Command{Cmd: "rename", ID: "rename", Name: "renamed"}); !result.OK {
+		t.Fatalf("rename = %+v, want ok", result)
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	var renamed lineproto.Event
+	for {
+		renamed = sender.Do(lineproto.Command{Cmd: "state", ID: sender.nextID("renamed-state")})
+		if renamed.OK && renamed.SenderField != "" && renamed.SenderField != state.SenderField {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("after rename the state = %+v, want a sender_field different from %q", renamed, state.SenderField)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+
+	after := "after-rename"
+	result = sender.Do(lineproto.Command{Cmd: "send", ID: "send-after", To: receiverAddress, Text: after, TimeoutMS: 20000})
+	if !result.OK {
+		t.Fatalf("send after rename = %+v, want ok", result)
+	}
+	message = receiver.Expect(func(ev lineproto.Event) bool { return ev.Event == "message" && ev.Text == after }, 15*time.Second)
+	if message.From != renamed.SenderField {
+		t.Errorf("the received message after rename came from %q, want the sender_field %q", message.From, renamed.SenderField)
+	}
+	sender.Exit()
+	receiver.Exit()
 }
 
 // testStatusAndRename checks that a status reaches another agent's listing and

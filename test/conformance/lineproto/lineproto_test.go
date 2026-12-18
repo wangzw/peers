@@ -61,13 +61,13 @@ func TestEventNamesRoundTrip(t *testing.T) {
 	events := []Event{
 		{Event: "result", ID: "1", OK: true, Sentinel: "not_found", Error: "not_found: gone", Agent: "b",
 			Phase: "registered", UnavailablePhase: "no_broker", AgentID: "id", Address: "worker@hostB",
-			UniqueAddress: "u", AutoJoin: true, First: true, Topics: []string{"t1"}, Topic: "t1",
-			Joined: []string{"t1"}, Done: true, Self: "me", SelfUnique: "mu",
+			UniqueAddress: "u", SenderField: "worker@hostB#0123456789ab", AutoJoin: true, First: true, Topics: []string{"t1"}, Topic: "t1",
+			Joined: []string{"t1"}, Done: true, Self: "me", SelfUnique: "mu", SelfSender: "me@hostB#0123456789ab",
 			Agents:    []AgentInfo{{Address: "a", UniqueAddress: "u", PreviousName: "p", Account: "x", SharedTopics: []string{"t"}, Status: "idle"}},
 			Public:    []PublicTopic{{Name: "t", Description: "d", PublisherFingerprint: "fp", PublisherAlias: "al", Declarers: 2}},
 			Results:   []SendResult{{To: "u", OK: true, Sentinel: "not_found", Error: "e"}},
 			MessageID: "m", From: "f", Text: "hi", Handler: "accept"},
-		{Event: "state", Agent: "b", Phase: "connecting", Sentinel: "broker_unavailable", Error: "e", UnavailablePhase: "unavailable", AgentID: "id", Address: "a", UniqueAddress: "u", AutoJoin: true},
+		{Event: "state", Agent: "b", Phase: "connecting", Sentinel: "broker_unavailable", Error: "e", UnavailablePhase: "unavailable", AgentID: "id", Address: "a", UniqueAddress: "u", SenderField: "worker@hostB#0123456789ab", AutoJoin: true},
 		{Event: "registered", Agent: "b", First: true, AutoJoin: true},
 		{Event: "membership", Agent: "b", Topics: []string{"t1"}},
 		{Event: "dropped", Agent: "b", Topic: "t1", Sentinel: "not_found", Error: "e"},
@@ -101,6 +101,34 @@ func TestEventNamesRoundTrip(t *testing.T) {
 	}
 }
 
+// TestEventDecodesSenderFieldMembers checks that the state event's sender_field
+// and the list_agents result's self_sender decode into the Event.
+func TestEventDecodesSenderFieldMembers(t *testing.T) {
+	tests := []struct {
+		name string
+		line string
+		want func(Event) bool
+	}{
+		{"state sender_field", `{"event":"state","sender_field":"worker@hostB#0123456789ab"}`, func(ev Event) bool {
+			return ev.Event == "state" && ev.SenderField == "worker@hostB#0123456789ab"
+		}},
+		{"list_agents self_sender", `{"event":"result","self_sender":"worker@hostB#0123456789ab"}`, func(ev Event) bool {
+			return ev.Event == "result" && ev.SelfSender == "worker@hostB#0123456789ab"
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ev, err := NewReader(strings.NewReader(tt.line + "\n")).Read()
+			if err != nil {
+				t.Fatalf("reading %q: %v", tt.line, err)
+			}
+			if !tt.want(ev) {
+				t.Errorf("Read(%q) = %+v, want the sender field member decoded", tt.line, ev)
+			}
+		})
+	}
+}
+
 // TestReaderStores checks that only one store document shape decodes: the
 // language-neutral one of "Core Data Structures".
 func TestReaderStores(t *testing.T) {
@@ -126,6 +154,7 @@ func TestReaderRefusesBadLines(t *testing.T) {
 		line string
 	}{
 		{"unknown member", `{"event":"state","bogus":1}`},
+		{"unknown member beside sender_field", `{"event":"state","sender_field":"worker@hostB#0123456789ab","bogus":1}`},
 		{"wrong case member", `{"event":"state","Phase":"registered"}`},
 		{"upper case member", `{"event":"state","SENTINEL":"x"}`},
 		{"two objects", `{"event":"state"}{"event":"state"}`},

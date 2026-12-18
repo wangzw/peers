@@ -424,6 +424,7 @@ class Driver {
       agent_id: state.agentId,
       address: state.address,
       unique_address: state.uniqueAddress,
+      sender_field: state.senderField,
       auto_join: state.autoJoin,
     };
   }
@@ -648,6 +649,7 @@ class Driver {
       agent_id: state.agentId,
       address: state.address,
       unique_address: state.uniqueAddress,
+      sender_field: state.senderField,
       auto_join: state.autoJoin,
     });
   }
@@ -774,6 +776,7 @@ class Driver {
       this.succeed(command, {
         self: listing.self,
         self_unique: listing.selfUnique,
+        self_sender: listing.selfSender,
         agents: listing.agents.map((info) => ({
           address: info.address,
           unique_address: info.uniqueAddress,
