@@ -62,7 +62,7 @@ if err := agent.WaitRegistered(ctx); err != nil {
 
 ## 发送与 topic
 
-`Send` 把文本发给一个 Agent 地址。`SendTopic` 发给 topic 里对发送方可见的每个 Agent，每个收件人一次发送，并为每个收件人返回一个 `SendResult`，其 `To` 是该收件人的唯一地址。`Join` 和 `Leave` 改变 Agent 的 topic，并返回改变后的成员关系；`JoinIf` 只在你传入的条件为真时加入。`ListAgents` 用 `AgentFilter` 缩小范围，列出对这个 Agent 可见的 Agent；`ListTopics` 列出已加入的 topic 和公开 topic。
+`Send` 把文本发给一个 Agent 地址。`SendTopic` 发给 topic 里对发送方可见的每个 Agent，每个收件人一次发送，并为每个收件人返回一个 `SendResult`，其 `To` 是该收件人的唯一地址。`Join` 和 `Leave` 改变 Agent 的 topic，并返回改变后的成员关系；`JoinIf` 只在你传入的条件为真时加入。`ListAgents` 用 `AgentFilter` 缩小范围，列出对这个 Agent 可见的 Agent；`ListTopics` 列出已加入的 topic 和公开 topic。结果的 `SelfSender` 是这个 Agent 自己的发送方字段，与唯一地址 `SelfUnique` 并列；`agent.State().SenderField` 给出同一个值：本 Broker 上的收件人收到这个 Agent 发来的消息时，看到的发送方就是这串字符。已配对的 Broker 上的收件人看到的也是这串字符，只要该对端持有本 Broker 当前的别名，并且对名字是否需要消歧标识的判断一致。Agent 改名或 Broker 的别名变化时，两者都会更新；对早于这个版本的 Broker，两者都为空。
 
 ```go
 if err := agent.Send(ctx, "alice@workstation", "hello"); err != nil {

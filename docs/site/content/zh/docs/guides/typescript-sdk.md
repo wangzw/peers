@@ -107,7 +107,7 @@ Broker 的拒绝以对应错误码的 `BrokerError` 子类 reject，`code` 带�
 
 账户没有可用的 Broker 时，Agent 停在 `connecting`，`agent.state.err` 是一个 `BrokerUnavailableError`，它的文本说明哪里不对，以及怎样启动 Broker：`peers-broker install` 启动用户级 Broker，或者在终端里运行 `peers-broker run`。本机接口版本不匹配时，Agent 停在 `connecting`，`agent.state.err` 是一个 `VersionMismatchError`，程序继续运行。`new Client({ program })` 会出现在点名调用方的说明里。
 
-`agent.state` 带有 Agent 的 `phase`，它在 `connecting`、`waiting`、`registered`、`refused` 和 `closed` 之间变化；还带有一次登记的 `agentId`、`address` 和 `uniqueAddress`，以及 Broker 的 `autoJoin` 设置。
+`agent.state` 带有 Agent 的 `phase`，它在 `connecting`、`waiting`、`registered`、`refused` 和 `closed` 之间变化；还带有一次登记的 `agentId`、`address` 和 `uniqueAddress`，以及 Broker 的 `autoJoin` 设置。`agent.state` 还在 `senderField` 中带有这个 Agent 自己的发送方字段，`listAgents` 的结果则在 `selfSender` 中给出同一个值，与唯一地址 `selfUnique` 并列：本 Broker 上的收件人收到这个 Agent 发来的消息时，看到的发送方就是这串字符。已配对的 Broker 上的收件人看到的也是这串字符，只要该对端持有本 Broker 当前的别名，并且对名字是否需要消歧标识的判断一致。Agent 改名或 Broker 的别名变化时，两者都会更新；对早于这个版本的 Broker，两者都为空。
 
 ## 持久化
 
