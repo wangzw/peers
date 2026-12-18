@@ -334,6 +334,10 @@ type testEvent struct {
 	Agent           string             `json:"agent"`
 	Phase           string             `json:"phase"`
 	Address         string             `json:"address"`
+	SenderField     string             `json:"sender_field"`
+	Self            string             `json:"self"`
+	SelfUnique      string             `json:"self_unique"`
+	SelfSender      string             `json:"self_sender"`
 	First           bool               `json:"first"`
 	AutoJoin        bool               `json:"auto_join"`
 	Handler         string             `json:"handler"`
@@ -928,6 +932,44 @@ func TestDriverSentinels(t *testing.T) {
 			t.Errorf("sentinelOf(%v) = %q, %q; want %q and no phase", tt.code, got, phase, tt.want)
 		}
 	}
+}
+
+// TestDriverSenderField checks that the state event and result carry the
+// agent's sender field and that list_agents carries the same value as
+// self_sender.
+func TestDriverSenderField(t *testing.T) {
+	const senderField = "worker@hostA#0123456789ab"
+	unique := peerstest.UniqueAddress("worker", "driver-sender-field")
+	bin := buildDriver(t)
+	sock := peerstest.SocketPath(t)
+	srv := peerstest.Start(t, sock, peerstest.Handlers{
+		ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
+			return &localpb.ListAgentsResponse{
+				SelfAddress:       "worker@hostA#abc",
+				SelfUniqueAddress: unique,
+				SelfSenderField:   senderField,
+			}, nil
+		},
+	})
+	d := startDriver(t, bin, sock)
+	d.do(testCommand{Cmd: "register", ID: "register-1", Name: "worker", StableID: "stable-1", Handler: "accept"})
+	agent := nextAgentNamed(t, srv, "worker")
+	if err := agent.CompleteWithSender("agent-1", "worker@hostA#abc", unique, senderField, false); err != nil {
+		t.Fatalf("completing the registration: %v", err)
+	}
+	stateEvent := d.expect(func(ev testEvent) bool { return ev.Event == "state" && ev.Phase == "registered" }, 10*time.Second)
+	if stateEvent.SenderField != senderField {
+		t.Errorf("state event sender_field = %q, want %q", stateEvent.SenderField, senderField)
+	}
+	state := d.do(testCommand{Cmd: "state", ID: "state-1"})
+	if !state.OK || state.SenderField != senderField {
+		t.Errorf("state result = %+v, want the sender field %q", state, senderField)
+	}
+	listing := d.do(testCommand{Cmd: "list_agents", ID: "list-1", TimeoutMS: 5000})
+	if !listing.OK || listing.SelfSender != senderField || listing.Self != "worker@hostA#abc" || listing.SelfUnique != unique {
+		t.Errorf("list_agents result = %+v, want self %q, self_unique %q and self_sender %q", listing, "worker@hostA#abc", unique, senderField)
+	}
+	d.do(testCommand{Cmd: "exit", ID: "exit-1"})
 }
 
 // TestDriverRegisteredEvent checks that OnRegistered reports first and

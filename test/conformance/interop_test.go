@@ -36,10 +36,14 @@ func TestConformanceInterop(t *testing.T) {
 
 		sender := startAgent(t, s, senderLang, "sender", "accept", []string{"interop"})
 		receiver := startAgent(t, s, receiverLang, "receiver", "accept", []string{"interop"})
-		senderAddress := sender.Do(lineproto.Command{Cmd: "state", ID: "sender-state"}).Address
+		senderState := sender.Do(lineproto.Command{Cmd: "state", ID: "sender-state"})
+		senderAddress := senderState.Address
 		address := receiver.Do(lineproto.Command{Cmd: "state", ID: "receiver-state"}).Address
 		if address == "" || senderAddress == "" {
 			t.Fatalf("a driver has no address")
+		}
+		if senderState.SenderField == "" {
+			t.Fatalf("the %s sender driver reported no sender_field: %+v", senderLang.name, senderState)
 		}
 		result := sender.Do(lineproto.Command{Cmd: "send", ID: "send", To: address, Text: "across", TimeoutMS: 20000})
 		if !result.OK {
@@ -51,6 +55,9 @@ func TestConformanceInterop(t *testing.T) {
 		}
 		if !fromMatches(message.From, senderAddress) {
 			t.Errorf("the message came from %q, want %q with its Broker prefix", message.From, senderAddress)
+		}
+		if message.From != senderState.SenderField {
+			t.Errorf("the message came from %q, want the %s sender driver's sender_field %q", message.From, senderLang.name, senderState.SenderField)
 		}
 		sender.Exit()
 		receiver.Exit()
