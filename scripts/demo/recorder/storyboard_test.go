@@ -111,8 +111,8 @@ func TestTerminalCaptionMatchesNarration(t *testing.T) {
 func TestStoryboardWording(t *testing.T) {
 	storyboard := loadStoryboard(t)
 	title := strings.Join(storyboard.Scene(0).Title["en"], " ")
-	if !strings.Contains(title, "agent-to-agent messaging") ||
-		!strings.Contains(title, "Codex and opencode across machines") {
+	if !strings.Contains(title, "Claude Code, Codex and opencode sessions on different machines") ||
+		!strings.Contains(title, "talk to each other") {
 		t.Fatalf("title = %q, want the current positioning", title)
 	}
 	subtitle := strings.Join(storyboard.Scene(0).Subtitle["en"], " ")

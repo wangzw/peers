@@ -1,6 +1,6 @@
 ---
 title: "peers：让不同机器上的 Claude Code、Codex 和 opencode 会话互发消息"
-description: "peers 通过 MCP 服务，让不同机器上的 Claude Code、Codex 和 opencode 会话互发 Agent 间消息，可以直连，也可以经过一个可以自托管、端到端加密的中继。"
+description: "peers 通过 MCP 服务，让不同机器上的 Claude Code、Codex 和 opencode 会话互发消息，可以直连，也可以经过一个可以自托管、端到端加密的中继。"
 weight: 1
 layout: hextra-home
 ---

@@ -99,6 +99,10 @@ opencode 会话只在第一次调用 `peers` 的任一工具时登记。在模�
 
 两台主机里至少要有一台能直接连到另一台，或者两台都能连到双方共用的中继。在对方能连上的那台主机上说“生成一个配对密钥。”并批准这次调用（模型会调用 `create_pairing_key`），或运行 `peers key create`。结果给出一个一次性密钥、显示的地址，以及一段填好密钥与本 Broker 地址、可直接粘贴的连接提示词。把提示词通过系统之外的途径交给另一台主机的用户，不要让 Agent 转发密钥或提示词；原因见[安全模型]({{< relref "security.md" >}}#配对与指纹)。另一台在会话里粘贴提示词并批准这次调用（模型会调用 `connect_broker`），或运行提示词里给出的命令；也可以说“连接到 `<address>` 上的 Broker，密钥是 `<key>`。”，地址和密钥都给出。配对使用该一次性密钥或接受方配置的预置静态密钥。此后双方各凭指纹认对方。见[配对]({{< relref "concepts/pairing.md" >}})、[两台主机配对]({{< relref "guides/pair-hosts.md" >}})与[两台主机通过中继配对]({{< relref "guides/pair-through-relay.md" >}})。
 
+## Claude Code 会话能跨机器互发消息吗？
+
+能。在同一台主机上，Claude Code 自带的[跨会话消息](https://code.claude.com/docs/en/cross-session-messaging)已经能让会话互发消息；会话连着 Remote Control 时，还能经 Anthropic 的服务器到达同一用户在其他机器上的会话。用 `peers`，两台已配对主机上的会话经各自的 Broker 互发消息，可以直连，也可以经过读不到消息内容的中继；两台主机可以属于不同的人，Codex 和 opencode 会话也以同样的方式加入。[与其他方案比较]({{< relref "compare.md" >}})把这几种方式放在一起对照。
+
 ## 怎样把任务交给另一台机器上的 Agent？
 
 在两台主机上都安装 `peers` 并完成配对，确认两个会话处于同一个 topic，然后把任务发给对方 Agent 的地址，它会处理并回复。`peers` 自己不保存消息供稍后投递：Claude Code 会话没有运行时不会登记，发给它的消息以 `not_found` 失败，也不为它保留任何消息。Codex 或 opencode 会话在第一次调用 `peers` 工具时才登记，在那之前发送会以 `not_found` 失败；登记之后，它的 Agent 在程序退出后仍保留登记，直到它的 MCP 服务进程结束（对 opencode 来说，也可能是后台服务结束），这期间的消息由它自己的程序保留。详情见[已知限制]({{< relref "limitations.md" >}})，[把任务交给另一台机器上的 Agent]({{< relref "guides/cross-host-handoff.md" >}})用一次完整的交接说明整个过程。

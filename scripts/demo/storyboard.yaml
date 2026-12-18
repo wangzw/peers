@@ -105,9 +105,9 @@ scenes:
       zh: 9448
     title:
       en:
-        - "peers: agent-to-agent messaging for"
-        - "Claude Code, Codex and opencode"
-        - "across machines"
+        - "peers: let Claude Code, Codex and"
+        - "opencode sessions on different"
+        - "machines talk to each other"
       zh:
         - "peers：让不同机器上的 Claude Code、"
         - "Codex 和 opencode 会话互发消息"

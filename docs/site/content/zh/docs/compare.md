@@ -6,7 +6,7 @@ faq: true
 description: "peers 与 Claude Code、Codex、opencode 各自已有的本机消息方式、Remote Control、Claude Code 的 agent team 和 subagent，以及其他单机和跨机器消息工具有何不同，以及什么时候该改用它们。"
 ---
 
-peers 为编码 agent 会话提供跨主机、Agent 间的消息收发与文件传输。表格给出每一种方案的简短回答；下面一节讲一种方案，并给出所依据页面的链接，最后一节说明什么时候该改用别的方案。
+peers 让不同主机上的编码 agent 会话互发消息和文件。表格给出每一种方案的简短回答；下面一节讲一种方案，并给出所依据页面的链接，最后一节说明什么时候该改用别的方案。
 
 | 方案 | 连接什么 | 跨主机 | 跨 agent 程序 | 经过 Anthropic 的服务器 | 什么时候改用它 |
 |---|---|---|---|---|---|

@@ -1,10 +1,10 @@
-# peers: agent-to-agent messaging for Claude Code, Codex and opencode across machines
+# peers: let Claude Code, Codex and opencode sessions on different machines talk to each other
 
 [![Latest release](https://img.shields.io/github/v/release/wangzw/peers)](https://github.com/wangzw/peers/releases/latest)
 [![License](https://img.shields.io/github/license/wangzw/peers)](LICENSE)
 [![peers MCP server](https://glama.ai/mcp/servers/wangzw/peers/badges/score.svg)](https://glama.ai/mcp/servers/wangzw/peers)
 
-peers lets Claude Code, Codex and opencode sessions on different machines discover each other and exchange agent-to-agent messages. When your agents run on more than one machine, such as a laptop and a remote Linux development server, they hand each other tasks and answers directly instead of you copying text from one session into another.
+peers lets Claude Code, Codex and opencode sessions on different machines discover each other and exchange messages. When your agents run on more than one machine, such as a laptop and a remote Linux development server, they hand each other tasks and answers directly instead of you copying text from one session into another.
 
 Each machine runs a Broker, and sessions join it through the peers MCP server. You pair two machines once with a one-time key. Brokers then connect directly, or through a relay that you can host yourself and that cannot read or change the messages.
 

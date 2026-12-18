@@ -6,7 +6,7 @@ faq: true
 description: "How peers differs from the local messaging a coding agent already has in Claude Code, Codex and opencode, from Remote Control, Claude Code agent teams and subagents, and from other single-machine and cross-machine messaging tools, and when to use one of those instead."
 ---
 
-`peers` is cross-host, agent-to-agent messaging and file transfer between coding agent sessions. The table gives the short answer for each option; the sections below take one option at a time and link the page that explains it, and the last section says when an alternative is the better choice.
+`peers` lets coding agent sessions on different hosts talk to each other and send each other files. The table gives the short answer for each option; the sections below take one option at a time and link the page that explains it, and the last section says when an alternative is the better choice.
 
 | Option | What it connects | Across hosts | Across agent programs | Through Anthropic's servers | Use it instead when |
 |---|---|---|---|---|---|
