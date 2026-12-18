@@ -549,3 +549,4 @@ A new agent program served through MCP becomes a new value of `--agent-type`. An
 | opencode synthetic delivery writer | Implemented | `internal/mcpserver/opencodesynthetic.go` `newOpencodeHTTPClient`, `newSyntheticWriter`, `syntheticWriter.Write`, `syntheticID`, `syntheticLabel`, `opencodeUnauthorizedRemedy` |
 | `--agent-type opencode` | Implemented | `internal/mcpserver/agenttype.go` `agentTypeSpecs`; `cmd/peers/mcp_cmd.go` `mcpCmd` |
 | File-transfer tools, notices and the instruction point | Implemented | `internal/mcpserver/tools.go`, `handlers_files.go`, `instructions.go`, `registration.go`, `run.go` `Options.NeverSend`, `cmd/peers/mcp_cmd.go` |
+| Terminal reads of this Broker's identity and its paired Brokers | Implemented | `internal/mcpserver/termcmd/address.go` `AddressBroker`, `LocalAddressBroker`, `PairedAddressBrokers` |
