@@ -113,6 +113,11 @@ type deps struct {
 	runPeerDisconnect   func(ctx context.Context, broker string, stdout io.Writer) error
 	peerNames           func(ctx context.Context) ([]string, error)
 
+	// The address command's seams: this Broker's alias and fingerprint from
+	// Status, and its paired Brokers with the alias each is shown under.
+	localAddressBroker   func(ctx context.Context) (termcmd.AddressBroker, error)
+	pairedAddressBrokers func(ctx context.Context) ([]termcmd.AddressBroker, error)
+
 	updateAPIBase func() string
 	updateRun     func(ctx context.Context, o update.RunOptions) (update.Outcome, error)
 

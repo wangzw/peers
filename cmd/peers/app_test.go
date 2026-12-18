@@ -167,7 +167,7 @@ func TestProgramTrees(t *testing.T) {
 		{
 			prog:     "peers",
 			build:    newClientRoot,
-			commands: []string{"broker", "key", "relay", "chat", "update", "uninstall", "completion"},
+			commands: []string{"broker", "key", "relay", "address", "chat", "update", "uninstall", "completion"},
 			groups:   []string{"Pairing:", "Messaging:", "Relays:", "Installation:"},
 		},
 		{
@@ -1389,7 +1389,7 @@ func dropLinePrefix(src, prefix string) string {
 func TestAdminCommandsRegistered(t *testing.T) {
 	a, _, _ := newTermcmdApp(&termcmdStub{})
 	root := newClientRoot(a)
-	for _, name := range []string{"broker", "key", "relay", "chat", "update", "uninstall"} {
+	for _, name := range []string{"broker", "key", "relay", "address", "chat", "update", "uninstall"} {
 		cmd, _, err := root.Find([]string{name})
 		if err != nil || cmd.Name() != name {
 			t.Errorf("root command has no %q command", name)

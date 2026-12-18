@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/wangzw/peers/internal/broker"
+	"github.com/wangzw/peers/internal/mcpserver/termcmd"
 	"github.com/wangzw/peers/internal/service"
 	"github.com/wangzw/peers/internal/update"
 )
@@ -34,6 +35,9 @@ type stubDeps struct {
 	runAudit          func(ctx context.Context, stdout io.Writer, limit uint32, asJSON bool) error
 	serviceInstalled  func(level service.Level) (bool, error)
 
+	localAddressBroker   func(ctx context.Context) (termcmd.AddressBroker, error)
+	pairedAddressBrokers func(ctx context.Context) ([]termcmd.AddressBroker, error)
+
 	updateAPIBase func() string
 	updateRun     func(ctx context.Context, o update.RunOptions) (update.Outcome, error)
 
@@ -55,6 +59,9 @@ type stubDeps struct {
 	statusCalls   []stubStatusCall
 	auditCalls    []stubAuditCall
 	runCalls      []update.RunOptions
+
+	localAddressCalls  int
+	pairedAddressCalls int
 }
 
 // stubEmbeddedBroker is the embedded Broker the start seam returns unless a
@@ -145,6 +152,20 @@ func (s *stubDeps) deps() deps {
 			return false, nil
 		},
 		peerNames: func(context.Context) ([]string, error) { return nil, nil },
+		localAddressBroker: func(ctx context.Context) (termcmd.AddressBroker, error) {
+			s.localAddressCalls++
+			if s.localAddressBroker != nil {
+				return s.localAddressBroker(ctx)
+			}
+			return termcmd.AddressBroker{}, nil
+		},
+		pairedAddressBrokers: func(ctx context.Context) ([]termcmd.AddressBroker, error) {
+			s.pairedAddressCalls++
+			if s.pairedAddressBrokers != nil {
+				return s.pairedAddressBrokers(ctx)
+			}
+			return nil, nil
+		},
 		updateAPIBase: func() string {
 			if s.updateAPIBase != nil {
 				return s.updateAPIBase()
@@ -167,10 +188,11 @@ func (s *stubDeps) assertNoCalls(t *testing.T) {
 	t.Helper()
 
 	if len(s.brokerCalls)+len(s.relayCalls)+len(s.startCalls)+s.mcpCalls+
-		len(s.statusCalls)+len(s.auditCalls)+len(s.runCalls) > 0 {
-		t.Fatalf("a command reached a dependency: broker %v, relay %v, embedded %v, mcp %d, status %d, audit %d, update %d",
+		len(s.statusCalls)+len(s.auditCalls)+len(s.runCalls)+s.localAddressCalls+s.pairedAddressCalls > 0 {
+		t.Fatalf("a command reached a dependency: broker %v, relay %v, embedded %v, mcp %d, status %d, audit %d, update %d, local address %d, paired address %d",
 			s.brokerCalls, s.relayCalls, s.startCalls, s.mcpCalls,
-			len(s.statusCalls), len(s.auditCalls), len(s.runCalls))
+			len(s.statusCalls), len(s.auditCalls), len(s.runCalls),
+			s.localAddressCalls, s.pairedAddressCalls)
 	}
 }
 

@@ -18,6 +18,7 @@ Pairing:
   key         Manage the one-time pairing keys
 
 Messaging:
+  address     Print the sender field of an agent
   chat        Message agents from a terminal
 
 Relays:
@@ -381,6 +382,39 @@ peers chat delete <name-or-id> [flags]
 删除未运行的会话及其消息记录，不询问。不需要 Broker。
 
 参数匹配不到任何会话、会话正在运行时的失败文本见上；删除被拒绝时会话保持原样。
+
+## peers address
+
+```
+peers address <name> [flags]
+```
+
+打印本 Broker 为名为 `<name>` 的 Agent 渲染的不带消歧标识的发送方字段，该 Agent 位于本 Broker 上，或位于 `--broker` 指定的已配对 Broker 上：`<name>@<alias>#<指纹的前 12 位小写十六进制数字>`，后跟一个换行。名字按 Agent 登记时的方式规范化。它是本 Broker 为名字无需消歧标识的同名 Agent 向本地收件人显示的字段。命令不查阅任何名册、归属或登记状态，所以一个 Broker 上有两个 Agent 使用同一个名字，或这个名字归另一个账户所有时，收件人看到的字段带消歧标识，与打印的字段不同。带 `--broker` 时，它给出本 Broker 上的收件人看到的字段，对象是值所指已配对 Broker 上的 Agent；对其他 Broker 上的收件人看到什么不作说明。
+
+- `--broker <alias or fingerprint prefix>` 打印该值指定的已配对 Broker 上某个 Agent 的字段，即本 Broker 上的收件人看到的字段。值可以是一个别名，按原样精确匹配；也可以是 8 至 64 位十六进制数字，不区分大小写地按指纹前缀匹配；同时是别名和前缀的值两种方式都匹配。候选只包括已配对的 Broker，所以本 Broker 自己永远不会被匹配到；要打印本 Broker 的字段，省略这个选项。值匹配不到任何已配对 Broker 时以退出码 2 结束，输出 `no paired Broker has the alias or fingerprint "<value>"; peers broker list shows the paired Brokers`；匹配到多个时以退出码 2 结束，按指纹排序，每个匹配写成 `<alias> (<fingerprint>)`。
+- `--json` 把结果作为一份 JSON 文档输出，而不是这一行（见下）。
+
+命令选择 Broker 的方式与 `broker` 命令相同：先选本账户运行中的用户级 Broker，再选本账户可用的系统级 Broker。
+
+命令拒绝时不向标准输出写任何内容，把原因写到标准错误。名字无效、经署名清洗后发生变化、结尾看起来像消歧标识，或者使字段超过 64 个码点或 200 字节时，退出码为 2；`--broker` 的值不是别名或 8 至 64 位十六进制数字时，退出码也为 2；`--broker` 匹配不到任何已配对 Broker 或匹配到多个时同样为 2。连不上任何 Broker、Broker 仅诊断降级或不上报指纹、本 Broker 或已配对 Broker 上报空别名或无效别名，以及 Broker 返回其他错误时，退出码为 1。用法错误在原因行之后还会输出 `Run 'peers address --help' for usage.`。
+
+带 `--json` 时，命令写一份文档，第一个成员是 `format`：
+
+```json
+{"format":1,"name":"api-worker","sender_field":"api-worker@hostA#cdcdcdcdcdcd","broker":{"alias":"hostA","fingerprint":"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd","local":true}}
+```
+
+文档给出 `format`、`name`、`sender_field` 和 `broker`：
+
+| 成员 | 类型 | 何时出现 | 含义 |
+|---|---|---|---|
+| `format` | 整数 | 总是 | `1` |
+| `name` | 字符串 | 总是 | 规范化后的 Agent 名字 |
+| `sender_field` | 字符串 | 总是 | 不带消歧标识的发送方字段 |
+| `broker` | 对象 | 总是 | 字段所反映视角的 Broker |
+| `broker.alias` | 字符串 | 总是 | 所用别名：本 Broker 的别名，或本 Broker 显示已配对 Broker 用的别名，对端没有上报别名时即其 12 位指纹前缀 |
+| `broker.fingerprint` | 字符串 | 总是 | Broker 的身份指纹，64 个小写十六进制数字 |
+| `broker.local` | 布尔值 | 总是 | 本 Broker 为 `true`，已配对 Broker 为 `false` |
 
 ## peers update
 

@@ -18,6 +18,7 @@ Pairing:
   key         Manage the one-time pairing keys
 
 Messaging:
+  address     Print the sender field of an agent
   chat        Message agents from a terminal
 
 Relays:
@@ -381,6 +382,39 @@ peers chat delete <name-or-id> [flags]
 Deletes a session that is not running, with its message record, without asking. It needs no Broker.
 
 An argument that matches no session and a running session fail with the texts above; a refused delete leaves the session as it was.
+
+## peers address
+
+```
+peers address <name> [flags]
+```
+
+Prints the sender field that this Broker renders, without a disambiguator, for an agent of `<name>` on this Broker or on the paired Broker named by `--broker`: `<name>@<alias>#<first 12 lowercase hex digits of the fingerprint>`, followed by a newline. The name is normalized as it is when an agent registers. It is the field this Broker shows a local recipient for an agent of that name whose name needs no disambiguator. The command consults no roster, ownership or registration state, so for a name that two agents hold on one Broker, or that another account owns, recipients see a disambiguator and the printed field differs. With `--broker`, the field is what a recipient on this Broker sees for an agent on the paired Broker the value names; it says nothing about what a recipient on any other Broker sees.
+
+- `--broker <alias or fingerprint prefix>` prints the field a recipient on this Broker sees for an agent on the paired Broker the value names. The value is an alias matched exactly, or 8 to 64 hexadecimal digits read case-insensitively as a fingerprint prefix; a value that is both an alias and a prefix is matched both ways. Only paired Brokers are candidates, so this Broker itself never matches; omit the option to print this Broker's field. A value naming no paired Broker exits 2 with `no paired Broker has the alias or fingerprint "<value>"; peers broker list shows the paired Brokers`; a value naming several exits 2 and lists each match as `<alias> (<fingerprint>)`, sorted by fingerprint.
+- `--json` prints the result as one JSON document instead of the line (below).
+
+The command selects the Broker as the `broker` commands do: this account's running user Broker first, then the system Broker this account may use.
+
+A refusal writes nothing to standard output and its reason to standard error. The command exits 2 for a name that is invalid, changes under signature cleaning, ends like a disambiguator or makes the field exceed 64 code points or 200 bytes, for a `--broker` value that is not an alias or 8 to 64 hexadecimal digits, and for a `--broker` value naming no paired Broker or several. It exits 1 when no Broker is reachable, when the Broker runs diagnostics only or reports no fingerprint, when this Broker or a paired Broker reports an empty or invalid alias, or on any other error from the Broker. A usage error adds `Run 'peers address --help' for usage.` after the reason line.
+
+With `--json` the command writes one document whose first member is `format`:
+
+```json
+{"format":1,"name":"api-worker","sender_field":"api-worker@hostA#cdcdcdcdcdcd","broker":{"alias":"hostA","fingerprint":"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd","local":true}}
+```
+
+The document gives `format`, `name`, `sender_field` and `broker`:
+
+| Member | Type | Present | Meaning |
+|---|---|---|---|
+| `format` | integer | always | `1` |
+| `name` | string | always | the agent's name after normalization |
+| `sender_field` | string | always | the sender field without a disambiguator |
+| `broker` | object | always | the Broker whose view the field gives |
+| `broker.alias` | string | always | the alias used: this Broker's alias, or the paired Broker's alias as this Broker shows it, which is its 12-digit fingerprint prefix when the peer reported no alias |
+| `broker.fingerprint` | string | always | the Broker's identity fingerprint, 64 lowercase hex digits |
+| `broker.local` | boolean | always | `true` for this Broker, `false` for a paired Broker |
 
 ## peers update
 
