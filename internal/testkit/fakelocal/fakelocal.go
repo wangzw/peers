@@ -1,6 +1,7 @@
 // Package fakelocal provides Selector, a termcmd-compatible selector for a
 // Local server at a Unix socket path, and sample data for terminal tests:
 // SampleHandlers answers from SampleStatus and SampleAuditEvents,
+// PeerBrokerHandlers answers ListBrokers with one paired Broker entry,
 // RecordingHandlers reports the RPCs it serves, SampleStatusText and
 // SampleAuditText give the expected terminal output, AuditRequests records the
 // Audit limits received, and PermissionDenied builds a permission error.

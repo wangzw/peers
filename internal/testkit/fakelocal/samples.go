@@ -177,6 +177,21 @@ func SampleAuditText(limit uint32) string {
 	return strings.Join(lines, "")
 }
 
+// PeerBrokerHandlers returns handlers whose ListBrokers answer holds one paired
+// Broker named alias with fingerprint.
+func PeerBrokerHandlers(alias string, fingerprint []byte) peerstest.Handlers {
+	return peerstest.Handlers{
+		ListBrokers: func(context.Context, *localpb.ListBrokersRequest) (*localpb.ListBrokersResponse, error) {
+			return &localpb.ListBrokersResponse{
+				Local: &localpb.LocalBrokerState{},
+				Brokers: []*localpb.BrokerInfo{
+					{Alias: alias, IsPeer: true, Fingerprint: fingerprint},
+				},
+			}, nil
+		},
+	}
+}
+
 // SampleHandlers returns handlers that answer Hello with the user level, Status
 // with SampleStatus and Audit with the events of SampleAuditEvents. A zero limit
 // sends every event; a nonzero limit sends only the latest n. The limits are
