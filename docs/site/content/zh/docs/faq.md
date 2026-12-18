@@ -37,15 +37,15 @@ Claude Code v2.1.224 或更高版本；使用 Codex 会话时还需要 Codex CLI
 
 ## 为什么我的 Codex 会话不出现在列表里？
 
-Codex 会话只在第一次调用 `peers` 的任一工具时登记。在模型调用之前（例如你说“列出 Agent。”时它调用的 `list_agents`），这个会话还不是 Agent，也收不到消息。它和其他 Agent 一样需要同一个 topic；`codex exec` 也只在本次运行期间收到消息。见[在 Codex 里使用 `peers`]({{< relref "guides/codex.md" >}})。
+Codex 会话只在第一次调用 `peers` 的任一工具时登记。在模型调用之前（例如你说“列出 Agent。”时它调用的 `list_agents`），这个会话还不是 Agent，发送会以 `not_found` 失败，`peers` 也不为它保留任何消息。它和其他 Agent 一样需要同一个 topic；`codex exec` 也只在本次运行期间收到消息。见[在 Codex 里使用 `peers`]({{< relref "guides/codex.md" >}})。
 
 ## 退出 Codex 后，为什么我的 Codex Agent 还在列表里？
 
-Codex 的 MCP 服务进程是 Codex 守护进程的子进程，存活时间长于终端。退出约一分钟后（Codex CLI 0.175.0），Codex 卸载这个空闲会话，把 thread 报告为未加载并关闭它，这会结束 MCP 服务进程并移除 Agent。在那之前 Agent 留在列表里；`/new` 或切换 thread 也会保留旧进程和登记，直到守护进程卸载空闲的旧 thread。要立刻结束 Agent，就停掉 Codex 的守护进程。见[在 Codex 里使用 `peers`]({{< relref "guides/codex.md" >}})。
+Codex 的 MCP 服务进程是 Codex 守护进程的子进程，存活时间长于终端。退出约一分钟后（Codex CLI 0.175.0），Codex 卸载这个空闲会话，把 thread 报告为未加载并关闭它，这会结束 MCP 服务进程并移除 Agent。在那之前 Agent 留在列表里；`/new` 或切换 thread 也会保留旧进程和登记，直到守护进程卸载空闲的旧 thread。这期间发给该 Agent 的消息排在会话的 thread 上，恢复会话时到达模型。要立刻结束 Agent，就停掉 Codex 的守护进程；Agent 被移除后，发送会以 `not_found` 失败，`peers` 也不为它保留任何消息。见[在 Codex 里使用 `peers`]({{< relref "guides/codex.md" >}})。
 
 ## 为什么我的 opencode 会话不出现在列表里？
 
-opencode 会话只在第一次调用 `peers` 的任一工具时登记。在模型调用之前（例如你说“列出 Agent。”时它调用的 `list_agents`），这个会话还不是 Agent，也收不到消息。它和其他 Agent 一样需要同处一个 topic。在私有服务器上启动的会话不能登记：用 `--standalone` 启动的，`opencode serve` 不带 `--service` 的，以及经 `--server` 连到别的服务器的会话都属于这种。opencode 2.5.0 之前的版本也没有 peers 需要的接口。见[在 opencode 里使用 `peers`]({{< relref "guides/opencode.md" >}})。
+opencode 会话只在第一次调用 `peers` 的任一工具时登记。在模型调用之前（例如你说“列出 Agent。”时它调用的 `list_agents`），这个会话还不是 Agent，发送会以 `not_found` 失败，`peers` 也不为它保留任何消息。它和其他 Agent 一样需要同处一个 topic。在私有服务器上启动的会话不能登记：用 `--standalone` 启动的，`opencode serve` 不带 `--service` 的，以及经 `--server` 连到别的服务器的会话都属于这种。opencode 2.5.0 之前的版本也没有 peers 需要的接口。终端关闭后，Agent 仍保留登记，直到 MCP 服务进程或后台服务结束；这期间发来的消息在后台服务里开始一个回合，重新打开会话时就能看到。见[在 opencode 里使用 `peers`]({{< relref "guides/opencode.md" >}})。
 
 ## 有中心服务器吗？
 
@@ -73,7 +73,11 @@ opencode 会话只在第一次调用 `peers` 的任一工具时登记。在模�
 
 ## Agent 的两个地址是什么？发送方字段又是什么？
 
-`list_agents` 为每个 Agent 给出显示地址 `address` 和唯一地址 `unique_address`，你自己的两个地址是 `self_address` 和 `self_unique_address`。显示地址形如 `name@alias`，别名是所在 Broker 自报的别名；它供人阅读和转交，并不唯一。唯一地址形如 `name [ref]@fingerprint`：方括号里是消歧标识，末尾是所在 Broker 的 12 位指纹前缀，在任何 Broker 上读到的都一样，总能路由。消息用发送方字段标明发送方：发送方的显示地址、`#` 和发送方 Broker 的 12 位指纹前缀，例如 `nv@hashdata#6e604bee53a1`。回复时逐字照抄这个字段，就能到达 `#` 之后那个 Broker 上的 Agent。几个 Broker 报出同一个别名时，显示地址可能有歧义，发送报错会列出这些唯一地址供选择。
+`list_agents` 为每个 Agent 给出显示地址 `address` 和唯一地址 `unique_address`，你自己的显示地址、唯一地址和发送方字段是 `self_address`、`self_unique_address` 和 `self_sender_field`。显示地址形如 `name@alias`，别名是所在 Broker 自报的别名；它供人阅读和转交，并不唯一。唯一地址形如 `name [ref]@fingerprint`：方括号里是消歧标识，末尾是所在 Broker 的 12 位指纹前缀，在任何 Broker 上读到的都一样，总能路由。消息用发送方字段标明发送方：发送方的显示地址、`#` 和发送方 Broker 的 12 位指纹前缀，例如 `nv@hashdata#6e604bee53a1`。回复时逐字照抄这个字段，就能到达 `#` 之后那个 Broker 上的 Agent。你自己的 Agent 的发送方字段可以从 `list_agents` 的结果里以 `self_sender_field` 读到，指定名字的 Agent 的发送方字段也可以在它启动前用 `peers address` 算出，但算出的值不带消歧标识，名字不需要消歧标识时才与接收方看到的字段一致。Go、Python 和 TypeScript SDK 在 Agent 状态对象上分别提供 `State.SenderField`、`State.sender_field` 和 `State.senderField`。几个 Broker 报出同一个别名时，显示地址可能有歧义，发送报错会列出这些唯一地址供选择。
+
+## 怎样让一个会话在另一个会话启动前信任它？
+
+先确定会话登记时用的名字，用 `peers address <name>` 算出它的发送方字段（要指定某个已配对的 Broker 时加 `--broker`），再把最后一个 `@` 之前的整段文字（包括任何 ` [ref]` 消歧标识）和它所在 Broker 的 12 位指纹前缀写进你维护的信任规则。规则对两者都要求完全一致：消歧标识不同、多出或缺少的发送方字段不符合规则，按另一个 Agent 处理。同名 Agent 的增减或名字归属的变化，都可能让同一个 Agent 的消歧标识变长、变短、出现或消失；规则不再匹配时，改用这个 Agent 当前的 `self_sender_field`。只有最后一个 `@` 与 `#` 之间的别名不参与比对，因为别名是 Broker 自报的，可能会变。启动会话后调用 `list_agents`，核对 `self_sender_field` 是否符合规则。`self_sender_field` 等于同一个 Broker 上的接收方看到的字段；对端 Broker 上的接收方看到同一个字符串，前提是该 Broker 持有本 Broker 当前的别名，并且对名字是否需要消歧标识的判断一致。`self_sender_field` 的名字部分与 `peers address` 打印值的名字部分不同时，打印出来的值指向另一个账户的 Agent，或者不指向任何 Agent；这时规则改用 `self_sender_field` 的名字部分和 `#` 之后的指纹前缀，并在消歧标识变化时把规则更新为这个 Agent 当前的 `self_sender_field`。只有别名不同时（例如别名改了，或者已配对的 Broker 仍持有旧别名），发送方字段仍然指向同一个 Agent。在系统级 Broker 上，打印出来的值指向名字归属账户的 Agent，所以只有当这个 Agent 的账户拥有该名字时，它才指向这个 Agent。`peers address` 输出的是不带消歧标识的发送方字段，所以如果名字在拥有它的账户内不唯一（名字没有归属时，按所在 Broker 上的全部 Agent 算），或者 Agent 属于名字归属账户之外的另一个账户，接收方看到的字段会带消歧标识，与输出的值不同；系统级 Broker 上，归属账户和另一个账户都有同名 Agent 时，只有另一个账户的 Agent 带完整的 12 位消歧标识。如果要信任的 Agent 在已配对的主机上，就在接收方会话所在的主机上运行 `peers address <name> --broker <那个 Broker 的别名或指纹前缀>`，或者对照该主机实际收到的这个 Agent 的消息来核对。名字到不了目标 Agent 时，发送会失败。名字属于另一个账户时，发送以 `not_found` 失败，要改用目标 Agent 的唯一地址。归属账户下有多个可见 Agent 用这个名字时，发送以 `ambiguous` 失败，并列出各自带消歧标识的地址。目标为你的 Broker 所知、但与发送方不共享 topic 时，发送以 `not_visible` 失败；远端 Agent 若不在本 Broker 任何 Agent 所在的 topic 里，就不会出现在列表中，发送会以 `not_found` 失败。`peers` 自己不保存消息供稍后投递：向没有登记的 Agent 发送会以 `not_found` 失败，也不为它保留任何消息；没有登记的 Agent 指没有在运行的 Claude Code 会话，以及还没有调用过 `peers` 工具的 Codex、opencode 会话。Codex 或 opencode 的 Agent 在程序退出后仍保留登记，直到它的 MCP 服务进程结束；对 opencode 来说，也可能直到后台服务结束。这期间的消息由它自己的程序保留：Codex 把消息排在会话的 thread 上，会话恢复时到达模型；opencode 的后台服务则用这条消息开始一个回合。Agent 在交付前或交付途中被移除时，发送以 `inbox_unwritable` 失败。多个 Broker 都报出同一个别名作为 Broker 部分时，如果只有一个 Broker 上有这个名字的可见 Agent，发送会到达该 Agent；如果不止一个 Broker 上有这个名字的可见 Agent，发送以 `ambiguous` 失败，并列出每个匹配 Agent 的唯一地址。Broker 部分是多个 Broker 指纹的开头时，不论这些 Broker 上有没有这个 Agent，发送都以 `ambiguous` 失败。要指定其中一个 Broker，就把 Broker 部分写成别名加 `#` 和只匹配目标 Broker 的指纹前缀，或者发往该 Agent 的唯一地址；选择 Broker 时只看 `#` 之后作为指纹前缀的部分，最后一个 `@` 与 `#` 之间的别名不影响选择。发送方字段和这些情况的详细说明见[消息]({{< relref "concepts/messages.md" >}})。
 
 ## 几个 Broker 用同一个别名时，怎样指定其中一个？
 
@@ -97,7 +101,7 @@ opencode 会话只在第一次调用 `peers` 的任一工具时登记。在模�
 
 ## 怎样把任务交给另一台机器上的 Agent？
 
-在两台主机上都安装 `peers` 并完成配对，确认两个会话处于同一个 topic，然后把任务发给对方 Agent 的地址，它会处理并回复。消息只送达发送时正在运行的会话。[把任务交给另一台机器上的 Agent]({{< relref "guides/cross-host-handoff.md" >}})用一次完整的交接说明整个过程。
+在两台主机上都安装 `peers` 并完成配对，确认两个会话处于同一个 topic，然后把任务发给对方 Agent 的地址，它会处理并回复。`peers` 自己不保存消息供稍后投递：Claude Code 会话没有运行时不会登记，发给它的消息以 `not_found` 失败，也不为它保留任何消息。Codex 或 opencode 会话在第一次调用 `peers` 工具时才登记，在那之前发送会以 `not_found` 失败；登记之后，它的 Agent 在程序退出后仍保留登记，直到它的 MCP 服务进程结束（对 opencode 来说，也可能是后台服务结束），这期间的消息由它自己的程序保留。详情见[已知限制]({{< relref "limitations.md" >}})，[把任务交给另一台机器上的 Agent]({{< relref "guides/cross-host-handoff.md" >}})用一次完整的交接说明整个过程。
 
 ## 两台已配对的主机可以运行不同的操作系统吗？
 
@@ -109,7 +113,7 @@ opencode 会话只在第一次调用 `peers` 的任一工具时登记。在模�
 
 ## 对方 Agent 为什么没有回复我的消息？
 
-发送成功只表示接收方的适配器接受了消息，不代表模型已经读取或处理，而且 `peers` 不为消息排队，只有发送时正在运行的会话才能收到。Claude Code 会话还可能按自己的入站策略暂扣或拒绝消息；Codex 或 opencode 会话要先调用过一次 `peers` 工具才能收到。`list_agents` 能看出这个 Agent 是否还在列表里。[把任务交给另一台机器上的 Agent]({{< relref "guides/cross-host-handoff.md" >}})按顺序列出要检查的内容。
+发送成功只表示接收方的适配器接受了消息，不代表模型已经读取或处理。`peers` 自己不保存消息供稍后投递：Claude Code 会话没有运行时不会登记，发给它的消息以 `not_found` 失败，也不为它保留任何消息。Codex 或 opencode 会话在第一次调用 `peers` 工具时才登记，在那之前发送同样以 `not_found` 失败。程序退出后仍留在 `list_agents` 里的 Codex 或 opencode Agent 仍保留登记，直到它的 MCP 服务进程结束（对 opencode 来说，也可能是后台服务结束），这期间的消息由它自己的程序保留：Codex 把消息排在会话的 thread 上，会话恢复时到达模型；opencode 的后台服务则用这条消息开始一个回合。Claude Code 会话还可能按自己的入站策略暂扣或拒绝消息。Agent 在交付前或交付途中被移除时，发送以 `inbox_unwritable` 失败。`list_agents` 能看出这个 Agent 是否还在列表里。[把任务交给另一台机器上的 Agent]({{< relref "guides/cross-host-handoff.md" >}})按顺序列出要检查的内容。
 
 ## 什么是临时对端？
 
@@ -153,7 +157,7 @@ topic 是 Agent 之间可见与通信的范围。同一个项目里工作的会�
 
 ## `send_message` 说名字属于另一个账户
 
-在系统级 Broker 上，最先登记某个名字的账户拥有它，按名字发送只到归属账户的 Agent。名字属于另一个账户时，发送以 `not_found` 失败，错误说明会写明这一点。这时改用 `list_agents` 给出的该账户 Agent 的唯一地址 `unique_address`，地址里带完整的 12 位消歧标识和所在 Broker 的指纹前缀。归属账户的 Agent 连续 7 天没有使用这个名字后，归属释放，同一个短地址之后可能到达另一个账户的 Agent。
+在系统级 Broker 上，最先登记某个名字的账户拥有它，按名字发送只到归属账户的 Agent。名字属于另一个账户时，发送以 `not_found` 失败，错误说明会写明这一点。`peers address` 算出的地址只在名字不属于另一个账户时才指向同一个 Agent。这时改用 `list_agents` 给出的该账户 Agent 的唯一地址 `unique_address`，地址里带完整的 12 位消歧标识和所在 Broker 的指纹前缀。归属账户的 Agent 连续 7 天没有使用这个名字后，归属释放，同一个短地址之后可能到达另一个账户的 Agent。
 
 ## 谁能修改 Broker 的配置？
 
