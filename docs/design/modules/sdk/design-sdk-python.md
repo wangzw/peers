@@ -12,7 +12,7 @@ A Go context carries a deadline and a cancellation. Here a call takes a `timeout
 
 ## Responsibilities
 
-- Implement the contract of [sdk](design-sdk.md) for Python programs on CPython 3.11 or later on Linux and macOS, with the same states, results, error codes, texts, delivery reports and store calls as the Go SDK (`REQ-sdk-015`, `REQ-sdk-020`).
+- Implement the contract of [sdk](design-sdk.md) for Python programs on CPython 3.11 or later on Linux and macOS, with the same states, results, error codes, texts, delivery reports and store calls as the Go SDK (`REQ-sdk-015`, `REQ-sdk-020`, `REQ-sdk-021`).
 - Select this account's Broker by the rules of [localclient](../design-localclient.md) "Selecting the Broker", reading no environment variable, or dial only the socket path the program gives, as the user Broker target [sdk](design-sdk.md) describes (`REQ-sdk-002`).
 - Open every connection to the Broker itself, as an `AF_UNIX` socket made by its one connection factory, and check the answering account before any byte is written, on the first connection and on every reconnection; the handoff client connection to the Broker's direct-handoff socket likewise checks the peer uid is this process's effective uid or 0 before it writes the hello. Open no TCP connection and no other socket except the private Unix-socket listener and client connection of a direct copy between two adapters of one Broker that run under the same operating-system account, the handoff client connection to the Broker's direct-handoff socket, and the adapter socketpair end a direct transport receives from the Broker; the direct-copy sockets live under `peers-dc-*` in the temporary directory, are mode `0700` and `0600`, and serve only the same-uid direct-copy handshake.
 - Exchange `Hello` on each new connection and treat both forms of a version mismatch as a mismatch, without ending the program (`REQ-sdk-012`).
@@ -91,13 +91,13 @@ class Topic: name: str; public: bool = False; description: str = ""
 @dataclass(frozen=True)
 class Message: id: str; sender: str; text: str; deadline: float  # deadline on the loop's clock
 @dataclass(frozen=True)
-class State: phase: Phase; err: PeersError | None; agent_id: str; address: str; unique_address: str; auto_join: bool
+class State: phase: Phase; err: PeersError | None; agent_id: str; address: str; unique_address: str; auto_join: bool; sender_field: str
 @dataclass(frozen=True)
 class SendResult: to: str; err: PeersError | None       # to: unique address
 @dataclass(frozen=True)
 class AgentInfo: address: str; unique_address: str; previous_name: str; account: str; shared_topics: list[str]; status: Status
 @dataclass(frozen=True)
-class AgentList: self_address: str; self_unique: str; agents: list[AgentInfo]
+class AgentList: self_address: str; self_unique: str; agents: list[AgentInfo]; self_sender: str
 @dataclass(frozen=True)
 class PublicTopic: name: str; description: str; publisher_fingerprint: str; publisher_alias: str; declarers: int
 @dataclass(frozen=True)
@@ -274,7 +274,7 @@ A client and its agents run on one event loop and are not thread-safe; a thread 
 
 ### Testing Support
 
-`peers.testing` offers `FakeBroker`, an async context manager that serves the local interface with grpclib's server on a Unix socket in a temporary directory short enough for a socket path, which it creates on entry and removes on exit; a test passes its `socket_path` to `Client`. It answers `Hello` with the SDK's protocol version; `next_agent()` returns each `RegisterAgent` stream in arrival order as a `FakeAgentConn`, on which the test reads upstream frames with `recv()` and answers with `complete`, `not_registered`, `changed`, `deliver`, `refuse`, `refuse_and_reset` and `end`, and sends the response headers before any event with `open_downstream`; `refuse_and_reset` reproduces the two shapes a Go gRPC server produces when it aborts a refused stream: before the response headers, a trailers-only status followed by a stream reset, and after `open_downstream`, the status in trailers followed by `RST_STREAM(NO_ERROR)`; each unary call is answered by a handler the test sets, recorded in order in `calls`, where each `Call` records the method, the request and its `timeout` field, the remaining deadline in seconds when the request arrived or None when the caller gave none; `stop()` ends every stream and stops listening, and only `restart()` serves again on the same path. It runs in the test's own process, so the account check accepts it. It is part of the package's unstable API and imports grpclib's server only when it is imported.
+`peers.testing` offers `FakeBroker`, an async context manager that serves the local interface with grpclib's server on a Unix socket in a temporary directory short enough for a socket path, which it creates on entry and removes on exit; a test passes its `socket_path` to `Client`. It answers `Hello` with the SDK's protocol version; `next_agent()` returns each `RegisterAgent` stream in arrival order as a `FakeAgentConn`, on which the test reads upstream frames with `recv()` and answers with `complete`, `not_registered`, `changed`, `deliver`, `refuse`, `refuse_and_reset` and `end`, and sends the response headers before any event with `open_downstream`; `complete` takes a keyword `sender_field`; when it is empty, the event carries `<address>#` followed by the first 12 hexadecimal digits of the digest the default unique address uses, and the connection records the value sent as `sender_field`; `changed` updates `sender_field` from a non-empty `agent_sender_field`; `refuse_and_reset` reproduces the two shapes a Go gRPC server produces when it aborts a refused stream: before the response headers, a trailers-only status followed by a stream reset, and after `open_downstream`, the status in trailers followed by `RST_STREAM(NO_ERROR)`; each unary call is answered by a handler the test sets, recorded in order in `calls`, where each `Call` records the method, the request and its `timeout` field, the remaining deadline in seconds when the request arrived or None when the caller gave none; `stop()` ends every stream and stops listening, and only `restart()` serves again on the same path. It runs in the test's own process, so the account check accepts it. It is part of the package's unstable API and imports grpclib's server only when it is imported.
 
 ## Implementation Status
 
