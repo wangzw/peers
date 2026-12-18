@@ -117,6 +117,7 @@ def state_event(key: str, state: peers.State) -> dict[str, Any]:
         "agent_id": state.agent_id,
         "address": state.address,
         "unique_address": state.unique_address,
+        "sender_field": state.sender_field,
         "auto_join": state.auto_join,
     }
 
@@ -508,6 +509,7 @@ class Driver:
                 "agent_id": state.agent_id,
                 "address": state.address,
                 "unique_address": state.unique_address,
+                "sender_field": state.sender_field,
                 "auto_join": state.auto_join,
             },
         )
@@ -633,6 +635,7 @@ class Driver:
             {
                 "self": listing.self_address,
                 "self_unique": listing.self_unique,
+                "self_sender": listing.self_sender,
                 "agents": [
                     {
                         "address": info.address,

@@ -297,6 +297,75 @@ describe("the TypeScript driver's delivery unknown", () => {
   );
 });
 
+describe("the TypeScript driver's sender field", () => {
+  let driver: string;
+  let proc: DriverProc | undefined;
+  let broker: FakeBroker | undefined;
+
+  const senderField = "worker@hostA#0123456789ab";
+  const uniqueAddress = "worker [333333]@ff";
+
+  beforeAll(() => {
+    driver = compileDriver();
+  });
+
+  afterEach(async () => {
+    proc?.stop();
+    proc = undefined;
+    await broker?.close();
+    broker = undefined;
+  });
+
+  afterAll(() => {
+    if (driver !== undefined) {
+      rmSync(dirname(dirname(driver)), { recursive: true, force: true });
+    }
+  });
+
+  it("writes sender_field in state events and self_sender in list_agents", async () => {
+    broker = await FakeBroker.start({
+      listAgents: async () => ({
+        selfAddress: "worker@hostA#abc",
+        selfUniqueAddress: uniqueAddress,
+        selfSenderField: senderField,
+        agents: [],
+      }),
+    });
+    proc = new DriverProc(driver, broker.socketPath);
+    const pending = proc.command({
+      cmd: "register",
+      id: "register",
+      name: "worker",
+      stable_id: "stable-1",
+      handler: "accept",
+    });
+    const conn = await broker.nextAgent();
+    await conn.complete("agent-1", "worker@hostA#abc", false, uniqueAddress, senderField);
+    expect((await pending)["ok"]).toBe(true);
+    const waited = await proc.command({ cmd: "wait_registered", id: "wait", timeout_ms: 5000 });
+    expect(waited["ok"]).toBe(true);
+
+    const stateEvent = await proc.expect(
+      (ev) => ev["event"] === "state" && ev["phase"] === "registered",
+    );
+    expect(stateEvent["sender_field"]).toBe(senderField);
+
+    const state = await proc.command({ cmd: "state", id: "state" });
+    expect(state["ok"]).toBe(true);
+    expect(state["sender_field"]).toBe(senderField);
+
+    const listing = await proc.command({
+      cmd: "list_agents",
+      id: "list-agents",
+      timeout_ms: 5000,
+    });
+    expect(listing["ok"]).toBe(true);
+    expect(listing["self"]).toBe("worker@hostA#abc");
+    expect(listing["self_unique"]).toBe(uniqueAddress);
+    expect(listing["self_sender"]).toBe(senderField);
+  });
+});
+
 async function waitCondition(condition: () => boolean, what: string): Promise<void> {
   for (let attempt = 0; attempt < 1000; attempt++) {
     if (condition()) {

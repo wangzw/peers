@@ -246,6 +246,74 @@ async def register_state_send_and_handler_modes() -> None:
             await driver.stop()
 
 
+def test_state_event_and_list_agents_sender_field() -> None:
+    asyncio.run(state_event_and_list_agents_sender_field())
+
+
+async def state_event_and_list_agents_sender_field() -> None:
+    sender_field = "alpha@hostB#0123456789ab"
+    unique_address = "alpha [333333]@ff"
+
+    async def list_agents(
+        request: local_pb2.ListAgentsRequest,
+    ) -> local_pb2.ListAgentsResponse:
+        return local_pb2.ListAgentsResponse(
+            self_address="alpha@hostB#fp",
+            self_unique_address=unique_address,
+            self_sender_field=sender_field,
+            agents=[],
+        )
+
+    async with FakeBroker(Handlers(list_agents=list_agents)) as broker:
+        driver = await start_driver(broker.socket_path)
+        try:
+            await driver.command(
+                {
+                    "cmd": "register",
+                    "id": "register",
+                    "name": "alpha",
+                    "stable_id": "alpha-1",
+                    "handler": "accept",
+                }
+            )
+            conn = await broker.next_agent(timeout=5)
+            await conn.complete(
+                "agent-alpha",
+                "alpha@hostB#fp",
+                unique_address=unique_address,
+                sender_field=sender_field,
+            )
+            waited = await driver.command(
+                {"cmd": "wait_registered", "id": "wait", "timeout_ms": 5000}
+            )
+            assert waited["ok"] is True
+
+            state_event = await wait_for_event(
+                driver,
+                lambda event: (
+                    event.get("event") == "state" and event.get("phase") == "registered"
+                ),
+            )
+            assert state_event["sender_field"] == sender_field
+
+            state = await driver.command({"cmd": "state", "id": "state"})
+            assert state["ok"] is True
+            assert state["sender_field"] == sender_field
+
+            listing = await driver.command(
+                {"cmd": "list_agents", "id": "list-agents", "timeout_ms": 5000}
+            )
+            assert listing["ok"] is True
+            assert listing["self"] == "alpha@hostB#fp"
+            assert listing["self_unique"] == unique_address
+            assert listing["self_sender"] == sender_field
+
+            await driver.command({"cmd": "exit", "id": "exit"})
+            assert await driver.wait() == 0
+        finally:
+            await driver.stop()
+
+
 async def exchange(
     driver: Driver,
     broker: FakeBroker,

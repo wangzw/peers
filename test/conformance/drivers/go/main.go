@@ -86,6 +86,7 @@ type event struct {
 	AgentID          string `json:"agent_id,omitempty"`
 	Address          string `json:"address,omitempty"`
 	UniqueAddress    string `json:"unique_address,omitempty"`
+	SenderField      string `json:"sender_field,omitempty"`
 	AutoJoin         bool   `json:"auto_join,omitempty"`
 	First            bool   `json:"first,omitempty"`
 
@@ -95,6 +96,7 @@ type event struct {
 	Done       bool              `json:"done,omitempty"`
 	Self       string            `json:"self,omitempty"`
 	SelfUnique string            `json:"self_unique,omitempty"`
+	SelfSender string            `json:"self_sender,omitempty"`
 	Agents     []agentInfo       `json:"agents,omitempty"`
 	Public     []publicTopicInfo `json:"public,omitempty"`
 	Results    []sendResult      `json:"results,omitempty"`
@@ -461,6 +463,7 @@ func (d *driver) state(cmd command) {
 		ev.AgentID = state.AgentID
 		ev.Address = state.Address
 		ev.UniqueAddress = state.UniqueAddress
+		ev.SenderField = state.SenderField
 		ev.AutoJoin = state.AutoJoin
 	})
 }
@@ -561,6 +564,7 @@ func (d *driver) listAgents(cmd command) {
 	d.result(cmd, nil, func(ev *event) {
 		ev.Self = list.Self
 		ev.SelfUnique = list.SelfUnique
+		ev.SelfSender = list.SelfSender
 		ev.Agents = []agentInfo{}
 		for _, info := range list.Agents {
 			ev.Agents = append(ev.Agents, agentInfo{
@@ -747,6 +751,7 @@ func stateEvent(key string, s peers.State) event {
 		AgentID:          s.AgentID,
 		Address:          s.Address,
 		UniqueAddress:    s.UniqueAddress,
+		SenderField:      s.SenderField,
 		AutoJoin:         s.AutoJoin,
 	}
 }
