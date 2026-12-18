@@ -444,6 +444,110 @@ func senderFieldTruncates(name, ref, alias string, needRef bool) bool {
 	return ok && truncated
 }
 
+// SenderFieldReason identifies the rule that kept SenderFieldWithoutRef from
+// rendering a sender field.
+type SenderFieldReason string
+
+const (
+	// SenderFieldReasonInvalidName reports a name that envelope.CheckName refuses
+	// after normalization.
+	SenderFieldReasonInvalidName SenderFieldReason = "invalid name"
+	// SenderFieldReasonInvalidAlias reports an alias that ValidAlias refuses.
+	SenderFieldReasonInvalidAlias SenderFieldReason = "invalid alias"
+	// SenderFieldReasonTooLong reports a name or sender field over MaxAddressRunes
+	// code points or MaxAddressBytes bytes.
+	SenderFieldReasonTooLong SenderFieldReason = "too long"
+	// SenderFieldReasonChangedByCleaning reports a name that
+	// envelope.CleanSignature would rewrite.
+	SenderFieldReasonChangedByCleaning SenderFieldReason = "changed by cleaning"
+	// SenderFieldReasonEndsLikeDisambiguator reports a name that ends like a
+	// disambiguator.
+	SenderFieldReasonEndsLikeDisambiguator SenderFieldReason = "ends like a disambiguator"
+)
+
+// SenderFieldError reports that SenderFieldWithoutRef refused a name or alias.
+type SenderFieldError struct {
+	// Reason is the first rule the name or alias broke.
+	Reason SenderFieldReason
+	name   string
+	alias  string
+	detail string
+}
+
+// Error returns a message naming the reason and quoting the name.
+func (e *SenderFieldError) Error() string {
+	switch e.Reason {
+	case SenderFieldReasonInvalidName:
+		return fmt.Sprintf("name %q is not usable: %s", e.name, e.detail)
+	case SenderFieldReasonInvalidAlias:
+		return fmt.Sprintf("alias %q for name %q is not valid: use 1 to %d characters from letters, digits, \".\", \"_\" and \"-\"", e.alias, e.name, config.AliasMaxLen)
+	case SenderFieldReasonTooLong:
+		return fmt.Sprintf("sender field for name %q is too long: it must fit within %d code points and %d bytes", e.name, MaxAddressRunes, MaxAddressBytes)
+	case SenderFieldReasonChangedByCleaning:
+		return fmt.Sprintf("name %q changes when cleaned for sending; use a name cleaning leaves unchanged", e.name)
+	case SenderFieldReasonEndsLikeDisambiguator:
+		return fmt.Sprintf("name %q ends like a disambiguator; use a name that does not end with a space and a bracketed ref", e.name)
+	default:
+		return fmt.Sprintf("name %q cannot be rendered as a sender field (%s)", e.name, e.Reason)
+	}
+}
+
+// SenderFieldWithoutRef renders the plain sender field for name and alias: the
+// normalized name, "@", alias and "#" followed by fp's 12 lowercase hex
+// fingerprint prefix. It applies envelope.NormalizeName and envelope.CheckName to
+// name and returns a *SenderFieldError when the name is invalid, the alias fails
+// ValidAlias, the normalized name has more than MaxAddressRunes code points,
+// envelope.CleanSignature changes the normalized name, the name ends like a
+// disambiguator, or the field would exceed MaxAddressRunes code points or
+// MaxAddressBytes bytes. It panics only if a classified input does not render as
+// the plain field, which is an internal defect.
+func SenderFieldWithoutRef(name, alias string, fp [32]byte) (string, error) {
+	normalized := envelope.NormalizeName(name)
+	if err := envelope.CheckName(normalized); err != nil {
+		return "", &SenderFieldError{Reason: SenderFieldReasonInvalidName, name: name, detail: err.Error()}
+	}
+	suffix := "#" + FingerprintPrefix(fp)
+	if reason := senderFieldPlainReason(normalized, alias, suffix); reason != "" {
+		return "", &SenderFieldError{Reason: reason, name: name, alias: alias}
+	}
+	out, _, ok := formatSender(normalized, senderFieldPlainRef, alias, false, fp)
+	if !ok || out != normalized+"@"+alias+suffix {
+		panic("broker: SenderFieldWithoutRef: classified input did not render as the plain sender field")
+	}
+	return out, nil
+}
+
+// formatSender rejects an invalid ref even when it renders no ref, so
+// SenderFieldWithoutRef passes this valid placeholder, which the plain form never
+// renders.
+const senderFieldPlainRef = "000000"
+
+// senderFieldPlainReason classifies a normalized name that already passed
+// envelope.CheckName, and alias, for the plain field ending with suffix.
+func senderFieldPlainReason(normalized, alias, suffix string) SenderFieldReason {
+	if !ValidAlias(alias) {
+		return SenderFieldReasonInvalidAlias
+	}
+	if utf8.RuneCountInString(normalized) > MaxAddressRunes {
+		return SenderFieldReasonTooLong
+	}
+	clean := envelope.CleanSignature(normalized)
+	if clean != normalized {
+		return SenderFieldReasonChangedByCleaning
+	}
+	if endsWithRef(clean) {
+		return SenderFieldReasonEndsLikeDisambiguator
+	}
+	if !senderFieldFits(normalized + "@" + alias + suffix) {
+		return SenderFieldReasonTooLong
+	}
+	return ""
+}
+
+func senderFieldFits(s string) bool {
+	return utf8.RuneCountInString(s) <= MaxAddressRunes && len(s) <= MaxAddressBytes
+}
+
 func formatSender(name, ref, alias string, needRef bool, fp [32]byte) (out string, truncated, ok bool) {
 	if envelope.CleanSignature(name) == "" {
 		return "", false, false
@@ -465,11 +569,8 @@ func formatSender(name, ref, alias string, needRef bool, fp [32]byte) (out strin
 		}
 		return n + "@" + alias + suffix
 	}
-	fits := func(s string) bool {
-		return utf8.RuneCountInString(s) <= MaxAddressRunes && len(s) <= MaxAddressBytes
-	}
 	out = render(clean, needRef)
-	if fits(out) {
+	if senderFieldFits(out) {
 		return out, false, true
 	}
 	truncated = true
@@ -477,7 +578,7 @@ func formatSender(name, ref, alias string, needRef bool, fp [32]byte) (out strin
 	for len(runes) > 0 {
 		runes = runes[:len(runes)-1]
 		out = render(string(runes), true)
-		if fits(out) {
+		if senderFieldFits(out) {
 			break
 		}
 	}
