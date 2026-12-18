@@ -407,8 +407,14 @@ describe("the fake Local server", () => {
       const completed = await responses.next();
       expect(completed.value?.event).toMatchObject({
         case: "registrationComplete",
-        value: { agentId: "agent-1", agentAddress: "bot@hostA", autoJoin: true },
+        value: {
+          agentId: "agent-1",
+          agentAddress: "bot@hostA",
+          agentSenderField: "bot@hostA#6ff3b3bd11c4",
+          autoJoin: true,
+        },
       });
+      expect(agent.senderField).toBe("bot@hostA#6ff3b3bd11c4");
 
       await agent.deliver({
         deliveryId: 1n,
@@ -427,6 +433,40 @@ describe("the fake Local server", () => {
       await expect(responses.next()).rejects.toMatchObject({
         code: ConnectCode.Unavailable,
       });
+      upstream.end();
+    } finally {
+      await fake.close();
+    }
+  });
+
+  it("completes a registration with an explicit sender field", async () => {
+    const fake = await FakeBroker.start();
+    try {
+      const client = clientFor(fake.socketPath);
+      const upstream = channel<AgentUpInit>();
+      const responses = client.registerAgent(upstream.frames)[Symbol.asyncIterator]();
+
+      upstream.send(registration());
+      const agent = await fake.nextAgent();
+      await agent.complete(
+        "agent-2",
+        "bot@hostA",
+        false,
+        "bot [abcd]@fp",
+        "bot@hostA#0123456789ab",
+      );
+      const completed = await responses.next();
+      expect(completed.value?.event).toMatchObject({
+        case: "registrationComplete",
+        value: {
+          agentId: "agent-2",
+          agentAddress: "bot@hostA",
+          agentUniqueAddress: "bot [abcd]@fp",
+          agentSenderField: "bot@hostA#0123456789ab",
+        },
+      });
+      expect(agent.senderField).toBe("bot@hostA#0123456789ab");
+      agent.end();
       upstream.end();
     } finally {
       await fake.close();
@@ -461,12 +501,26 @@ describe("the fake Local server", () => {
         agentAddress: "bot@hostA",
         status: AgentStatus.BUSY,
         previousName: "old",
+        agentSenderField: "bot@hostA#0123456789ab",
       });
       const changed = await responses.next();
       expect(changed.value?.event).toMatchObject({
         case: "agentChanged",
-        value: { agentId: "agent-1", status: AgentStatus.BUSY },
+        value: {
+          agentId: "agent-1",
+          status: AgentStatus.BUSY,
+          agentSenderField: "bot@hostA#0123456789ab",
+        },
       });
+      expect(agent.senderField).toBe("bot@hostA#0123456789ab");
+
+      await agent.changed({
+        agentId: "agent-1",
+        agentAddress: "renamed@hostA",
+        agentSenderField: "",
+      });
+      await responses.next();
+      expect(agent.senderField).toBe("bot@hostA#0123456789ab");
 
       agent.end();
       await expect(responses.next()).rejects.toMatchObject({
