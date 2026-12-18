@@ -45,7 +45,7 @@ The reference pages under `docs/site/content/{en,zh}/docs/reference/` are checke
 
 The `E2E test` line of every requirement under `docs/prd/features` is checked against the tests by `scripts/check-requirement-tests`, whose test `make test` runs and which `go run ./scripts/check-requirement-tests` runs alone. It fails when a cited file does not exist or a cited test function is not declared in the file or directory the line gives for it (in the repository when the line gives none). The package comment of the check states how a name is paired with its file. A line that cites a test is written as `` `path/to/file_test.go` `TestName` `` or `` `TestName` in `path/to/file_test.go` ``.
 
-`make site-check` builds and checks every version of the website under `docs/site/`. It is not part of `make check`; run it when a change touches the website or a script it runs. `docs/site/CLAUDE.md` describes what it checks and what it needs.
+`make site-check` builds and checks every version of the website under `docs/site/`, each release from its own content, media and per-language product wording. It is not part of `make check`; run it when a change touches the website or a script it runs. `docs/site/CLAUDE.md` describes what it checks and what it needs.
 
 The tests under `test/realagent/`, which run real agent programs against a stub model, have their own target: `make test-realagent` runs those tests; it is not part of `make check` and collects no coverage; `.github/workflows/realagent.yml` runs it on every push to main that changes more than documentation, the SDKs under `sdk/` and the conformance suite under `test/conformance/`, and by hand.
 
