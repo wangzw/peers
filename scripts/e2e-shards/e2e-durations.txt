@@ -190,6 +190,7 @@ github.com/wangzw/peers/test/e2e TestREQAgentMessaging097_BrokerReadAfterHash 5.
 github.com/wangzw/peers/test/e2e TestREQAgentMessaging099_ListAgentsBrokerFilter 7.32
 github.com/wangzw/peers/test/e2e TestREQAgentMessaging100_InteroperationWith063 3.46
 github.com/wangzw/peers/test/e2e TestREQAgentMessaging101_AliasThatIsAnotherPeersPrefix 4.60
+github.com/wangzw/peers/test/e2e TestREQAgentMessaging143_ListAgentsOwnSenderField 35.82
 github.com/wangzw/peers/test/e2e TestREQBrokerConfig069_RejectedConnectionsMergeBySource 21.56
 github.com/wangzw/peers/test/e2e TestREQBrokerConfig138_AuditRotation 5.55
 github.com/wangzw/peers/test/e2e TestREQBrokerConfig148_ProgramNames 0.17

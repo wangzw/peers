@@ -1174,6 +1174,14 @@ A tool call from an opencode session that the background service reports with a 
 - **Status**: Implemented
 - **E2E test**: `test/e2e/opencode_subagent_test.go` `TestOpencodeSubagentParent/REQ-agent-messaging-142 a subagent's call acts as its root session` covers the call under the child and the grandchild reporting the root's address and one listed entry for the directory; `TestOpencodeSubagentParent/REQ-agent-messaging-142 a subagent sends and receives as the root session` covers the sender field and the message reaching the root session; `TestOpencodeSubagentParent/REQ-agent-messaging-142 a failed root lookup refuses the call and later succeeds` covers the error text, nothing registered, and the later success. `test/realagent/opencode_test.go` `TestOpencodeSubagentActsAsRoot` runs a real opencode subagent of a main session that has called nothing, asserts that the subagent's `list_agents` reports the agent another agent lists for the directory, and that a message to that agent reaches the main session's model.
 
+### REQ-agent-messaging-143
+
+The list result MUST contain the caller's own sender field, the string a recipient agent on the same Broker sees as the sender of the caller's messages.
+
+- **Acceptance**: On one Broker, an agent whose name needs no disambiguator and two agents sharing a name each send to a third local agent; the sender field each recipient sees equals the caller's own sender field in the sender's list result, and the shared-name pair carries the disambiguator in the form `name [ref]@alias#prefix`. With a peer Broker paired, the peer's recipient sees the same sender field for the unique-name sender. After `set_config` changes `broker.alias` on that Broker, the unique-name sender's sender field in the list result changes and equals the sender field of its next message to the local recipient.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/agent_addresses_test.go` `TestREQAgentMessaging143_ListAgentsOwnSenderField`
+
 ## Data Requirements
 
 A message body exists in a Broker's memory only during delivery; neither the Broker nor a [relay](../../glossary.md) writes it to disk. The [command-line client](../../glossary.md) keeps a [chat session](../../glossary.md)'s message record (`REQ-human-channel-021`). An agent's registration is kept only while its adapter holds it. Name ownership is kept in the Broker's data directory until the name is released; an embedded Broker without a persistence directory keeps it only in memory.

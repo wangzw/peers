@@ -28,6 +28,7 @@ import (
 // aaBase is the paired two-Broker topology and the sessions the address tests
 // that share it start from.
 type aaBase struct {
+	aNode             *harness.Node
 	a1, a2, b1, longB *harness.Session
 	bEntry, longEntry mcpserver.AgentOut
 	longName          string
@@ -114,7 +115,8 @@ func aaStartBase(t *testing.T) aaBase {
 		t.Fatal("the address assertions did not run")
 	}
 	return aaBase{
-		a1: a1, a2: a2, b1: b1, longB: longB,
+		aNode: aNode,
+		a1:    a1, a2: a2, b1: b1, longB: longB,
 		bEntry: bEntry, longEntry: longEntry, longName: longName,
 		selfFP: selfFP, peerFP: peerFP,
 	}
@@ -463,6 +465,133 @@ func TestREQAgentMessaging022_SenderFieldCarriesFingerprint(t *testing.T) {
 	}
 	if gotX, gotZ := senderFingerprint(t, fromX.FromName), senderFingerprint(t, fromZ.FromName); gotX == gotZ {
 		t.Fatalf("both hostA peers signed after # with %q, want different fingerprints", gotX)
+	}
+}
+
+// TestREQAgentMessaging143_ListAgentsOwnSenderField checks that the caller's
+// self_sender_field from list_agents equals the sender field a local recipient
+// and a paired peer see for its messages, including a disambiguator and after a
+// broker.alias change.
+func TestREQAgentMessaging143_ListAgentsOwnSenderField(t *testing.T) {
+	t.Parallel()
+	base := aaStartBase(t)
+
+	dupA := vrStartSession(t, base.aNode, "dup", vrTopic)
+	dupB := vrStartSession(t, base.aNode, "dup", vrTopic)
+	t.Cleanup(func() {
+		dupA.End(t)
+		dupB.End(t)
+	})
+
+	var a1Out, dupAOut, dupBOut mcpserver.ListAgentsOut
+	harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "both shared-name sessions list a disambiguated self_sender_field", func(deadline time.Time) (bool, string) {
+		var state string
+		if a1Out, state = slListAgentsPoll(t, deadline, base.a1, nil); state != "" {
+			return false, state
+		}
+		if dupAOut, state = slListAgentsPoll(t, deadline, dupA, nil); state != "" {
+			return false, state
+		}
+		if dupBOut, state = slListAgentsPoll(t, deadline, dupB, nil); state != "" {
+			return false, state
+		}
+		_, refA, _ := slSplitAddress(dupAOut.SelfSenderField)
+		_, refB, _ := slSplitAddress(dupBOut.SelfSenderField)
+		if refA == "" || refB == "" {
+			return false, "a shared-name self_sender_field has no disambiguator: " +
+				dupAOut.SelfSenderField + ", " + dupBOut.SelfSenderField
+		}
+		if refA == refB {
+			return false, "both shared-name sessions carry the disambiguator " + refA
+		}
+		return true, ""
+	})
+
+	aliasA := slAlias(t, a1Out.Self)
+	a1Field := a1Out.SelfSenderField
+	if want := "a1@" + aliasA + "#" + base.selfFP; a1Field != want {
+		t.Fatalf("a1 self_sender_field = %q, want %q", a1Field, want)
+	}
+	senders := []struct {
+		label   string
+		session *harness.Session
+		field   string
+	}{
+		{"a1", base.a1, a1Field},
+		{"dupA", dupA, dupAOut.SelfSenderField},
+		{"dupB", dupB, dupBOut.SelfSenderField},
+	}
+	for _, s := range senders[1:] {
+		name, ref, alias := slSplitAddress(s.field)
+		if name != "dup" || ref == "" || alias != aliasA {
+			t.Fatalf("%s self_sender_field = %q, want dup [ref]@%s#%s", s.label, s.field, aliasA, base.selfFP)
+		}
+		if len(ref) < 6 || len(ref) > 12 || !arLowerHex(ref) {
+			t.Fatalf("%s self_sender_field = %q has an invalid disambiguator %q", s.label, s.field, ref)
+		}
+		if got := senderFingerprint(t, s.field); got != base.selfFP {
+			t.Fatalf("%s self_sender_field fingerprint = %q, want %q", s.label, got, base.selfFP)
+		}
+	}
+
+	a2Out, state := slListAgentsPoll(t, time.Now().Add(harness.ListAgentsWaitBound), base.a2, nil)
+	if state != "" {
+		t.Fatalf("a2 list_agents failed: %s", state)
+	}
+	toLocal := a2Out.SelfUniqueAddress
+	if toLocal == "" {
+		t.Fatal("a2's self_unique_address is empty")
+	}
+	for _, s := range senders {
+		marker := vrMark("self-sender-" + s.label + "-")
+		s.session.Call(t, "send_message", map[string]any{"to": toLocal, "message": marker}).MustOK(t)
+		frame := base.a2.WaitFrame(t, vrWaitBound)
+		if body := vrEnvelopeBody(t, frame.Content); body != marker {
+			t.Fatalf("%s: a2 received %q, want %q", s.label, body, marker)
+		}
+		if frame.FromName != s.field {
+			t.Fatalf("%s: a2 sees FromName %q, self_sender_field is %q", s.label, frame.FromName, s.field)
+		}
+	}
+
+	peerMarker := vrMark("self-sender-peer-")
+	base.a1.Call(t, "send_message", map[string]any{"to": base.bEntry.UniqueAddress, "message": peerMarker}).MustOK(t)
+	peerFrame := base.b1.WaitFrame(t, vrWaitBound)
+	if body := vrEnvelopeBody(t, peerFrame.Content); body != peerMarker {
+		t.Fatalf("b1 received %q, want %q", body, peerMarker)
+	}
+	if peerFrame.FromName != a1Field {
+		t.Fatalf("b1 sees FromName %q, a1 self_sender_field is %q", peerFrame.FromName, a1Field)
+	}
+
+	opA := vrOperator(t, base.aNode)
+	defer opA.End(t)
+	const newAlias = "renamed-a"
+	opA.Call(t, "set_config", map[string]any{"key": "broker.alias", "value": newAlias}).MustOK(t)
+	var newField string
+	harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "a1's self_sender_field carries the new alias", func(deadline time.Time) (bool, string) {
+		out, state := slListAgentsPoll(t, deadline, base.a1, nil)
+		if state != "" {
+			return false, state
+		}
+		want := "a1@" + newAlias + "#" + base.selfFP
+		if out.SelfSenderField != want {
+			return false, "self_sender_field is " + out.SelfSenderField + ", want " + want
+		}
+		newField = out.SelfSenderField
+		return true, ""
+	})
+	if newField == a1Field {
+		t.Fatalf("self_sender_field did not change after the alias change: %q", newField)
+	}
+	afterMarker := vrMark("self-sender-after-alias-")
+	base.a1.Call(t, "send_message", map[string]any{"to": toLocal, "message": afterMarker}).MustOK(t)
+	afterFrame := base.a2.WaitFrame(t, vrWaitBound)
+	if body := vrEnvelopeBody(t, afterFrame.Content); body != afterMarker {
+		t.Fatalf("a2 received %q, want %q", body, afterMarker)
+	}
+	if afterFrame.FromName != newField {
+		t.Fatalf("a2 sees FromName %q after the alias change, self_sender_field is %q", afterFrame.FromName, newField)
 	}
 }
 
