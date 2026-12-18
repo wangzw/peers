@@ -39,6 +39,10 @@ type FakeSession interface {
 	SetBusy(busy bool)
 	// SetSessionID changes the session identifier in the record.
 	SetSessionID(sessionID string)
+	// SetParkedJobID sets the record's parkedJobId; an empty id removes it.
+	SetParkedJobID(id string)
+	// ClearParkedJobID removes parkedJobId from the record.
+	ClearParkedJobID()
 	// RemoveRecord deletes the registry record but leaves the socket bound.
 	RemoveRecord()
 	// RestoreRecord writes the record again from the current fields.
@@ -112,6 +116,10 @@ func (f *remoteFake) SetStatus(status string) { f.apply("set_status", status) }
 func (f *remoteFake) SetBusy(busy bool) { f.apply("set_busy", busy) }
 
 func (f *remoteFake) SetSessionID(sessionID string) { f.apply("set_session_id", sessionID) }
+
+func (f *remoteFake) SetParkedJobID(string) { f.unsupported("SetParkedJobID") }
+
+func (f *remoteFake) ClearParkedJobID() { f.unsupported("ClearParkedJobID") }
 
 func (f *remoteFake) RemoveRecord() { f.apply("remove_record", nil) }
 

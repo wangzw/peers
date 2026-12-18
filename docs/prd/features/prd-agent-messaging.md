@@ -1198,6 +1198,14 @@ The terminal command `peers address <name> [--broker <alias or fingerprint prefi
 - **Status**: Implemented
 - **E2E test**: `test/e2e/address_command_test.go` `TestREQAgentMessaging145_AddressCommandRefuses` covers each refusal observable end to end, with its exit code, empty standard output and standard-error reason; the reason for a name ending like a disambiguator and the length limits with multi-byte names are covered by `internal/broker/address_test.go`; the remaining argument refusals and the absence of any Broker read before a `--broker` value is parsed are covered by `cmd/peers/address_cmd_test.go`; empty and invalid aliases reported by this Broker or a paired Broker are covered by `TestAddressRefusesInvalidAlias` in `cmd/peers/address_cmd_test.go`; Broker reference matching is covered by `internal/broker/brokerref_test.go`; diagnostics-only replies and replies without a fingerprint are covered by `internal/mcpserver/termcmd/address_test.go`.
 
+### REQ-agent-messaging-146
+
+While Claude Code's [session registry](../../glossary.md) marks a session parked, that session MUST NOT stay registered as an agent; once the mark is gone, it MUST register again with the same address and topics.
+
+- **Acceptance**: An agent that shares topic `t1` with another agent has `parkedJobId` added to its session record: the other agent's list no longer contains it, and a send to its address fails with the error code `not_found`, as for an agent that is not registered. After `parkedJobId` is removed from the record, the other agent's list contains it again with the same address and `t1` among its shared topics.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/session_lifecycle_test.go` `TestLocalSessionChanges/REQ-agent-messaging-146 parked session`
+
 ## Data Requirements
 
 A message body exists in a Broker's memory only during delivery; neither the Broker nor a [relay](../../glossary.md) writes it to disk. The [command-line client](../../glossary.md) keeps a [chat session](../../glossary.md)'s message record (`REQ-human-channel-021`). An agent's registration is kept only while its adapter holds it. Name ownership is kept in the Broker's data directory until the name is released; an embedded Broker without a persistence directory keeps it only in memory.

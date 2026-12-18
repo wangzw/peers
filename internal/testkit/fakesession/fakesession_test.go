@@ -128,6 +128,32 @@ func TestSetNameStatusAndSessionID(t *testing.T) {
 	}
 }
 
+// TestSetAndClearParkedJobID checks that SetParkedJobID writes parkedJobId, an
+// empty id removes it, and ClearParkedJobID removes it.
+func TestSetAndClearParkedJobID(t *testing.T) {
+	f := New(t, Options{PID: 6050, Name: "worker"})
+
+	if _, ok := readRecord(t, f.RecordPath())["parkedJobId"]; ok {
+		t.Fatal("record has parkedJobId before it was set")
+	}
+
+	f.SetParkedJobID("8705e2bf")
+	if got := readRecord(t, f.RecordPath())["parkedJobId"]; got != "8705e2bf" {
+		t.Errorf("parkedJobId after SetParkedJobID = %v, want 8705e2bf", got)
+	}
+
+	f.SetParkedJobID("")
+	if _, ok := readRecord(t, f.RecordPath())["parkedJobId"]; ok {
+		t.Error("record still has parkedJobId after SetParkedJobID(\"\")")
+	}
+
+	f.SetParkedJobID("8705e2bf")
+	f.ClearParkedJobID()
+	if _, ok := readRecord(t, f.RecordPath())["parkedJobId"]; ok {
+		t.Error("record still has parkedJobId after ClearParkedJobID")
+	}
+}
+
 // TestRecordModTimeAdvances checks that each record write moves the modification
 // time forward.
 func TestRecordModTimeAdvances(t *testing.T) {

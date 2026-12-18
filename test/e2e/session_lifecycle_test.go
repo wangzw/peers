@@ -344,6 +344,60 @@ func TestLocalSessionChanges(t *testing.T) {
 				fmt.Sprintf("shared topics are %v", entry.SharedTopics)
 		})
 	})
+
+	t.Run("REQ-agent-messaging-146 parked session", func(t *testing.T) {
+		api := lifecycleSession(t, host, "api-worker", workspace)
+		defer api.End(t)
+		observer := lifecycleSession(t, host, "observer", workspace)
+		defer observer.End(t)
+		lifecycleWaitRegistered(t, observer, "observer")
+		lifecycleWaitAgent(t, observer, "api-worker")
+		lifecycleJoin(t, observer, "t1")
+		lifecycleWaitTopic(t, observer, "t1")
+		lifecycleJoin(t, api, "t1")
+
+		want := []string{"github.com/org/repo", "t1"}
+		var address string
+		harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "api-worker shares t1 with observer", func(deadline time.Time) (bool, string) {
+			out, state := lifecycleListAgentsPoll(t, deadline, observer, nil)
+			if state != "" {
+				return false, state
+			}
+			entry, ok := lifecycleFindAgent(out, "api-worker")
+			if !ok {
+				return false, "api-worker is not listed"
+			}
+			address = entry.Address
+			return lifecycleSameSet(entry.SharedTopics, want), fmt.Sprintf("shared topics are %v, want %v", entry.SharedTopics, want)
+		})
+
+		api.Fake().SetParkedJobID("8705e2bf")
+		lifecycleWaitNoAgent(t, observer, "api-worker")
+		r := observer.Call(t, "send_message", map[string]any{
+			"to":      address,
+			"message": "while parked",
+		})
+		r.MustCode(t, "not_found")
+		if frames := api.Fake().Frames(); len(frames) != 0 {
+			t.Fatalf("the parked session received %d frames", len(frames))
+		}
+
+		api.Fake().ClearParkedJobID()
+		harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "the agent registers again with the same address and topics", func(deadline time.Time) (bool, string) {
+			out, state := lifecycleListAgentsPoll(t, deadline, observer, nil)
+			if state != "" {
+				return false, state
+			}
+			entry, ok := lifecycleFindAgent(out, "api-worker")
+			if !ok {
+				return false, "api-worker is not listed"
+			}
+			if entry.Address != address {
+				return false, fmt.Sprintf("address is %q, want %q", entry.Address, address)
+			}
+			return lifecycleSameSet(entry.SharedTopics, want), fmt.Sprintf("shared topics are %v, want %v", entry.SharedTopics, want)
+		})
+	})
 }
 
 func lifecycleSession(t *testing.T, host *harness.Node, name, workdir string) *harness.Session {

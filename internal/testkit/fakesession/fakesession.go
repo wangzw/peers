@@ -132,6 +132,7 @@ type Fake struct {
 	name          string
 	status        string
 	sessionID     string
+	parkedJobID   string
 	extra         map[string]any
 	recordPresent bool
 	lastMod       time.Time
@@ -283,6 +284,20 @@ func (f *Fake) SetBusy(busy bool) {
 func (f *Fake) SetSessionID(sessionID string) {
 	f.t.Helper()
 	f.updateRecord(func() { f.sessionID = sessionID })
+}
+
+// SetParkedJobID sets the record's parkedJobId to id, marking the session parked;
+// an empty id removes the field.
+func (f *Fake) SetParkedJobID(id string) {
+	f.t.Helper()
+	f.updateRecord(func() { f.parkedJobID = id })
+}
+
+// ClearParkedJobID removes parkedJobId from the record, unmarking the session
+// parked.
+func (f *Fake) ClearParkedJobID() {
+	f.t.Helper()
+	f.SetParkedJobID("")
 }
 
 // RemoveRecord deletes the registry record but leaves the socket bound.
@@ -542,6 +557,9 @@ func (f *Fake) writeRecordLocked() error {
 		"kind":                "interactive",
 		"entrypoint":          "cli",
 		"peerProtocol":        1,
+	}
+	if f.parkedJobID != "" {
+		record["parkedJobId"] = f.parkedJobID
 	}
 	for key, value := range f.extra {
 		record[key] = value
