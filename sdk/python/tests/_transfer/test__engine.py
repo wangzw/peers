@@ -114,13 +114,21 @@ async def pump(rounds: int = 200) -> None:
         await asyncio.sleep(0 if index % 20 else 0.001)
 
 
-async def until(condition: Callable[[], bool], rounds: int = 2000) -> None:
-    """Yield until *condition* holds, without waiting on real time."""
-    for index in range(rounds):
+WAIT_TIMEOUT = 10.0
+
+
+async def until(condition: Callable[[], bool], timeout: float = WAIT_TIMEOUT) -> None:
+    """Wait until *condition* holds, for at most *timeout* seconds."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    index = 0
+    while True:
         if condition():
             return
+        if loop.time() >= deadline:
+            raise AssertionError("condition did not hold")
         await asyncio.sleep(0 if index % 20 else 0.001)
-    raise AssertionError("condition did not hold")
+        index += 1
 
 
 async def advance_until(
@@ -218,15 +226,22 @@ class Harness:
             await self.deliver(self.sent.pop(0))
         raise AssertionError("the harness did not settle")
 
-    async def drive(self, condition: Callable[[], bool], rounds: int = 4000) -> None:
+    async def drive(
+        self, condition: Callable[[], bool], timeout: float = WAIT_TIMEOUT
+    ) -> None:
         """Deliver queued messages until *condition* holds, with live streams."""
-        for index in range(rounds):
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        index = 0
+        while True:
             while self.sent:
                 await self.deliver(self.sent.pop(0))
             if condition():
                 return
+            if loop.time() >= deadline:
+                raise AssertionError("the transfer did not settle")
             await asyncio.sleep(0 if index % 20 else 0.001)
-        raise AssertionError("the transfer did not settle")
+            index += 1
 
     @staticmethod
     def kinds(
@@ -3786,7 +3801,7 @@ async def test_a_receiving_size_mismatch_keeps_the_verified_bytes(
                 h.receiver.transfers().incoming[0].state is TransferState.FAILED
                 and h.receiver_events[-1][0] is FileEventKind.FAILED
             ),
-            rounds=400000,
+            timeout=20.0,
         )
 
         failed = h.receiver.transfers().incoming[0]
@@ -3834,7 +3849,7 @@ async def test_a_cancelled_sender_keeps_the_acknowledged_bytes(
                     h.sender.transfers().outgoing[0].state is TransferState.TRANSFERRING
                     and h.sender.transfers().outgoing[0].bytes == 65_536
                 ),
-                rounds=400000,
+                timeout=20.0,
             )
             await h.sender.cancel_transfer(offer.offer_id)
 

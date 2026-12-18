@@ -543,7 +543,7 @@ async def test_direct_copy_survives_publication_past_resume_window(
         offer = await h.sender.send_file(RECEIVER_ADDR, str(path))
         await h.settle()
         directory = await h.receiver.accept_file(offer.offer_id)
-        await h.drive(lambda: entered.is_set(), rounds=40000)
+        await h.drive(lambda: entered.is_set())
         await until(lambda: h.sender.transfers().outgoing[0].bytes == len(content))
         clock.advance(6.0)
         release.set()

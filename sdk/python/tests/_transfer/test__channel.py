@@ -838,7 +838,6 @@ async def test_a_dropped_stream_resumes_from_the_verified_offset(
         directory = await _offer_and_accept(h, tmp_path, size)
         await h.drive(
             lambda: _terminal(h, False) and _terminal(h, True),
-            rounds=80000,
         )
         assert h.sender.transfers().outgoing[0].state is TransferState.COMPLETED, (
             h.sender.transfers().outgoing[0].reason,
@@ -892,7 +891,7 @@ async def test_an_unavailable_stream_reopens_and_completes(tmp_path: Path) -> No
     script = ScriptedTransfer(end_once=Status.UNAVAILABLE)
     async with harness(tmp_path, transfer=script.handler()) as h:
         await _offer_and_accept(h, tmp_path, 800_000)
-        await h.drive(lambda: _terminal(h, False) and _terminal(h, True), rounds=80000)
+        await h.drive(lambda: _terminal(h, False) and _terminal(h, True))
         transfer = h.sender.transfers().outgoing[0]
         assert transfer.state is TransferState.COMPLETED, (
             transfer.reason,
@@ -922,7 +921,7 @@ async def test_an_accepted_channel_without_ready_expires(
         )
         # The accept armed the token's expiry; no Ready ever arrives.
         clock.advance(5)
-        await until(lambda: _terminal(h, False), rounds=20000)
+        await until(lambda: _terminal(h, False))
         transfer = h.sender.transfers().outgoing[0]
         assert transfer.state is TransferState.EXPIRED
         assert transfer.reason == "expired"
@@ -971,7 +970,7 @@ async def test_a_larger_file_acknowledges_progress(tmp_path: Path) -> None:
     size = 5 * 1024 * 1024
     async with harness(tmp_path) as h:
         directory = await _offer_and_accept(h, tmp_path, size)
-        await h.drive(lambda: _terminal(h, False) and _terminal(h, True), rounds=200000)
+        await h.drive(lambda: _terminal(h, False) and _terminal(h, True))
         assert h.sender.transfers().outgoing[0].state is TransferState.COMPLETED
         files = published_files(directory)
         assert files[0].read_bytes() == b"x" * size
@@ -1168,7 +1167,7 @@ async def test_a_missing_part_ends_write_failed(
     script = ScriptedTransfer(pause_after=pause_after)
     async with harness(tmp_path, transfer=script.handler()) as h:
         await _offer_and_accept(h, tmp_path, 800_000)
-        await h.drive(lambda: script.paused_at == pause_after, rounds=200000)
+        await h.drive(lambda: script.paused_at == pause_after)
         h.receiver._transfers[h.receiver.transfers().incoming[0].offer_id].part = None
         script.resume.set()
         await h.drive(lambda: _terminal(h, True))
@@ -1449,7 +1448,7 @@ async def test_a_busy_open_is_retried_and_the_transfer_completes(
     script = ScriptedTransfer(refuse_open=Status.RESOURCE_EXHAUSTED, refuse_times=1)
     async with harness(tmp_path, transfer=script.handler()) as h:
         await _offer_and_accept(h, tmp_path, 800_000)
-        await h.drive(lambda: _terminal(h, False) and _terminal(h, True), rounds=200000)
+        await h.drive(lambda: _terminal(h, False) and _terminal(h, True))
         transfer = h.sender.transfers().outgoing[0]
         assert transfer.state is TransferState.COMPLETED, (
             transfer.reason,
@@ -1484,7 +1483,7 @@ async def test_a_late_ready_reopens_and_counts_one_resume(
             if deadlines and min(deadlines) < 999.0:
                 clock.advance_to_next()
             await pump(400)
-        await h.drive(lambda: _terminal(h, False) and _terminal(h, True), rounds=200000)
+        await h.drive(lambda: _terminal(h, False) and _terminal(h, True))
         transfer = h.sender.transfers().outgoing[0]
         assert transfer.state is TransferState.COMPLETED, (transfer.reason,)
         assert _sender_rules(h).resumed == 1
@@ -1542,16 +1541,16 @@ async def test_the_ack_tick_rearms_after_an_ack(
     script = ScriptedTransfer(gate_each_after=64)
     async with harness(tmp_path, policy=policy, transfer=script.handler()) as h:
         await _accepted(h, tmp_path, 5 * 1024 * 1024)
-        await h.drive(lambda: script.gated == 1, rounds=200000)
+        await h.drive(lambda: script.gated == 1)
         clock.advance(1.0)
         script.gate.set()
-        await h.drive(lambda: script.gated == 2, rounds=200000)
+        await h.drive(lambda: script.gated == 2)
         # The fourth MiB is acknowledged immediately.
         await until(lambda: script.receiver_sealed >= 1)
         assert script.receiver_sealed == 1
         clock.advance(1.0)
         script.gate.set()
-        await h.drive(lambda: script.gated == 3, rounds=200000)
+        await h.drive(lambda: script.gated == 3)
         await pump(400)
         assert script.receiver_sealed == 1
         clock.advance(8.0)
@@ -1583,7 +1582,7 @@ async def test_a_stream_status_after_a_failed_send_ends_the_transfer(
         script = ScriptedTransfer(end_after_open=status)
     async with harness(tmp_path, transfer=script.handler()) as h:
         await _accepted(h, tmp_path, 800_000)
-        await h.drive(lambda: _terminal(h, False), rounds=200000)
+        await h.drive(lambda: _terminal(h, False))
         transfer = h.sender.transfers().outgoing[0]
         assert transfer.state is state, (transfer.state, transfer.reason)
 
@@ -1609,7 +1608,7 @@ async def test_a_cancel_waits_for_an_in_flight_write(
         await pump(40)
         assert not cancel.done()
         release.set()
-        await until(lambda: cancel.done(), rounds=20000)
+        await until(lambda: cancel.done())
         await cancel
         assert h.receiver.transfers().incoming[0].state is TransferState.CANCELLED
 
@@ -1630,7 +1629,7 @@ async def test_a_start_for_a_completed_token_gets_the_stored_result(
 ) -> None:
     async with harness(tmp_path) as h:
         await _accepted(h, tmp_path, 800_000)
-        await h.drive(lambda: _terminal(h, True), rounds=200000)
+        await h.drive(lambda: _terminal(h, True))
         await h.drive(
             lambda: (
                 len(h.receiver_events) >= 2
@@ -1640,7 +1639,6 @@ async def test_a_start_for_a_completed_token_gets_the_stored_result(
                     for request in h.history
                 )
             ),
-            rounds=200000,
         )
         incoming = h.receiver.transfers().incoming[0]
         assert incoming.state is TransferState.COMPLETED
@@ -1850,7 +1848,7 @@ async def test_a_clock_does_not_fail_a_publication_in_progress(
             request for request in _failed_results(h) if request.agent_id == RECEIVER_ID
         ]
         release.set()
-        await h.drive(lambda: _terminal(h, False) and _terminal(h, True), rounds=200000)
+        await h.drive(lambda: _terminal(h, False) and _terminal(h, True))
         assert h.receiver.transfers().incoming[0].state is TransferState.COMPLETED
 
 
@@ -1873,7 +1871,7 @@ async def test_close_during_a_channel_publication_sends_completed(
         close_task = asyncio.create_task(h.receiver.close())
         await pump(20)
         release.set()
-        await until(lambda: close_task.done(), rounds=40000)
+        await until(lambda: close_task.done())
         await close_task
         incoming = h.receiver.transfers().incoming[0]
         assert incoming.state is TransferState.COMPLETED
@@ -1915,7 +1913,7 @@ async def test_a_cancelled_finish_during_close_finalizes_the_channel_file(
         clock.advance(3.0)
         await pump(40)
         release.set()
-        await until(lambda: close_task.done(), rounds=40000)
+        await until(lambda: close_task.done())
         await close_task
         incoming = h.receiver.transfers().incoming[0]
         assert incoming.state is TransferState.COMPLETED, (
@@ -2121,7 +2119,7 @@ async def test_a_refused_receiver_stream_fails_the_receiver(
     script = ScriptedTransfer(refuse_open=status)
     async with harness(tmp_path, transfer=script.handler()) as h:
         await _offer_and_accept(h, tmp_path, 800_000)
-        await h.drive(lambda: _terminal(h, True), rounds=20000)
+        await h.drive(lambda: _terminal(h, True))
         transfer = h.receiver.transfers().incoming[0]
         assert transfer.state is TransferState.FAILED
         assert transfer.reason == reason
@@ -2142,7 +2140,7 @@ async def test_a_sealed_abort_ends_the_transfer(
         script = ScriptedTransfer(inject_to_sender=_marker())
     async with harness(tmp_path, transfer=script.handler()) as h:
         await _offer_and_accept(h, tmp_path, 800_000)
-        await h.drive(lambda: _terminal(h, incoming), rounds=20000)
+        await h.drive(lambda: _terminal(h, incoming))
         transfer = (
             h.receiver.transfers().incoming[0]
             if incoming
@@ -2167,7 +2165,7 @@ async def test_an_ack_that_does_not_advance_ends_protocol_error(
     script = ScriptedTransfer(inject_to_sender=_marker())
     async with harness(tmp_path, transfer=script.handler()) as h:
         await _offer_and_accept(h, tmp_path, 800_000)
-        await h.drive(lambda: _terminal(h, False), rounds=20000)
+        await h.drive(lambda: _terminal(h, False))
         assert h.sender.transfers().outgoing[0].reason == "protocol_error"
 
 
@@ -2178,7 +2176,7 @@ async def test_a_data_body_to_the_sender_is_protocol_error(
     script = ScriptedTransfer(inject_to_sender=_marker())
     async with harness(tmp_path, transfer=script.handler()) as h:
         await _offer_and_accept(h, tmp_path, 800_000)
-        await h.drive(lambda: _terminal(h, False), rounds=20000)
+        await h.drive(lambda: _terminal(h, False))
         assert h.sender.transfers().outgoing[0].reason == "protocol_error"
 
 
@@ -2188,7 +2186,7 @@ async def test_a_sealed_record_before_the_start_is_protocol_error(
     script = ScriptedTransfer(inject_first=_marker())
     async with harness(tmp_path, transfer=script.handler()) as h:
         await _offer_and_accept(h, tmp_path, 800_000)
-        await h.drive(lambda: _terminal(h, True), rounds=20000)
+        await h.drive(lambda: _terminal(h, True))
         assert h.receiver.transfers().incoming[0].reason == "protocol_error"
 
 
@@ -2525,7 +2523,6 @@ async def test_the_accept_unique_address_becomes_the_sender_peer(
                 bool(script.open_peers)
                 and h.receiver.transfers().incoming[0].state is TransferState.COMPLETED
             ),
-            rounds=200000,
         )
         assert h.sender._transfers[offer.offer_id].peer == unique
         assert unique in script.open_peers
@@ -2538,14 +2535,14 @@ async def test_progress_is_reported_during_a_channel_transfer(
     script = ScriptedTransfer(pause_after=70)
     async with harness(tmp_path, transfer=script.handler()) as h:
         await _offer_and_accept(h, tmp_path, size)
-        await h.drive(lambda: script.paused_at == 70, rounds=400000)
+        await h.drive(lambda: script.paused_at == 70, timeout=20.0)
         receiver_bytes = h.receiver.transfers().incoming[0].bytes
         assert 0 < receiver_bytes < size
-        await h.drive(lambda: h.sender.transfers().outgoing[0].bytes > 0, rounds=200000)
+        await h.drive(lambda: h.sender.transfers().outgoing[0].bytes > 0)
         sender_bytes = h.sender.transfers().outgoing[0].bytes
         assert 0 < sender_bytes < size
         script.resume.set()
-        await h.drive(lambda: _terminal(h, False) and _terminal(h, True), rounds=400000)
+        await h.drive(lambda: _terminal(h, False) and _terminal(h, True), timeout=20.0)
         assert h.sender.transfers().outgoing[0].bytes == size
         assert h.receiver.transfers().incoming[0].bytes == size
 
@@ -2565,7 +2562,7 @@ async def test_a_losing_recv_fail_sends_no_second_failed_result(
         while h.sent:
             await h.deliver(h.sent.pop(0))
         record = h.receiver._transfers[h.receiver.transfers().incoming[0].offer_id]
-        await h.drive(lambda: script.paused_at == 1, rounds=200000)
+        await h.drive(lambda: script.paused_at == 1)
         clock.advance(2.0)
         await until(lambda: record.state is TransferState.FAILED)
         assert record.cleanup_done is not None
@@ -2730,7 +2727,7 @@ async def test_an_ending_during_the_last_ack_prevents_publication(
         directory = await _offer_and_accept(h, tmp_path, 800_000)
         while h.sent:
             await h.deliver(h.sent.pop(0))
-        await h.drive(lambda: entered.is_set(), rounds=40000)
+        await h.drive(lambda: entered.is_set())
         record = h.receiver._transfers[h.receiver.transfers().incoming[0].offer_id]
         assert h.receiver._claim_end(record, TransferState.CANCELLED, "cancelled")
         gate.set()
@@ -3052,7 +3049,7 @@ async def test_a_fail_outgoing_claimed_before_close_announces_once(
         await h.receiver.accept_file(offer.offer_id)
         while h.sent:
             await h.deliver(h.sent.pop(0))
-        await h.drive(lambda: script.paused_at == 1, rounds=200000)
+        await h.drive(lambda: script.paused_at == 1)
         record = h.sender._transfers[offer.offer_id]
         entered, gate = _gate_first_close_channel(monkeypatch, h.sender)
         clock.advance(2.0)
@@ -3256,9 +3253,7 @@ async def test_direct_transport_carries_records_over_the_socketpair(
             offer = await h.sender.send_file(RECEIVER_ADDR, str(path))
             await h.settle()
             directory = await h.receiver.accept_file(offer.offer_id)
-            await h.drive(
-                lambda: _terminal(h, False) and _terminal(h, True), rounds=80000
-            )
+            await h.drive(lambda: _terminal(h, False) and _terminal(h, True))
             assert h.sender.transfers().outgoing[0].state is TransferState.COMPLETED
             assert h.receiver.transfers().incoming[0].state is TransferState.COMPLETED
             files = published_files(directory)
@@ -3352,9 +3347,7 @@ async def test_handoff_failure_falls_back_to_the_sealed_stream(
     async with broker:
         async with harness(tmp_path, transfer=broker.handler()) as h:
             directory = await _offer_and_accept(h, tmp_path, size)
-            await h.drive(
-                lambda: _terminal(h, False) and _terminal(h, True), rounds=80000
-            )
+            await h.drive(lambda: _terminal(h, False) and _terminal(h, True))
             assert h.sender.transfers().outgoing[0].state is TransferState.COMPLETED
             assert h.receiver.transfers().incoming[0].state is TransferState.COMPLETED
             files = published_files(directory)
@@ -3388,9 +3381,7 @@ async def test_a_stream_end_after_a_failed_handoff_classifies_the_end(
             offer = await h.sender.send_file(RECEIVER_ADDR, str(path))
             await h.settle()
             await h.receiver.accept_file(offer.offer_id)
-            await h.drive(
-                lambda: _terminal(h, False) and _terminal(h, True), rounds=40000
-            )
+            await h.drive(lambda: _terminal(h, False) and _terminal(h, True))
             outgoing = h.sender.transfers().outgoing[0]
             incoming = h.receiver.transfers().incoming[0]
             assert outgoing.state is state, (outgoing.state, outgoing.reason)
@@ -3440,9 +3431,7 @@ async def test_control_stream_status_ends_a_direct_transfer(
             offer = await h.sender.send_file(RECEIVER_ADDR, str(path))
             await h.settle()
             await h.receiver.accept_file(offer.offer_id)
-            await h.drive(
-                lambda: _terminal(h, False) and _terminal(h, True), rounds=80000
-            )
+            await h.drive(lambda: _terminal(h, False) and _terminal(h, True))
             outgoing = h.sender.transfers().outgoing[0]
             incoming = h.receiver.transfers().incoming[0]
             assert outgoing.state is state, (outgoing.state, outgoing.reason)
@@ -3498,13 +3487,12 @@ async def test_a_direct_socket_drop_resumes_with_a_new_handoff(
                 offer = await h.sender.send_file(RECEIVER_ADDR, str(path))
                 await h.settle()
                 directory = await h.receiver.accept_file(offer.offer_id)
-                await h.drive(lambda: entered.is_set(), rounds=80000)
+                await h.drive(lambda: entered.is_set())
                 assert broker.pairings == 1
                 broker.drop_direct()
                 release.set()
                 await h.drive(
                     lambda: _terminal(h, False) and _terminal(h, True),
-                    rounds=100000,
                 )
                 outgoing = h.sender.transfers().outgoing[0]
                 incoming = h.receiver.transfers().incoming[0]
@@ -3559,14 +3547,13 @@ async def test_direct_transport_reports_progress_on_the_engine_clock(
                 offer = await h.sender.send_file(RECEIVER_ADDR, str(path))
                 await h.settle()
                 directory = await h.receiver.accept_file(offer.offer_id)
-                await h.drive(lambda: entered.is_set(), rounds=40000)
+                await h.drive(lambda: entered.is_set())
                 assert h.progress
                 assert h.progress[0].verified_offset == 0
                 clock.advance(1.0)
                 release.set()
                 await h.drive(
                     lambda: _terminal(h, False) and _terminal(h, True),
-                    rounds=80000,
                 )
                 files = published_files(directory)
                 assert files[0].read_bytes() == content
@@ -3755,7 +3742,7 @@ async def test_a_progress_report_failure_ends_the_direct_receiver(
             offer = await h.sender.send_file(RECEIVER_ADDR, str(path))
             await h.settle()
             await h.receiver.accept_file(offer.offer_id)
-            await h.drive(lambda: _terminal(h, True), rounds=40000)
+            await h.drive(lambda: _terminal(h, True))
             incoming = h.receiver.transfers().incoming[0]
             assert incoming.state is state, (incoming.state, incoming.reason)
             assert incoming.reason == reason
@@ -4375,7 +4362,7 @@ async def test_a_blocked_direct_read_ends_on_the_trigger(
                     offer = await h.sender.send_file(RECEIVER_ADDR, str(path))
                     await h.settle()
                     await h.receiver.accept_file(offer.offer_id)
-                    await h.drive(lambda: entered.is_set(), rounds=80000)
+                    await h.drive(lambda: entered.is_set())
                     record = h.receiver._transfers[offer.offer_id]
                     task = record.channel_task
                     assert task is not None
@@ -4385,7 +4372,6 @@ async def test_a_blocked_direct_read_ends_on_the_trigger(
                         clock.advance(2.0)
                         await until(
                             lambda: record.state is TransferState.FAILED,
-                            rounds=40000,
                         )
                         assert record.reason == "connection_lost"
                     else:
@@ -4463,8 +4449,8 @@ async def test_a_blocked_direct_write_ends_on_the_trigger(
                     holder["record"] = sender_record
                     await h.settle()
                     await h.receiver.accept_file(offer.offer_id)
-                    await h.drive(lambda: entered.is_set(), rounds=80000)
-                    await h.drive(lambda: write_blocked.is_set(), rounds=80000)
+                    await h.drive(lambda: entered.is_set())
+                    await h.drive(lambda: write_blocked.is_set())
                     task = sender_record.channel_task
                     assert task is not None
                     await pump(100)
@@ -4473,7 +4459,6 @@ async def test_a_blocked_direct_write_ends_on_the_trigger(
                         clock.advance(2.0)
                         await until(
                             lambda: sender_record.state is TransferState.FAILED,
-                            rounds=40000,
                         )
                         assert sender_record.reason == "connection_lost"
                     else:
