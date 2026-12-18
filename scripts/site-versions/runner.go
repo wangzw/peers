@@ -437,60 +437,120 @@ func (r *refCheckouts) clone(ctx context.Context, commit string) (string, error)
 	if info, err := os.Stat(siteDir); err != nil || !info.IsDir() {
 		return "", &UsageError{Message: fmt.Sprintf("commit %s has no docs/site directory", commit)}
 	}
+	refHugo, err := os.ReadFile(filepath.Join(siteDir, "hugo.yaml"))
+	if err != nil {
+		return "", fmt.Errorf("read hugo.yaml of %s: %w", commit, err)
+	}
+	sharedHugo, err := os.ReadFile(filepath.Join(r.cfg.Site, "hugo.yaml"))
+	if err != nil {
+		return "", fmt.Errorf("read the site's hugo.yaml: %w", err)
+	}
+	media, err := demoMediaAvailability(sharedHugo, siteDir, filepath.Join(dir, "docs", "assets"))
+	if err != nil {
+		return "", fmt.Errorf("read demo media of %s: %w", commit, err)
+	}
 	if err := overlaySite(r.cfg.Site, siteDir); err != nil {
 		return "", fmt.Errorf("overlay site files on %s: %w", commit, err)
 	}
-	if err := overlayAssets(filepath.Join(filepath.Dir(r.cfg.Site), "assets"), filepath.Join(dir, "docs", "assets")); err != nil {
-		return "", fmt.Errorf("overlay assets on %s: %w", commit, err)
+	var mediaConfig map[string]demoMedia
+	for _, m := range media {
+		if !m.Video || !m.Poster {
+			mediaConfig = media
+			break
+		}
+	}
+	mergedHugo, err := mergeHugoConfig(sharedHugo, refHugo, mediaConfig)
+	if err != nil {
+		return "", fmt.Errorf("merge hugo.yaml of %s: %w", commit, err)
+	}
+	if err := writeFile(filepath.Join(siteDir, "hugo.yaml"), mergedHugo); err != nil {
+		return "", fmt.Errorf("write merged hugo.yaml of %s: %w", commit, err)
 	}
 	return dir, nil
 }
 
 // siteFilesSkipped lists the top-level site entries a ref build does not take
-// from the working tree: content comes from the ref, and the rest is build
-// output.
+// from the working tree: content and static/images come from the ref,
+// hugo.yaml is merged, and the rest is build output.
 var siteFilesSkipped = map[string]bool{
 	"content":          true,
+	"static":           true,
+	"hugo.yaml":        true,
 	"public":           true,
 	"resources":        true,
 	".hugo_build.lock": true,
 }
 
-// overlaySite replaces every top-level entry of dest except content with the
-// working tree's copy from source.
+// overlaySite replaces every top-level entry of dest with the working tree's
+// copy from source except content, static/images and hugo.yaml, which the ref
+// keeps; static entries other than images are copied entry by entry.
 func overlaySite(source, dest string) error {
 	entries, err := os.ReadDir(dest)
 	if err != nil {
 		return err
 	}
 	for _, entry := range entries {
-		if entry.Name() == "content" {
+		name := entry.Name()
+		switch name {
+		case "content":
 			continue
+		case "static":
+			if err := pruneStaticImages(filepath.Join(dest, name)); err != nil {
+				return err
+			}
+		default:
+			if err := os.RemoveAll(filepath.Join(dest, name)); err != nil {
+				return err
+			}
 		}
-		if err := os.RemoveAll(filepath.Join(dest, entry.Name())); err != nil {
-			return err
-		}
 	}
-	return copyEntries(source, dest, func(name string) bool { return !siteFilesSkipped[name] })
-}
-
-func overlayAssets(source, dest string) error {
-	if err := os.RemoveAll(dest); err != nil {
-		return err
-	}
-	if _, err := os.Stat(source); errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	return copyTree(source, dest)
-}
-
-func copyEntries(source, dest string, keep func(string) bool) error {
-	entries, err := os.ReadDir(source)
+	entries, err = os.ReadDir(source)
 	if err != nil {
 		return err
 	}
 	for _, entry := range entries {
-		if !keep(entry.Name()) {
+		name := entry.Name()
+		if siteFilesSkipped[name] {
+			continue
+		}
+		if err := copyTree(filepath.Join(source, name), filepath.Join(dest, name)); err != nil {
+			return err
+		}
+	}
+	return overlayStatic(filepath.Join(source, "static"), filepath.Join(dest, "static"))
+}
+
+// pruneStaticImages removes every entry of dir except images.
+func pruneStaticImages(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if entry.Name() == "images" {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(dir, entry.Name())); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// overlayStatic copies source's entries other than images into dest.
+func overlayStatic(source, dest string) error {
+	entries, err := os.ReadDir(source)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if entry.Name() == "images" {
 			continue
 		}
 		if err := copyTree(filepath.Join(source, entry.Name()), filepath.Join(dest, entry.Name())); err != nil {
@@ -498,6 +558,197 @@ func copyEntries(source, dest string, keep func(string) bool) error {
 		}
 	}
 	return nil
+}
+
+// demoMedia records whether a build's ref supplies the default demo video and
+// poster for one language.
+type demoMedia struct {
+	Video  bool `yaml:"video"`
+	Poster bool `yaml:"poster"`
+}
+
+// demoMediaAvailability reports, for each language of the shared
+// configuration, whether siteDir and assetsDir supply the default demo video
+// and poster.
+func demoMediaAvailability(shared []byte, siteDir, assetsDir string) (map[string]demoMedia, error) {
+	doc, err := parseConfigNode(shared)
+	if err != nil {
+		return nil, err
+	}
+	langs, _ := mappingNodeValue(doc.Content[0], "languages")
+	media := make(map[string]demoMedia)
+	if langs == nil || langs.Kind != yaml.MappingNode {
+		return media, nil
+	}
+	for i := 0; i+1 < len(langs.Content); i += 2 {
+		code := langs.Content[i].Value
+		media[code] = demoMedia{
+			Video:  isRegularFile(filepath.Join(assetsDir, "demo-"+code+".mp4")),
+			Poster: isRegularFile(filepath.Join(siteDir, "static", "images", "demo-poster-"+code+".jpg")),
+		}
+	}
+	return media, nil
+}
+
+// isRegularFile reports whether path names a readable regular file.
+func isRegularFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular()
+}
+
+// mergeHugoConfig returns the shared configuration with each language's title
+// and params taken from the ref: a title or params entry the ref lacks is
+// removed, and all other shared entries stay. A non-nil media map is added as
+// params.siteVersionsMedia for the templates.
+func mergeHugoConfig(shared, ref []byte, media map[string]demoMedia) ([]byte, error) {
+	sharedDoc, err := parseConfigNode(shared)
+	if err != nil {
+		return nil, fmt.Errorf("parse shared configuration: %w", err)
+	}
+	refDoc, err := parseConfigNode(ref)
+	if err != nil {
+		return nil, fmt.Errorf("parse ref configuration: %w", err)
+	}
+	sharedRoot := sharedDoc.Content[0]
+	sharedLangs, _ := mappingNodeValue(sharedRoot, "languages")
+	refLangs, _ := mappingNodeValue(refDoc.Content[0], "languages")
+	if sharedLangs != nil && sharedLangs.Kind == yaml.MappingNode {
+		mergeLanguages(sharedLangs, refLangs)
+	}
+	if media != nil {
+		addMediaParams(sharedRoot, media)
+	}
+	return yaml.Marshal(sharedDoc)
+}
+
+// parseConfigNode parses a configuration document whose top level is a
+// mapping.
+func parseConfigNode(data []byte) (*yaml.Node, error) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return nil, err
+	}
+	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
+		return nil, errors.New("top level is not a mapping")
+	}
+	return &doc, nil
+}
+
+// mappingNodeValue returns the value of key in mapping m.
+func mappingNodeValue(m *yaml.Node, key string) (*yaml.Node, int) {
+	if m == nil || m.Kind != yaml.MappingNode {
+		return nil, -1
+	}
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key {
+			return m.Content[i+1], i
+		}
+	}
+	return nil, -1
+}
+
+// mergeLanguages takes languages.<code>.title and languages.<code>.params
+// from refLangs for every language of sharedLangs.
+func mergeLanguages(sharedLangs, refLangs *yaml.Node) {
+	for i := 0; i+1 < len(sharedLangs.Content); i += 2 {
+		code := sharedLangs.Content[i].Value
+		sharedLang := sharedLangs.Content[i+1]
+		if sharedLang.Kind != yaml.MappingNode {
+			continue
+		}
+		var refLang *yaml.Node
+		if v, _ := mappingNodeValue(refLangs, code); v != nil && v.Kind == yaml.MappingNode {
+			refLang = v
+		}
+		for _, key := range []string{"title", "params"} {
+			refValue, _ := mappingNodeValue(refLang, key)
+			if isNullNode(refValue) {
+				refValue = nil
+			}
+			_, sharedIndex := mappingNodeValue(sharedLang, key)
+			if refValue != nil {
+				if sharedIndex >= 0 {
+					sharedLang.Content[sharedIndex+1] = cloneYAMLNode(refValue)
+				} else {
+					sharedLang.Content = append(sharedLang.Content,
+						&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key},
+						cloneYAMLNode(refValue))
+				}
+				continue
+			}
+			if sharedIndex >= 0 {
+				sharedLang.Content = append(sharedLang.Content[:sharedIndex], sharedLang.Content[sharedIndex+2:]...)
+			}
+		}
+	}
+}
+
+// addMediaParams stores media under params.siteVersionsMedia of root.
+func addMediaParams(root *yaml.Node, media map[string]demoMedia) {
+	params, paramsIndex := mappingNodeValue(root, "params")
+	if params == nil || params.Kind != yaml.MappingNode {
+		params = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		if paramsIndex >= 0 {
+			root.Content[paramsIndex+1] = params
+		} else {
+			root.Content = append(root.Content,
+				&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "params"}, params)
+		}
+	}
+	codes := make([]string, 0, len(media))
+	for code := range media {
+		codes = append(codes, code)
+	}
+	sort.Strings(codes)
+	mediaMap := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+	for _, code := range codes {
+		m := media[code]
+		entry := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		entry.Content = append(entry.Content,
+			stringNode("video"), boolNode(m.Video),
+			stringNode("poster"), boolNode(m.Poster))
+		mediaMap.Content = append(mediaMap.Content, stringNode(code), entry)
+	}
+	if _, index := mappingNodeValue(params, "siteVersionsMedia"); index >= 0 {
+		params.Content[index+1] = mediaMap
+		return
+	}
+	params.Content = append(params.Content,
+		stringNode("siteVersionsMedia"), mediaMap)
+}
+
+func stringNode(value string) *yaml.Node {
+	return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: value}
+}
+
+func boolNode(value bool) *yaml.Node {
+	text := "false"
+	if value {
+		text = "true"
+	}
+	return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: text}
+}
+
+func isNullNode(n *yaml.Node) bool {
+	return n == nil || (n.Kind == yaml.ScalarNode && n.Tag == "!!null")
+}
+
+// cloneYAMLNode returns a deep copy of n.
+func cloneYAMLNode(n *yaml.Node) *yaml.Node {
+	if n == nil {
+		return nil
+	}
+	c := *n
+	if n.Alias != nil {
+		c.Alias = cloneYAMLNode(n.Alias)
+	}
+	if n.Content != nil {
+		c.Content = make([]*yaml.Node, len(n.Content))
+		for i, child := range n.Content {
+			c.Content[i] = cloneYAMLNode(child)
+		}
+	}
+	return &c
 }
 
 func copyTree(source, dest string) error {

@@ -695,7 +695,7 @@ func checkPage(pp *parsedPage, cls class, canonicalBase, rel, englishName string
 				continue
 			}
 			appFound = true
-			problems = append(problems, checkAuthor(authorNode(obj, nodes), rel, englishName)...)
+			problems = append(problems, checkAuthor(cls, authorNode(obj, nodes), rel, englishName)...)
 			version, hasVersion := obj["softwareVersion"]
 			if cls == classDev {
 				if hasVersion {
@@ -731,15 +731,21 @@ func authorNode(app map[string]any, nodes []map[string]any) map[string]any {
 	return author
 }
 
-// checkAuthor reports an application author without a name or url, whose url
-// leads to the author's page in another language than the page's own, or whose
-// name on the Chinese page is not the Chinese author's. The Chinese home page
-// is under zh/, every other one is English. A name equal to the English page's
-// or the account handle "wangzw" names the English author on the Chinese page.
-func checkAuthor(author map[string]any, rel, englishName string) []string {
+// checkAuthor reports an application author without a name or url (a release
+// build may omit both, a dev build may not), whose url leads to the author's
+// page in another language than the page's own, or whose name on the Chinese
+// page is not the Chinese author's. The Chinese home page is under zh/, every
+// other one is English. A name equal to the English page's or the account
+// handle "wangzw" names the English author on the Chinese page.
+func checkAuthor(cls class, author map[string]any, rel, englishName string) []string {
 	name, _ := author["name"].(string)
 	link, _ := author["url"].(string)
-	if strings.TrimSpace(name) == "" || strings.TrimSpace(link) == "" {
+	hasName := strings.TrimSpace(name) != ""
+	hasLink := strings.TrimSpace(link) != ""
+	if !hasName && !hasLink && cls != classDev {
+		return nil
+	}
+	if !hasName || !hasLink {
 		return []string{"JSON-LD SoftwareApplication has no author name and url"}
 	}
 	lang := "en"

@@ -14,10 +14,14 @@
   The BreadcrumbList items are the page's canonical URL; in class latest-copy
   that is the same path under canonicalBaseURL, so structured data points at
   the root copy.
+
+  A description, author name, author url or alternate name that params lacks
+  is left out of the graph.
 */ -}}
 {{- $version := partial "version/context.html" . -}}
 {{- $lang := .Site.Language.Locale | default .Site.Language.Lang -}}
 {{- $canonical := .Store.Get "canonical" | default .Permalink -}}
+{{- $author := .Site.Params.projectAuthor -}}
 
 {{- if .IsHome -}}
   {{- /* The canonical root URL of the page's language, without the version. */ -}}
@@ -33,9 +37,12 @@
   {{- /* The page's own alternates, without a value that repeats its name; each
        language therefore names the other one's name once. */ -}}
   {{- $alternateNames := slice -}}
-  {{- range .Site.Params.projectAuthor.alternateName -}}
-    {{- if and (ne . $.Site.Params.projectAuthor.name) (not (in $alternateNames .)) -}}
-      {{- $alternateNames = $alternateNames | append . -}}
+  {{- with $author -}}
+    {{- $authorName := .name | default "" -}}
+    {{- range .alternateName -}}
+      {{- if and (ne . $authorName) (not (in $alternateNames .)) -}}
+        {{- $alternateNames = $alternateNames | append . -}}
+      {{- end -}}
     {{- end -}}
   {{- end -}}
   {{- $website := dict
@@ -50,7 +57,6 @@
     "@type" "SoftwareApplication"
     "@id" $softwareID
     "name" "peers"
-    "description" .Site.Params.description
     "url" $langRoot
     "applicationCategory" "DeveloperApplication"
     "operatingSystem" "Linux, macOS"
@@ -63,6 +69,9 @@
     "isPartOf" (dict "@id" $websiteID)
     "sameAs" (slice "https://github.com/wangzw/peers" "https://pkg.go.dev/github.com/wangzw/peers")
   -}}
+  {{- with .Site.Params.description -}}
+    {{- $software = merge $software (dict "description" .) -}}
+  {{- end -}}
   {{- if ne $version.class "dev" -}}
     {{- $software = merge $software (dict "softwareVersion" $version.release) -}}
   {{- end -}}
@@ -72,10 +81,16 @@
   {{- $person := dict
     "@type" "Person"
     "@id" $personID
-    "name" .Site.Params.projectAuthor.name
-    "url" .Site.Params.projectAuthor.url
     "sameAs" (slice "https://github.com/wangzw" "https://www.linkedin.com/in/wangzw/")
   -}}
+  {{- with $author -}}
+    {{- with .name -}}
+      {{- $person = merge $person (dict "name" .) -}}
+    {{- end -}}
+    {{- with .url -}}
+      {{- $person = merge $person (dict "url" .) -}}
+    {{- end -}}
+  {{- end -}}
   {{- with $alternateNames -}}
     {{- $person = merge $person (dict "alternateName" .) -}}
   {{- end -}}

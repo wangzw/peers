@@ -5,6 +5,8 @@
     theme's template indents them inside the attribute.
   - og:url is the canonical head.html records on the page store, so it equals
     the canonical of the build's version class.
+  - og:image is emitted only when a site-relative image names a file under
+    static/, so a build whose share card is absent carries no og:image.
 
   Everything else is kept byte for byte so the override stays easy to compare
   with the theme.
@@ -36,19 +38,27 @@
     {{- else }}
       <!-- Otherwise treat it as a site/global path -->
       {{- $image := . -}}
-      {{- if hasPrefix $image "/" -}}
-        {{- $image = relURL (strings.TrimPrefix "/" $image) -}}
-      {{- end -}}
-      <meta property="og:image" content="{{ $image | absURL }}">
+      {{- $path := strings.TrimPrefix "/" $image -}}
+      {{- $external := or (hasPrefix $image "http://") (hasPrefix $image "https://") -}}
+      {{- if or $external (os.FileExists (printf "static/%s" $path)) -}}
+        {{- if hasPrefix $image "/" -}}
+          {{- $image = relURL $path -}}
+        {{- end -}}
+        <meta property="og:image" content="{{ $image | absURL }}">
+      {{- end }}
     {{- end }}
   {{- end }}
 {{- else -}}
   {{- with $.Site.Params.images }}
     {{- $image := index . 0 -}}
-    {{- if hasPrefix $image "/" -}}
-      {{- $image = relURL (strings.TrimPrefix "/" $image) -}}
-    {{- end -}}
-    <meta property="og:image" content="{{ $image | absURL }}">
+    {{- $path := strings.TrimPrefix "/" $image -}}
+    {{- $external := or (hasPrefix $image "http://") (hasPrefix $image "https://") -}}
+    {{- if or $external (os.FileExists (printf "static/%s" $path)) -}}
+      {{- if hasPrefix $image "/" -}}
+        {{- $image = relURL $path -}}
+      {{- end -}}
+      <meta property="og:image" content="{{ $image | absURL }}">
+    {{- end }}
   {{- end }}
 {{- end -}}
 

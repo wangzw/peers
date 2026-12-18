@@ -15,7 +15,8 @@
   per subsection in weight order, then the top-level pages that come after the
   last subsection. Each line carries the page's front matter description; a
   page without one fails the build, and the summary line comes from
-  site.Params.description.
+  site.Params.description. A missing description, site title, What peers is
+  text or Key facts list leaves out its section.
 */ -}}
 {{- $page := . -}}
 {{- $version := partial "version/context.html" . -}}
@@ -66,21 +67,29 @@
 {{- end -}}
 
 {{- $out := slice -}}
-{{- $out = $out | append (printf "# %s" site.Title) -}}
-{{- $out = $out | append (printf "> %s" site.Params.description) -}}
+{{- with site.Title -}}
+  {{- $out = $out | append (printf "# %s" .) -}}
+{{- end -}}
+{{- with site.Params.description -}}
+  {{- $out = $out | append (printf "> %s" .) -}}
+{{- end -}}
 {{- $out = $out | append $line -}}
 {{- with $page.Lastmod -}}
   {{- $out = $out | append (printf "%s %s" (T "lastUpdated") (time.Format (site.Params.dateFormat | default ":date_long") .)) -}}
 {{- end -}}
 {{- with index $labels "whatIs" -}}
-  {{- $out = $out | append (printf "## %s\n\n%s" .title .text) -}}
+  {{- if and .title .text -}}
+    {{- $out = $out | append (printf "## %s\n\n%s" .title .text) -}}
+  {{- end -}}
 {{- end -}}
 {{- with index $labels "keyFacts" -}}
   {{- $facts := slice -}}
   {{- range .facts -}}
     {{- $facts = $facts | append (printf "- %s" .) -}}
   {{- end -}}
-  {{- $out = $out | append (printf "## %s\n\n%s" .title (delimit $facts "\n")) -}}
+  {{- if and .title $facts -}}
+    {{- $out = $out | append (printf "## %s\n\n%s" .title (delimit $facts "\n")) -}}
+  {{- end -}}
 {{- end -}}
 {{- range $groups -}}
   {{- $lines := slice -}}

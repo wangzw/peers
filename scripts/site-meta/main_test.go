@@ -855,21 +855,60 @@ func TestHomeAuthorName(t *testing.T) {
 	}
 }
 
-// TestHomeAuthorMissing checks that a home page SoftwareApplication without an
-// author name and url, without only one of them, is reported.
-func TestHomeAuthorMissing(t *testing.T) {
+// TestDevHomeAuthorMissing checks that a dev home page SoftwareApplication
+// without an author name and url, or without only one of them, is reported.
+func TestDevHomeAuthorMissing(t *testing.T) {
 	for _, tc := range []struct{ name, authorName, authorURL string }{
 		{"both missing", "", ""},
 		{"url only missing", "Zhanwei Wang", ""},
 		{"name only missing", "", "https://zhanwei.wang/en/"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			files := validFiles(classLatest)
-			s := validPage("index.html", classLatest)
-			s.jsonLD = homeGraph("en", "0.6.2", tc.authorName, tc.authorURL)
+			files := validFiles(classDev)
+			s := validPage("index.html", classDev)
+			s.jsonLD = homeGraph("en", "", tc.authorName, tc.authorURL)
 			files["index.html"] = renderPage(s)
-			wantProblems(t, checkSite(t, classLatest, files), `index.html: JSON-LD SoftwareApplication has no author name and url`)
+			wantProblems(t, checkSite(t, classDev, files), `index.html: JSON-LD SoftwareApplication has no author name and url`)
 		})
+	}
+}
+
+// TestPublishedHomeAuthorMissing checks that a release's home pages without an
+// author pass.
+func TestPublishedHomeAuthorMissing(t *testing.T) {
+	for _, cls := range []class{classLatest, classLatestCopy, classOlder} {
+		t.Run(string(cls), func(t *testing.T) {
+			files := validFiles(cls)
+			for _, lang := range []string{"en", "zh"} {
+				rel := "index.html"
+				if lang == "zh" {
+					rel = "zh/index.html"
+				}
+				s := validPage(rel, cls)
+				s.jsonLD = homeGraph(lang, "0.6.2", "", "")
+				files[rel] = renderPage(s)
+			}
+			wantProblems(t, checkSite(t, cls, files))
+		})
+	}
+}
+
+// TestPublishedHomeAuthorPartial checks that a release's home page whose
+// SoftwareApplication author has only a name or only a url is reported.
+func TestPublishedHomeAuthorPartial(t *testing.T) {
+	for _, cls := range []class{classLatest, classLatestCopy, classOlder} {
+		for _, tc := range []struct{ name, authorName, authorURL string }{
+			{"url only missing", "Zhanwei Wang", ""},
+			{"name only missing", "", "https://zhanwei.wang/en/"},
+		} {
+			t.Run(string(cls)+"/"+tc.name, func(t *testing.T) {
+				files := validFiles(cls)
+				s := validPage("index.html", cls)
+				s.jsonLD = homeGraph("en", "0.6.2", tc.authorName, tc.authorURL)
+				files["index.html"] = renderPage(s)
+				wantProblems(t, checkSite(t, cls, files), `index.html: JSON-LD SoftwareApplication has no author name and url`)
+			})
+		}
 	}
 }
 

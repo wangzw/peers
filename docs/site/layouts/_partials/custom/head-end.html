@@ -5,9 +5,9 @@
   pointing at the English version, for the latest version class only. Every
   page of every class carries the link to its Markdown rendition, which
   scripts/site-meta reads as the page's own permalink. The Open Graph and
-  Twitter image tags come from the theme's opengraph partial and Hugo's
-  twitter_cards template, which read the per-language params.images. JSON-LD
-  lives in custom/jsonld.html.
+  Twitter image tags come from the opengraph and twitter_cards partials, which
+  read the per-language params.images and omit an image whose file is absent.
+  JSON-LD lives in custom/jsonld.html.
 */ -}}
 {{- $page := . -}}
 {{- $version := partial "version/context.html" $page -}}

@@ -74,6 +74,9 @@ jobs:
           cache: false
       - name: Install the site tools
         uses: ./.github/actions/site-tools
+      - name: Test the site scripts
+        if: github.event_name == 'pull_request' || github.ref != 'refs/heads/main'
+        run: go test ./scripts/site-versions/ ./scripts/site-meta/
       - name: Check the site
         if: github.event_name == 'pull_request' || github.ref != 'refs/heads/main'
         run: make site-check

@@ -1,0 +1,54 @@
+{{- /*
+  Mirrors Hugo's embedded twitter_cards partial. The one difference is that a
+  site-relative image is emitted only when it names a file under static/, so a
+  build whose share card is absent carries no twitter:image.
+*/ -}}
+{{- $images := slice -}}
+{{- with .Params.images -}}
+  {{- $images = . -}}
+{{- end -}}
+{{- if not $images -}}
+  {{- with .Site.Params.images -}}
+    {{- $images = . -}}
+  {{- end -}}
+{{- end -}}
+{{- $image := "" -}}
+{{- range first 1 $images -}}
+  {{- $item := . -}}
+  {{- with $.Resources.GetMatch $item -}}
+    {{- $image = .Permalink -}}
+  {{- else -}}
+    {{- $path := strings.TrimPrefix "/" $item -}}
+    {{- $external := or (hasPrefix $item "http://") (hasPrefix $item "https://") -}}
+    {{- if or $external (os.FileExists (printf "static/%s" $path)) -}}
+      {{- $url := $item -}}
+      {{- if hasPrefix $url "/" -}}
+        {{- $url = relURL $path -}}
+      {{- end -}}
+      {{- $image = $url | absURL -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- with $image }}
+	<meta name="twitter:card" content="summary_large_image">
+	<meta name="twitter:image" content="{{ . }}">
+{{- else }}
+	<meta name="twitter:card" content="summary">
+{{- end }}
+{{- with or .Title site.Title site.Params.title | plainify }}
+	<meta name="twitter:title" content="{{ . }}">
+{{- end }}
+{{- with or .Description .Summary site.Params.description | plainify | htmlUnescape }}
+	<meta name="twitter:description" content="{{ trim . "\n\r\t " }}">
+{{- end }}
+{{- with site.Params.social }}
+	{{- if reflect.IsMap . }}
+		{{- with .twitter }}
+			{{- $content := . }}
+			{{- if not (strings.HasPrefix . "@") }}
+				{{- $content = printf "@%v" . }}
+			{{- end }}
+	<meta name="twitter:site" content="{{ $content }}">
+		{{- end }}
+	{{- end }}
+{{- end }}

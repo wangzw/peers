@@ -20,10 +20,26 @@ It describes the enlarge control and is the fallback text inside the videos.
 Both videos are 1458 x 918 px; the attributes keep the layout from shifting
 before the video loads. Both carry preload="none": the thumbnail shows a poster
 taken from the video's title card, chosen by page language, until autoplay
-begins, and the lightbox loads the video only when it opens and plays.
+begins, and the lightbox loads the video only when it opens and plays. When
+the page language has no demo video or poster, the shortcode renders nothing.
 */ -}}
 {{- $src := .Get "src" | default (printf "demo/demo-%s.mp4" .Page.Lang) -}}
-{{- $poster := printf "images/demo-poster-%s.jpg" .Page.Lang | relURL -}}
+{{- $posterName := printf "images/demo-poster-%s.jpg" .Page.Lang -}}
+{{- $videoPresent := true -}}
+{{- $posterPresent := true -}}
+{{- /* scripts/site-versions sets siteVersionsMedia when a ref lacks media; without it the poster on disk decides. */ -}}
+{{- with site.Params.siteVersionsMedia -}}
+  {{- $videoPresent = false -}}
+  {{- $posterPresent = false -}}
+  {{- with index . $.Page.Lang -}}
+    {{- $videoPresent = .video | default false -}}
+    {{- $posterPresent = .poster | default false -}}
+  {{- end -}}
+{{- else -}}
+  {{- $posterPresent = os.FileExists (printf "static/%s" $posterName) -}}
+{{- end -}}
+{{- if and $videoPresent $posterPresent -}}
+{{- $poster := $posterName | relURL -}}
 {{- $alt := .Get "alt" -}}
 {{- $open := .Get "open" -}}
 {{- $close := .Get "close" -}}
@@ -146,3 +162,4 @@ begins, and the lightbox loads the video only when it opens and plays.
     });
   })();
 </script>
+{{- end -}}

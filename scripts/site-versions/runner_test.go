@@ -428,8 +428,9 @@ func TestCloneIsSparse(t *testing.T) {
 	}
 }
 
-// TestContentFromRefAndSiteFromWorkingTree checks the build model: content from
-// the ref, every other site file and the assets from the working tree.
+// TestContentFromRefAndSiteFromWorkingTree checks the build model: content and
+// assets from the ref, and the remaining shared site files from the working
+// tree.
 func TestContentFromRefAndSiteFromWorkingTree(t *testing.T) {
 	repo, site, commit := newFixture(t)
 	cfg := testConfig(t, repo, site)
@@ -484,12 +485,680 @@ func TestContentFromRefAndSiteFromWorkingTree(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(clone, "docs", "site", ".hugo_build.lock")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf(".hugo_build.lock was copied from the working tree: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(clone, "docs", "assets", "demo.mp4")); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("ref asset survived the overlay: %v", err)
+	if _, err := os.Stat(filepath.Join(clone, "docs", "assets", "demo.mp4")); err != nil {
+		t.Errorf("ref asset is missing: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(clone, "docs", "assets", "working.mp4")); err != nil {
-		t.Errorf("working asset is missing: %v", err)
+	if _, err := os.Stat(filepath.Join(clone, "docs", "assets", "working.mp4")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("working asset was copied onto the ref: %v", err)
 	}
+}
+
+// yamlPath returns the value at a slash-separated path in a nested YAML map
+// and whether the path exists.
+func yamlPath(root map[string]any, path string) (any, bool) {
+	parts := strings.Split(path, "/")
+	var current any = root
+	for _, part := range parts {
+		m, ok := current.(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		current, ok = m[part]
+		if !ok {
+			return nil, false
+		}
+	}
+	return current, true
+}
+
+// fileContent reads path and fails the test when it cannot be read.
+func fileContent(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	return string(data)
+}
+
+// requireAbsent fails the test when path exists.
+func requireAbsent(t *testing.T, path string) {
+	t.Helper()
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("%s exists, want absent (stat: %v)", path, err)
+	}
+}
+
+// newRefMediaFixture creates a repository with a ref commit that carries its
+// own media, styles, static files and per-language hugo.yaml settings, and a
+// working tree with different ones.
+func newRefMediaFixture(t *testing.T) (repo, site, commit string) {
+	t.Helper()
+	repo = t.TempDir()
+	writeFiles(t, repo, map[string]string{
+		"docs/site/hugo.yaml": `baseURL: https://example.test/
+title: ref top title
+outputs:
+  home:
+    - HTML
+  section:
+    - HTML
+module:
+  imports:
+    - path: github.com/imfing/hextra
+params:
+  footer:
+    displayCopyright: false
+languages:
+  en:
+    label: Ref English label
+    locale: en
+    contentDir: content/en
+    weight: 1
+    title: ref en title
+    params:
+      description: ref en description
+      projectAuthor:
+        name: Ref Author
+        url: https://example.test/en/
+        alternateName: [Ref Alt]
+      images:
+        - images/social-card-en.png
+      llms:
+        whatIs:
+          title: Ref what is
+          text: Ref what is text
+        keyFacts:
+          title: Ref facts
+          facts:
+            - Ref fact one
+    menus:
+      main:
+        - name: Ref en menu
+  zh:
+    label: Ref Chinese label
+    locale: zh-CN
+    contentDir: content/zh
+    weight: 2
+    title: ref zh title
+    params:
+      description: ref zh description
+      images:
+        - images/social-card-zh.png
+    menus:
+      main:
+        - name: Ref zh menu
+`,
+		"docs/site/content/en/index.md":              "ref content\n",
+		"docs/site/content/zh/index.md":              "ref zh content\n",
+		"docs/site/layouts/index.html":               "ref layout\n",
+		"docs/site/assets/css/site.css":              "ref css\n",
+		"docs/site/assets/css/ref-only.css":          "ref css only\n",
+		"docs/site/i18n/en.yaml":                     "ref i18n: ref\n",
+		"docs/site/static/old-verify.txt":            "ref static\n",
+		"docs/site/static/images/demo-poster-en.jpg": "ref poster en\n",
+		"docs/site/static/images/demo-poster-zh.jpg": "ref poster zh\n",
+		"docs/site/static/images/social-card-en.png": "ref card en\n",
+		"docs/site/static/images/social-card-zh.png": "ref card zh\n",
+		"docs/site/go.mod":                           "module ref.test/site\n",
+		"docs/assets/demo-en.mp4":                    "ref demo en\n",
+		"docs/assets/demo-zh.mp4":                    "ref demo zh\n",
+	})
+	gitRun(t, repo, "init", "-b", "main")
+	gitRun(t, repo, "add", "-A")
+	gitCommit(t, repo, "ref site")
+	commit = gitOutput(t, repo, "rev-parse", "HEAD")
+	if err := os.Remove(filepath.Join(repo, "docs", "site", "static", "old-verify.txt")); err != nil {
+		t.Fatalf("remove ref static file: %v", err)
+	}
+	if err := os.Remove(filepath.Join(repo, "docs", "site", "assets", "css", "ref-only.css")); err != nil {
+		t.Fatalf("remove ref stylesheet: %v", err)
+	}
+	writeFiles(t, repo, map[string]string{
+		"docs/site/go.mod": "module example.test/site\n",
+		"docs/site/hugo.yaml": `baseURL: https://example.test/
+title: working top title
+outputs:
+  home:
+    - HTML
+  section:
+    - HTML
+    - RSS
+module:
+  imports:
+    - path: github.com/imfing/hextra
+params:
+  footer:
+    displayCopyright: true
+  navbar:
+    displayTitle: true
+languages:
+  en:
+    label: Working English label
+    locale: en
+    contentDir: content/en
+    weight: 1
+    title: working en title
+    params:
+      description: working en description
+      projectAuthor:
+        name: Working Author
+        url: https://example.test/en/working
+      images:
+        - images/social-card-en.png
+      llms:
+        whatIs:
+          title: Working what is
+          text: Working what is text
+        keyFacts:
+          title: Working facts
+          facts:
+            - Working fact
+    menus:
+      main:
+        - name: Working en menu
+  zh:
+    label: 中文
+    locale: zh-CN
+    contentDir: content/zh
+    weight: 2
+    title: working zh title
+    params:
+      description: working zh description
+      images:
+        - images/social-card-zh.png
+    menus:
+      main:
+        - name: Working zh menu
+`,
+		"docs/site/content/en/index.md":              "working content\n",
+		"docs/site/content/zh/index.md":              "working zh content\n",
+		"docs/site/layouts/index.html":               "working layout\n",
+		"docs/site/assets/css/site.css":              "working css\n",
+		"docs/site/assets/css/extra.css":             "working extra css\n",
+		"docs/site/i18n/en.yaml":                     "ref i18n: working\n",
+		"docs/site/static/new-verify.txt":            "working static\n",
+		"docs/site/static/images/demo-poster-en.jpg": "working poster en\n",
+		"docs/site/static/images/demo-poster-zh.jpg": "working poster zh\n",
+		"docs/site/static/images/social-card-en.png": "working card en\n",
+		"docs/site/static/images/social-card-zh.png": "working card zh\n",
+		"docs/site/static/images/working-only.png":   "working only image\n",
+		"docs/assets/demo-en.mp4":                    "working demo en\n",
+		"docs/assets/working-only.mp4":               "working only asset\n",
+	})
+	site = filepath.Join(repo, "docs", "site")
+	return repo, site, commit
+}
+
+// TestRefMediaAndLanguageParamsFromRef checks that a ref build takes its own
+// content, assets, images and per-language title and params, while shared
+// site files, static files outside images and the rest of hugo.yaml come from
+// the working tree; /dev/ stays the working tree.
+func TestRefMediaAndLanguageParamsFromRef(t *testing.T) {
+	repo, site, commit := newRefMediaFixture(t)
+	cfg := testConfig(t, repo, site)
+	workingHugo := fileContent(t, filepath.Join(site, "hugo.yaml"))
+
+	if err := Run(context.Background(), cfg, testBuilds(commit), Deps{Exec: &fakeExec{}}); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	clone := filepath.Join(cfg.Work, "refs", commit)
+	cloneSite := filepath.Join(clone, "docs", "site")
+
+	merged := readYAMLMap(t, filepath.Join(cloneSite, "hugo.yaml"))
+	if got, ok := yamlPath(merged, "title"); !ok || got != "working top title" {
+		t.Errorf("top-level title = %v, want the working tree's", got)
+	}
+	if got, _ := yamlPath(merged, "languages/en/label"); got != "Working English label" {
+		t.Errorf("en label = %v, want the working tree's", got)
+	}
+	if got, _ := yamlPath(merged, "languages/en/title"); got != "ref en title" {
+		t.Errorf("en title = %v, want the ref's", got)
+	}
+	if got, _ := yamlPath(merged, "languages/zh/title"); got != "ref zh title" {
+		t.Errorf("zh title = %v, want the ref's", got)
+	}
+	if got, _ := yamlPath(merged, "languages/en/params/description"); got != "ref en description" {
+		t.Errorf("en description = %v, want the ref's", got)
+	}
+	if got, _ := yamlPath(merged, "languages/zh/params/description"); got != "ref zh description" {
+		t.Errorf("zh description = %v, want the ref's", got)
+	}
+	if got, _ := yamlPath(merged, "languages/en/params/projectAuthor/name"); got != "Ref Author" {
+		t.Errorf("en author = %v, want the ref's", got)
+	}
+	if got, _ := yamlPath(merged, "languages/en/params/llms/whatIs/text"); got != "Ref what is text" {
+		t.Errorf("en whatIs text = %v, want the ref's", got)
+	}
+	if got, _ := yamlPath(merged, "languages/en/menus/main"); !strings.Contains(fmt.Sprint(got), "Working en menu") {
+		t.Errorf("en menu = %v, want the working tree's", got)
+	}
+	if got, _ := yamlPath(merged, "outputs/section"); !strings.Contains(fmt.Sprint(got), "RSS") {
+		t.Errorf("outputs/section = %v, want the working tree's", got)
+	}
+	if got, _ := yamlPath(merged, "params/footer/displayCopyright"); got != true {
+		t.Errorf("params/footer/displayCopyright = %v, want the working tree's", got)
+	}
+	if got, _ := yamlPath(merged, "params/navbar"); got == nil {
+		t.Errorf("params/navbar is missing; want the working tree's")
+	}
+	if _, ok := yamlPath(merged, "params/siteVersionsMedia"); ok {
+		t.Errorf("siteVersionsMedia is set although all ref media is present")
+	}
+
+	refFiles := map[string]string{
+		"docs/site/content/en/index.md":              "ref content\n",
+		"docs/site/static/images/demo-poster-en.jpg": "ref poster en\n",
+		"docs/site/static/images/demo-poster-zh.jpg": "ref poster zh\n",
+		"docs/site/static/images/social-card-en.png": "ref card en\n",
+		"docs/site/static/images/social-card-zh.png": "ref card zh\n",
+		"docs/assets/demo-en.mp4":                    "ref demo en\n",
+		"docs/assets/demo-zh.mp4":                    "ref demo zh\n",
+	}
+	for rel, want := range refFiles {
+		if got := fileContent(t, filepath.Join(clone, filepath.FromSlash(rel))); got != want {
+			t.Errorf("%s = %q, want the ref's %q", rel, got, want)
+		}
+	}
+	workingFiles := map[string]string{
+		"docs/site/layouts/index.html":    "working layout\n",
+		"docs/site/assets/css/site.css":   "working css\n",
+		"docs/site/assets/css/extra.css":  "working extra css\n",
+		"docs/site/i18n/en.yaml":          "ref i18n: working\n",
+		"docs/site/static/new-verify.txt": "working static\n",
+		"docs/site/go.mod":                "module example.test/site\n",
+	}
+	for rel, want := range workingFiles {
+		if got := fileContent(t, filepath.Join(clone, filepath.FromSlash(rel))); got != want {
+			t.Errorf("%s = %q, want the working tree's %q", rel, got, want)
+		}
+	}
+	if got := fileContent(t, filepath.Join(cloneSite, "hugo.yaml")); strings.Contains(got, "working en title") || strings.Contains(got, "working en description") {
+		t.Errorf("merged hugo.yaml carries the working tree's per-language values:\n%s", got)
+	}
+	requireAbsent(t, filepath.Join(clone, "docs", "site", "static", "old-verify.txt"))
+	requireAbsent(t, filepath.Join(clone, "docs", "site", "static", "images", "working-only.png"))
+	requireAbsent(t, filepath.Join(clone, "docs", "site", "assets", "css", "ref-only.css"))
+	requireAbsent(t, filepath.Join(clone, "docs", "assets", "working-only.mp4"))
+
+	if got := fileContent(t, filepath.Join(site, "hugo.yaml")); got != workingHugo {
+		t.Errorf("the working tree's hugo.yaml changed")
+	}
+	if got := fileContent(t, filepath.Join(site, "static", "images", "working-only.png")); got != "working only image\n" {
+		t.Errorf("the working tree's image changed: %q", got)
+	}
+	if got := fileContent(t, filepath.Join(repo, "docs", "assets", "working-only.mp4")); got != "working only asset\n" {
+		t.Errorf("the working tree's asset changed: %q", got)
+	}
+}
+
+// TestMissingRefFilesAndParamsAbsent checks that a ref lacking an image, an
+// asset, a params key at any depth, or a whole language's entry builds without
+// it: nothing is supplied from the working tree.
+func TestMissingRefFilesAndParamsAbsent(t *testing.T) {
+	repo := t.TempDir()
+	writeFiles(t, repo, map[string]string{
+		"docs/site/hugo.yaml": `baseURL: https://example.test/
+title: ref top title
+languages:
+  en:
+    label: Ref English label
+    locale: en
+    contentDir: content/en
+    weight: 1
+    title: ref en title
+    params:
+      description: ref en description
+      images:
+        - images/social-card-en.png
+      llms:
+        whatIs:
+          title: Ref what is
+    menus:
+      main:
+        - name: Ref menu
+`,
+		"docs/site/content/en/index.md":              "ref content\n",
+		"docs/site/content/zh/index.md":              "ref zh content\n",
+		"docs/site/layouts/index.html":               "ref layout\n",
+		"docs/site/static/baidu-verify.txt":          "ref verify\n",
+		"docs/site/static/images/demo-poster-en.jpg": "ref poster en\n",
+		"docs/site/go.mod":                           "module example.test/site\n",
+	})
+	gitRun(t, repo, "init", "-b", "main")
+	gitRun(t, repo, "add", "-A")
+	gitCommit(t, repo, "ref site")
+	commit := gitOutput(t, repo, "rev-parse", "HEAD")
+	writeFiles(t, repo, map[string]string{
+		"docs/site/hugo.yaml": `baseURL: https://example.test/
+title: working top title
+languages:
+  en:
+    label: Working English label
+    locale: en
+    contentDir: content/en
+    weight: 1
+    title: working en title
+    params:
+      description: working en description
+      projectAuthor:
+        name: Working Author
+        url: https://example.test/en/
+      images:
+        - images/social-card-en.png
+      llms:
+        whatIs:
+          title: Working what is
+          text: Working what is text
+        keyFacts:
+          title: Working facts
+          facts:
+            - Working fact
+    menus:
+      main:
+        - name: Working en menu
+  zh:
+    label: 中文
+    locale: zh-CN
+    contentDir: content/zh
+    weight: 2
+    title: working zh title
+    params:
+      description: working zh description
+      images:
+        - images/social-card-zh.png
+    menus:
+      main:
+        - name: Working zh menu
+`,
+		"docs/site/content/en/index.md":              "working content\n",
+		"docs/site/content/zh/index.md":              "working zh content\n",
+		"docs/site/layouts/index.html":               "working layout\n",
+		"docs/site/static/baidu-verify.txt":          "working verify\n",
+		"docs/site/static/images/demo-poster-en.jpg": "working poster en\n",
+		"docs/site/static/images/demo-poster-zh.jpg": "working poster zh\n",
+		"docs/site/static/images/social-card-en.png": "working card en\n",
+		"docs/site/static/images/social-card-zh.png": "working card zh\n",
+		"docs/assets/demo-en.mp4":                    "working demo en\n",
+		"docs/assets/demo-zh.mp4":                    "working demo zh\n",
+	})
+	site := filepath.Join(repo, "docs", "site")
+	cfg := testConfig(t, repo, site)
+	workingHugo := fileContent(t, filepath.Join(site, "hugo.yaml"))
+
+	if err := Run(context.Background(), cfg, testBuilds(commit), Deps{Exec: &fakeExec{}}); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	clone := filepath.Join(cfg.Work, "refs", commit)
+	cloneSite := filepath.Join(clone, "docs", "site")
+	mergedBytes := []byte(fileContent(t, filepath.Join(cloneSite, "hugo.yaml")))
+	for _, working := range []string{
+		"working en title", "working en description", "working zh title",
+		"working zh description", "Working Author", "Working what is",
+		"Working facts",
+	} {
+		if strings.Contains(string(mergedBytes), working) {
+			t.Errorf("merged hugo.yaml carries %q from the working tree", working)
+		}
+	}
+	merged := readYAMLMap(t, filepath.Join(cloneSite, "hugo.yaml"))
+
+	if got, _ := yamlPath(merged, "languages/en/title"); got != "ref en title" {
+		t.Errorf("en title = %v, want the ref's", got)
+	}
+	if got, _ := yamlPath(merged, "languages/en/params/description"); got != "ref en description" {
+		t.Errorf("en description = %v, want the ref's", got)
+	}
+	if _, ok := yamlPath(merged, "languages/en/params/projectAuthor"); ok {
+		t.Errorf("en projectAuthor is present, want absent")
+	}
+	if _, ok := yamlPath(merged, "languages/en/params/llms/keyFacts"); ok {
+		t.Errorf("en llms.keyFacts is present, want absent")
+	}
+	if _, ok := yamlPath(merged, "languages/en/params/llms/whatIs/text"); ok {
+		t.Errorf("en llms.whatIs.text is present, want absent")
+	}
+	if _, ok := yamlPath(merged, "languages/zh/title"); ok {
+		t.Errorf("zh title is present, want absent because the ref has no zh entry")
+	}
+	if _, ok := yamlPath(merged, "languages/zh/params"); ok {
+		t.Errorf("zh params is present, want absent because the ref has no zh entry")
+	}
+	if got, _ := yamlPath(merged, "languages/zh/label"); got != "中文" {
+		t.Errorf("zh label = %v, want the working tree's", got)
+	}
+	if got, _ := yamlPath(merged, "languages/zh/menus/main"); !strings.Contains(fmt.Sprint(got), "Working zh menu") {
+		t.Errorf("zh menu = %v, want the working tree's", got)
+	}
+	if got, ok := yamlPath(merged, "params/siteVersionsMedia/en/video"); !ok || got != false {
+		t.Errorf("en media video = %v (ok %v), want false", got, ok)
+	}
+	if got, ok := yamlPath(merged, "params/siteVersionsMedia/en/poster"); !ok || got != true {
+		t.Errorf("en media poster = %v (ok %v), want true (the ref has the poster)", got, ok)
+	}
+	if got, ok := yamlPath(merged, "params/siteVersionsMedia/zh/poster"); !ok || got != false {
+		t.Errorf("zh media poster = %v (ok %v), want false", got, ok)
+	}
+
+	if got := fileContent(t, filepath.Join(clone, "docs", "site", "static", "baidu-verify.txt")); got != "working verify\n" {
+		t.Errorf("baidu-verify.txt = %q, want the working tree's", got)
+	}
+	if got := fileContent(t, filepath.Join(clone, "docs", "site", "static", "images", "demo-poster-en.jpg")); got != "ref poster en\n" {
+		t.Errorf("demo-poster-en.jpg = %q, want the ref's", got)
+	}
+	requireAbsent(t, filepath.Join(clone, "docs", "site", "static", "images", "social-card-en.png"))
+	requireAbsent(t, filepath.Join(clone, "docs", "site", "static", "images", "demo-poster-zh.jpg"))
+	requireAbsent(t, filepath.Join(clone, "docs", "assets"))
+
+	if got := fileContent(t, filepath.Join(site, "hugo.yaml")); got != workingHugo {
+		t.Errorf("the working tree's hugo.yaml changed")
+	}
+}
+
+// realHugoExec runs Hugo from PATH and fakes the site-meta and lychee checks
+// that follow a build.
+type realHugoExec struct {
+	fakeExec
+}
+
+func (e *realHugoExec) Run(ctx context.Context, opts ExecOptions) ([]byte, error) {
+	if opts.Name == "hugo" {
+		return commandExec{}.Run(ctx, opts)
+	}
+	return e.fakeExec.Run(ctx, opts)
+}
+
+// TestHomeDemoOmitsMediaMissingFromRef checks with a real Hugo build that a
+// version's home page renders the demo only when its ref supplies both the
+// demo video and poster.
+func TestHomeDemoOmitsMediaMissingFromRef(t *testing.T) {
+	if _, err := exec.LookPath("hugo"); err != nil {
+		t.Skip("hugo is not installed")
+	}
+	shortcode, err := os.ReadFile(filepath.Join("..", "..", "docs", "site", "layouts", "_shortcodes", "home-demo.html"))
+	if err != nil {
+		t.Fatalf("read home-demo shortcode: %v", err)
+	}
+	repo := t.TempDir()
+	writeFiles(t, repo, map[string]string{
+		"docs/site/hugo.yaml": `baseURL: https://example.test/
+title: ref top title
+languages:
+  en:
+    label: Ref English label
+    locale: en
+    contentDir: content/en
+    weight: 1
+    title: ref en title
+    params:
+      description: ref en description
+`,
+		"docs/site/content/en/_index.md": `---
+title: Ref home
+---
+
+Ref home body.
+
+{{< home-demo alt="Demo alt" open="Enlarge the demo" close="Close" >}}
+`,
+		"docs/site/static/images/demo-poster-en.jpg": "ref poster en\n",
+	})
+	gitRun(t, repo, "init", "-b", "main")
+	gitRun(t, repo, "add", "-A")
+	gitCommit(t, repo, "ref site")
+	commit := gitOutput(t, repo, "rev-parse", "HEAD")
+	writeFiles(t, repo, map[string]string{
+		"docs/site/hugo.yaml": `baseURL: https://example.test/
+title: working top title
+defaultContentLanguage: en
+disableKinds:
+  - taxonomy
+  - term
+outputFormats:
+  markdown:
+    name: markdown
+    baseName: index
+    mediaType: text/markdown
+    isPlainText: true
+    ugly: false
+outputs:
+  home:
+    - HTML
+    - markdown
+languages:
+  en:
+    label: English
+    locale: en
+    contentDir: content/en
+    weight: 1
+    title: working en title
+    params:
+      description: working en description
+`,
+		"docs/site/content/en/_index.md":               "working content\n",
+		"docs/site/layouts/index.html":                 "<!doctype html><html><head><title>{{ .Title }}</title></head><body>{{ .Content }}</body></html>\n",
+		"docs/site/layouts/_shortcodes/home-demo.html": string(shortcode),
+		"docs/site/layouts/home.markdown.md":           "{{ .RawContent }}",
+		"docs/site/static/images/demo-poster-en.jpg":   "working poster en\n",
+		"docs/assets/demo-en.mp4":                      "working demo en\n",
+	})
+	site := filepath.Join(repo, "docs", "site")
+	cfg := testConfig(t, repo, site)
+	build := Build{
+		Name: "v0.6.1", Class: ClassLatest,
+		Source: Source{Commit: commit}, BaseURL: "https://example.test/",
+		Config: []byte("params:\n  release: \"0.6.1\"\n"), Release: "0.6.1",
+	}
+	if err := Run(context.Background(), cfg, []Build{build}, Deps{Exec: &realHugoExec{}}); err != nil {
+		var check *CheckError
+		if errors.As(err, &check) {
+			t.Fatalf("run: %v\n%s", err, check.Output)
+		}
+		t.Fatalf("run: %v", err)
+	}
+	page := fileContent(t, filepath.Join(cfg.Public, "index.html"))
+	if !strings.Contains(page, "Ref home body") {
+		t.Fatalf("home page lacks the ref's content:\n%s", page)
+	}
+	if strings.Contains(page, "home-demo") {
+		t.Errorf("home page renders a demo embed although the ref lacks the video:\n%s", page)
+	}
+	if strings.Contains(page, "<video") {
+		t.Errorf("home page renders a video element although the ref lacks the video:\n%s", page)
+	}
+	if _, err := os.Stat(filepath.Join(cfg.Public, "images", "demo-poster-en.jpg")); err != nil {
+		t.Errorf("ref poster is missing from the build: %v", err)
+	}
+
+	writeFiles(t, repo, map[string]string{"docs/assets/demo-en.mp4": "ref demo en\n"})
+	gitRun(t, repo, "add", "--", "docs/assets/demo-en.mp4")
+	gitCommit(t, repo, "add demo video")
+	withVideo := gitOutput(t, repo, "rev-parse", "HEAD")
+	cfg = testConfig(t, repo, site)
+	build.Source.Commit = withVideo
+	if err := Run(context.Background(), cfg, []Build{build}, Deps{Exec: &realHugoExec{}}); err != nil {
+		var check *CheckError
+		if errors.As(err, &check) {
+			t.Fatalf("run with video: %v\n%s", err, check.Output)
+		}
+		t.Fatalf("run with video: %v", err)
+	}
+	page = fileContent(t, filepath.Join(cfg.Public, "index.html"))
+	if !strings.Contains(page, "home-demo") || !strings.Contains(page, "<video") {
+		t.Errorf("home page renders no demo although the ref supplies both files:\n%s", page)
+	}
+}
+
+// partialMediaFixture returns the shared and ref configurations of a two
+// language site whose ref lacks some demo media, and that ref's media map.
+func partialMediaFixture() (shared, ref []byte, media map[string]demoMedia) {
+	shared = []byte(`baseURL: https://example.test/
+params:
+  footer:
+    displayCopyright: true
+languages:
+  en:
+    label: English
+    locale: en
+    contentDir: content/en
+    weight: 1
+    title: working en title
+  zh:
+    label: 中文
+    locale: zh-CN
+    contentDir: content/zh
+    weight: 2
+    title: working zh title
+`)
+	ref = []byte(`baseURL: https://example.test/
+languages:
+  en:
+    title: ref en title
+    params:
+      description: ref en description
+  zh:
+    title: ref zh title
+    params:
+      description: ref zh description
+`)
+	media = map[string]demoMedia{
+		"en": {Video: true, Poster: false},
+		"zh": {Video: false, Poster: true},
+	}
+	return shared, ref, media
+}
+
+// TestHugoConfigMergeDeterministic checks that merging configurations whose
+// ref lacks media gives the same bytes on every run.
+func TestHugoConfigMergeDeterministic(t *testing.T) {
+	shared, ref, media := partialMediaFixture()
+	first, err := mergeHugoConfig(shared, ref, media)
+	if err != nil {
+		t.Fatalf("merge: %v", err)
+	}
+	if !strings.Contains(string(first), "siteVersionsMedia") {
+		t.Fatalf("merged configuration lacks params.siteVersionsMedia:\n%s", first)
+	}
+	for i := 0; i < 64; i++ {
+		merged, err := mergeHugoConfig(shared, ref, media)
+		if err != nil {
+			t.Fatalf("merge %d: %v", i, err)
+		}
+		if !bytes.Equal(merged, first) {
+			t.Errorf("merged configuration differs between runs:\nfirst:\n%s\nrun %d:\n%s", first, i, merged)
+			return
+		}
+	}
+}
+
+// readYAMLMap parses a YAML document into a nested string-keyed map.
+func readYAMLMap(t *testing.T, path string) map[string]any {
+	t.Helper()
+	var doc map[string]any
+	if err := yaml.Unmarshal([]byte(fileContent(t, path)), &doc); err != nil {
+		t.Fatalf("parse %s: %v", path, err)
+	}
+	return doc
 }
 
 // TestHugoEnvironmentIsScrubbed checks that every HUGO-prefixed variable, in
