@@ -21,6 +21,7 @@ type Session struct {
 	Status       string // verbatim from the record, may be empty
 	SocketPath   string // verbatim from the record; empty until the session binds its inbox
 	PeerProtocol int    // peerProtocol from the record; 0 unless it is an integer from 1 to MaxInt32
+	Parked       bool   // true when parkedJobId is a non-empty string in the record
 }
 
 // Errors returned by Lookup, Reread and Deliver.

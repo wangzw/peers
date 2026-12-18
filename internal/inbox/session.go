@@ -100,9 +100,9 @@ func Reread(s Session) (Session, error) {
 	return next, nil
 }
 
-// parseRecord accepts a JSON object: missing or mistyped fields become empty, and
-// an invalid peerProtocol becomes 0. A syntactically valid array, string or
-// number is ErrPartial; null parses to an empty record.
+// parseRecord accepts a JSON object: missing or mistyped fields take their zero
+// values, and an invalid peerProtocol becomes 0. A syntactically valid array,
+// string or number is ErrPartial; null parses to an empty record.
 func parseRecord(data []byte, pid int) (Session, error) {
 	var fields map[string]any
 	if err := json.Unmarshal(data, &fields); err != nil {
@@ -114,6 +114,7 @@ func parseRecord(data []byte, pid int) (Session, error) {
 		Status:       stringField(fields, "status"),
 		SocketPath:   stringField(fields, "messagingSocketPath"),
 		PeerProtocol: protocolField(fields, "peerProtocol"),
+		Parked:       stringField(fields, "parkedJobId") != "",
 	}, nil
 }
 

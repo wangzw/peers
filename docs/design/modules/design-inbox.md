@@ -54,6 +54,7 @@ type Session struct {
     Status       string // as recorded, possibly empty
     SocketPath   string // as recorded; empty before the inbox is bound
     PeerProtocol int    // the record's peerProtocol; 0 when missing or not a positive integer
+    Parked       bool   // true when parkedJobId is a non-empty string in the record
 }
 ```
 
@@ -87,7 +88,7 @@ The session registry is the `sessions` directory under the configuration directo
 
 ### Lenient Parsing
 
-A record is read for the fields `name`, `status`, `messagingSocketPath` and `peerProtocol`; every other field is ignored and a missing field is not an error. Claude Code rewrites a record in place rather than by atomic replacement, so a read can meet half-written content: content that does not parse, including an empty file, gives `ErrPartial`, and the caller keeps the previous values until the next change notification. A record that is absent, is not a regular file (a symbolic link, FIFO, directory, device or socket) or exceeds 256 KiB gives `ErrNoRecord`; the caller treats the session as ended, and `Lookup` skips such files. `peerProtocol` is only read: when it is missing or not a positive integer, `PeerProtocol` is 0 and the record is still complete.
+A record is read for the fields `name`, `status`, `messagingSocketPath`, `peerProtocol` and `parkedJobId`; every other field is ignored and a missing field is not an error. Claude Code rewrites a record in place rather than by atomic replacement, so a read can meet half-written content: content that does not parse, including an empty file, gives `ErrPartial`, and the caller keeps the previous values until the next change notification. A record that is absent, is not a regular file (a symbolic link, FIFO, directory, device or socket) or exceeds 256 KiB gives `ErrNoRecord`; the caller treats the session as ended, and `Lookup` skips such files. `peerProtocol` is only read: when it is missing or not a positive integer, `PeerProtocol` is 0 and the record is still complete. `parkedJobId` is only read: a non-empty string makes `Parked` true, while a missing value, `null`, the empty string or a non-string value makes it false and leaves the record complete.
 
 ### Watching and Rereading
 

@@ -592,6 +592,55 @@ func TestParseRecordPeerProtocol(t *testing.T) {
 	}
 }
 
+// TestLookup_RereadParked checks that Lookup and Reread report a record that gains and loses parkedJobId.
+func TestLookup_RereadParked(t *testing.T) {
+	dir := t.TempDir()
+	socket := filepath.Join(dir, "inbox.sock")
+	aWriteRecord(t, dir, 5004, map[string]any{
+		"name":                "a",
+		"messagingSocketPath": socket,
+	})
+	s, err := Lookup(dir, socket)
+	if err != nil {
+		t.Fatalf("Lookup: %v", err)
+	}
+	if s.Parked {
+		t.Fatalf("Lookup Parked = true before parkedJobId was set: %+v", s)
+	}
+
+	aWriteRecord(t, dir, 5004, map[string]any{
+		"name":                "a",
+		"messagingSocketPath": socket,
+		"parkedJobId":         "8705e2bf",
+	})
+	parked, err := Reread(s)
+	if err != nil {
+		t.Fatalf("Reread after gaining parkedJobId: %v", err)
+	}
+	if !parked.Parked {
+		t.Fatalf("Reread Parked = false after parkedJobId was set: %+v", parked)
+	}
+	again, err := Lookup(dir, socket)
+	if err != nil {
+		t.Fatalf("Lookup of the parked record: %v", err)
+	}
+	if !again.Parked {
+		t.Fatalf("Lookup Parked = false for a record with parkedJobId: %+v", again)
+	}
+
+	aWriteRecord(t, dir, 5004, map[string]any{
+		"name":                "a",
+		"messagingSocketPath": socket,
+	})
+	cleared, err := Reread(parked)
+	if err != nil {
+		t.Fatalf("Reread after losing parkedJobId: %v", err)
+	}
+	if cleared.Parked {
+		t.Fatalf("Reread Parked = true after parkedJobId was removed: %+v", cleared)
+	}
+}
+
 // TestLookup_ReturnsPeerProtocol checks that Lookup and Reread carry peerProtocol to the caller.
 func TestLookup_ReturnsPeerProtocol(t *testing.T) {
 	dir := t.TempDir()
@@ -614,6 +663,35 @@ func TestLookup_ReturnsPeerProtocol(t *testing.T) {
 	}
 	if next.PeerProtocol != 3 {
 		t.Fatalf("Reread PeerProtocol = %d, want 3", next.PeerProtocol)
+	}
+}
+
+// TestParseRecordParked checks that parkedJobId sets Parked only when it is a non-empty string.
+func TestParseRecordParked(t *testing.T) {
+	cases := []struct {
+		name   string
+		record string
+		want   bool
+	}{
+		{"job-id", `{"name":"n","messagingSocketPath":"/s.sock","parkedJobId":"8705e2bf"}`, true},
+		{"missing", `{"name":"n","messagingSocketPath":"/s.sock"}`, false},
+		{"null", `{"name":"n","messagingSocketPath":"/s.sock","parkedJobId":null}`, false},
+		{"empty", `{"name":"n","messagingSocketPath":"/s.sock","parkedJobId":""}`, false},
+		{"number", `{"name":"n","messagingSocketPath":"/s.sock","parkedJobId":8705}`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := parseRecord([]byte(tc.record), 1)
+			if err != nil {
+				t.Fatalf("parseRecord: %v", err)
+			}
+			if s.Parked != tc.want {
+				t.Fatalf("Parked = %v, want %v", s.Parked, tc.want)
+			}
+			if s.Name != "n" || s.SocketPath != "/s.sock" {
+				t.Fatalf("parkedJobId changed other fields: %+v", s)
+			}
+		})
 	}
 }
 
