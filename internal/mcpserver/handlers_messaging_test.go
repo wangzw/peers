@@ -168,6 +168,53 @@ func TestListAgentsOutput(t *testing.T) {
 	}
 }
 
+// TestListAgentsSenderField checks that the result carries the Broker's sender
+// field and reports it empty when the Broker gives none.
+func TestListAgentsSenderField(t *testing.T) {
+	cases := []struct {
+		name  string
+		field string
+	}{
+		{name: "value", field: "me@host#6e604beef00d"},
+		{name: "empty", field: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := peerstest.SocketPath(t)
+			peerstest.Start(t, path, peerstest.Handlers{
+				ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
+					return &localpb.ListAgentsResponse{
+						SelfAddress:       "me@host",
+						SelfUniqueAddress: "me [abcdef]@6e604beef00d",
+						SelfSenderField:   tc.field,
+					}, nil
+				},
+			})
+			h := messagingTestHandlers(messagingTestClient(t, path), "agent-7")
+
+			out, err := h.ListAgents(context.Background(), ListAgentsIn{})
+			if err != nil {
+				t.Fatalf("ListAgents: %v", err)
+			}
+			raw, err := json.Marshal(out)
+			if err != nil {
+				t.Fatalf("marshaling the result: %v", err)
+			}
+			var decoded map[string]any
+			if err := json.Unmarshal(raw, &decoded); err != nil {
+				t.Fatalf("decoding the result: %v", err)
+			}
+			got, ok := decoded["self_sender_field"].(string)
+			if !ok {
+				t.Fatalf("self_sender_field = %v, want a string", decoded["self_sender_field"])
+			}
+			if got != tc.field {
+				t.Errorf("self_sender_field = %q, want %q", got, tc.field)
+			}
+		})
+	}
+}
+
 // TestListAgentsOutputAccount checks that the result carries the account that
 // registered each agent.
 func TestListAgentsOutputAccount(t *testing.T) {

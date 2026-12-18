@@ -56,7 +56,7 @@ Broker 在运行时的两种拒绝各有自己的报错。Broker 拒绝本会话
 
 ### Agent
 
-`list_agents` 返回 `self_address`、`self_unique_address` 和 `agents`。每个 Agent 有 `address`、`unique_address`、与本会话共有的 `shared_topics`、`status`、`account`，改名后十分钟内还有 `previous_name`。显示地址 `address` 为 `name@alias`；唯一地址 `unique_address` 为 `name [ref]@fingerprint`，总能路由。`status` 为 `idle`、`busy`、`waiting` 或 `shell`。本机 Agent 的 `account` 是登记它的账户名，Broker 查不到账户条目时是十进制 uid；对端 Agent 的 `account` 由它的 Broker 自报，账户名不符合格式时省略。`account` 只用于展示，不参与地址、筛选与解析。Agent 的名字与地址由其所在 Broker 报告，未经核实；对端 Agent 的 `account` 由它的 Broker 自报，同样未经核实。
+`list_agents` 返回 `self_address`、`self_unique_address`、`self_sender_field` 和 `agents`。每个 Agent 有 `address`、`unique_address`、与本会话共有的 `shared_topics`、`status`、`account`，改名后十分钟内还有 `previous_name`。显示地址 `address` 为 `name@alias`；唯一地址 `unique_address` 为 `name [ref]@fingerprint`，总能路由。`self_sender_field` 是发送方字段：本 Broker 上的接收方看到你的消息时，发送方就是这个字符串。`status` 为 `idle`、`busy`、`waiting` 或 `shell`。本机 Agent 的 `account` 是登记它的账户名，Broker 查不到账户条目时是十进制 uid；对端 Agent 的 `account` 由它的 Broker 自报，账户名不符合格式时省略。`account` 只用于展示，不参与地址、筛选与解析。Agent 的名字与地址由其所在 Broker 报告，未经核实；对端 Agent 的 `account` 由它的 Broker 自报，同样未经核实。
 
 ### 消息
 

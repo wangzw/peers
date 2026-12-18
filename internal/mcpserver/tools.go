@@ -39,6 +39,9 @@ type ListAgentsOut struct {
 	Self string `json:"self_address"`
 	// SelfUniqueAddress is the caller's own unique address, which always routes.
 	SelfUniqueAddress string `json:"self_unique_address"`
+	// SelfSenderField is the caller's own sender field, the string recipients
+	// on this Broker see as the sender of the caller's messages.
+	SelfSenderField string `json:"self_sender_field"`
 	// Agents lists the visible agents.
 	Agents []AgentOut `json:"agents"`
 }

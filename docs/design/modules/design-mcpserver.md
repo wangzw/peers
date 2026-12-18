@@ -119,7 +119,7 @@ The MCP server's name is `peer`, and the full tool name the model sees is `mcp__
 
 | Tool | Parameters | Read-only | Permission | Agent | Return | Requirements |
 |---|---|---|---|---|---|---|
-| `list_agents` | `topic?`, `broker?`, `name?` as filters | Yes | none | Yes | The caller's own display and unique addresses; each visible agent's display address, unique address, shared topics, status and registering account name, with a previous name used within 10 minutes after a rename; an agent's name and addresses are reported by its Broker and unverified | `REQ-agent-messaging-008` to `REQ-agent-messaging-011`, `REQ-agent-messaging-032`, `REQ-agent-messaging-050`, `REQ-agent-messaging-084`, `REQ-agent-messaging-093`, `REQ-agent-messaging-099` |
+| `list_agents` | `topic?`, `broker?`, `name?` as filters | Yes | none | Yes | The caller's own display address, unique address and sender field; each visible agent's display address, unique address, shared topics, status and registering account name, with a previous name used within 10 minutes after a rename; an agent's name and addresses are reported by its Broker and unverified | `REQ-agent-messaging-008` to `REQ-agent-messaging-011`, `REQ-agent-messaging-032`, `REQ-agent-messaging-050`, `REQ-agent-messaging-084`, `REQ-agent-messaging-093`, `REQ-agent-messaging-099`, `REQ-agent-messaging-143` |
 | `send_message` | `to`, a unique address, a display address or a sender field copied from a message; `message` | No | none | Yes | Success once the target agent's adapter accepted the message; an error beginning with `Not sent`; an unknown result beginning with `Delivery unknown` | `REQ-agent-messaging-013`, `REQ-agent-messaging-027`, `REQ-agent-messaging-066`, `REQ-agent-messaging-094` to `REQ-agent-messaging-097`, `REQ-agent-messaging-101` |
 | `list_topics` | none | Yes | none | Yes | Joined topics; known public topics and their descriptions, published by other Brokers and unverified | `REQ-topics-013`, `REQ-agent-messaging-084` |
 | `join_topic` | `name?`, `public?`, `description?` | No | none | Yes | The topic list after joining; an empty `name` joins this session's default topic | `REQ-topics-001`, `REQ-topics-010`, `REQ-topics-023`, `REQ-topics-026` |
@@ -147,7 +147,7 @@ The `list_agents` filters are optional and must all hold when given together. `t
 
 A successful result is a JSON object returned as structured content. Field names are the local interface reply's field names; where it has none, these are used:
 
-- `list_agents`: `self_address`, `self_unique_address`, `agents`; each entry has `address` (the display address), `unique_address`, `shared_topics`, `status`, `account`, `previous_name`.
+- `list_agents`: `self_address`, `self_unique_address`, `self_sender_field`, `agents`; each entry has `address` (the display address), `unique_address`, `shared_topics`, `status`, `account`, `previous_name`.
 - `send_message`: `result`, `to`.
 - `list_topics`: `joined_topics`, `public_topics`; each entry has `name`, `description`.
 - `join_topic`, `leave_topic`: `topics`.
