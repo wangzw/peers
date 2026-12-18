@@ -1867,8 +1867,12 @@ type RegistrationComplete struct {
 	AutoJoin     bool   `protobuf:"varint,3,opt,name=auto_join,json=autoJoin,proto3" json:"auto_join,omitempty"`
 	// agent_unique_address is the agent's unique address, name [ref]@fingerprint.
 	AgentUniqueAddress string `protobuf:"bytes,4,opt,name=agent_unique_address,json=agentUniqueAddress,proto3" json:"agent_unique_address,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	// agent_sender_field is the sender field this Broker renders for the agent's
+	// messages to agents on this Broker; empty where it cannot render one or
+	// from a Broker of an earlier release.
+	AgentSenderField string `protobuf:"bytes,5,opt,name=agent_sender_field,json=agentSenderField,proto3" json:"agent_sender_field,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *RegistrationComplete) Reset() {
@@ -1925,6 +1929,13 @@ func (x *RegistrationComplete) GetAutoJoin() bool {
 func (x *RegistrationComplete) GetAgentUniqueAddress() string {
 	if x != nil {
 		return x.AgentUniqueAddress
+	}
+	return ""
+}
+
+func (x *RegistrationComplete) GetAgentSenderField() string {
+	if x != nil {
+		return x.AgentSenderField
 	}
 	return ""
 }
@@ -1993,8 +2004,12 @@ type AgentChangedEvent struct {
 	PreviousName string      `protobuf:"bytes,4,opt,name=previous_name,json=previousName,proto3" json:"previous_name,omitempty"`
 	// agent_unique_address is the agent's unique address, name [ref]@fingerprint.
 	AgentUniqueAddress string `protobuf:"bytes,5,opt,name=agent_unique_address,json=agentUniqueAddress,proto3" json:"agent_unique_address,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	// agent_sender_field is the current sender field this Broker renders for the
+	// agent's messages to agents on this Broker; empty where it cannot render one
+	// or from a Broker of an earlier release.
+	AgentSenderField string `protobuf:"bytes,6,opt,name=agent_sender_field,json=agentSenderField,proto3" json:"agent_sender_field,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *AgentChangedEvent) Reset() {
@@ -2058,6 +2073,13 @@ func (x *AgentChangedEvent) GetPreviousName() string {
 func (x *AgentChangedEvent) GetAgentUniqueAddress() string {
 	if x != nil {
 		return x.AgentUniqueAddress
+	}
+	return ""
+}
+
+func (x *AgentChangedEvent) GetAgentSenderField() string {
+	if x != nil {
+		return x.AgentSenderField
 	}
 	return ""
 }
@@ -2138,8 +2160,12 @@ type ListAgentsResponse struct {
 	Agents      []*AgentEntry          `protobuf:"bytes,2,rep,name=agents,proto3" json:"agents,omitempty"`
 	// self_unique_address is the caller's unique address, which always routes.
 	SelfUniqueAddress string `protobuf:"bytes,3,opt,name=self_unique_address,json=selfUniqueAddress,proto3" json:"self_unique_address,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// self_sender_field is the sender field this Broker renders for the caller's
+	// messages to agents on this Broker; empty where it cannot render one or
+	// from a Broker of an earlier release.
+	SelfSenderField string `protobuf:"bytes,4,opt,name=self_sender_field,json=selfSenderField,proto3" json:"self_sender_field,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *ListAgentsResponse) Reset() {
@@ -2189,6 +2215,13 @@ func (x *ListAgentsResponse) GetAgents() []*AgentEntry {
 func (x *ListAgentsResponse) GetSelfUniqueAddress() string {
 	if x != nil {
 		return x.SelfUniqueAddress
+	}
+	return ""
+}
+
+func (x *ListAgentsResponse) GetSelfSenderField() string {
+	if x != nil {
+		return x.SelfSenderField
 	}
 	return ""
 }
@@ -8023,30 +8056,33 @@ const file_pkg_peers_localpb_local_proto_rawDesc = "" +
 	"\rtime_limit_ms\x18\x05 \x01(\rR\vtimeLimitMs\x128\n" +
 	"\x04file\x18\x06 \x01(\v2$.internal.broker.localpb.FileMessageR\x04file\x122\n" +
 	"\x15sender_unique_address\x18\a \x01(\tR\x13senderUniqueAddress\x12%\n" +
-	"\x0esender_allowed\x18\b \x01(\bR\rsenderAllowed\"\xa5\x01\n" +
+	"\x0esender_allowed\x18\b \x01(\bR\rsenderAllowed\"\xd3\x01\n" +
 	"\x14RegistrationComplete\x12\x19\n" +
 	"\bagent_id\x18\x01 \x01(\tR\aagentId\x12#\n" +
 	"\ragent_address\x18\x02 \x01(\tR\fagentAddress\x12\x1b\n" +
 	"\tauto_join\x18\x03 \x01(\bR\bautoJoin\x120\n" +
-	"\x14agent_unique_address\x18\x04 \x01(\tR\x12agentUniqueAddress\"s\n" +
+	"\x14agent_unique_address\x18\x04 \x01(\tR\x12agentUniqueAddress\x12,\n" +
+	"\x12agent_sender_field\x18\x05 \x01(\tR\x10agentSenderField\"s\n" +
 	"\x13RegistrationProblem\x12D\n" +
 	"\x06reason\x18\x01 \x01(\x0e2,.internal.broker.localpb.NotRegisteredReasonR\x06reason\x12\x16\n" +
-	"\x06detail\x18\x02 \x01(\tR\x06detail\"\xe8\x01\n" +
+	"\x06detail\x18\x02 \x01(\tR\x06detail\"\x96\x02\n" +
 	"\x11AgentChangedEvent\x12\x19\n" +
 	"\bagent_id\x18\x01 \x01(\tR\aagentId\x12#\n" +
 	"\ragent_address\x18\x02 \x01(\tR\fagentAddress\x12<\n" +
 	"\x06status\x18\x03 \x01(\x0e2$.internal.broker.localpb.AgentStatusR\x06status\x12#\n" +
 	"\rprevious_name\x18\x04 \x01(\tR\fpreviousName\x120\n" +
-	"\x14agent_unique_address\x18\x05 \x01(\tR\x12agentUniqueAddress\"p\n" +
+	"\x14agent_unique_address\x18\x05 \x01(\tR\x12agentUniqueAddress\x12,\n" +
+	"\x12agent_sender_field\x18\x06 \x01(\tR\x10agentSenderField\"p\n" +
 	"\x11ListAgentsRequest\x12\x19\n" +
 	"\bagent_id\x18\x01 \x01(\tR\aagentId\x12\x14\n" +
 	"\x05topic\x18\x02 \x01(\tR\x05topic\x12\x16\n" +
 	"\x06broker\x18\x03 \x01(\tR\x06broker\x12\x12\n" +
-	"\x04name\x18\x04 \x01(\tR\x04name\"\xa4\x01\n" +
+	"\x04name\x18\x04 \x01(\tR\x04name\"\xd0\x01\n" +
 	"\x12ListAgentsResponse\x12!\n" +
 	"\fself_address\x18\x01 \x01(\tR\vselfAddress\x12;\n" +
 	"\x06agents\x18\x02 \x03(\v2#.internal.broker.localpb.AgentEntryR\x06agents\x12.\n" +
-	"\x13self_unique_address\x18\x03 \x01(\tR\x11selfUniqueAddress\"\xef\x01\n" +
+	"\x13self_unique_address\x18\x03 \x01(\tR\x11selfUniqueAddress\x12*\n" +
+	"\x11self_sender_field\x18\x04 \x01(\tR\x0fselfSenderField\"\xef\x01\n" +
 	"\n" +
 	"AgentEntry\x12\x18\n" +
 	"\aaddress\x18\x01 \x01(\tR\aaddress\x12#\n" +

@@ -73,7 +73,7 @@ enum DeliveryOutcome {
 
 message AgentDown {        // Broker to adapter
   oneof event {
-    RegistrationComplete registration_complete = 1; // agent_id, agent_address, agent_unique_address, auto_join
+    RegistrationComplete registration_complete = 1; // agent_id, agent_address, agent_unique_address, auto_join, agent_sender_field
     RegistrationProblem not_registered = 2;         // only broker_degraded
     AgentChangedEvent agent_changed = 3;
     Delivery delivery = 4;
@@ -89,7 +89,7 @@ message Delivery {
 }
 ```
 
-`RegistrationComplete`, `RegistrationProblem`, `AgentChangedEvent` and `AgentStatus` are the existing messages of the local interface. `localpb.ProtocolVersion` stays 1: adding a call and messages is a compatible change of the local interface. The earlier `Register` call stays in the service definition only so that an MCP server process of an earlier release still running in a session gets a reason: the Broker ends every `Register` stream at once with `version_mismatch` and the text `This MCP server runs an older peers than the Broker. Add --agent-type claude-code to the peer MCP server's registration (claude mcp add) and reconnect it with /mcp, or restart the Broker if it is the one running the older peers.` (`REQ-broker-config-016`).
+`RegistrationComplete`, `RegistrationProblem`, `AgentChangedEvent` and `AgentStatus` are the existing messages of the local interface. `RegistrationComplete` and `AgentChangedEvent` carry `agent_sender_field`, the sender field this Broker renders for the agent's messages to agents on this Broker, equal to the `sender` a local recipient sees; it is empty where the Broker cannot render one or from a Broker of an earlier release. `localpb.ProtocolVersion` stays 1: adding a call and messages is a compatible change of the local interface. The earlier `Register` call stays in the service definition only so that an MCP server process of an earlier release still running in a session gets a reason: the Broker ends every `Register` stream at once with `version_mismatch` and the text `This MCP server runs an older peers than the Broker. Add --agent-type claude-code to the peer MCP server's registration (claude mcp add) and reconnect it with /mcp, or restart the Broker if it is the one running the older peers.` (`REQ-broker-config-016`).
 
 The rules every adapter follows on the stream:
 

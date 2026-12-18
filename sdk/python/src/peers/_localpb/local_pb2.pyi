@@ -390,16 +390,18 @@ class Delivery(_message.Message):
     def __init__(self, delivery_id: _Optional[int] = ..., message_id: _Optional[str] = ..., sender: _Optional[str] = ..., text: _Optional[str] = ..., time_limit_ms: _Optional[int] = ..., file: _Optional[_Union[FileMessage, _Mapping]] = ..., sender_unique_address: _Optional[str] = ..., sender_allowed: _Optional[bool] = ...) -> None: ...
 
 class RegistrationComplete(_message.Message):
-    __slots__ = ("agent_id", "agent_address", "auto_join", "agent_unique_address")
+    __slots__ = ("agent_id", "agent_address", "auto_join", "agent_unique_address", "agent_sender_field")
     AGENT_ID_FIELD_NUMBER: _ClassVar[int]
     AGENT_ADDRESS_FIELD_NUMBER: _ClassVar[int]
     AUTO_JOIN_FIELD_NUMBER: _ClassVar[int]
     AGENT_UNIQUE_ADDRESS_FIELD_NUMBER: _ClassVar[int]
+    AGENT_SENDER_FIELD_FIELD_NUMBER: _ClassVar[int]
     agent_id: str
     agent_address: str
     auto_join: bool
     agent_unique_address: str
-    def __init__(self, agent_id: _Optional[str] = ..., agent_address: _Optional[str] = ..., auto_join: _Optional[bool] = ..., agent_unique_address: _Optional[str] = ...) -> None: ...
+    agent_sender_field: str
+    def __init__(self, agent_id: _Optional[str] = ..., agent_address: _Optional[str] = ..., auto_join: _Optional[bool] = ..., agent_unique_address: _Optional[str] = ..., agent_sender_field: _Optional[str] = ...) -> None: ...
 
 class RegistrationProblem(_message.Message):
     __slots__ = ("reason", "detail")
@@ -410,18 +412,20 @@ class RegistrationProblem(_message.Message):
     def __init__(self, reason: _Optional[_Union[NotRegisteredReason, str]] = ..., detail: _Optional[str] = ...) -> None: ...
 
 class AgentChangedEvent(_message.Message):
-    __slots__ = ("agent_id", "agent_address", "status", "previous_name", "agent_unique_address")
+    __slots__ = ("agent_id", "agent_address", "status", "previous_name", "agent_unique_address", "agent_sender_field")
     AGENT_ID_FIELD_NUMBER: _ClassVar[int]
     AGENT_ADDRESS_FIELD_NUMBER: _ClassVar[int]
     STATUS_FIELD_NUMBER: _ClassVar[int]
     PREVIOUS_NAME_FIELD_NUMBER: _ClassVar[int]
     AGENT_UNIQUE_ADDRESS_FIELD_NUMBER: _ClassVar[int]
+    AGENT_SENDER_FIELD_FIELD_NUMBER: _ClassVar[int]
     agent_id: str
     agent_address: str
     status: AgentStatus
     previous_name: str
     agent_unique_address: str
-    def __init__(self, agent_id: _Optional[str] = ..., agent_address: _Optional[str] = ..., status: _Optional[_Union[AgentStatus, str]] = ..., previous_name: _Optional[str] = ..., agent_unique_address: _Optional[str] = ...) -> None: ...
+    agent_sender_field: str
+    def __init__(self, agent_id: _Optional[str] = ..., agent_address: _Optional[str] = ..., status: _Optional[_Union[AgentStatus, str]] = ..., previous_name: _Optional[str] = ..., agent_unique_address: _Optional[str] = ..., agent_sender_field: _Optional[str] = ...) -> None: ...
 
 class ListAgentsRequest(_message.Message):
     __slots__ = ("agent_id", "topic", "broker", "name")
@@ -436,14 +440,16 @@ class ListAgentsRequest(_message.Message):
     def __init__(self, agent_id: _Optional[str] = ..., topic: _Optional[str] = ..., broker: _Optional[str] = ..., name: _Optional[str] = ...) -> None: ...
 
 class ListAgentsResponse(_message.Message):
-    __slots__ = ("self_address", "agents", "self_unique_address")
+    __slots__ = ("self_address", "agents", "self_unique_address", "self_sender_field")
     SELF_ADDRESS_FIELD_NUMBER: _ClassVar[int]
     AGENTS_FIELD_NUMBER: _ClassVar[int]
     SELF_UNIQUE_ADDRESS_FIELD_NUMBER: _ClassVar[int]
+    SELF_SENDER_FIELD_FIELD_NUMBER: _ClassVar[int]
     self_address: str
     agents: _containers.RepeatedCompositeFieldContainer[AgentEntry]
     self_unique_address: str
-    def __init__(self, self_address: _Optional[str] = ..., agents: _Optional[_Iterable[_Union[AgentEntry, _Mapping]]] = ..., self_unique_address: _Optional[str] = ...) -> None: ...
+    self_sender_field: str
+    def __init__(self, self_address: _Optional[str] = ..., agents: _Optional[_Iterable[_Union[AgentEntry, _Mapping]]] = ..., self_unique_address: _Optional[str] = ..., self_sender_field: _Optional[str] = ...) -> None: ...
 
 class AgentEntry(_message.Message):
     __slots__ = ("address", "shared_topics", "status", "previous_name", "account", "unique_address")

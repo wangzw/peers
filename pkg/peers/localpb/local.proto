@@ -155,6 +155,10 @@ message RegistrationComplete {
   bool auto_join = 3;
   // agent_unique_address is the agent's unique address, name [ref]@fingerprint.
   string agent_unique_address = 4;
+  // agent_sender_field is the sender field this Broker renders for the agent's
+  // messages to agents on this Broker; empty where it cannot render one or
+  // from a Broker of an earlier release.
+  string agent_sender_field = 5;
 }
 
 message RegistrationProblem {
@@ -173,6 +177,10 @@ message AgentChangedEvent {
   string previous_name = 4;
   // agent_unique_address is the agent's unique address, name [ref]@fingerprint.
   string agent_unique_address = 5;
+  // agent_sender_field is the current sender field this Broker renders for the
+  // agent's messages to agents on this Broker; empty where it cannot render one
+  // or from a Broker of an earlier release.
+  string agent_sender_field = 6;
 }
 
 enum NotRegisteredReason {
@@ -203,6 +211,10 @@ message ListAgentsResponse {
   repeated AgentEntry agents = 2;
   // self_unique_address is the caller's unique address, which always routes.
   string self_unique_address = 3;
+  // self_sender_field is the sender field this Broker renders for the caller's
+  // messages to agents on this Broker; empty where it cannot render one or
+  // from a Broker of an earlier release.
+  string self_sender_field = 4;
 }
 
 message AgentEntry {
