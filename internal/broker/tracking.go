@@ -87,6 +87,7 @@ func (b *Broker) pushAgentChangedLocked(a *agent) {
 		AgentId:            string(a.id),
 		AgentAddress:       address,
 		AgentUniqueAddress: unique,
+		AgentSenderField:   b.senderFieldOf(a),
 		Status:             statusToProto(a.status),
 		PreviousName:       a.prevName,
 	}

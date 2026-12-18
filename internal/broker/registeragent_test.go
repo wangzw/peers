@@ -2114,3 +2114,183 @@ func TestAgentChangedCarriesNewUniqueAddress(t *testing.T) {
 		t.Fatalf("agent_unique_address = %q, want %q", event.GetAgentUniqueAddress(), want)
 	}
 }
+
+// TestRegistrationCompleteCarriesSenderField checks that a registering agent
+// receives its sender field under this Broker's alias and fingerprint.
+func TestRegistrationCompleteCarriesSenderField(t *testing.T) {
+	tb := newTestBroker(t, withSelfPairing())
+	as := startAgentRegistration(t, tb.client, &localpb.Registration{Name: "api-worker", StableId: "stable-sender-complete"})
+
+	complete := as.complete(eventTimeout)
+	snap, ok := tb.b.lookupAgent(AgentID(complete.GetAgentId()))
+	if !ok {
+		t.Fatal("the registered agent is not in the table")
+	}
+	want, ok := FormatSender("api-worker", snap.Ref, "hostA", snap.RefMandatory, [32]byte(fp(0x01)))
+	if !ok {
+		t.Fatal("FormatSender reported not ok for the registered agent")
+	}
+	if got := complete.GetAgentSenderField(); got != want {
+		t.Fatalf("agent_sender_field = %q, want %q", got, want)
+	}
+	if want != "api-worker@hostA#010101010101" {
+		t.Fatalf("FormatSender = %q, want api-worker@hostA#010101010101", want)
+	}
+}
+
+// TestSenderFieldMatchesDeliverySender checks that a registration's sender
+// field equals byte for byte the sender of a local delivery, without a
+// disambiguator and with one.
+func TestSenderFieldMatchesDeliverySender(t *testing.T) {
+	tb := newTestBroker(t, withPairingPeers([32]byte(fakenetPeer(8))))
+	attachTestDelivery(t, tb, adapterSettings())
+	target, targetComplete := registerAdapter(t, tb, &localpb.Registration{Name: "frontend", StableId: "target-sender-field"})
+	joinSameTopic(t, tb, targetComplete.GetAgentId())
+
+	cases := []struct {
+		name    string
+		share   bool
+		sender  string
+		stable  string
+		wantRef bool
+	}{
+		{name: "unique name", sender: "api-worker", stable: "sender-unique"},
+		{name: "shared name", share: true, sender: "worker", stable: "sender-shared", wantRef: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.share {
+				registerAdapter(t, tb, &localpb.Registration{Name: tc.sender, StableId: "sender-sibling"})
+			}
+			_, complete := registerAdapter(t, tb, &localpb.Registration{Name: tc.sender, StableId: tc.stable})
+			joinSameTopic(t, tb, complete.GetAgentId())
+
+			errs := startSend(t, tb, complete.GetAgentId(), "frontend@hostA", "hello")
+			delivery := target.delivery(eventTimeout)
+			if got := delivery.GetSender(); got != complete.GetAgentSenderField() {
+				t.Fatalf("delivery sender = %q, registration_complete agent_sender_field = %q",
+					got, complete.GetAgentSenderField())
+			}
+			if tc.wantRef && !strings.Contains(complete.GetAgentSenderField(), " [") {
+				t.Fatalf("agent_sender_field = %q, want a disambiguator", complete.GetAgentSenderField())
+			}
+			target.sendDeliveryReport(delivery.GetDeliveryId(), localpb.DeliveryOutcome_DELIVERY_OUTCOME_ACCEPTED, "")
+			if err := <-errs; err != nil {
+				t.Fatalf("Send = %v, want success", err)
+			}
+		})
+	}
+}
+
+// TestAgentChangedCarriesNewSenderFieldOnRename checks that a rename sends the
+// new sender field.
+func TestAgentChangedCarriesNewSenderFieldOnRename(t *testing.T) {
+	tb := newTestBroker(t, withSelfPairing())
+	as := startAgentRegistration(t, tb.client, &localpb.Registration{Name: "api-worker", StableId: "stable-sender-rename"})
+	as.complete(eventTimeout)
+
+	as.sendName("api-v2")
+	event := as.changed(eventTimeout)
+
+	snap, ok := tb.b.lookupAgent(AgentID(event.GetAgentId()))
+	if !ok {
+		t.Fatal("the renamed agent is not in the table")
+	}
+	want, ok := FormatSender("api-v2", snap.Ref, "hostA", snap.RefMandatory, [32]byte(fp(0x01)))
+	if !ok {
+		t.Fatal("FormatSender reported not ok for the renamed agent")
+	}
+	if got := event.GetAgentSenderField(); got != want {
+		t.Fatalf("agent_sender_field = %q, want %q", got, want)
+	}
+	if want != "api-v2@hostA#010101010101" {
+		t.Fatalf("FormatSender = %q, want api-v2@hostA#010101010101", want)
+	}
+}
+
+// TestAgentChangedCarriesNewSenderFieldOnSameNameArrival checks that a second
+// agent of the same name makes the first agent's event carry the disambiguator.
+func TestAgentChangedCarriesNewSenderFieldOnSameNameArrival(t *testing.T) {
+	tb := newTestBroker(t, withSelfPairing())
+	first := startAgentRegistration(t, tb.client, &localpb.Registration{Name: "worker", StableId: "stable-sender-first"})
+	firstComplete := first.complete(eventTimeout)
+	if got := firstComplete.GetAgentSenderField(); got != "worker@hostA#010101010101" {
+		t.Fatalf("first agent_sender_field = %q, want worker@hostA#010101010101", got)
+	}
+
+	second := startAgentRegistration(t, tb.client, &localpb.Registration{Name: "worker", StableId: "stable-sender-second"})
+	second.complete(eventTimeout)
+
+	event := first.changed(eventTimeout)
+	snap, ok := tb.b.lookupAgent(AgentID(firstComplete.GetAgentId()))
+	if !ok {
+		t.Fatal("the first agent is not in the table")
+	}
+	want, ok := FormatSender("worker", snap.Ref, "hostA", snap.RefMandatory, [32]byte(fp(0x01)))
+	if !ok {
+		t.Fatal("FormatSender reported not ok for the first agent")
+	}
+	if got := event.GetAgentSenderField(); got != want {
+		t.Fatalf("agent_sender_field = %q, want %q", got, want)
+	}
+	if !strings.Contains(want, " [") {
+		t.Fatalf("agent_sender_field = %q, want a disambiguator", want)
+	}
+}
+
+// TestAgentChangedCarriesNewSenderFieldOnCleanedName checks that a rename to a
+// name that signature cleaning changes sends the cleaned sender field.
+func TestAgentChangedCarriesNewSenderFieldOnCleanedName(t *testing.T) {
+	tb := newTestBroker(t, withSelfPairing())
+	as := startAgentRegistration(t, tb.client, &localpb.Registration{Name: "api-worker", StableId: "stable-sender-clean"})
+	as.complete(eventTimeout)
+
+	const cleaned = `api"worker`
+	as.sendName(cleaned)
+	event := as.changed(eventTimeout)
+
+	snap, ok := tb.b.lookupAgent(AgentID(event.GetAgentId()))
+	if !ok {
+		t.Fatal("the renamed agent is not in the table")
+	}
+	want, ok := FormatSender(cleaned, snap.Ref, "hostA", snap.RefMandatory, [32]byte(fp(0x01)))
+	if !ok {
+		t.Fatal("FormatSender reported not ok for the cleaned name")
+	}
+	if got := event.GetAgentSenderField(); got != want {
+		t.Fatalf("agent_sender_field = %q, want %q", got, want)
+	}
+	if !strings.HasPrefix(want, "apiworker [") {
+		t.Fatalf("agent_sender_field = %q, want the cleaned name and a disambiguator", want)
+	}
+}
+
+// TestAgentChangedCarriesShortenedSenderFieldForLongName checks that a name too
+// long for the sender field gives the shortened value with the full ref.
+func TestAgentChangedCarriesShortenedSenderFieldForLongName(t *testing.T) {
+	tb := newTestBroker(t, withSelfPairing())
+	as := startAgentRegistration(t, tb.client, &localpb.Registration{Name: "api-worker", StableId: "stable-sender-long"})
+	as.complete(eventTimeout)
+
+	longName := strings.Repeat("a", 60)
+	as.sendName(longName)
+	event := as.changed(eventTimeout)
+
+	snap, ok := tb.b.lookupAgent(AgentID(event.GetAgentId()))
+	if !ok {
+		t.Fatal("the renamed agent is not in the table")
+	}
+	if len(snap.Ref) != 12 {
+		t.Fatalf("ref = %q (length %d), want the full 12-character ref", snap.Ref, len(snap.Ref))
+	}
+	want, ok := FormatSender(longName, snap.Ref, "hostA", snap.RefMandatory, [32]byte(fp(0x01)))
+	if !ok {
+		t.Fatal("FormatSender reported not ok for the long name")
+	}
+	if got := event.GetAgentSenderField(); got != want {
+		t.Fatalf("agent_sender_field = %q, want %q", got, want)
+	}
+	if expected := strings.Repeat("a", 30) + " [" + snap.Ref + "]@hostA#010101010101"; want != expected {
+		t.Fatalf("FormatSender = %q, want %q", want, expected)
+	}
+}

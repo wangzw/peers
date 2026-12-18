@@ -165,6 +165,7 @@ func (b *Broker) ListAgents(ctx context.Context, req *localpb.ListAgentsRequest)
 	return &localpb.ListAgentsResponse{
 		SelfAddress:       b.addressOf(selfAgent),
 		SelfUniqueAddress: b.uniqueAddressOf(selfAgent),
+		SelfSenderField:   b.senderFieldOf(selfAgent),
 		Agents:            agents,
 	}, nil
 }

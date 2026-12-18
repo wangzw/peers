@@ -225,6 +225,21 @@ func (b *Broker) uniqueAddressOf(a *agent) string {
 	return FormatUnique(a.name, a.ref, fp)
 }
 
+// senderFieldOf renders a's sender field under this Broker's alias and
+// fingerprint. It returns the empty string where FormatSender reports not ok.
+// Callers must hold Broker.mu.
+func (b *Broker) senderFieldOf(a *agent) string {
+	var fp [32]byte
+	if id, ok := b.selfFingerprint(); ok {
+		fp = [32]byte(id)
+	}
+	out, ok := FormatSender(a.name, a.ref, b.localAlias(), b.nameNeedsRefLocked(a), fp)
+	if !ok {
+		return ""
+	}
+	return out
+}
+
 // formatDisplayLocked renders a's address with the needRef decision already
 // made. Callers must hold Broker.mu.
 func (b *Broker) formatDisplayLocked(a *agent, needRef bool) string {

@@ -223,6 +223,7 @@ func (b *Broker) queueRegistrationCompleteLocked(c *adapterReg, a *agent) {
 				AgentAddress:       b.addressOf(a),
 				AutoJoin:           b.autoJoinLocked(),
 				AgentUniqueAddress: b.uniqueAddressOf(a),
+				AgentSenderField:   b.senderFieldOf(a),
 			},
 		},
 	})

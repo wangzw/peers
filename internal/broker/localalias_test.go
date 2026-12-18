@@ -56,6 +56,47 @@ func TestLocalAliasChangedPushesNewAddress(t *testing.T) {
 	}
 }
 
+// TestLocalAliasChangedPushesNewSenderField checks that an alias change gives
+// every registration's event the new alias in the sender field.
+func TestLocalAliasChangedPushesNewSenderField(t *testing.T) {
+	tb := newTestBroker(t, withSelfPairing())
+	a1 := registerAgentAs(t, tb, nil, "a", withStableID("room-sender-a"))
+	a2 := registerAgentAs(t, tb, nil, "a", withStableID("room-sender-a"))
+	b1 := registerAgentAs(t, tb, nil, "b", withStableID("room-sender-b"))
+
+	setLocalAlias(t, tb, "hostZ")
+	tb.b.localAliasChanged()
+	for _, tc := range []struct {
+		adapter *testAdapter
+		want    string
+	}{
+		{a1, "a@hostZ#010101010101"},
+		{a2, "a@hostZ#010101010101"},
+		{b1, "b@hostZ#010101010101"},
+	} {
+		changed := tc.adapter.changed(eventTimeout)
+		if got := changed.GetAgentSenderField(); got != tc.want {
+			t.Fatalf("agent_sender_field = %q, want %q", got, tc.want)
+		}
+	}
+
+	setLocalAlias(t, tb, "hostY")
+	tb.b.localAliasChanged()
+	for _, tc := range []struct {
+		adapter *testAdapter
+		want    string
+	}{
+		{a1, "a@hostY#010101010101"},
+		{a2, "a@hostY#010101010101"},
+		{b1, "b@hostY#010101010101"},
+	} {
+		changed := tc.adapter.changed(eventTimeout)
+		if got := changed.GetAgentSenderField(); got != tc.want {
+			t.Fatalf("agent_sender_field after the second change = %q, want %q", got, tc.want)
+		}
+	}
+}
+
 // TestLocalAliasChangedUpdatesLastAddress checks that the alias push records the
 // announced address, so a later recompute does not push it again.
 func TestLocalAliasChangedUpdatesLastAddress(t *testing.T) {

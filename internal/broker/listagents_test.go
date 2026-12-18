@@ -704,6 +704,60 @@ func TestListAgentsCarriesBothAddresses(t *testing.T) {
 	}
 }
 
+// TestListAgentsSelfSenderField checks that the list result carries the caller's
+// own sender field from registration_complete and tracks rename, sibling and
+// alias changes.
+func TestListAgentsSelfSenderField(t *testing.T) {
+	tb := newTestBroker(t, withSelfPairing())
+	as := startAgentRegistration(t, tb.client, &localpb.Registration{Name: "worker", StableId: "list-sender-self"})
+	complete := as.complete(eventTimeout)
+	selfID := complete.GetAgentId()
+
+	resp := mustListAgents(t, tb, &localpb.ListAgentsRequest{AgentId: selfID})
+	if got := resp.GetSelfSenderField(); got != complete.GetAgentSenderField() {
+		t.Fatalf("self_sender_field = %q, registration_complete agent_sender_field = %q",
+			got, complete.GetAgentSenderField())
+	}
+	if got := resp.GetSelfSenderField(); got != "worker@hostA#010101010101" {
+		t.Fatalf("self_sender_field = %q, want worker@hostA#010101010101", got)
+	}
+
+	sibling := startAgentRegistration(t, tb.client, &localpb.Registration{Name: "worker", StableId: "list-sender-sibling"})
+	sibling.complete(eventTimeout)
+	as.changed(eventTimeout)
+
+	snap, ok := tb.b.lookupAgent(AgentID(selfID))
+	if !ok {
+		t.Fatal("the caller is not in the agent table")
+	}
+	want, ok := FormatSender("worker", snap.Ref, "hostA", snap.RefMandatory, [32]byte(fp(0x01)))
+	if !ok {
+		t.Fatal("FormatSender reported not ok after the same-name arrival")
+	}
+	resp = mustListAgents(t, tb, &localpb.ListAgentsRequest{AgentId: selfID})
+	if got := resp.GetSelfSenderField(); got != want {
+		t.Fatalf("self_sender_field after sibling = %q, want %q", got, want)
+	}
+	if !strings.Contains(want, " [") {
+		t.Fatalf("self_sender_field after sibling = %q, want a disambiguator", want)
+	}
+
+	as.sendName("worker-v2")
+	as.changed(eventTimeout)
+	resp = mustListAgents(t, tb, &localpb.ListAgentsRequest{AgentId: selfID})
+	if got := resp.GetSelfSenderField(); got != "worker-v2@hostA#010101010101" {
+		t.Fatalf("self_sender_field after rename = %q, want worker-v2@hostA#010101010101", got)
+	}
+
+	setLocalAlias(t, tb, "hostZ")
+	tb.b.localAliasChanged()
+	as.changed(eventTimeout)
+	resp = mustListAgents(t, tb, &localpb.ListAgentsRequest{AgentId: selfID})
+	if got := resp.GetSelfSenderField(); got != "worker-v2@hostZ#010101010101" {
+		t.Fatalf("self_sender_field after alias change = %q, want worker-v2@hostZ#010101010101", got)
+	}
+}
+
 // TestListAgentsFilterByBrokerReference checks that the broker filter reads an
 // alias or a lowercase fingerprint prefix, lists every peer that shares an
 // alias, and refuses only a prefix that several Brokers share.

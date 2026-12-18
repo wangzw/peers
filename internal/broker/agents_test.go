@@ -454,3 +454,65 @@ func TestCrossAccountOwnershipTransferRemovesRef(t *testing.T) {
 			f.tb.topics.AgentChangedCalls()[before:])
 	}
 }
+
+// TestSenderFieldOfEmptyWhereFormatSenderNotOK checks that the sender field is
+// empty where FormatSender reports not ok: a name that cleans to nothing, an
+// invalid alias or an invalid ref.
+func TestSenderFieldOfEmptyWhereFormatSenderNotOK(t *testing.T) {
+	cases := []struct {
+		name  string
+		agent string
+		ref   string
+		alias string
+	}{
+		{name: "cleaned name empty", agent: "<>", ref: "abcdef"},
+		{name: "invalid alias", agent: "worker", ref: "abcdef", alias: "bad alias"},
+		{name: "invalid ref", agent: "worker", ref: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tb := newTestBroker(t, withSelfPairing())
+			if tc.alias != "" {
+				setLocalAlias(t, tb, tc.alias)
+			}
+			b := tb.b
+			id := testAgentID("8877660")
+
+			b.mu.Lock()
+			a := addTestAgent(b, id).agent
+			a.name = tc.agent
+			a.ref = tc.ref
+			alias := b.localAlias()
+			needRef := b.nameNeedsRefLocked(a)
+			got := b.senderFieldOf(a)
+			_, ok := FormatSender(tc.agent, tc.ref, alias, needRef, [32]byte(fp(0x01)))
+			b.mu.Unlock()
+
+			if ok {
+				t.Fatalf("FormatSender(%q, %q, %q, %v, ...) = ok, want not ok", tc.agent, tc.ref, alias, needRef)
+			}
+			if got != "" {
+				t.Fatalf("senderFieldOf = %q, want the empty string", got)
+			}
+		})
+	}
+}
+
+// TestSenderFieldOfUsesZeroFingerprintWithoutPairing checks that the sender
+// field renders with the zero fingerprint when no pairing supplies one.
+func TestSenderFieldOfUsesZeroFingerprintWithoutPairing(t *testing.T) {
+	tb := newTestBroker(t)
+	b := tb.b
+	id := testAgentID("8877661")
+
+	b.mu.Lock()
+	a := addTestAgent(b, id).agent
+	a.name = "worker"
+	a.ref = "abcdef"
+	got := b.senderFieldOf(a)
+	b.mu.Unlock()
+
+	if want := "worker@hostA#000000000000"; got != want {
+		t.Fatalf("senderFieldOf = %q, want %q", got, want)
+	}
+}
