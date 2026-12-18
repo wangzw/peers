@@ -673,6 +673,8 @@ export class FakeAgentConn {
   displayAddress = "";
   /** The unique address the test gave the registration, empty until then. */
   uniqueAddress = "";
+  /** The sender field the test gave the registration, empty until then. */
+  senderField = "";
 
   private readonly addresses = new Set<string>();
   private readonly reportedDeliveries = new Set<string>();
@@ -708,26 +710,37 @@ export class FakeAgentConn {
   /**
    * Sends a registration_complete event. `uniqueAddress` is optional; a test
    * that relays file messages gives it so the other side can address this
-   * agent.
+   * agent. `senderField` is optional and defaults to the display address
+   * followed by `#` and the first 12 hex digits of the digest the default
+   * unique address uses.
    */
   complete(
     agentId: string,
     address: string,
     autoJoin = false,
     uniqueAddress = "",
+    senderField = "",
   ): Promise<void> {
     const digest = createHash("sha256").update(agentId).digest("hex");
     const name = address.split("@")[0] ?? address;
     const unique = uniqueAddress !== "" ? uniqueAddress : `${name} [${digest.slice(0, 6)}]@${digest}`;
+    const sender = senderField !== "" ? senderField : `${address}#${digest.slice(0, 12)}`;
     this.agentId = agentId;
     this.displayAddress = address;
     this.uniqueAddress = unique;
+    this.senderField = sender;
     this.addAddress(address);
     this.addAddress(unique);
     return this.write({
       event: {
         case: "registrationComplete",
-        value: { agentId, agentAddress: address, agentUniqueAddress: unique, autoJoin },
+        value: {
+          agentId,
+          agentAddress: address,
+          agentUniqueAddress: unique,
+          agentSenderField: sender,
+          autoJoin,
+        },
       },
     });
   }
@@ -756,6 +769,9 @@ export class FakeAgentConn {
     }
     if (event.agentUniqueAddress !== undefined && event.agentUniqueAddress !== "") {
       this.uniqueAddress = event.agentUniqueAddress;
+    }
+    if (event.agentSenderField !== undefined && event.agentSenderField !== "") {
+      this.senderField = event.agentSenderField;
     }
     return this.write({ event: { case: "agentChanged", value: event } });
   }

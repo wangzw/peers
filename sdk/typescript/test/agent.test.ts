@@ -359,6 +359,73 @@ describe("the agent's registration state", () => {
     }
   });
 
+  it("takes the sender field from registration_complete and agent_changed", async () => {
+    const broker = await FakeBroker.start();
+    const client = new Client({ socketPath: broker.socketPath });
+    const senderFields: string[] = [];
+    try {
+      const agent = await client.register(
+        {
+          name: "bot",
+          stableId: "id",
+          onState: (state) => senderFields.push(state.senderField),
+        },
+        accept,
+      );
+      const conn = await broker.nextAgent();
+      expect(agent.state.senderField).toBe("");
+      await conn.complete("agent-1", "bot@hostA", false, "", "bot@hostA#0123456789ab");
+      await agent.waitRegistered();
+      expect(agent.state.senderField).toBe("bot@hostA#0123456789ab");
+
+      await conn.changed({
+        agentId: "agent-1",
+        agentAddress: "bot@hostA",
+        agentSenderField: "bot@hostA#fedcba987654",
+      });
+      await waitUntil(() => agent.state.senderField === "bot@hostA#fedcba987654");
+      expect(senderFields).toContain("bot@hostA#fedcba987654");
+
+      await conn.changed({
+        agentId: "agent-1",
+        agentAddress: "renamed@hostA",
+        agentSenderField: "",
+      });
+      await waitUntil(() => agent.state.address === "renamed@hostA");
+      expect(agent.state.senderField).toBe("bot@hostA#fedcba987654");
+      await agent.close();
+    } finally {
+      await client.close();
+      await broker.close();
+    }
+  });
+
+  it("leaves the sender field empty when registration_complete omits it", async () => {
+    const broker = await FakeBroker.start();
+    const client = new Client({ socketPath: broker.socketPath });
+    try {
+      const agent = await client.register({ name: "bot", stableId: "id" }, accept);
+      const conn = await broker.nextAgent();
+      await (conn as unknown as { write(frame: unknown): Promise<void> }).write({
+        event: {
+          case: "registrationComplete",
+          value: {
+            agentId: "agent-1",
+            agentAddress: "bot@hostA",
+            agentUniqueAddress: "bot [0]@" + "0".repeat(64),
+            autoJoin: false,
+          },
+        },
+      });
+      await agent.waitRegistered();
+      expect(agent.state.senderField).toBe("");
+      await agent.close();
+    } finally {
+      await client.close();
+      await broker.close();
+    }
+  });
+
   it("reports a rename and a status while registered", async () => {
     const broker = await FakeBroker.start();
     const client = new Client({ socketPath: broker.socketPath });
@@ -1189,6 +1256,7 @@ describe("the agent's typed operations", () => {
       expect(await agent.listAgents({ topic: "t" })).toEqual({
         self: "me@host",
         selfUnique: "me [1]@fp",
+        selfSender: "",
         agents: [
           {
             address: "a@host",
@@ -1218,6 +1286,25 @@ describe("the agent's typed operations", () => {
       await expect(
         agent.listAgents({}, { signal: controller.signal }),
       ).rejects.toBeInstanceOf(PeersError);
+      await agent.close();
+    } finally {
+      await client.close();
+      await broker.close();
+    }
+  });
+
+  it("maps the listing's sender field", async () => {
+    const broker = await FakeBroker.start();
+    broker.handlers.listAgents = () => ({
+      selfAddress: "me@host",
+      selfUniqueAddress: "me [1]@fp",
+      selfSenderField: "me@host#0123456789ab",
+      agents: [],
+    });
+    const client = new Client({ socketPath: broker.socketPath });
+    try {
+      const { agent } = await startAgent(broker, client);
+      expect((await agent.listAgents()).selfSender).toBe("me@host#0123456789ab");
       await agent.close();
     } finally {
       await client.close();
