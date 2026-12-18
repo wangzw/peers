@@ -777,6 +777,20 @@ describe("the file-transfer engine", () => {
     await a.engine.sendFile(UNIQUE_B, await sourceFile(work, "busy.txt", "abc"));
     await waitFor(() => a.events.some((event) => event.kind === "declined"), "the busy decline");
     expect(a.events.find((event) => event.kind === "declined")?.transfer.reason).toBe("busy");
+    expect(a.events.some((event) => event.kind === "offer_sent")).toBe(false);
+  });
+
+  it("ends an offer as expired without offer_sent when the Broker definitely refuses it", async () => {
+    const { broker, work, a } = await setup();
+    broker.fault = (file) =>
+      file?.kind.case === "offer"
+        ? ErrorStatus(ErrorCode.INVALID_ARGUMENT, "refused")
+        : undefined;
+    await a.engine.sendFile(UNIQUE_B, await sourceFile(work, "refused.txt", "abc"));
+    await waitFor(() => a.events.some((event) => event.kind === "expired"), "the definite refusal");
+    expect(a.events.map((event) => event.kind)).toEqual(["expired"]);
+    expect(a.events[0]?.transfer.reason).toBe("expired");
+    expect(a.engine.transfers().outgoing[0]?.state).toBe("expired");
   });
 
   it("ends an outgoing transfer failed with connection_lost on a definite refusal", async () => {
@@ -1398,7 +1412,7 @@ describe("the engine's failures, lifetimes and ordering", () => {
     expect(await partFiles(receiveDirOf(b))).toEqual([]);
   });
 
-  it("stops the offer send once an answer arrives and never emits offer_sent", async () => {
+  it("reports offer_sent first and stops the offer send once an answer arrives", async () => {
     const { broker, work, a } = await setup();
     const b = broker.byAddress.get(UNIQUE_B)!;
     const base = broker.fake.handlers.send!;
@@ -1416,10 +1430,142 @@ describe("the engine's failures, lifetimes and ordering", () => {
     await a.engine.sendFile(UNIQUE_B, await sourceFile(work, "race.txt", "abc"));
     await waitFor(() => a.events.some((event) => event.kind === "accepted"), "the accept");
     await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(a.events.map((event) => event.kind)).toEqual(["accepted"]);
+    expect(a.events.map((event) => event.kind)).toEqual(["offer_sent", "accepted"]);
     expect(["accepted", "transferring"]).toContain(
       a.engine.transfers().outgoing[0]?.state,
     );
+  });
+
+  it("reports offer_sent before a decline that arrives during the first offer send", async () => {
+    const { broker, work, a } = await setup();
+    broker.fake.handlers.send = async (request) => {
+      if (request.file?.kind.case === "offer") {
+        await broker.deliver(
+          a,
+          declineMessage(request.file.offerId, "declined"),
+          UNIQUE_B,
+          true,
+        );
+        return {};
+      }
+      return {};
+    };
+    await a.engine.sendFile(UNIQUE_B, await sourceFile(work, "decline-race.txt", "abc"));
+    await waitFor(() => a.events.some((event) => event.kind === "declined"), "the decline");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(a.events.map((event) => event.kind)).toEqual(["offer_sent", "declined"]);
+    expect(a.engine.transfers().outgoing[0]?.state).toBe("declined");
+  });
+
+  it("reports offer_sent once when an accept arrives during the offer's resend", async () => {
+    const { broker, work, a } = await setup();
+    const base = broker.fake.handlers.send!;
+    let attempts = 0;
+    broker.fake.handlers.send = async (request) => {
+      if (request.file?.kind.case === "offer") {
+        attempts += 1;
+        if (attempts === 1) {
+          throw ErrorStatus(ErrorCode.DELIVERY_UNKNOWN, "unknown");
+        }
+        broker.dropKind = "content";
+        await broker.deliver(
+          a,
+          acceptMessage(request.file.offerId, randomBytes(32)),
+          UNIQUE_B,
+          true,
+        );
+        return {};
+      }
+      return base!(request);
+    };
+    await a.engine.sendFile(UNIQUE_B, await sourceFile(work, "accept-race.txt", "abc"));
+    await waitFor(() => a.events.some((event) => event.kind === "accepted"), "the accept");
+    await waitFor(() => attempts >= 2, "the resend");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(a.events.map((event) => event.kind)).toEqual(["offer_sent", "accepted"]);
+    expect(a.events.filter((event) => event.kind === "offer_sent")).toHaveLength(1);
+    expect(["accepted", "transferring"]).toContain(
+      a.engine.transfers().outgoing[0]?.state,
+    );
+  });
+
+  it("reports offer_sent before expiring when every offer send fails peer_unreachable", async () => {
+    const { broker, work, a } = await setup();
+    setPerAgentPolicies(
+      broker,
+      testPolicy({ offerLifetimeMs: 500 }),
+      testPolicy(),
+    );
+    broker.fault = (file) =>
+      file?.kind.case === "offer"
+        ? ErrorStatus(ErrorCode.PEER_UNREACHABLE, "unreachable")
+        : undefined;
+    await a.engine.sendFile(UNIQUE_B, await sourceFile(work, "unreachable.txt", "abc"));
+    await waitFor(() => a.events.some((event) => event.kind === "expired"), "the expiry");
+    expect(a.events.map((event) => event.kind)).toEqual(["offer_sent", "expired"]);
+    expect(a.engine.transfers().outgoing[0]?.state).toBe("expired");
+  });
+
+  it("resends an offer after waits of 1, 2 and 4 seconds", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const work = await mkdtemp(join(tmpdir(), "peers-transfer-resend-"));
+    cleanups.push(() => rm(work, { recursive: true, force: true }));
+    const sentAt: number[] = [];
+    const events: FileEventKind[] = [];
+    const local = {
+      getFilePolicy: async () => testPolicy(),
+      send: async (request: { file?: FileMessage }) => {
+        if (request.file?.kind.case === "offer") {
+          sentAt.push(Date.now());
+          throw ErrorStatus(ErrorCode.PEER_UNREACHABLE, "unreachable");
+        }
+        return {};
+      },
+    } as unknown as LocalClient;
+    const engine = new Engine(
+      {
+        local: () => local,
+        agentId: () => "agent-a",
+        logger: silent,
+        workDir: work,
+        signal: new AbortController().signal,
+        fileEvent: (kind) => events.push(kind),
+        securityEvent: () => Promise.resolve(),
+      },
+      { now: () => Date.now() },
+    );
+    try {
+      await engine.sendFile(UNIQUE_B, await sourceFile(work, "resend.txt", "abc"));
+      await flushUntil(
+        () => sentAt.length === 1 && events.includes("offer_sent"),
+        "the first offer send",
+      );
+      const first = sentAt[0]!;
+      expect(events).toEqual(["offer_sent"]);
+
+      await vi.advanceTimersByTimeAsync(999);
+      await settle();
+      expect(sentAt).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await flushUntil(() => sentAt.length === 2, "the first resend");
+
+      await vi.advanceTimersByTimeAsync(1999);
+      await settle();
+      expect(sentAt).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(1);
+      await flushUntil(() => sentAt.length === 3, "the second resend");
+
+      await vi.advanceTimersByTimeAsync(3999);
+      await settle();
+      expect(sentAt).toHaveLength(3);
+      await vi.advanceTimersByTimeAsync(1);
+      await flushUntil(() => sentAt.length === 4, "the third resend");
+
+      expect(sentAt).toEqual([first, first + 1000, first + 3000, first + 7000]);
+    } finally {
+      vi.useRealTimers();
+      await engine.close().catch(() => undefined);
+    }
   });
 
   it("ends content whose send is refused as failed, closes the source and tells the receiver", async () => {

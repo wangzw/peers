@@ -207,6 +207,7 @@ interface Record {
   expiresText: string;
   receiveDir: string;
   contentSent: boolean;
+  offerSent: boolean;
   deciding?: boolean;
   messageId: string;
   source?: Source;
@@ -326,6 +327,7 @@ export class Engine {
       expiresText: "",
       receiveDir: "",
       contentSent: false,
+      offerSent: false,
       messageId: "",
       source,
       seq: 0,
@@ -804,6 +806,7 @@ export class Engine {
       expiresText: expiryText(lifetime, this.now()),
       receiveDir,
       contentSent: false,
+      offerSent: false,
       messageId: "",
       offer,
       seq: 0,
@@ -827,6 +830,7 @@ export class Engine {
     if (record === undefined || record.incoming || record.state !== "offered") {
       return undefined;
     }
+    this.reportOfferSent(record);
     const accept = message.kind.value;
     record.token = new Uint8Array(accept.token);
     // The accept delivery names the receiving agent by its unique address
@@ -935,6 +939,7 @@ export class Engine {
     if (!checkReply(message)) {
       return undefined;
     }
+    this.reportOfferSent(record);
     const decline = message.kind.value;
     this.finishRecord(record);
     record.state = "declined";
@@ -1065,6 +1070,14 @@ export class Engine {
 
   // -- transitions --------------------------------------------------------
 
+  private reportOfferSent(record: Record): void {
+    if (record.offerSent) {
+      return;
+    }
+    record.offerSent = true;
+    this.emit("offer_sent", record);
+  }
+
   private async hashAndSend(record: Record, policy: Policy): Promise<void> {
     const source = record.source;
     if (source === undefined) {
@@ -1108,22 +1121,31 @@ export class Engine {
     // The offer is recorded as offered before it is sent, so an accept that
     // arrives before the send returns finds it.
     record.state = "offered";
-    const delivered = await this.deliver(
-      record,
-      message,
-      record.messageId,
-      "offer",
-      this.now() + policy.offerLifetime,
-    );
-    if (!delivered || record.state !== "offered") {
-      return;
-    }
-    this.emit("offer_sent", record);
+    const deadline = this.now() + policy.offerLifetime;
     this.startTimer(policy.offerLifetime, () => {
       if (record.state === "offered") {
         void this.expire(record, true);
       }
     });
+    const error = await this.attempt(record, message, record.messageId);
+    if (record.state !== "offered") {
+      return;
+    }
+    if (error !== undefined && !retryable(error)) {
+      await this.definite(record, error, "offer");
+      return;
+    }
+    if (this.closedOrClosing()) {
+      return;
+    }
+    this.reportOfferSent(record);
+    if (error !== undefined) {
+      this.spawn(() =>
+        this.deliver(record, message, record.messageId, "offer", deadline, true).then(
+          () => undefined,
+        ),
+      );
+    }
   }
 
   private async attempt(
@@ -1174,6 +1196,7 @@ export class Engine {
         } catch {
           return false;
         }
+        wait = Math.min(wait * 2, RESEND_CAP_MS);
       }
       const error = await this.attempt(record, message, messageId);
       if (error === undefined) {
@@ -2066,6 +2089,7 @@ export class Engine {
       expiresText: "",
       receiveDir: "",
       contentSent: false,
+      offerSent: false,
       messageId: "",
       offer,
       seq: 0,
