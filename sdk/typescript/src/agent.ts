@@ -94,6 +94,8 @@ export interface State {
   address: string;
   /** The agent's unique address, replaced by each agent_changed that carries one. */
   uniqueAddress: string;
+  /** The sender field recipients see as this agent's sender, from registration_complete and each agent_changed that carries one. */
+  senderField: string;
   /** The Broker's automatic-join setting from registration_complete. */
   autoJoin: boolean;
 }
@@ -243,6 +245,8 @@ export interface AgentInfo {
 export interface AgentList {
   self: string;
   selfUnique: string;
+  /** The sender field recipients see as this agent's sender. */
+  selfSender: string;
   agents: AgentInfo[];
 }
 
@@ -590,6 +594,7 @@ export class Agent {
     return {
       self: response.selfAddress,
       selfUnique: response.selfUniqueAddress,
+      selfSender: response.selfSenderField,
       agents: response.agents.map((entry) => ({
         address: entry.address,
         uniqueAddress: entry.uniqueAddress,
@@ -1079,6 +1084,7 @@ export class Agent {
       agentId: event.agentId,
       address: event.agentAddress,
       uniqueAddress: event.agentUniqueAddress,
+      senderField: event.agentSenderField,
       autoJoin: event.autoJoin,
     });
 
@@ -1115,6 +1121,8 @@ export class Agent {
       ...this.currentState,
       address: event.agentAddress,
       uniqueAddress: unique === "" ? this.currentState.uniqueAddress : unique,
+      senderField:
+        event.agentSenderField === "" ? this.currentState.senderField : event.agentSenderField,
     });
   }
 
@@ -1554,7 +1562,7 @@ class FrameWriter {
 }
 
 function emptyState(phase: Phase): State {
-  return { phase, agentId: "", address: "", uniqueAddress: "", autoJoin: false };
+  return { phase, agentId: "", address: "", uniqueAddress: "", senderField: "", autoJoin: false };
 }
 
 function stateEqual(left: State, right: State): boolean {
@@ -1563,6 +1571,7 @@ function stateEqual(left: State, right: State): boolean {
     left.agentId === right.agentId &&
     left.address === right.address &&
     left.uniqueAddress === right.uniqueAddress &&
+    left.senderField === right.senderField &&
     left.autoJoin === right.autoJoin &&
     errorEqual(left.err, right.err)
   );
