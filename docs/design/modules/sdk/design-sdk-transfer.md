@@ -435,7 +435,7 @@ When an engine first opens a receiving directory, and before each quota scan of 
 
 ## Error and Failure Semantics
 
-A transfer that one side ends is ended on the other by a result over the link, with its reason; who may send which reason is fixed by [broker](../design-broker.md), which drops a message from the wrong side.
+A transfer that one side ends is ended on the other by a result over the link, with its reason; who may send which reason is fixed by [broker](../design-broker.md), which drops a message from the wrong side. Every engine removes the receiving part file before it reports the transfer's terminal state.
 
 | Reason | Ends in | Raised by | Security warning |
 |---|---|---|---|

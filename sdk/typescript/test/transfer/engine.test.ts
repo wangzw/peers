@@ -33,6 +33,7 @@ import {
   type TransferUp,
 } from "../../src/gen/pkg/peers/localpb/local_pb.js";
 import type { LocalClient } from "../../src/localclient/connector.js";
+import { nativeDirectFunctions } from "../../src/native.js";
 import { Engine, type EngineOptions } from "../../src/transfer/engine.js";
 import type { Part } from "../../src/transfer/part.js";
 import { BLOCK_SIZE, marshalRecord, unmarshalRecord } from "../../src/transfer/records.js";
@@ -123,6 +124,7 @@ interface AgentSpec {
   hasFileHandler?: boolean;
   engineOptions?: EngineOptions;
   logger?: Logger;
+  onEvent?: (kind: FileEventKind) => void;
 }
 
 /** A fake Broker that routes file messages between the engines under test. */
@@ -199,7 +201,10 @@ class FileBroker {
         logger: spec.logger ?? silent,
         workDir: spec.workDir,
         signal: aborter.signal,
-        fileEvent: (kind, transfer, notice) => events.push({ kind, transfer, notice }),
+        fileEvent: (kind, transfer, notice) => {
+          events.push({ kind, transfer, notice });
+          spec.onEvent?.(kind);
+        },
         securityEvent: (kind, detail, offerId) => {
           security.push({ kind, detail, offerId });
           this.securityEvents.push({ kind, detail, offerId });
@@ -429,7 +434,10 @@ interface Scene {
   b: Harness;
 }
 
-async function setup(policy: FilePolicy = testPolicy()): Promise<Scene> {
+async function setup(
+  policy: FilePolicy = testPolicy(),
+  options: { onEvent?: (kind: FileEventKind) => void } = {},
+): Promise<Scene> {
   const work = await mkdtemp(join(tmpdir(), "peers-transfer-"));
   const broker = await FileBroker.start(policy);
   cleanups.push(async () => {
@@ -437,7 +445,12 @@ async function setup(policy: FilePolicy = testPolicy()): Promise<Scene> {
     await rm(work, { recursive: true, force: true });
   });
   const a = broker.register({ agentId: "agent-a", uniqueAddress: UNIQUE_A, workDir: work });
-  const b = broker.register({ agentId: "agent-b", uniqueAddress: UNIQUE_B, workDir: work });
+  const b = broker.register({
+    agentId: "agent-b",
+    uniqueAddress: UNIQUE_B,
+    workDir: work,
+    onEvent: options.onEvent,
+  });
   return { broker, work, a, b };
 }
 
@@ -1323,6 +1336,33 @@ async function partFiles(dir: string): Promise<string[]> {
   }
 }
 
+function partFilesSync(dir: string): string[] {
+  try {
+    return readdirSync(dir).filter((name) => name.startsWith(".peers-part-"));
+  } catch {
+    return [];
+  }
+}
+
+function waitingTransferHandler(): TransferHandler {
+  return (_requests, context) => ({
+    [Symbol.asyncIterator]: () => ({
+      next: () =>
+        new Promise<IteratorResult<TransferDown>>((resolve) => {
+          if (context.signal.aborted) {
+            resolve({ value: undefined, done: true });
+            return;
+          }
+          context.signal.addEventListener(
+            "abort",
+            () => resolve({ value: undefined, done: true }),
+            { once: true },
+          );
+        }),
+    }),
+  });
+}
+
 function receiveDirOf(harness: Harness): string {
   return join(harness.workDir, ".peers-received");
 }
@@ -1561,6 +1601,59 @@ describe("the engine's failures, lifetimes and ordering", () => {
           }),
       "the expired result",
     );
+  });
+
+  it("removes a direct-copy receiver's part file before reporting cancelled", { timeout: 20_000 }, async () => {
+    expect(nativeDirectFunctions).toBeDefined();
+    let receiveDir = "";
+    let partsAtCancelled: string[] | undefined;
+    const { broker, b } = await setup(testPolicy(), {
+      onEvent: (kind) => {
+        if (kind === "cancelled") {
+          partsAtCancelled = partFilesSync(receiveDir);
+        }
+      },
+    });
+    receiveDir = receiveDirOf(b);
+    broker.fake.handlers.transfer = waitingTransferHandler();
+    const offer = offerMessage({
+      offerId: "a0000000-0000-4000-8000-00000000000e",
+      size: 750_001,
+      delivery: "channel",
+    });
+    await broker.deliver(b, offer, UNIQUE_A, true);
+    await b.engine.acceptFile(offer.offerId);
+    expect(await partFiles(receiveDir)).toHaveLength(1);
+    await b.engine.cancelTransfer(offer.offerId);
+    expect(b.events.some((event) => event.kind === "cancelled")).toBe(true);
+    expect(partsAtCancelled).toEqual([]);
+    expect(await partFiles(receiveDir)).toEqual([]);
+  });
+
+  it("removes a direct-copy receiver's part file before reporting expired", { timeout: 20_000 }, async () => {
+    expect(nativeDirectFunctions).toBeDefined();
+    let receiveDir = "";
+    let partsAtExpired: string[] | undefined;
+    const { broker, b } = await setup(testPolicy({ resumeWindowMs: 100 }), {
+      onEvent: (kind) => {
+        if (kind === "expired") {
+          partsAtExpired = partFilesSync(receiveDir);
+        }
+      },
+    });
+    receiveDir = receiveDirOf(b);
+    broker.fake.handlers.transfer = waitingTransferHandler();
+    const offer = offerMessage({
+      offerId: "a0000000-0000-4000-8000-00000000000f",
+      size: 750_001,
+      delivery: "channel",
+    });
+    await broker.deliver(b, offer, UNIQUE_A, true);
+    await b.engine.acceptFile(offer.offerId);
+    expect(await partFiles(receiveDir)).toHaveLength(1);
+    await waitFor(() => b.events.some((event) => event.kind === "expired"), "the direct-copy expiry");
+    expect(partsAtExpired).toEqual([]);
+    expect(await partFiles(receiveDir)).toEqual([]);
   });
 
   it("sends a cancelled result when it closes an accepted transfer", async () => {

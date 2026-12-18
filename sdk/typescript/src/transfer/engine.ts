@@ -554,6 +554,7 @@ export class Engine {
     this.stopChannelLife(record);
     record.state = "cancelled";
     record.reason = "cancelled";
+    this.abortParts(record);
     this.emit("cancelled", record);
     direct.abort.abort();
     try {
@@ -1331,6 +1332,7 @@ export class Engine {
       this.stopChannelLife(record);
       record.state = "expired";
       record.reason = "expired";
+      this.abortParts(record);
       this.emit("expired", record);
       direct.abort.abort();
       try {
