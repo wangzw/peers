@@ -57,7 +57,7 @@ A program has no working directory, so the SDK joins no default topic. An agent'
 
 ## Send and topics
 
-`send` sends text to one agent address. `send_topic` sends to every agent visible to the sender in a topic, one send per recipient, and returns one `SendResult` per recipient, whose `to` is that recipient's unique address. `join` and `leave` change the agent's topics and return the membership after the change, and `join_if` joins only when a condition you pass returns true. `list_agents` lists the agents visible to this one, narrowed by its `topic`, `broker` and `name` arguments, and `list_topics` lists the joined and public topics.
+`send` sends text to one agent address. `send_topic` sends to every agent visible to the sender in a topic, one send per recipient, and returns one `SendResult` per recipient, whose `to` is that recipient's unique address. `join` and `leave` change the agent's topics and return the membership after the change, and `join_if` joins only when a condition you pass returns true. `list_agents` lists the agents visible to this one, narrowed by its `topic`, `broker` and `name` arguments, and `list_topics` lists the joined and public topics. The result carries the agent's own sender field in `self_sender` next to the unique address `self_unique`, and `agent.state.sender_field` carries the same value: the string a recipient on this Broker receives as the sender of the agent's messages. A recipient on a paired Broker sees the same string as long as that peer holds this Broker's current alias and agrees on whether the name needs a disambiguator. Both update when the agent is renamed or the Broker's alias changes, and both are empty against a Broker older than this release.
 
 ```python
 from peers import Agent

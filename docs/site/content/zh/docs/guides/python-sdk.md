@@ -57,7 +57,7 @@ async def start(program_name: str) -> None:
 
 ## 发送与 topic
 
-`send` 把文本发给一个 Agent 地址。`send_topic` 发给 topic 里对发送方可见的每个 Agent，每个收件人一次发送，并为每个收件人返回一个 `SendResult`，其 `to` 是该收件人的唯一地址。`join` 和 `leave` 改变 Agent 的 topic，并返回改变后的成员关系；`join_if` 只在你传入的条件为真时加入。`list_agents` 用 `topic`、`broker` 和 `name` 参数缩小范围，列出对这个 Agent 可见的 Agent；`list_topics` 列出已加入的 topic 和公开 topic。
+`send` 把文本发给一个 Agent 地址。`send_topic` 发给 topic 里对发送方可见的每个 Agent，每个收件人一次发送，并为每个收件人返回一个 `SendResult`，其 `to` 是该收件人的唯一地址。`join` 和 `leave` 改变 Agent 的 topic，并返回改变后的成员关系；`join_if` 只在你传入的条件为真时加入。`list_agents` 用 `topic`、`broker` 和 `name` 参数缩小范围，列出对这个 Agent 可见的 Agent；`list_topics` 列出已加入的 topic 和公开 topic。结果的 `self_sender` 是这个 Agent 自己的发送方字段，与唯一地址 `self_unique` 并列；`agent.state.sender_field` 给出同一个值：本 Broker 上的收件人收到这个 Agent 发来的消息时，看到的发送方就是这串字符。已配对的 Broker 上的收件人看到的也是这串字符，只要该对端持有本 Broker 当前的别名，并且对名字是否需要消歧标识的判断一致。Agent 改名或 Broker 的别名变化时，两者都会更新；对早于这个版本的 Broker，两者都为空。
 
 ```python
 from peers import Agent
