@@ -154,6 +154,163 @@ func TestMatchBrokers(t *testing.T) {
 	})
 }
 
+func mustBrokerRef(t *testing.T, s string) BrokerRef {
+	t.Helper()
+	ref, ok := ParseBrokerRef(s)
+	if !ok {
+		t.Fatalf("ParseBrokerRef(%q) failed", s)
+	}
+	return ref
+}
+
+// TestBrokerRefMatches checks per-Broker matching by alias, fingerprint prefix
+// and both.
+func TestBrokerRefMatches(t *testing.T) {
+	fpA := mustFP(t, "abcdef12"+strings.Repeat("11", 28))
+	fpOther := mustFP(t, strings.Repeat("22", 32))
+	fullA := fpA.String()
+	fullUpper := strings.ToUpper(fullA)
+	fpWithSuffix := mustFP(t, "00112233abcdef12"+strings.Repeat("44", 24))
+
+	cases := []struct {
+		name     string
+		ref      BrokerRef
+		alias    string
+		fp       [32]byte
+		byAlias  bool
+		byPrefix bool
+	}{
+		{
+			name:    "alias equality",
+			ref:     mustBrokerRef(t, "hostB"),
+			alias:   "hostB",
+			fp:      fpA,
+			byAlias: true,
+		},
+		{
+			name:  "alias is case-sensitive",
+			ref:   mustBrokerRef(t, "hostB"),
+			alias: "hostb",
+			fp:    fpA,
+		},
+		{
+			name:  "uppercase alias reference does not match lowercase alias",
+			ref:   mustBrokerRef(t, "HOSTB"),
+			alias: "hostb",
+			fp:    fpA,
+		},
+		{
+			name:  "different alias",
+			ref:   mustBrokerRef(t, "hostB"),
+			alias: "hostC",
+			fp:    fpA,
+		},
+		{
+			name:     "8-digit lowercase prefix",
+			ref:      mustBrokerRef(t, "abcdef12"),
+			alias:    "hostC",
+			fp:       fpA,
+			byPrefix: true,
+		},
+		{
+			name:     "8-digit uppercase prefix",
+			ref:      mustBrokerRef(t, "ABCDEF12"),
+			alias:    "hostC",
+			fp:       fpA,
+			byPrefix: true,
+		},
+		{
+			name:     "64-digit lowercase prefix",
+			ref:      mustBrokerRef(t, fullA),
+			alias:    "hostC",
+			fp:       fpA,
+			byPrefix: true,
+		},
+		{
+			name:     "64-digit uppercase prefix",
+			ref:      mustBrokerRef(t, fullUpper),
+			alias:    "hostC",
+			fp:       fpA,
+			byPrefix: true,
+		},
+		{
+			name:  "different prefix",
+			ref:   mustBrokerRef(t, "abcdef13"),
+			alias: "hostC",
+			fp:    fpA,
+		},
+		{
+			name:  "suffix is not a prefix",
+			ref:   mustBrokerRef(t, "abcdef12"),
+			alias: "hostC",
+			fp:    fpWithSuffix,
+		},
+		{
+			name:  "7 hex digits match no prefix",
+			ref:   mustBrokerRef(t, "abcdef1"),
+			alias: "hostC",
+			fp:    fpA,
+		},
+		{
+			name:    "both alias and prefix by alias",
+			ref:     mustBrokerRef(t, "abcdef12"),
+			alias:   "abcdef12",
+			fp:      fpOther,
+			byAlias: true,
+		},
+		{
+			name:     "both alias and prefix by prefix",
+			ref:      mustBrokerRef(t, "abcdef12"),
+			alias:    "hostC",
+			fp:       fpA,
+			byPrefix: true,
+		},
+		{
+			name:     "both alias and prefix by both",
+			ref:      mustBrokerRef(t, "abcdef12"),
+			alias:    "abcdef12",
+			fp:       fpA,
+			byAlias:  true,
+			byPrefix: true,
+		},
+		{
+			name:    "uppercase alias and prefix by alias",
+			ref:     mustBrokerRef(t, "ABCDEF12"),
+			alias:   "ABCDEF12",
+			fp:      fpOther,
+			byAlias: true,
+		},
+		{
+			name:     "uppercase alias and prefix by prefix",
+			ref:      mustBrokerRef(t, "ABCDEF12"),
+			alias:    "hostC",
+			fp:       fpA,
+			byPrefix: true,
+		},
+		{
+			name:     "fingerprint-only ref never matches by alias",
+			ref:      mustBrokerRef(t, fullA),
+			alias:    fullA,
+			fp:       fpA,
+			byPrefix: true,
+		},
+		{
+			name:  "fingerprint-only ref with no prefix match",
+			ref:   mustBrokerRef(t, fullA),
+			alias: fullA,
+			fp:    fpOther,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			byAlias, byPrefix := tc.ref.Matches(tc.alias, tc.fp)
+			if byAlias != tc.byAlias || byPrefix != tc.byPrefix {
+				t.Errorf("Matches(%q, %x) = (%v, %v), want (%v, %v)", tc.alias, tc.fp, byAlias, byPrefix, tc.byAlias, tc.byPrefix)
+			}
+		})
+	}
+}
+
 // TestBrokerLabel checks the form every error that lists several Brokers uses.
 func TestBrokerLabel(t *testing.T) {
 	fp := mustFP(t, "6e604bee"+strings.Repeat("11", 28))
