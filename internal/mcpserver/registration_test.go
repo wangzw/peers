@@ -2247,6 +2247,44 @@ func TestOnDemandBorrowWithoutCallCloses(t *testing.T) {
 	}
 }
 
+// TestOnDemandClientReconnectsAfterRelease checks that a call whose client was
+// handed the on-demand connection before a release reconnects instead of
+// failing on the closed connection.
+func TestOnDemandClientReconnectsAfterRelease(t *testing.T) {
+	sock := peerstest.SocketPath(t)
+	var calls atomic.Int64
+	peerstest.Start(t, sock, peerstest.Handlers{
+		GetConfig: func(context.Context, *localpb.GetConfigRequest) (*localpb.GetConfigResponse, error) {
+			calls.Add(1)
+			return &localpb.GetConfigResponse{}, nil
+		},
+	})
+	connector := localclient.NewConnectorWith(localclient.ConnectorOptions{
+		Target: &localclient.Target{Path: sock, Kind: localclient.KindUser},
+	})
+	o := &onDemandConn{connector: connector}
+	defer o.close()
+
+	client, err := o.client(context.Background())
+	if err != nil {
+		t.Fatalf("opening the on-demand connection: %v", err)
+	}
+	o.release()
+	o.mu.Lock()
+	closed := o.conn == nil
+	o.mu.Unlock()
+	if !closed {
+		t.Fatal("the on-demand connection is still open after release")
+	}
+
+	if _, err := client.GetConfig(context.Background(), &localpb.GetConfigRequest{}); err != nil {
+		t.Fatalf("GetConfig after release: %v", err)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("the Broker received %d GetConfig calls, want 1", got)
+	}
+}
+
 // TestOnDemandConnectHonorsALaterCallersDeadline checks that a Connect waiting
 // for Hello does not make a later caller wait past its own deadline.
 func TestOnDemandConnectHonorsALaterCallersDeadline(t *testing.T) {

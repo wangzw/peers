@@ -872,16 +872,26 @@ type onDemandConn struct {
 	shutdown   bool
 }
 
-// errOnDemandClosed reports a request that outlived the connection it was
-// given: the connection was released after the borrow and before the call.
-var errOnDemandClosed = status.Error(codes.Unavailable, "the on-demand Broker connection was closed")
-
 // client returns the connection, dialing it outside the lock. A caller that
 // finds another caller dialing waits on that dial or on its own context, so a
 // Connect still waiting for Hello cannot hold a later caller past its deadline.
 // A call takes its borrow in begin, so a connection borrowed and never called
 // does not keep release from closing it.
 func (o *onDemandConn) client(ctx context.Context) (localpb.LocalClient, error) {
+	conn, err := o.acquire(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	return &onDemandClient{LocalClient: conn.Client, o: o, conn: conn}, nil
+}
+
+// acquire returns the on-demand connection, dialing it outside the lock when
+// none is open, and with borrow set takes the borrow under the lock that
+// returns the connection. A non-borrowing caller clears a pending release so a
+// later begin can borrow the connection before it closes. A caller that finds
+// another caller dialing waits on that dial or on its own context, so a Connect
+// still waiting for Hello cannot hold a later caller past its deadline.
+func (o *onDemandConn) acquire(ctx context.Context, borrow bool) (*localclient.Conn, error) {
 	for {
 		o.mu.Lock()
 		if o.shutdown {
@@ -890,9 +900,13 @@ func (o *onDemandConn) client(ctx context.Context) (localpb.LocalClient, error) 
 		}
 		if o.conn != nil {
 			conn := o.conn
-			o.closing = false
+			if borrow {
+				o.inflight++
+			} else {
+				o.closing = false
+			}
 			o.mu.Unlock()
-			return &onDemandClient{LocalClient: conn.Client, o: o, conn: conn}, nil
+			return conn, nil
 		}
 		if dialing := o.connecting; dialing != nil {
 			o.mu.Unlock()
@@ -922,8 +936,11 @@ func (o *onDemandConn) client(ctx context.Context) (localpb.LocalClient, error) 
 			return nil, errors.New("the MCP server is stopping")
 		}
 		o.conn = conn
+		if borrow {
+			o.inflight++
+		}
 		o.mu.Unlock()
-		return &onDemandClient{LocalClient: conn.Client, o: o, conn: conn}, nil
+		return conn, nil
 	}
 }
 
@@ -966,14 +983,23 @@ type onDemandClient struct {
 	conn *localclient.Conn
 }
 
-func (c *onDemandClient) begin() bool {
+// begin borrows the on-demand connection for the call. When the connection the
+// client was handed has since been released and closed, begin borrows the
+// current connection instead, dialing one when none is open; it fails only when
+// that dial fails.
+func (c *onDemandClient) begin(ctx context.Context) (localpb.LocalClient, error) {
 	c.o.mu.Lock()
-	defer c.o.mu.Unlock()
-	if c.o.conn != c.conn {
-		return false
+	if c.o.conn == c.conn {
+		c.o.inflight++
+		c.o.mu.Unlock()
+		return c.LocalClient, nil
 	}
-	c.o.inflight++
-	return true
+	c.o.mu.Unlock()
+	conn, err := c.o.acquire(ctx, true)
+	if err != nil {
+		return nil, err
+	}
+	return conn.Client, nil
 }
 
 func (c *onDemandClient) end() {
@@ -984,59 +1010,66 @@ func (c *onDemandClient) end() {
 }
 
 func (c *onDemandClient) GetConfig(ctx context.Context, in *localpb.GetConfigRequest, opts ...grpc.CallOption) (*localpb.GetConfigResponse, error) {
-	if !c.begin() {
-		return nil, errOnDemandClosed
+	client, err := c.begin(ctx)
+	if err != nil {
+		return nil, err
 	}
 	defer c.end()
-	return c.LocalClient.GetConfig(ctx, in, opts...)
+	return client.GetConfig(ctx, in, opts...)
 }
 
 func (c *onDemandClient) SetConfig(ctx context.Context, in *localpb.SetConfigRequest, opts ...grpc.CallOption) (*localpb.SetConfigResponse, error) {
-	if !c.begin() {
-		return nil, errOnDemandClosed
+	client, err := c.begin(ctx)
+	if err != nil {
+		return nil, err
 	}
 	defer c.end()
-	return c.LocalClient.SetConfig(ctx, in, opts...)
+	return client.SetConfig(ctx, in, opts...)
 }
 
 func (c *onDemandClient) ListBrokers(ctx context.Context, in *localpb.ListBrokersRequest, opts ...grpc.CallOption) (*localpb.ListBrokersResponse, error) {
-	if !c.begin() {
-		return nil, errOnDemandClosed
+	client, err := c.begin(ctx)
+	if err != nil {
+		return nil, err
 	}
 	defer c.end()
-	return c.LocalClient.ListBrokers(ctx, in, opts...)
+	return client.ListBrokers(ctx, in, opts...)
 }
 
 func (c *onDemandClient) Connect(ctx context.Context, in *localpb.ConnectRequest, opts ...grpc.CallOption) (*localpb.ConnectResponse, error) {
-	if !c.begin() {
-		return nil, errOnDemandClosed
+	client, err := c.begin(ctx)
+	if err != nil {
+		return nil, err
 	}
 	defer c.end()
-	return c.LocalClient.Connect(ctx, in, opts...)
+	return client.Connect(ctx, in, opts...)
 }
 
 func (c *onDemandClient) Disconnect(ctx context.Context, in *localpb.DisconnectRequest, opts ...grpc.CallOption) (*localpb.DisconnectResponse, error) {
-	if !c.begin() {
-		return nil, errOnDemandClosed
+	client, err := c.begin(ctx)
+	if err != nil {
+		return nil, err
 	}
 	defer c.end()
-	return c.LocalClient.Disconnect(ctx, in, opts...)
+	return client.Disconnect(ctx, in, opts...)
 }
 
 func (c *onDemandClient) CreatePairingKey(ctx context.Context, in *localpb.CreatePairingKeyRequest, opts ...grpc.CallOption) (*localpb.CreatePairingKeyResponse, error) {
-	if !c.begin() {
-		return nil, errOnDemandClosed
+	client, err := c.begin(ctx)
+	if err != nil {
+		return nil, err
 	}
 	defer c.end()
-	return c.LocalClient.CreatePairingKey(ctx, in, opts...)
+	return client.CreatePairingKey(ctx, in, opts...)
 }
 
 func (c *onDemandClient) UpdateStatus(ctx context.Context, in *localpb.UpdateStatusRequest, opts ...grpc.CallOption) (*localpb.UpdateStatusResponse, error) {
-	if !c.begin() {
-		return nil, errOnDemandClosed
+	client, err := c.begin(ctx)
+	if err != nil {
+		return nil, err
 	}
 	defer c.end()
-	return c.LocalClient.UpdateStatus(ctx, in, opts...)
+	return client.UpdateStatus(ctx, in, opts...)
 }
 
 // peersStatus converts a wire status to the SDK's status.
