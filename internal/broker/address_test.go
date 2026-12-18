@@ -4,6 +4,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
+	"math/rand"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -665,6 +667,282 @@ func TestFormatSenderRejects(t *testing.T) {
 				t.Errorf("FormatSender(%q, %q, %q) = %q, true; want false", c.name, c.ref, c.alias, out)
 			}
 		})
+	}
+}
+
+// TestSenderFieldWithoutRefMatchesFormatSender checks that SenderFieldWithoutRef
+// returns the plain field FormatSender renders with needRef false, including for
+// names NormalizeName changes.
+func TestSenderFieldWithoutRefMatchesFormatSender(t *testing.T) {
+	fp := [32]byte{0xab, 0xcd, 0xef, 0x01, 0x23, 0x45}
+	const ref = "1a2b3c"
+	const prefix = "abcdef012345"
+	cases := []struct {
+		what           string
+		name, alias    string
+		wantNormalized string
+	}{
+		{"plain name", "api-worker", "hostB", "api-worker"},
+		{"uppercase name", "APIWorker", "hostB", "apiworker"},
+		{"inner whitespace", "API Worker", "hostB", "api-worker"},
+		{"surrounding whitespace", "  API Worker  ", "hostB", "api-worker"},
+		{"multiple spaces", "api   worker", "hostB", "api---worker"},
+		{"control character dropped", "API\x00Worker", "hostB", "apiworker"},
+		{"format character dropped", "API" + string(rune(0x200b)) + "Worker", "hostB", "apiworker"},
+		{"49 code points", strings.Repeat("x", 49), "a", strings.Repeat("x", 49)},
+		{"49 two-byte code points", strings.Repeat("é", 49), "a", strings.Repeat("é", 49)},
+		{"32 four-byte code points", strings.Repeat("\U0001F600", 32), "a", strings.Repeat("\U0001F600", 32)},
+		{"name cut to 128 bytes", strings.Repeat("\U0001F600", 33), "a", strings.Repeat("\U0001F600", 32)},
+		{"alias at 24 bytes", "api-worker", strings.Repeat("b", 24), "api-worker"},
+	}
+	for _, c := range cases {
+		t.Run(c.what, func(t *testing.T) {
+			normalized := envelope.NormalizeName(c.name)
+			if normalized != c.wantNormalized {
+				t.Fatalf("NormalizeName(%q) = %q, want %q", c.name, normalized, c.wantNormalized)
+			}
+			out, err := SenderFieldWithoutRef(c.name, c.alias, fp)
+			if err != nil {
+				t.Fatalf("SenderFieldWithoutRef(%q, %q) error = %v", c.name, c.alias, err)
+			}
+			want := normalized + "@" + c.alias + "#" + prefix
+			if out != want {
+				t.Errorf("SenderFieldWithoutRef(%q, %q) = %q, want %q", c.name, c.alias, out, want)
+			}
+			got, ok := FormatSender(normalized, ref, c.alias, false, fp)
+			if !ok {
+				t.Fatalf("FormatSender(%q, alias %q) returned ok=false", normalized, c.alias)
+			}
+			if got != out {
+				t.Errorf("FormatSender(%q, needRef false) = %q, want %q from SenderFieldWithoutRef", normalized, got, out)
+			}
+			parsed, perr := ParseAddress(out)
+			if perr != nil {
+				t.Fatalf("ParseAddress(%q) error = %v", out, perr)
+			}
+			if parsed.Name != normalized || parsed.Ref != "" || parsed.Alias != c.alias || !parsed.Broker.Fingerprint || parsed.Broker.Text != prefix {
+				t.Errorf("ParseAddress(%q) = %+v, want name %q, no ref, alias %q, fingerprint prefix %q", out, parsed, normalized, c.alias, prefix)
+			}
+		})
+	}
+}
+
+// TestSenderFieldWithoutRefRefuses checks each refusal reason and that the first
+// broken rule in the documented order is returned.
+func TestSenderFieldWithoutRefRefuses(t *testing.T) {
+	fp := [32]byte{}
+	cases := []struct {
+		what        string
+		name, alias string
+		want        SenderFieldReason
+	}{
+		{"empty name", "", "hostB", SenderFieldReasonInvalidName},
+		{"whitespace-only name", "   ", "hostB", SenderFieldReasonInvalidName},
+		{"control-only name", "\x00", "hostB", SenderFieldReasonInvalidName},
+		{"name with @", "api@worker", "hostB", SenderFieldReasonInvalidName},
+		{"name with *", "api*worker", "hostB", SenderFieldReasonInvalidName},
+		{"name with no readable character", "<>", "hostB", SenderFieldReasonInvalidName},
+		{"control character in invalid name", "\x1b@x", "hostB", SenderFieldReasonInvalidName},
+		{"invalid name before invalid alias", "api@worker", "bad alias", SenderFieldReasonInvalidName},
+		{"empty alias", "api-worker", "", SenderFieldReasonInvalidAlias},
+		{"alias with space", "api-worker", "bad alias", SenderFieldReasonInvalidAlias},
+		{"alias over 24 bytes", "api-worker", strings.Repeat("a", 25), SenderFieldReasonInvalidAlias},
+		{"alias with punctuation", "api-worker", "host!", SenderFieldReasonInvalidAlias},
+		{"invalid alias before too-long name", strings.Repeat("x", 70), "bad alias", SenderFieldReasonInvalidAlias},
+		{"65 code-point name", strings.Repeat("x", 65), "a", SenderFieldReasonTooLong},
+		{"64 code-point name over the field limit", strings.Repeat("x", 64), "a", SenderFieldReasonTooLong},
+		{"50 code-point name over the field limit", strings.Repeat("x", 50), "a", SenderFieldReasonTooLong},
+		{"two-byte name over the field limit", strings.Repeat("é", 50), "a", SenderFieldReasonTooLong},
+		{"four-byte name over the field limit with the longest alias", strings.Repeat("\U0001F600", 32), strings.Repeat("a", 24), SenderFieldReasonTooLong},
+		{"quote at the 64 code-point name limit", strings.Repeat("a", 63) + `"`, "a", SenderFieldReasonChangedByCleaning},
+		{"65 code-point name with a quote is too long before cleaning", strings.Repeat("a", 64) + `"`, "a", SenderFieldReasonTooLong},
+		{"quote in name", `a"b`, "a", SenderFieldReasonChangedByCleaning},
+		{"angle bracket in name", "a<b", "a", SenderFieldReasonChangedByCleaning},
+		{"closing angle bracket in name", "a>b", "a", SenderFieldReasonChangedByCleaning},
+		{"backslash in name", `a\b`, "a", SenderFieldReasonChangedByCleaning},
+		{"cleaning after normalization", `A"B`, "a", SenderFieldReasonChangedByCleaning},
+	}
+	for _, c := range cases {
+		t.Run(c.what, func(t *testing.T) {
+			out, err := SenderFieldWithoutRef(c.name, c.alias, fp)
+			if err == nil {
+				t.Fatalf("SenderFieldWithoutRef(%q, %q) = %q, nil; want %s", c.name, c.alias, out, c.want)
+			}
+			if out != "" {
+				t.Errorf("SenderFieldWithoutRef(%q, %q) returned %q with error, want empty", c.name, c.alias, out)
+			}
+			var sfErr *SenderFieldError
+			if !errors.As(err, &sfErr) {
+				t.Fatalf("SenderFieldWithoutRef(%q, %q) error = %T %v, want *SenderFieldError", c.name, c.alias, err, err)
+			}
+			if sfErr.Reason != c.want {
+				t.Errorf("SenderFieldWithoutRef(%q, %q) Reason = %q, want %q", c.name, c.alias, sfErr.Reason, c.want)
+			}
+			if quoted := fmt.Sprintf("%q", c.name); !strings.Contains(err.Error(), quoted) {
+				t.Errorf("error text %q does not quote the name %s", err.Error(), quoted)
+			}
+		})
+	}
+}
+
+// TestSenderFieldPlainReasonBoundaries checks the 64 code-point and 200-byte
+// limits with multi-byte names and the ends-like-a-disambiguator reason.
+// SenderFieldWithoutRef cannot reach the ends-like reason because a normalized
+// name holds no whitespace and endsWithRef needs a space; it also cannot reach
+// the 200-byte limit because CheckName limits a normalized name to 128 bytes.
+func TestSenderFieldPlainReasonBoundaries(t *testing.T) {
+	const suffix = "#000000000000"
+	const alias = "a"
+	cases := []struct {
+		what          string
+		normalized    string
+		alias, suffix string
+		want          SenderFieldReason
+	}{
+		{"49 ASCII at 64 code points", strings.Repeat("x", 49), alias, suffix, ""},
+		{"50 ASCII over 64 code points", strings.Repeat("x", 50), alias, suffix, SenderFieldReasonTooLong},
+		{"49 two-byte characters at 64 code points", strings.Repeat("é", 49), alias, suffix, ""},
+		{"50 two-byte characters over 64 code points", strings.Repeat("é", 50), alias, suffix, SenderFieldReasonTooLong},
+		{"field of exactly 200 bytes", strings.Repeat("\U0001F600", 46) + "a", alias, suffix, ""},
+		{"field of 201 bytes", strings.Repeat("\U0001F600", 46) + "aa", alias, suffix, SenderFieldReasonTooLong},
+		{"47 four-byte characters over 200 bytes", strings.Repeat("\U0001F600", 47), alias, suffix, SenderFieldReasonTooLong},
+		{"49 four-byte characters at 64 code points over 200 bytes", strings.Repeat("\U0001F600", 49), alias, suffix, SenderFieldReasonTooLong},
+		{"65 code-point name", strings.Repeat("x", 65), alias, suffix, SenderFieldReasonTooLong},
+		{"64 code-point name over the field limit", strings.Repeat("x", 64), alias, suffix, SenderFieldReasonTooLong},
+		{"ends like a disambiguator", "x [abcdef]", alias, suffix, SenderFieldReasonEndsLikeDisambiguator},
+		{"ends like a disambiguator before the field limit", strings.Repeat("x", 50) + " [abcdef]", alias, suffix, SenderFieldReasonEndsLikeDisambiguator},
+		{"cleaning change before the ends-like reason", `a" [abcdef]`, alias, suffix, SenderFieldReasonChangedByCleaning},
+		{"invalid alias before the ends-like reason", "x [abcdef]", "bad alias", suffix, SenderFieldReasonInvalidAlias},
+		{"invalid alias before the field limit", strings.Repeat("x", 65), "bad alias", suffix, SenderFieldReasonInvalidAlias},
+		{"cleaning change before the field limit", strings.Repeat("a", 49) + `"`, alias, suffix, SenderFieldReasonChangedByCleaning},
+		{"quote at 64 code points", strings.Repeat("a", 63) + `"`, alias, suffix, SenderFieldReasonChangedByCleaning},
+		{"65 code-point name before cleaning", strings.Repeat("a", 64) + `"`, alias, suffix, SenderFieldReasonTooLong},
+	}
+	for _, c := range cases {
+		t.Run(c.what, func(t *testing.T) {
+			if got := senderFieldPlainReason(c.normalized, c.alias, c.suffix); got != c.want {
+				t.Errorf("senderFieldPlainReason(%q, alias %q) = %q, want %q", c.normalized, c.alias, got, c.want)
+			}
+		})
+	}
+}
+
+// TestSenderFieldErrorText checks that every reason's error names the refusal and
+// quotes the name without letting control characters reach the text.
+func TestSenderFieldErrorText(t *testing.T) {
+	name := "a\"b\x1b"
+	alias := "bad alias"
+	detail := `the name contains "@"`
+	cases := []struct {
+		reason SenderFieldReason
+		want   string
+	}{
+		{SenderFieldReasonInvalidName, "not usable"},
+		{SenderFieldReasonInvalidAlias, "not valid"},
+		{SenderFieldReasonTooLong, "too long"},
+		{SenderFieldReasonChangedByCleaning, "cleaning"},
+		{SenderFieldReasonEndsLikeDisambiguator, "disambiguator"},
+	}
+	for _, c := range cases {
+		err := &SenderFieldError{Reason: c.reason, name: name, alias: alias, detail: detail}
+		msg := err.Error()
+		if !strings.Contains(msg, c.want) {
+			t.Errorf("SenderFieldError{%q}.Error() = %q, want it to name %q", c.reason, msg, c.want)
+		}
+		if quoted := fmt.Sprintf("%q", name); !strings.Contains(msg, quoted) {
+			t.Errorf("SenderFieldError{%q}.Error() = %q, want it to quote the name %s", c.reason, msg, quoted)
+		}
+		if strings.Contains(msg, "\x1b") {
+			t.Errorf("SenderFieldError{%q}.Error() = %q contains a raw control character", c.reason, msg)
+		}
+	}
+}
+
+// TestSenderFieldWithoutRefProperty checks generated names against FormatSender:
+// success matches the plain field, while too-long and changed-by-cleaning refusals
+// leave FormatSender to attach a ref or shorten the name.
+func TestSenderFieldWithoutRefProperty(t *testing.T) {
+	rng := rand.New(rand.NewSource(1))
+	pool := []rune{
+		'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm',
+		'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z',
+		'A', 'B', ' ', '\t', '"', '<', '>', '\\', 'é', '中', '\U0001F600', 0x200b,
+		'@', '*', '\x00', '\n',
+	}
+	aliasChars := []rune("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
+	var fp [32]byte
+	for i := range fp {
+		fp[i] = byte(rng.Intn(256))
+	}
+	const ref = "1a2b3c"
+
+	successes, tooLong, changed := 0, 0, 0
+	for i := 0; i < 1000; i++ {
+		var nb strings.Builder
+		for n := rng.Intn(91); n > 0; n-- {
+			nb.WriteRune(pool[rng.Intn(len(pool))])
+		}
+		name := nb.String()
+
+		var ab strings.Builder
+		for n := 1 + rng.Intn(24); n > 0; n-- {
+			ab.WriteRune(aliasChars[rng.Intn(len(aliasChars))])
+		}
+		alias := ab.String()
+		normalized := envelope.NormalizeName(name)
+
+		out, err := SenderFieldWithoutRef(name, alias, fp)
+		if err == nil {
+			successes++
+			got, ok := FormatSender(normalized, ref, alias, false, fp)
+			if !ok {
+				t.Fatalf("SenderFieldWithoutRef(%q, %q) = %q, nil; FormatSender returned ok=false", name, alias, out)
+			}
+			if got != out {
+				t.Fatalf("SenderFieldWithoutRef(%q, %q) = %q; FormatSender = %q", name, alias, out, got)
+			}
+			if want := normalized + "@" + alias + "#" + FingerprintPrefix(fp); out != want {
+				t.Fatalf("SenderFieldWithoutRef(%q, %q) = %q, want %q", name, alias, out, want)
+			}
+			parsed, perr := ParseAddress(out)
+			if perr != nil {
+				t.Fatalf("ParseAddress(%q) error = %v", out, perr)
+			}
+			if parsed.Ref != "" {
+				t.Fatalf("SenderFieldWithoutRef(%q, %q) = %q, want no ref; parsed %+v", name, alias, out, parsed)
+			}
+			continue
+		}
+
+		var sfErr *SenderFieldError
+		if !errors.As(err, &sfErr) {
+			t.Fatalf("SenderFieldWithoutRef(%q, %q) error = %T %v, want *SenderFieldError", name, alias, err, err)
+		}
+		switch sfErr.Reason {
+		case SenderFieldReasonTooLong:
+			tooLong++
+		case SenderFieldReasonChangedByCleaning:
+			changed++
+		case SenderFieldReasonInvalidName, SenderFieldReasonInvalidAlias:
+			continue
+		default:
+			t.Fatalf("SenderFieldWithoutRef(%q, %q) reason = %q, want a known reason", name, alias, sfErr.Reason)
+		}
+		got, ok := FormatSender(normalized, ref, alias, false, fp)
+		if !ok {
+			t.Fatalf("SenderFieldWithoutRef(%q, %q) error = %v; FormatSender returned ok=false", name, alias, err)
+		}
+		parsed, perr := ParseAddress(got)
+		if perr != nil {
+			t.Fatalf("FormatSender(%q, alias %q) = %q, ParseAddress error = %v", normalized, alias, got, perr)
+		}
+		shortened := parsed.Name != normalized && strings.HasPrefix(normalized, parsed.Name)
+		if parsed.Ref == "" && !shortened {
+			t.Fatalf("SenderFieldWithoutRef(%q, %q) error = %v; FormatSender = %q has no ref and no shortened name", name, alias, err, got)
+		}
+	}
+	if successes == 0 || tooLong == 0 || changed == 0 {
+		t.Fatalf("generated names gave %d successes, %d too-long and %d changed-by-cleaning refusals; want each above zero", successes, tooLong, changed)
 	}
 }
 
