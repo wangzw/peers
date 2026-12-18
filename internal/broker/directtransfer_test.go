@@ -695,7 +695,9 @@ func TestDirectHandoffExpiryEndsStreams(t *testing.T) {
 	if !ok {
 		t.Fatal("the entry has no deadline")
 	}
-	waitFor(t, "the direct deadline timer", func() bool { return tb.clock.pendingTimerAt(deadline) })
+	// Wait for both watchers: the handoff watcher's timer can satisfy a pending
+	// check at the deadline before the control watcher arms its own.
+	waitFor(t, "both direct deadline timers", func() bool { return tb.clock.createdTimersAt(deadline) >= 2 })
 	tb.clock.Advance(deadline.Sub(tb.clock.Now()) + time.Second)
 	expectTransferStreamCode(t, senderStream, codes.DeadlineExceeded)
 	expectTransferStreamCode(t, receiverStream, codes.DeadlineExceeded)

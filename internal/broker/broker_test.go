@@ -349,6 +349,20 @@ func (c *fakeClock) pendingTimerAt(at time.Time) bool {
 	return false
 }
 
+// createdTimersAt reports how many timers the fake clock has created for at,
+// including stopped ones.
+func (c *fakeClock) createdTimersAt(at time.Time) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	n := 0
+	for _, t := range c.timers {
+		if t.at.Equal(at) {
+			n++
+		}
+	}
+	return n
+}
+
 func (t *fakeTimer) Stop() bool {
 	c := t.clock
 	c.mu.Lock()
