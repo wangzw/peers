@@ -6,6 +6,7 @@ import os
 import socket
 import stat
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -329,16 +330,51 @@ async def test_a_new_channel_has_no_lost_connection() -> None:
         channel.close()
 
 
+def _short_direct_base() -> str:
+    """A temporary base short enough for a direct-copy socket path.
+
+    The gate passes the caller's system temporary directory in
+    PEERS_TEST_SYSTEM_TMPDIR; /tmp is the base create_direct_listener itself
+    falls back to when the configured base leaves no room for the socket path.
+    """
+    base = os.environ.get("PEERS_TEST_SYSTEM_TMPDIR") or tempfile.gettempdir()
+    # create_direct_listener adds "/peers-dc-<8 random chars>/s" below the base.
+    overhead = (
+        len(os.sep)
+        + len(_connection.DIRECT_SOCKET_DIR_PREFIX)
+        + 8
+        + len(os.sep)
+        + len(_connection.DIRECT_SOCKET_NAME)
+    )
+    if len(os.fsencode(base)) + overhead <= _connection.DIRECT_MAX_SOCKET_PATH:
+        return base
+    return "/tmp"
+
+
+@pytest.mark.parametrize("branch", ["fits", "falls_back"])
 def test_direct_listener_is_private_and_cleaned(
-    socket_dir: str, monkeypatch: pytest.MonkeyPatch
+    branch: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    long_base: Path | None = None
+    if branch == "fits":
+        base = _short_direct_base()
+    else:
+        long_base = tmp_path / ("a" * _connection.DIRECT_MAX_SOCKET_PATH)
+        long_base.mkdir()
+        base = str(long_base)
     monkeypatch.setattr(
-        "peers._localclient._connection.tempfile.gettempdir", lambda: socket_dir
+        "peers._localclient._connection.tempfile.gettempdir", lambda: base
     )
     listener = _connection.create_direct_listener()
     try:
         assert len(listener.path) <= _connection.DIRECT_MAX_SOCKET_PATH
-        assert listener.directory.startswith(socket_dir)
+        if branch == "fits":
+            assert listener.directory.startswith(base)
+        else:
+            assert os.path.dirname(listener.directory) == "/tmp"
+            assert os.path.basename(listener.directory).startswith(
+                _connection.DIRECT_SOCKET_DIR_PREFIX
+            )
         dir_stat = os.stat(listener.directory)
         assert stat.S_IMODE(dir_stat.st_mode) == 0o700
         sock_stat = os.stat(listener.path)
@@ -351,6 +387,8 @@ def test_direct_listener_is_private_and_cleaned(
     assert not os.path.exists(listener.path)
     assert not os.path.exists(listener.directory)
     listener.close()
+    if long_base is not None:
+        assert list(long_base.iterdir()) == []
 
 
 def test_direct_listener_falls_back_from_long_tempdir(
