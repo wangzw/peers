@@ -46,6 +46,7 @@ The program-facing API (`SendFile`, `AcceptFile`, `DeclineFile`, `CancelTransfer
 - `AcceptFile` returns the receiving directory after its first attempt to send the accept, with the direct-copy block on a channel accept when a private listener could be created, the transfer then in `accepted` or in the state a definite refusal left it in. `DeclineFile` and `CancelTransfer` return after their first send attempt; a retryable failure keeps resending in the background.
 - `Transfers` gives the agent's active transfers and its finished ones of the last hour, at most 100 finished ones, newest first, and is the authority for a transfer's state. An offer id names at most one of an agent's transfers in `Transfers`, because the engine refuses an incoming offer whose id any of them holds (Receiving an Offer), so the calls that take only an offer id are unambiguous.
 - The engine reports a transfer to the SDK each time it enters a state other than `hashing` and `transferring`. An incoming offer declined with `sender_not_allowed`, `not_supported` or `invalid_argument` is neither reported nor listed, so the agent hears nothing of refusals it cannot act on; an offer over a pending-offer cap never reaches the engine, because a Broker refuses it.
+- The sender's engine reports `offer_sent` at most once per outgoing transfer and, for every offer its Broker accepted, reports it before reporting `accepted` or `declined`, also when the receiving side's answer arrives while the offer is still being sent (`REQ-file-transfer-120`). An offer counts as accepted by its Broker once its first send attempt returns success or a retryable failure (`delivery_unknown`, `peer_unreachable`, `quota_exceeded` or a transport error; the offer is then resent until its lifetime ends), or once an accept or decline for it arrives after its first send began, whichever comes first. A first send refused `busy` ends the transfer `declined` with `busy`, and any other refusal of the first send ends it `expired`, both without `offer_sent`, unless a reply arrived during the first send.
 - An agent whose program's `Handler` does not implement `FileHandler` declines every offer that passes the policy, at once, with `not_supported`. An agent whose program implements it accepts nothing until the program calls `AcceptFile`.
 - Every string the engine reports from the other side, its paths, names, owner name, media type, mode, notes and reasons, has passed the offer check's format and length rules and is otherwise the other side's unverified claim; only the size and the SHA-256 of a completed incoming transfer are verified. The engine never reports the `detail` of an `Abort` the other side sent, only its reason.
 
@@ -75,7 +76,7 @@ Every size limit and every comparison on `path`, `real_path` or `name` measures 
 | Lifetime | Bound |
 |---|---|
 | A pending offer, on the receiver | the earlier of the offer's `expires_in_ms` and the receiver's `files.offer_lifetime`, counted from arrival |
-| A pending offer, on the sender | the sender's `files.offer_lifetime`, counted from sending; the offer's `expires_in_ms` carries it |
+| A pending offer, on the sender | the sender's `files.offer_lifetime`, counted from the first send; the offer's `expires_in_ms` carries it |
 | A receive token with no content message and no `Start` presenting it, on the receiver | `files.resume_window`, counted from the accept (`REQ-file-transfer-033`) |
 | An accepted `channel` transfer with no `Ready` yet, on the sender | `files.resume_window`, counted from the accept (`REQ-file-transfer-106`) |
 | An accepted transfer without verified progress | `files.resume_window`, counted from its last verified progress, or from the accept before any; neither a new stream nor a refused one restarts it (`REQ-file-transfer-044`) |
@@ -98,10 +99,10 @@ The state diagram fixes the lifecycle both sides share; `incoming` and `outgoing
 stateDiagram-v2
     [*] --> hashing: SendFile (outgoing)
     [*] --> offered: offer passes the policy (incoming)
-    hashing --> offered: offer handed to the Broker
+    hashing --> offered: the first send succeeds or fails retryably, or a reply arrives during it
     hashing --> failed: source changed
-    hashing --> declined: offer refused busy
-    hashing --> expired: offer refused
+    hashing --> declined: the first send is refused busy
+    hashing --> expired: the first send is refused
     offered --> accepted: AcceptFile sent the accept, or accept received
     offered --> declined: decline sent or received, or offer refused busy on a resend
     offered --> expired: lifetime ends, or offer, accept or decline refused
@@ -365,7 +366,7 @@ The engine keys each transfer by the other agent's unique address with its full 
 
 The engine writes the encoded size of the offer's data part as a defensive bound; within the path and note limits it stays below 128 KiB, so no accepted path and note reach it.
 
-The offer is recorded before it is sent, so an accept that arrives before the send call returns finds it. Every read of the file after hashing is a positioned read bounded to [offset, `size`) on the kept descriptor; the engine compares each 64 KiB block it reads with that block's hash before sealing it, and a mismatch ends the transfer with `source_changed` without sending the block.
+The offer is recorded before it is sent, so an accept or decline that arrives while the first send call is still in flight finds it: the engine acts on it at once, reporting `offer_sent` first and then the accept or decline, and the first send's outcome then changes nothing (`REQ-file-transfer-120`). Every read of the file after hashing is a positioned read bounded to [offset, `size`) on the kept descriptor; the engine compares each 64 KiB block it reads with that block's hash before sealing it, and a mismatch ends the transfer with `source_changed` without sending the block.
 
 ### Receiving an Offer
 
@@ -452,7 +453,7 @@ A transfer that one side ends is ended on the other by a result over the link, w
 
 On a security reason the receiver reports `file_token_rejected` or `file_content_mismatch` with `ReportFileEvent` and sends the `failed` result once the report has answered. Each side sets the security warning of its own transfer from the reason alone; the sender ignores the `security_warning` member of a result it receives and reports nothing to its Broker, so the sending agent's warning is the sending side's text of `REQ-file-transfer-059`, which states that the receiver reports the mismatch, that the claim is unverified and that this host recorded nothing. A rejected token is answered with `Abort{token_rejected}` in the clear and ends the transfer with no retry. A `Start` or content message presenting the token of a transfer that already completed gets the stored result again over the link and raises nothing.
 
-A file message whose send fails with `delivery_unknown`, `peer_unreachable` or `quota_exceeded` is sent again with the same message id, which the Broker's deduplication makes harmless. A send of an offer refused with `busy`, which a Broker answers for an offer over a pending-offer cap, ends the transfer locally as `declined` with `busy`. Any other refusal ends the transfer locally: an offer, an accept or a decline as `expired`, and a content or result message as `failed` with `connection_lost`.
+A file message whose send fails with `delivery_unknown`, `peer_unreachable` or `quota_exceeded` is sent again with the same message id, which the Broker's deduplication makes harmless. A send of an offer refused with `busy`, which a Broker answers for an offer over a pending-offer cap, ends the transfer locally as `declined` with `busy`. Any other refusal ends the transfer locally: an offer, an accept or a decline as `expired`, and a content or result message as `failed` with `connection_lost`. A first send refused before any reply arrives reports no `offer_sent` (`REQ-file-transfer-120`).
 
 The Broker ends a `Transfer` stream with an `ErrorDetail`. `peer_unreachable`, `connection_lost` and `busy` count as a dropped connection and are retried; `refused`, which the Broker gives when it holds no accepted offer for this agent and peer, fails the transfer with `connection_lost`; `invalid_argument` fails it with `protocol_error`.
 
@@ -460,7 +461,7 @@ When the agent closes or its process exits, the engine sends `receiver_gone` dec
 
 ## Concurrency and Transaction Boundaries
 
-The SDK hands file deliveries to the engine through the agent's ordinary dispatcher, one delivery at a time within its time limit. The engine reports a file delivery `ACCEPTED` once it has acted on it, whatever the action, and sends any file message in response only after the report, so no report waits on a send. Hashing, resending, each transfer's `Transfer` stream, its direct-transport control monitor and its direct socket or direct-copy socket run on goroutines or tasks of their own, and one transfer has at most one open sealed connection or direct socket and one direct-copy socket. The engine's table of transfers is guarded by one lock per agent that is never held across a network call, a file operation or a report to the SDK. The engine reports one agent's state changes in the order the transfers entered them.
+The SDK hands file deliveries to the engine through the agent's ordinary dispatcher, one delivery at a time within its time limit. The engine reports a file delivery `ACCEPTED` once it has acted on it, whatever the action, and sends any file message in response only after the report, so no report waits on a send. The engine acts on an accept or decline for an offer whose first send is in flight at once, never waiting for that send to return (`REQ-file-transfer-120`). Hashing, resending, each transfer's `Transfer` stream, its direct-transport control monitor and its direct socket or direct-copy socket run on goroutines or tasks of their own, and one transfer has at most one open sealed connection or direct socket and one direct-copy socket. The engine's table of transfers is guarded by one lock per agent that is never held across a network call, a file operation or a report to the SDK. The engine reports one agent's state changes in the order the transfers entered them.
 
 The reservations against the quota and the registered part-file inodes are shared by every agent of the process, per receiving directory, under one lock held only while a reservation or a registration is counted or changed. Across processes the part file's exclusive creation, its lock and its length are the only coordination, so two adapters checking the quota at the same moment can together exceed it by the size of one file each.
 

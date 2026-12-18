@@ -636,7 +636,7 @@ A Python program on Linux or macOS MUST be able to do through the Python SDK, an
 
 - **Acceptance**: The conformance suite runs, for each language, a send, a receive, a decline, a resume after an interruption, a size mismatch, data that fails its integrity check and a receiving directory replaced by a symbolic link between accept and completion, with the same results as the Go SDK. It runs a channel transfer over the direct-transport socketpair and one whose handoff fails before content and falls back to the sealed splice, across every sender and receiver language pair; the direct scenario proves the Broker forwarded no record and the direct socket bytes hold no plaintext content, and the fallback scenario proves the Broker forwarded sealed records with no plaintext content.
 - **Status**: Implemented
-- **E2E test**: `test/conformance/files_test.go` `TestConformanceFiles` (the scenarios: `inline`, `channel`, `channel-direct`, `channel-handoff-fallback`, `channel-sealed`, `decline`, `cancel`, `offer-waits`, `no-handler`, `honest`, `resume-after-drop`, `wrong-size`, `wrong-hash`, `excess`, `short-data`, `bad-tag`, `stall`, `pause-before-end`, `bad-offset-and-length`, `unparseable-body`)
+- **E2E test**: `test/conformance/files_test.go` `TestConformanceFiles` (the scenarios: `inline`, `channel`, `channel-direct`, `channel-handoff-fallback`, `channel-sealed`, `decline`, `cancel`, `offer-waits`, `no-handler`, `accept-at-once`, `honest`, `resume-after-drop`, `wrong-size`, `wrong-hash`, `excess`, `short-data`, `bad-tag`, `stall`, `pause-before-end`, `bad-offset-and-length`, `unparseable-body`)
 
 ### REQ-file-transfer-077
 
@@ -981,6 +981,14 @@ The receiving side MUST acknowledge the bytes it verified on a file-transfer con
 - **Acceptance**: A test sending adapter sends B a 2 MiB file in pieces of 65 536 bytes, one every 8 seconds, recording when each acknowledgement arrives: no 11 seconds pass between a piece's arrival and the next acknowledgement, and the last acknowledgement covers 2 MiB.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/file_hostile_test.go` `TestREQFileTransfer119_AckInterval`
+
+### REQ-file-transfer-120
+
+For every offer its Broker accepted, the sending side MUST report that the offer was made, once, before it reports that the offer was accepted or declined, also when the receiving side's answer arrives while the offer is still being sent; for an offer whose first send its Broker refused, the sending side MUST NOT report that the offer was made.
+
+- **Acceptance**: With a receiving program that accepts each offer as soon as it is reported, and with one that handles no offers and so declines at once, in every pair of SDK languages the sender's events for the offer begin with `offer_sent`, followed by `accepted` or by `declined`; a sending session receives the notice that its offer was made before the notice that it was declined; an offer refused `busy` at its first send is reported declined with `busy` and never as made.
+- **Status**: Implemented
+- **E2E test**: `test/conformance/files_test.go` `TestConformanceFiles` (scenarios `accept-at-once` and `no-handler`); `test/e2e/file_receive_test.go` `TestREQFileTransfer053_NoticeFromName`, `TestREQFileTransfer075_GoProgramNoHandler`; `pkg/peers/internal/transfer/messages_test.go` `TestDeclineDuringOfferSendReportsOfferSentFirst`, `TestReplyDuringOfferSendOutlivesRefusal`, `TestAcceptDuringOfferSendAccepted`, `TestSendFileBusyDeclined`, `TestSendFileDefiniteRefusalExpired`; SDK engine tests that busy and definite refusals of an offer's first send report no `offer_sent`: Python `sdk/python/tests/_transfer/test__engine.py` `test_a_busy_offer_is_declined` and `test_a_definitely_refused_offer_expires_without_offer_sent`, TypeScript `sdk/typescript/test/transfer/engine.test.ts` "ends an offer as declined with busy when the Broker answers busy" and "ends an offer as expired without offer_sent when the Broker definitely refuses it"
 
 ## Data Requirements
 
