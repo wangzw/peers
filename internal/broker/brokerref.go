@@ -2,6 +2,7 @@ package broker
 
 import (
 	"bytes"
+	"encoding/hex"
 	"sort"
 	"strings"
 
@@ -23,28 +24,36 @@ type brokerMatch struct {
 	ByPrefix bool
 }
 
-// matchBrokers returns this Broker and its committed peers that ref names,
-// sorted by fingerprint. A fingerprint ref matches by prefix only; any other
-// ref matches by alias equality and, when it is 8 to 64 hex digits, also by
-// fingerprint prefix. A value that is both an alias and a prefix matches both.
-func (b *Broker) matchBrokers(ref BrokerRef) []brokerMatch {
-	var out []brokerMatch
+// Matches reports whether ref names the Broker with the given alias and
+// fingerprint. byAlias is true when ref is not fingerprint-only and alias equals
+// Text exactly; byPrefix is true when Text is 8 to 64 hex digits that prefix fp.
+// Text must be lowercase hexadecimal unless CaseInsensitive is set. A value that
+// is both an alias and a prefix can match both ways. An empty alias is matched
+// as given, not replaced with a fingerprint prefix.
+func (ref BrokerRef) Matches(alias string, fp [32]byte) (byAlias, byPrefix bool) {
+	if !ref.Fingerprint {
+		byAlias = alias == ref.Text
+	}
 	prefixText := ref.Text
 	if ref.CaseInsensitive {
 		prefixText = strings.ToLower(prefixText)
 	}
-	prefixable := isFingerprintPrefix(prefixText)
+	if isFingerprintPrefix(prefixText) {
+		byPrefix = strings.HasPrefix(hex.EncodeToString(fp[:]), prefixText)
+	}
+	return byAlias, byPrefix
+}
+
+// matchBrokers returns this Broker and its committed peers that ref names,
+// sorted by fingerprint.
+func (b *Broker) matchBrokers(ref BrokerRef) []brokerMatch {
+	var out []brokerMatch
 	add := func(fp pairing.Fingerprint, self bool, alias string) {
 		if alias == "" {
 			alias = FingerprintPrefix(fp)
 		}
 		m := brokerMatch{Fingerprint: fp, Self: self, Alias: alias}
-		if !ref.Fingerprint {
-			m.ByAlias = alias == ref.Text
-		}
-		if prefixable {
-			m.ByPrefix = strings.HasPrefix(fp.String(), prefixText)
-		}
+		m.ByAlias, m.ByPrefix = ref.Matches(alias, fp)
 		if m.ByAlias || m.ByPrefix {
 			out = append(out, m)
 		}
