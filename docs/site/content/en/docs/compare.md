@@ -43,7 +43,7 @@ Checked on 2026-12-12.
 
 ## How is `peers` different from single-machine messaging tools?
 
-Several open-source tools connect agent sessions on one machine, through a local daemon, a shared SQLite file, a local MCP server or a directory of files. `peers` also works within one host and in addition joins sessions on paired hosts. Choose one of these tools when every session is on one machine; three of them also keep messages for a session that is not running, which `peers` does not do.
+Several open-source tools connect agent sessions on one machine, through a local daemon, a shared SQLite file, a local MCP server or a directory of files. `peers` also works within one host and in addition joins sessions on paired hosts. Choose one of these tools when every session is on one machine; three of them also keep messages for a session that is not running. `peers` stores no message for later delivery: nothing is kept for a Claude Code session that is not running, and a Codex or opencode agent's own program holds a message only while its MCP server process lives.
 
 | Tool | How it works | Agent programs it names | Keeps messages for a session that is not running |
 |---|---|---|---|
@@ -68,7 +68,7 @@ opencode's background service exposes `POST /api/session/<id>/synthetic`, which 
 
 ## How is `peers` different from other cross-machine messaging tools?
 
-Other open-source tools also connect coding-agent sessions on different machines. They differ in the path a message takes: directly between your machines, through a relay or broker, or through a central server that can be a hosted service. `peers` Brokers connect directly or through one relay that cannot read the link (see [Relay]({{< relref "/docs/concepts/relay" >}})). Several of these tools keep messages for a session that is not running; `peers` does not (see [known limitations]({{< relref "/docs/limitations" >}})).
+Other open-source tools also connect coding-agent sessions on different machines. They differ in the path a message takes: directly between your machines, through a relay or broker, or through a central server that can be a hosted service. `peers` Brokers connect directly or through one relay that cannot read the link (see [Relay]({{< relref "/docs/concepts/relay" >}})). Several of these tools keep messages for a session that is not running; `peers` stores no message for later delivery: nothing is kept for a Claude Code session that is not running, and a Codex or opencode agent's own program holds a message only while its MCP server process lives (see [known limitations]({{< relref "/docs/limitations" >}})).
 
 | Tool | How machines connect | Agent programs it names | Keeps messages for a session that is not running | Security, as the project states it |
 |---|---|---|---|---|
@@ -102,4 +102,4 @@ A message for a Claude Code session is written into that session's inbox socket 
 - You want to drive a session from a browser or phone: use [Remote Control](https://code.claude.com/docs/en/remote-control).
 - Your sessions are all Codex sessions on one machine: `codex queue` already puts a message into a local session from another local process.
 - Your sessions are all opencode sessions on one machine: opencode's synthetic route, reachable with `opencode api`, already adds a message to a local session from another local process.
-- You need a message to wait for a session that is not running: `peers` does not hold it. Nothing is queued, stored or redelivered, and a message reaches only a session that is running when it is sent (see [known limitations]({{< relref "/docs/limitations" >}})). Nattermatic, hoptell, Patchcord, agmsg and MCP Agent Mail keep such messages (see above).
+- You need a message to wait for a session that is not running: `peers` stores no message for later delivery and redelivers nothing, so nothing is kept for a Claude Code session that is not running, and a Codex or opencode agent's own program holds a message only while its MCP server process lives (see [known limitations]({{< relref "/docs/limitations" >}})). Nattermatic, hoptell, Patchcord, agmsg and MCP Agent Mail keep such messages (see above).
