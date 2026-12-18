@@ -41,13 +41,14 @@ opencode mcp add --global peer -- peers mcp --agent-type opencode
 - Codex：消息投递到 MCP 服务所知的 thread，所以最后一次 `codex exec` 运行已经结束的会话收不到后续消息；MCP 服务使用的 Codex home 与会话的不一致时，返回未送达的错误。见[在 Codex 里使用 `peers`]({{< relref "/docs/guides/codex" >}})。
 - opencode：由私有服务器提供服务的会话不能登记，包括用 `--standalone` 启动的、`opencode serve` 不带 `--service` 的，以及经 `--server` 连到本账户后台服务之外服务器的会话。经包装启动的服务无法到达。见[在 opencode 里使用 `peers`]({{< relref "/docs/guides/opencode" >}})。
 
-消息不会排队等之后的会话：Agent 没了，发送以 `inbox_unwritable` 失败。链路不通是 Broker 一侧的故障，不是客户端的问题，见[链路]({{< relref "/docs/concepts/links" >}})。
+`peers` 自己不保存消息供稍后投递。发给没有登记的 Agent 的消息以 `not_found` 失败：没有运行的 Claude Code 会话不会登记，Codex 或 opencode 会话只在第一次调用 `peers` 工具时登记。Codex 或 opencode 的 Agent 在程序退出后仍保留登记，直到它的 MCP 服务进程结束（对 opencode 来说，也可能是后台服务结束），这期间的消息由它自己的程序保留。Agent 在交付前或交付途中被移除时，发送以 `inbox_unwritable` 失败，错误说明它已不再登记。链路不通是 Broker 一侧的故障，不是客户端的问题，见[链路]({{< relref "/docs/concepts/links" >}})。
 
 ### 投递报 `Not sent`
 
 确定投递失败时，`send_message` 返回以 `Not sent` 开头的错误。`Delivery unknown` 不同：请求已经发出，但没有得到确定的答复，重发可能投递第二份。看 `Not sent` 错误末尾的代码：
 
-- `not_found`：目标上没有叫这个名字的 Agent，或者这个名字属于另一个账户。两个 Agent 也可能不在任何共同的 topic 里，这时彼此根本看不见。发送时用 `list_agents` 给出的 `unique_address`，并先加入共同的 topic。
+- `not_found`：目标上没有叫这个名字的已登记 Agent，或者这个名字属于另一个账户。两个 Agent 也可能不在任何共同的 topic 里，这时彼此根本看不见。发送时用 `list_agents` 给出的 `unique_address`，并先加入共同的 topic。同一个 `list_agents` 结果也给出你自己的发送方字段 `self_sender_field`；如何把它用于信任规则，见[在会话启动前确定发送方字段]({{< relref "/docs/concepts/messages" >}}#在会话启动前确定发送方字段)与[怎样让一个会话在另一个会话启动前信任它]({{< relref "/docs/faq" >}}#怎样让一个会话在另一个会话启动前信任它)。
+- `inbox_unwritable`：目标适配器没有接受消息，目标 Agent 在交付前或交付途中被移除，Broker 暂时保存的消息过多，或者发送预算用尽。错误说明该 Agent 已不再登记时，启动它的会话后再发送；其他原因按错误说明处理。
 - `peer_unreachable`：对端 Broker 不可达，错误里写明从何时起、原因是什么。
 - `broker_offline`：接收方 Broker 离线，拒绝其他主机的消息。在它上线之前，重发没有用。
 - `quota_exceeded`：接收方 Broker 正在限制它从单个对端接受的消息量，错误里写明何时重试。

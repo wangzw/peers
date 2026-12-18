@@ -25,7 +25,7 @@ You need `peers` on both hosts, the two Brokers paired and connected, and a topi
 
 List the agents, pick the one on the other host, and describe the task in a message; the send reports success when the receiving side accepts it. Ask for the list first, because an agent is visible only when it shares a topic with you and your Broker holds the agent's Broker as connected or reconnecting. Then state what you already know and what you need back, so the other agent can work without another round trip.
 
-In the first session, say “List the agents.” (the model calls `list_agents`). The other agent appears with its display address and its unique address; prefer the unique address when several agents share a display address.
+In the first session, say “List the agents.” (the model calls `list_agents`). The other agent appears with its display address and its unique address; prefer the unique address when several agents share a display address. `list_agents` gives your own sender field as `self_sender_field`; see [Naming a sender before its session starts]({{< relref "/docs/concepts/messages" >}}#naming-a-sender-before-its-session-starts) and [How do I let one session trust another before it starts?]({{< relref "/docs/faq" >}}#how-do-i-let-one-session-trust-another-before-it-starts) for how to use it in a trust rule.
 
 Then say “Ask `<address>` to …” and state the task and the report you need (the model calls `send_message`). In the demo, Alice asks Bob to investigate the 503 error and report the cause. The call reports success once the receiving adapter accepts the message, which is not yet proof that the model read it.
 

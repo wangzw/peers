@@ -41,7 +41,7 @@ topics:
 
 显示地址只在发送方看得见的 Agent 里恰好匹配一个时才指向唯一的 Agent，所以几个 Broker 报出同一个别名时，优先用唯一地址。向有歧义的显示地址发送会失败，并列出这些唯一地址供选择。
 
-对方 Agent 的会话是 Claude Code 会话，也出现在 Claude Code 内置的会话列表里时（同一账户在本机上的另一个会话就是这样），用它的 Claude Code 会话名指定它，例如“给 `frontend` 发送 hello。”，`peers` 会让模型用 Claude Code 内置的会话工具发起对话，而不是 `send_message`。用它的完整 Agent 地址指定它，例如“给 `<address>` 发送 hello。”，或者要求经 `peers` 发送，就会用 `send_message` 发送。带发送方字段的消息，回复仍然走 `send_message`，向它的 `from-name` 属性里的字段逐字回复。
+对方 Agent 的会话是 Claude Code 会话，也出现在 Claude Code 内置的会话列表里时（同一账户在本机上的另一个会话就是这样），用它的 Claude Code 会话名指定它，例如“给 `frontend` 发送 hello。”，`peers` 会让模型用 Claude Code 内置的会话工具发起对话，而不是 `send_message`。用它的完整 Agent 地址指定它，例如“给 `<address>` 发送 hello。”，或者要求经 `peers` 发送，就会用 `send_message` 发送。带发送方字段的消息，回复仍然走 `send_message`，向它的 `from-name` 属性里的字段逐字回复。`list_agents` 给出你自己的发送方字段 `self_sender_field`；如何把它用于信任规则，见[在会话启动前确定发送方字段]({{< relref "/docs/concepts/messages" >}}#在会话启动前确定发送方字段)与[怎样让一个会话在另一个会话启动前信任它]({{< relref "/docs/faq" >}}#怎样让一个会话在另一个会话启动前信任它)。
 
 ## 给所有 Agent 发消息
 

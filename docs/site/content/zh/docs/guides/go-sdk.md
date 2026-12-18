@@ -121,7 +121,7 @@ Broker 的拒绝以 `*peers.Error` 返回，带有 `Code` 和 Broker 的说明�
 | `too_large` | `ErrTooLarge` | 消息编码进 inbox 帧后超过上限。 |
 | `not_found` | `ErrNotFound` | 地址、名字、topic 或对端不存在。 |
 | `ambiguous` | `ErrAmbiguous` | 地址匹配多个可见的 Agent。 |
-| `not_visible` | `ErrNotVisible` | 调用方与目标没有共同的 topic。 |
+| `not_visible` | `ErrNotVisible` | 目标为你的 Broker 所知，但调用方与目标没有共同的 topic；远端 Agent 不在共享的成员名单里时，报 `not_found`。 |
 | `peer_unreachable` | `ErrPeerUnreachable` | 到目标 Broker 的链路尚未建立，请求从未发出。 |
 | `inbox_unwritable` | `ErrInboxUnwritable` | 目标的适配器没有接受消息，或者目标 Agent 已被移除。 |
 | `delivery_unknown` | `ErrDeliveryUnknown` | 无法判断目标的适配器有没有接受消息。 |

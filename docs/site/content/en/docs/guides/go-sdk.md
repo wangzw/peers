@@ -121,7 +121,7 @@ A Broker refusal comes back as `*peers.Error`, with a `Code`, the Broker's messa
 | `too_large` | `ErrTooLarge` | The message exceeds the inbox frame limit. |
 | `not_found` | `ErrNotFound` | The address, name, topic or peer does not exist. |
 | `ambiguous` | `ErrAmbiguous` | The address matches several visible agents. |
-| `not_visible` | `ErrNotVisible` | The caller and the target share no topic. |
+| `not_visible` | `ErrNotVisible` | The target is known to your Broker, but the caller and the target share no topic; a remote agent outside the shared roster is reported as `not_found` instead. |
 | `peer_unreachable` | `ErrPeerUnreachable` | The link to the target's Broker is not established and the request was never sent. |
 | `inbox_unwritable` | `ErrInboxUnwritable` | The target's adapter did not accept the message, or the target agent was removed. |
 | `delivery_unknown` | `ErrDeliveryUnknown` | It cannot be determined whether the target's adapter accepted the message. |

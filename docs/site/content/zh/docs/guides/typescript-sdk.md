@@ -86,7 +86,7 @@ Broker 的拒绝以对应错误码的 `BrokerError` 子类 reject，`code` 带�
 | `too_large` | `TooLargeError` | 消息编码进 inbox 帧后超过上限。 |
 | `not_found` | `NotFoundError` | 地址、名字、topic 或对端不存在。 |
 | `ambiguous` | `AmbiguousError` | 地址匹配多个可见的 Agent。 |
-| `not_visible` | `NotVisibleError` | 调用方与目标没有共同的 topic。 |
+| `not_visible` | `NotVisibleError` | 目标为你的 Broker 所知，但调用方与目标没有共同的 topic；远端 Agent 不在共享的成员名单里时，报 `not_found`。 |
 | `peer_unreachable` | `PeerUnreachableError` | 到目标 Broker 的链路尚未建立，请求从未发出。 |
 | `inbox_unwritable` | `InboxUnwritableError` | 目标的适配器没有接受消息，或者目标 Agent 已被移除。 |
 | `delivery_unknown` | `DeliveryUnknownError` | 无法判断目标的适配器有没有接受消息。 |
