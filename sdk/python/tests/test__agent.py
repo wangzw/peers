@@ -103,6 +103,102 @@ async def test_agent_changed_updates_a_registered_state() -> None:
         await client.close()
 
 
+async def test_registration_complete_sets_the_sender_field() -> None:
+    async with FakeBroker() as fake:
+        client = Client(socket_path=fake.socket_path)
+        agent = await client.register(name="bot", stable_id="id", handler=accept)
+        conn = await fake.next_agent(timeout=5)
+        await conn.complete(
+            "agent-1", "bot@hostA", sender_field="bot@hostA#111111111111"
+        )
+        await agent.wait_registered(timeout=5)
+        assert agent.state.sender_field == "bot@hostA#111111111111"
+        await agent.close()
+        await client.close()
+
+
+async def test_registration_complete_without_a_sender_field_leaves_it_empty() -> None:
+    async with FakeBroker() as fake:
+        client = Client(socket_path=fake.socket_path)
+        agent = await client.register(name="bot", stable_id="id", handler=accept)
+        conn = await fake.next_agent(timeout=5)
+        await conn.send(
+            local_pb2.AgentDown(
+                registration_complete=local_pb2.RegistrationComplete(
+                    agent_id="agent-1",
+                    agent_address="bot@hostA",
+                    agent_unique_address="bot [0]@" + "0" * 64,
+                )
+            )
+        )
+        await agent.wait_registered(timeout=5)
+        assert agent.state.sender_field == ""
+        await agent.close()
+        await client.close()
+
+
+async def test_agent_changed_replaces_and_keeps_the_sender_field() -> None:
+    async with FakeBroker() as fake:
+        client = Client(socket_path=fake.socket_path)
+        agent = await client.register(name="bot", stable_id="id", handler=accept)
+        conn = await fake.next_agent(timeout=5)
+        await conn.complete(
+            "agent-1", "bot@hostA", sender_field="bot@hostA#111111111111"
+        )
+        await agent.wait_registered(timeout=5)
+        await conn.changed(
+            local_pb2.AgentChangedEvent(
+                agent_id="agent-1",
+                agent_address="renamed@hostA",
+                agent_unique_address="renamed [x]@fp",
+                agent_sender_field="renamed@hostA#222222222222",
+            )
+        )
+        await wait_until(lambda: agent.state.address == "renamed@hostA")
+        assert agent.state.sender_field == "renamed@hostA#222222222222"
+        await conn.changed(
+            local_pb2.AgentChangedEvent(
+                agent_id="agent-1",
+                agent_address="third@hostA",
+                agent_unique_address="third [y]@fp",
+            )
+        )
+        await wait_until(lambda: agent.state.address == "third@hostA")
+        assert agent.state.sender_field == "renamed@hostA#222222222222"
+        await agent.close()
+        await client.close()
+
+
+async def test_agent_changed_only_in_the_sender_field_calls_on_state() -> None:
+    states: list[State] = []
+    async with FakeBroker() as fake:
+        client = Client(socket_path=fake.socket_path)
+        agent, conn = await start_agent(fake, client, on_state=states.append)
+        count = len(states)
+        await conn.changed(
+            local_pb2.AgentChangedEvent(
+                agent_id="agent-1",
+                agent_address=agent.state.address,
+                agent_unique_address=agent.state.unique_address,
+                agent_sender_field="bot@hostA#ffffffffffff",
+            )
+        )
+        await wait_until(lambda: agent.state.sender_field == "bot@hostA#ffffffffffff")
+        assert len(states) == count + 1
+        assert states[-1].sender_field == "bot@hostA#ffffffffffff"
+        await agent.close()
+        await client.close()
+
+
+def test_state_equality_includes_the_sender_field() -> None:
+    state = State(Phase.REGISTERED, None)
+    assert Agent._state_equal(state, State(Phase.REGISTERED, None))
+    assert not Agent._state_equal(
+        state,
+        State(Phase.REGISTERED, None, sender_field="bot@hostA#0123456789ab"),
+    )
+
+
 async def test_rename_and_set_status_report_while_registered() -> None:
     async with FakeBroker() as fake:
         client = Client(socket_path=fake.socket_path)

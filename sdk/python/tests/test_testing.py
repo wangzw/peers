@@ -1165,10 +1165,82 @@ async def test_complete_defaults_to_a_well_formed_unique_address(
             )
             conn = await fake.next_agent(timeout=5)
             await conn.complete("agent-1", "bot@hostA")
+            digest = hashlib.sha256(b"bot@hostA").hexdigest()
             # The canonical form is "name [disambiguator]@fingerprint".
-            assert conn.unique_address == (
-                "bot [0]@" + hashlib.sha256(b"bot@hostA").hexdigest()
+            assert conn.unique_address == "bot [0]@" + digest
+            assert conn.sender_field == "bot@hostA#" + digest[:12]
+            down = await asyncio.wait_for(stream.recv_message(), 5)
+            assert down is not None
+            assert down.registration_complete.agent_sender_field == conn.sender_field
+
+
+async def test_complete_sends_an_explicit_sender_field(
+    channel_factory: Callable[[str], grpclib.client.Channel],
+) -> None:
+    async with FakeBroker() as fake:
+        stub = local_grpc.LocalStub(channel_factory(fake.socket_path))
+        async with agent_stream(stub) as stream:
+            await stream.send_message(
+                local_pb2.AgentUp(
+                    registration=local_pb2.Registration(name="bot", stable_id="b")
+                )
             )
+            conn = await fake.next_agent(timeout=5)
+            await conn.complete(
+                "agent-1", "bot@hostA", sender_field="bot@hostA#abcdef012345"
+            )
+            assert conn.sender_field == "bot@hostA#abcdef012345"
+            down = await asyncio.wait_for(stream.recv_message(), 5)
+            assert down is not None
+            assert (
+                down.registration_complete.agent_sender_field
+                == "bot@hostA#abcdef012345"
+            )
+
+
+async def test_changed_records_a_non_empty_sender_field(
+    channel_factory: Callable[[str], grpclib.client.Channel],
+) -> None:
+    async with FakeBroker() as fake:
+        stub = local_grpc.LocalStub(channel_factory(fake.socket_path))
+        async with agent_stream(stub) as stream:
+            await stream.send_message(
+                local_pb2.AgentUp(
+                    registration=local_pb2.Registration(name="bot", stable_id="b")
+                )
+            )
+            conn = await fake.next_agent(timeout=5)
+            await conn.complete(
+                "agent-1", "bot@hostA", sender_field="bot@hostA#abcdef012345"
+            )
+            await asyncio.wait_for(stream.recv_message(), 5)
+            await conn.changed(
+                local_pb2.AgentChangedEvent(
+                    agent_id="agent-1",
+                    agent_sender_field="bot@hostA#111111111111",
+                )
+            )
+            assert conn.sender_field == "bot@hostA#111111111111"
+            changed = await asyncio.wait_for(stream.recv_message(), 5)
+            assert changed is not None
+            assert changed.agent_changed.agent_sender_field == "bot@hostA#111111111111"
+            await conn.changed(local_pb2.AgentChangedEvent(agent_id="agent-1"))
+            assert conn.sender_field == "bot@hostA#111111111111"
+
+
+async def test_a_client_receives_the_default_sender_field() -> None:
+    async with FakeBroker() as fake:
+        async with Client(socket_path=fake.socket_path) as client:
+            agent = await client.register(
+                name="bot",
+                stable_id="b",
+                handler=lambda message: Outcome.ACCEPTED,
+            )
+            conn = await fake.next_agent(timeout=5)
+            await conn.complete("agent-1", "bot@hostA")
+            await agent.wait_registered(timeout=5)
+            digest = hashlib.sha256(b"bot@hostA").hexdigest()
+            assert agent.state.sender_field == "bot@hostA#" + digest[:12]
 
 
 async def test_the_route_dedupes_and_refuses_the_wrong_side(

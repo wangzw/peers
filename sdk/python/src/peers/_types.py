@@ -42,6 +42,7 @@ class State:
     address: str = ""
     unique_address: str = ""
     auto_join: bool = False
+    sender_field: str = ""
 
 
 @dataclass(frozen=True)
@@ -71,6 +72,7 @@ class AgentList:
     self_address: str
     self_unique: str
     agents: list[AgentInfo] = field(default_factory=list)
+    self_sender: str = ""
 
 
 @dataclass(frozen=True)
@@ -212,6 +214,7 @@ def agent_list_from_proto(response: local_pb2.ListAgentsResponse) -> AgentList:
         self_address=response.self_address,
         self_unique=response.self_unique_address,
         agents=agents,
+        self_sender=response.self_sender_field,
     )
 
 
