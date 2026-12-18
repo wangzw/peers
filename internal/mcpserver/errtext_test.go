@@ -242,6 +242,13 @@ func TestPreflight(t *testing.T) {
 			kind:   callGeneric,
 			want:   "list_agents failed: " + textNoCallIdentity + " (code: not_registered)",
 		},
+		{
+			name:   "session parked",
+			status: Status{Phase: PhaseSessionParked},
+			tool:   "list_agents",
+			kind:   callGeneric,
+			want:   "list_agents failed: Claude Code moved this session's conversation to a background session; this session is not registered as an agent (code: not_registered)",
+		},
 	}
 
 	for _, tt := range tests {

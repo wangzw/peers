@@ -788,6 +788,122 @@ func TestRegistrationUnusableNameAndRenameBack(t *testing.T) {
 	}
 }
 
+// TestRegistrationSessionParkedAndUnparked checks that a parked session leaves
+// the Broker and reports the parked text, and that clearing the mark registers
+// it again with the same identity and its remembered topics.
+func TestRegistrationSessionParkedAndUnparked(t *testing.T) {
+	sock := peerstest.SocketPath(t)
+	dir := t.TempDir()
+	writeProjectFile(t, dir, "topics: [team]\n")
+	f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle"})
+	env := map[string]string{
+		"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
+		"CLAUDE_CONFIG_DIR":            f.ConfigDir(),
+	}
+	opts := runTestOptions(t, env)
+	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
+	opts.getwd = func() (string, error) { return dir, nil }
+	opts.defaultTopics = nil
+
+	handlers := peerstest.Handlers{
+		ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
+			return &localpb.ListAgentsResponse{SelfAddress: "api-worker@hostA"}, nil
+		},
+		JoinTopic: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+			return &localpb.JoinTopicResponse{Topics: []string{req.GetName()}}, nil
+		},
+		LeaveTopic: func(context.Context, *localpb.LeaveTopicRequest) (*localpb.LeaveTopicResponse, error) {
+			return &localpb.LeaveTopicResponse{}, nil
+		},
+	}
+	srv := peerstest.Start(t, sock, handlers)
+	h := startRunClient(t, opts)
+
+	conn := runNextAgent(t, srv)
+	if err := conn.Complete("agent-1", "api-worker@hostA", true); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	waitJoinWithAgent(t, srv, "team", "agent-1")
+	runWaitRegistered(t, h.cs)
+
+	res := callTool(t, h.cs, "join_topic", map[string]any{"name": "t1"})
+	if res.IsError {
+		t.Fatalf("join_topic t1 failed: %s", textContent(t, res))
+	}
+	waitJoinWithAgent(t, srv, "t1", "agent-1")
+	first := registrationOf(conn.First)
+
+	skip := len(topicsJoinRequests(srv))
+	f.SetParkedJobID("8705e2bf")
+
+	res = callTool(t, h.cs, "list_agents", nil)
+	if !res.IsError {
+		t.Fatal("list_agents succeeded while the session is parked")
+	}
+	text := textContent(t, res)
+	const parkedText = "Claude Code moved this session's conversation to a background session"
+	if !strings.Contains(text, parkedText) {
+		t.Errorf("list_agents error = %q, want it to say %q", text, parkedText)
+	}
+	if !strings.Contains(text, "(code: not_registered)") {
+		t.Errorf("list_agents error = %q, want code not_registered", text)
+	}
+	waitConnDone(t, conn, "parked session")
+
+	f.ClearParkedJobID()
+	conn2 := runNextAgent(t, srv)
+	reg := registrationOf(conn2.First)
+	if reg.GetName() != first.GetName() {
+		t.Errorf("re-registration name = %q, want %q", reg.GetName(), first.GetName())
+	}
+	if reg.GetStableId() != first.GetStableId() {
+		t.Errorf("re-registration stable_id = %q, want %q", reg.GetStableId(), first.GetStableId())
+	}
+	if reg.GetInboxSocketPath() != first.GetInboxSocketPath() {
+		t.Errorf("re-registration inbox_socket_path = %q, want %q", reg.GetInboxSocketPath(), first.GetInboxSocketPath())
+	}
+	if err := conn2.Complete("agent-1", "api-worker@hostA", true); err != nil {
+		t.Fatalf("Complete after clearing the parked mark: %v", err)
+	}
+	runWaitJoinTopicAfter(t, srv, "team", skip)
+	runWaitJoinTopicAfter(t, srv, "t1", skip)
+	runWaitRegistered(t, h.cs)
+}
+
+// TestRegistrationParkedAtFirstLookup checks that a session already parked when
+// the adapter starts registers nothing and answers with the parked text.
+func TestRegistrationParkedAtFirstLookup(t *testing.T) {
+	sock := peerstest.SocketPath(t)
+	f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle"})
+	f.SetParkedJobID("8705e2bf")
+	env := map[string]string{
+		"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
+		"CLAUDE_CONFIG_DIR":            f.ConfigDir(),
+	}
+	opts := runTestOptions(t, env)
+	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
+
+	srv := peerstest.Start(t, sock, peerstest.Handlers{})
+	h := startRunClient(t, opts)
+
+	res := callTool(t, h.cs, "list_agents", nil)
+	if !res.IsError {
+		t.Fatal("list_agents succeeded while the session is parked")
+	}
+	text := textContent(t, res)
+	if !strings.Contains(text, textSessionParked) {
+		t.Errorf("list_agents error = %q, want %q", text, textSessionParked)
+	}
+	if !strings.Contains(text, "(code: not_registered)") {
+		t.Errorf("list_agents error = %q, want code not_registered", text)
+	}
+	for _, call := range srv.Calls() {
+		if call.Method == "RegisterAgent" {
+			t.Fatal("the adapter registered an agent while the session was parked")
+		}
+	}
+}
+
 // TestRegistrationRecordNamesAnotherSocket ends the registration when the
 // record names a different socket.
 func TestRegistrationRecordNamesAnotherSocket(t *testing.T) {

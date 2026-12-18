@@ -39,6 +39,7 @@ const (
 	textNoInboxSocket = "the session had no inbox socket when this MCP server started; reconnect the MCP server with /mcp"
 	textNoRecord      = "no Claude Code session record matches this session's inbox socket"
 	textNameUnusable  = "this session cannot register because the session name %s"
+	textSessionParked = "Claude Code moved this session's conversation to a background session; this session is not registered as an agent"
 	textSessionEnded  = "this session has ended"
 	// textNoCallIdentity is the explanation for a call without an identity when
 	// the agent type supplies none of its own.

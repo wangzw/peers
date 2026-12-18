@@ -285,6 +285,31 @@ func TestSessionRecordUnusableName(t *testing.T) {
 	}
 }
 
+// TestSessionRecordParked checks that adding and clearing parkedJobId each emit
+// sessionChanged with the Parked value.
+func TestSessionRecordParked(t *testing.T) {
+	dir := newSessionRecordConfigDir(t)
+	sock := filepath.Join(t.TempDir(), "inbox.sock")
+	rec := newSessionEventRecorder()
+	fake := newSessionRecordFake(t, dir, sock, "parked", "idle", nil)
+	w := startSessionRecordWatch(t, dir, sock, rec)
+	rec.waitAtLeast(t, 1)
+
+	fake.SetParkedJobID("8705e2bf")
+	w.Refresh()
+	events := rec.waitAtLeast(t, 2)
+	if events[1].Kind != sessionChanged || !events[1].Record.Parked {
+		t.Fatalf("parked event = %+v, want sessionChanged with Parked", events[1])
+	}
+
+	fake.ClearParkedJobID()
+	w.Refresh()
+	events = rec.waitAtLeast(t, 3)
+	if events[2].Kind != sessionChanged || events[2].Record.Parked {
+		t.Fatalf("unparked event = %+v, want sessionChanged with Parked false", events[2])
+	}
+}
+
 // TestSessionRecordStatusMapping checks that the four known statuses map
 // verbatim and any other value or none maps to AGENT_STATUS_UNSPECIFIED.
 func TestSessionRecordStatusMapping(t *testing.T) {

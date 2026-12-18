@@ -53,6 +53,9 @@ func claudeCodeIdentityEvent(cleanedSocketPath string, ev sessionEvent) identity
 	case sessionEnded:
 		return identityEvent{kind: identityEnded, phase: PhaseSessionEnded}
 	case sessionFound, sessionChanged:
+		if ev.Record.Parked {
+			return identityEvent{kind: identityUnusable, phase: PhaseSessionParked}
+		}
 		if ev.Record.NameErr != nil {
 			return identityEvent{
 				kind:   identityUnusable,

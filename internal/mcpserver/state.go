@@ -12,7 +12,7 @@ import (
 	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
-// Phase is the adapter state a tool call sees. The first five are the states the
+// Phase is the adapter state a tool call sees. The first six are the states the
 // adapter has before a registration exists; the rest mirror the registration
 // runtime's phase and the Broker's answers on the stream.
 type Phase int
@@ -26,6 +26,9 @@ const (
 	// PhaseNameUnusable means the record's normalized name fails the name rule;
 	// Detail is the rule.
 	PhaseNameUnusable
+	// PhaseSessionParked means Claude Code marked the session parked in its
+	// record; the registration stays closed until the mark is gone.
+	PhaseSessionParked
 	// PhaseSessionEnded means the record was deleted or now names another socket.
 	PhaseSessionEnded
 	// PhaseNoCallIdentity means a tool call carried no identity its agent type
@@ -225,6 +228,8 @@ func (h *handlers) preflight(ctx context.Context, tool string, kind callKind) (S
 		return st, toolError(phrase, textNoRecord, localpb.ErrorCode_ERROR_CODE_NOT_REGISTERED)
 	case PhaseNameUnusable:
 		return st, toolError(phrase, fmt.Sprintf(textNameUnusable, st.Detail), localpb.ErrorCode_ERROR_CODE_NOT_REGISTERED)
+	case PhaseSessionParked:
+		return st, toolError(phrase, textSessionParked, localpb.ErrorCode_ERROR_CODE_NOT_REGISTERED)
 	case PhaseSessionEnded:
 		return st, toolError(phrase, textSessionEnded, localpb.ErrorCode_ERROR_CODE_NOT_REGISTERED)
 	case PhaseNoCallIdentity:

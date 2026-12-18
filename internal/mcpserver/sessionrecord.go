@@ -16,6 +16,7 @@ type sessionRecord struct {
 	Name    string
 	NameErr *envelope.NameError
 	Status  localpb.AgentStatus
+	Parked  bool
 }
 
 // sessionEventKind names what happened to the session's registry record.
@@ -24,7 +25,8 @@ type sessionEventKind int
 const (
 	// sessionFound is the first event, after a complete record for the socket appears.
 	sessionFound sessionEventKind = iota
-	// sessionChanged follows a reread whose name, name error or status differs.
+	// sessionChanged follows a reread whose name, name error, status or parked
+	// mark differs.
 	sessionChanged
 	// sessionEnded is the last event; the record is gone or names another socket.
 	sessionEnded
@@ -263,6 +265,7 @@ func readSessionRecord(s inbox.Session) sessionRecord {
 	record := sessionRecord{
 		Name:   envelope.NormalizeName(s.Name),
 		Status: sessionStatus(s.Status),
+		Parked: s.Parked,
 	}
 	if err := envelope.CheckName(record.Name); err != nil {
 		record.NameErr, _ = err.(*envelope.NameError)
@@ -286,7 +289,7 @@ func sessionStatus(status string) localpb.AgentStatus {
 }
 
 func sameSessionRecord(a, b sessionRecord) bool {
-	if a.Name != b.Name || a.Status != b.Status {
+	if a.Name != b.Name || a.Status != b.Status || a.Parked != b.Parked {
 		return false
 	}
 	if (a.NameErr == nil) != (b.NameErr == nil) {
