@@ -204,6 +204,7 @@ class _Transfer:
     ended: datetime | None = None
     sender_address: str = ""
     message_id: str = ""
+    offer_sent: bool = False
     source: _source.Source | None = None
     offer: local_pb2.FileOffer | None = None
     directory: _recvdir.ReceiveDir | None = None
@@ -934,6 +935,7 @@ class Engine:
             or record.state is not TransferState.OFFERED
         ):
             return _noop
+        self._report_offer_sent(record)
         self._cancel_timer(record)
         if delivery.sender_unique_address:
             record.peer = delivery.sender_unique_address
@@ -1028,6 +1030,8 @@ class Engine:
             return _noop
         if not _offercheck.check_reply(message):
             return _noop
+        if record.state is TransferState.OFFERED:
+            self._report_offer_sent(record)
         future = self._start_declined(
             record, message.decline.reason, message.decline.note
         )
@@ -1270,7 +1274,6 @@ class Engine:
         # must find the transfer waiting.
         record.state = TransferState.OFFERED
         record.offer_deadline = _now() + policy.offer_lifetime
-        self._emit(FileEventKind.OFFER_SENT, record)
         self._start_timer(record, policy.offer_lifetime, self._expire_offer)
         message = local_pb2.FileMessage(offer_id=record.offer_id, offer=offer)
         await self._deliver(
@@ -1332,12 +1335,19 @@ class Engine:
                 await _sleep(delay)
             error = await self._attempt(record, message, message_id)
             if error is None:
+                if kind == "offer":
+                    self._report_offer_sent(record)
                 if on_sent is not None:
                     on_sent()
                 return True
             if not _retryable(error):
                 self._definite(record, error, kind)
                 return False
+            if kind == "offer":
+                self._report_offer_sent(record)
+                if record.state is not TransferState.OFFERED:
+                    # A reply answered the offer during this attempt.
+                    return True
             if _now() + delay > deadline:
                 self._give_up(record, kind)
                 return False
@@ -1402,6 +1412,9 @@ class Engine:
         self, record: _Transfer, error: BaseException, kind: str
     ) -> asyncio.Future[None] | None:
         if record.state in _TERMINAL:
+            return None
+        if kind == "offer" and record.state is not TransferState.OFFERED:
+            # A reply moved the offer on while its send was in flight.
             return None
         if kind == "offer" and isinstance(error, BusyError):
             return self._start_declined(record, "busy")
@@ -2325,6 +2338,13 @@ class Engine:
             raise
         except BaseException as exc:
             self._logger.warning("file event report failed: %s", exc)
+
+    def _report_offer_sent(self, record: _Transfer) -> None:
+        """Report the once-only offer_sent event for an offered transfer."""
+        if record.offer_sent or record.state is not TransferState.OFFERED:
+            return
+        record.offer_sent = True
+        self._emit(FileEventKind.OFFER_SENT, record)
 
     def _emit_terminal(self, kind: FileEventKind, record: _Transfer) -> None:
         if record.terminal_emitted:

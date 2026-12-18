@@ -1053,7 +1053,27 @@ async def test_a_busy_offer_is_declined(tmp_path: Path) -> None:
         outgoing = h.sender.transfers().outgoing[0]
         assert outgoing.state is TransferState.DECLINED
         assert outgoing.reason == "busy"
-        assert FileEventKind.DECLINED in h.kinds(h.sender_events)
+        assert h.kinds(h.sender_events) == [FileEventKind.DECLINED]
+
+
+async def test_a_definitely_refused_offer_expires_without_offer_sent(
+    tmp_path: Path,
+) -> None:
+    """A refused first offer send expires and never reports offer_sent."""
+
+    async def send(request: local_pb2.SendRequest) -> local_pb2.SendResponse:
+        if request.file.HasField("offer"):
+            raise broker_refusal(local_pb2.ERROR_CODE_INVALID_ARGUMENT, "no")
+        return local_pb2.SendResponse()
+
+    async with harness(tmp_path, send_handler=send) as h:
+        path = write_file(tmp_path, "report.txt", b"data")
+        await h.sender.send_file(RECEIVER_ADDR, str(path))
+        await h.sender.wait_settled()
+        outgoing = h.sender.transfers().outgoing[0]
+        assert outgoing.state is TransferState.EXPIRED
+        assert outgoing.reason == "expired"
+        assert h.kinds(h.sender_events) == [FileEventKind.EXPIRED]
 
 
 async def test_an_offer_that_cannot_be_sent_expires(
@@ -1079,6 +1099,10 @@ async def test_an_offer_that_cannot_be_sent_expires(
         )
         await h.sender.wait_settled()
         assert h.sender.transfers().outgoing[0].state is TransferState.EXPIRED
+        assert h.kinds(h.sender_events) == [
+            FileEventKind.OFFER_SENT,
+            FileEventKind.EXPIRED,
+        ]
 
 
 async def test_content_that_cannot_be_sent_fails_the_sender(
@@ -1631,6 +1655,125 @@ async def test_an_accept_during_an_offer_resend_completes(
         await pump()
         assert h.sender.transfers().outgoing[0].state is TransferState.COMPLETED
         assert h.receiver.transfers().incoming[0].state is TransferState.COMPLETED
+
+
+async def test_an_accept_during_the_first_offer_send_reports_offer_sent_first(
+    tmp_path: Path,
+) -> None:
+    """An accept during the first offer send reports offer_sent before accepted."""
+    holder: dict[str, Harness] = {}
+
+    async def send(request: local_pb2.SendRequest) -> local_pb2.SendResponse:
+        h = holder["h"]
+        await h.deliver(request)
+        if request.file.HasField("offer"):
+            await h.receiver.accept_file(request.file.offer_id)
+        return local_pb2.SendResponse()
+
+    async with harness(tmp_path, send_handler=send) as h:
+        holder["h"] = h
+        path = write_file(tmp_path, "report.txt", b"hello")
+        await h.sender.send_file(RECEIVER_ADDR, str(path))
+        await h.sender.wait_settled()
+        assert h.kinds(h.sender_events) == [
+            FileEventKind.OFFER_SENT,
+            FileEventKind.ACCEPTED,
+            FileEventKind.COMPLETED,
+        ]
+        assert h.sender.transfers().outgoing[0].state is TransferState.COMPLETED
+        assert h.receiver.transfers().incoming[0].state is TransferState.COMPLETED
+
+
+async def test_a_decline_during_the_first_offer_send_reports_offer_sent_first(
+    tmp_path: Path,
+) -> None:
+    """A decline during the first offer send reports offer_sent before declined."""
+    holder: dict[str, Harness] = {}
+
+    async def send(request: local_pb2.SendRequest) -> local_pb2.SendResponse:
+        h = holder["h"]
+        if request.file.HasField("offer"):
+            await h.deliver(request)
+            await h.receiver.decline_file(request.file.offer_id, note="no")
+            return local_pb2.SendResponse()
+        await h.deliver(request)
+        return local_pb2.SendResponse()
+
+    async with harness(tmp_path, send_handler=send) as h:
+        holder["h"] = h
+        path = write_file(tmp_path, "report.txt", b"hello")
+        await h.sender.send_file(RECEIVER_ADDR, str(path))
+        await h.sender.wait_settled()
+        assert h.kinds(h.sender_events) == [
+            FileEventKind.OFFER_SENT,
+            FileEventKind.DECLINED,
+        ]
+        outgoing = h.sender.transfers().outgoing[0]
+        assert outgoing.state is TransferState.DECLINED
+        assert outgoing.reason == "declined"
+
+
+async def test_an_accept_during_a_busy_offer_send_keeps_the_accept(
+    tmp_path: Path,
+) -> None:
+    """An accept during a first offer send outlives the send's busy refusal."""
+    holder: dict[str, Harness] = {}
+
+    async def send(request: local_pb2.SendRequest) -> local_pb2.SendResponse:
+        h = holder["h"]
+        if request.file.HasField("offer"):
+            await h.deliver(request)
+            await h.receiver.accept_file(request.file.offer_id)
+            raise broker_refusal(local_pb2.ERROR_CODE_BUSY, "busy")
+        if request.file.HasField("accept"):
+            await h.deliver(request)
+        return local_pb2.SendResponse()
+
+    async with harness(tmp_path, send_handler=send) as h:
+        holder["h"] = h
+        path = write_file(tmp_path, "report.txt", b"hello")
+        await h.sender.send_file(RECEIVER_ADDR, str(path))
+        await h.sender.wait_settled()
+        outgoing = h.sender.transfers().outgoing[0]
+        assert outgoing.state in (
+            TransferState.ACCEPTED,
+            TransferState.TRANSFERRING,
+        )
+        assert h.kinds(h.sender_events) == [
+            FileEventKind.OFFER_SENT,
+            FileEventKind.ACCEPTED,
+        ]
+
+
+async def test_an_accept_during_a_retryable_offer_send_keeps_the_accept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An accept during a first offer send outlives a retryable failure."""
+    install_clock(monkeypatch)
+    holder: dict[str, Harness] = {}
+
+    async def send(request: local_pb2.SendRequest) -> local_pb2.SendResponse:
+        h = holder["h"]
+        if request.file.HasField("offer"):
+            await h.deliver(request)
+            await h.receiver.accept_file(request.file.offer_id)
+            raise broker_refusal(local_pb2.ERROR_CODE_DELIVERY_UNKNOWN, "unknown")
+        if request.file.HasField("accept"):
+            await h.deliver(request)
+        return local_pb2.SendResponse()
+
+    policy = make_policy(tmp_path, offer_lifetime=Duration(nanos=500_000_000))
+    async with harness(tmp_path, policy=policy, send_handler=send) as h:
+        holder["h"] = h
+        path = write_file(tmp_path, "report.txt", b"hello")
+        await h.sender.send_file(RECEIVER_ADDR, str(path))
+        await h.sender.wait_settled()
+        outgoing = h.sender.transfers().outgoing[0]
+        assert outgoing.state is TransferState.TRANSFERRING
+        assert h.kinds(h.sender_events) == [
+            FileEventKind.OFFER_SENT,
+            FileEventKind.ACCEPTED,
+        ]
 
 
 async def test_an_accepted_inline_send_times_out_without_a_result(
