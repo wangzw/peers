@@ -245,6 +245,9 @@ func TestFileRouteTextAndMessageID(t *testing.T) {
 	}
 }
 
+// TestUniqueAddressAndCompleteAt checks that UniqueAddress carries a 64-digit
+// fingerprint and CompleteAt sends it as both addresses with a derived sender
+// field.
 func TestUniqueAddressAndCompleteAt(t *testing.T) {
 	addr := UniqueAddress("alice", "a")
 	at := strings.LastIndexByte(addr, '@')
@@ -272,6 +275,30 @@ func TestUniqueAddressAndCompleteAt(t *testing.T) {
 	rc := down.GetRegistrationComplete()
 	if rc == nil || rc.GetAgentUniqueAddress() != addr || rc.GetAgentAddress() != addr {
 		t.Fatalf("registration_complete = %+v, want the unique address", rc)
+	}
+	if got, want := rc.GetAgentSenderField(), SenderField(addr, addr); got != want {
+		t.Fatalf("AgentSenderField = %q, want %q", got, want)
+	}
+}
+
+// TestSenderField checks that SenderField returns the name, "#", and the first
+// 12 lowercase hex digits of the fingerprint UniqueAddress derives from the
+// same seed.
+func TestSenderField(t *testing.T) {
+	const name = "alice@hostB"
+	addr := UniqueAddress(name, "seed")
+	fp := addr[strings.LastIndexByte(addr, '@')+1:]
+	field := SenderField(name, "seed")
+	if want := name + "#" + fp[:12]; field != want {
+		t.Fatalf("SenderField = %q, want %q", field, want)
+	}
+	if len(field) != len(name)+1+12 {
+		t.Fatalf("SenderField = %q, want 12 hex digits after #", field)
+	}
+	for _, c := range field[len(name)+1:] {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			t.Fatalf("SenderField = %q, want lowercase hex digits after #", field)
+		}
 	}
 }
 

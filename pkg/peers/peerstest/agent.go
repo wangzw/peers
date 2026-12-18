@@ -131,14 +131,23 @@ func (c *AgentConn) Send(ev *localpb.AgentDown) error {
 	return c.stream.Send(ev)
 }
 
-// Complete sends a registration_complete event.
+// Complete sends a registration_complete event with no unique address and the
+// sender field SenderField(address, address).
 func (c *AgentConn) Complete(agentID, address string, autoJoin bool) error {
+	return c.CompleteWithSender(agentID, address, "", SenderField(address, address), autoJoin)
+}
+
+// CompleteWithSender sends a registration_complete event carrying every given
+// member.
+func (c *AgentConn) CompleteWithSender(agentID, address, uniqueAddress, senderField string, autoJoin bool) error {
 	return c.Send(&localpb.AgentDown{
 		Event: &localpb.AgentDown_RegistrationComplete{
 			RegistrationComplete: &localpb.RegistrationComplete{
-				AgentId:      agentID,
-				AgentAddress: address,
-				AutoJoin:     autoJoin,
+				AgentId:            agentID,
+				AgentAddress:       address,
+				AgentUniqueAddress: uniqueAddress,
+				AgentSenderField:   senderField,
+				AutoJoin:           autoJoin,
 			},
 		},
 	})

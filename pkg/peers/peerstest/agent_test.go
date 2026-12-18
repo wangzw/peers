@@ -205,7 +205,26 @@ func TestAgentDownstreamEvents(t *testing.T) {
 			name: "Complete",
 			send: func() error { return conn.Complete("agent-1", "alice@hostB", true) },
 			get:  func(ev *localpb.AgentDown) proto.Message { return ev.GetRegistrationComplete() },
-			want: &localpb.RegistrationComplete{AgentId: "agent-1", AgentAddress: "alice@hostB", AutoJoin: true},
+			want: &localpb.RegistrationComplete{
+				AgentId:          "agent-1",
+				AgentAddress:     "alice@hostB",
+				AgentSenderField: SenderField("alice@hostB", "alice@hostB"),
+				AutoJoin:         true,
+			},
+		},
+		{
+			name: "CompleteWithSender",
+			send: func() error {
+				return conn.CompleteWithSender("agent-2", "alice@hostB", "alice [1]@ff", "alice@hostB#111111111111", false)
+			},
+			get: func(ev *localpb.AgentDown) proto.Message { return ev.GetRegistrationComplete() },
+			want: &localpb.RegistrationComplete{
+				AgentId:            "agent-2",
+				AgentAddress:       "alice@hostB",
+				AgentUniqueAddress: "alice [1]@ff",
+				AgentSenderField:   "alice@hostB#111111111111",
+				AutoJoin:           false,
+			},
 		},
 		{
 			name: "NotRegistered",

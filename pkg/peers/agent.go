@@ -863,6 +863,7 @@ func (a *Agent) handleComplete(s *streamState, ev *localpb.RegistrationComplete,
 		Address:       address,
 		UniqueAddress: ev.GetAgentUniqueAddress(),
 		AutoJoin:      autoJoin,
+		SenderField:   ev.GetAgentSenderField(),
 	})
 
 	// Snapshot the topics before OnRegistered runs: a topic it joins belongs to
@@ -924,6 +925,9 @@ func (a *Agent) handleChanged(ev *localpb.AgentChangedEvent) {
 		s.Address = ev.GetAgentAddress()
 		if unique := ev.GetAgentUniqueAddress(); unique != "" {
 			s.UniqueAddress = unique
+		}
+		if sender := ev.GetAgentSenderField(); sender != "" {
+			s.SenderField = sender
 		}
 		changed = a.storeStateLocked(s)
 	}
