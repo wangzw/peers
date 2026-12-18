@@ -1284,18 +1284,20 @@ func TestREQFileTransfer053_NoticeFromName(t *testing.T) {
 		t.Fatalf("the full addresses %q and %q do not end in the full fingerprints %s and %s", senderFull, receiverFull, fpA, fpB)
 	}
 	type noticeKey struct{ event, offerID string }
-	wantCounts := map[string]map[noticeKey]int{
+	type countRange struct{ min, max int }
+	wantCounts := map[string]map[noticeKey]countRange{
 		"sender": {
-			{"offer_sent", offer.OfferID}:  1,
-			{"declined", offer.OfferID}:    1,
-			{"offer_sent", second.OfferID}: 1,
-			{"accepted", second.OfferID}:   1,
-			{"completed", second.OfferID}:  1,
+			// The decline reply can overtake the first offer's own offer_sent report.
+			{"offer_sent", offer.OfferID}:  {0, 1},
+			{"declined", offer.OfferID}:    {1, 1},
+			{"offer_sent", second.OfferID}: {1, 1},
+			{"accepted", second.OfferID}:   {1, 1},
+			{"completed", second.OfferID}:  {1, 1},
 		},
 		"receiver": {
-			{"offered", offer.OfferID}:   1,
-			{"offered", second.OfferID}:  1,
-			{"received", second.OfferID}: 1,
+			{"offered", offer.OfferID}:   {1, 1},
+			{"offered", second.OfferID}:  {1, 1},
+			{"received", second.OfferID}: {1, 1},
 		},
 	}
 	sha := fileSendSHA256(data)
@@ -1395,12 +1397,17 @@ func TestREQFileTransfer053_NoticeFromName(t *testing.T) {
 	}
 	for side, want := range wantCounts {
 		got := seen[side]
-		if len(got) != len(want) {
-			t.Fatalf("the %s received %v, want %v", side, got, want)
+		for key := range got {
+			if _, ok := want[key]; !ok {
+				t.Fatalf("the %s received %v, want %v", side, got, want)
+			}
 		}
-		for key, count := range want {
-			if got[key] != count {
-				t.Fatalf("the %s received %d %s notices for offer %s, want %d", side, got[key], key.event, key.offerID, count)
+		for key, bounds := range want {
+			if count := got[key]; count < bounds.min || count > bounds.max {
+				if bounds.min == bounds.max {
+					t.Fatalf("the %s received %d %s notices for offer %s, want %d", side, count, key.event, key.offerID, bounds.min)
+				}
+				t.Fatalf("the %s received %d %s notices for offer %s, want %d to %d", side, count, key.event, key.offerID, bounds.min, bounds.max)
 			}
 		}
 	}
