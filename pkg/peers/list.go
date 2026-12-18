@@ -18,6 +18,9 @@ type AgentFilter struct {
 type AgentList struct {
 	Self       string
 	SelfUnique string
+	// SelfSender is the agent's own sender field from the Broker, empty when
+	// the Broker does not report it.
+	SelfSender string
 	Agents     []AgentInfo
 }
 
@@ -67,7 +70,11 @@ func (a *Agent) ListAgents(ctx context.Context, f AgentFilter) (AgentList, error
 	if err != nil {
 		return AgentList{}, mapBrokerError(err)
 	}
-	out := AgentList{Self: resp.GetSelfAddress(), SelfUnique: resp.GetSelfUniqueAddress()}
+	out := AgentList{
+		Self:       resp.GetSelfAddress(),
+		SelfUnique: resp.GetSelfUniqueAddress(),
+		SelfSender: resp.GetSelfSenderField(),
+	}
 	for _, entry := range resp.GetAgents() {
 		status := entry.GetStatus()
 		out.Agents = append(out.Agents, AgentInfo{

@@ -101,24 +101,26 @@ const fileDeliveryTimeLimitMs = 30000
 // a receiver's offer check accept the address; a short address would make
 // CheckOffer silently refuse every offer.
 func UniqueAddress(name, seed string) string {
-	sum := sha256.Sum256([]byte(seed))
-	fp := hex.EncodeToString(sum[:])
+	fp := seedFingerprint(seed)
 	return name + " [" + fp[:6] + "]@" + fp
 }
 
+// SenderField returns a sender field, "<name>#<12 hex>", whose 12 hex digits
+// are the first 12 of the fingerprint UniqueAddress(name, seed) derives.
+func SenderField(name, seed string) string {
+	return name + "#" + seedFingerprint(seed)[:12]
+}
+
+func seedFingerprint(seed string) string {
+	sum := sha256.Sum256([]byte(seed))
+	return hex.EncodeToString(sum[:])
+}
+
 // CompleteAt completes the stream with agentID and sets both the display and the
-// unique address to uniqueAddress, so the SDK records a full unique address.
+// unique address to uniqueAddress, so the SDK records a full unique address,
+// and sets the sender field to SenderField(uniqueAddress, uniqueAddress).
 func (c *AgentConn) CompleteAt(agentID, uniqueAddress string, autoJoin bool) error {
-	return c.Send(&localpb.AgentDown{
-		Event: &localpb.AgentDown_RegistrationComplete{
-			RegistrationComplete: &localpb.RegistrationComplete{
-				AgentId:            agentID,
-				AgentAddress:       uniqueAddress,
-				AgentUniqueAddress: uniqueAddress,
-				AutoJoin:           autoJoin,
-			},
-		},
-	})
+	return c.CompleteWithSender(agentID, uniqueAddress, uniqueAddress, SenderField(uniqueAddress, uniqueAddress), autoJoin)
 }
 
 // fileOfferState is one offer's routing state.

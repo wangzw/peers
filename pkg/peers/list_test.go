@@ -21,6 +21,7 @@ func TestListAgentsMapsRequestAndResponse(t *testing.T) {
 			return &localpb.ListAgentsResponse{
 				SelfAddress:       "bot@hostB",
 				SelfUniqueAddress: "bot[1]@ff",
+				SelfSenderField:   "bot@hostB#111111111111",
 				Agents: []*localpb.AgentEntry{{
 					Address:       "a@hostB",
 					UniqueAddress: "a[1]@ff",
@@ -48,8 +49,8 @@ func TestListAgentsMapsRequestAndResponse(t *testing.T) {
 		t.Fatalf("ListAgents request = %+v, want agent-1 t1 hostB a", req)
 	}
 
-	if list.Self != "bot@hostB" || list.SelfUnique != "bot[1]@ff" {
-		t.Fatalf("self = %q %q", list.Self, list.SelfUnique)
+	if list.Self != "bot@hostB" || list.SelfUnique != "bot[1]@ff" || list.SelfSender != "bot@hostB#111111111111" {
+		t.Fatalf("self = %q %q %q", list.Self, list.SelfUnique, list.SelfSender)
 	}
 	want := AgentInfo{
 		Address:       "a@hostB",
@@ -61,6 +62,26 @@ func TestListAgentsMapsRequestAndResponse(t *testing.T) {
 	}
 	if len(list.Agents) != 1 || !reflect.DeepEqual(list.Agents[0], want) {
 		t.Fatalf("agents = %+v, want %+v", list.Agents, want)
+	}
+}
+
+// TestListAgentsSelfSenderEmptyWhenAbsent checks that an answer without
+// self_sender_field leaves SelfSender empty.
+func TestListAgentsSelfSenderEmptyWhenAbsent(t *testing.T) {
+	sock := peerstest.SocketPath(t)
+	s := peerstest.Start(t, sock, peerstest.Handlers{
+		ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
+			return &localpb.ListAgentsResponse{SelfAddress: "bot@hostB", SelfUniqueAddress: "bot[1]@ff"}, nil
+		},
+	})
+	r, _ := registeredAgent(t, s)
+
+	list, err := r.ListAgents(context.Background(), AgentFilter{})
+	if err != nil {
+		t.Fatalf("ListAgents: %v", err)
+	}
+	if list.SelfSender != "" {
+		t.Fatalf("SelfSender = %q, want empty from a Broker that does not report it", list.SelfSender)
 	}
 }
 
