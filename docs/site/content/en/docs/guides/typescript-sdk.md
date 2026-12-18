@@ -107,7 +107,7 @@ A send that ends after the request was written but without the Broker's answer r
 
 When no Broker answers for the account, the agent stays `connecting`, and `agent.state.err` is a `BrokerUnavailableError` whose text says what is wrong and how to start a Broker: `peers-broker install` starts a user Broker, or run `peers-broker run` in a terminal. A local interface version mismatch leaves the agent `connecting` with `agent.state.err` a `VersionMismatchError`, and the program keeps running. `new Client({ program })` names your program in the texts that name the caller.
 
-`agent.state` carries the agent's `phase`, which moves through `connecting`, `waiting`, `registered`, `refused` and `closed`, together with the `agentId`, `address` and `uniqueAddress` of a registration and the Broker's `autoJoin` setting.
+`agent.state` carries the agent's `phase`, which moves through `connecting`, `waiting`, `registered`, `refused` and `closed`, together with the `agentId`, `address` and `uniqueAddress` of a registration and the Broker's `autoJoin` setting. `agent.state` also carries the agent's own sender field in `senderField`, and the `listAgents` result carries the same value in `selfSender` next to the unique address `selfUnique`: the string a recipient on this Broker receives as the sender of the agent's messages. A recipient on a paired Broker sees the same string as long as that peer holds this Broker's current alias and agrees on whether the name needs a disambiguator. Both update when the agent is renamed or the Broker's alias changes, and both are empty against a Broker older than this release.
 
 ## Persistence
 
