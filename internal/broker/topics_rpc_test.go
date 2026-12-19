@@ -713,3 +713,221 @@ func TestUserBrokerHasNoPerAccountLimit(t *testing.T) {
 		}
 	}
 }
+
+func nextSessionValueEvent(t *testing.T, as *agentStream) *localpb.SessionValue {
+	t.Helper()
+	down := as.next(eventTimeout)
+	v := down.GetSessionValue()
+	if v == nil {
+		t.Fatalf("downstream event = %v, want session_value", down)
+	}
+	return v
+}
+
+// TestSessionBoundTopicCallsSendSessionValues checks E5: joins and leaves of a
+// session-bound agent update the value's updatedAt and send a session value,
+// a public join of a joined topic sends the public flag and description, and
+// calls that leave the value unchanged send nothing.
+func TestSessionBoundTopicCallsSendSessionValues(t *testing.T) {
+	t.Run("join", func(t *testing.T) {
+		tb := newTestBroker(t)
+		as, a := startSessionTestStream(t, tb, "worker")
+		now := tb.clock.Now()
+		installLiveSession(t, tb, a, testSessionKey(10, 100, "S"), nil, now.Add(-time.Hour))
+		tb.b.mu.Lock()
+		oldUpdatedAt := a.session.updatedAt
+		tb.b.mu.Unlock()
+
+		resp, err := tb.client.JoinTopic(topicCallContext(t), &localpb.JoinTopicRequest{AgentId: string(a.id), Name: "t1"})
+		if err != nil {
+			t.Fatalf("JoinTopic: %v", err)
+		}
+		if got := resp.GetTopics(); len(got) != 1 || got[0] != "t1" {
+			t.Fatalf("JoinTopic topics = %v, want [t1]", got)
+		}
+		value := nextSessionValueEvent(t, as)
+		if value.GetSessionId() != "S" || value.GetName() != "worker" {
+			t.Fatalf("session value = %+v, want session id S and name worker", value)
+		}
+		if got := value.GetUpdatedAtMs(); got != now.UnixMilli() || !now.After(oldUpdatedAt) {
+			t.Fatalf("updated_at_ms = %d, want now %d (old %d)", got, now.UnixMilli(), oldUpdatedAt.UnixMilli())
+		}
+		topics := sessionValueTopics(value)
+		if len(topics) != 1 || topics["t1"] == nil || topics["t1"].GetIsPublic() {
+			t.Fatalf("session value topics = %+v, want non-public t1", value.GetTopics())
+		}
+	})
+
+	t.Run("leave", func(t *testing.T) {
+		tb := newTestBroker(t)
+		as, a := startSessionTestStream(t, tb, "worker")
+		now := tb.clock.Now()
+		installLiveSession(t, tb, a, testSessionKey(10, 100, "S"), []sessionTopic{{name: "t1"}, {name: "t2"}}, now.Add(-time.Hour))
+		tb.topics.ResetCalls()
+
+		resp, err := tb.client.LeaveTopic(topicCallContext(t), &localpb.LeaveTopicRequest{AgentId: string(a.id), Name: "t2"})
+		if err != nil {
+			t.Fatalf("LeaveTopic: %v", err)
+		}
+		if got := resp.GetTopics(); len(got) != 1 || got[0] != "t1" {
+			t.Fatalf("LeaveTopic topics = %v, want [t1]", got)
+		}
+		if calls := tb.topics.JoinLeaveCalls(); len(calls) != 1 || calls[0].Method != "leave" || calls[0].Name != "t2" {
+			t.Fatalf("topic calls = %+v, want one leave t2", calls)
+		}
+		value := nextSessionValueEvent(t, as)
+		if got := value.GetUpdatedAtMs(); got != now.UnixMilli() {
+			t.Fatalf("updated_at_ms = %d, want %d", got, now.UnixMilli())
+		}
+		topics := sessionValueTopics(value)
+		if len(topics) != 1 || topics["t1"] == nil {
+			t.Fatalf("session value topics = %+v, want only t1", value.GetTopics())
+		}
+	})
+
+	t.Run("public join of joined topic", func(t *testing.T) {
+		tb := newTestBroker(t)
+		setDirectoryPublic(t, tb.dir, true)
+		as, a := startSessionTestStream(t, tb, "worker")
+		now := tb.clock.Now()
+		installLiveSession(t, tb, a, testSessionKey(10, 100, "S"), []sessionTopic{{name: "t1"}}, now.Add(-time.Hour))
+
+		if _, err := tb.client.JoinTopic(topicCallContext(t), &localpb.JoinTopicRequest{
+			AgentId: string(a.id), Name: "t1", IsPublic: true, Description: "new public",
+		}); err != nil {
+			t.Fatalf("JoinTopic public: %v", err)
+		}
+		value := nextSessionValueEvent(t, as)
+		if got := value.GetUpdatedAtMs(); got != now.UnixMilli() {
+			t.Fatalf("updated_at_ms = %d, want %d", got, now.UnixMilli())
+		}
+		topics := sessionValueTopics(value)
+		t1 := topics["t1"]
+		if t1 == nil || !t1.GetIsPublic() || t1.GetDescription() != "new public" {
+			t.Fatalf("session value topic t1 = %+v, want public with description", t1)
+		}
+		tb.b.mu.Lock()
+		desc := a.public["t1"]
+		tb.b.mu.Unlock()
+		if desc != "new public" {
+			t.Fatalf("PublicTopics[t1] = %q, want new public", desc)
+		}
+	})
+
+	t.Run("public join unchanged sends nothing", func(t *testing.T) {
+		tb := newTestBroker(t)
+		setDirectoryPublic(t, tb.dir, true)
+		as, a := startSessionTestStream(t, tb, "worker")
+		now := tb.clock.Now()
+		installLiveSession(t, tb, a, testSessionKey(10, 100, "S"), []sessionTopic{
+			{name: "t1", public: true, description: "same"},
+		}, now.Add(-time.Hour))
+
+		if _, err := tb.client.JoinTopic(topicCallContext(t), &localpb.JoinTopicRequest{
+			AgentId: string(a.id), Name: "t1", IsPublic: true, Description: "same",
+		}); err != nil {
+			t.Fatalf("JoinTopic public: %v", err)
+		}
+		as.expectNoEvent(150 * time.Millisecond)
+		tb.b.mu.Lock()
+		updated := a.session.updatedAt
+		tb.b.mu.Unlock()
+		if !updated.Equal(now.Add(-time.Hour)) {
+			t.Fatalf("updatedAt = %s, want unchanged %s", updated, now.Add(-time.Hour))
+		}
+	})
+
+	t.Run("non-public join of joined topic sends nothing", func(t *testing.T) {
+		tb := newTestBroker(t)
+		as, a := startSessionTestStream(t, tb, "worker")
+		now := tb.clock.Now()
+		installLiveSession(t, tb, a, testSessionKey(10, 100, "S"), []sessionTopic{{name: "t1"}}, now.Add(-time.Hour))
+
+		if _, err := tb.client.JoinTopic(topicCallContext(t), &localpb.JoinTopicRequest{AgentId: string(a.id), Name: "t1"}); err != nil {
+			t.Fatalf("JoinTopic: %v", err)
+		}
+		as.expectNoEvent(150 * time.Millisecond)
+		tb.b.mu.Lock()
+		updated := a.session.updatedAt
+		tb.b.mu.Unlock()
+		if !updated.Equal(now.Add(-time.Hour)) {
+			t.Fatalf("updatedAt = %s, want unchanged %s", updated, now.Add(-time.Hour))
+		}
+	})
+
+	t.Run("plain agent sends no value", func(t *testing.T) {
+		tb := newTestBroker(t)
+		as, a := startSessionTestStream(t, tb, "plain")
+		if _, err := tb.client.JoinTopic(topicCallContext(t), &localpb.JoinTopicRequest{AgentId: string(a.id), Name: "t1"}); err != nil {
+			t.Fatalf("JoinTopic: %v", err)
+		}
+		as.expectNoEvent(150 * time.Millisecond)
+		if _, err := tb.client.LeaveTopic(topicCallContext(t), &localpb.LeaveTopicRequest{AgentId: string(a.id), Name: "t1"}); err != nil {
+			t.Fatalf("LeaveTopic: %v", err)
+		}
+		as.expectNoEvent(150 * time.Millisecond)
+	})
+}
+
+// TestSessionBoundLeaveTopicWaitsForAccountTopicMu checks that a session-bound
+// agent's LeaveTopic waits for accountTopicMu before changing membership or
+// PublicTopics, and then sends the new value.
+func TestSessionBoundLeaveTopicWaitsForAccountTopicMu(t *testing.T) {
+	tb := newTestBroker(t)
+	setDirectoryPublic(t, tb.dir, true)
+	as, a := startSessionTestStream(t, tb, "worker")
+	now := tb.clock.Now()
+	installLiveSession(t, tb, a, testSessionKey(10, 100, "S"), []sessionTopic{
+		{name: "t1"},
+		{name: "t2", public: true, description: "old"},
+	}, now.Add(-time.Hour))
+	tb.topics.ResetCalls()
+	tb.dir.ResetCalls()
+	ctx := topicCallContext(t)
+
+	tb.b.accountTopicMu.Lock()
+	done := make(chan error, 1)
+	go func() {
+		_, err := tb.client.LeaveTopic(ctx, &localpb.LeaveTopicRequest{AgentId: string(a.id), Name: "t2"})
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		tb.b.accountTopicMu.Unlock()
+		t.Fatalf("LeaveTopic returned while accountTopicMu was held: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if calls := tb.topics.LeaveCalls(); len(calls) != 0 {
+		tb.b.accountTopicMu.Unlock()
+		t.Fatalf("Leave calls while accountTopicMu was held = %+v, want none", calls)
+	}
+	if retired := retireCallNames(tb); len(retired) != 0 {
+		tb.b.accountTopicMu.Unlock()
+		t.Fatalf("retire calls while accountTopicMu was held = %v, want none", retired)
+	}
+	tb.b.accountTopicMu.Unlock()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("LeaveTopic after release: %v", err)
+		}
+	case <-time.After(eventTimeout):
+		t.Fatal("LeaveTopic did not finish after accountTopicMu was released")
+	}
+	if calls := tb.topics.LeaveCalls(); len(calls) != 1 || calls[0].Name != "t2" {
+		t.Fatalf("Leave calls after release = %+v, want one leave t2", calls)
+	}
+	if retired := retireCallNames(tb); len(retired) != 1 || retired[0] != "t2" {
+		t.Fatalf("retire calls after release = %v, want [t2]", retired)
+	}
+	value := nextSessionValueEvent(t, as)
+	if got := value.GetUpdatedAtMs(); got != now.UnixMilli() {
+		t.Fatalf("updated_at_ms = %d, want %d", got, now.UnixMilli())
+	}
+	topics := sessionValueTopics(value)
+	if len(topics) != 1 || topics["t1"] == nil {
+		t.Fatalf("session value topics = %+v, want only t1", value.GetTopics())
+	}
+}
