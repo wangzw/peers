@@ -648,7 +648,7 @@ A new agent program served through MCP becomes a new value of `--agent-type`. An
 | Unusable record keeping the last valid report | Not implemented | — |
 | Continued-in scan before the first registration | Not implemented | — |
 | Periodic scan of the own record | Not implemented | — |
-| The fake's `startedAt`, `jobId` and transcript steps, and the harness options that pass them through | Not implemented | — |
+| The fake's `startedAt`, `jobId` and transcript steps, and the harness options that pass them through | Implemented | `internal/testkit/fakesession/fakesession.go` `Options`, `AppendTranscript`, `AppendContinuedIn`; `test/e2e/node/session.go` `SessionSpec`; `test/e2e/harness/fake.go` `FakeSession`, `remoteFake`; `test/e2e/syscontainer/session.go` `WithSessionID`, `AppendTranscript` |
 | Tool call forwarding and error text | Implemented | `internal/mcpserver/handlers_messaging.go`, `handlers_topics.go`, `handlers_brokers.go`, `handlers_config.go`; `internal/mcpserver/errtext.go` `rpcError`, `codeName` |
 | Relay fields of `list_brokers` | Implemented | `internal/mcpserver/handlers_brokers.go` `ListBrokers`, `BrokerOutOf`; `internal/mcpserver/tools.go` `BrokerOut`, `ListBrokersOut`, `RelayOut` |
 | Reachability fields of `list_brokers` | Implemented | `internal/mcpserver/handlers_brokers.go` `BrokerOutOf`; `internal/mcpserver/tools.go` `BrokerOut` |

@@ -4,11 +4,90 @@ package syscontainer
 
 import (
 	"context"
+	"encoding/json"
+	"os"
 	"os/exec"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/wangzw/peers/internal/testkit/fakesession"
 )
+
+// TestSessionOptionFakeFields checks that the session record options set the
+// simulated session's process id, session id, start time and job id, that
+// WithoutStartedAt leaves startedAt out, and that the options reach the fake's
+// record.
+func TestSessionOptionFakeFields(t *testing.T) {
+	started := time.UnixMilli(1766200000789)
+	var cfg sessionConfig
+	WithPID(4321)(&cfg)
+	WithSessionID("sess-options")(&cfg)
+	WithStartedAt(started)(&cfg)
+	WithJobID("job-options")(&cfg)
+	if cfg.pid != 4321 || cfg.sessionID != "sess-options" || !cfg.startedAt.Equal(started) || cfg.jobID != "job-options" {
+		t.Fatalf("session config = %+v, want pid 4321, session id sess-options, startedAt %v and job job-options", cfg, started)
+	}
+
+	fake := fakesession.New(t, fakesession.Options{
+		ConfigDir:   t.TempDir(),
+		Name:        "options",
+		PID:         cfg.pid,
+		SessionID:   cfg.sessionID,
+		StartedAt:   cfg.startedAt,
+		NoStartedAt: cfg.noStartedAt,
+		JobID:       cfg.jobID,
+		NoBind:      true,
+	})
+	record := sessionOptionRecord(t, fake.RecordPath())
+	if got, want := record["pid"], float64(4321); got != want {
+		t.Errorf("record pid = %v, want %v", got, want)
+	}
+	if got, want := record["sessionId"], "sess-options"; got != want {
+		t.Errorf("record sessionId = %v, want %v", got, want)
+	}
+	if got, want := record["startedAt"], float64(started.UnixMilli()); got != want {
+		t.Errorf("record startedAt = %v, want %v", got, want)
+	}
+	if got, want := record["jobId"], "job-options"; got != want {
+		t.Errorf("record jobId = %v, want %v", got, want)
+	}
+
+	var plain sessionConfig
+	WithPID(4322)(&plain)
+	WithSessionID("sess-plain")(&plain)
+	WithoutStartedAt()(&plain)
+	if !plain.noStartedAt {
+		t.Fatal("WithoutStartedAt did not set noStartedAt")
+	}
+	plainFake := fakesession.New(t, fakesession.Options{
+		ConfigDir:   t.TempDir(),
+		Name:        "plain",
+		PID:         plain.pid,
+		SessionID:   plain.sessionID,
+		StartedAt:   plain.startedAt,
+		NoStartedAt: plain.noStartedAt,
+		NoBind:      true,
+	})
+	plainRecord := sessionOptionRecord(t, plainFake.RecordPath())
+	if _, ok := plainRecord["startedAt"]; ok {
+		t.Errorf("record startedAt = %v, want it absent with WithoutStartedAt", plainRecord["startedAt"])
+	}
+}
+
+func sessionOptionRecord(t *testing.T, path string) map[string]any {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading record %s: %v", path, err)
+	}
+	var record map[string]any
+	if err := json.Unmarshal(data, &record); err != nil {
+		t.Fatalf("decoding record %s: %v", path, err)
+	}
+	return record
+}
 
 // TestSessionOptionsWorkdirAndMeta checks the effects a Codex session needs: the
 // MCP process runs in the chosen working directory, and the session's metadata

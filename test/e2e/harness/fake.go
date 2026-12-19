@@ -9,6 +9,7 @@ import (
 
 	"github.com/wangzw/peers/internal/testkit/fakesession"
 	"github.com/wangzw/peers/test/e2e/ctl"
+	"github.com/wangzw/peers/test/e2e/node"
 )
 
 // fakeAnswerSlack is added to a frame wait's own timeout so the node agent's
@@ -39,6 +40,15 @@ type FakeSession interface {
 	SetBusy(busy bool)
 	// SetSessionID changes the session identifier in the record.
 	SetSessionID(sessionID string)
+	// SetJobID sets the record's jobId; an empty id removes it.
+	SetJobID(id string)
+	// AppendTranscript appends data to <config dir>/projects/<project>/<sessionID>.jsonl,
+	// creating the file and its directories, and sets its modification time.
+	AppendTranscript(project, sessionID string, data []byte, modTime time.Time)
+	// AppendContinuedIn appends a continued-in line moving sessionID to
+	// continuedInSessionID to the transcript of project and sets its modification
+	// time.
+	AppendContinuedIn(project, sessionID, continuedInSessionID string, modTime time.Time)
 	// SetParkedJobID sets the record's parkedJobId; an empty id removes it.
 	SetParkedJobID(id string)
 	// ClearParkedJobID removes parkedJobId from the record.
@@ -87,7 +97,10 @@ type FakeSession interface {
 	RemoveSocket()
 }
 
-var _ FakeSession = (*fakesession.Fake)(nil)
+var (
+	_ FakeSession = (*fakesession.Fake)(nil)
+	_ FakeSession = (*remoteFake)(nil)
+)
 
 type remoteFake struct {
 	tb     testing.TB
@@ -116,6 +129,26 @@ func (f *remoteFake) SetStatus(status string) { f.apply("set_status", status) }
 func (f *remoteFake) SetBusy(busy bool) { f.apply("set_busy", busy) }
 
 func (f *remoteFake) SetSessionID(sessionID string) { f.apply("set_session_id", sessionID) }
+
+func (f *remoteFake) SetJobID(id string) { f.apply("set_job_id", id) }
+
+func (f *remoteFake) AppendTranscript(project, sessionID string, data []byte, modTime time.Time) {
+	f.apply("append_transcript", node.TranscriptAppend{
+		Project:   project,
+		SessionID: sessionID,
+		Data:      string(data),
+		ModTimeMS: modTime.UnixMilli(),
+	})
+}
+
+func (f *remoteFake) AppendContinuedIn(project, sessionID, continuedInSessionID string, modTime time.Time) {
+	f.apply("append_continued_in", node.TranscriptAppend{
+		Project:              project,
+		SessionID:            sessionID,
+		ContinuedInSessionID: continuedInSessionID,
+		ModTimeMS:            modTime.UnixMilli(),
+	})
+}
 
 func (f *remoteFake) SetParkedJobID(string) { f.unsupported("SetParkedJobID") }
 

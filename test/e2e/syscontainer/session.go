@@ -33,6 +33,10 @@ type Session struct {
 	MCP *mcp.ClientSession
 	// meta is attached to every tools/call this session makes; nil sends none.
 	meta map[string]any
+
+	tb  testing.TB
+	uid uint32
+	gid uint32
 }
 
 // sessionConfig collects the options of NewSession.
@@ -44,6 +48,11 @@ type sessionConfig struct {
 	mcpArgs          []string
 	workdir          string
 	meta             map[string]any
+	pid              int
+	sessionID        string
+	startedAt        time.Time
+	noStartedAt      bool
+	jobID            string
 }
 
 // SessionOption changes how NewSession builds the session.
@@ -79,6 +88,42 @@ func WithEnv(kv ...string) SessionOption {
 func WithSocket(path string) SessionOption {
 	return func(c *sessionConfig) {
 		c.socket = path
+	}
+}
+
+// WithPID sets the session process ID written to the record.
+func WithPID(pid int) SessionOption {
+	return func(c *sessionConfig) {
+		c.pid = pid
+	}
+}
+
+// WithSessionID sets the record's sessionId.
+func WithSessionID(id string) SessionOption {
+	return func(c *sessionConfig) {
+		c.sessionID = id
+	}
+}
+
+// WithStartedAt sets the record's startedAt.
+func WithStartedAt(t time.Time) SessionOption {
+	return func(c *sessionConfig) {
+		c.startedAt = t
+	}
+}
+
+// WithoutStartedAt writes the record without startedAt, which gives a plain
+// agent.
+func WithoutStartedAt() SessionOption {
+	return func(c *sessionConfig) {
+		c.noStartedAt = true
+	}
+}
+
+// WithJobID sets the record's jobId, marking a background session.
+func WithJobID(id string) SessionOption {
+	return func(c *sessionConfig) {
+		c.jobID = id
 	}
 }
 
@@ -143,10 +188,15 @@ func NewSession(t *testing.T, account, name string, opts ...SessionOption) *Sess
 	}
 
 	fake := fakesession.New(t, fakesession.Options{
-		ConfigDir:  configDir,
-		Name:       name,
-		SocketPath: socket,
-		NoBind:     cfg.socket != "",
+		ConfigDir:   configDir,
+		Name:        name,
+		PID:         cfg.pid,
+		SessionID:   cfg.sessionID,
+		StartedAt:   cfg.startedAt,
+		NoStartedAt: cfg.noStartedAt,
+		JobID:       cfg.jobID,
+		SocketPath:  socket,
+		NoBind:      cfg.socket != "",
 	})
 
 	for _, path := range []string{configDir, sessionsDir, fake.RecordPath()} {
@@ -185,7 +235,7 @@ func NewSession(t *testing.T, account, name string, opts ...SessionOption) *Sess
 			account, err, strings.TrimSpace(stderr.String()))
 	}
 
-	session := &Session{Fake: fake, Account: account, MCP: mcpSession, meta: cfg.meta}
+	session := &Session{Fake: fake, Account: account, MCP: mcpSession, meta: cfg.meta, tb: t, uid: uid, gid: gid}
 	t.Cleanup(func() {
 		if err := mcpSession.Close(); err != nil && t.Failed() {
 			t.Logf("syscontainer: closing the MCP server as %s: %v", account, err)
@@ -195,6 +245,40 @@ func NewSession(t *testing.T, account, name string, opts ...SessionOption) *Sess
 		}
 	})
 	return session
+}
+
+// AppendTranscript appends data to the session's transcript under
+// <config dir>/projects/<project>/<sessionID>.jsonl and gives the account the
+// projects directory, the project's directory and the transcript, because the
+// test writes them as root and the MCP server reads them as the account.
+func (s *Session) AppendTranscript(project, sessionID string, data []byte, modTime time.Time) {
+	s.tb.Helper()
+	s.Fake.AppendTranscript(project, sessionID, data, modTime)
+	s.ownTranscript(project, sessionID)
+}
+
+// AppendContinuedIn appends a continued-in line moving sessionID to
+// continuedInSessionID to the transcript of project and gives the account the
+// directories and the transcript.
+func (s *Session) AppendContinuedIn(project, sessionID, continuedInSessionID string, modTime time.Time) {
+	s.tb.Helper()
+	s.Fake.AppendContinuedIn(project, sessionID, continuedInSessionID, modTime)
+	s.ownTranscript(project, sessionID)
+}
+
+// ownTranscript gives the account the transcript's directories and file.
+func (s *Session) ownTranscript(project, sessionID string) {
+	s.tb.Helper()
+	projects := filepath.Join(s.Fake.ConfigDir(), "projects")
+	for _, path := range []string{
+		projects,
+		filepath.Join(projects, project),
+		filepath.Join(projects, project, sessionID+".jsonl"),
+	} {
+		if err := os.Chown(path, int(s.uid), int(s.gid)); err != nil {
+			s.tb.Fatalf("syscontainer: chown %s: %v", path, err)
+		}
+	}
 }
 
 // Call invokes a tool. isError reports the result's IsError flag; the returned

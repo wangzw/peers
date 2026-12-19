@@ -3,15 +3,98 @@ package ctl_test
 import (
 	"context"
 	"net"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/wangzw/peers/test/e2e/ctl"
+	"github.com/wangzw/peers/test/e2e/node"
 )
 
 const inboxFrame = `{"msg_id":"m1","type":"message","message":{"content":"held"}}` + "\n"
+
+// TestCtlFakeSessionTranscripts checks that set_job_id, append_transcript and
+// append_continued_in reach the simulated session's record and transcripts.
+func TestCtlFakeSessionTranscripts(t *testing.T) {
+	_, client := newTestAgent(t)
+	ctx := context.Background()
+
+	info, err := client.StartSession(ctx, ctl.SessionStartRequest{Name: "fake-ops"})
+	if err != nil {
+		t.Fatalf("starting a session: %v", err)
+	}
+	defer func() { _ = client.End(ctx, ctl.SessionIDRequest{ID: info.ID}) }()
+
+	if err := client.Fake(ctx, ctl.SessionFakeRequest{ID: info.ID, Op: "set_job_id", Arg: "job-ctl"}); err != nil {
+		t.Fatalf("set_job_id: %v", err)
+	}
+	record := readControlRecord(t, info.RecordPath)
+	if got, want := record["jobId"], "job-ctl"; got != want {
+		t.Errorf("record jobId = %v, want %v", got, want)
+	}
+
+	project := "proj"
+	firstMod := time.UnixMilli(1766200012345)
+	if err := client.Fake(ctx, ctl.SessionFakeRequest{
+		ID: info.ID,
+		Op: "append_transcript",
+		Arg: node.TranscriptAppend{
+			Project:   project,
+			SessionID: "s1",
+			Data:      "hello\n",
+			ModTimeMS: firstMod.UnixMilli(),
+		},
+	}); err != nil {
+		t.Fatalf("append_transcript: %v", err)
+	}
+	path := filepath.Join(info.ConfigDir, "projects", project, "s1.jsonl")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading transcript: %v", err)
+	}
+	if got, want := string(data), "hello\n"; got != want {
+		t.Fatalf("transcript = %q, want %q", got, want)
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat transcript: %v", err)
+	}
+	if got, want := st.ModTime().UnixMilli(), firstMod.UnixMilli(); got != want {
+		t.Errorf("transcript mod time = %d, want %d", got, want)
+	}
+
+	secondMod := time.UnixMilli(1766200013456)
+	if err := client.Fake(ctx, ctl.SessionFakeRequest{
+		ID: info.ID,
+		Op: "append_continued_in",
+		Arg: node.TranscriptAppend{
+			Project:              project,
+			SessionID:            "s1",
+			ContinuedInSessionID: "s0",
+			ModTimeMS:            secondMod.UnixMilli(),
+		},
+	}); err != nil {
+		t.Fatalf("append_continued_in: %v", err)
+	}
+	data, err = os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading transcript after continued-in: %v", err)
+	}
+	want := "hello\n{\"type\":\"continued-in\",\"sessionId\":\"s1\",\"continuedInSessionId\":\"s0\"}\n"
+	if got := string(data); got != want {
+		t.Fatalf("transcript = %q, want %q", got, want)
+	}
+	st, err = os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat transcript after continued-in: %v", err)
+	}
+	if got, want := st.ModTime().UnixMilli(), secondMod.UnixMilli(); got != want {
+		t.Errorf("transcript mod time = %d, want %d", got, want)
+	}
+}
 
 // TestCtlFakeUnsupportedOperation checks that an operation the node agent
 // cannot carry fails the request with a clear message and leaves the agent

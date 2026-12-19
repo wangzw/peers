@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -457,6 +458,60 @@ func TestSessionEndIsIdempotent(t *testing.T) {
 	if _, err := os.Stat(record); !os.IsNotExist(err) {
 		t.Fatalf("session record %s still exists after End: %v", record, err)
 	}
+}
+
+// TestLocalSessionSpecRecordFields checks that the session spec's record
+// fields reach a local node's simulated session record.
+func TestLocalSessionSpecRecordFields(t *testing.T) {
+	host := NewLocalHost(t, LocalOptions{Name: "session-fields"})
+	started := time.UnixMilli(1766200000789)
+	session := host.StartSession(t, SessionSpec{
+		Name:      "fields",
+		PID:       4321,
+		SessionID: "sess-local",
+		StartedAt: started,
+		JobID:     "job-local",
+	})
+	defer session.End(t)
+
+	record := readSessionRecord(t, session.Fake().RecordPath())
+	if got, want := record["pid"], float64(4321); got != want {
+		t.Errorf("record pid = %v, want %v", got, want)
+	}
+	if got, want := record["sessionId"], "sess-local"; got != want {
+		t.Errorf("record sessionId = %v, want %v", got, want)
+	}
+	if got, want := record["startedAt"], float64(started.UnixMilli()); got != want {
+		t.Errorf("record startedAt = %v, want %v", got, want)
+	}
+	if got, want := record["jobId"], "job-local"; got != want {
+		t.Errorf("record jobId = %v, want %v", got, want)
+	}
+
+	plain := host.StartSession(t, SessionSpec{
+		Name:        "plain",
+		PID:         4322,
+		SessionID:   "sess-local-plain",
+		NoStartedAt: true,
+	})
+	defer plain.End(t)
+	if record := readSessionRecord(t, plain.Fake().RecordPath()); record["startedAt"] != nil {
+		t.Errorf("record startedAt = %v, want it absent with NoStartedAt", record["startedAt"])
+	}
+}
+
+// readSessionRecord decodes a simulated session's registry record.
+func readSessionRecord(t *testing.T, path string) map[string]any {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading record %s: %v", path, err)
+	}
+	var record map[string]any
+	if err := json.Unmarshal(data, &record); err != nil {
+		t.Fatalf("decoding record %s: %v", path, err)
+	}
+	return record
 }
 
 // TestSessionStartAllowsSlowMCPLaunch checks that StartSession still succeeds when the MCP server's launch is delayed by four seconds, within sessionStartBound's 30 seconds.
