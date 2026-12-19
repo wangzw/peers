@@ -33,6 +33,7 @@ import {
   RegisterRequestSchema,
   TransferPath,
   TransferUpSchema,
+  type AgentDown,
   type TransferDown,
   type TransferUp,
 } from "../src/gen/pkg/peers/localpb/local_pb.js";
@@ -63,6 +64,8 @@ import {
 } from "../src/testing.js";
 
 type AgentUpInit = MessageInitShape<typeof AgentUpSchema>;
+type RegistrationInit = Extract<AgentUpInit["event"], { case: "registration" }>["value"];
+type SessionReportInit = NonNullable<RegistrationInit["session"]>;
 
 const accept = (): Outcome => "accepted";
 
@@ -172,6 +175,19 @@ function registration(): AgentUpInit {
       value: { name: "bot", stableId: "id-1", inboxSocketPath: "" },
     },
   };
+}
+
+function registrationWithSession(session: SessionReportInit): AgentUpInit {
+  return {
+    event: {
+      case: "registration",
+      value: { name: "bot", stableId: "id-1", inboxSocketPath: "", session },
+    },
+  };
+}
+
+function sessionReportFrame(report: SessionReportInit): AgentUpInit {
+  return { event: { case: "sessionReport", value: report } };
 }
 
 function sleep(ms: number): Promise<void> {
@@ -691,6 +707,32 @@ describe("the fake Local server", () => {
     }
   });
 
+  it("counts open registration streams before their first frame", async () => {
+    const fake = await FakeBroker.start();
+    try {
+      const client = clientFor(fake.socketPath);
+      const upstream = channel<AgentUpInit>();
+      const responses = client.registerAgent(upstream.frames)[Symbol.asyncIterator]();
+      const first = responses.next();
+
+      await waitFor(() => fake.agentStreams === 1);
+      expect(fake.agentStreams).toBe(1);
+
+      upstream.send(registration());
+      const agent = await fake.nextAgent();
+      expect(fake.agentStreams).toBe(1);
+
+      agent.end();
+      await expect(first).rejects.toMatchObject({
+        code: ConnectCode.Unavailable,
+      });
+      await waitFor(() => fake.agentStreams === 0);
+      upstream.end();
+    } finally {
+      await fake.close();
+    }
+  });
+
   it("serves a registration stream that ends before its first frame", async () => {
     const fake = await FakeBroker.start();
     try {
@@ -886,6 +928,241 @@ describe("the fake Local server", () => {
       }
     } finally {
       await rm(base, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("session support of the fake Local server", () => {
+  it("records the registration's session report with its memory without recv", async () => {
+    const fake = await FakeBroker.start();
+    try {
+      const client = clientFor(fake.socketPath);
+      const upstream = channel<AgentUpInit>();
+      const responses = client.registerAgent(upstream.frames)[Symbol.asyncIterator]();
+      upstream.send(
+        registrationWithSession({
+          pid: 1234,
+          startedAtMs: 1_700_000_000_000n,
+          sessionId: "session-1",
+          continuedFrom: "",
+          defaultTopics: [],
+          memory: {
+            sessionId: "session-1",
+            name: "bot",
+            topics: [{ name: "t1", isPublic: true, description: "d1" }],
+            updatedAtMs: 1_699_999_999_000n,
+          },
+        }),
+      );
+      const agent = await fake.nextAgent();
+      expect(agent.sessionReports).toHaveLength(1);
+      expect(agent.sessionReports[0]).toMatchObject({
+        pid: 1234,
+        startedAtMs: 1_700_000_000_000n,
+        sessionId: "session-1",
+        continuedFrom: "",
+        defaultTopics: [],
+      });
+      expect(agent.sessionReports[0]?.memory?.sessionId).toBe("session-1");
+      expect(agent.sessionReports[0]?.memory?.name).toBe("bot");
+      expect(agent.sessionReports[0]?.memory?.updatedAtMs).toBe(1_699_999_999_000n);
+      expect(agent.sessionReports[0]?.memory?.topics).toMatchObject([
+        { name: "t1", isPublic: true, description: "d1" },
+      ]);
+      agent.end();
+      await expect(responses.next()).rejects.toMatchObject({
+        code: ConnectCode.Unavailable,
+      });
+      upstream.end();
+    } finally {
+      await fake.close();
+    }
+  });
+
+  it("records no session report for a plain registration", async () => {
+    const fake = await FakeBroker.start();
+    try {
+      const client = clientFor(fake.socketPath);
+      const upstream = channel<AgentUpInit>();
+      const responses = client.registerAgent(upstream.frames)[Symbol.asyncIterator]();
+      upstream.send(registration());
+      const agent = await fake.nextAgent();
+      expect(agent.sessionReports).toEqual([]);
+      agent.end();
+      await expect(responses.next()).rejects.toMatchObject({
+        code: ConnectCode.Unavailable,
+      });
+      upstream.end();
+    } finally {
+      await fake.close();
+    }
+  });
+
+  it("records each session_report frame without recv and still passes frames to recv", async () => {
+    const fake = await FakeBroker.start();
+    try {
+      const client = clientFor(fake.socketPath);
+      const upstream = channel<AgentUpInit>();
+      const responses = client.registerAgent(upstream.frames)[Symbol.asyncIterator]();
+      upstream.send(
+        registrationWithSession({
+          pid: 42,
+          startedAtMs: 1_700_000_000_000n,
+          sessionId: "session-1",
+          continuedFrom: "",
+          defaultTopics: [],
+        }),
+      );
+      const agent = await fake.nextAgent();
+      expect(agent.sessionReports).toHaveLength(1);
+      expect(agent.sessionReports[0]?.memory).toBeUndefined();
+
+      upstream.send(
+        sessionReportFrame({
+          pid: 42,
+          startedAtMs: 1_700_000_000_000n,
+          sessionId: "session-2",
+          continuedFrom: "session-1",
+          defaultTopics: [],
+          memory: {
+            sessionId: "session-1",
+            name: "bot",
+            topics: [],
+            updatedAtMs: 1_700_000_000_000n,
+          },
+        }),
+      );
+      upstream.send(
+        sessionReportFrame({
+          pid: 42,
+          startedAtMs: 1_700_000_000_000n,
+          sessionId: "session-3",
+          continuedFrom: "session-2",
+          defaultTopics: [],
+        }),
+      );
+
+      await waitFor(() => agent.sessionReports.length === 3);
+      expect(agent.sessionReports.map((report) => report.sessionId)).toEqual([
+        "session-1",
+        "session-2",
+        "session-3",
+      ]);
+      expect(agent.sessionReports[1]?.memory?.sessionId).toBe("session-1");
+      expect(agent.sessionReports[2]?.memory).toBeUndefined();
+
+      const second = await agent.recv();
+      expect(second?.event.case).toBe("sessionReport");
+      if (second?.event.case === "sessionReport") {
+        expect(second.event.value.sessionId).toBe("session-2");
+        expect(second.event.value.memory?.name).toBe("bot");
+      }
+      const third = await agent.recv();
+      expect(third?.event.case).toBe("sessionReport");
+      if (third?.event.case === "sessionReport") {
+        expect(third.event.value.sessionId).toBe("session-3");
+      }
+      agent.end();
+      await expect(responses.next()).rejects.toMatchObject({
+        code: ConnectCode.Unavailable,
+      });
+      upstream.end();
+    } finally {
+      await fake.close();
+    }
+  });
+
+  it("sends the session scan interval only when it is not zero", async () => {
+    const fake = await FakeBroker.start();
+    try {
+      const client = clientFor(fake.socketPath);
+      const upstream = channel<AgentUpInit>();
+      const responses = client.registerAgent(upstream.frames)[Symbol.asyncIterator]();
+      upstream.send(registration());
+      const agent = await fake.nextAgent();
+
+      const cases: Array<{
+        milliseconds: number;
+        present: boolean;
+        seconds?: bigint;
+        nanos?: number;
+      }> = [
+        { milliseconds: 0, present: false },
+        { milliseconds: 30_000, present: true, seconds: 30n, nanos: 0 },
+        { milliseconds: 1500.5, present: true, seconds: 1n, nanos: 500_500_000 },
+        { milliseconds: -1500.5, present: true, seconds: -1n, nanos: -500_500_000 },
+      ];
+      for (const entry of cases) {
+        await agent.complete("agent-1", "bot@hostA", false, "", "", entry.milliseconds);
+        const response = await responses.next();
+        expect(response.value?.event.case).toBe("registrationComplete");
+        if (response.value?.event.case !== "registrationComplete") {
+          continue;
+        }
+        const interval = response.value.event.value.sessionScanInterval;
+        if (!entry.present) {
+          expect(interval, String(entry.milliseconds)).toBeUndefined();
+        } else {
+          expect(interval, String(entry.milliseconds)).toBeDefined();
+          expect(interval?.seconds, String(entry.milliseconds)).toBe(entry.seconds);
+          expect(interval?.nanos, String(entry.milliseconds)).toBe(entry.nanos);
+        }
+      }
+      agent.end();
+      await expect(responses.next()).rejects.toMatchObject({
+        code: ConnectCode.Unavailable,
+      });
+      upstream.end();
+    } finally {
+      await fake.close();
+    }
+  });
+
+  it("sends a session_value event to the client stream", async () => {
+    const fake = await FakeBroker.start();
+    try {
+      const client = clientFor(fake.socketPath);
+      const upstream = channel<AgentUpInit>();
+      const responses = client.registerAgent(upstream.frames)[Symbol.asyncIterator]();
+      upstream.send(registration());
+      const agent = await fake.nextAgent();
+      await agent.complete("agent-1", "bot@hostA");
+      await responses.next();
+
+      await agent.sessionValue({
+        sessionId: "session-1",
+        name: "bot",
+        topics: [
+          { name: "t1", isPublic: true, description: "d1" },
+          { name: "t2", isPublic: false, description: "" },
+        ],
+        updatedAtMs: 1_700_000_000_000n,
+      });
+      const received = (await responses.next()).value as AgentDown | undefined;
+      expect(received?.event.case).toBe("sessionValue");
+      if (received?.event.case === "sessionValue") {
+        const value = received.event.value;
+        expect(value.sessionId).toBe("session-1");
+        expect(value.name).toBe("bot");
+        expect(value.updatedAtMs).toBe(1_700_000_000_000n);
+        expect(
+          value.topics.map((topic) => ({
+            name: topic.name,
+            isPublic: topic.isPublic,
+            description: topic.description,
+          })),
+        ).toEqual([
+          { name: "t1", isPublic: true, description: "d1" },
+          { name: "t2", isPublic: false, description: "" },
+        ]);
+      }
+      agent.end();
+      await expect(responses.next()).rejects.toMatchObject({
+        code: ConnectCode.Unavailable,
+      });
+      upstream.end();
+    } finally {
+      await fake.close();
     }
   });
 });

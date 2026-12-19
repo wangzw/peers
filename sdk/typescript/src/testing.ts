@@ -21,7 +21,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 import { create, type DescMessage, type Message, type MessageInitShape } from "@bufbuild/protobuf";
-import { DurationSchema } from "@bufbuild/protobuf/wkt";
+import { DurationSchema, type Duration } from "@bufbuild/protobuf/wkt";
 import {
   Code,
   ConnectError,
@@ -77,6 +77,8 @@ import {
   type NotRegisteredReason,
   type ReportFileProgressRequest,
   type SendRequest,
+  type SessionReport as SessionReportMessage,
+  type SessionValueSchema,
   type SetConfigRequest,
   type StatusRequest,
   type TransferUp,
@@ -244,6 +246,7 @@ export class FakeBroker {
   private readonly agents = new Set<FakeAgentConn>();
   private readonly ready: FakeAgentConn[] = [];
   private readonly waiters: AgentWaiter[] = [];
+  private openAgentStreams = 0;
   private deliverySeq = 0;
   private readonly handledFileMessages = new Set<string>();
   private readonly relayedOffers = new Map<
@@ -284,6 +287,14 @@ export class FakeBroker {
   /** Every request received so far, in arrival order. */
   get calls(): readonly Call[] {
     return [...this.recorded];
+  }
+
+  /**
+   * The number of RegisterAgent streams currently open, including one whose
+   * first frame has not arrived.
+   */
+  get agentStreams(): number {
+    return this.openAgentStreams;
   }
 
   /**
@@ -601,38 +612,50 @@ export class FakeBroker {
     return (answer ?? {}) as MessageInitShape<ResponseSchema>;
   }
 
-  private async *registerAgent(
+  private registerAgent(
+    requests: AsyncIterable<AgentUp>,
+    context: HandlerContext,
+  ): AsyncIterable<MessageInitShape<typeof AgentDownSchema>> {
+    this.openAgentStreams += 1;
+    return this.serveAgentStream(requests, context);
+  }
+
+  private async *serveAgentStream(
     requests: AsyncIterable<AgentUp>,
     context: HandlerContext,
   ): AsyncGenerator<MessageInitShape<typeof AgentDownSchema>> {
-    const iterator = requests[Symbol.asyncIterator]();
-    let first: IteratorResult<AgentUp>;
     try {
-      first = await iterator.next();
-    } catch {
-      return;
-    }
-    if (first.done) {
-      return;
-    }
-    const conn = new FakeAgentConn(first.value);
-    conn.readFrom(iterator);
-    this.agentStarted(conn);
-    const aborted = abortPromise(context.signal);
-    try {
-      for (;;) {
-        const item = await Promise.race([conn.nextDown(), aborted]);
-        if (item === ABORTED) {
-          return;
+      const iterator = requests[Symbol.asyncIterator]();
+      let first: IteratorResult<AgentUp>;
+      try {
+        first = await iterator.next();
+      } catch {
+        return;
+      }
+      if (first.done) {
+        return;
+      }
+      const conn = new FakeAgentConn(first.value);
+      conn.readFrom(iterator);
+      this.agentStarted(conn);
+      const aborted = abortPromise(context.signal);
+      try {
+        for (;;) {
+          const item = await Promise.race([conn.nextDown(), aborted]);
+          if (item === ABORTED) {
+            return;
+          }
+          if (item.kind === "frame") {
+            yield item.frame;
+            continue;
+          }
+          throw item.error;
         }
-        if (item.kind === "frame") {
-          yield item.frame;
-          continue;
-        }
-        throw item.error;
+      } finally {
+        this.agentFinished(conn);
       }
     } finally {
-      this.agentFinished(conn);
+      this.openAgentStreams -= 1;
     }
   }
 
@@ -675,6 +698,8 @@ export class FakeAgentConn {
   uniqueAddress = "";
   /** The sender field the test gave the registration, empty until then. */
   senderField = "";
+  /** Each session report a Registration or session_report frame carried, in arrival order. */
+  readonly sessionReports: SessionReportMessage[] = [];
 
   private readonly addresses = new Set<string>();
   private readonly reportedDeliveries = new Set<string>();
@@ -690,6 +715,12 @@ export class FakeAgentConn {
   /** @internal */
   constructor(first: AgentUp) {
     this.first = first;
+    if (
+      first.event.case === "registration" &&
+      first.event.value.session !== undefined
+    ) {
+      this.sessionReports.push(first.event.value.session);
+    }
   }
 
   /**
@@ -712,7 +743,8 @@ export class FakeAgentConn {
    * that relays file messages gives it so the other side can address this
    * agent. `senderField` is optional and defaults to the display address
    * followed by `#` and the first 12 hex digits of the digest the default
-   * unique address uses.
+   * unique address uses. `sessionScanInterval` is optional, in milliseconds;
+   * 0 leaves the interval absent and any other value is sent as it is.
    */
   complete(
     agentId: string,
@@ -720,11 +752,16 @@ export class FakeAgentConn {
     autoJoin = false,
     uniqueAddress = "",
     senderField = "",
+    sessionScanInterval = 0,
   ): Promise<void> {
     const digest = createHash("sha256").update(agentId).digest("hex");
     const name = address.split("@")[0] ?? address;
     const unique = uniqueAddress !== "" ? uniqueAddress : `${name} [${digest.slice(0, 6)}]@${digest}`;
     const sender = senderField !== "" ? senderField : `${address}#${digest.slice(0, 12)}`;
+    const interval =
+      sessionScanInterval === 0
+        ? undefined
+        : durationFromMilliseconds(sessionScanInterval);
     this.agentId = agentId;
     this.displayAddress = address;
     this.uniqueAddress = unique;
@@ -740,6 +777,7 @@ export class FakeAgentConn {
           agentUniqueAddress: unique,
           agentSenderField: sender,
           autoJoin,
+          ...(interval === undefined ? {} : { sessionScanInterval: interval }),
         },
       },
     });
@@ -779,6 +817,11 @@ export class FakeAgentConn {
   /** Sends a delivery event. */
   deliver(delivery: MessageInitShape<typeof DeliverySchema>): Promise<void> {
     return this.write({ event: { case: "delivery", value: delivery } });
+  }
+
+  /** Sends a session_value event with the value the test supplies. */
+  sessionValue(value: MessageInitShape<typeof SessionValueSchema>): Promise<void> {
+    return this.write({ event: { case: "sessionValue", value } });
   }
 
   /**
@@ -827,6 +870,9 @@ export class FakeAgentConn {
             return;
           }
           const frame = next.value;
+          if (frame.event.case === "sessionReport") {
+            this.sessionReports.push(frame.event.value);
+          }
           if (frame.event.case === "deliveryReport") {
             this.noteDeliveryReport(frame.event.value.deliveryId);
           }
@@ -1046,6 +1092,13 @@ export function filePolicyAnswer(
   policy: FilePolicy,
 ): Handler<FilePolicyRequest, typeof FilePolicySchema> {
   return () => policy;
+}
+
+function durationFromMilliseconds(milliseconds: number): Duration {
+  const totalNanos = Math.round(milliseconds * 1_000_000);
+  const seconds = Math.trunc(totalNanos / 1_000_000_000);
+  const nanos = totalNanos - seconds * 1_000_000_000;
+  return create(DurationSchema, { seconds: BigInt(seconds), nanos });
 }
 
 function unimplemented(method: string): ConnectError {
