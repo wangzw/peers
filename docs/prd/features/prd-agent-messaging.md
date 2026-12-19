@@ -308,8 +308,8 @@ After a session clears its conversation, its agent's address and topic membershi
 After the user disables this system's MCP service in a session, that session's agent MUST be deregistered; after it is re-enabled the session MUST register again with the same agent identity and name, the address's disambiguator is computed from the agent set at that time, and its topics follow its [session key](../../glossary.md) (`REQ-topics-036` to `REQ-topics-040`, `REQ-topics-044`). With the session id unchanged while the service was disabled, the agent is in the topics its session key had when the service was disabled, manually joined ones included, while the Broker still keeps that key's [session entry](../../glossary.md), and otherwise in the topics `REQ-topics-036` to `REQ-topics-040` give. With the session id changed while the service was disabled to one whose session key the Broker keeps no session entry for, the agent is in the topics of the most recently updated session entry of another process with the new id when the Broker keeps one, else in those of the session key the process left while the Broker still keeps that key's session entry, and otherwise in the topics `REQ-topics-040` gives.
 
 - **Acceptance**: Disable this system's MCP service in the session and another agent immediately lists agents, and the result does not contain it; after re-enabling, it reappears in the list with the same name as before disabling. Having joined `manual` before disabling, it shares `manual` and its default topic after re-enabling. Join `manual`, disable the service, clear the conversation and re-enable the service: it shares `manual`.
-- **Status**: Not implemented
-- **E2E test**: `test/e2e/session_lifecycle_test.go` `TestLocalSessionChanges/REQ-agent-messaging-034 disable and enable`
+- **Status**: Implemented
+- **E2E test**: `test/e2e/session_lifecycle_test.go` `TestLocalSessionChanges/REQ-agent-messaging-034 disable and enable`, `TestLocalSessionChanges/REQ-agent-messaging-034 disable and enable with clear`
 
 ### REQ-agent-messaging-035
 
@@ -1212,32 +1212,32 @@ While Claude Code's [session registry](../../glossary.md) marks a session parked
 When a process registers an agent with a session key the Broker keeps no session entry for, and the registration brings back no [session value](../../glossary.md) of that key, while another process of the same user id runs that session id and its session entry is the most recently updated one the Broker keeps for that id, as for a `claude --resume` of a running session or an SDK program's agent registered with that session (`REQ-sdk-022`), both processes MUST be agents, the second in the topics the first had at that moment (`REQ-topics-036`), and a later topic change by either MUST NOT reach the other. No message reaches both: a send by their shared name without a disambiguator fails as ambiguous (`REQ-agent-messaging-007`), and an SDK program's send to a topic makes one point-to-point send to each of them, as to any two members (`REQ-sdk-006`).
 
 - **Acceptance**: Session A runs in `t1`; resume it with `claude --resume` in another process: another agent's list shows both sharing `t1`; a send by the name fails as ambiguous and lists both unique addresses; a send to either unique address reaches only that process; the second joins `t2`, and the first is not in `t2`; the first leaves `t1` and joins `t3`, and the second is still in `t1` and `t2` and not in `t3`.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/session_continuation_test.go` `TestLocalSessionContinuation/REQ-agent-messaging-147 two processes of running session`
 
 ### REQ-agent-messaging-148
 
 An agent registered with its session, a Claude Code session's or an SDK program's (`REQ-sdk-022`), MUST NOT take topics from, or change, a session entry of a process of another user id, even one with the same session id, including when neither user id has an account on the host.
 
 - **Acceptance**: Two accounts on a system Broker, each with a session in the same repository. The first account's session, with session id S, joins `t1` and leaves its default topic; the second account's session registers with session id S: its agent is in its default topic only and not in `t1`, and the first account's agent is in `t1` and not in the default topic. The second account's agent joins `t2`: the first account's agent is not in `t2`. Both sessions end, and each account resumes S with `claude --resume`: the first account's agent is in `t1` and in neither the default topic nor `t2`, and the second account's agent is in its default topic and `t2` and not in `t1`. A unit test of the Broker: two user ids that have no account take the same steps with the same results.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/session_continuation_test.go` `TestREQAgentMessaging148_SessionEntriesPerUID`; the unit test of the Broker is covered by `TestSessionUIDSeparationReq148` in `internal/broker/registeragent_test.go`
 
 ### REQ-agent-messaging-149
 
 The MCP adapter MUST read no Claude Code file other than session registry records and, once per MCP server process whose session registry record marks a background session, the complete lines in the last 4 KiB of at most the 32 most recently modified session transcripts among those last modified at most 60 seconds before it looks; a Broker MUST read none of these files.
 
 - **Acceptance**: A test built with the `peers_testenv` tag records, through the injection point of the inbox reader, each file an MCP server process opens with the offset and the length of its read. On a move to a background session, the background session's MCP server process opens, besides session registry records, each session transcript modified in the last 60 seconds exactly once, the original session's transcript among them, each read starting 4 KiB before the transcript's end, or at its start when the transcript is shorter, and ending at its end; after its first registration it opens no transcript, a later change of its record included. With 33 transcripts modified in the last 60 seconds it opens the 32 most recently modified and not the 33rd, and it does not open a transcript last modified 61 seconds before it looks. A unit test of the transcript reader with an injected clock: a transcript last modified exactly 60 seconds before the reader looks is opened, and one last modified 60 seconds and 1 millisecond before it is not. A `/fork` opens transcripts in the same way. The original session's MCP server process, whose record does not mark a background session, opens no transcript. The Broker side is checked as for `REQ-agent-messaging-088`, and the Broker's file trace contains no session transcript.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/session_continuation_test.go` `TestLocalSessionContinuation/REQ-agent-messaging-149 adapter opens only allowed files`; `test/e2e/system/session_continuation_test.go` `TestREQAgentMessaging149_BrokerReadsNoSessionTranscripts`; the transcript reader's window boundaries are covered by `TestContinuedFrom_WindowEdges` in `internal/inbox/continuedfrom_test.go`, and the open-record hook by `TestOpenRecordHook_RecordsLookupRereadAndTranscript` and `TestOpenRecordHook_UnopenablePathRecordsNothing` in `internal/inbox/openrecord_testenv_test.go`
 
 ### REQ-agent-messaging-150
 
 The MCP adapter of the Claude Code agent type MUST report a change of its session registry record's name or status, and, in an MCP server process whose agent is a [session-bound agent](../../glossary.md), of its session id, within one `broker.session_scan_interval` (`REQ-broker-config-164`), even when no change notification for the record arrives. An MCP server process whose agent is not session-bound, because its record gave no session id or no start time when the process first registered it, MUST NOT report a session for the rest of the process's life.
 
 - **Acceptance**: A unit test of `internal/mcpserver`, with a record watch that drops every change notification and the SDK test fake `pkg/peers/peerstest`, one case each for the name, the status and the session id of a session-bound agent. In a process whose record gave no start time when it first registered, the record then gains a start time and changes its session id and its name: the name change is reported within one interval, and no session report is sent.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: Not applicable: a unit test of `internal/mcpserver`; covered by `TestSessionRecordPeriodicScan` in `internal/mcpserver/sessionrecord_test.go` and `TestRunPeriodicScanReportsLostChanges` in `internal/mcpserver/run_test.go`
 
 ### REQ-agent-messaging-151
 
