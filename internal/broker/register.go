@@ -5,6 +5,8 @@ import (
 	"sync"
 	"syscall"
 
+	"google.golang.org/protobuf/types/known/durationpb"
+
 	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
@@ -32,6 +34,18 @@ func (b *Broker) autoJoinLocked() bool {
 		autoJoin = v.Bool
 	}
 	return autoJoin
+}
+
+// sessionScanIntervalLocked reads broker.session_scan_interval for
+// registration_complete; a failed read leaves the field absent and is logged.
+// Callers must hold Broker.mu.
+func (b *Broker) sessionScanIntervalLocked() *durationpb.Duration {
+	v, err := b.deps.Config.Get("broker.session_scan_interval")
+	if err != nil {
+		b.log.Warn(EvAgentRegistered, "error", err, "key", "broker.session_scan_interval")
+		return nil
+	}
+	return durationpb.New(v.Duration)
 }
 
 func socketOwnedBy(path string, uid uint32) bool {
@@ -120,8 +134,9 @@ func (q *queueCore[T]) close() {
 }
 
 // agentDownQueue is a RegisterAgent stream's downstream queue. Consecutive
-// agent_changed events for one agent are coalesced, so an unread stream keeps
-// only the latest address; closing it discards pending events.
+// agent_changed events for one agent and consecutive session_value events are
+// coalesced, so an unread stream keeps only the latest of each; closing it
+// discards pending events.
 type agentDownQueue struct {
 	queueCore[*localpb.AgentDown]
 }
@@ -131,14 +146,24 @@ func newAgentDownQueue() *agentDownQueue {
 }
 
 func coalesceAgentDown(items []*localpb.AgentDown, item *localpb.AgentDown) bool {
-	changed := item.GetAgentChanged()
-	if changed == nil || len(items) == 0 {
+	if len(items) == 0 {
 		return false
 	}
-	last := items[len(items)-1].GetAgentChanged()
-	if last == nil || last.GetAgentId() != changed.GetAgentId() {
-		return false
+	last := items[len(items)-1]
+	if changed := item.GetAgentChanged(); changed != nil {
+		previous := last.GetAgentChanged()
+		if previous == nil || previous.GetAgentId() != changed.GetAgentId() {
+			return false
+		}
+		items[len(items)-1] = item
+		return true
 	}
-	items[len(items)-1] = item
-	return true
+	if item.GetSessionValue() != nil {
+		if last.GetSessionValue() == nil {
+			return false
+		}
+		items[len(items)-1] = item
+		return true
+	}
+	return false
 }
