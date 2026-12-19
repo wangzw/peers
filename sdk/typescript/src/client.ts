@@ -7,13 +7,18 @@ import { Agent, type AgentOptions, type AgentPeer } from "./agent.js";
 import type { Handler } from "./delivery.js";
 import {
   CLIENT_CLOSED_TEXT,
+  InvalidArgumentError,
   LOADING_TOPICS_TEXT,
   PeersError,
+  SESSION_MEMORY_TEXT,
+  SESSION_TOPICS_TEXT,
 } from "./errors.js";
 import type { Connection } from "./localclient/connector.js";
 import { Connector } from "./localclient/connector.js";
 import { select } from "./localclient/select.js";
 import { checkName, checkStableId } from "./names.js";
+import { checkSessionMemory, copySessionValue } from "./session.js";
+import { Code } from "./status.js";
 import type { Logger, Topic } from "./topics.js";
 
 /** The client's options. */
@@ -59,14 +64,50 @@ export class Client implements AgentPeer {
   /**
    * Starts one agent and returns it without waiting for the Broker. It rejects,
    * and starts nothing, for a name the envelope rule refuses, a stable
-   * identifier string outside its rule, a closed client, or a failed
-   * `loadTopics`.
+   * identifier string outside its rule, a session-bound agent with topics or a
+   * session memory that fails its check, session memory without a session, a
+   * closed client, or a plain agent's failed `loadTopics`.
    */
   async register(options: AgentOptions, handler: Handler): Promise<Agent> {
     checkName(options.name);
     checkStableId(options.stableId);
+    const sessionBound = options.session !== undefined;
+    if (sessionBound && (options.topics?.length ?? 0) > 0) {
+      throw new InvalidArgumentError({
+        code: Code.InvalidArgument,
+        text: SESSION_TOPICS_TEXT,
+      });
+    }
+    if (!sessionBound && options.sessionMemory !== undefined) {
+      throw new InvalidArgumentError({
+        code: Code.InvalidArgument,
+        text: SESSION_MEMORY_TEXT,
+      });
+    }
+    if (options.sessionMemory !== undefined) {
+      checkSessionMemory(options.sessionMemory);
+    }
     if (this.closed) {
       throw new PeersError(CLIENT_CLOSED_TEXT);
+    }
+    if (sessionBound) {
+      const memory =
+        options.sessionMemory === undefined
+          ? undefined
+          : copySessionValue(options.sessionMemory);
+      const agent = new Agent(
+        this,
+        {
+          ...options,
+          topics: [],
+          ...(memory === undefined ? {} : { sessionMemory: memory }),
+        },
+        handler,
+        [],
+      );
+      this.agents.add(agent);
+      agent.start();
+      return agent;
     }
 
     let topics = (options.topics ?? []).map((topic) => ({ ...topic }));

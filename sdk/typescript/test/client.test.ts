@@ -19,9 +19,13 @@ import {
   InvalidNameError,
   LOADING_TOPICS_TEXT,
   PeersError,
+  REMEMBERED_SESSION_ID_TEXT,
+  SESSION_MEMORY_TEXT,
+  SESSION_TOPICS_TEXT,
   STABLE_ID_TEXT,
 } from "../src/errors.js";
-import type { Outcome, Phase } from "../src/status.js";
+import type { SessionReport, SessionValue } from "../src/session.js";
+import { Code, type Outcome, type Phase } from "../src/status.js";
 import type { Record as StoredRecord, Store } from "../src/store.js";
 import type { Topic } from "../src/topics.js";
 import type { SelectOptions } from "../src/localclient/select.js";
@@ -39,6 +43,22 @@ const packageRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const childEntry = pathToFileURL(join(packageRoot, "coverage", "index.js")).href;
 
 const accept = (): Outcome => "accepted";
+
+const SESSION_REPORT: SessionReport = {
+  pid: 4242,
+  startedAt: new Date(1_700_000_000_000),
+  sessionId: "session-a",
+};
+
+function sessionMemory(overrides: Partial<SessionValue> = {}): SessionValue {
+  return {
+    sessionId: "session-a",
+    name: "bot",
+    topics: [{ name: "t1", public: true, description: "d1" }],
+    updatedAt: new Date(1234),
+    ...overrides,
+  };
+}
 
 async function sleep(milliseconds: number): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, milliseconds));
@@ -75,12 +95,16 @@ class RecordingStore implements Store {
   readonly records: StoredRecord[] = [];
   readonly loaded: Topic[];
   loadError: Error | undefined;
+  loadCalls = 0;
+  saveCalls = 0;
+  appendCalls = 0;
 
   constructor(loaded: Topic[] = []) {
     this.loaded = loaded;
   }
 
   async loadTopics(): Promise<Topic[]> {
+    this.loadCalls += 1;
     if (this.loadError !== undefined) {
       throw this.loadError;
     }
@@ -88,10 +112,12 @@ class RecordingStore implements Store {
   }
 
   async saveTopics(topics: Topic[]): Promise<void> {
+    this.saveCalls += 1;
     this.saved.push(topics.map((topic) => ({ ...topic })));
   }
 
   async appendRecord(record: StoredRecord): Promise<void> {
+    this.appendCalls += 1;
     this.records.push(record);
   }
 }
@@ -240,6 +266,284 @@ describe("the client's local checks", () => {
       expect((failure as PeersError).message).toBe(CLIENT_CLOSED_TEXT);
       expect(broker.calls).toEqual([]);
     } finally {
+      await broker.close();
+    }
+  });
+});
+
+describe("the session options at registration", () => {
+  it("refuses a session-bound agent with topics before anything starts", async () => {
+    const broker = await FakeBroker.start();
+    const store = new RecordingStore();
+    const client = new Client({ socketPath: broker.socketPath });
+    try {
+      const failure = await client
+        .register(
+          {
+            name: "bot",
+            stableId: "id",
+            topics: [{ name: "t1" }],
+            store,
+            session: () => SESSION_REPORT,
+          },
+          accept,
+        )
+        .catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(InvalidArgumentError);
+      expect((failure as InvalidArgumentError).code).toBe(Code.InvalidArgument);
+      expect((failure as InvalidArgumentError).message).toBe(
+        `invalid_argument: ${SESSION_TOPICS_TEXT}`,
+      );
+      expect(broker.calls).toEqual([]);
+      expect(store.loadCalls).toBe(0);
+      expect(store.saveCalls).toBe(0);
+    } finally {
+      await client.close();
+      await broker.close();
+    }
+  });
+
+  it("refuses session memory without a session before anything starts", async () => {
+    const broker = await FakeBroker.start();
+    const store = new RecordingStore();
+    const client = new Client({ socketPath: broker.socketPath });
+    try {
+      const failure = await client
+        .register(
+          {
+            name: "bot",
+            stableId: "id",
+            store,
+            sessionMemory: sessionMemory({ sessionId: "" }),
+          },
+          accept,
+        )
+        .catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(InvalidArgumentError);
+      expect((failure as InvalidArgumentError).message).toBe(
+        `invalid_argument: ${SESSION_MEMORY_TEXT}`,
+      );
+      expect(broker.calls).toEqual([]);
+      expect(store.loadCalls).toBe(0);
+      expect(store.saveCalls).toBe(0);
+    } finally {
+      await client.close();
+      await broker.close();
+    }
+  });
+
+  it("refuses a session memory that fails its check before anything starts", async () => {
+    const broker = await FakeBroker.start();
+    const client = new Client({ socketPath: broker.socketPath });
+    const invalid = ["", "a\u0000b", "a" + "\uD800" + "b", "é".repeat(128) + "a"];
+    try {
+      for (const sessionId of invalid) {
+        const store = new RecordingStore();
+        const failure = await client
+          .register(
+            {
+              name: "bot",
+              stableId: "id",
+              store,
+              session: () => SESSION_REPORT,
+              sessionMemory: sessionMemory({ sessionId }),
+            },
+            accept,
+          )
+          .catch((error: unknown) => error);
+        expect(failure).toBeInstanceOf(InvalidArgumentError);
+        expect((failure as InvalidArgumentError).code).toBe(Code.InvalidArgument);
+        expect((failure as InvalidArgumentError).text).toBe(
+          REMEMBERED_SESSION_ID_TEXT,
+        );
+        expect((failure as InvalidArgumentError).message).toBe(
+          `invalid_argument: ${REMEMBERED_SESSION_ID_TEXT}`,
+        );
+        expect(store.loadCalls).toBe(0);
+        expect(store.saveCalls).toBe(0);
+      }
+      expect(broker.calls).toEqual([]);
+    } finally {
+      await client.close();
+      await broker.close();
+    }
+  });
+
+  it("checks the name and stable identifier before the session refusals", async () => {
+    const broker = await FakeBroker.start();
+    const client = new Client({ socketPath: broker.socketPath });
+    try {
+      const nameFailure = await client
+        .register(
+          {
+            name: "",
+            stableId: "id",
+            topics: [{ name: "t1" }],
+            session: () => SESSION_REPORT,
+          },
+          accept,
+        )
+        .catch((error: unknown) => error);
+      expect(nameFailure).toBeInstanceOf(InvalidNameError);
+
+      const stableFailure = await client
+        .register(
+          {
+            name: "bot",
+            stableId: "",
+            topics: [{ name: "t1" }],
+            session: () => SESSION_REPORT,
+          },
+          accept,
+        )
+        .catch((error: unknown) => error);
+      expect(stableFailure).toBeInstanceOf(InvalidArgumentError);
+      expect((stableFailure as InvalidArgumentError).text).toBe(STABLE_ID_TEXT);
+      expect(broker.calls).toEqual([]);
+    } finally {
+      await client.close();
+      await broker.close();
+    }
+  });
+
+  it("checks the session options in the contract's order", async () => {
+    const broker = await FakeBroker.start();
+    const client = new Client({ socketPath: broker.socketPath });
+    try {
+      const topicsFailure = await client
+        .register(
+          {
+            name: "bot",
+            stableId: "id",
+            topics: [{ name: "t1" }],
+            session: () => SESSION_REPORT,
+            sessionMemory: sessionMemory({ sessionId: "" }),
+          },
+          accept,
+        )
+        .catch((error: unknown) => error);
+      expect((topicsFailure as InvalidArgumentError).text).toBe(SESSION_TOPICS_TEXT);
+
+      const memoryFailure = await client
+        .register(
+          {
+            name: "bot",
+            stableId: "id",
+            sessionMemory: sessionMemory({ sessionId: "" }),
+          },
+          accept,
+        )
+        .catch((error: unknown) => error);
+      expect((memoryFailure as InvalidArgumentError).text).toBe(SESSION_MEMORY_TEXT);
+
+      await client.close();
+      const memoryBeforeClosed = await client
+        .register(
+          {
+            name: "bot",
+            stableId: "id",
+            session: () => SESSION_REPORT,
+            sessionMemory: sessionMemory({ sessionId: "" }),
+          },
+          accept,
+        )
+        .catch((error: unknown) => error);
+      expect((memoryBeforeClosed as InvalidArgumentError).text).toBe(
+        REMEMBERED_SESSION_ID_TEXT,
+      );
+
+      const closedFailure = await client
+        .register(
+          {
+            name: "bot",
+            stableId: "id",
+            session: () => SESSION_REPORT,
+            sessionMemory: sessionMemory(),
+          },
+          accept,
+        )
+        .catch((error: unknown) => error);
+      expect(closedFailure).toBeInstanceOf(PeersError);
+      expect((closedFailure as PeersError).message).toBe(CLIENT_CLOSED_TEXT);
+      expect(broker.calls).toEqual([]);
+    } finally {
+      await client.close();
+      await broker.close();
+    }
+  });
+
+  it("skips loadTopics and saveTopics for a session-bound agent with a failing store", async () => {
+    const broker = await FakeBroker.start();
+    let loadCalls = 0;
+    let saveCalls = 0;
+    const store: Store = {
+      loadTopics: async () => {
+        loadCalls += 1;
+        throw new Error("load failed");
+      },
+      saveTopics: async () => {
+        saveCalls += 1;
+        throw new Error("save failed");
+      },
+      appendRecord: async () => undefined,
+    };
+    const client = new Client({ socketPath: broker.socketPath });
+    try {
+      const agent = await client.register(
+        { name: "bot", stableId: "id", store, session: () => SESSION_REPORT },
+        accept,
+      );
+      const conn = await broker.nextAgent();
+      await conn.complete("agent-1", "bot@hostA");
+      await agent.waitRegistered();
+      expect(loadCalls).toBe(0);
+      expect(saveCalls).toBe(0);
+      await agent.close();
+    } finally {
+      await client.close();
+      await broker.close();
+    }
+  });
+
+  it("copies the session memory it was given", async () => {
+    const broker = await FakeBroker.start();
+    const client = new Client({ socketPath: broker.socketPath });
+    let release: ((report: SessionReport) => void) | undefined;
+    const session = (): Promise<SessionReport> =>
+      new Promise<SessionReport>((resolve) => {
+        release = resolve;
+      });
+    try {
+      const memory = sessionMemory();
+      const agent = await client.register(
+        { name: "bot", stableId: "id", session, sessionMemory: memory },
+        accept,
+      );
+      await until(() => release !== undefined);
+      memory.sessionId = "changed";
+      memory.name = "changed";
+      memory.updatedAt.setTime(9999);
+      memory.topics[0]!.name = "changed";
+      memory.topics.push({ name: "t2" });
+      release?.(SESSION_REPORT);
+      const conn = await broker.nextAgent();
+      const frame = conn.first.event;
+      expect(frame.case).toBe("registration");
+      if (frame.case === "registration") {
+        expect(frame.value.session?.memory?.sessionId).toBe("session-a");
+        expect(frame.value.session?.memory?.name).toBe("bot");
+        expect(frame.value.session?.memory?.updatedAtMs).toBe(1234n);
+        expect(
+          frame.value.session?.memory?.topics.map((topic) => ({
+            name: topic.name,
+            isPublic: topic.isPublic,
+            description: topic.description,
+          })),
+        ).toEqual([{ name: "t1", isPublic: true, description: "d1" }]);
+      }
+      await agent.close();
+    } finally {
+      await client.close();
       await broker.close();
     }
   });
