@@ -234,6 +234,14 @@ func (s *Server) Calls() []Call {
 	return out
 }
 
+// AgentStreams returns the number of RegisterAgent streams currently open on
+// the server, including a stream whose first frame has not arrived yet.
+func (s *Server) AgentStreams() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.agentStreams)
+}
+
 func (s *Server) record(method string, req proto.Message) {
 	s.mu.Lock()
 	s.calls = append(s.calls, Call{Method: method, Request: req})

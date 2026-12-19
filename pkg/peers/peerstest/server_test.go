@@ -179,6 +179,33 @@ func TestRestart(t *testing.T) {
 	}
 }
 
+// TestAgentStreams checks that AgentStreams counts open RegisterAgent streams.
+func TestAgentStreams(t *testing.T) {
+	t.Parallel()
+	path := SocketPath(t)
+	s := Start(t, path, Handlers{})
+	if got := s.AgentStreams(); got != 0 {
+		t.Fatalf("AgentStreams before a stream = %d, want 0", got)
+	}
+	stream := agentStream(t, dial(t, path))
+	sendRegistration(t, stream, &localpb.Registration{Name: "alice"})
+
+	ctx, cancel := waitContext(t)
+	defer cancel()
+	conn, err := s.NextAgent(ctx)
+	if err != nil {
+		t.Fatalf("NextAgent: %v", err)
+	}
+	if got := s.AgentStreams(); got != 1 {
+		t.Fatalf("AgentStreams with one stream open = %d, want 1", got)
+	}
+	conn.End()
+	waitDone(t, conn.Done(), "the RegisterAgent stream to end")
+	if got := s.AgentStreams(); got != 0 {
+		t.Fatalf("AgentStreams after the stream ended = %d, want 0", got)
+	}
+}
+
 // TestCallsRecordUnaryRequestsInOrder checks that Calls returns unary requests
 // in arrival order.
 func TestCallsRecordUnaryRequestsInOrder(t *testing.T) {

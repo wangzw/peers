@@ -6,10 +6,13 @@ import (
 	"io"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/stats"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/durationpb"
 
 	"github.com/wangzw/peers/pkg/peers/localpb"
 )
@@ -53,12 +56,19 @@ type AgentConn struct {
 	endOne sync.Once
 	endErr error
 	sendMu sync.Mutex
-	recvCh chan agentRecvResult
 
-	// clientEnded is closed when the handler reaches a client-cancelled branch;
-	// tests wait on it to order Stop after that branch.
-	clientEnded    chan struct{}
-	clientEndedOne sync.Once
+	// recvMu guards recvQueue, the frames the client sent after the first and
+	// not yet taken by Recv; recvReady wakes a waiting Recv. The queue is
+	// unbounded, so the reader never waits for Recv and records every session
+	// report whether or not the test calls Recv.
+	recvMu    sync.Mutex
+	recvQueue []agentRecvResult
+	recvReady chan struct{}
+
+	// sessionMu guards sessionReports, the session reports the stream carried in
+	// arrival order.
+	sessionMu      sync.Mutex
+	sessionReports []*localpb.SessionReport
 
 	// reportMu guards reportWaiters, the waiters for each delivery's report.
 	reportMu      sync.Mutex
@@ -107,10 +117,6 @@ func (c *AgentConn) signalReport(id uint64) {
 	c.reportMu.Unlock()
 }
 
-func (c *AgentConn) signalClientEnded() {
-	c.clientEndedOne.Do(func() { close(c.clientEnded) })
-}
-
 type agentRecvResult struct {
 	up  *localpb.AgentUp
 	err error
@@ -140,15 +146,30 @@ func (c *AgentConn) Complete(agentID, address string, autoJoin bool) error {
 // CompleteWithSender sends a registration_complete event carrying every given
 // member.
 func (c *AgentConn) CompleteWithSender(agentID, address, uniqueAddress, senderField string, autoJoin bool) error {
+	return c.complete(agentID, address, uniqueAddress, senderField, autoJoin, 0)
+}
+
+// CompleteWithScanInterval sends a registration_complete event like Complete,
+// with the session scan interval interval. A zero interval leaves the field
+// absent; any other value, negative included, is sent as given.
+func (c *AgentConn) CompleteWithScanInterval(agentID, address string, autoJoin bool, interval time.Duration) error {
+	return c.complete(agentID, address, "", SenderField(address, address), autoJoin, interval)
+}
+
+func (c *AgentConn) complete(agentID, address, uniqueAddress, senderField string, autoJoin bool, interval time.Duration) error {
+	complete := &localpb.RegistrationComplete{
+		AgentId:            agentID,
+		AgentAddress:       address,
+		AgentUniqueAddress: uniqueAddress,
+		AgentSenderField:   senderField,
+		AutoJoin:           autoJoin,
+	}
+	if interval != 0 {
+		complete.SessionScanInterval = durationpb.New(interval)
+	}
 	return c.Send(&localpb.AgentDown{
 		Event: &localpb.AgentDown_RegistrationComplete{
-			RegistrationComplete: &localpb.RegistrationComplete{
-				AgentId:            agentID,
-				AgentAddress:       address,
-				AgentUniqueAddress: uniqueAddress,
-				AgentSenderField:   senderField,
-				AutoJoin:           autoJoin,
-			},
+			RegistrationComplete: complete,
 		},
 	})
 }
@@ -176,29 +197,76 @@ func (c *AgentConn) Deliver(d *localpb.Delivery) error {
 	})
 }
 
-// agentRecvBuffer bounds the frames read from the client and not yet taken by
-// Recv; buffering lets a frame read just before the stream ends be returned.
-const agentRecvBuffer = 16
+// SendSessionValue sends a session_value event carrying v.
+func (c *AgentConn) SendSessionValue(v *localpb.SessionValue) error {
+	return c.Send(&localpb.AgentDown{
+		Event: &localpb.AgentDown_SessionValue{SessionValue: v},
+	})
+}
+
+// SessionReports returns, in order, a clone of each session report a
+// Registration or session_report frame carried, memory included. Reports are
+// recorded as they arrive, whether or not the test calls Recv; it is safe for
+// concurrent use and answers after the stream ended.
+func (c *AgentConn) SessionReports() []*localpb.SessionReport {
+	c.sessionMu.Lock()
+	defer c.sessionMu.Unlock()
+	reports := make([]*localpb.SessionReport, len(c.sessionReports))
+	for i, r := range c.sessionReports {
+		reports[i] = proto.Clone(r).(*localpb.SessionReport)
+	}
+	return reports
+}
+
+func (c *AgentConn) recordSessionReport(r *localpb.SessionReport) {
+	if r == nil {
+		return
+	}
+	clone := proto.Clone(r).(*localpb.SessionReport)
+	c.sessionMu.Lock()
+	c.sessionReports = append(c.sessionReports, clone)
+	c.sessionMu.Unlock()
+}
+
+// enqueueRecv queues one frame for Recv and wakes a waiting Recv.
+func (c *AgentConn) enqueueRecv(r agentRecvResult) {
+	c.recvMu.Lock()
+	c.recvQueue = append(c.recvQueue, r)
+	c.recvMu.Unlock()
+	select {
+	case c.recvReady <- struct{}{}:
+	default:
+	}
+}
+
+func (c *AgentConn) popRecv() (agentRecvResult, bool) {
+	c.recvMu.Lock()
+	defer c.recvMu.Unlock()
+	if len(c.recvQueue) == 0 {
+		return agentRecvResult{}, false
+	}
+	r := c.recvQueue[0]
+	c.recvQueue[0] = agentRecvResult{}
+	c.recvQueue = c.recvQueue[1:]
+	return r, true
+}
 
 // Recv returns the next frame the client sent after the first; io.EOF once the
 // client closed its sending side; an error when the stream ended or ctx ended.
 func (c *AgentConn) Recv(ctx context.Context) (*localpb.AgentUp, error) {
-	select {
-	case r := <-c.recvCh:
-		return r.up, r.err
-	default:
-	}
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case r := <-c.recvCh:
-		return r.up, r.err
-	case <-c.done:
-		// Return a frame the reader received before the stream ended.
-		select {
-		case r := <-c.recvCh:
+	for {
+		if r, ok := c.popRecv(); ok {
 			return r.up, r.err
-		default:
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-c.recvReady:
+		case <-c.done:
+			// Return a frame the reader received before the stream ended.
+			if r, ok := c.popRecv(); ok {
+				return r.up, r.err
+			}
 			return nil, status.Error(codes.Unavailable, "peerstest: register agent stream ended")
 		}
 	}
@@ -275,8 +343,7 @@ func (svc *service) RegisterAgent(stream localpb.Local_RegisterAgentServer) erro
 		connID:        connIDFromContext(stream.Context()),
 		done:          make(chan struct{}),
 		end:           make(chan struct{}),
-		recvCh:        make(chan agentRecvResult, agentRecvBuffer),
-		clientEnded:   make(chan struct{}),
+		recvReady:     make(chan struct{}, 1),
 		reportWaiters: make(map[uint64][]chan struct{}),
 	}
 	s.agentStreams[c] = struct{}{}
@@ -311,6 +378,11 @@ func (svc *service) RegisterAgent(stream localpb.Local_RegisterAgentServer) erro
 			return nil
 		}
 		c.First = r.up
+		if r.up != nil {
+			if reg := r.up.GetRegistration(); reg != nil {
+				c.recordSessionReport(reg.GetSession())
+			}
+		}
 		s.record("RegisterAgent", r.up)
 	}
 
@@ -332,23 +404,15 @@ func (svc *service) RegisterAgent(stream localpb.Local_RegisterAgentServer) erro
 			if up != nil && up.GetDeliveryReport() != nil {
 				c.signalReport(up.GetDeliveryReport().GetDeliveryId())
 			}
+			if up != nil {
+				if reg := up.GetRegistration(); reg != nil {
+					c.recordSessionReport(reg.GetSession())
+				}
+				c.recordSessionReport(up.GetSessionReport())
+			}
 			// Hand the frame to Recv first, so a frame read before the stream
 			// ends is not dropped when done closes.
-			r := agentRecvResult{up: up, err: err}
-			select {
-			case c.recvCh <- r:
-			default:
-				select {
-				case c.recvCh <- r:
-				case <-stream.Context().Done():
-					// The client ended the stream; the handler waits for this
-					// reader, so it must not block on a full buffer.
-					return
-				case <-c.done:
-					readerDone <- err
-					return
-				}
-			}
+			c.enqueueRecv(agentRecvResult{up: up, err: err})
 			if err != nil {
 				readerDone <- err
 				return
@@ -360,7 +424,6 @@ func (svc *service) RegisterAgent(stream localpb.Local_RegisterAgentServer) erro
 	case <-c.end:
 		return c.endErr
 	case <-stream.Context().Done():
-		c.signalClientEnded()
 		// Wait for the reader to hand on every frame it already read before the
 		// stream ended, so Recv can still return them.
 		<-readerExited
@@ -376,7 +439,6 @@ func (svc *service) RegisterAgent(stream localpb.Local_RegisterAgentServer) erro
 	case <-c.end:
 		return c.endErr
 	case <-stream.Context().Done():
-		c.signalClientEnded()
 		<-readerExited
 		return status.Error(codes.Unavailable, "peerstest: client ended the register agent stream")
 	}
