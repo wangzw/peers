@@ -59,6 +59,13 @@ func (b *Broker) applyAgentStateLocked(a *agent, name, status string) {
 			b.deps.Topics.AgentChanged(a.id, b.memberLocked(a, a.ref, a.refPinned))
 		}
 	}
+
+	if nameChanged && a.session != nil {
+		a.session.name = name
+		if v := b.sessionValueLocked(a); v != nil {
+			b.pushSessionValueLocked(a, v)
+		}
+	}
 }
 
 // expirePrevName clears the previous name of a once the retention window has

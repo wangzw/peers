@@ -112,6 +112,7 @@ func (b *Broker) JoinTopic(ctx context.Context, req *localpb.JoinTopicRequest) (
 	if err := b.checkTopicChange(a, name); err != nil {
 		return nil, toStatus(err)
 	}
+	sessionBound := b.agentSessionBound(a)
 
 	declared := false
 	if req.GetIsPublic() {
@@ -119,6 +120,9 @@ func (b *Broker) JoinTopic(ctx context.Context, req *localpb.JoinTopicRequest) (
 			return nil, toStatus(err)
 		}
 		declared = true
+	}
+	if sessionBound {
+		return b.joinSessionBoundTopic(a, name, req.GetIsPublic(), req.GetDescription(), declared)
 	}
 
 	b.accountTopicMu.Lock()
@@ -152,6 +156,78 @@ func (b *Broker) JoinTopic(ctx context.Context, req *localpb.JoinTopicRequest) (
 	return &localpb.JoinTopicResponse{Topics: topics}, nil
 }
 
+// agentSessionBound reports whether a is a registered session-bound agent. It
+// reads Broker.mu itself.
+func (b *Broker) agentSessionBound(a *agent) bool {
+	if a == nil {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return a.session != nil && b.agents[a.id] == a
+}
+
+// joinSessionBoundTopic applies a session-bound agent's JoinTopic under
+// accountTopicMu and Broker.mu, recording a public join and queuing the new
+// value before both locks are released.
+func (b *Broker) joinSessionBoundTopic(a *agent, name string, isPublic bool, description string, declared bool) (*localpb.JoinTopicResponse, error) {
+	b.accountTopicMu.Lock()
+	b.mu.Lock()
+	if b.agents[a.id] != a || a.session == nil {
+		b.mu.Unlock()
+		b.accountTopicMu.Unlock()
+		if declared {
+			b.rollbackPublicDeclaration(a, name)
+		}
+		return nil, toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_NOT_REGISTERED,
+			"agent %q is no longer registered", a.id))
+	}
+	if b.overAccountTopicLimitLocked(a, name) {
+		b.mu.Unlock()
+		b.accountTopicMu.Unlock()
+		if declared {
+			b.rollbackPublicDeclaration(a, name)
+		}
+		return nil, toStatus(topicQuotaExceededError("This account has reached the limit on topics."))
+	}
+	wasMember := false
+	for _, t := range b.deps.Topics.TopicsOf(a.id) {
+		if t == name {
+			wasMember = true
+			break
+		}
+	}
+	joinErr := b.deps.Topics.Join(a.id, name)
+	if joinErr != nil {
+		b.mu.Unlock()
+		b.accountTopicMu.Unlock()
+		if declared {
+			b.rollbackPublicDeclaration(a, name)
+		}
+		return nil, toStatus(topicTableError(joinErr, a.id))
+	}
+	changed := !wasMember
+	if isPublic {
+		oldDesc, wasPublic := a.public[name]
+		if !wasPublic || oldDesc != description {
+			changed = true
+		}
+		a.public[name] = description
+	}
+	if changed {
+		a.session.updatedAt = b.deps.Clock.Now()
+		if v := b.sessionValueLocked(a); v != nil {
+			b.pushSessionValueLocked(a, v)
+		}
+	}
+	b.mu.Unlock()
+	b.accountTopicMu.Unlock()
+
+	topics := b.deps.Topics.TopicsOf(a.id)
+	sort.Strings(topics)
+	return &localpb.JoinTopicResponse{Topics: topics}, nil
+}
+
 // LeaveTopic removes the calling agent from a topic and retires its public
 // declaration when no other agent still holds the topic publicly.
 func (b *Broker) LeaveTopic(ctx context.Context, req *localpb.LeaveTopicRequest) (*localpb.LeaveTopicResponse, error) {
@@ -163,6 +239,9 @@ func (b *Broker) LeaveTopic(ctx context.Context, req *localpb.LeaveTopicRequest)
 	name := req.GetName()
 	if err := b.checkTopicChange(a, name); err != nil {
 		return nil, toStatus(err)
+	}
+	if b.agentSessionBound(a) {
+		return b.leaveSessionBoundTopic(a, name)
 	}
 
 	if err := b.deps.Topics.Leave(a.id, name); err != nil {
@@ -177,6 +256,42 @@ func (b *Broker) LeaveTopic(ctx context.Context, req *localpb.LeaveTopicRequest)
 		b.retireOrphanedPublicTopicsLocked(a, []string{name})
 	}
 	b.mu.Unlock()
+
+	topics := b.deps.Topics.TopicsOf(a.id)
+	sort.Strings(topics)
+	return &localpb.LeaveTopicResponse{Topics: topics}, nil
+}
+
+// leaveSessionBoundTopic applies a session-bound agent's LeaveTopic under
+// accountTopicMu and Broker.mu, updating PublicTopics and queuing the new value
+// before both locks are released.
+func (b *Broker) leaveSessionBoundTopic(a *agent, name string) (*localpb.LeaveTopicResponse, error) {
+	b.accountTopicMu.Lock()
+	b.mu.Lock()
+	wasMember := false
+	for _, t := range b.deps.Topics.TopicsOf(a.id) {
+		if t == name {
+			wasMember = true
+			break
+		}
+	}
+	if err := b.deps.Topics.Leave(a.id, name); err != nil {
+		b.mu.Unlock()
+		b.accountTopicMu.Unlock()
+		return nil, toStatus(topicTableError(err, a.id))
+	}
+	if _, ok := a.public[name]; ok {
+		delete(a.public, name)
+		b.retireOrphanedPublicTopicsLocked(a, []string{name})
+	}
+	if wasMember && b.agents[a.id] == a && a.session != nil {
+		a.session.updatedAt = b.deps.Clock.Now()
+		if v := b.sessionValueLocked(a); v != nil {
+			b.pushSessionValueLocked(a, v)
+		}
+	}
+	b.mu.Unlock()
+	b.accountTopicMu.Unlock()
 
 	topics := b.deps.Topics.TopicsOf(a.id)
 	sort.Strings(topics)
