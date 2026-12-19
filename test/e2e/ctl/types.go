@@ -44,6 +44,18 @@ type SessionStartRequest struct {
 	BusyDelayMS int64 `json:"busy_delay_ms,omitempty"`
 	// NoBind writes only the registry record and binds no inbox socket.
 	NoBind bool `json:"no_bind,omitempty"`
+	// PID is the session process ID written to the record; zero lets the fake
+	// choose one.
+	PID int `json:"pid,omitempty"`
+	// SessionID is the record's sessionId.
+	SessionID string `json:"session_id,omitempty"`
+	// StartedAt is the record's startedAt in Unix milliseconds; 0 leaves it to
+	// the fake unless NoStartedAt is set.
+	StartedAt int64 `json:"started_at,omitempty"`
+	// NoStartedAt writes the record without startedAt, which gives a plain agent.
+	NoStartedAt bool `json:"no_started_at,omitempty"`
+	// JobID is the record's jobId.
+	JobID string `json:"job_id,omitempty"`
 	// SocketPath overrides the inbox socket path.
 	SocketPath string `json:"socket_path,omitempty"`
 	// NoSocketEnv suppresses CLAUDE_CODE_MESSAGING_SOCKET in the MCP environment.

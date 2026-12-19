@@ -136,6 +136,26 @@ type SessionSpec struct {
 	// NoBind writes only the registry record and binds no socket.
 	NoBind bool
 
+	// PID is the session process ID written to the record; zero lets the fake
+	// choose one unique within the test process.
+	PID int
+
+	// SessionID is the record's sessionId; empty lets the fake derive one from
+	// the process ID.
+	SessionID string
+
+	// StartedAt is the record's startedAt; zero lets the fake choose a distinct
+	// time for each fake, unless NoStartedAt is set.
+	StartedAt time.Time
+
+	// NoStartedAt writes the record without startedAt, which gives a plain
+	// agent.
+	NoStartedAt bool
+
+	// JobID is the record's jobId, empty when the session is not a background
+	// session.
+	JobID string
+
 	// SocketPath is the inbox socket path; empty means a generated one.
 	SocketPath string
 
@@ -165,6 +185,21 @@ type SessionSpec struct {
 	// process runs under fakeopencode serve, which is its parent and owns the
 	// service record, and each tool call carries its session id in _meta.
 	Opencode *OpencodeSpec
+}
+
+// TranscriptAppend is the argument of the append_transcript and
+// append_continued_in simulated-session operations.
+type TranscriptAppend struct {
+	// Project is the directory name under <config dir>/projects.
+	Project string `json:"project"`
+	// SessionID is the transcript's session id, its file name without ".jsonl".
+	SessionID string `json:"session_id"`
+	// Data is appended by append_transcript.
+	Data string `json:"data,omitempty"`
+	// ContinuedInSessionID names the earlier session by append_continued_in.
+	ContinuedInSessionID string `json:"continued_in_session_id,omitempty"`
+	// ModTimeMS is the transcript's modification time in Unix milliseconds.
+	ModTimeMS int64 `json:"mod_time_ms"`
 }
 
 // CodexSpec configures a simulated Codex CLI session. The harness sets Env to
@@ -259,13 +294,18 @@ func StartSession(ctx context.Context, tb testing.TB, env BaseEnv, mcpCommand MC
 	}
 
 	fake := fakesession.New(tb, fakesession.Options{
-		ConfigDir:  configDir,
-		Name:       spec.Name,
-		Status:     spec.Status,
-		Mode:       spec.Mode,
-		BusyDelay:  spec.BusyDelay,
-		NoBind:     spec.NoBind,
-		SocketPath: spec.SocketPath,
+		ConfigDir:   configDir,
+		Name:        spec.Name,
+		Status:      spec.Status,
+		PID:         spec.PID,
+		SessionID:   spec.SessionID,
+		StartedAt:   spec.StartedAt,
+		NoStartedAt: spec.NoStartedAt,
+		JobID:       spec.JobID,
+		Mode:        spec.Mode,
+		BusyDelay:   spec.BusyDelay,
+		NoBind:      spec.NoBind,
+		SocketPath:  spec.SocketPath,
 	})
 
 	s := &Session{

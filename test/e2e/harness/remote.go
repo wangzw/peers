@@ -130,6 +130,11 @@ func (r *remoteNode) startSession(tb testing.TB, spec SessionSpec) *Session {
 		Mode:            modeName(spec.Mode),
 		BusyDelayMS:     spec.BusyDelay.Milliseconds(),
 		NoBind:          spec.NoBind,
+		PID:             spec.PID,
+		SessionID:       spec.SessionID,
+		StartedAt:       unixMillis(spec.StartedAt),
+		NoStartedAt:     spec.NoStartedAt,
+		JobID:           spec.JobID,
 		SocketPath:      spec.SocketPath,
 		NoSocketEnv:     spec.NoSocketEnv,
 		Env:             spec.Env,
@@ -158,6 +163,11 @@ func (r *remoteNode) tryStartSession(spec SessionSpec) (*Session, error) {
 		Mode:            modeName(spec.Mode),
 		BusyDelayMS:     spec.BusyDelay.Milliseconds(),
 		NoBind:          spec.NoBind,
+		PID:             spec.PID,
+		SessionID:       spec.SessionID,
+		StartedAt:       unixMillis(spec.StartedAt),
+		NoStartedAt:     spec.NoStartedAt,
+		JobID:           spec.JobID,
 		SocketPath:      spec.SocketPath,
 		NoSocketEnv:     spec.NoSocketEnv,
 		Env:             spec.Env,
@@ -391,6 +401,15 @@ func (r *remoteNode) writeFile(tb testing.TB, path string, data []byte, mode uin
 	if err := r.client.WriteFile(context.Background(), ctl.FileWriteRequest{Path: path, Data: data, Mode: mode}); err != nil {
 		tb.Fatalf("harness: node %s: writing %s: %v", r.name, path, err)
 	}
+}
+
+// unixMillis converts t to Unix milliseconds; the zero time becomes 0, which
+// the control request reads as no time given.
+func unixMillis(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return t.UnixMilli()
 }
 
 func modeName(mode fakesession.Mode) string {

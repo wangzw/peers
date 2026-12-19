@@ -75,6 +75,11 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 			Mode:            req.Mode,
 			BusyDelay:       time.Duration(req.BusyDelayMS) * time.Millisecond,
 			NoBind:          req.NoBind,
+			PID:             req.PID,
+			SessionID:       req.SessionID,
+			StartedAt:       startedAtTime(req.StartedAt),
+			NoStartedAt:     req.NoStartedAt,
+			JobID:           req.JobID,
 			SocketPath:      req.SocketPath,
 			NoSocketEnv:     req.NoSocketEnv,
 			Env:             req.Env,
@@ -1441,6 +1446,15 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 }
 
 // decode unmarshals a request body into T; an empty body is a zero request.
+// startedAtTime converts a request's started_at Unix milliseconds to the time
+// the node agent's fake options take; 0 means none was given.
+func startedAtTime(ms int64) time.Time {
+	if ms == 0 {
+		return time.Time{}
+	}
+	return time.UnixMilli(ms)
+}
+
 func decode[T any](body []byte) (T, error) {
 	var req T
 	if len(body) == 0 {

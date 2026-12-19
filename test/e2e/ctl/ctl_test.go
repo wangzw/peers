@@ -648,6 +648,105 @@ func TestCtlCallTimeoutNamesTheMCPStage(t *testing.T) {
 	}
 }
 
+// TestSessionStartRecordFields checks that the session record fields of a
+// start request reach the simulated session's registry record.
+func TestSessionStartRecordFields(t *testing.T) {
+	_, client := newTestAgent(t)
+	ctx := context.Background()
+
+	started := time.UnixMilli(1766200000456)
+	info, err := client.StartSession(ctx, ctl.SessionStartRequest{
+		Name:      "fields",
+		PID:       4321,
+		SessionID: "sess-ctl",
+		StartedAt: started.UnixMilli(),
+		JobID:     "job-ctl",
+	})
+	if err != nil {
+		t.Fatalf("starting a session: %v", err)
+	}
+	defer func() { _ = client.End(ctx, ctl.SessionIDRequest{ID: info.ID}) }()
+
+	record := readControlRecord(t, info.RecordPath)
+	if got, want := record["pid"], float64(4321); got != want {
+		t.Errorf("record pid = %v, want %v", got, want)
+	}
+	if got, want := record["sessionId"], "sess-ctl"; got != want {
+		t.Errorf("record sessionId = %v, want %v", got, want)
+	}
+	if got, want := record["startedAt"], float64(started.UnixMilli()); got != want {
+		t.Errorf("record startedAt = %v, want %v", got, want)
+	}
+	if got, want := record["jobId"], "job-ctl"; got != want {
+		t.Errorf("record jobId = %v, want %v", got, want)
+	}
+
+	plain, err := client.StartSession(ctx, ctl.SessionStartRequest{
+		Name:        "plain",
+		PID:         4322,
+		SessionID:   "sess-plain",
+		NoStartedAt: true,
+	})
+	if err != nil {
+		t.Fatalf("starting a plain session: %v", err)
+	}
+	defer func() { _ = client.End(ctx, ctl.SessionIDRequest{ID: plain.ID}) }()
+	plainRecord := readControlRecord(t, plain.RecordPath)
+	if _, ok := plainRecord["startedAt"]; ok {
+		t.Errorf("record startedAt = %v, want it absent with no_started_at", plainRecord["startedAt"])
+	}
+}
+
+func readControlRecord(t *testing.T, path string) map[string]any {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading record %s: %v", path, err)
+	}
+	var record map[string]any
+	if err := json.Unmarshal(data, &record); err != nil {
+		t.Fatalf("decoding record %s: %v", path, err)
+	}
+	return record
+}
+
+// TestSessionStartRequestSessionFieldsJSON checks that a request encodes the
+// session record fields only when it carries them.
+func TestSessionStartRequestSessionFieldsJSON(t *testing.T) {
+	empty, err := json.Marshal(ctl.SessionStartRequest{Name: "empty"})
+	if err != nil {
+		t.Fatalf("encoding a request without session fields: %v", err)
+	}
+	for _, field := range []string{`"pid"`, `"session_id"`, `"started_at"`, `"no_started_at"`, `"job_id"`} {
+		if strings.Contains(string(empty), field) {
+			t.Errorf("a request without session fields encodes %s in %s", field, empty)
+		}
+	}
+
+	with, err := json.Marshal(ctl.SessionStartRequest{
+		Name:        "session",
+		PID:         4321,
+		SessionID:   "sess-ctl",
+		StartedAt:   1766200000456,
+		NoStartedAt: true,
+		JobID:       "job-ctl",
+	})
+	if err != nil {
+		t.Fatalf("encoding a request with session fields: %v", err)
+	}
+	for _, want := range []string{
+		`"pid":4321`,
+		`"session_id":"sess-ctl"`,
+		`"started_at":1766200000456`,
+		`"no_started_at":true`,
+		`"job_id":"job-ctl"`,
+	} {
+		if !strings.Contains(string(with), want) {
+			t.Errorf("a request with session fields encodes %s, want %s", with, want)
+		}
+	}
+}
+
 // TestSessionStartRequestExtraMCPArgsJSON checks that a request encodes
 // extra_mcp_args only when it carries extra MCP arguments.
 func TestSessionStartRequestExtraMCPArgsJSON(t *testing.T) {

@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -70,6 +71,17 @@ type AgentSessionSpec struct {
 	BusyDelay time.Duration
 	// NoBind writes only the session record and binds no socket.
 	NoBind bool
+	// PID is the session process ID written to the record; zero lets the fake
+	// choose one.
+	PID int
+	// SessionID is the record's sessionId; empty lets the fake derive one.
+	SessionID string
+	// StartedAt is the record's startedAt; zero lets the fake choose one.
+	StartedAt time.Time
+	// NoStartedAt writes the record without startedAt, which gives a plain agent.
+	NoStartedAt bool
+	// JobID is the record's jobId.
+	JobID string
 	// SocketPath is the inbox socket path; empty means a generated one.
 	SocketPath string
 	// NoSocketEnv suppresses CLAUDE_CODE_MESSAGING_SOCKET in the MCP server
@@ -521,6 +533,11 @@ func (a *Agent) startSession(spec AgentSessionSpec) AgentSessionInfo {
 		Mode:            mode,
 		BusyDelay:       spec.BusyDelay,
 		NoBind:          spec.NoBind,
+		PID:             spec.PID,
+		SessionID:       spec.SessionID,
+		StartedAt:       spec.StartedAt,
+		NoStartedAt:     spec.NoStartedAt,
+		JobID:           spec.JobID,
 		SocketPath:      spec.SocketPath,
 		NoSocketEnv:     spec.NoSocketEnv,
 		Env:             spec.Env,
@@ -673,6 +690,14 @@ func (a *Agent) fake(sessionID, op string, arg any) {
 		fake.SetBusy(boolArg(arg))
 	case "set_session_id":
 		fake.SetSessionID(stringArg(arg))
+	case "set_job_id":
+		fake.SetJobID(stringArg(arg))
+	case "append_transcript":
+		ta := transcriptAppendArg(arg)
+		fake.AppendTranscript(ta.Project, ta.SessionID, []byte(ta.Data), time.UnixMilli(ta.ModTimeMS))
+	case "append_continued_in":
+		ta := transcriptAppendArg(arg)
+		fake.AppendContinuedIn(ta.Project, ta.SessionID, ta.ContinuedInSessionID, time.UnixMilli(ta.ModTimeMS))
 	case "remove_record":
 		fake.RemoveRecord()
 	case "restore_record":
@@ -2438,6 +2463,18 @@ func ParseMode(name string) (fakesession.Mode, error) {
 	default:
 		return fakesession.CloseAfterRead, fmt.Errorf("node: unknown session mode %q", name)
 	}
+}
+
+func transcriptAppendArg(arg any) TranscriptAppend {
+	data, err := json.Marshal(arg)
+	if err != nil {
+		panic(FatalError{Msg: fmt.Sprintf("node: encoding transcript append argument: %v", err)})
+	}
+	var out TranscriptAppend
+	if err := json.Unmarshal(data, &out); err != nil {
+		panic(FatalError{Msg: fmt.Sprintf("node: decoding transcript append argument: %v", err)})
+	}
+	return out
 }
 
 func stringArg(arg any) string {

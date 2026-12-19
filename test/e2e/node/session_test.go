@@ -555,3 +555,63 @@ func sessionTestWaitInbox(t *testing.T, s *Session, want int) int {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+// TestSessionSpecRecordFields checks that the session record fields the spec
+// takes reach the simulated session's registry record.
+func TestSessionSpecRecordFields(t *testing.T) {
+	environment := sessionTestEnv(t)
+	started := time.UnixMilli(1766200000123)
+	session, err := StartSession(context.Background(), t, environment, sessionTestCommand(t), SessionSpec{
+		Name:      "fields",
+		PID:       4321,
+		SessionID: "sess-fields",
+		StartedAt: started,
+		JobID:     "job-fields",
+	})
+	if err != nil {
+		t.Fatalf("starting session: %v", err)
+	}
+	defer func() { _ = session.End() }()
+
+	record := nodeSessionRecord(t, session.Fake().RecordPath())
+	if got, want := record["pid"], float64(4321); got != want {
+		t.Errorf("record pid = %v, want %v", got, want)
+	}
+	if got, want := record["sessionId"], "sess-fields"; got != want {
+		t.Errorf("record sessionId = %v, want %v", got, want)
+	}
+	if got, want := record["startedAt"], float64(started.UnixMilli()); got != want {
+		t.Errorf("record startedAt = %v, want %v", got, want)
+	}
+	if got, want := record["jobId"], "job-fields"; got != want {
+		t.Errorf("record jobId = %v, want %v", got, want)
+	}
+
+	plain, err := StartSession(context.Background(), t, environment, sessionTestCommand(t), SessionSpec{
+		Name:        "plain",
+		PID:         4322,
+		SessionID:   "sess-plain",
+		NoStartedAt: true,
+	})
+	if err != nil {
+		t.Fatalf("starting plain session: %v", err)
+	}
+	defer func() { _ = plain.End() }()
+	plainRecord := nodeSessionRecord(t, plain.Fake().RecordPath())
+	if _, ok := plainRecord["startedAt"]; ok {
+		t.Errorf("record startedAt = %v, want it absent with NoStartedAt", plainRecord["startedAt"])
+	}
+}
+
+func nodeSessionRecord(t *testing.T, path string) map[string]any {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading record %s: %v", path, err)
+	}
+	var record map[string]any
+	if err := json.Unmarshal(data, &record); err != nil {
+		t.Fatalf("decoding record %s: %v", path, err)
+	}
+	return record
+}
