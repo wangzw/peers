@@ -160,6 +160,8 @@ github.com/wangzw/peers/test/e2e TestLocalOracleReconnectsAfterBrokerRestart 0.8
 github.com/wangzw/peers/test/e2e TestLocalRegistration 20.21
 github.com/wangzw/peers/test/e2e TestLocalSend 4.44
 github.com/wangzw/peers/test/e2e TestLocalSessionChanges 1.24
+github.com/wangzw/peers/test/e2e TestLocalSessionContinuation 7.61
+github.com/wangzw/peers/test/e2e TestLocalSessionRestartMemoryOrder 3.20
 github.com/wangzw/peers/test/e2e TestLocalTopics 8.22
 github.com/wangzw/peers/test/e2e TestLocalVersionMismatchRecoveryReq016 32.64
 github.com/wangzw/peers/test/e2e TestLocalVersionMismatchReq016 0.45
@@ -385,6 +387,7 @@ github.com/wangzw/peers/test/e2e/ctl TestCtlDeadlineNamesTheStage 0.30
 github.com/wangzw/peers/test/e2e/ctl TestCtlDialProxyPurpose 0.01
 github.com/wangzw/peers/test/e2e/ctl TestCtlDialProxyRoutes 0.05
 github.com/wangzw/peers/test/e2e/ctl TestCtlFakeRelease 0.00
+github.com/wangzw/peers/test/e2e/ctl TestCtlFakeSessionTranscripts 0.05
 github.com/wangzw/peers/test/e2e/ctl TestCtlFakeSetMode 0.00
 github.com/wangzw/peers/test/e2e/ctl TestCtlFakeUnsupportedOperation 0.00
 github.com/wangzw/peers/test/e2e/ctl TestCtlFatalBecomesErrorResponse 0.00
@@ -424,7 +427,9 @@ github.com/wangzw/peers/test/e2e/ctl TestCtlRelayProcStartFailureIsResult 0.01
 github.com/wangzw/peers/test/e2e/ctl TestCtlSessionErrors 0.00
 github.com/wangzw/peers/test/e2e/ctl TestCtlSessionExtraMCPArgs 0.06
 github.com/wangzw/peers/test/e2e/ctl TestCtlSessionRoundTrip 0.07
+github.com/wangzw/peers/test/e2e/ctl TestSessionStartRecordFields 0.01
 github.com/wangzw/peers/test/e2e/ctl TestSessionStartRequestExtraMCPArgsJSON 0.00
+github.com/wangzw/peers/test/e2e/ctl TestSessionStartRequestSessionFieldsJSON 0.00
 github.com/wangzw/peers/test/e2e/darwinservice/sysfixture TestBuildRejectsRelativeOut 0.00
 github.com/wangzw/peers/test/e2e/darwinservice/sysfixture TestEveryReleaseEditMatchesExactlyOnce 0.01
 github.com/wangzw/peers/test/e2e/darwinservice/sysfixture TestPath 0.00
@@ -554,6 +559,7 @@ github.com/wangzw/peers/test/e2e/harness TestLocalHostEnvIsolates 0.24
 github.com/wangzw/peers/test/e2e/harness TestLocalNodeWriteFileReplacesFileAtomically 2.01
 github.com/wangzw/peers/test/e2e/harness TestLocalOracleReusesOneConnection 0.01
 github.com/wangzw/peers/test/e2e/harness TestLocalSessionExtraMCPArgs 0.14
+github.com/wangzw/peers/test/e2e/harness TestLocalSessionSpecRecordFields 0.10
 github.com/wangzw/peers/test/e2e/harness TestLocalSessionOnReleaseBeforeAgentType 0.25
 github.com/wangzw/peers/test/e2e/harness TestLogStacksKeepsEveryThreadBlock 0.94
 github.com/wangzw/peers/test/e2e/harness TestLogStacksLogsMCPAndBrokerStacks 0.00
@@ -614,7 +620,9 @@ github.com/wangzw/peers/test/e2e/harness TestRelayToolsFaultyRelayOverPlainHTTP 
 github.com/wangzw/peers/test/e2e/harness TestRelayToolsRelayClientOperations 0.20
 github.com/wangzw/peers/test/e2e/harness TestRemoteCallKeepsTheNodeErrorAtTheToolBound 0.35
 github.com/wangzw/peers/test/e2e/harness TestRemoteMCPStackIsAGoroutineDump 0.04
+github.com/wangzw/peers/test/e2e/harness TestRemoteFakeTranscriptOperations 0.10
 github.com/wangzw/peers/test/e2e/harness TestRemoteSessionExtraMCPArgs 0.03
+github.com/wangzw/peers/test/e2e/harness TestRemoteSessionSpecRecordFields 0.10
 github.com/wangzw/peers/test/e2e/harness TestRemoteStatusRaw 0.02
 github.com/wangzw/peers/test/e2e/harness TestRemoveRuntimeRootPathsUsesTheOwnerMarker 0.00
 github.com/wangzw/peers/test/e2e/harness TestRenderNetView 0.00
@@ -980,6 +988,7 @@ github.com/wangzw/peers/test/e2e/node TestSelfSignedLeaf 0.00
 github.com/wangzw/peers/test/e2e/node TestSessionCallResults 0.03
 github.com/wangzw/peers/test/e2e/node TestSessionChildEnvironmentIsExact 0.08
 github.com/wangzw/peers/test/e2e/node TestSessionExtraMCPArgsFollowBaseArgs 0.11
+github.com/wangzw/peers/test/e2e/node TestSessionSpecRecordFields 0.05
 github.com/wangzw/peers/test/e2e/node TestStartBrokerFailure 0.01
 github.com/wangzw/peers/test/e2e/node TestStartBrokerFailureOldRelease 0.01
 github.com/wangzw/peers/test/e2e/node TestStartBrokerReady 0.33
@@ -1175,6 +1184,7 @@ github.com/wangzw/peers/test/e2e/syscontainer TestRunOptionsAsUser 0.00
 github.com/wangzw/peers/test/e2e/syscontainer TestRunOptionsDefaultAccount 0.00
 github.com/wangzw/peers/test/e2e/syscontainer TestRunOptionsRefusals 0.00
 github.com/wangzw/peers/test/e2e/syscontainer TestRunRefusesRoleOptions 0.00
+github.com/wangzw/peers/test/e2e/syscontainer TestSessionOptionFakeFields 0.00
 github.com/wangzw/peers/test/e2e/syscontainer TestSessionOptionsWorkdirAndMeta 0.00
 github.com/wangzw/peers/test/e2e/syscontainer TestShouldRebuildSystemd 0.00
 github.com/wangzw/peers/test/e2e/syscontainer TestStartAndWaitAcceptsAnAnsweringProcessDespiteAReusedFile 0.06
@@ -1218,6 +1228,8 @@ github.com/wangzw/peers/test/e2e/system TestREQAgentMessaging075_AdapterNameOwne
 github.com/wangzw/peers/test/e2e/system TestREQAgentMessaging088_BrokerReadsNoSessionRegistry 2.26
 github.com/wangzw/peers/test/e2e/system TestREQAgentMessaging088_UserBrokerReadsNoSessionRegistry 4.40
 github.com/wangzw/peers/test/e2e/system TestREQAgentMessaging091_AgentLimitAcrossAdapters 2.44
+github.com/wangzw/peers/test/e2e/system TestREQAgentMessaging148_SessionEntriesPerUID 3.00
+github.com/wangzw/peers/test/e2e/system TestREQAgentMessaging149_BrokerReadsNoSessionTranscripts 2.50
 github.com/wangzw/peers/test/e2e/system TestREQBrokerConfig009_AuditNeedsReadPermissionOnSystemBroker 3.76
 github.com/wangzw/peers/test/e2e/system TestREQBrokerConfig010_StatusWithoutReadPermissionShowsOwnAgents 4.37
 github.com/wangzw/peers/test/e2e/system TestREQBrokerConfig015_UserServiceStartsAtLoginAndRestoresLink 12.18
@@ -2231,3 +2243,11 @@ github.com/wangzw/peers/test/e2e/system TestREQFileTransfer036_SystemBrokerDirec
 github.com/wangzw/peers/test/e2e/system TestREQFileTransfer036_SystemBrokerDirectTransport 25.00
 github.com/wangzw/peers/test/e2e/system TestREQFileTransfer036_SystemBrokerDirectTransportCancel 10.00
 github.com/wangzw/peers/test/e2e/system TestREQFileTransfer036_SystemBrokerDirectTransportStall 10.00
+serial github.com/wangzw/peers/test/e2e/ctl TestCtlFakeSessionTranscripts
+serial github.com/wangzw/peers/test/e2e/ctl TestSessionStartRecordFields
+serial github.com/wangzw/peers/test/e2e/ctl TestSessionStartRequestSessionFieldsJSON
+serial github.com/wangzw/peers/test/e2e/harness TestLocalSessionSpecRecordFields
+serial github.com/wangzw/peers/test/e2e/harness TestRemoteFakeTranscriptOperations
+serial github.com/wangzw/peers/test/e2e/harness TestRemoteSessionSpecRecordFields
+serial github.com/wangzw/peers/test/e2e/node TestSessionSpecRecordFields
+serial github.com/wangzw/peers/test/e2e/syscontainer TestSessionOptionFakeFields

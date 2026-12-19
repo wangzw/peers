@@ -120,6 +120,16 @@ func TestLocalTopics(t *testing.T) {
 		s := topicsSession(t, host, "project", ws)
 		defer s.End(t)
 		topicsWaitJoinedSet(t, s, "t1", "t2")
+		sessionID := sessionDefaultID(s)
+		topicsLeave(t, s, "t1")
+		topicsWaitJoinedSet(t, s, "t2")
+		s.End(t)
+
+		resumed := host.StartSession(t, harness.SessionSpec{
+			Name: "project", StartMCP: true, Workdir: ws, SessionID: sessionID,
+		})
+		defer resumed.End(t)
+		topicsWaitJoinedSet(t, resumed, "t2")
 	})
 
 	t.Run("REQ-topics-016 origin topic", func(t *testing.T) {
@@ -127,6 +137,26 @@ func TestLocalTopics(t *testing.T) {
 		s := topicsSession(t, host, "origin", ws)
 		defer s.End(t)
 		topicsWaitJoinedSet(t, s, "github.com/org/repo")
+		sessionID := sessionDefaultID(s)
+		topicsLeave(t, s, "github.com/org/repo")
+		topicsWaitJoinedSet(t, s)
+		s.End(t)
+
+		resumed := host.StartSession(t, harness.SessionSpec{
+			Name: "origin", StartMCP: true, Workdir: ws, SessionID: sessionID,
+		})
+		defer resumed.End(t)
+		topicsWaitRegistered(t, resumed)
+		harness.ConsistentlyPoll(t, 1*time.Second, harness.TopicCallPollBound, "the resumed session is not in the origin topic", nil, func(deadline time.Time) harness.Observation {
+			out, state := topicsListPoll(t, deadline, resumed)
+			if state != "" {
+				return harness.Unobservable(state)
+			}
+			if topicsContains(out.Joined, "github.com/org/repo") {
+				return harness.Observed(false, fmt.Sprintf("joined topics are %v", out.Joined))
+			}
+			return harness.Observed(true, "")
+		})
 	})
 
 	t.Run("REQ-topics-017 spellings", func(t *testing.T) {
@@ -294,6 +324,7 @@ func TestLocalTopics(t *testing.T) {
 		ws := topicsOrigin(t, "https://github.com/org/repo")
 		s := topicsSession(t, host, "nameless-leave", ws)
 		defer s.End(t)
+		sessionID := sessionDefaultID(s)
 		topicsWaitJoinedSet(t, s, "github.com/org/repo")
 
 		topicsJoin(t, s, "sentinel")
@@ -324,6 +355,21 @@ func TestLocalTopics(t *testing.T) {
 		fresh := topicsSession(t, host, "nameless-leave-fresh", ws)
 		defer fresh.End(t)
 		topicsWaitJoinedSet(t, fresh, "github.com/org/repo")
+
+		s.End(t)
+		resumed := host.StartSession(t, harness.SessionSpec{
+			Name: "nameless-leave", StartMCP: true, Workdir: ws, SessionID: sessionID,
+		})
+		defer resumed.End(t)
+		topicsWaitJoinedSet(t, resumed, "sentinel")
+
+		resumed.End(t)
+		listen = topicsRestartBroker(t, host, defaultConfig, listen)
+		restarted := host.StartSession(t, harness.SessionSpec{
+			Name: "nameless-leave", StartMCP: true, Workdir: ws, SessionID: sessionID,
+		})
+		defer restarted.End(t)
+		topicsWaitJoinedSet(t, restarted, "github.com/org/repo")
 	})
 }
 

@@ -228,7 +228,7 @@ func TestLocalSessionChanges(t *testing.T) {
 		lifecycleWaitNoAgent(t, observer, "worker")
 
 		worker.RestartMCP(t)
-		harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "the agent is registered again with the same name", func(deadline time.Time) (bool, string) {
+		harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "the agent is registered again with the same name and topics", func(deadline time.Time) (bool, string) {
 			out, state := lifecycleListAgentsPoll(t, deadline, observer, nil)
 			if state != "" {
 				return false, state
@@ -237,8 +237,51 @@ func TestLocalSessionChanges(t *testing.T) {
 			if !ok {
 				return false, "worker is not listed"
 			}
-			if !lifecycleSameSet(entry.SharedTopics, []string{"github.com/org/repo"}) {
-				return false, fmt.Sprintf("shared topics are %v, want only the default topic", entry.SharedTopics)
+			if !lifecycleSameSet(entry.SharedTopics, []string{"github.com/org/repo", "manual"}) {
+				return false, fmt.Sprintf("shared topics are %v, want the default topic and manual", entry.SharedTopics)
+			}
+			return true, ""
+		})
+	})
+
+	t.Run("REQ-agent-messaging-034 disable and enable with clear", func(t *testing.T) {
+		worker := lifecycleSession(t, host, "worker", workspace)
+		defer worker.End(t)
+		observer := lifecycleSession(t, host, "observer", workspace)
+		defer observer.End(t)
+		lifecycleWaitRegistered(t, observer, "observer")
+		lifecycleWaitAgent(t, observer, "worker")
+		lifecycleJoin(t, observer, "manual")
+		lifecycleWaitTopic(t, observer, "manual")
+		lifecycleJoin(t, worker, "manual")
+		harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "worker shares manual with observer", func(deadline time.Time) (bool, string) {
+			out, state := lifecycleListAgentsPoll(t, deadline, observer, nil)
+			if state != "" {
+				return false, state
+			}
+			entry, ok := lifecycleFindAgent(out, "worker")
+			if !ok {
+				return false, "worker is not listed"
+			}
+			return lifecycleSameSet(entry.SharedTopics, []string{"github.com/org/repo", "manual"}),
+				fmt.Sprintf("shared topics are %v", entry.SharedTopics)
+		})
+
+		worker.StopMCP(t, syscall.SIGINT)
+		lifecycleWaitNoAgent(t, observer, "worker")
+		worker.Fake().SetSessionID("after-clear-034")
+		worker.RestartMCP(t)
+		harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "the cleared session registers with the topics of the key it left", func(deadline time.Time) (bool, string) {
+			out, state := lifecycleListAgentsPoll(t, deadline, observer, nil)
+			if state != "" {
+				return false, state
+			}
+			entry, ok := lifecycleFindAgent(out, "worker")
+			if !ok {
+				return false, "worker is not listed"
+			}
+			if !lifecycleSameSet(entry.SharedTopics, []string{"github.com/org/repo", "manual"}) {
+				return false, fmt.Sprintf("shared topics are %v, want the default topic and manual", entry.SharedTopics)
 			}
 			return true, ""
 		})
@@ -303,45 +346,89 @@ func TestLocalSessionChanges(t *testing.T) {
 			return lifecycleSameSet(out.Joined, []string{"github.com/org/repo"}), fmt.Sprintf("joined topics are %v", out.Joined)
 		})
 
-		y := lifecycleSession(t, host, "y", workspace)
+		y := host.StartSession(t, harness.SessionSpec{Name: "y", StartMCP: true, Workdir: workspace, NoStartedAt: true})
 		defer y.End(t)
 		lifecycleWaitAgent(t, observer, "y")
 		lifecycleJoin(t, observer, "t1")
 		lifecycleWaitTopic(t, observer, "t1")
 		lifecycleJoin(t, y, "t1")
-		harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "y shares t1 with observer", func(deadline time.Time) (bool, string) {
-			out, state := lifecycleListAgentsPoll(t, deadline, observer, nil)
-			if state != "" {
-				return false, state
-			}
-			entry, ok := lifecycleFindAgent(out, "y")
-			if !ok {
-				return false, "y is not listed"
-			}
-			return lifecycleSameSet(entry.SharedTopics, []string{"github.com/org/repo", "t1"}),
-				fmt.Sprintf("shared topics are %v", entry.SharedTopics)
-		})
+		y2 := lifecycleSession(t, host, "y2", workspace)
+		defer y2.End(t)
+		lifecycleWaitAgent(t, observer, "y2")
+		lifecycleJoin(t, y2, "t1")
+		for _, name := range []string{"y", "y2"} {
+			harness.EventuallyPoll(t, harness.ListAgentsWaitBound, name+" shares t1 with observer", func(deadline time.Time) (bool, string) {
+				out, state := lifecycleListAgentsPoll(t, deadline, observer, nil)
+				if state != "" {
+					return false, state
+				}
+				entry, ok := lifecycleFindAgent(out, name)
+				if !ok {
+					return false, name + " is not listed"
+				}
+				return lifecycleSameSet(entry.SharedTopics, []string{"github.com/org/repo", "t1"}),
+					fmt.Sprintf("shared topics are %v", entry.SharedTopics)
+			})
+		}
 
 		lifecycleRestartBroker(t, host, brokerConfig, listen)
 
-		harness.EventuallyPoll(t, max(lifecycleRestoreWait, harness.TopicCallWaitBound), "the MCP server process restores its topics after the Broker restart", func(deadline time.Time) (bool, string) {
-			out, state := lifecycleListTopicsPoll(t, deadline, y)
+		for _, tc := range []struct {
+			name string
+			s    *harness.Session
+		}{
+			{name: "y", s: y},
+			{name: "y2", s: y2},
+		} {
+			harness.EventuallyPoll(t, max(lifecycleRestoreWait, harness.TopicCallWaitBound), tc.name+" restores its topics after the Broker restart", func(deadline time.Time) (bool, string) {
+				out, state := lifecycleListTopicsPoll(t, deadline, tc.s)
+				if state != "" {
+					return false, state
+				}
+				return lifecycleSameSet(out.Joined, []string{"github.com/org/repo", "t1"}), fmt.Sprintf("joined topics are %v", out.Joined)
+			})
+			harness.EventuallyPoll(t, max(lifecycleRestoreWait, harness.ListAgentsWaitBound), "observer sees "+tc.name+"'s restored membership", func(deadline time.Time) (bool, string) {
+				out, state := lifecycleListAgentsPoll(t, deadline, observer, nil)
+				if state != "" {
+					return false, state
+				}
+				entry, ok := lifecycleFindAgent(out, tc.name)
+				if !ok {
+					return false, tc.name + " is not listed"
+				}
+				return lifecycleSameSet(entry.SharedTopics, []string{"github.com/org/repo", "t1"}),
+					fmt.Sprintf("shared topics are %v", entry.SharedTopics)
+			})
+		}
+	})
+
+	t.Run("REQ-topics-022 clear during broker downtime", func(t *testing.T) {
+		s := lifecycleSession(t, host, "downtime", workspace)
+		defer s.End(t)
+		lifecycleWaitRegistered(t, s, "downtime")
+		lifecycleJoin(t, s, "t1")
+		lifecycleLeave(t, s, "github.com/org/repo")
+		harness.EventuallyPoll(t, harness.TopicCallWaitBound, "the session is in t1 only", func(deadline time.Time) (bool, string) {
+			out, state := lifecycleListTopicsPoll(t, deadline, s)
 			if state != "" {
 				return false, state
 			}
-			return lifecycleSameSet(out.Joined, []string{"github.com/org/repo", "t1"}), fmt.Sprintf("joined topics are %v", out.Joined)
+			return lifecycleSameSet(out.Joined, []string{"t1"}), fmt.Sprintf("joined topics are %v, want [t1]", out.Joined)
 		})
-		harness.EventuallyPoll(t, max(lifecycleRestoreWait, harness.ListAgentsWaitBound), "observer sees the restored membership", func(deadline time.Time) (bool, string) {
-			out, state := lifecycleListAgentsPoll(t, deadline, observer, nil)
+
+		host.StopBroker(t, syscall.SIGTERM)
+		s.Fake().SetSessionID("S22-cleared-during-downtime")
+		// A tool call that needs the agent identity rereads the record first, so
+		// the new session id is recorded before the Broker comes back.
+		_ = s.Call(t, "list_agents", nil)
+		lifecycleStartBroker(t, host, brokerConfig, listen)
+
+		harness.EventuallyPoll(t, max(lifecycleRestoreWait, harness.TopicCallWaitBound), "the re-registered agent is in t1 and not in its default topic", func(deadline time.Time) (bool, string) {
+			out, state := lifecycleListTopicsPoll(t, deadline, s)
 			if state != "" {
 				return false, state
 			}
-			entry, ok := lifecycleFindAgent(out, "y")
-			if !ok {
-				return false, "y is not listed"
-			}
-			return lifecycleSameSet(entry.SharedTopics, []string{"github.com/org/repo", "t1"}),
-				fmt.Sprintf("shared topics are %v", entry.SharedTopics)
+			return lifecycleSameSet(out.Joined, []string{"t1"}), fmt.Sprintf("joined topics are %v, want [t1]", out.Joined)
 		})
 	})
 
