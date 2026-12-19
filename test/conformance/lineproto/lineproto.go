@@ -21,26 +21,28 @@ import (
 // Command is one input line: one command with its id and, for an agent
 // command, the key naming the agent the driver uses, "a" when absent.
 type Command struct {
-	Cmd         string   `json:"cmd"`
-	ID          string   `json:"id"`
-	Agent       string   `json:"agent,omitempty"`
-	Name        string   `json:"name,omitempty"`
-	StableID    string   `json:"stable_id"`
-	Status      string   `json:"status,omitempty"`
-	Topics      []string `json:"topics,omitempty"`
-	Handler     string   `json:"handler,omitempty"`
-	HandlerMS   int      `json:"handler_ms,omitempty"`
-	Store       string   `json:"store,omitempty"`
-	StorePath   string   `json:"store_path,omitempty"`
-	To          string   `json:"to,omitempty"`
-	Text        string   `json:"text,omitempty"`
-	TimeoutMS   int      `json:"timeout_ms,omitempty"`
-	Topic       string   `json:"topic,omitempty"`
-	Public      bool     `json:"public,omitempty"`
-	Description string   `json:"description,omitempty"`
-	Cond        string   `json:"cond,omitempty"`
-	Broker      string   `json:"broker,omitempty"`
-	FilterName  string   `json:"filter_name,omitempty"`
+	Cmd           string         `json:"cmd"`
+	ID            string         `json:"id"`
+	Agent         string         `json:"agent,omitempty"`
+	Name          string         `json:"name,omitempty"`
+	StableID      string         `json:"stable_id"`
+	Status        string         `json:"status,omitempty"`
+	Topics        []string       `json:"topics,omitempty"`
+	Handler       string         `json:"handler,omitempty"`
+	HandlerMS     int            `json:"handler_ms,omitempty"`
+	Store         string         `json:"store,omitempty"`
+	StorePath     string         `json:"store_path,omitempty"`
+	Session       *SessionReport `json:"session,omitempty"`
+	SessionMemory *SessionValue  `json:"session_memory,omitempty"`
+	To            string         `json:"to,omitempty"`
+	Text          string         `json:"text,omitempty"`
+	TimeoutMS     int            `json:"timeout_ms,omitempty"`
+	Topic         string         `json:"topic,omitempty"`
+	Public        bool           `json:"public,omitempty"`
+	Description   string         `json:"description,omitempty"`
+	Cond          string         `json:"cond,omitempty"`
+	Broker        string         `json:"broker,omitempty"`
+	FilterName    string         `json:"filter_name,omitempty"`
 
 	FileHandler string `json:"file_handler,omitempty"`
 	Path        string `json:"path,omitempty"`
@@ -83,6 +85,12 @@ type Event struct {
 	Public     []PublicTopic `json:"public,omitempty"`
 	Results    []SendResult  `json:"results,omitempty"`
 
+	SessionScanIntervalMS int64           `json:"session_scan_interval_ms,omitempty"`
+	SessionID             string          `json:"session_id,omitempty"`
+	UpdatedAtMS           int64           `json:"updated_at_ms,omitempty"`
+	Memory                json.RawMessage `json:"memory,omitempty"` // "null" written explicitly when none
+	SessionTopics         []SessionTopic  `json:"-"`
+
 	MessageID string `json:"message_id,omitempty"`
 	From      string `json:"from,omitempty"`
 	Text      string `json:"text,omitempty"`
@@ -106,6 +114,77 @@ type Event struct {
 	Outgoing        []TransferInfo  `json:"outgoing,omitempty"`
 	ReadyOffsets    []uint64        `json:"ready_offsets,omitempty"`
 	Result          json.RawMessage `json:"result,omitempty"`
+}
+
+// eventFields is Event without its JSON methods, the form Event's own
+// MarshalJSON and UnmarshalJSON encode and decode.
+type eventFields Event
+
+// MarshalJSON encodes a session_value event's topics as objects and every
+// other event's topics as strings.
+func (e Event) MarshalJSON() ([]byte, error) {
+	if e.Event == "session_value" {
+		type sessionEvent struct {
+			eventFields
+			Topics *[]SessionTopic `json:"topics,omitempty"`
+		}
+		wire := sessionEvent{eventFields: eventFields(e)}
+		if e.SessionTopics != nil {
+			topics := e.SessionTopics
+			wire.Topics = &topics
+		}
+		return json.Marshal(wire)
+	}
+	return json.Marshal(eventFields(e))
+}
+
+// UnmarshalJSON decodes a session_value event's topics into SessionTopics and
+// every other event's topics into Topics.
+func (e *Event) UnmarshalJSON(data []byte) error {
+	var head struct {
+		Event string `json:"event"`
+	}
+	if err := json.Unmarshal(data, &head); err != nil {
+		return err
+	}
+	if head.Event == "session_value" {
+		type sessionEvent struct {
+			eventFields
+			Topics []SessionTopic `json:"topics"`
+		}
+		var wire sessionEvent
+		if err := decodeEventObject(data, &wire); err != nil {
+			return err
+		}
+		*e = Event(wire.eventFields)
+		e.SessionTopics = wire.Topics
+		return nil
+	}
+	var fields eventFields
+	if err := decodeEventObject(data, &fields); err != nil {
+		return err
+	}
+	*e = Event(fields)
+	return nil
+}
+
+// decodeEventObject decodes exactly one JSON object into v, refusing unknown
+// members and more than one value.
+func decodeEventObject(data []byte, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	var extra json.RawMessage
+	switch err := dec.Decode(&extra); {
+	case errors.Is(err, io.EOF):
+		return nil
+	case err != nil:
+		return err
+	default:
+		return errors.New("more than one JSON value on the line")
+	}
 }
 
 // TransferInfo is one transfer of a transfers result or a file event.
@@ -149,11 +228,48 @@ type SendResult struct {
 	Error    string `json:"error,omitempty"`
 }
 
+// SessionReport is the session report a register, report_session or
+// cut_stream command carries.
+type SessionReport struct {
+	PID           int64  `json:"pid"`
+	StartedAtMS   int64  `json:"started_at_ms"`
+	SessionID     string `json:"session_id"`
+	ContinuedFrom string `json:"continued_from"`
+}
+
+// SessionTopic is one topic of a session value.
+type SessionTopic struct {
+	Name        string `json:"name"`
+	Public      bool   `json:"public"`
+	Description string `json:"description"`
+}
+
+// SessionValue is the session memory a register command carries or a
+// session_memory result returns.
+type SessionValue struct {
+	SessionID   string         `json:"session_id"`
+	Name        string         `json:"name"`
+	Topics      []SessionTopic `json:"topics"`
+	UpdatedAtMS int64          `json:"updated_at_ms"`
+}
+
+// MarshalJSON writes an empty topics array when Topics is nil, so the member
+// is never null.
+func (v SessionValue) MarshalJSON() ([]byte, error) {
+	type sessionValue SessionValue
+	wire := sessionValue(v)
+	if wire.Topics == nil {
+		wire.Topics = []SessionTopic{}
+	}
+	return json.Marshal(wire)
+}
+
 // StoreDocument is the JSON document a file store keeps at store_path,
 // rewritten whole after every store call.
 type StoreDocument struct {
-	Topics  []StoreTopic  `json:"topics"`
-	Records []StoreRecord `json:"records"`
+	Topics     []StoreTopic  `json:"topics"`
+	Records    []StoreRecord `json:"records"`
+	TopicCalls *int64        `json:"topic_calls,omitempty"`
 }
 
 // StoreTopic is one topic of a store document.
@@ -252,6 +368,8 @@ var eventMembers = map[string]bool{
 	"state": true, "reason": true, "local_path": true, "security_warning": true,
 	"notice": true, "incoming": true, "outgoing": true,
 	"ready_offsets": true, "result": true,
+	"session_scan_interval_ms": true, "session_id": true, "updated_at_ms": true,
+	"memory": true,
 }
 
 // decodeEvent decodes exactly one JSON object and no other value.

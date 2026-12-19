@@ -82,6 +82,11 @@ func TestEventNamesRoundTrip(t *testing.T) {
 			Outgoing: []TransferInfo{{OfferID: "o2", Peer: "p2", Name: "n2", SHA256: "s2", Size: 900_000, Bytes: 65_536, State: "failed", Reason: "connection_lost", LocalPath: "", SecurityWarning: true}},
 		},
 		{Event: "file", Agent: "b", Kind: "offered", OfferID: "7c1e9a21-4b8d-4c3e-9f2a-6d5b1e0c8a47", Peer: "p", Name: "report.txt", SHA256: "abc", Size: 1_048_576, Bytes: 0, State: "offered", Reason: "note", LocalPath: "/work/x", SecurityWarning: true, Notice: "file transfer: notice"},
+		{Event: "state", Agent: "b", Phase: "registered", SessionScanIntervalMS: 5000},
+		{Event: "session_value", Agent: "b", SessionID: "s-1", Name: "worker", SessionTopics: []SessionTopic{{Name: "t1", Public: true, Description: "d"}, {Name: "t2"}}, UpdatedAtMS: 1_766_200_000_123},
+		{Event: "result", ID: "23", OK: true, SessionScanIntervalMS: 5000},
+		{Event: "result", ID: "24", OK: true, Memory: json.RawMessage("null")},
+		{Event: "result", ID: "25", OK: true, Memory: json.RawMessage(`{"session_id":"s-1","name":"worker","topics":[{"name":"t1","public":true,"description":"d"}],"updated_at_ms":123}`)},
 	}
 	for _, want := range events {
 		t.Run(want.Event, func(t *testing.T) {
@@ -99,6 +104,194 @@ func TestEventNamesRoundTrip(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestSessionCommandsRoundTrip writes each session command with its session
+// members and reads it back unchanged.
+func TestSessionCommandsRoundTrip(t *testing.T) {
+	session := &SessionReport{PID: 4242, StartedAtMS: 1_766_200_000_000, SessionID: "s-1", ContinuedFrom: "s-0"}
+	memory := &SessionValue{
+		SessionID:   "s-1",
+		Name:        "worker",
+		Topics:      []SessionTopic{{Name: "t1", Public: true, Description: "d"}, {Name: "t2", Public: false, Description: ""}},
+		UpdatedAtMS: 1_766_200_000_123,
+	}
+	tests := []struct {
+		name string
+		want Command
+	}{
+		{"register with session", Command{Cmd: "register", ID: "1", Agent: "a", Name: "worker", StableID: "sid", Session: session}},
+		{"register with session and memory", Command{Cmd: "register", ID: "2", Agent: "a", Name: "worker", StableID: "sid", Session: session, SessionMemory: memory}},
+		{"report_session", Command{Cmd: "report_session", ID: "3", Agent: "a", Session: session}},
+		{"session_memory", Command{Cmd: "session_memory", ID: "4", Agent: "a"}},
+		{"cut_stream with session", Command{Cmd: "cut_stream", ID: "5", Agent: "a", Session: session}},
+		{"cut_stream without session", Command{Cmd: "cut_stream", ID: "6", Agent: "a"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			if err := NewWriter(&buf).Write(tt.want); err != nil {
+				t.Fatalf("writing %s: %v", tt.name, err)
+			}
+			var got Command
+			if err := json.Unmarshal(buf.Bytes(), &got); err != nil {
+				t.Fatalf("reading %s back: %v", tt.name, err)
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("round trip changed the command:\n got %+v\nwant %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestSessionObjectsWriteEveryMember checks that a session report, a session
+// value and its topics write every member, zero values included.
+func TestSessionObjectsWriteEveryMember(t *testing.T) {
+	var buf bytes.Buffer
+	cmd := Command{
+		Cmd:           "register",
+		ID:            "1",
+		Agent:         "a",
+		Session:       &SessionReport{},
+		SessionMemory: &SessionValue{Topics: []SessionTopic{{}}},
+	}
+	if err := NewWriter(&buf).Write(cmd); err != nil {
+		t.Fatalf("writing the register command: %v", err)
+	}
+	var raw struct {
+		Session       map[string]json.RawMessage `json:"session"`
+		SessionMemory struct {
+			SessionID   json.RawMessage              `json:"session_id"`
+			Name        json.RawMessage              `json:"name"`
+			Topics      []map[string]json.RawMessage `json:"topics"`
+			UpdatedAtMS json.RawMessage              `json:"updated_at_ms"`
+		} `json:"session_memory"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &raw); err != nil {
+		t.Fatalf("decoding the written command %q: %v", buf.String(), err)
+	}
+	for _, member := range []string{"pid", "started_at_ms", "session_id", "continued_from"} {
+		if value, ok := raw.Session[member]; !ok {
+			t.Errorf("the written session has no member %q: %s", member, buf.String())
+		} else if string(value) != `0` && string(value) != `""` {
+			t.Errorf("the zero-value session member %q = %s, want 0 or an empty string", member, value)
+		}
+	}
+	if len(raw.SessionMemory.SessionID) == 0 || len(raw.SessionMemory.Name) == 0 || len(raw.SessionMemory.UpdatedAtMS) == 0 {
+		t.Errorf("the written session memory omits a member: %s", buf.String())
+	}
+	if len(raw.SessionMemory.Topics) != 1 {
+		t.Fatalf("the written session memory has %d topics, want 1: %s", len(raw.SessionMemory.Topics), buf.String())
+	}
+	topic := raw.SessionMemory.Topics[0]
+	for _, member := range []string{"name", "public", "description"} {
+		if _, ok := topic[member]; !ok {
+			t.Errorf("the written session topic has no member %q: %s", member, buf.String())
+		}
+	}
+	if string(topic["public"]) != "false" || string(topic["description"]) != `""` {
+		t.Errorf("the zero-value topic members = public %s, description %s, want false and an empty string", topic["public"], topic["description"])
+	}
+}
+
+// TestSessionValueWithNoTopicsWritesEmptyArray checks that a session value
+// whose Topics is nil writes "topics":[] rather than null.
+func TestSessionValueWithNoTopicsWritesEmptyArray(t *testing.T) {
+	var buf bytes.Buffer
+	if err := NewWriter(&buf).Write(Command{Cmd: "register", SessionMemory: &SessionValue{}}); err != nil {
+		t.Fatalf("writing the register command: %v", err)
+	}
+	if !strings.Contains(buf.String(), `"topics":[]`) {
+		t.Errorf("the written command = %s, want it to contain \"topics\":[]", buf.String())
+	}
+}
+
+// TestEventTopicsRoundTripByKind checks that a session_value event's object
+// topics decode into SessionTopics and a membership event's string topics into
+// Topics, and that each encodes back to the same JSON.
+func TestEventTopicsRoundTripByKind(t *testing.T) {
+	tests := []struct {
+		name    string
+		line    string
+		topics  []string
+		session []SessionTopic
+	}{
+		{
+			name:    "session_value object topics",
+			line:    `{"event":"session_value","agent":"b","session_id":"s-1","name":"worker","topics":[{"name":"t1","public":true,"description":"d"},{"name":"t2","public":false,"description":""}],"updated_at_ms":1766200000123}`,
+			session: []SessionTopic{{Name: "t1", Public: true, Description: "d"}, {Name: "t2"}},
+		},
+		{
+			name:    "session_value empty topics",
+			line:    `{"event":"session_value","agent":"b","session_id":"s-1","name":"worker","topics":[],"updated_at_ms":1}`,
+			session: []SessionTopic{},
+		},
+		{
+			name:   "membership string topics",
+			line:   `{"event":"membership","agent":"b","topics":["t1","t2"]}`,
+			topics: []string{"t1", "t2"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ev, err := NewReader(strings.NewReader(tt.line + "\n")).Read()
+			if err != nil {
+				t.Fatalf("reading %q: %v", tt.line, err)
+			}
+			if !reflect.DeepEqual(ev.Topics, tt.topics) {
+				t.Errorf("Topics = %#v, want %#v", ev.Topics, tt.topics)
+			}
+			if !reflect.DeepEqual(ev.SessionTopics, tt.session) {
+				t.Errorf("SessionTopics = %#v, want %#v", ev.SessionTopics, tt.session)
+			}
+			encoded, err := json.Marshal(ev)
+			if err != nil {
+				t.Fatalf("re-encoding the event: %v", err)
+			}
+			if got, want := decodeJSONMap(t, encoded), decodeJSONMap(t, []byte(tt.line)); !reflect.DeepEqual(got, want) {
+				t.Errorf("re-encoded event = %s, want the JSON of %s", encoded, tt.line)
+			}
+		})
+	}
+}
+
+// TestEventMemoryRoundTrip checks that a memory member written as null and one
+// written as an object both decode and encode back unchanged.
+func TestEventMemoryRoundTrip(t *testing.T) {
+	tests := []struct {
+		name string
+		line string
+	}{
+		{"null", `{"event":"result","id":"m1","ok":true,"memory":null}`},
+		{"object", `{"event":"result","id":"m2","ok":true,"memory":{"session_id":"s-1","name":"worker","topics":[{"name":"t1","public":true,"description":"d"}],"updated_at_ms":123}}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ev, err := NewReader(strings.NewReader(tt.line + "\n")).Read()
+			if err != nil {
+				t.Fatalf("reading %q: %v", tt.line, err)
+			}
+			if len(ev.Memory) == 0 {
+				t.Fatalf("the memory member of %s was not decoded", tt.line)
+			}
+			encoded, err := json.Marshal(ev)
+			if err != nil {
+				t.Fatalf("re-encoding the event: %v", err)
+			}
+			if got, want := decodeJSONMap(t, encoded), decodeJSONMap(t, []byte(tt.line)); !reflect.DeepEqual(got, want) {
+				t.Errorf("re-encoded event = %s, want the JSON of %s", encoded, tt.line)
+			}
+		})
+	}
+}
+
+func decodeJSONMap(t *testing.T, data []byte) map[string]any {
+	t.Helper()
+	var got map[string]any
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatalf("decoding %s: %v", data, err)
+	}
+	return got
 }
 
 // TestEventDecodesSenderFieldMembers checks that the state event's sender_field
@@ -146,6 +339,36 @@ func TestReaderStores(t *testing.T) {
 	}
 }
 
+// TestReaderStoresTopicCalls checks that a store document's topic_calls member
+// decodes as a pointer, so 0 is told from a missing member.
+func TestReaderStoresTopicCalls(t *testing.T) {
+	tests := []struct {
+		name     string
+		document string
+		want     *int64
+	}{
+		{"zero", `{"topics":[],"records":[],"topic_calls":0}`, int64Ptr(0)},
+		{"counted", `{"topics":[],"records":[],"topic_calls":3}`, int64Ptr(3)},
+		{"missing", `{"topics":[],"records":[]}`, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var doc StoreDocument
+			if err := json.Unmarshal([]byte(tt.document), &doc); err != nil {
+				t.Fatalf("decoding the store document: %v", err)
+			}
+			if (doc.TopicCalls == nil) != (tt.want == nil) {
+				t.Fatalf("TopicCalls = %v, want %v", doc.TopicCalls, tt.want)
+			}
+			if tt.want != nil && *doc.TopicCalls != *tt.want {
+				t.Errorf("TopicCalls = %d, want %d", *doc.TopicCalls, *tt.want)
+			}
+		})
+	}
+}
+
+func int64Ptr(v int64) *int64 { return &v }
+
 // TestReaderRefusesBadLines checks that a line holding an unknown member, two
 // JSON objects, or no JSON object is refused with an error naming the line.
 func TestReaderRefusesBadLines(t *testing.T) {
@@ -155,6 +378,9 @@ func TestReaderRefusesBadLines(t *testing.T) {
 	}{
 		{"unknown member", `{"event":"state","bogus":1}`},
 		{"unknown member beside sender_field", `{"event":"state","sender_field":"worker@hostB#0123456789ab","bogus":1}`},
+		{"unknown member on session_value", `{"event":"session_value","session_id":"s-1","bogus":1}`},
+		{"string topics on session_value", `{"event":"session_value","topics":["t1"]}`},
+		{"object topics on membership", `{"event":"membership","topics":[{"name":"t1"}]}`},
 		{"wrong case member", `{"event":"state","Phase":"registered"}`},
 		{"upper case member", `{"event":"state","SENTINEL":"x"}`},
 		{"two objects", `{"event":"state"}{"event":"state"}`},
