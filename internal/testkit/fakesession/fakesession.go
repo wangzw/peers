@@ -54,6 +54,16 @@ type Options struct {
 	// is not recorded.
 	SessionID string
 
+	// StartedAt is the record's startedAt in Unix milliseconds; zero picks a time
+	// for this fake that no other fake of the process carries.
+	StartedAt time.Time
+
+	// NoStartedAt writes the record without startedAt, which gives a plain agent.
+	NoStartedAt bool
+
+	// JobID is the record's jobId, marking a background session.
+	JobID string
+
 	// NoBind writes only the registry record and binds no socket; SocketPath
 	// chooses the path the record names.
 	NoBind bool
@@ -132,6 +142,8 @@ type Fake struct {
 	name          string
 	status        string
 	sessionID     string
+	startedAt     time.Time
+	jobID         string
 	parkedJobID   string
 	extra         map[string]any
 	recordPresent bool
@@ -158,6 +170,10 @@ type heldConn struct {
 
 var autoPID atomic.Int64
 
+// autoStartedAt is the last startedAt in Unix milliseconds the default picks
+// assigned; each call returns a value after it and after the wall clock.
+var autoStartedAt atomic.Int64
+
 // recordNow and recordChtimes are the fake's clock and its modification-time
 // step; a test replaces them to model a filesystem that stores coarser times.
 var (
@@ -167,6 +183,30 @@ var (
 
 func nextPID() int {
 	return int(autoPID.Add(1)) + 99999
+}
+
+func nextStartedAt() time.Time {
+	for {
+		now := time.Now().UnixMilli()
+		if now < 1 {
+			now = 1
+		}
+		current := autoStartedAt.Load()
+		next := now
+		if current != 0 && next <= current {
+			next = current + 1
+		}
+		if autoStartedAt.CompareAndSwap(current, next) {
+			return time.UnixMilli(next)
+		}
+	}
+}
+
+func normalizeStartedAt(t time.Time) time.Time {
+	if t.IsZero() {
+		return time.Time{}
+	}
+	return time.UnixMilli(t.UnixMilli())
 }
 
 // New creates a Fake, writes its registry record, and binds its socket unless
@@ -180,6 +220,7 @@ func New(t testing.TB, opts Options) *Fake {
 		name:      opts.Name,
 		status:    opts.Status,
 		sessionID: opts.SessionID,
+		jobID:     opts.JobID,
 		mode:      opts.Mode,
 		busyDelay: opts.BusyDelay,
 		conns:     make(map[net.Conn]struct{}),
@@ -199,6 +240,14 @@ func New(t testing.TB, opts Options) *Fake {
 	}
 	if f.sessionID == "" {
 		f.sessionID = fmt.Sprintf("session-%d", f.pid)
+	}
+	switch {
+	case opts.NoStartedAt:
+		f.startedAt = time.Time{}
+	case opts.StartedAt.IsZero():
+		f.startedAt = nextStartedAt()
+	default:
+		f.startedAt = normalizeStartedAt(opts.StartedAt)
 	}
 	f.extra = make(map[string]any, len(opts.Extra))
 	for k, v := range opts.Extra {
@@ -284,6 +333,85 @@ func (f *Fake) SetBusy(busy bool) {
 func (f *Fake) SetSessionID(sessionID string) {
 	f.t.Helper()
 	f.updateRecord(func() { f.sessionID = sessionID })
+}
+
+// ClearSessionID removes sessionId from the record. A later SetSessionID writes
+// it again.
+func (f *Fake) ClearSessionID() {
+	f.t.Helper()
+	f.updateRecord(func() { f.sessionID = "" })
+}
+
+// StartedAt returns the startedAt time in effect, or the zero time when the
+// record carries none.
+func (f *Fake) StartedAt() time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.startedAt
+}
+
+// SetStartedAt gives the record a startedAt time, rounded down to Unix
+// milliseconds as the record stores it; the zero time removes it.
+func (f *Fake) SetStartedAt(t time.Time) {
+	f.t.Helper()
+	f.updateRecord(func() { f.startedAt = normalizeStartedAt(t) })
+}
+
+// ClearStartedAt removes startedAt from the record.
+func (f *Fake) ClearStartedAt() {
+	f.t.Helper()
+	f.SetStartedAt(time.Time{})
+}
+
+// SetJobID sets the record's jobId; an empty id removes the field.
+func (f *Fake) SetJobID(id string) {
+	f.t.Helper()
+	f.updateRecord(func() { f.jobID = id })
+}
+
+// AppendTranscript appends data to <config dir>/projects/<project>/<sessionID>.jsonl,
+// creating the file and its directories, then sets its modification time.
+func (f *Fake) AppendTranscript(project, sessionID string, data []byte, modTime time.Time) {
+	f.t.Helper()
+	dir := filepath.Join(f.configDir, "projects", project)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		f.t.Fatalf("fakesession: creating transcript directory %s: %v", dir, err)
+	}
+	path := filepath.Join(dir, sessionID+".jsonl")
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		f.t.Fatalf("fakesession: opening transcript %s: %v", path, err)
+	}
+	if _, err := file.Write(data); err != nil {
+		_ = file.Close()
+		f.t.Fatalf("fakesession: writing transcript %s: %v", path, err)
+	}
+	if err := file.Close(); err != nil {
+		f.t.Fatalf("fakesession: closing transcript %s: %v", path, err)
+	}
+	if err := os.Chtimes(path, modTime, modTime); err != nil {
+		f.t.Fatalf("fakesession: setting transcript modification time %s: %v", path, err)
+	}
+}
+
+// AppendContinuedIn appends a continued-in line moving sessionID to
+// continuedInSessionID to the transcript of project and sets its modification
+// time.
+func (f *Fake) AppendContinuedIn(project, sessionID, continuedInSessionID string, modTime time.Time) {
+	f.t.Helper()
+	line, err := json.Marshal(struct {
+		Type                 string `json:"type"`
+		SessionID            string `json:"sessionId"`
+		ContinuedInSessionID string `json:"continuedInSessionId"`
+	}{
+		Type:                 "continued-in",
+		SessionID:            sessionID,
+		ContinuedInSessionID: continuedInSessionID,
+	})
+	if err != nil {
+		f.t.Fatalf("fakesession: encoding continued-in line: %v", err)
+	}
+	f.AppendTranscript(project, sessionID, append(line, '\n'), modTime)
 }
 
 // SetParkedJobID sets the record's parkedJobId to id, marking the session parked;
@@ -552,11 +680,19 @@ func (f *Fake) writeRecordLocked() error {
 		"name":                f.name,
 		"status":              f.status,
 		"messagingSocketPath": f.socketPath,
-		"sessionId":           f.sessionID,
 		"nameSource":          "derived",
 		"kind":                "interactive",
 		"entrypoint":          "cli",
 		"peerProtocol":        1,
+	}
+	if f.sessionID != "" {
+		record["sessionId"] = f.sessionID
+	}
+	if !f.startedAt.IsZero() {
+		record["startedAt"] = f.startedAt.UnixMilli()
+	}
+	if f.jobID != "" {
+		record["jobId"] = f.jobID
 	}
 	if f.parkedJobID != "" {
 		record["parkedJobId"] = f.parkedJobID
