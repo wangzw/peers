@@ -1093,6 +1093,9 @@ async def test_an_offer_that_cannot_be_sent_expires(
     async with harness(tmp_path, policy=policy, send_handler=send) as h:
         path = write_file(tmp_path, "report.txt", b"data")
         await h.sender.send_file(RECEIVER_ADDR, str(path))
+        # Wait for the first send's peer_unreachable to report offer_sent
+        # before the clock reaches the offer's lifetime.
+        await until(lambda: FileEventKind.OFFER_SENT in h.kinds(h.sender_events))
         await advance_until(
             clock,
             lambda: h.sender.transfers().outgoing[0].state is TransferState.EXPIRED,
