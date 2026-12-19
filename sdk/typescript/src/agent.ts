@@ -22,7 +22,9 @@ import {
   NotRegisteredError,
   OLDER_BROKER_TEXT,
   PeersError,
+  REPORT_SESSION_PLAIN_TEXT,
   SEND_NOT_MADE_TEXT,
+  SESSION_FAILED_TEXT,
   VersionMismatchError,
   brokerErrorFrom,
   deliveryUnknown,
@@ -43,12 +45,20 @@ import {
   type LeaveTopicResponse,
   type RegistrationComplete,
   type RegistrationProblem,
+  type SessionValue as SessionValueMessage,
 } from "./gen/pkg/peers/localpb/local_pb.js";
 import type { Connection, LocalClient } from "./localclient/connector.js";
 import { unavailable } from "./localclient/texts.js";
 import { checkName, wireText } from "./names.js";
 import {
+  checkSessionReport,
+  copySessionValue,
+  sameSessionReportIds,
+  sessionProcessOf,
+  sessionReportMessage,
   sessionScanIntervalMs,
+  sessionValueFromMessage,
+  type SessionProcess,
   type SessionReport,
   type SessionValue,
 } from "./session.js";
@@ -136,14 +146,15 @@ export interface AgentOptions {
   fileHandler?: FileHandler;
   /**
    * Produces the session report before every registration; present makes the
-   * agent session-bound and requires empty `topics`. The signal aborts when
-   * the agent closes. Must not close its own agent, because `close` waits for
-   * a pending `session` call to settle.
+   * agent session-bound and requires empty `topics`. Each call receives its
+   * own signal, aborted when the agent closes while the call is pending and
+   * released when the call settles. Must not close its own agent, because
+   * `close` waits for a pending `session` call to settle.
    */
   session?: (signal: AbortSignal) => SessionReport | Promise<SessionReport>;
   /** The session value the program remembers for the agent's session key; only with `session`. */
   sessionMemory?: SessionValue;
-  /** Receives each session value the Broker sends. */
+  /** Receives each session value the Broker sends, in arrival order. */
   onSessionValue?: (value: SessionValue) => void;
 }
 
@@ -302,6 +313,7 @@ interface Registration {
   agentId: string;
   registered: boolean;
   active: boolean;
+  sessionReport: SessionReport | undefined;
 }
 
 type AgentUpInit = MessageInitShape<typeof AgentUpSchema>;
@@ -310,7 +322,8 @@ type StreamOutcome =
   | { kind: "closed"; completed: boolean }
   | { kind: "refused"; err: BrokerError; completed: boolean }
   | { kind: "connecting-refusal"; err: PeersError; completed: boolean }
-  | { kind: "lost"; err: BrokerUnavailableError; completed: boolean };
+  | { kind: "lost"; err: BrokerUnavailableError; completed: boolean }
+  | { kind: "session-failed"; err: InvalidArgumentError; completed: boolean };
 
 type StopResult = { kind: "stop" };
 type ReadResult =
@@ -344,6 +357,8 @@ export class Agent {
   private status: AgentStatus | undefined;
   private refusedName = "";
   private completions = 0;
+  private sessionMemoryValue: SessionValue | undefined;
+  private sessionProcess: SessionProcess | undefined;
 
   private hasState = false;
   private currentState: State = emptyState("connecting");
@@ -378,22 +393,33 @@ export class Agent {
     this.name = wireText(opts.name);
     this.stableId = wireText(opts.stableId);
     this.status = registrationStatus(opts.status ?? "unset");
+    this.sessionMemoryValue =
+      opts.session !== undefined && opts.sessionMemory !== undefined
+        ? copySessionValue(opts.sessionMemory)
+        : undefined;
+    const sessionBound = opts.session !== undefined;
     this.memory = new TopicMemory({
       initial: topics,
       calls: {
         joinTopic: (request, options) => this.joinTopicCall(request, options),
         leaveTopic: (request, options) => this.leaveTopicCall(request, options),
       },
-      store: opts.store,
-      storeQueue: this.storeQueue,
-      onMembership:
-        opts.onMembership === undefined
-          ? undefined
-          : (next) => this.safeCallback("onMembership", () => opts.onMembership!(next)),
-      onDropped:
-        opts.onDropped === undefined
-          ? undefined
-          : (topic, err) => this.safeCallback("onDropped", () => opts.onDropped!(topic, err)),
+      ...(sessionBound
+        ? {}
+        : {
+            store: opts.store,
+            storeQueue: this.storeQueue,
+            onMembership:
+              opts.onMembership === undefined
+                ? undefined
+                : (next: Topic[]) =>
+                    this.safeCallback("onMembership", () => opts.onMembership!(next)),
+            onDropped:
+              opts.onDropped === undefined
+                ? undefined
+                : (topic: string, err: BrokerError) =>
+                    this.safeCallback("onDropped", () => opts.onDropped!(topic, err)),
+          }),
       logger: peer.logger,
     });
     this.engine = new Engine(
@@ -413,6 +439,51 @@ export class Agent {
   /** The agent's latest state. */
   get state(): State {
     return this.currentState;
+  }
+
+  /**
+   * A copy of the session value the agent holds, or undefined while it holds
+   * none; it still answers after close.
+   */
+  get sessionMemory(): SessionValue | undefined {
+    return this.sessionMemoryValue === undefined
+      ? undefined
+      : copySessionValue(this.sessionMemoryValue);
+  }
+
+  /**
+   * Replaces the session report while the agent is registered, sending a
+   * `session_report` only when its session id or earlier session id changes.
+   * It throws InvalidArgumentError before sending on a plain agent or for a
+   * report that fails the local checks. While the agent is not registered
+   * (before the first Registration frame, after that frame was sent but before
+   * it completed, after `not_registered`, or after the stream ended) it sends
+   * nothing and keeps nothing; report the change again with `reportSession`
+   * after the next completion.
+   */
+  reportSession(report: SessionReport): void {
+    if (this.opts.session === undefined) {
+      throw invalidArgument(REPORT_SESSION_PLAIN_TEXT);
+    }
+    checkSessionReport(report, {
+      ...(this.sessionMemoryValue === undefined ? {} : { memory: this.sessionMemoryValue }),
+      ...(this.sessionProcess === undefined ? {} : { process: this.sessionProcess }),
+    });
+    const registration = this.currentRegistration();
+    if (registration === undefined) {
+      return;
+    }
+    const previous = registration.sessionReport;
+    if (previous !== undefined && sameSessionReportIds(report, previous)) {
+      return;
+    }
+    registration.writer.push({
+      event: {
+        case: "sessionReport",
+        value: sessionReportMessage(report, this.sessionMemoryValue),
+      },
+    });
+    registration.sessionReport = snapshotSessionReport(report);
   }
 
   /** @internal Starts the registration loop; the client calls this once. */
@@ -742,9 +813,10 @@ export class Agent {
   }
 
   /**
-   * Ends the registration: it stops new handler calls, settles the deliveries
-   * already dispatched, ends the stream and resolves once the agent's work has
-   * ended, the handler in progress included at most at its deadline.
+   * Ends the registration: it aborts the `session` signal, stops new handler
+   * calls, settles the deliveries already dispatched and ends the stream. It
+   * resolves once the agent's work has ended, including a pending `session`
+   * call; the handler in progress is given at most its deadline.
    */
   close(): Promise<void> {
     if (this.closePromise !== undefined) {
@@ -788,6 +860,9 @@ export class Agent {
         backoff = delay;
       }
       skipWait = false;
+      if (this.currentState.phase === "refused") {
+        this.setState(emptyState("connecting"));
+      }
 
       let connection: Connection;
       try {
@@ -824,6 +899,12 @@ export class Agent {
         case "closed":
           return;
         case "refused":
+          if (this.sessionBound() && result.err.code === Code.InvalidArgument) {
+            if (!this.closed) {
+              this.setState({ ...emptyState("refused"), err: result.err });
+            }
+            break;
+          }
           if (this.refusedOrRenamed(result.err)) {
             this.setState(emptyState("connecting"));
             skipWait = true;
@@ -835,8 +916,11 @@ export class Agent {
           this.setState(emptyState("connecting"));
           skipWait = true;
           continue;
-        default:
+        case "connecting-refusal":
+        case "lost":
+        case "session-failed":
           this.setState({ ...emptyState("connecting"), err: result.err });
+          break;
       }
     }
   }
@@ -895,10 +979,67 @@ export class Agent {
     return false;
   }
 
+  private async prepareSessionReport(
+    session: (signal: AbortSignal) => SessionReport | Promise<SessionReport>,
+  ): Promise<
+    | { kind: "ok"; report: SessionReport }
+    | { kind: "failed"; err: InvalidArgumentError }
+    | { kind: "closed" }
+  > {
+    const call = sessionCallSignal(this.stop.signal);
+    let result: unknown;
+    try {
+      result = await session(call.signal);
+    } catch (error) {
+      if (this.stop.signal.aborted) {
+        return { kind: "closed" };
+      }
+      return { kind: "failed", err: sessionFailedError(error) };
+    } finally {
+      call.release();
+    }
+    if (this.stop.signal.aborted) {
+      return { kind: "closed" };
+    }
+    if (!isSessionReport(result)) {
+      return { kind: "failed", err: sessionFailedError(result) };
+    }
+    try {
+      checkSessionReport(result, {
+        ...(this.sessionMemoryValue === undefined ? {} : { memory: this.sessionMemoryValue }),
+        ...(this.sessionProcess === undefined ? {} : { process: this.sessionProcess }),
+      });
+    } catch (error) {
+      if (error instanceof InvalidArgumentError) {
+        return { kind: "failed", err: error };
+      }
+      return { kind: "failed", err: sessionFailedError(error) };
+    }
+    return { kind: "ok", report: result };
+  }
+
   private async serve(connection: Connection): Promise<StreamOutcome> {
+    let sessionReport: SessionReport | undefined;
+    if (this.opts.session !== undefined) {
+      const prepared = await this.prepareSessionReport(this.opts.session);
+      if (prepared.kind === "closed") {
+        return { kind: "closed", completed: false };
+      }
+      if (prepared.kind === "failed") {
+        return { kind: "session-failed", err: prepared.err, completed: false };
+      }
+      sessionReport = prepared.report;
+    }
     const writer = new FrameWriter();
     const name = this.name;
     const status = this.status;
+    const reportMessage =
+      sessionReport === undefined
+        ? undefined
+        : sessionReportMessage(sessionReport, this.sessionMemoryValue);
+    if (sessionReport !== undefined && this.sessionProcess === undefined) {
+      this.sessionProcess = sessionProcessOf(sessionReport);
+    }
     writer.push({
       event: {
         case: "registration",
@@ -907,6 +1048,7 @@ export class Agent {
           stableId: this.stableId,
           inboxSocketPath: "",
           status,
+          ...(reportMessage === undefined ? {} : { session: reportMessage }),
         },
       },
     });
@@ -934,6 +1076,8 @@ export class Agent {
       agentId: "",
       registered: false,
       active: true,
+      sessionReport:
+        sessionReport === undefined ? undefined : snapshotSessionReport(sessionReport),
     };
     this.registration = registration;
 
@@ -1083,9 +1227,31 @@ export class Agent {
       case "delivery":
         registration.dispatcher.dispatch(down.event.value);
         return false;
+      case "sessionValue":
+        if (this.sessionBound()) {
+          this.handleSessionValue(down.event.value);
+        }
+        return false;
       default:
         return false;
     }
+  }
+
+  private handleSessionValue(message: SessionValueMessage): void {
+    if (this.closed) {
+      return;
+    }
+    const value = sessionValueFromMessage(message);
+    this.sessionMemoryValue = copySessionValue(value);
+    const topics = value.topics.map((topic) => ({ ...topic }));
+    this.memory.applySessionValue(
+      value.topics,
+      () => {
+        this.safeCallback("onSessionValue", () => this.opts.onSessionValue?.(value));
+        this.safeCallback("onMembership", () => this.opts.onMembership?.(topics));
+      },
+      this.stop.signal,
+    );
   }
 
   private handleComplete(event: RegistrationComplete, registration: Registration): void {
@@ -1107,7 +1273,9 @@ export class Agent {
       sessionScanInterval: sessionScanIntervalMs(event.sessionScanInterval),
     });
 
-    this.track(this.memory.restore(completion.signal).catch(() => undefined));
+    if (!this.sessionBound()) {
+      this.track(this.memory.restore(completion.signal).catch(() => undefined));
+    }
     this.startOnRegistered(completion, first, event.autoJoin);
 
     if (this.name !== registration.name) {
@@ -1303,6 +1471,10 @@ export class Agent {
     }
     this.setState({ ...emptyState("refused"), err });
     return false;
+  }
+
+  private sessionBound(): boolean {
+    return this.opts.session !== undefined;
   }
 
   private currentRegistration(): Registration | undefined {
@@ -1658,6 +1830,39 @@ function noDefaultTopic(): InvalidArgumentError {
   });
 }
 
+function invalidArgument(text: string): InvalidArgumentError {
+  return new InvalidArgumentError({ code: Code.InvalidArgument, text });
+}
+
+function sessionFailedError(cause: unknown): InvalidArgumentError {
+  const text = SESSION_FAILED_TEXT.replace("{cause}", () => causeText(cause));
+  const error = new InvalidArgumentError({ code: Code.InvalidArgument, text });
+  (error as Error & { cause?: unknown }).cause = cause;
+  return error;
+}
+
+function isSessionReport(value: unknown): value is SessionReport {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "pid" in value &&
+    "startedAt" in value &&
+    "sessionId" in value
+  );
+}
+
+function snapshotSessionReport(report: SessionReport): SessionReport {
+  return {
+    pid: report.pid,
+    startedAt: report.startedAt,
+    sessionId: report.sessionId,
+    ...(report.continuedFrom === undefined
+      ? {}
+      : { continuedFrom: report.continuedFrom }),
+  };
+}
+
 function sendNotMade(cause: string, reason?: unknown): PeersError {
   const text = SEND_NOT_MADE_TEXT.replace("{cause}", () => cause);
   return reason === undefined ? new PeersError(text) : new PeersError(text, { cause: reason });
@@ -1684,10 +1889,35 @@ function withRpcTimeout(options: CallOptions | undefined): CallOptions | undefin
 }
 
 function causeText(value: unknown): string {
-  if (value instanceof Error) {
-    return value.message;
+  try {
+    if (value instanceof Error) {
+      return value.message;
+    }
+    return String(value);
+  } catch {
+    return typeof value;
   }
-  return String(value);
+}
+
+function sessionCallSignal(stop: AbortSignal): {
+  readonly signal: AbortSignal;
+  release(): void;
+} {
+  const controller = new AbortController();
+  const onAbort = (): void => {
+    controller.abort(stop.reason);
+  };
+  if (stop.aborted) {
+    controller.abort(stop.reason);
+  } else {
+    stop.addEventListener("abort", onAbort, { once: true });
+  }
+  return {
+    signal: controller.signal,
+    release: () => {
+      stop.removeEventListener("abort", onAbort);
+    },
+  };
 }
 
 /** Whether `error` is the client's own close, which ends an agent without a state. */

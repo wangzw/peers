@@ -20,6 +20,7 @@ import {
   BrokerDegradedError,
   BrokerUnavailableError,
   DeliveryUnknownError,
+  EARLIER_SESSION_ID_TEXT,
   EMPTY_TOPIC_NAME_TEXT,
   InvalidArgumentError,
   LISTING_NOT_MADE_TEXT,
@@ -27,8 +28,15 @@ import {
   NotFoundError,
   NotRegisteredError,
   PeersError,
+  PermissionDeniedError,
   QuotaExceededError,
+  REMEMBERED_SESSION_ID_TEXT,
+  REPORT_SESSION_PLAIN_TEXT,
   SEND_NOT_MADE_TEXT,
+  SESSION_FAILED_TEXT,
+  SESSION_ID_TEXT,
+  SESSION_PROCESS_TEXT,
+  SESSION_SAME_PROCESS_TEXT,
   VersionMismatchError,
 } from "../src/errors.js";
 import {
@@ -48,7 +56,8 @@ import {
   type AgentOptions,
   type FileEvent,
 } from "../src/index.js";
-import type { Outcome, Phase } from "../src/status.js";
+import type { SessionReport, SessionValue } from "../src/session.js";
+import { Code, type Outcome, type Phase } from "../src/status.js";
 import type { Record as StoredRecord, Store } from "../src/store.js";
 import type { Logger, Topic } from "../src/topics.js";
 import {
@@ -169,6 +178,103 @@ async function startAgent(
   await conn.complete("agent-1", "bot@hostA");
   await agent.waitRegistered();
   return { agent, conn };
+}
+
+const STARTED_AT = 1_700_000_000_000;
+
+function sessionReport(overrides: Partial<SessionReport> = {}): SessionReport {
+  return {
+    pid: 4242,
+    startedAt: new Date(STARTED_AT),
+    sessionId: "session-a",
+    ...overrides,
+  };
+}
+
+function sessionValue(overrides: Partial<SessionValue> = {}): SessionValue {
+  return {
+    sessionId: "session-a",
+    name: "bot",
+    topics: [{ name: "t1", public: true, description: "d1" }],
+    updatedAt: new Date(STARTED_AT + 500),
+    ...overrides,
+  };
+}
+
+function valueInit(overrides: {
+  sessionId?: string;
+  name?: string;
+  topics?: { name: string; isPublic?: boolean; description?: string }[];
+  updatedAtMs?: bigint;
+} = {}) {
+  return {
+    sessionId: overrides.sessionId ?? "session-a",
+    name: overrides.name ?? "bot",
+    topics: overrides.topics ?? [],
+    updatedAtMs: overrides.updatedAtMs ?? BigInt(STARTED_AT + 500),
+  };
+}
+
+function firstSession(): SessionReport | Promise<SessionReport> {
+  return sessionReport();
+}
+
+function holdBackoff(agent: Agent): {
+  readonly waits: number[];
+  next(): Promise<void>;
+} {
+  const waits: number[] = [];
+  let release: (() => void) | undefined;
+  agent.registrationWait = (milliseconds, signal) => {
+    waits.push(milliseconds);
+    return new Promise<void>((resolve, reject) => {
+      if (signal.aborted) {
+        reject(signal.reason);
+        return;
+      }
+      const onAbort = (): void => {
+        reject(signal.reason);
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      release = () => {
+        signal.removeEventListener("abort", onAbort);
+        resolve();
+      };
+    });
+  };
+  return {
+    waits,
+    async next(): Promise<void> {
+      await waitUntil(() => release !== undefined, 5000);
+      const run = release;
+      release = undefined;
+      run?.();
+    },
+  };
+}
+
+function expectSessionFailedError(
+  error: unknown,
+  causeText: string,
+  cause: unknown,
+): void {
+  expect(error).toBeInstanceOf(InvalidArgumentError);
+  const err = error as InvalidArgumentError & { cause?: unknown };
+  expect(err.code).toBe(Code.InvalidArgument);
+  expect(err.text).toBe(SESSION_FAILED_TEXT.replace("{cause}", () => causeText));
+  expect(err.message).toBe(
+    `invalid_argument: ${SESSION_FAILED_TEXT.replace("{cause}", () => causeText)}`,
+  );
+  expect(err.cause).toBe(cause);
+}
+
+function errorOf(run: () => void): unknown {
+  try {
+    run();
+  } catch (error) {
+    return error;
+  }
+  throw new Error("the call did not throw");
 }
 
 const noBrokerPath = "/nonexistent/peers-test/broker.sock";
@@ -519,6 +625,1714 @@ describe("the agent's registration state", () => {
       await broker.stop();
       await waitUntil(() => agent.local() === undefined, 5000);
       expect(agent.local()).toBeUndefined();
+      await agent.close();
+    } finally {
+      await client.close();
+      await broker.close();
+    }
+  });
+});
+
+describe("the agent's session-bound registration", () => {
+  it("calls session with a fresh signal before each registration", async () => {
+    const broker = await FakeBroker.start();
+    const client = new Client({ socketPath: broker.socketPath });
+    const signals: AbortSignal[] = [];
+    let calls = 0;
+    try {
+      const agent = await client.register(
+        {
+          name: "bot",
+          stableId: "id",
+          session: (signal) => {
+            calls += 1;
+            signals.push(signal);
+            return sessionReport();
+          },
+        },
+        accept,
+      );
+      const backoff = holdBackoff(agent);
+      const conn1 = await broker.nextAgent();
+      expect(calls).toBe(1);
+      expect(signals).toHaveLength(1);
+      expect(signals[0]?.aborted).toBe(false);
+      expect(conn1.sessionReports).toHaveLength(1);
+      await conn1.complete("agent-1", "bot@hostA");
+      await agent.waitRegistered();
+
+      await broker.stop();
+      await broker.restart();
+      await backoff.next();
+      const conn2 = await broker.nextAgent();
+      expect(calls).toBe(2);
+      expect(signals).toHaveLength(2);
+      expect(signals[1]?.aborted).toBe(false);
+      expect(conn2.sessionReports[0]?.sessionId).toBe("session-a");
+      await conn2.complete("agent-2", "bot@hostA");
+      await agent.waitRegistered();
+      expect(calls).toBe(2);
+
+      expect(signals[0]).not.toBe(signals[1]);
+      await agent.close();
+    } finally {
+      await client.close();
+      await broker.close();
+    }
+  });
+
+  it("releases each session call's signal so abort listeners do not accumulate", async () => {
+    const broker = await FakeBroker.start();
+    const client = new Client({ socketPath: broker.socketPath });
+    const warnings: string[] = [];
+    const onWarning = (warning: Error): void => {
+      if (warning.name === "MaxListenersExceededWarning") {
+        warnings.push(warning.message);
+      }
+    };
+    process.on("warning", onWarning);
+    let calls = 0;
+    try {
+      const agent = await client.register(
+        {
+          name: "bot",
+          stableId: "id",
+          session: (signal) => {
+            calls += 1;
+            signal.addEventListener("abort", () => undefined, { once: true });
+            return sessionReport({ sessionId: "" });
+          },
+        },
+        accept,
+      );
+      const backoff = holdBackoff(agent);
+      for (let index = 0; index < 20; index += 1) {
+        await waitUntil(() => backoff.waits.length === index + 1);
+        await backoff.next();
+      }
+      await waitUntil(() => calls === 21 && backoff.waits.length === 21);
+      const stop = (agent as unknown as { stop: AbortController }).stop;
+      expect(getEventListeners(stop.signal, "abort").length).toBeLessThanOrEqual(2);
+      expect(warnings).toEqual([]);
+      await agent.close();
+    } finally {
+      process.off("warning", onWarning);
+      await client.close();
+      await broker.close();
+    }
+  });
+
+  it("waits for an asynchronous session before sending the registration frame", async () => {
+    const broker = await FakeBroker.start();
+    const client = new Client({ socketPath: broker.socketPath });
+    let release: ((report: SessionReport) => void) | undefined;
+    let calls = 0;
+    const session = (): Promise<SessionReport> => {
+      calls += 1;
+      if (calls === 1) {
+        return new Promise<SessionReport>((resolve) => {
+          release = resolve;
+        });
+      }
+      return Promise.resolve(sessionReport());
+    };
+    try {
+      const agent = await client.register({ name: "bot", stableId: "id", session }, accept);
+      await waitUntil(() => release !== undefined);
+      let arrived = false;
+      const pending = broker.nextAgent().then((conn) => {
+        arrived = true;
+        return conn;
+      });
+      await sleep(30);
+      expect(arrived).toBe(false);
+      expect(broker.agentStreams).toBe(0);
+      expect(broker.calls.filter((call) => call.method === "RegisterAgent")).toEqual([]);
+      release?.(sessionReport());
+      const conn = await withTimeout(pending);
+      expect(arrived).toBe(true);
+      expect(conn.first.event.case).toBe("registration");
+      expect(conn.sessionReports).toHaveLength(1);
+      await agent.close();
+    } finally {
+      await client.close();
+      await broker.close();
+    }
+  });
+
+  it("aborts the session signal at close and waits for the pending session to settle", async () => {
+    const broker = await FakeBroker.start();
+    const client = new Client({ socketPath: broker.socketPath });
+    let rejectSession: ((error: unknown) => void) | undefined;
+    let signalSeen: AbortSignal | undefined;
+    let calls = 0;
+    const session = (signal: AbortSignal): Promise<SessionReport> => {
+      calls += 1;
+      signalSeen = signal;
+      return new Promise<SessionReport>((_resolve, reject) => {
+        rejectSession = reject;
+      });
+    };
+    try {
+      const agent = await client.register({ name: "bot", stableId: "id", session }, accept);
+      await waitUntil(() => rejectSession !== undefined);
+      let closed = false;
+      const closing = agent.close().then(() => {
+        closed = true;
+      });
+      await waitUntil(() => signalSeen?.aborted === true);
+      await sleep(20);
+      expect(closed).toBe(false);
+      rejectSession?.(new Error("after close"));
+      await withTimeout(closing);
+      expect(closed).toBe(true);
+      expect(agent.state.phase).toBe("closed");
+      expect(calls).toBe(1);
+      expect(broker.calls.filter((call) => call.method === "RegisterAgent")).toEqual([]);
+    } finally {
+      await client.close();
+      await broker.close();
+    }
+  });
+
+  it("discards a session result that resolves after close", async () => {
+    const broker = await FakeBroker.start();
+    const client = new Client({ socketPath: broker.socketPath });
+    let release: ((report: SessionReport) => void) | undefined;
+    let signalSeen: AbortSignal | undefined;
+    const session = (signal: AbortSignal): Promise<SessionReport> => {
+      signalSeen = signal;
+      return new Promise<SessionReport>((resolve) => {
+        release = resolve;
+      });
+    };
+    try {
+      const agent = await client.register({ name: "bot", stableId: "id", session }, accept);
+      await waitUntil(() => release !== undefined);
+      let closed = false;
+      const closing = agent.close().then(() => {
+        closed = true;
+      });
+      await waitUntil(() => signalSeen?.aborted === true);
+      await sleep(20);
+      expect(closed).toBe(false);
+      release?.(sessionReport());
+      await withTimeout(closing);
+      expect(closed).toBe(true);
+      expect(agent.state.phase).toBe("closed");
+      expect(broker.calls.filter((call) => call.method === "RegisterAgent")).toEqual([]);
+    } finally {
+      await client.close();
+      await broker.close();
+    }
+  });
+
+  it("refuses each invalid session report without a frame and retries after the backoff", async () => {
+    const cases: { name: string; bad: SessionReport; text: string }[] = [
+      { name: "empty session id", bad: sessionReport({ sessionId: "" }), text: SESSION_ID_TEXT },
+      {
+        name: "bad earlier session id",
+        bad: sessionReport({ continuedFrom: "a\u0000b" }),
+        text: EARLIER_SESSION_ID_TEXT,
+      },
+      {
+        name: "non-positive process id",
+        bad: sessionReport({ pid: 0 }),
+        text: SESSION_PROCESS_TEXT,
+      },
+      {
+        name: "epoch start time",
+        bad: sessionReport({ startedAt: new Date(0) }),
+        text: SESSION_PROCESS_TEXT,
+      },
+    ];
+    for (const entry of cases) {
+      const broker = await FakeBroker.start();
+      const client = new Client({ socketPath: broker.socketPath });
+      try {
+        let calls = 0;
+        let deliver: (() => void) | undefined;
+        const session = (): Promise<SessionReport> => {
+          calls += 1;
+          if (calls === 1) {
+            return new Promise<SessionReport>((resolve) => {
+              deliver = () => resolve(entry.bad);
+            });
+          }
+          return Promise.resolve(sessionReport());
+        };
+        const agent = await client.register({ name: "bot", stableId: "id", session }, accept);
+        const backoff = holdBackoff(agent);
+        await waitUntil(() => deliver !== undefined);
+        deliver?.();
+        await waitUntil(() => backoff.waits.length === 1);
+        expect(backoff.waits).toEqual([250]);
+        expect(agent.state.phase).toBe("connecting");
+        expect(agent.state.err).toBeInstanceOf(InvalidArgumentError);
+        const err = agent.state.err as InvalidArgumentError;
+        expect(err.text).toBe(entry.text);
+        expect(err.message).toBe(`invalid_argument: ${entry.text}`);
+        await expect(agent.waitRegistered({ timeoutMs: 20 })).rejects.toMatchObject({
+          name: "TimeoutError",
+        });
+        expect(broker.calls.filter((call) => call.method === "RegisterAgent")).toEqual([]);
+        const next = broker.nextAgent();
+        await backoff.next();
+        const conn = await withTimeout(next);
+        expect(calls).toBe(2);
+        expect(conn.sessionReports[0]?.sessionId).toBe("session-a");
+        await conn.complete("agent-1", "bot@hostA");
+        await agent.waitRegistered();
+        await agent.close();
+      } finally {
+        await client.close();
+        await broker.close();
+      }
+    }
+  }, 20000);
+
+  it("counts a failed session attempt in the registration backoff", async () => {
+    const broker = await FakeBroker.start();
+    const client = new Client({ socketPath: broker.socketPath });
+    try {
+      let calls = 0;
+      const session = () => {
+        calls += 1;
+        return calls < 3 ? sessionReport({ sessionId: "" }) : sessionReport();
+      };
+      const agent = await client.register({ name: "bot", stableId: "id", session }, accept);
+      const backoff = holdBackoff(agent);
+      await waitUntil(() => backoff.waits.length === 1);
+      expect(backoff.waits).toEqual([250]);
+      expect(agent.state.err).toBeInstanceOf(InvalidArgumentError);
+      await backoff.next();
+      await waitUntil(() => backoff.waits.length === 2);
+      expect(backoff.waits).toEqual([250, 500]);
+      const next = broker.nextAgent();
+      await backoff.next();
+      const conn = await withTimeout(next);
+      expect(calls).toBe(3);
+      await conn.complete("agent-1", "bot@hostA");
+      await agent.waitRegistered();
+      await agent.close();
+    } finally {
+      await client.close();
+      await broker.close();
+    }
+  });
+
+  it("reports a failed session and retries after the backoff", async () => {
+    const thrown = new Error("boom");
+    const rejected = "rejected reason";
+    const wrongShape = { sessionId: "session-a" };
+    const unstringifiable = Object.create(null) as object;
+    const cases: {
+      name: string;
+      run: () => SessionReport | Promise<SessionReport>;
+      cause: unknown;
+      causeText: string;
+    }[] = [
+      {
+        name: "throws",
+        run: () => {
+          throw thrown;
+        },
+        cause: thrown,
+        causeText: "boom",
+      },
+      {
+        name: "rejects",
+        run: () => Promise.reject(rejected),
+        cause: rejected,
+        causeText: "rejected reason",
+      },
+      {
+        name: "returns null",
+        run: () => null as unknown as SessionReport,
+        cause: null,
+        causeText: "null",
+      },
+      {
+        name: "returns a value without the report members",
+        run: () => wrongShape as unknown as SessionReport,
+        cause: wrongShape,
+        causeText: "[object Object]",
+      },
+      {
+        name: "throws a value that cannot be converted to a string",
+        run: () => {
+          throw unstringifiable;
+        },
+        cause: unstringifiable,
+        causeText: "object",
+      },
+      {
+        name: "returns a value that cannot be converted to a string",
+        run: () => unstringifiable as unknown as SessionReport,
+        cause: unstringifiable,
+        causeText: "object",
+      },
+    ];
+    for (const entry of cases) {
+      const broker = await FakeBroker.start();
+      const client = new Client({ socketPath: broker.socketPath });
+      try {
+        let calls = 0;
+        const session = (): SessionReport | Promise<SessionReport> => {
+          calls += 1;
+          return calls === 1 ? entry.run() : sessionReport();
+        };
+        const agent = await client.register({ name: "bot", stableId: "id", session }, accept);
+        const backoff = holdBackoff(agent);
+        await waitUntil(() => backoff.waits.length === 1);
+        expect(agent.state.phase).toBe("connecting");
+        expectSessionFailedError(agent.state.err, entry.causeText, entry.cause);
+        await expect(agent.waitRegistered({ timeoutMs: 20 })).rejects.toMatchObject({
+          name: "TimeoutError",
+        });
+        expect(broker.calls.filter((call) => call.method === "RegisterAgent")).toEqual([]);
+        const next = broker.nextAgent();
+        await backoff.next();
+        const conn = await withTimeout(next);
+        expect(calls).toBe(2);
+        expect(conn.sessionReports).toHaveLength(1);
+        await conn.complete("agent-1", "bot@hostA");
+        await agent.waitRegistered();
+        await agent.close();
+      } finally {
+        await client.close();
+        await broker.close();
+      }
+    }
+  }, 20000);
+
+  it("checks the memory the Broker sent before another registration", async () => {
+    const broker = await FakeBroker.start();
+    const client = new Client({ socketPath: broker.socketPath });
+    try {
+      const agent = await client.register(
+        { name: "bot", stableId: "id", session: firstSession },
+        accept,
+      );
+      const backoff = holdBackoff(agent);
+      const conn = await broker.nextAgent();
+      await conn.complete("agent-1", "bot@hostA");
+      await agent.waitRegistered();
+      await conn.sessionValue(valueInit({ sessionId: "" }));
+      await waitUntil(() => agent.sessionMemory !== undefined);
+      expect(agent.sessionMemory?.sessionId).toBe("");
+      await broker.stop();
+      await broker.restart();
+      await backoff.next();
+      await waitUntil(
+        () =>
+          agent.state.err instanceof InvalidArgumentError &&
+          (agent.state.err as InvalidArgumentError).text === REMEMBERED_SESSION_ID_TEXT,
+      );
+      expect(agent.state.phase).toBe("connecting");
+      expect(broker.calls.filter((call) => call.method === "RegisterAgent")).toHaveLength(1);
+      await agent.close();
+    } finally {
+      await client.close();
+      await broker.close();
+    }
+  });
+
+  it("keeps the first report's process for the life of the agent", async () => {
+    const cases: { name: string; changed: Partial<SessionReport> }[] = [
+      { name: "another pid", changed: { pid: 4243 } },
+      { name: "another start time", changed: { startedAt: new Date(STARTED_AT + 1) } },
+    ];
+    for (const entry of cases) {
+      const broker = await FakeBroker.start();
+      const client = new Client({ socketPath: broker.socketPath });
+      try {
+        let calls = 0;
+        const session = () => {
+          calls += 1;
+          return calls === 1 ? sessionReport() : sessionReport(entry.changed);
+        };
+        const agent = await client.register({ name: "bot", stableId: "id", session }, accept);
+        const backoff = holdBackoff(agent);
+        const conn1 = await broker.nextAgent();
+        await conn1.complete("agent-1", "bot@hostA");
+        await agent.waitRegistered();
+        await broker.stop();
+        await broker.restart();
+        await backoff.next();
+        await waitUntil(
+          () =>
+            agent.state.err instanceof InvalidArgumentError &&
+            (agent.state.err as InvalidArgumentError).text === SESSION_SAME_PROCESS_TEXT,
+        );
+        expect(agent.state.phase).toBe("connecting");
+        expect(calls).toBe(2);
+        expect(broker.calls.filter((call) => call.method === "RegisterAgent")).toHaveLength(1);
+        await agent.close();
+      } finally {
+        await client.close();
+        await broker.close();
+      }
+    }
+  }, 15000);
+
+  it("retries a session-bound agent refused with invalid_argument without a rename", async () => {
+    const broker = await FakeBroker.start();
+    const client = new Client({ socketPath: broker.socketPath });
+    const states: { phase: Phase; interval: number }[] = [];
+    let calls = 0;
+    try {
+      const session = () => {
+        calls += 1;
+        return sessionReport();
+      };
+      const agent = await client.register(
+        {
+          name: "bot",
+          stableId: "id",
+          session,
+          onState: (state) =>
+            states.push({ phase: state.phase, interval: state.sessionScanInterval }),
+        },
+        accept,
+      );
+      const backoff = holdBackoff(agent);
+      const conn = await broker.nextAgent();
+      conn.refuse(ConnectCode.InvalidArgument, {
+        code: ErrorCode.INVALID_ARGUMENT,
+        message: "bad session report",
+      });
+      await waitUntil(() => backoff.waits.length === 1);
+      expect(backoff.waits).toEqual([250]);
+      expect(agent.state.phase).toBe("refused");
+      expect(agent.state.sessionScanInterval).toBe(0);
+      const err = agent.state.err;
+      expect(err).toBeInstanceOf(InvalidArgumentError);
+      expect((err as InvalidArgumentError).message).toBe(
+        "invalid_argument: bad session report",
+      );
+      await expect(agent.waitRegistered()).rejects.toBe(err);
+      expect(broker.calls.filter((call) => call.method === "RegisterAgent")).toHaveLength(1);
+      const refusedIndex = states.findIndex((state) => state.phase === "refused");
+      expect(refusedIndex).toBeGreaterThanOrEqual(0);
+      const next = broker.nextAgent();
+      await backoff.next();
+      await waitUntil(() => agent.state.phase === "connecting" && agent.state.err === undefined);
+      expect(states[refusedIndex + 1]?.phase).toBe("connecting");
+      expect(states[refusedIndex + 1]).toEqual(
+        expect.objectContaining({ phase: "connecting", interval: 0 }),
+      );
+      const conn2 = await withTimeout(next);
+      expect(calls).toBe(2);
+      expect(conn2.sessionReports).toHaveLength(1);
+      await conn2.complete("agent-2", "bot@hostA");
+      await agent.waitRegistered();
+      expect(agent.state.phase).toBe("registered");
+      await agent.close();
+    } finally {
+      await client.close();
+      await broker.close();
+    }
+  });
+
+  it("enters Refused on invalid_argument after a rename while registered", async () => {
+    const broker = await FakeBroker.start();
+    const client = new Client({ socketPath: broker.socketPath });
+    const states: Phase[] = [];
+    let calls = 0;
+    try {
+      const session = () => {
+        calls += 1;
+        return sessionReport();
+      };
+      const agent = await client.register(
+        {
+          name: "bot",
+          stableId: "id",
+          session,
+          onState: (state) => states.push(state.phase),
+        },
+        accept,
+      );
+      const backoff = holdBackoff(agent);
+      const conn = await broker.nextAgent();
+      await conn.complete("agent-1", "bot@hostA");
+      await agent.waitRegistered();
+      agent.rename("bot2");
+      conn.refuse(ConnectCode.InvalidArgument, {
+        code: ErrorCode.INVALID_ARGUMENT,
+        message: "another agent of this user id runs this process and session id",
+      });
+      await waitUntil(() => backoff.waits.length === 1);
+      expect(backoff.waits).toEqual([250]);
+      expect(agent.state.phase).toBe("refused");
+      expect(states.at(-1)).toBe("refused");
+      const err = agent.state.err;
+      expect(err).toBeInstanceOf(InvalidArgumentError);
+      expect((err as InvalidArgumentError).text).toBe(
+        "another agent of this user id runs this process and session id",
+      );
+      await expect(agent.waitRegistered()).rejects.toBe(err);
+      expect(broker.calls.filter((call) => call.method === "RegisterAgent")).toHaveLength(1);
+      const next = broker.nextAgent();
+      await backoff.next();
+      const conn2 = await withTimeout(next);
+      expect(calls).toBe(2);
+      expect(conn2.first.event.case).toBe("registration");
+      if (conn2.first.event.case === "registration") {
+        expect(conn2.first.event.value.name).toBe("bot2");
+      }
+      await conn2.complete("agent-2", "bot2@hostA");
+      await agent.waitRegistered();
+      await agent.close();
+    } finally {
+      await client.close();
+      await broker.close();
+    }
+  });
+
+  it("refuses after completion with the Broker's error, clears the interval and retries without a rename", async () => {
+    const broker = await FakeBroker.start();
+    const client = new Client({ socketPath: broker.socketPath });
+    let calls = 0;
+    try {
+      const session = () => {
+        calls += 1;
+        return sessionReport();
+      };
+      const agent = await client.register(
+        { name: "bot", stableId: "id", session },
+        accept,
+      );
+      const backoff = holdBackoff(agent);
+      const conn = await broker.nextAgent();
+      await conn.complete("agent-1", "bot@hostA", false, "", "", 30_000);
+      await agent.waitRegistered();
+      expect(agent.state.sessionScanInterval).toBe(30_000);
+      agent.reportSession(sessionReport({ sessionId: "session-b" }));
+      await waitUntil(() => conn.sessionReports.length === 2);
+      expect(conn.sessionReports[1]?.sessionId).toBe("session-b");
+      conn.refuse(ConnectCode.InvalidArgument, {
+        code: ErrorCode.INVALID_ARGUMENT,
+        message: "bad session report",
+      });
+      await waitUntil(() => backoff.waits.length === 1);
+      expect(backoff.waits).toEqual([250]);
+      expect(agent.state.phase).toBe("refused");
+      expect(agent.state.sessionScanInterval).toBe(0);
+      const err = agent.state.err;
+      expect(err).toBeInstanceOf(InvalidArgumentError);
+      expect((err as InvalidArgumentError).text).toBe("bad session report");
+      await expect(agent.waitRegistered()).rejects.toBe(err);
+      expect(broker.calls.filter((call) => call.method === "RegisterAgent")).toHaveLength(1);
+      const next = broker.nextAgent();
+      await backoff.next();
+      const conn2 = await withTimeout(next);
+      expect(calls).toBe(2);
+      expect(broker.calls.filter((call) => call.method === "RegisterAgent")).toHaveLength(2);
+      await conn2.complete("agent-2", "bot@hostA");
+      await agent.waitRegistered();
+      expect(agent.state.phase).toBe("registered");
+      await agent.close();
+    } finally {
+      await client.close();
+      await broker.close();
+    }
+  });
+
+  it("doubles the invalid_argument refusal backoff across refusals and resets it after completion", async () => {
+    const broker = await FakeBroker.start();
+    const client = new Client({ socketPath: broker.socketPath });
+    let calls = 0;
+    try {
+      const session = () => {
+        calls += 1;
+        return sessionReport();
+      };
+      const agent = await client.register(
+        { name: "bot", stableId: "id", session },
+        accept,
+      );
+      const backoff = holdBackoff(agent);
+      const conn1 = await broker.nextAgent();
+      conn1.refuse(ConnectCode.InvalidArgument, {
+        code: ErrorCode.INVALID_ARGUMENT,
+        message: "first refusal",
+      });
+      await waitUntil(() => backoff.waits.length === 1);
+      expect(backoff.waits).toEqual([250]);
+      expect(agent.state.phase).toBe("refused");
+      expect((agent.state.err as InvalidArgumentError).text).toBe("first refusal");
+
+      const next2 = broker.nextAgent();
+      await backoff.next();
+      const conn2 = await withTimeout(next2);
+      expect(calls).toBe(2);
+      conn2.refuse(ConnectCode.InvalidArgument, {
+        code: ErrorCode.INVALID_ARGUMENT,
+        message: "second refusal",
+      });
+      await waitUntil(() => backoff.waits.length === 2);
+      expect(backoff.waits).toEqual([250, 500]);
+      expect(agent.state.phase).toBe("refused");
+      expect((agent.state.err as InvalidArgumentError).text).toBe("second refusal");
+
+      const next3 = broker.nextAgent();
+      await backoff.next();
+      const conn3 = await withTimeout(next3);
+      expect(calls).toBe(3);
+      await conn3.complete("agent-1", "bot@hostA");
+      await agent.waitRegistered();
+      conn3.refuse(ConnectCode.InvalidArgument, {
+        code: ErrorCode.INVALID_ARGUMENT,
+        message: "after completion",
+      });
+      await waitUntil(() => backoff.waits.length === 3);
+      expect(backoff.waits).toEqual([250, 500, 250]);
+      expect(agent.state.phase).toBe("refused");
+      expect((agent.state.err as InvalidArgumentError).text).toBe("after completion");
+      await agent.close();
+    } finally {
+      await client.close();
+      await broker.close();
+    }
+  });
+
+  it("keeps a plain agent refused until it is renamed", async () => {
+    const broker = await FakeBroker.start();
+    const client = new Client({ socketPath: broker.socketPath });
+    try {
+      const agent = await client.register({ name: "bot", stableId: "id" }, accept);
+      const backoff = holdBackoff(agent);
+      const conn = await broker.nextAgent();
+      conn.refuse(ConnectCode.InvalidArgument, {
+        code: ErrorCode.INVALID_ARGUMENT,
+        message: "bad name",
+      });
+      await waitUntil(() => agent.state.phase === "refused");
+      await sleep(50);
+      expect(backoff.waits).toEqual([]);
+      const next = broker.nextAgent();
+      agent.rename("newbot");
+      const conn2 = await withTimeout(next);
+      expect(conn2.first.event.case).toBe("registration");
+      expect(
+        conn2.first.event.case === "registration" ? conn2.first.event.value.name : "",
+      ).toBe("newbot");
+      await conn2.complete("agent-2", "newbot@hostA");
+      await agent.waitRegistered();
+      await agent.close();
+    } finally {
+      await client.close();
+      await broker.close();
+    }
+  });
+
+  it("keeps a session-bound agent refused on permission_denied until it is renamed", async () => {
+    const broker = await FakeBroker.start();
+    const client = new Client({ socketPath: broker.socketPath });
+    try {
+      const agent = await client.register(
+        { name: "bot", stableId: "id", session: firstSession },
+        accept,
+      );
+      const backoff = holdBackoff(agent);
+      const conn = await broker.nextAgent();
+      conn.refuse(ConnectCode.PermissionDenied, {
+        code: ErrorCode.PERMISSION_DENIED,
+        message: "not allowed",
+      });
+      await waitUntil(() => agent.state.phase === "refused");
+      const err = agent.state.err;
+      expect(err).toBeInstanceOf(PermissionDeniedError);
+      expect((err as PermissionDeniedError).text).toBe("not allowed");
+      expect(agent.state.sessionScanInterval).toBe(0);
+      await sleep(50);
+      expect(backoff.waits).toEqual([]);
+      const next = broker.nextAgent();
+      agent.rename("newbot");
+      const conn2 = await withTimeout(next);
+      expect(conn2.first.event.case).toBe("registration");
+      if (conn2.first.event.case === "registration") {
+        expect(conn2.first.event.value.name).toBe("newbot");
+        expect(conn2.first.event.value.session?.sessionId).toBe("session-a");
+      }
+      await conn2.complete("agent-2", "newbot@hostA");
+      await agent.waitRegistered();
+      await agent.close();
+    } finally {
+      await client.close();
+      await broker.close();
+    }
+  });
+});
+
+describe("the agent's session-bound registration frames", () => {
+  it("normalizes continuedFrom and leaves default topics empty in the registration report", async () => {
+    const broker = await FakeBroker.start();
+    const client = new Client({ socketPath: broker.socketPath });
+    let calls = 0;
+    try {
+      const agent = await client.register(
+        {
+          name: "bot",
+          stableId: "id",
+          session: () => {
+            calls += 1;
+            return sessionReport({ continuedFrom: calls === 1 ? "session-a" : "earlier" });
+          },
+        },
+        accept,
+      );
+      const backoff = holdBackoff(agent);
+      const conn1 = await broker.nextAgent();
+      expect(conn1.sessionReports[0]?.continuedFrom).toBe("");
+      expect(conn1.sessionReports[0]?.defaultTopics).toEqual([]);
+      await conn1.complete("agent-1", "bot@hostA");
+      await agent.waitRegistered();
+      await broker.stop();
+      await broker.restart();
+      await backoff.next();
+      const conn2 = await broker.nextAgent();
+      expect(conn2.sessionReports[0]?.continuedFrom).toBe("earlier");
+      expect(conn2.sessionReports[0]?.defaultTopics).toEqual([]);
+      await conn2.complete("agent-2", "bot@hostA");
+      await agent.waitRegistered();
+      await agent.close();
+    } finally {
+      await client.close();
+      await broker.close();
+    }
+  });
+
+  it("carries the memory in every registration frame across stop and restart", async () => {
+    const broker = await FakeBroker.start();
+    const client = new Client({ socketPath: broker.socketPath });
+    try {
+      const agent = await client.register(
+        { name: "bot", stableId: "id", session: firstSession },
+        accept,
+      );
+      const backoff = holdBackoff(agent);
+      const conn1 = await broker.nextAgent();
+      expect(conn1.sessionReports[0]?.memory).toBeUndefined();
+      await conn1.complete("agent-1", "bot@hostA");
+      await agent.waitRegistered();
+
+      await conn1.sessionValue(
+        valueInit({
+          sessionId: "session-a",
+          name: "bot",
+          topics: [{ name: "t1", isPublic: true, description: "d1" }],
+          updatedAtMs: BigInt(STARTED_AT + 100),
+        }),
+      );
+      await waitUntil(() => agent.sessionMemory !== undefined);
+
+      await broker.stop();
+      await broker.restart();
+      await backoff.next();
+      const conn2 = await broker.nextAgent();
+      expect(conn2.sessionReports[0]?.memory).toMatchObject({
+        sessionId: "session-a",
+        name: "bot",
+        updatedAtMs: BigInt(STARTED_AT + 100),
+        topics: [{ name: "t1", isPublic: true, description: "d1" }],
+      });
+      await conn2.complete("agent-2", "bot@hostA");
+      await agent.waitRegistered();
+
+      await conn2.sessionValue(
+        valueInit({
+          sessionId: "session-a",
+          name: "robot",
+          topics: [{ name: "t2", isPublic: false, description: "" }],
+          updatedAtMs: BigInt(STARTED_AT + 200),
+        }),
+      );
+      await waitUntil(() => agent.sessionMemory?.name === "robot");
+
+      await broker.stop();
+      await broker.restart();
+      await backoff.next();
+      const conn3 = await broker.nextAgent();
+      expect(conn3.sessionReports[0]?.memory).toMatchObject({
+        sessionId: "session-a",
+        name: "robot",
+        updatedAtMs: BigInt(STARTED_AT + 200),
+        topics: [{ name: "t2", isPublic: false, description: "" }],
+      });
+      await conn3.complete("agent-3", "bot@hostA");
+      await agent.waitRegistered();
+      await agent.close();
+    } finally {
+      await client.close();
+      await broker.close();
+    }
+  });
+});
+
+describe("the agent's session values and reportSession", () => {
+  it("replaces the memory and calls onSessionValue then onMembership for each value", async () => {
+    const broker = await FakeBroker.start();
+    broker.handlers.leaveTopic = () => ({ topics: [] });
+    const client = new Client({ socketPath: broker.socketPath });
+    const events: string[] = [];
+    let held: Agent | undefined;
+    try {
+      const agent = await client.register(
+        {
+          name: "bot",
+          stableId: "id",
+          session: firstSession,
+          onSessionValue: (value) => {
+            events.push(
+              `value:${value.sessionId}:${value.name}:${held?.sessionMemory?.sessionId ?? "none"}:${value.topics.map((topic) => topic.name).join(",")}`,
+            );
+          },
+          onMembership: (topics) => {
+            events.push(`membership:${topics.map((topic) => topic.name).join(",")}`);
+          },
+        },
+        accept,
+      );
+      held = agent;
+      expect(agent.sessionMemory).toBeUndefined();
+      const conn = await broker.nextAgent();
+      const frame = conn.first.event;
+      expect(frame.case).toBe("registration");
+      if (frame.case === "registration") {
+        expect(frame.value.session?.memory).toBeUndefined();
+        expect(frame.value.session?.defaultTopics).toEqual([]);
+      }
+      await conn.complete("agent-1", "bot@hostA");
+      await agent.waitRegistered();
+      expect(events).toEqual([]);
+      expect(agent.sessionMemory).toBeUndefined();
+
+      await conn.sessionValue(
+        valueInit({
+          sessionId: "session-a",
+          name: "bot",
+          topics: [
+            { name: "t1", isPublic: true, description: "d1" },
+            { name: "t2", isPublic: false, description: "" },
+          ],
+          updatedAtMs: BigInt(STARTED_AT + 500),
+        }),
+      );
+      await waitUntil(() => events.length === 2);
+      expect(events).toEqual([
+        "value:session-a:bot:session-a:t1,t2",
+        "membership:t1,t2",
+      ]);
+      const expected: SessionValue = {
+        sessionId: "session-a",
+        name: "bot",
+        topics: [
+          { name: "t1", public: true, description: "d1" },
+          { name: "t2", public: false, description: "" },
+        ],
+        updatedAt: new Date(STARTED_AT + 500),
+      };
+      expect(agent.sessionMemory).toEqual(expected);
+      const copy = agent.sessionMemory!;
+      copy.topics[0]!.name = "mutated";
+      copy.updatedAt.setTime(0);
+      expect(agent.sessionMemory).toEqual(expected);
+
+      await agent.leaveJoined(["t2"]);
+      expect(
+        broker.calls
+          .filter((call) => call.method === "LeaveTopic")
+          .map((call) => (call.request as LeaveTopicRequest).name),
+      ).toEqual(["t2"]);
+      expect(events).toHaveLength(2);
+
+      await conn.sessionValue(
+        valueInit({
+          sessionId: "session-a",
+          name: "renamed",
+          topics: [],
+          updatedAtMs: BigInt(STARTED_AT + 900),
+        }),
+      );
+      await waitUntil(() => events.length === 4);
+      expect(events.slice(2)).toEqual([
+        "value:session-a:renamed:session-a:",
+        "membership:",
+      ]);
+      expect(agent.sessionMemory).toEqual({
+        sessionId: "session-a",
+        name: "renamed",
+        topics: [],
+        updatedAt: new Date(STARTED_AT + 900),
+      });
+      await agent.close();
+    } finally {
+      await client.close();
+      await broker.close();
+    }
+  });
+
+  it("serializes a session value's topic memory with an in-flight join", async () => {
+    const broker = await FakeBroker.start();
+    let releaseJoin: (() => void) | undefined;
+    const joinGate = new Promise<void>((resolve) => {
+      releaseJoin = resolve;
+    });
+    broker.handlers.joinTopic = async (request) => {
+      if (request.name === "t1") {
+        await joinGate;
+      }
+      return { topics: [request.name] };
+    };
+    broker.handlers.leaveTopic = () => ({ topics: [] });
+    const client = new Client({ socketPath: broker.socketPath });
+    const values: string[][] = [];
+    const memberships: string[][] = [];
+    try {
+      const agent = await client.register(
+        {
+          name: "bot",
+          stableId: "id",
+          session: firstSession,
+          onSessionValue: (value) => values.push(value.topics.map((topic) => topic.name)),
+          onMembership: (topics) => memberships.push(topics.map((topic) => topic.name)),
+        },
+        accept,
+      );
+      const conn = await broker.nextAgent();
+      await conn.complete("agent-1", "bot@hostA");
+      await agent.waitRegistered();
+      const joining = agent.join({ name: "t1" });
+      await waitUntil(() => broker.calls.some((call) => call.method === "JoinTopic"));
+      await conn.sessionValue(
+        valueInit({
+          topics: [{ name: "t1" }],
+          updatedAtMs: BigInt(STARTED_AT + 700),
+        }),
+      );
+      await conn.sessionValue(
+        valueInit({
+          topics: [],
+          updatedAtMs: BigInt(STARTED_AT + 800),
+        }),
+      );
+      await waitUntil(() => agent.sessionMemory?.updatedAt.getTime() === STARTED_AT + 800);
+      expect(values).toEqual([]);
+      expect(memberships).toEqual([]);
+      releaseJoin?.();
+      await joining;
+      await waitUntil(() => values.length === 2 && memberships.length === 2);
+      expect(values).toEqual([["t1"], []]);
+      expect(memberships).toEqual([["t1"], []]);
+      expect(agent.sessionMemory?.topics).toEqual([]);
+      await expect(agent.leaveJoined(["t1"])).resolves.toEqual([]);
+      expect(broker.calls.filter((call) => call.method === "LeaveTopic")).toEqual([]);
+      await agent.close();
+    } finally {
+      await client.close();
+      await broker.close();
+    }
+  });
+
+  it("queues twelve session values behind an in-flight join without adding abort listeners", async () => {
+    const broker = await FakeBroker.start();
+    let releaseJoin: (() => void) | undefined;
+    const joinGate = new Promise<void>((resolve) => {
+      releaseJoin = resolve;
+    });
+    broker.handlers.joinTopic = async (request) => {
+      if (request.name === "t1") {
+        await joinGate;
+      }
+      return { topics: [request.name] };
+    };
+    const client = new Client({ socketPath: broker.socketPath });
+    const values: number[] = [];
+    const warnings: string[] = [];
+    const onWarning = (warning: Error): void => {
+      if (warning.name === "MaxListenersExceededWarning") {
+        warnings.push(warning.message);
+      }
+    };
+    process.on("warning", onWarning);
+    let joining: Promise<string[]> | undefined;
+    try {
+      const agent = await client.register(
+        {
+          name: "bot",
+          stableId: "id",
+          session: firstSession,
+          onSessionValue: (value) => values.push(value.updatedAt.getTime()),
+        },
+        accept,
+      );
+      const conn = await broker.nextAgent();
+      await conn.complete("agent-1", "bot@hostA");
+      await agent.waitRegistered();
+      joining = agent.join({ name: "t1" });
+      await waitUntil(() => broker.calls.some((call) => call.method === "JoinTopic"));
+      for (let index = 0; index < 12; index += 1) {
+        await conn.sessionValue(
+          valueInit({
+            topics: [{ name: "t1" }],
+            updatedAtMs: BigInt(STARTED_AT + 100 + index),
+          }),
+        );
+      }
+      await waitUntil(() => agent.sessionMemory?.updatedAt.getTime() === STARTED_AT + 111);
+      await sleep(10);
+      const stop = (agent as unknown as { stop: AbortController }).stop;
+      expect(getEventListeners(stop.signal, "abort").length).toBeLessThanOrEqual(2);
+      expect(warnings).toEqual([]);
+      expect(values).toEqual([]);
+      releaseJoin?.();
+      await joining;
+      await waitUntil(() => values.length === 12);
+      expect(values).toEqual(
+        Array.from({ length: 12 }, (_, index) => STARTED_AT + 100 + index),
+      );
+      await agent.close();
+    } finally {
+      releaseJoin?.();
+      await joining?.catch(() => undefined);
+      process.off("warning", onWarning);
+      await client.close();
+      await broker.close();
+    }
+  });
+
+  it("discards a queued session value when the agent closes behind an in-flight join", async () => {
+    const broker = await FakeBroker.start();
+    let releaseJoin: (() => void) | undefined;
+    const joinGate = new Promise<void>((resolve) => {
+      releaseJoin = resolve;
+    });
+    broker.handlers.joinTopic = async (request) => {
+      if (request.name === "t1") {
+        await joinGate;
+      }
+      return { topics: [request.name] };
+    };
+    const client = new Client({ socketPath: broker.socketPath });
+    const values: SessionValue[] = [];
+    const memberships: Topic[][] = [];
+    try {
+      const agent = await client.register(
+        {
+          name: "bot",
+          stableId: "id",
+          session: firstSession,
+          onSessionValue: (value) => values.push(value),
+          onMembership: (topics) => memberships.push(topics),
+        },
+        accept,
+      );
+      const conn = await broker.nextAgent();
+      await conn.complete("agent-1", "bot@hostA");
+      await agent.waitRegistered();
+      const joining = agent.join({ name: "t1" }).catch(() => undefined);
+      await waitUntil(() => broker.calls.some((call) => call.method === "JoinTopic"));
+      await conn.sessionValue(
+        valueInit({
+          topics: [{ name: "t2" }],
+          updatedAtMs: BigInt(STARTED_AT + 700),
+        }),
+      );
+      await waitUntil(() => agent.sessionMemory?.updatedAt.getTime() === STARTED_AT + 700);
+      await agent.close();
+      releaseJoin?.();
+      await joining;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(values).toEqual([]);
+      expect(memberships).toEqual([]);
+    } finally {
+      releaseJoin?.();
+      await client.close();
+      await broker.close();
+    }
+  });
+
+  it("ignores a session value on a plain agent", async () => {
+    const broker = await FakeBroker.start();
+    broker.handlers.send = () => ({});
+    const client = new Client({ socketPath: broker.socketPath });
+    const values: SessionValue[] = [];
+    const memberships: Topic[][] = [];
+    try {
+      const { agent, conn } = await startAgent(broker, client, {
+        onSessionValue: (value) => values.push(value),
+        onMembership: (topics) => memberships.push(topics),
+      });
+      await conn.sessionValue(valueInit({ topics: [{ name: "t1" }] }));
+      await sleep(50);
+      expect(values).toEqual([]);
+      expect(memberships).toEqual([]);
+      expect(agent.sessionMemory).toBeUndefined();
+      expect(agent.state.phase).toBe("registered");
+      await agent.send("worker@hostA", "still here");
+      await agent.close();
+    } finally {
+      await client.close();
+      await broker.close();
+    }
+  });
+
+  it("runs no restoring round for a session-bound agent and still calls onRegistered", async () => {
+    const broker = await FakeBroker.start();
+    const joins: string[] = [];
+    broker.handlers.joinTopic = (request) => {
+      joins.push(request.name);
+      return { topics: [request.name] };
+    };
+    const client = new Client({ socketPath: broker.socketPath });
+    const registered: { first: boolean; autoJoin: boolean; aborted: boolean }[] = [];
+    const memberships: string[][] = [];
+    try {
+      const agent = await client.register(
+        {
+          name: "bot",
+          stableId: "id",
+          session: firstSession,
+          onRegistered: (_agent, first, autoJoin, signal) => {
+            registered.push({ first, autoJoin, aborted: signal.aborted });
+          },
+          onMembership: (topics) => memberships.push(topics.map((topic) => topic.name)),
+        },
+        accept,
+      );
+      const conn = await broker.nextAgent();
+      await conn.complete("agent-1", "bot@hostA", true);
+      await agent.waitRegistered();
+      await waitUntil(() => registered.length === 1);
+      expect(registered[0]).toEqual({ first: true, autoJoin: true, aborted: false });
+      expect(joins).toEqual([]);
+      await conn.sessionValue(valueInit({ topics: [{ name: "t1" }] }));
+      await waitUntil(() => agent.sessionMemory !== undefined && memberships.length === 1);
+      expect(joins).toEqual([]);
+      await conn.complete("agent-2", "bot@hostA");
+      await waitUntil(() => registered.length === 2);
+      expect(registered[1]?.first).toBe(false);
+      await agent.join({ name: "t2" });
+      expect(joins).toEqual(["t2"]);
+      await agent.close();
+    } finally {
+      await client.close();
+      await broker.close();
+    }
+  });
+
+  it("saves no topics for a session-bound agent while still recording messages", async () => {
+    const broker = await FakeBroker.start();
+    broker.handlers.joinTopic = (request) => ({ topics: [request.name] });
+    broker.handlers.leaveTopic = () => ({ topics: [] });
+    broker.handlers.send = () => ({});
+    const client = new Client({ socketPath: broker.socketPath });
+    const store = new RecordingStore();
+    try {
+      const agent = await client.register(
+        { name: "bot", stableId: "id", store, session: firstSession },
+        accept,
+      );
+      const conn = await broker.nextAgent();
+      await conn.complete("agent-1", "bot@hostA");
+      await agent.waitRegistered();
+      expect(store.saved).toEqual([]);
+      await agent.join({ name: "t1", public: true, description: "d" });
+      await agent.joinIf({ name: "t2" }, () => true);
+      await agent.leave("t1");
+      await agent.leaveJoined(["t2"]);
+      expect(store.saved).toEqual([]);
+      expect(broker.calls.filter((call) => call.method === "JoinTopic")).toHaveLength(2);
+      expect(broker.calls.filter((call) => call.method === "LeaveTopic")).toHaveLength(2);
+
+      await agent.send("worker@hostA", "hi");
+      await conn.deliver(delivery(1, "hello"));
+      await nextReport(conn);
+      await waitUntil(() => store.records.length === 2);
+      expect(store.records.map((record) => record.dir)).toEqual(["outgoing", "incoming"]);
+      expect(store.saved).toEqual([]);
+      await agent.close();
+    } finally {
+      await client.close();
+      await broker.close();
+    }
+  });
+
+  it("refuses reportSession on a plain agent and for a report that fails the checks", async () => {
+    const broker = await FakeBroker.start();
+    const client = new Client({ socketPath: broker.socketPath });
+    try {
+      const plain = await client.register({ name: "plain", stableId: "id-plain" }, accept);
+      const plainConn = await broker.nextAgent();
+      await plainConn.complete("agent-1", "plain@hostA");
+      await plain.waitRegistered();
+      const plainError = errorOf(() => plain.reportSession(sessionReport())) as InvalidArgumentError;
+      expect(plainError).toBeInstanceOf(InvalidArgumentError);
+      expect(plainError.code).toBe(Code.InvalidArgument);
+      expect(plainError.text).toBe(REPORT_SESSION_PLAIN_TEXT);
+      expect(plainError.message).toBe(`invalid_argument: ${REPORT_SESSION_PLAIN_TEXT}`);
+      await plain.close();
+
+      const agent = await client.register(
+        { name: "bot", stableId: "id", session: firstSession },
+        accept,
+      );
+      const conn = await broker.nextAgent();
+      await conn.complete("agent-2", "bot@hostA");
+      await agent.waitRegistered();
+      const cases: { report: SessionReport; text: string }[] = [
+        { report: sessionReport({ sessionId: "" }), text: SESSION_ID_TEXT },
+        { report: sessionReport({ pid: 4243 }), text: SESSION_SAME_PROCESS_TEXT },
+        { report: sessionReport({ startedAt: new Date(0) }), text: SESSION_PROCESS_TEXT },
+      ];
+      for (const entry of cases) {
+        const error = errorOf(() => agent.reportSession(entry.report)) as InvalidArgumentError;
+        expect(error).toBeInstanceOf(InvalidArgumentError);
+        expect(error.text).toBe(entry.text);
+      }
+      await sleep(30);
+      expect(conn.sessionReports).toHaveLength(1);
+      expect(conn.sessionReports[0]?.sessionId).toBe("session-a");
+      expect(agent.state.phase).toBe("registered");
+      expect(agent.state.agentId).toBe("agent-2");
+      await agent.close();
+    } finally {
+      await client.close();
+      await broker.close();
+    }
+  });
+
+  it("sends session_report only when the normalized ids change, carrying the memory", async () => {
+    const broker = await FakeBroker.start();
+    const client = new Client({ socketPath: broker.socketPath });
+    const initial = sessionValue({
+      sessionId: "session-a",
+      name: "bot",
+      topics: [{ name: "t1", public: true, description: "d1" }],
+      updatedAt: new Date(STARTED_AT),
+    });
+    try {
+      const agent = await client.register(
+        { name: "bot", stableId: "id", session: firstSession, sessionMemory: initial },
+        accept,
+      );
+      const conn = await broker.nextAgent();
+      await conn.complete("agent-1", "bot@hostA");
+      await agent.waitRegistered();
+      expect(conn.sessionReports).toHaveLength(1);
+      expect(conn.sessionReports[0]?.memory?.sessionId).toBe("session-a");
+
+      agent.reportSession(sessionReport());
+      agent.reportSession(sessionReport({ continuedFrom: "session-a" }));
+      await sleep(30);
+      expect(conn.sessionReports).toHaveLength(1);
+
+      agent.reportSession(sessionReport({ continuedFrom: "earlier" }));
+      await waitUntil(() => conn.sessionReports.length === 2);
+      expect(conn.sessionReports[1]).toMatchObject({
+        pid: 4242,
+        startedAtMs: BigInt(STARTED_AT),
+        sessionId: "session-a",
+        continuedFrom: "earlier",
+        defaultTopics: [],
+      });
+      expect(conn.sessionReports[1]?.memory?.sessionId).toBe("session-a");
+      expect(conn.sessionReports[1]?.memory?.updatedAtMs).toBe(BigInt(STARTED_AT));
+
+      agent.reportSession(sessionReport({ continuedFrom: "earlier" }));
+      await sleep(30);
+      expect(conn.sessionReports).toHaveLength(2);
+
+      await conn.sessionValue(
+        valueInit({
+          sessionId: "session-b",
+          name: "bot",
+          topics: [{ name: "t2", isPublic: true, description: "d2" }],
+          updatedAtMs: BigInt(STARTED_AT + 700),
+        }),
+      );
+      await waitUntil(() => agent.sessionMemory?.sessionId === "session-b");
+
+      agent.reportSession(sessionReport({ sessionId: "session-b", continuedFrom: "session-b" }));
+      await waitUntil(() => conn.sessionReports.length === 3);
+      expect(conn.sessionReports[2]).toMatchObject({
+        pid: 4242,
+        startedAtMs: BigInt(STARTED_AT),
+        sessionId: "session-b",
+        continuedFrom: "",
+      });
+      expect(conn.sessionReports[2]?.memory?.sessionId).toBe("session-b");
+      expect(conn.sessionReports[2]?.memory?.updatedAtMs).toBe(BigInt(STARTED_AT + 700));
+      expect(conn.sessionReports[2]?.memory?.topics).toMatchObject([
+        { name: "t2", isPublic: true, description: "d2" },
+      ]);
+      await agent.close();
+    } finally {
+      await client.close();
+      await broker.close();
+    }
+  });
+
+  it("sends nothing from reportSession while unregistered and checks only 1 to 4 before the first frame", async () => {
+    const broker = await FakeBroker.start();
+    const client = new Client({ socketPath: broker.socketPath });
+    let release: ((report: SessionReport) => void) | undefined;
+    const session = (): Promise<SessionReport> =>
+      new Promise<SessionReport>((resolve) => {
+        release = resolve;
+      });
+    try {
+      const agent = await client.register({ name: "bot", stableId: "id", session }, accept);
+      await waitUntil(() => release !== undefined);
+      expect(() => agent.reportSession(sessionReport())).not.toThrow();
+      const invalid = errorOf(() =>
+        agent.reportSession(sessionReport({ sessionId: "" })),
+      ) as InvalidArgumentError;
+      expect(invalid.text).toBe(SESSION_ID_TEXT);
+      expect(() => agent.reportSession(sessionReport({ pid: 9999 }))).not.toThrow();
+      const first = broker.nextAgent();
+      release?.(sessionReport());
+      const conn = await withTimeout(first);
+      expect(conn.sessionReports).toHaveLength(1);
+      expect(conn.sessionReports[0]?.sessionId).toBe("session-a");
+      expect(conn.sessionReports[0]?.pid).toBe(4242);
+      await conn.complete("agent-1", "bot@hostA");
+      await agent.waitRegistered();
+      expect(conn.sessionReports).toHaveLength(1);
+      await agent.close();
+    } finally {
+      await client.close();
+      await broker.close();
+    }
+  });
+
+  it("sends nothing from reportSession while the stream is gone and checks the known process", async () => {
+    const broker = await FakeBroker.start();
+    const client = new Client({ socketPath: broker.socketPath });
+    let calls = 0;
+    const session = () => {
+      calls += 1;
+      return sessionReport();
+    };
+    try {
+      const agent = await client.register({ name: "bot", stableId: "id", session }, accept);
+      const backoff = holdBackoff(agent);
+      const conn1 = await broker.nextAgent();
+      await conn1.complete("agent-1", "bot@hostA");
+      await agent.waitRegistered();
+      await broker.stop();
+      await waitUntil(() => backoff.waits.length === 1);
+      expect(agent.state.phase).toBe("connecting");
+      expect(() => agent.reportSession(sessionReport({ sessionId: "from-report" }))).not.toThrow();
+      const processError = errorOf(() =>
+        agent.reportSession(sessionReport({ pid: 9999 })),
+      ) as InvalidArgumentError;
+      expect(processError.text).toBe(SESSION_SAME_PROCESS_TEXT);
+      const checkError = errorOf(() =>
+        agent.reportSession(sessionReport({ sessionId: "" })),
+      ) as InvalidArgumentError;
+      expect(checkError.text).toBe(SESSION_ID_TEXT);
+      await broker.restart();
+      const next = broker.nextAgent();
+      await backoff.next();
+      const conn2 = await withTimeout(next);
+      expect(calls).toBe(2);
+      expect(conn2.sessionReports).toHaveLength(1);
+      expect(conn2.sessionReports[0]?.sessionId).toBe("session-a");
+      await conn2.complete("agent-2", "bot@hostA");
+      await agent.waitRegistered();
+      await agent.close();
+    } finally {
+      await client.close();
+      await broker.close();
+    }
+  });
+
+  it("sends nothing from reportSession on a live registration outside the registered phase", async () => {
+    const broker = await FakeBroker.start();
+    const client = new Client({ socketPath: broker.socketPath });
+    const streamCasesUntilNameReport = async (
+      conn: FakeAgentConn,
+    ): Promise<(string | undefined)[]> => {
+      const cases: (string | undefined)[] = [];
+      for (;;) {
+        const frame = await withTimeout(conn.recv());
+        if (frame === null) {
+          throw new Error("the stream ended before the name report");
+        }
+        cases.push(frame.event.case);
+        if (frame.event.case === "nameReport") {
+          return cases;
+        }
+      }
+    };
+    try {
+      const agent = await client.register(
+        { name: "bot", stableId: "id", session: firstSession },
+        accept,
+      );
+      const conn = await broker.nextAgent();
+      await waitUntil(() => agent.local() !== undefined);
+      expect(agent.state.phase).toBe("connecting");
+      expect(() => agent.reportSession(sessionReport({ sessionId: "session-b" }))).not.toThrow();
+      await conn.complete("agent-1", "bot@hostA");
+      await agent.waitRegistered();
+      agent.rename("bot2");
+      expect(await streamCasesUntilNameReport(conn)).toEqual(["nameReport"]);
+      expect(conn.sessionReports).toHaveLength(1);
+      agent.reportSession(sessionReport({ sessionId: "session-b" }));
+      await waitUntil(() => conn.sessionReports.length === 2);
+      expect(conn.sessionReports[1]?.sessionId).toBe("session-b");
+      expect((await withTimeout(conn.recv()))?.event.case).toBe("sessionReport");
+
+      await conn.notRegistered(NotRegisteredReason.BROKER_DEGRADED, "waiting");
+      await waitUntil(() => agent.state.phase === "waiting");
+      expect(() => agent.reportSession(sessionReport({ sessionId: "session-c" }))).not.toThrow();
+      await conn.complete("agent-1", "bot@hostA");
+      await waitUntil(() => agent.state.phase === "registered");
+      expect(await streamCasesUntilNameReport(conn)).toEqual(["nameReport"]);
+      expect(conn.sessionReports).toHaveLength(2);
+      agent.reportSession(sessionReport({ sessionId: "session-c" }));
+      await waitUntil(() => conn.sessionReports.length === 3);
+      expect(conn.sessionReports.map((report) => report.sessionId)).toEqual([
+        "session-a",
+        "session-b",
+        "session-c",
+      ]);
+      await agent.close();
+    } finally {
+      await client.close();
+      await broker.close();
+    }
+  });
+
+  it("returns a copy of the session memory and answers after close", async () => {
+    const broker = await FakeBroker.start();
+    const client = new Client({ socketPath: broker.socketPath });
+    const initial = sessionValue({
+      topics: [{ name: "t1", public: true, description: "d1" }],
+      updatedAt: new Date(STARTED_AT),
+    });
+    try {
+      const agent = await client.register(
+        { name: "bot", stableId: "id", session: firstSession, sessionMemory: initial },
+        accept,
+      );
+      initial.topics[0]!.name = "caller-changed";
+      initial.updatedAt.setTime(0);
+      const expected: SessionValue = {
+        sessionId: "session-a",
+        name: "bot",
+        topics: [{ name: "t1", public: true, description: "d1" }],
+        updatedAt: new Date(STARTED_AT),
+      };
+      expect(agent.sessionMemory).toEqual(expected);
+      const copy = agent.sessionMemory!;
+      copy.topics[0]!.name = "copy-changed";
+      copy.topics.push({ name: "t2" });
+      copy.updatedAt.setTime(0);
+      expect(agent.sessionMemory).toEqual(expected);
+      const conn = await broker.nextAgent();
+      await conn.complete("agent-1", "bot@hostA");
+      await agent.waitRegistered();
+      await agent.close();
+      expect(agent.sessionMemory).toEqual(expected);
+    } finally {
+      await client.close();
+      await broker.close();
+    }
+  });
+
+  it("runs no session callback after close resolves", async () => {
+    const broker = await FakeBroker.start();
+    const client = new Client({ socketPath: broker.socketPath });
+    const events: string[] = [];
+    let closed = false;
+    let late = 0;
+    try {
+      const agent = await client.register(
+        {
+          name: "bot",
+          stableId: "id",
+          session: firstSession,
+          onSessionValue: () => {
+            events.push("value");
+            if (closed) {
+              late += 1;
+            }
+          },
+          onMembership: () => {
+            events.push("membership");
+            if (closed) {
+              late += 1;
+            }
+          },
+        },
+        accept,
+      );
+      const conn = await broker.nextAgent();
+      await conn.complete("agent-1", "bot@hostA");
+      await agent.waitRegistered();
+      await conn.sessionValue(valueInit({ updatedAtMs: BigInt(STARTED_AT + 1) }));
+      await waitUntil(() => events.length === 2);
+      const closing = agent.close().then(() => {
+        closed = true;
+      });
+      for (let index = 0; index < 5; index += 1) {
+        void conn
+          .sessionValue(valueInit({ updatedAtMs: BigInt(STARTED_AT + 2 + index) }))
+          .catch(() => undefined);
+      }
+      await withTimeout(closing);
+      await sleep(50);
+      expect(closed).toBe(true);
+      expect(late).toBe(0);
+      expect(events.length % 2).toBe(0);
+    } finally {
+      await client.close();
+      await broker.close();
+    }
+  });
+
+  it("carries the completion's session scan interval in the registered state only", async () => {
+    const broker = await FakeBroker.start();
+    const client = new Client({ socketPath: broker.socketPath });
+    const observed: number[] = [];
+    const states: { phase: Phase; interval: number }[] = [];
+    try {
+      const agent = await client.register(
+        {
+          name: "bot",
+          stableId: "id",
+          session: firstSession,
+          onState: (state) => states.push({ phase: state.phase, interval: state.sessionScanInterval }),
+          onRegistered: (registered) => {
+            observed.push(registered.state.sessionScanInterval);
+          },
+        },
+        accept,
+      );
+      expect(agent.state.sessionScanInterval).toBe(0);
+      const conn = await broker.nextAgent();
+      await conn.complete("agent-1", "bot@hostA", false, "", "", 1500.5);
+      await agent.waitRegistered();
+      await waitUntil(() => observed.length === 1);
+      expect(observed[0]).toBe(1500.5);
+      expect(agent.state.sessionScanInterval).toBe(1500.5);
+      const registeredStates = states.filter((state) => state.phase === "registered");
+      expect(registeredStates).toHaveLength(1);
+      expect(registeredStates[0]?.interval).toBe(1500.5);
+
+      await conn.complete("agent-1", "bot@hostA");
+      await waitUntil(() => observed.length === 2);
+      expect(observed[1]).toBe(0);
+      expect(agent.state.sessionScanInterval).toBe(0);
+
+      await conn.complete("agent-1", "bot@hostA", false, "", "", -1500.5);
+      await waitUntil(() => observed.length === 3);
+      expect(observed[2]).toBe(0);
+      expect(agent.state.sessionScanInterval).toBe(0);
+
+      await conn.complete("agent-1", "bot@hostA", false, "", "", 0);
+      await waitUntil(() => observed.length === 4);
+      expect(observed[3]).toBe(0);
+
+      await conn.complete("agent-1", "bot@hostA", false, "", "", 30_000);
+      await waitUntil(() => observed.length === 5);
+      expect(observed[4]).toBe(30_000);
+      expect(agent.state.sessionScanInterval).toBe(30_000);
+
+      await conn.notRegistered(NotRegisteredReason.BROKER_DEGRADED, "diagnostics only");
+      await waitUntil(() => agent.state.phase === "waiting");
+      expect(agent.state.sessionScanInterval).toBe(0);
+
+      await agent.close();
+      expect(agent.state.sessionScanInterval).toBe(0);
+    } finally {
+      await client.close();
+      await broker.close();
+    }
+  });
+
+  it("carries the session scan interval for a plain agent too", async () => {
+    const broker = await FakeBroker.start();
+    const client = new Client({ socketPath: broker.socketPath });
+    let inside: number | undefined;
+    try {
+      const agent = await client.register(
+        {
+          name: "bot",
+          stableId: "id",
+          onRegistered: (registered) => {
+            inside = registered.state.sessionScanInterval;
+          },
+        },
+        accept,
+      );
+      const conn = await broker.nextAgent();
+      await conn.complete("agent-1", "bot@hostA", false, "", "", 250.25);
+      await agent.waitRegistered();
+      await waitUntil(() => inside !== undefined);
+      expect(inside).toBe(250.25);
+      expect(agent.state.sessionScanInterval).toBe(250.25);
+      await agent.close();
+    } finally {
+      await client.close();
+      await broker.close();
+    }
+  });
+
+  it("registers against a Broker without session values or an interval, without topics", async () => {
+    const broker = await FakeBroker.start();
+    const client = new Client({ socketPath: broker.socketPath });
+    const memberships: Topic[][] = [];
+    try {
+      const initial = sessionValue({
+        sessionId: "session-a",
+        name: "bot",
+        topics: [],
+        updatedAt: new Date(STARTED_AT),
+      });
+      const agent = await client.register(
+        {
+          name: "bot",
+          stableId: "id",
+          session: firstSession,
+          sessionMemory: initial,
+          onMembership: (topics) => memberships.push(topics),
+        },
+        accept,
+      );
+      const conn = await broker.nextAgent();
+      const frame = conn.first.event;
+      expect(frame.case).toBe("registration");
+      if (frame.case === "registration") {
+        expect(frame.value.session?.sessionId).toBe("session-a");
+        expect(frame.value.session?.memory?.sessionId).toBe("session-a");
+      }
+      await conn.complete("agent-1", "bot@hostA");
+      await agent.waitRegistered();
+      expect(agent.state.phase).toBe("registered");
+      expect(agent.state.sessionScanInterval).toBe(0);
+      expect(agent.state.err).toBeUndefined();
+      expect(agent.sessionMemory).toEqual(initial);
+      expect(memberships).toEqual([]);
+      expect(broker.calls.filter((call) => call.method === "JoinTopic")).toEqual([]);
+      expect(broker.calls.filter((call) => call.method === "LeaveTopic")).toEqual([]);
+      await expect(agent.join({ name: "" })).rejects.toMatchObject({
+        message: `invalid_argument: ${NO_DEFAULT_TOPIC_TEXT}`,
+      });
+      await expect(agent.joinIf({ name: "" }, () => true)).rejects.toMatchObject({
+        message: `invalid_argument: ${NO_DEFAULT_TOPIC_TEXT}`,
+      });
+      await expect(agent.leave("")).rejects.toMatchObject({
+        message: `invalid_argument: ${NO_DEFAULT_TOPIC_TEXT}`,
+      });
+      expect(broker.calls.filter((call) => call.method === "JoinTopic")).toEqual([]);
+      expect(broker.calls.filter((call) => call.method === "LeaveTopic")).toEqual([]);
       await agent.close();
     } finally {
       await client.close();

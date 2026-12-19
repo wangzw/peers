@@ -226,6 +226,49 @@ describe("the topic operations", () => {
   });
 });
 
+describe("replacing the remembered topics", () => {
+  it("replaces their list without saving or notifying", async () => {
+    const calls = new FakeTopicCalls();
+    const store = new RecordingStore();
+    const memberships: Topic[][] = [];
+    const dropped: string[] = [];
+    calls.leaveImpl = async () => create(LeaveTopicResponseSchema, { topics: ["t2"] });
+    const memory = new TopicMemory({
+      initial: [{ name: "old" }],
+      calls,
+      store,
+      onMembership: (topics) => memberships.push(topics),
+      onDropped: (topic) => dropped.push(topic),
+    });
+
+    const source: Topic[] = [
+      { name: "t1", public: true, description: "about" },
+      { name: "t2", public: false, description: "stripped" },
+    ];
+    memory.replace(source);
+    source[0]!.name = "changed";
+    source.push({ name: "t3" });
+    expect(memory.topics()).toEqual([
+      { name: "t1", public: true, description: "about" },
+      { name: "t2", public: false, description: "stripped" },
+    ]);
+    expect(store.saved).toEqual([]);
+    expect(memberships).toEqual([]);
+    expect(dropped).toEqual([]);
+
+    await expect(memory.leaveJoined(["t1"])).resolves.toEqual(["t2"]);
+    expect(calls.leaves.map((call) => call.request.name)).toEqual(["t1"]);
+    expect(memory.topics().map((topic) => topic.name)).toEqual(["t2"]);
+    expect(store.saved).toEqual([
+      [{ name: "t2", public: false, description: "stripped" }],
+    ]);
+    expect(memberships).toEqual([
+      [{ name: "t2", public: false, description: "stripped" }],
+    ]);
+    expect(dropped).toEqual([]);
+  });
+});
+
 describe("the call's one deadline", () => {
   it("makes no call when the timeout has already passed", async () => {
     const calls = new FakeTopicCalls();

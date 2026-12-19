@@ -102,8 +102,10 @@ interface MembershipResult {
 
 /**
  * The topic membership one agent remembers between registrations. Topic calls,
- * the restoring round included, run one at a time on a per-agent queue, so a
- * program's leave cannot race a restoring round into rejoining the topic.
+ * the restoring round included, and the topic-memory replacement and callbacks
+ * of a session value run one at a time on a per-agent queue, so a program's
+ * leave cannot race a restoring round into rejoining the topic and a call in
+ * flight cannot overwrite a newer session value.
  */
 export class TopicMemory {
   private readonly calls: TopicCalls;
@@ -132,6 +134,29 @@ export class TopicMemory {
   /** Returns a copy of the remembered topics in insertion order. */
   topics(): Topic[] {
     return this.members.slice();
+  }
+
+  /**
+   * Replaces the remembered topics with `topics`, without saving them or
+   * calling the membership callback.
+   */
+  replace(topics: Topic[]): void {
+    this.members = topics.map(normalize);
+  }
+
+  /**
+   * Replaces the remembered topics with `topics` and calls `apply` before the
+   * topic queue is released, waiting for any topic call in flight; a stop
+   * before the turn drops both.
+   */
+  applySessionValue(topics: Topic[], apply: () => void, signal: AbortSignal): void {
+    void this.serialized(undefined, undefined, async () => {
+      if (signal.aborted) {
+        return;
+      }
+      this.replace(topics);
+      apply();
+    }).catch(() => undefined);
   }
 
   /**
