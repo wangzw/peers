@@ -28,6 +28,12 @@ A reply is another message. The receiving session calls `send_message` and copie
 
 The target decides whether to read or answer a message. A Claude Code session's inbound policy can hold or refuse a message; a Codex or opencode session acts on it under its own permission settings. [Agents]({{< relref "/docs/concepts/agents" >}}) describes how each program receives a message, and [the security model]({{< relref "/docs/security" >}}) the controls that apply.
 
+## Two processes of one session
+
+Two processes of one running Claude Code session, such as a `claude --resume` of a session that is still running in another process or a session's original process registering again beside the background session after the move, are two agents with their own session keys, both members of the session's topics. A send by their shared name without a disambiguator fails as ambiguous until one ends, listing each agent's address, and no message reaches both; each agent's unique address reaches its own process only.
+
+A message addresses a process, not a conversation. A message sent to an agent's unique address, or handed to an adapter just before the process switches its session id, reaches the conversation the process runs when the message arrives.
+
 ## Naming a sender before its session starts
 
 A rule that decides which messages a session accepts can name a sender by its sender field before the sender's session starts. `peers` enforces no trust rule by sender; what a receiving session does with a message is bounded by its agent program's own controls, as [the security model]({{< relref "/docs/security" >}}#received-content-is-untrusted) describes.
