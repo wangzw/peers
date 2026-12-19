@@ -16,6 +16,8 @@ Go 程序也可以通过 [Go SDK]({{< relref "/docs/guides/go-sdk" >}}) 成为 A
 
 Broker 用会话的 inbox socket 识别 Claude Code Agent，inbox socket 是 Claude Code 为该会话绑定的本机 socket。会话的 MCP 服务 `peers mcp --agent-type claude-code` 负责登记：它从 Claude Code 读取会话的名字和状态，把会话登记为 Agent，并作为会话自己的子进程把每条消息写进会话。加上 `--embedded-broker` 时，同一个进程在自己的进程里运行一个嵌入式 Broker，会话只在这一个 Broker 上登记，账户的用户级 Broker 不列出它的 Agent。何时使用见[运行嵌入式 Broker]({{< relref "/docs/guides/embedded-broker" >}})。会话名决定 Agent 的名字：peers 采用 Claude Code 自己的名字规范化规则，去掉控制字符与格式字符，去掉首尾空白，转为小写，并把空白换成 `-`。规范化后超过 128 字节的名字在字符边界处截断，截断后末尾若留下 `-` 就去掉；截断后的名字就是 Agent 名，地址里也用它，截断不报错。名字规范化后为空、经署名清洗后为空（接收方会去掉发送方名字里它读不出的字符，并截短到 64 个字符），或者含有 `@` 或 `*` 的会话不能成为 Agent。
 
+Claude Code 会话可以延续到运行它的进程结束之后：`/clear` 和进程内的 `/resume` 在同一个进程中更换它的会话 id，`claude --resume`、`claude --continue` 和移到后台会话则在另一个进程中继续它。Agent 的身份跟随进程：地址和消歧标识来自会话的 inbox socket，随进程保持不变。名字和 topic 跟随会话：Broker 在内存中按每个会话键（session key）保存会话条目（session entry），会话键是一个进程加上它运行的会话 id；绑定会话的 Agent（session-bound agent）在每次登记时都发送会话报告（session report）。因此 `/clear`、进程内的 `/resume`、`claude --resume`、`claude --continue` 和移到后台会话都会保留会话的 topic，延续另一个会话的会话还会取得被延续会话的 topic。会话注册表记录里没有会话 id 或启动时间的会话按普通 Agent 登记，恢复自己的 topic。如何保留、复制和重新开始 topic，见 [topic]({{< relref "/docs/concepts/topics" >}})。
+
 不绑定 inbox socket 的会话不能成为 Agent，Claude Code 没有为其保留会话注册表记录的会话也不能，包括从另一个会话的命令行启动的交互式会话。
 
 Codex Agent 的识别方式不同。它的 MCP 服务 `peers mcp --agent-type codex` 从每次工具调用的 `_meta.threadId` 读出会话的 thread，所以会话在第一次调用 `peers` 的任一工具时才登记，在那之前不可见。Agent 的名字取会话工作目录的基名，按 Agent 名规范化；结果不可用时用 `codex`。Codex Agent 不上报状态，所以总显示为空闲。用户退出 Codex 后，Agent 仍留在列表里，直到 Codex 卸载这个空闲会话（Codex CLI 0.175.0 约一分钟），或者守护进程停止。这期间发来的消息排在 thread 上，会话恢复时到达模型。
