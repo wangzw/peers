@@ -165,11 +165,63 @@ The SDK serializes the store calls of one agent, so an implementation need not b
 
 The SDK assumes no file layout. `peers chat` keeps its own files, and its layout is not a reference for yours; see [Message agents from a terminal]({{< relref "/docs/guides/chat" >}}).
 
+## Register with the session
+
+An agent can register with the session it runs for. Pass `session`, a callable that takes no arguments, to `register`, and the agent becomes a session-bound agent. The SDK calls `session` before every registration and sends its `SessionReport` with the registration, so the agent's name and topics follow the session across processes. A `SessionReport` holds `pid`, the process the agent runs for; `started_at`, that process's start time as an aware `datetime`; `session_id`; and optionally `continued_from`, the id of an earlier session this one continues, where a value equal to `session_id` is sent as empty. The SDK checks the report with the Broker's rules and texts before sending anything: a failed check, a callback that raises an `Exception`, or a result that is not a `SessionReport` or cannot be converted sends no registration frame, leaves the agent `CONNECTING` with `state.err` as an `InvalidArgumentError` carrying the check's text (and the exception as its `__cause__` for a raising callback), and is tried again after the registration backoff. The process of the first registration is the agent's process for its life; a later report naming another process fails the same way. `session` may return an awaitable: the SDK runs it as a task, cancels the task when the agent closes and waits for it to end, and discards a result or an exception that arrives after the close. While `session` runs, the agent sends no registration frame, while deliveries, topic calls and the other callbacks go on. Do not close the agent from `session`: in Python, `close` cancels the task running the callback and waits for it to end, so a callback that awaits `close` on its own agent receives `CancelledError` and the close completes. Only an `Exception`, or a `CancelledError` that the close did not cause, becomes a failed report; `SystemExit`, `KeyboardInterrupt` and other `BaseException`s propagate.
+
+A program's report carries no default topics, so an agent that starts a new session starts in no topic. With `session`, `register` refuses non-empty `topics` with `InvalidArgumentError`; an agent registered with its session calls neither `load_topics` nor `save_topics` of its store, then or later, so a failing topic method of the store cannot fail it, while `append_record` still receives its messages. `session_memory` is the `SessionValue` the program remembers for the agent's session key and is valid only with `session`. Its `name` must be a `str`, its `topics` must be `Topic` values and its `updated_at` must be a `datetime`; otherwise `register` raises `TypeError` naming the field. The SDK copies it at `register`, adds it to every report and replaces it with each session value the Broker sends. `agent.session_memory` returns a copy of the value the agent holds, or `None` while it holds none, and still answers after `close`. To hand a session over, close the agent and pass the returned value as the new agent's `session_memory`, to an agent whose `session` reports the process the value was received for.
+
+The Broker sends a session value after registration and whenever the session key, its name or its topics change. The SDK replaces `agent.session_memory` as it reads each session value, then in a task serialized with the agent's topic calls replaces the topic memory with the value's topics and calls `on_session_value`, then `on_membership` with its topics, which are the agent's membership, in arrival order and off the registration stream's event handling. Both are plain functions run on the event loop, and an exception they raise is logged and ignored; they never run after `close` returns. `join`, `join_if`, `leave` and `leave_joined` work as for any agent, and the Broker answers each change with a new session value; a topic call with an empty name still fails locally, because the agent has no default topic. `agent.report_session(report)` replaces the report while the agent is registered: when its session id or normalized `continued_from` differs from what the stream last carried, the SDK sends a `session_report` carrying the remembered session value, and otherwise sends nothing. It raises `InvalidArgumentError` on a failed check or on a plain agent, and `TypeError` when `report` is not a `SessionReport`; while the agent is not registered, or after `close` has begun, it sends and keeps nothing and raises only a failed check or the `TypeError`; report the change again after the next completion.
+
+`state.session_scan_interval` carries the Broker's `broker.session_scan_interval` for the completion, in seconds. It is set in the same state update that enters `REGISTERED` and is `0.0` before the first completion, outside `REGISTERED`, and against a Broker that sends none. The SDK does not act on it.
+
+The SDK, the Broker and the adapters come from one release. Against a Broker of an earlier release, which ignores the session fields, the agent registers without topics and without an error, and the SDK neither refuses the registration nor joins topics itself. An `invalid_argument` refusal on a session-bound agent's stream puts the agent in `REFUSED` with the Broker's error and registers it again after the registration backoff without waiting for a rename; a `permission_denied` refusal waits for a rename as for any agent.
+
+```python
+import os
+from datetime import UTC, datetime
+
+from peers import Client, Message, Outcome, SessionReport, SessionValue, Topic
+
+PROCESS_STARTED_AT = datetime.now(UTC)
+
+
+def make_session() -> SessionReport:
+    return SessionReport(
+        pid=os.getpid(),
+        started_at=PROCESS_STARTED_AT,
+        session_id="my-session",
+    )
+
+
+async def on_message(message: Message) -> Outcome:
+    return Outcome.ACCEPTED
+
+
+async def main() -> None:
+    remembered: SessionValue | None = None  # from an earlier Agent of this session
+    async with Client(program="mybot") as client:
+        agent = await client.register(
+            name="bot",
+            stable_id="mybot-1",
+            handler=on_message,
+            session=make_session,
+            session_memory=remembered,
+            on_session_value=lambda value: print(value.name, value.topics),
+        )
+        await agent.wait_registered(timeout=30)
+        await agent.join(Topic(name="ops"), timeout=30)
+        remembered = agent.session_memory
+        await agent.close()
+```
+
 ## Testing your program
 
 `peers.testing.FakeBroker` is the public fake of the Broker's local interface. It is an async context manager that serves the local interface on a Unix socket in a temporary directory short enough for a socket path; pass its `socket_path` to `Client`. `next_agent()` returns each registration stream a test starts, on which the test reads the frames the SDK sent and answers with `complete`, `not_registered` and the other events, and a `Handlers` value answers the unary calls a test chooses. It runs in the test's own process, so the account check accepts it, and it is part of the package's unstable API.
 
 To test a program's file transfer, `Handlers` answers `get_file_policy` and `report_file_event`; `default_file_policy()` returns the Broker's defaults, `file_policy_answer(policy)` builds a policy answer, and `route_file_messages(broker, sender_allowed=True)` returns a `send` handler that delivers a file message to the registered agent its address names.
+
+For a session-bound agent, `complete` takes the keyword `session_scan_interval` in seconds: `0.0` leaves the interval out of the completion, and any other value, negative included, is sent as it is. `session_reports` records, in arrival order, each session report a `Registration` or `session_report` frame carried, memory included, and `session_value(value)` sends a `SessionValue` the test supplies. The fake keeps no session entry.
 
 ```python
 from peers import Client, Message, Outcome, Phase
