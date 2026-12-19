@@ -160,9 +160,38 @@ The SDK serializes the Store calls of one agent, so an implementation need not b
 
 The SDK assumes no file layout. `peers chat` keeps its own files, and its layout is not a reference for yours; see [Message agents from a terminal]({{< relref "/docs/guides/chat" >}}).
 
+## Register with the session
+
+An agent whose name and topics follow a Claude Code session sets `AgentOptions.Session`, which makes it a session-bound agent for the life of the `Agent`. The SDK calls `Session` before every registration with a context that ends when the agent closes and sends the `SessionReport` it returns: the process's `PID` and `StartedAt`, the `SessionID`, and, when the session continues an earlier one, `ContinuedFrom`. `Session` may block, and it is the only callback that may; while it runs no `Registration` frame is sent. `Session` must not call `Close` on its own agent, because `Close` waits for a running `Session` call to return. Leave `Topics` empty, because the Broker gives a session-bound agent its topics from its session key. `Register` refuses a `Session` with topics, a `SessionMemory` without `Session`, and a memory whose session id is not 1 to 256 bytes of UTF-8 without control or format characters. A program leaves `DefaultTopics` empty. The SDK keeps no session entry; the Broker decides which session value a session key takes.
+
+`SessionMemory` is the session value your program remembers for the session key, such as the one an earlier `Agent` left behind. `Register` deep-copies it and adds it to every report the SDK sends, and each session value the Broker sends replaces it. `OnSessionValue` receives each value and must not block, and `OnMembership` receives its topics; for a session-bound agent `OnMembership` is called only for session values, not for your own `Join`, `JoinIf`, `Leave` or `LeaveJoined` calls. `Agent.SessionMemory` returns a deep copy of the current value and false while the agent holds none, and it still answers after `Close`. To hand the state to a new `Agent` for the same session key, pass that value as `SessionMemory`.
+
+`ReportSession` reports a changed session while the agent is registered. It sends a `session_report` carrying the memory only when `SessionID` or `ContinuedFrom` differs from what the current stream last carried, and returns an `invalid_argument` error without sending when a check fails, when the report names another process than the agent's, or when the agent is plain. While the agent is not registered it drops the change and returns the checks' result: report it again with `ReportSession` after the next completion.
+
+A session-bound agent calls neither `Store.LoadTopics` nor `Store.SaveTopics`; the store still receives `AppendRecord` for each message sent and accepted. `State.SessionScanInterval` carries the Broker's scan interval while the agent is `Registered` and is zero in the other phases; the SDK does not act on it.
+
+```go
+agent, err := client.Register(peers.AgentOptions{
+	Name:          "bot",
+	StableID:      "mybot-1",
+	Session:       func(ctx context.Context) peers.SessionReport { return currentSession() },
+	SessionMemory: remembered,
+	OnSessionValue: func(v peers.SessionValue) {
+		remembered = &v
+	},
+	OnMembership: func(topics []peers.Topic) {
+		log.Printf("topics: %v", topics)
+	},
+}, handler)
+
+if err := agent.ReportSession(nextSession()); err != nil {
+	log.Print(err)
+}
+```
+
 ## Testing your program
 
-`pkg/peers/peerstest` is the public fake of the Broker's local interface. It answers the calls the SDK makes, lets your test script the registration outcome and the deliveries, and gives helpers for a socket path short enough for a Unix socket. It is a test-only package: any package's test files may import it, and no non-test file may. For file transfer it offers `FilePolicyAnswer` and `DefaultFilePolicy` for `GetFilePolicy`, `FileEventAnswer` for `ReportFileEvent`, and `FileRoute` with `NewFileRoute` to deliver file messages between two agents of one test server.
+`pkg/peers/peerstest` is the public fake of the Broker's local interface. It answers the calls the SDK makes, lets your test script the registration outcome and the deliveries, and gives helpers for a socket path short enough for a Unix socket. It is a test-only package: any package's test files may import it, and no non-test file may. For file transfer it offers `FilePolicyAnswer` and `DefaultFilePolicy` for `GetFilePolicy`, `FileEventAnswer` for `ReportFileEvent`, and `FileRoute` with `NewFileRoute` to deliver file messages between two agents of one test server. For a session-bound agent, `CompleteWithScanInterval` sets the scan interval a `registration_complete` carries, `SendSessionValue` sends a session value the test supplies, and `SessionReports` returns, in arrival order, each session report a `Registration` or `session_report` frame carried, memory included.
 
 ```go
 func TestBot(t *testing.T) {

@@ -160,9 +160,38 @@ type Store interface {
 
 SDK 不假定任何文件布局。`peers chat` 保存自己的文件，它的布局不能当作你的参考；见[在终端里和 Agent 聊天]({{< relref "/docs/guides/chat" >}})。
 
+## 随会话登记
+
+名字和 topic 跟随 Claude Code 会话的 Agent 设置 `AgentOptions.Session` 后，在整个 `Agent` 生命周期内都是绑定会话的 Agent（session-bound agent）。SDK 在每次登记前调用 `Session`，传入一个在 Agent 关闭时结束的 context，并发送它返回的会话报告（session report）：进程的 `PID` 与 `StartedAt`、`SessionID`，以及会话延续自更早会话时的 `ContinuedFrom`。`Session` 可以阻塞，也是唯一允许阻塞的回调；它运行期间不会发送 `Registration` 帧。`Session` 不得对自己的 Agent 调用 `Close`，因为 `Close` 会等待正在运行的 `Session` 调用返回。`Topics` 要留空，因为 Broker 按会话键（session key）为绑定会话的 Agent 提供 topic。`Register` 会拒绝同时设置 topic 的 `Session`、没有 `Session` 的 `SessionMemory`，以及会话 id 不合规的 `SessionMemory`；会话 id 必须是 1 到 256 字节的 UTF-8，不含控制字符与格式字符。程序要把 `DefaultTopics` 留空。SDK 不保存会话条目（session entry）；会话键采用哪个会话值（session value），由 Broker 决定。
+
+`SessionMemory` 是程序为这个会话键保留的会话值，例如上一个 `Agent` 留下的那个。`Register` 会深拷贝它，并把它加入 SDK 发送的每个会话报告；Broker 每发来一个会话值，都会替换它。`OnSessionValue` 接收每个会话值，且不得阻塞；`OnMembership` 接收这个会话值的 topic。对绑定会话的 Agent，`OnMembership` 只在收到会话值时调用，你自己的 `Join`、`JoinIf`、`Leave` 或 `LeaveJoined` 调用不会触发它。`Agent.SessionMemory` 返回当前会话值的深拷贝；Agent 还没有会话值时返回 false；它在 `Close` 之后仍然可以调用。要把状态交给同一会话键的新 `Agent`，把返回的会话值作为 `SessionMemory` 传入。
+
+`ReportSession` 在 Agent 已登记时报告会话变化。只有当 `SessionID` 或 `ContinuedFrom` 与当前流上次携带的值不同，它才发送携带会话值的 `session_report`；检查失败、报告指向的进程与该 Agent 的进程不同，或者 Agent 没有绑定会话时，它返回 `invalid_argument` 错误，不发送任何内容。Agent 尚未登记时，它丢弃传给它的变化，不发送也不保存任何内容，只返回检查结果；请在下一次完成后用 `ReportSession` 再次报告该变化。
+
+绑定会话的 Agent 既不调用 `Store.LoadTopics`，也不调用 `Store.SaveTopics`；Store 仍会为每条发送和接受的消息收到 `AppendRecord`。`State.SessionScanInterval` 在 Agent 处于 `Registered` 时携带 Broker 的扫描间隔，其他阶段为 0；SDK 不对它做任何处理。
+
+```go
+agent, err := client.Register(peers.AgentOptions{
+	Name:          "bot",
+	StableID:      "mybot-1",
+	Session:       func(ctx context.Context) peers.SessionReport { return currentSession() },
+	SessionMemory: remembered,
+	OnSessionValue: func(v peers.SessionValue) {
+		remembered = &v
+	},
+	OnMembership: func(topics []peers.Topic) {
+		log.Printf("topics: %v", topics)
+	},
+}, handler)
+
+if err := agent.ReportSession(nextSession()); err != nil {
+	log.Print(err)
+}
+```
+
 ## 测试你的程序
 
-`pkg/peers/peerstest` 是 Broker 本机接口的公开假实现。它应答 SDK 发出的调用，让你的测试安排登记结果和投递，还提供辅助函数，得到一个足够短的本机 Unix socket 路径。它只供测试使用：任何包的测试文件都可以导入它，非测试文件不得导入。文件传输方面，它为 `GetFilePolicy` 提供 `FilePolicyAnswer` 和 `DefaultFilePolicy`，为 `ReportFileEvent` 提供 `FileEventAnswer`，并用 `FileRoute` 和 `NewFileRoute` 在一个测试服务器的两个 Agent 之间投递文件消息。
+`pkg/peers/peerstest` 是 Broker 本机接口的公开假实现。它应答 SDK 发出的调用，让你的测试安排登记结果和投递，还提供辅助函数，得到一个足够短的本机 Unix socket 路径。它只供测试使用：任何包的测试文件都可以导入它，非测试文件不得导入。文件传输方面，它为 `GetFilePolicy` 提供 `FilePolicyAnswer` 和 `DefaultFilePolicy`，为 `ReportFileEvent` 提供 `FileEventAnswer`，并用 `FileRoute` 和 `NewFileRoute` 在一个测试服务器的两个 Agent 之间投递文件消息。对绑定会话的 Agent，`CompleteWithScanInterval` 设置 `registration_complete` 携带的扫描间隔，`SendSessionValue` 发送测试提供的会话值，`SessionReports` 按到达顺序返回每个 `Registration` 或 `session_report` 帧携带的会话报告，包括其中的会话值。
 
 ```go
 func TestBot(t *testing.T) {

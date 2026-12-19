@@ -58,6 +58,37 @@
 // no result, outcome or membership. A nil Store keeps the agent purely in
 // memory.
 //
+// # Session-bound agents
+//
+// Set AgentOptions.Session to make an agent session-bound for the life of the
+// Agent. The SDK calls Session before every registration with a context that
+// ends when the agent closes, and sends the session report it returns; Session
+// may block, and it is the only callback that may; Session must not call Close
+// on its own agent, because Close waits for a running Session call to return.
+// Leave AgentOptions.Topics empty, because the Broker gives a session-bound
+// agent its topics from its session key; Register refuses Session with
+// non-empty Topics. SessionMemory is the session value the program remembers
+// for that key; Register deep-copies it, every report carries it, and each
+// session value the Broker sends replaces it. OnSessionValue receives each
+// value, and OnMembership receives its topics; for a session-bound agent
+// OnMembership is called only for session values, not for the program's own
+// topic calls. Agent.SessionMemory returns a deep copy of the current value
+// and false while it holds none, and Agent.ReportSession reports a changed
+// session while the agent is registered; a change reported while it is not
+// registered is dropped and must be reported again with ReportSession after
+// the next completion. A session-bound agent calls neither Store.LoadTopics
+// nor Store.SaveTopics; the store still receives AppendRecord for every
+// message sent and accepted.
+// State.SessionScanInterval carries the Broker's scan interval while the agent
+// is Registered and is zero in every other phase.
+//
+// # Testing
+//
+// pkg/peers/peerstest is a fake Broker for tests. For a session-bound agent,
+// its AgentConn.CompleteWithScanInterval sets a completion's scan interval,
+// SendSessionValue sends a session value and SessionReports returns the session
+// reports a stream carried.
+//
 // # Identity
 //
 // The Broker derives an agent's identity from the caller's account and the
