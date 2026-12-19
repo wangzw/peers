@@ -964,6 +964,18 @@ func assertStreamEnds(t *testing.T, stream localpb.Local_TransferClient, code lo
 	}
 }
 
+// waitForEntryExpiryTimer waits until the copy has armed its expiry timer at
+// key's entry deadline, so advancing the fake clock cannot run between
+// armExpiry's Now read and its AfterFunc call.
+func waitForEntryExpiryTimer(t *testing.T, tb *testBroker, key offerKey) {
+	t.Helper()
+	deadline, ok := tb.b.offers.deadlineOf(key)
+	if !ok {
+		t.Fatalf("entry %+v has no deadline", key)
+	}
+	tb.clock.WaitTimerAt(t, deadline)
+}
+
 // openLocalSplice opens both streams of an accepted local offer and reads each
 // side's TransferOpened.
 func openLocalSplice(t *testing.T, tb *testBroker, offerID string) (*testAdapter, *testAdapter, localpb.Local_TransferClient, localpb.Local_TransferClient) {
@@ -1101,8 +1113,10 @@ func TestFileSpliceEntryEndsTransfer(t *testing.T) {
 	t.Run("expiry", func(t *testing.T) {
 		tb := newTransferBroker(t)
 		tb.cfg.setValue("files.resume_window", config.Value{Kind: config.KindDuration, Duration: time.Minute})
-		_, _, aStream, bStream := openLocalSplice(t, tb, transferTestOffer)
+		a, _, aStream, bStream := openLocalSplice(t, tb, transferTestOffer)
 		// The deadline's timer ends the streams; no record or lookup triggers it.
+		outKey := offerKey{side: localOfferSide, sender: string(a.id), offerID: transferTestOffer, dir: outgoing}
+		waitForEntryExpiryTimer(t, tb, outKey)
 		tb.clock.Advance(61 * time.Second)
 		assertStreamsEndGRPC(t, aStream, bStream, codes.DeadlineExceeded)
 	})
@@ -1732,10 +1746,12 @@ func pollRecord(next <-chan receivedRecord) (receivedRecord, bool) {
 func TestFileSpliceStartAfterAcceptCompletes(t *testing.T) {
 	tb := newTransferBroker(t)
 	tb.cfg.setValue("files.bandwidth", config.Value{Kind: config.KindInt, Int: 32 * 1024})
-	_, _, aStream, bStream := openLocalSpliceSize(t, tb, transferTestOffer, 2<<20)
+	a, _, aStream, bStream := openLocalSpliceSize(t, tb, transferTestOffer, 2<<20)
 
 	// The first record reaches the Broker 40 seconds after the accept; the resume
 	// window still covers the entry, so it is accepted.
+	outKey := offerKey{side: localOfferSide, sender: string(a.id), offerID: transferTestOffer, dir: outgoing}
+	waitForEntryExpiryTimer(t, tb, outKey)
 	tb.clock.Advance(40 * time.Second)
 	if err := aStream.Send(transferRecord([]byte("start"))); err != nil {
 		t.Fatalf("send the start record: %v", err)
@@ -2186,5 +2202,132 @@ func TestFileSpliceOpenedStreamCanceledWithoutPartner(t *testing.T) {
 			t.Fatal("the canceled stream stayed in the joined registry")
 		}
 		time.Sleep(time.Millisecond)
+	}
+}
+
+// heldExpiryClock holds the registration of the timer for the entry deadline
+// until the test either waits for the timer or advances the clock. Advancing
+// first reproduces the window between armExpiry's Now read and its AfterFunc
+// call deterministically; waiting lets armExpiry register the timer before the
+// advance. A registration is identified by the deadline it schedules, so it
+// does not depend on how many times the clock is read.
+type heldExpiryClock struct {
+	*fakeClock
+
+	deadline    time.Time
+	atExpiryNow chan struct{}
+	atOnce      sync.Once
+
+	advanced    chan struct{}
+	advanceOnce sync.Once
+	released    chan struct{}
+	releaseOnce sync.Once
+}
+
+func newHeldExpiryClock(base *fakeClock, deadline time.Time) *heldExpiryClock {
+	return &heldExpiryClock{
+		fakeClock:   base,
+		deadline:    deadline,
+		atExpiryNow: make(chan struct{}),
+		advanced:    make(chan struct{}),
+		released:    make(chan struct{}),
+	}
+}
+
+func (c *heldExpiryClock) AfterFunc(d time.Duration, f func()) Timer {
+	if c.fakeClock.Now().Add(d).Equal(c.deadline) {
+		c.atOnce.Do(func() { close(c.atExpiryNow) })
+		select {
+		case <-c.advanced:
+		case <-c.released:
+		}
+	}
+	return c.fakeClock.AfterFunc(d, f)
+}
+
+func (c *heldExpiryClock) Advance(d time.Duration) {
+	c.advanceOnce.Do(func() { close(c.advanced) })
+	c.fakeClock.Advance(d)
+}
+
+// WaitTimerAt releases the held registration and waits for the timer at.
+func (c *heldExpiryClock) WaitTimerAt(t testing.TB, at time.Time) {
+	t.Helper()
+	c.releaseOnce.Do(func() { close(c.released) })
+	c.fakeClock.WaitTimerAt(t, at)
+}
+
+// TestFileCopyExpiryWaitsForArmedTimer checks that the copy's expiry timer is
+// armed before the fake clock advances past the deadline. Advancing between
+// armExpiry's Now read and its AfterFunc call arms the timer from the advanced
+// clock, past the deadline, so the copy never ends.
+func TestFileCopyExpiryWaitsForArmedTimer(t *testing.T) {
+	start := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
+	base := newFakeClock(start)
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	table := newOfferTable(
+		base.Now,
+		func() time.Duration { return time.Minute },
+		func() time.Duration { return 30 * time.Minute },
+		logger,
+		func(offerSide) string { return "direct" },
+	)
+	const offerID = "11111111-2222-4333-8444-555555555555"
+	entry := offerEntry{
+		key:            offerKey{side: localOfferSide, sender: "alice", offerID: offerID, dir: outgoing},
+		local:          "alice",
+		localAddress:   "alice [aaaaaa]@" + testFingerprint,
+		accountKey:     1,
+		other:          "bob [bbbbbb]@" + testFingerprint,
+		delivery:       "channel",
+		size:           1,
+		state:          offerStateAccepted,
+		offeredAt:      start,
+		acceptedAt:     start,
+		lastToReceiver: start,
+		offersUntil:    start.Add(time.Hour),
+	}
+	if err := table.admit(entry, start); err != nil {
+		t.Fatalf("admit: %v", err)
+	}
+	table.mu.Lock()
+	end := table.entries[entry.key].end
+	table.mu.Unlock()
+	deadline, ok := table.deadlineOf(entry.key)
+	if !ok {
+		t.Fatal("the entry has no deadline")
+	}
+	clock := newHeldExpiryClock(base, deadline)
+
+	src := &blockingSource{stop: make(chan struct{})}
+	copy := newFileCopy(clock, table, func() { close(src.stop) })
+	copy.ends = []*transferEnd{end}
+	copy.expiryKeys = []offerKey{entry.key}
+	done := make(chan error, 1)
+	go func() {
+		done <- copy.run([]fileDirection{{
+			src:            src,
+			dst:            &recordingSink{},
+			towardReceiver: true,
+			key:            entry.key,
+			end:            end,
+		}})
+	}()
+
+	select {
+	case <-clock.atExpiryNow:
+	case <-time.After(eventTimeout):
+		t.Fatal("armExpiry did not register the expiry timer")
+	}
+	clock.WaitTimerAt(t, deadline)
+	clock.Advance(deadline.Sub(start) + time.Second)
+
+	select {
+	case err := <-done:
+		if code := status.Code(err); code != codes.DeadlineExceeded {
+			t.Fatalf("end code = %v, want DeadlineExceeded (err %v)", code, err)
+		}
+	case <-time.After(eventTimeout):
+		t.Fatal("the copy did not end by its deadline")
 	}
 }

@@ -289,6 +289,7 @@ type fakeClock struct {
 	seq     int
 	created int
 	timers  []*fakeTimer
+	changed chan struct{}
 }
 
 type fakeTimer struct {
@@ -300,7 +301,9 @@ type fakeTimer struct {
 	fired   bool
 }
 
-func newFakeClock(now time.Time) *fakeClock { return &fakeClock{now: now} }
+func newFakeClock(now time.Time) *fakeClock {
+	return &fakeClock{now: now, changed: make(chan struct{})}
+}
 
 func (c *fakeClock) Now() time.Time {
 	c.mu.Lock()
@@ -315,6 +318,7 @@ func (c *fakeClock) AfterFunc(d time.Duration, f func()) Timer {
 	c.seq++
 	c.created++
 	c.timers = append(c.timers, t)
+	c.notifyLocked()
 	return t
 }
 
@@ -341,12 +345,52 @@ func (c *fakeClock) pendingTimers() int {
 func (c *fakeClock) pendingTimerAt(at time.Time) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.pendingTimerAtLocked(at)
+}
+
+func (c *fakeClock) pendingTimerAtLocked(at time.Time) bool {
 	for _, t := range c.timers {
 		if !t.stopped && !t.fired && t.at.Equal(at) {
 			return true
 		}
 	}
 	return false
+}
+
+// WaitTimerAt blocks until a timer that has not fired or been stopped is
+// registered for at, failing the test once eventTimeout passes.
+func (c *fakeClock) WaitTimerAt(t testing.TB, at time.Time) {
+	t.Helper()
+	deadline := time.Now().Add(eventTimeout)
+	for {
+		c.mu.Lock()
+		found := c.pendingTimerAtLocked(at)
+		changed := c.changed
+		if changed == nil {
+			changed = make(chan struct{})
+			c.changed = changed
+		}
+		c.mu.Unlock()
+		if found {
+			return
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			t.Fatalf("timed out waiting for a timer at %v", at)
+		}
+		select {
+		case <-changed:
+		case <-time.After(remaining):
+		}
+	}
+}
+
+// notifyLocked wakes every waiter. The caller must hold c.mu.
+func (c *fakeClock) notifyLocked() {
+	if c.changed != nil {
+		close(c.changed)
+	}
+	c.changed = make(chan struct{})
 }
 
 // createdTimersAt reports how many timers the fake clock has created for at,
@@ -371,6 +415,7 @@ func (t *fakeTimer) Stop() bool {
 		return false
 	}
 	t.stopped = true
+	c.notifyLocked()
 	return true
 }
 
@@ -394,6 +439,7 @@ func (c *fakeClock) Advance(d time.Duration) {
 		due = append(due, t)
 	}
 	c.timers = keep
+	c.notifyLocked()
 	c.mu.Unlock()
 
 	sort.SliceStable(due, func(i, j int) bool {
@@ -404,6 +450,32 @@ func (c *fakeClock) Advance(d time.Duration) {
 	})
 	for _, t := range due {
 		t.f()
+	}
+}
+
+// TestFakeClockWaitTimerAt checks that WaitTimerAt waits for a pending timer at
+// the requested deadline and ignores one at another deadline.
+func TestFakeClockWaitTimerAt(t *testing.T) {
+	start := time.Unix(0, 0)
+	clock := newFakeClock(start)
+	clock.AfterFunc(time.Second, func() {})
+
+	done := make(chan struct{})
+	go func() {
+		clock.WaitTimerAt(t, start.Add(2*time.Second))
+		close(done)
+	}()
+	select {
+	case <-done:
+		t.Fatal("WaitTimerAt returned before a timer at the requested deadline was registered")
+	case <-time.After(20 * time.Millisecond):
+	}
+
+	clock.AfterFunc(2*time.Second, func() {})
+	select {
+	case <-done:
+	case <-time.After(eventTimeout):
+		t.Fatal("WaitTimerAt did not return once the timer was registered")
 	}
 }
 
