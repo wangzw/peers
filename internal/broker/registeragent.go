@@ -219,11 +219,12 @@ func (b *Broker) queueRegistrationCompleteLocked(c *adapterReg, a *agent) {
 	c.out.push(&localpb.AgentDown{
 		Event: &localpb.AgentDown_RegistrationComplete{
 			RegistrationComplete: &localpb.RegistrationComplete{
-				AgentId:            string(a.id),
-				AgentAddress:       b.addressOf(a),
-				AutoJoin:           b.autoJoinLocked(),
-				AgentUniqueAddress: b.uniqueAddressOf(a),
-				AgentSenderField:   b.senderFieldOf(a),
+				AgentId:             string(a.id),
+				AgentAddress:        b.addressOf(a),
+				AutoJoin:            b.autoJoinLocked(),
+				AgentUniqueAddress:  b.uniqueAddressOf(a),
+				AgentSenderField:    b.senderFieldOf(a),
+				SessionScanInterval: b.sessionScanIntervalLocked(),
 			},
 		},
 	})

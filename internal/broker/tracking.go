@@ -98,3 +98,25 @@ func (b *Broker) pushAgentChangedLocked(a *agent) {
 		r.out.push(down)
 	}
 }
+
+// pushSessionValueLocked queues v as a session_value event on every open
+// registration of a. Callers must hold Broker.mu.
+func (b *Broker) pushSessionValueLocked(a *agent, v *localpb.SessionValue) {
+	if a == nil || v == nil {
+		return
+	}
+	for _, r := range a.regs {
+		b.queueSessionValueLocked(r, v)
+	}
+}
+
+// queueSessionValueLocked queues v as a session_value event on r. Callers must
+// hold Broker.mu.
+func (b *Broker) queueSessionValueLocked(r *adapterReg, v *localpb.SessionValue) {
+	if r == nil || v == nil {
+		return
+	}
+	r.out.push(&localpb.AgentDown{
+		Event: &localpb.AgentDown_SessionValue{SessionValue: v},
+	})
+}

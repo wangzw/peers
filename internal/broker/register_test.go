@@ -2,10 +2,12 @@ package broker
 
 import (
 	"context"
+	"fmt"
+	"testing"
+
 	"github.com/wangzw/peers/pkg/peers/localpb"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"testing"
 )
 
 const wantRegisterRefusalText = "This MCP server runs an older peers than the Broker. Add --agent-type claude-code to the peer MCP server's registration (claude mcp add) and reconnect it with /mcp, or restart the Broker if it is the one running the older peers."
@@ -171,5 +173,97 @@ func TestRegisterAgentQueueKeepsOtherEvents(t *testing.T) {
 	}})
 	if n := agentDownQueueLen(q); n != 3 {
 		t.Fatalf("queued events after a not_registered = %d, want 3", n)
+	}
+}
+
+func sessionValueDown(sessionID, name string, updatedAtMs int64) *localpb.AgentDown {
+	return &localpb.AgentDown{
+		Event: &localpb.AgentDown_SessionValue{
+			SessionValue: &localpb.SessionValue{
+				SessionId:   sessionID,
+				Name:        name,
+				UpdatedAtMs: updatedAtMs,
+			},
+		},
+	}
+}
+
+func agentDownQueueSessionValues(q *agentDownQueue) []*localpb.SessionValue {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	var out []*localpb.SessionValue
+	for _, item := range q.items {
+		if value := item.GetSessionValue(); value != nil {
+			out = append(out, value)
+		}
+	}
+	return out
+}
+
+// TestRegisterAgentQueueCoalescesSessionValues checks that consecutive unsent
+// session_value events merge to the latest and never merge across other events.
+func TestRegisterAgentQueueCoalescesSessionValues(t *testing.T) {
+	q := newAgentDownQueue()
+	id := string(testAgentID("aaaaaa3"))
+
+	q.push(sessionValueDown("S1", "one", 1000))
+	q.push(sessionValueDown("S2", "two", 2000))
+	if n := agentDownQueueLen(q); n != 1 {
+		t.Fatalf("queued events after two session values = %d, want 1", n)
+	}
+	if values := agentDownQueueSessionValues(q); len(values) != 1 || values[0].GetSessionId() != "S2" || values[0].GetName() != "two" {
+		t.Fatalf("queued session values = %v, want only the latest", values)
+	}
+
+	q.push(agentChangedDown(id, "renamed@hostA"))
+	q.push(sessionValueDown("S3", "three", 3000))
+	q.push(sessionValueDown("S4", "four", 4000))
+	if n := agentDownQueueLen(q); n != 3 {
+		t.Fatalf("queued events after a pair of values behind agent_changed = %d, want 3", n)
+	}
+	values := agentDownQueueSessionValues(q)
+	if len(values) != 2 || values[0].GetName() != "two" || values[1].GetName() != "four" {
+		t.Fatalf("queued session values = %v, want two and four kept apart", values)
+	}
+
+	q.push(&localpb.AgentDown{Event: &localpb.AgentDown_NotRegistered{
+		NotRegistered: &localpb.RegistrationProblem{},
+	}})
+	q.push(sessionValueDown("S5", "five", 5000))
+	q.push(sessionValueDown("S6", "six", 6000))
+	if n := agentDownQueueLen(q); n != 5 {
+		t.Fatalf("queued events after values behind not_registered = %d, want 5", n)
+	}
+	values = agentDownQueueSessionValues(q)
+	if len(values) != 3 || values[2].GetName() != "six" {
+		t.Fatalf("queued session values = %v, want six after not_registered", values)
+	}
+}
+
+// TestRegisterAgentQueueSessionValuesCountTowardBacklog checks that
+// session_value events count toward the 64-event backlog and merge only when
+// consecutive.
+func TestRegisterAgentQueueSessionValuesCountTowardBacklog(t *testing.T) {
+	q := newAgentDownQueue()
+	for i := 0; i < registrationEventLimit/2; i++ {
+		if !q.push(&localpb.AgentDown{Event: &localpb.AgentDown_NotRegistered{
+			NotRegistered: &localpb.RegistrationProblem{},
+		}}) {
+			t.Fatalf("push %d was rejected before the limit", i)
+		}
+		if !q.push(sessionValueDown("S", fmt.Sprintf("value-%d", i), int64(i))) {
+			t.Fatalf("session_value push %d was rejected before the limit", i)
+		}
+	}
+	if n := agentDownQueueLen(q); n != registrationEventLimit {
+		t.Fatalf("queued events = %d, want %d", n, registrationEventLimit)
+	}
+	if q.push(&localpb.AgentDown{Event: &localpb.AgentDown_NotRegistered{
+		NotRegistered: &localpb.RegistrationProblem{},
+	}}) {
+		t.Fatal("a push past the event limit was accepted")
+	}
+	if !q.overflowInfo() {
+		t.Fatal("the queue did not overflow past the event limit")
 	}
 }

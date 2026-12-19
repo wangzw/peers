@@ -2015,6 +2015,55 @@ func TestRegisterAgentRefusesSymlinkedInboxSocket(t *testing.T) {
 		localpb.ErrorCode_ERROR_CODE_PERMISSION_DENIED, "the inbox socket does not belong to this account")
 }
 
+// TestRegistrationCompleteCarriesSessionScanInterval checks that
+// registration_complete carries the configured scan interval for each
+// registration and that a change applies only to later completions.
+func TestRegistrationCompleteCarriesSessionScanInterval(t *testing.T) {
+	tb := newTestBroker(t)
+
+	first := startAgentRegistration(t, tb.client, &localpb.Registration{Name: "bot", StableId: "scan-1"})
+	if got := first.complete(eventTimeout).GetSessionScanInterval(); got == nil || got.AsDuration() != 30*time.Second {
+		t.Fatalf("session_scan_interval = %v, want 30s", got)
+	}
+
+	tb.cfg.setValue("broker.session_scan_interval", config.Value{Kind: config.KindDuration, Duration: 5 * time.Second})
+
+	second := startAgentRegistration(t, tb.client, &localpb.Registration{Name: "bot", StableId: "scan-1"})
+	if got := second.complete(eventTimeout).GetSessionScanInterval(); got == nil || got.AsDuration() != 5*time.Second {
+		t.Fatalf("later registration's session_scan_interval = %v, want 5s", got)
+	}
+	third := startAgentRegistration(t, tb.client, &localpb.Registration{Name: "other", StableId: "scan-2"})
+	if got := third.complete(eventTimeout).GetSessionScanInterval(); got == nil || got.AsDuration() != 5*time.Second {
+		t.Fatalf("new agent's session_scan_interval = %v, want 5s", got)
+	}
+	first.expectNoEvent(150 * time.Millisecond)
+}
+
+// TestRegistrationCompleteSessionScanIntervalReadError checks that a failed
+// config read leaves the interval absent and logs a Warn.
+func TestRegistrationCompleteSessionScanIntervalReadError(t *testing.T) {
+	tb := newTestBroker(t)
+	tb.cfg.getErrs["broker.session_scan_interval"] = errors.New("boom")
+
+	as := startAgentRegistration(t, tb.client, &localpb.Registration{Name: "bot", StableId: "scan-error"})
+	if got := as.complete(eventTimeout).GetSessionScanInterval(); got != nil {
+		t.Fatalf("session_scan_interval = %v on a config read error, want absent", got)
+	}
+
+	var warning map[string]any
+	for _, rec := range tb.logLines(t) {
+		if rec["event"] == EvAgentRegistered && rec["level"] == "WARN" && rec["key"] == "broker.session_scan_interval" {
+			warning = rec
+		}
+	}
+	if warning == nil {
+		t.Fatal("no WARN agent_registered record for broker.session_scan_interval")
+	}
+	if got := warning["error"]; got == nil || !strings.Contains(fmt.Sprint(got), "boom") {
+		t.Fatalf("warn error = %v, want the Get error", got)
+	}
+}
+
 // TestRegisterAgentAutoJoinFromConfig checks that topics.auto_join sets the
 // registration_complete auto-join value of an adapter registration.
 func TestRegisterAgentAutoJoinFromConfig(t *testing.T) {
