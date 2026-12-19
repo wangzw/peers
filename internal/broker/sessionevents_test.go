@@ -545,6 +545,89 @@ func TestSessionKeyChangeKeepsSharedTopic(t *testing.T) {
 	})
 }
 
+// TestSessionKeyChangeReturnToHeldKeyAfterLeavingTopic checks REQ-topics-044
+// after a session leaves a topic under a later key: returning to its held key
+// joins only the topic that key holds and the current key lacks, and neither
+// removes nor adds the topic both keys hold.
+func TestSessionKeyChangeReturnToHeldKeyAfterLeavingTopic(t *testing.T) {
+	tb := newTestBroker(t)
+	a := registerSessionTestAdapter(t, tb, "worker")
+	base := tb.clock.Now()
+	heldKey := testSessionKey(10, 100, "held")
+	installLiveSession(t, tb, a, heldKey, []sessionTopic{{name: "t1"}, {name: "t3"}}, base.Add(-2*time.Hour))
+
+	tb.b.mu.Lock()
+	b := tb.b
+	b.sessions.endLocked(a.session, b.entryTopicsLocked(a.session), base.Add(-time.Hour))
+	setAgentSessionTopicsLocked(t, tb, a, []sessionTopic{{name: "t3"}})
+	b.sessions.newLiveLocked(a.caller.UID, testSessionKey(10, 100, "current"), a, []sessionTopic{{name: "t3"}}, base.Add(-time.Hour))
+	tb.b.mu.Unlock()
+	tb.topics.ResetCalls()
+
+	runSessionKeyChange(t, tb, a, sessionKeyInputs{key: heldKey}, base)
+
+	calls := tb.topics.JoinLeaveCalls()
+	if len(calls) != 1 || calls[0].Method != "join" || calls[0].Name != "t1" {
+		t.Fatalf("topic calls during the return = %+v, want only join t1", calls)
+	}
+	for _, call := range calls {
+		if call.Name == "t3" {
+			t.Fatalf("the shared topic t3 was %sed during the return", call.Method)
+		}
+	}
+	assertMembership(t, tb, a, "t1", "t3")
+	if a.session == nil || a.session.key != heldKey {
+		t.Fatalf("agent session = %+v, want revived held key %+v", a.session, heldKey)
+	}
+}
+
+// TestSessionKeyChangeInProcessResumeOfEndedSession checks REQ-topics-038: a
+// session-bound agent that changes its session id in process to the session id
+// of another process's ended entry is in the ended entry's topics, and a topic
+// both keys hold is neither left nor joined.
+func TestSessionKeyChangeInProcessResumeOfEndedSession(t *testing.T) {
+	tb := newTestBroker(t)
+	base := tb.clock.Now()
+	a, _ := registerSessionAgent(t, tb, nil, "worker", "resume-038", testSessionReport(10, 100, "SA"))
+	sessionJoinTopic(t, tb, nil, a, "t2")
+	sessionJoinTopic(t, tb, nil, a, "t3")
+	tb.b.mu.Lock()
+	uid := tb.b.agents[a.id].caller.UID
+	tb.b.mu.Unlock()
+	addEndedSessionSource(t, tb, uid, testSessionKey(20, 200, "SX"), []sessionTopic{
+		{name: "t1"},
+		{name: "t3"},
+	}, base.Add(-time.Hour), base.Add(-time.Minute))
+	tb.topics.ResetCalls()
+
+	a.sendSessionReport(testSessionReport(10, 100, "SX"))
+	value := a.nextSessionValue(eventTimeout)
+	if got := value.GetSessionId(); got != "SX" {
+		t.Fatalf("session value session id = %q, want SX", got)
+	}
+	topics := sessionValueTopics(value)
+	if len(topics) != 2 || topics["t1"] == nil || topics["t3"] == nil || topics["t2"] != nil {
+		t.Fatalf("session value topics = %v, want t1 and t3", value.GetTopics())
+	}
+	calls := tb.topics.JoinLeaveCalls()
+	if len(calls) != 2 || calls[0].Method != "leave" || calls[0].Name != "t2" ||
+		calls[1].Method != "join" || calls[1].Name != "t1" {
+		t.Fatalf("topic calls during the key change = %+v, want only leave t2 and join t1", calls)
+	}
+	for _, call := range calls {
+		if call.Name == "t3" {
+			t.Fatalf("the shared topic t3 was %sed during the key change", call.Method)
+		}
+	}
+	tb.b.mu.Lock()
+	ag := tb.b.agents[a.id]
+	tb.b.mu.Unlock()
+	assertMembership(t, tb, ag, "t1", "t3")
+	if ag.session == nil || ag.session.key != testSessionKey(10, 100, "SX") {
+		t.Fatalf("agent session = %+v, want the new key with session id SX", ag.session)
+	}
+}
+
 // TestSessionKeyChangeBackToEvictedHeldKey checks that returning to a key whose
 // ended entry was evicted while the old key ended does not revive an unindexed
 // entry: the live entry stays indexed, its value is copied from the ended old
