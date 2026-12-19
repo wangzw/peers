@@ -29,6 +29,8 @@ broker:
   offline: false
   # Whether this Broker is public.
   public: false
+  # How often the MCP adapter of the Claude Code agent type rereads its own session registry record and reports a change of name, status or session id, catching a lost notification; valid from 5s to 1h.
+  session_scan_interval: 30s
 
 pairing:
   # Unmatched pairing requests allowed per source per minute; each relay is limited to 4 times this and all sources together to 10 times this, and static-key matches count only through a relay.

@@ -79,6 +79,7 @@ An embedded Broker reads its entries only from `P/relays.yaml`; `--relay` option
 | `broker.local_socket_mode` | string | `0666` | The file mode of the system Broker's local socket, written as 3 or 4 octal digits. A user Broker always uses `0600`. | Yes |
 | `broker.offline` | boolean | `false` | Whether this Broker refuses messages from other hosts. Links and the directory keep working, and a change applies while the Broker runs. | Yes |
 | `broker.max_agents_per_account` | integer | `256` | The number of agents one account may hold on this Broker at one time. A registration that would create a further agent fails, stating the limit; a registration that joins an agent the account already holds does not count. A change applies to agents created afterwards and ends no registration. | Yes |
+| `broker.session_scan_interval` | duration | `30s` | How often the MCP adapter of the Claude Code agent type rereads its own session registry record and reports a change of its name, status or session id. Valid from `5s` to `1h`. Applies to registrations completed after the value is set. | Yes |
 | `pairing.static_key` | secret string | empty | A pre-provisioned static pairing key, 16 to 128 characters. The key is active as soon as it is set. Generate one with `openssl rand -hex 32`, which produces 64 hexadecimal characters. | No, file only |
 | `pairing.max_failures` | integer | `5` | Failed verifications allowed before a one-time pairing key is discarded. | Yes |
 | `pairing.max_attempts_per_minute` | integer | `10` | Unmatched pairing requests allowed per source per minute, where a source is one IPv4 address, one IPv6 /64 or, for a request that arrives through a relay, the relay together with the dialer tag the relay gives the dialing relay user. All requests through one relay are limited to 4 times this and all sources together to 10 times this, both fixed factors. Requests matched by the static key do not count, except when they arrive through a relay. | Yes |
@@ -139,6 +140,7 @@ An embedded Broker, the Broker inside a `peers mcp --embedded-broker` process (s
 - `broker.local_socket_group` must name a group that exists; startup fails when it does not, even with `--allow-degraded`.
 - `broker.local_socket_mode` accepts 3 or 4 octal digits, up to `0777`.
 - `broker.max_agents_per_account` accepts 1 to 16384.
+- `broker.session_scan_interval` accepts `5s` to `1h`.
 - `pairing.static_key` accepts 16 to 128 characters; an empty value means no static key.
 - `update.check_interval` must be at least `1h`.
 

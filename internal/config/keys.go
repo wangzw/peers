@@ -38,6 +38,7 @@ type keySpec struct {
 	MaxInt   int64
 	HasMax   bool
 	MinDur   time.Duration
+	MaxDur   time.Duration
 	Validate func(Value) error
 }
 
@@ -307,6 +308,11 @@ var keyTable = map[string]*keySpec{
 		Doc:      "Agents one account may hold on this Broker at once; a change applies to agents created afterwards.",
 		Validate: intBetween(1, 16384),
 	},
+	"broker.session_scan_interval": {
+		Name: "broker.session_scan_interval", Kind: keyDuration,
+		Default: durationValue(30 * time.Second), MinDur: 5 * time.Second, MaxDur: time.Hour,
+		Doc: "How often the MCP adapter of the Claude Code agent type rereads its own session registry record and reports a change of name, status or session id, catching a lost notification; valid from 5s to 1h.",
+	},
 	"pairing.static_key": {
 		Name: "pairing.static_key", Kind: keySecret, Secret: true, Default: secretValue(""),
 		Doc: "Static pairing key of 16 to 128 characters; a non-empty value takes effect.",
@@ -573,8 +579,13 @@ func validateValue(spec *keySpec, v Value) error {
 			}
 		}
 	}
-	if spec.Kind == keyDuration && spec.MinDur != 0 && v.Duration < spec.MinDur {
-		return fmt.Errorf("must be at least %s", spec.MinDur)
+	if spec.Kind == keyDuration {
+		if spec.MinDur != 0 && v.Duration < spec.MinDur {
+			return fmt.Errorf("must be at least %s", spec.MinDur)
+		}
+		if spec.MaxDur != 0 && v.Duration > spec.MaxDur {
+			return fmt.Errorf("must be at most %s", spec.MaxDur)
+		}
 	}
 	return nil
 }

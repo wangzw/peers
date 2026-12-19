@@ -19,7 +19,7 @@ import (
 // TestKeyTableCompleteAndDefaults checks that every key's type and default
 // match the table and that no entry is missing.
 func TestKeyTableCompleteAndDefaults(t *testing.T) {
-	if got, want := len(keyTable), 47; got != want {
+	if got, want := len(keyTable), 48; got != want {
 		t.Fatalf("key table has %d keys, want %d", got, want)
 	}
 	type expectation struct {
@@ -37,6 +37,7 @@ func TestKeyTableCompleteAndDefaults(t *testing.T) {
 		"broker.local_socket_group":          {keyString, stringValue("")},
 		"broker.local_socket_mode":           {keyString, stringValue("0666")},
 		"broker.max_agents_per_account":      {keyInt, intValue(256)},
+		"broker.session_scan_interval":       {keyDuration, durationValue(30 * time.Second)},
 		"pairing.static_key":                 {keySecret, secretValue("")},
 		"pairing.max_failures":               {keyInt, intValue(5)},
 		"pairing.max_attempts_per_minute":    {keyInt, intValue(10)},
@@ -234,6 +235,12 @@ func TestValidateValueBoundaries(t *testing.T) {
 		{"broker.max_agents_per_account", intValue(0), false},
 		{"broker.max_agents_per_account", intValue(-1), false},
 		{"broker.max_agents_per_account", intValue(16385), false},
+		{"broker.session_scan_interval", durationValue(5 * time.Second), true},
+		{"broker.session_scan_interval", durationValue(time.Hour), true},
+		{"broker.session_scan_interval", durationValue(4 * time.Second), false},
+		{"broker.session_scan_interval", durationValue(2 * time.Hour), false},
+		{"broker.session_scan_interval", durationValue(0), false},
+		{"broker.session_scan_interval", durationValue(-time.Second), false},
 		{"pairing.max_failures", intValue(0), false},
 		{"pairing.max_failures", intValue(1), true},
 		{"send.link_retries", intValue(0), true},
@@ -555,6 +562,130 @@ func TestValidateValueEnforcesDurationFloor(t *testing.T) {
 	if err := validateValue(spec, durationValue(2*time.Minute)); err != nil {
 		t.Fatalf("validateValue(2m) = %v, want nil above the minimum", err)
 	}
+}
+
+// TestValidateValueEnforcesDurationCeiling checks that validateValue enforces a
+// spec's duration ceiling.
+func TestValidateValueEnforcesDurationCeiling(t *testing.T) {
+	spec := &keySpec{Name: "synthetic.duration", Kind: keyDuration, MaxDur: time.Minute}
+	if err := validateValue(spec, durationValue(2*time.Minute)); err == nil || err.Error() != "must be at most 1m0s" {
+		t.Fatalf("validateValue(2m) = %v, want the maximum error", err)
+	}
+	if err := validateValue(spec, durationValue(30*time.Second)); err != nil {
+		t.Fatalf("validateValue(30s) = %v, want nil below the maximum", err)
+	}
+}
+
+// TestSessionScanIntervalKey covers the key's kind, default and range, the
+// error texts at both bounds, and Load and Set refusing out-of-range values.
+func TestSessionScanIntervalKey(t *testing.T) {
+	const key = "broker.session_scan_interval"
+	spec, ok := lookupKey(key)
+	if !ok {
+		t.Fatalf("%s is missing from the key table", key)
+	}
+	if spec.Kind != keyDuration {
+		t.Fatalf("kind = %v, want keyDuration", spec.Kind)
+	}
+	if !valueEqual(spec.Default, durationValue(30*time.Second)) {
+		t.Fatalf("default = %+v, want 30s", spec.Default)
+	}
+	for _, tc := range []struct {
+		value Value
+		ok    bool
+		text  string
+	}{
+		{durationValue(5 * time.Second), true, ""},
+		{durationValue(time.Hour), true, ""},
+		{durationValue(4 * time.Second), false, "must be at least 5s"},
+		{durationValue(2 * time.Hour), false, "must be at most 1h0m0s"},
+		{durationValue(0), false, "must be at least 5s"},
+		{durationValue(-time.Second), false, "must be at least 5s"},
+	} {
+		err := validateValue(spec, tc.value)
+		if tc.ok {
+			if err != nil {
+				t.Errorf("%s=%s: unexpected error %v", key, tc.value.Duration, err)
+			}
+			continue
+		}
+		if err == nil {
+			t.Errorf("%s=%s: expected an error", key, tc.value.Duration)
+			continue
+		}
+		if err.Error() != tc.text {
+			t.Errorf("%s=%s: error = %q, want %q", key, tc.value.Duration, err, tc.text)
+		}
+	}
+
+	t.Run("Set refuses out-of-range values and keeps the old value", func(t *testing.T) {
+		c, path := newValueCore(t, "", "")
+		installCoreForTest(t, c)
+		if _, err := Set(Actor{}, key, durationValue(45*time.Second)); err != nil {
+			t.Fatalf("Set(%s=45s): %v", key, err)
+		}
+		for _, tc := range []struct {
+			bad  time.Duration
+			want string
+		}{
+			{4 * time.Second, "must be at least 5s"},
+			{2 * time.Hour, "must be at most 1h0m0s"},
+		} {
+			bad := tc.bad
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("reading %s: %v", path, err)
+			}
+			_, err = Set(Actor{}, key, durationValue(bad))
+			if !errors.Is(err, ErrInvalidValue) {
+				t.Errorf("Set(%s=%s) error = %v, want ErrInvalidValue", key, bad, err)
+			}
+			if err != nil && !strings.Contains(err.Error(), key) {
+				t.Errorf("Set(%s=%s) error = %v, want it to name %s", key, bad, err, key)
+			}
+			if err != nil && !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("Set(%s=%s) error = %v, want it to contain %q", key, bad, err, tc.want)
+			}
+			after, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("reading %s: %v", path, err)
+			}
+			if !bytes.Equal(before, after) {
+				t.Errorf("a refused Set of %s=%s changed the configuration file", key, bad)
+			}
+			if v, err := Get(key); err != nil || v.Kind != KindDuration || v.Duration != 45*time.Second {
+				t.Errorf("Get(%s) after refusing %s = %+v, %v; want 45s", key, bad, v, err)
+			}
+		}
+	})
+
+	t.Run("Load refuses out-of-range values", func(t *testing.T) {
+		for _, tc := range []struct {
+			body string
+			want string
+		}{
+			{"broker:\n  session_scan_interval: 4s\n", "must be at least 5s"},
+			{"broker:\n  session_scan_interval: 2h\n", "must be at most 1h0m0s"},
+		} {
+			home := t.TempDir()
+			writeLoadTestConfig(t, home, tc.body)
+			c := newLoadTestCore(t, home, nil)
+			err := c.load(ModeUser, "")
+			if err == nil {
+				t.Errorf("load accepted %q", tc.body)
+				continue
+			}
+			if !errors.Is(err, ErrInvalidValue) {
+				t.Errorf("load error for %q = %v, want ErrInvalidValue", tc.body, err)
+			}
+			if !strings.Contains(err.Error(), key) {
+				t.Errorf("load error for %q = %v, want it to name %s", tc.body, err, key)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("load error for %q = %v, want it to contain %q", tc.body, err, tc.want)
+			}
+		}
+	})
 }
 
 // TestParsePortRejectsEmptyText checks that an empty port is refused with

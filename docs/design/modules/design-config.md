@@ -788,7 +788,7 @@ No validation function of `config` calls `pairing`, and while holding its own lo
 | The relay API key as a secret configuration key | Implemented | `internal/config/relays.go`, `internal/config/state.go`, `internal/config/api.go` (`parseRelaysSection`, `relayFieldValue`, `Get`, `All`, `Secret`, `setLocked`) |
 | The `link.direct_probe_interval` configuration key | Implemented | `internal/config/keys.go` (`link.direct_probe_interval` in `keyTable`, `nonNegativeDuration`, `parseNode`) |
 | The `broker.max_agents_per_account` configuration key | Implemented | `internal/config/keys.go` (`keyTable`) |
-| The `broker.session_scan_interval` configuration key | Not implemented | — |
+| The `broker.session_scan_interval` configuration key | Implemented | `internal/config/keys.go` (`broker.session_scan_interval` in `keyTable`, `validateValue`) |
 | The chat session directory location | Implemented | `internal/config/chatdir.go` (`ChatDir`) |
 | Merging `address_list_refused` and `card_invalid` audit records | Implemented | `internal/config/audit.go` (`auditMergeKey`) |
 | `ModeEmbedded`, `LoadEmbedded`, `PathSet.InMemory` and memory storage | Implemented | `internal/config/embedded.go`, `internal/config/api.go` (`LoadEmbedded`, `loadEmbedded`, `embeddedPaths`, `Paths`) |

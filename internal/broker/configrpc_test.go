@@ -8,6 +8,7 @@ import (
 	"github.com/wangzw/peers/pkg/peers/localpb"
 	"google.golang.org/protobuf/encoding/prototext"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/durationpb"
 	"os"
 	"strings"
 	"testing"
@@ -36,6 +37,7 @@ func TestGetConfigAll(t *testing.T) {
 		{Key: "broker.max_agents_per_account", Value: &localpb.ConfigValue{Value: &localpb.ConfigValue_IntValue{IntValue: 256}}},
 		{Key: "broker.offline", Value: &localpb.ConfigValue{Value: &localpb.ConfigValue_BoolValue{BoolValue: false}}},
 		{Key: "broker.public", Value: &localpb.ConfigValue{Value: &localpb.ConfigValue_BoolValue{BoolValue: true}}},
+		{Key: "broker.session_scan_interval", Value: &localpb.ConfigValue{Value: &localpb.ConfigValue_DurationValue{DurationValue: durationpb.New(30 * time.Second)}}},
 		{Key: "topics.auto_join", Value: &localpb.ConfigValue{Value: &localpb.ConfigValue_BoolValue{BoolValue: true}}},
 	}
 	got := resp.GetEntries()
