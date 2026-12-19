@@ -12,7 +12,7 @@ A Go context carries a deadline and a cancellation. Here a call takes a `timeout
 
 ## Responsibilities
 
-- Implement the contract of [sdk](design-sdk.md) for Python programs on CPython 3.11 or later on Linux and macOS, with the same states, results, error codes, texts, delivery reports and store calls as the Go SDK (`REQ-sdk-015`, `REQ-sdk-020`, `REQ-sdk-021`).
+- Implement the contract of [sdk](design-sdk.md) for Python programs on CPython 3.11 or later on Linux and macOS, with the same states, results, error codes, texts, delivery reports, store calls, session reports and session values as the Go SDK (`REQ-sdk-015`, `REQ-sdk-020`, `REQ-sdk-021`, `REQ-sdk-022`).
 - Select this account's Broker by the rules of [localclient](../design-localclient.md) "Selecting the Broker", reading no environment variable, or dial only the socket path the program gives, as the user Broker target [sdk](design-sdk.md) describes (`REQ-sdk-002`).
 - Open every connection to the Broker itself, as an `AF_UNIX` socket made by its one connection factory, and check the answering account before any byte is written, on the first connection and on every reconnection; the handoff client connection to the Broker's direct-handoff socket likewise checks the peer uid is this process's effective uid or 0 before it writes the hello. Open no TCP connection and no other socket except the private Unix-socket listener and client connection of a direct copy between two adapters of one Broker that run under the same operating-system account, the handoff client connection to the Broker's direct-handoff socket, and the adapter socketpair end a direct transport receives from the Broker; the direct-copy sockets live under `peers-dc-*` in the temporary directory, are mode `0700` and `0600`, and serve only the same-uid direct-copy handshake.
 - Exchange `Hello` on each new connection and treat both forms of a version mismatch as a mismatch, without ending the program (`REQ-sdk-012`).
@@ -45,7 +45,10 @@ class Client:
                        on_state: Callable[[State], None] | None = None,
                        on_registered: Callable[[Agent, bool, bool], Awaitable[None] | None] | None = None,
                        on_membership: Callable[[list[Topic]], None] | None = None,
-                       on_dropped: Callable[[str, BrokerError], None] | None = None) -> Agent: ...
+                       on_dropped: Callable[[str, BrokerError], None] | None = None,
+                       session: Callable[[], SessionReport | Awaitable[SessionReport]] | None = None,
+                       session_memory: SessionValue | None = None,
+                       on_session_value: Callable[[SessionValue], None] | None = None) -> Agent: ...
     async def close(self) -> None: ...
     async def __aenter__(self) -> "Client": ...
     async def __aexit__(self, *exc: object) -> None: ...  # close()
@@ -55,6 +58,8 @@ Handler = Callable[[Message], Outcome | Awaitable[Outcome]]
 class Agent:
     @property
     def state(self) -> State: ...
+    @property
+    def session_memory(self) -> SessionValue | None: ...  # None while the agent holds none
     async def wait_registered(self, *, timeout: float | None = None) -> None: ...
     async def send(self, to: str, text: str, *, timeout: float | None = None) -> None: ...
     async def send_topic(self, topic: str, text: str, *, timeout: float | None = None) -> list[SendResult]: ...
@@ -67,6 +72,7 @@ class Agent:
     async def list_topics(self, *, timeout: float | None = None) -> TopicList: ...
     def rename(self, name: str) -> None: ...         # InvalidNameError before sending
     def set_status(self, status: Status) -> None: ...
+    def report_session(self, report: SessionReport) -> None: ...  # InvalidArgumentError before sending
     def local(self) -> LocalStub | None: ...         # generated client on the agent's connection
     async def send_file(self, to: str, path: str, *, note: str = "",
                         timeout: float | None = None) -> FileOffer: ...
@@ -91,7 +97,11 @@ class Topic: name: str; public: bool = False; description: str = ""
 @dataclass(frozen=True)
 class Message: id: str; sender: str; text: str; deadline: float  # deadline on the loop's clock
 @dataclass(frozen=True)
-class State: phase: Phase; err: PeersError | None; agent_id: str; address: str; unique_address: str; auto_join: bool; sender_field: str
+class State: phase: Phase; err: PeersError | None; agent_id: str; address: str; unique_address: str; auto_join: bool; sender_field: str; session_scan_interval: float  # seconds, 0.0 before the first completion
+@dataclass(frozen=True)
+class SessionReport: pid: int; started_at: datetime; session_id: str; continued_from: str = ""  # the id of an earlier session this session continues, "" when none; no default topics: a program's agent has none
+@dataclass(frozen=True)
+class SessionValue: session_id: str; name: str; topics: list[Topic]; updated_at: datetime
 @dataclass(frozen=True)
 class SendResult: to: str; err: PeersError | None       # to: unique address
 @dataclass(frozen=True)
@@ -147,6 +157,14 @@ The contract's names map to Python names as follows; every name not listed maps 
 | `envelope.CheckName` | `peers.check_name` |
 | a `Handler` that also implements `FileHandler` | the `file_handler` keyword argument of `Client.register`; without it every offer that passes the policy is declined `not_supported` |
 | `Agent.Transfers()` | `Agent.transfers()` |
+| `AgentOptions.Session` and its context | the `session` keyword argument of `Client.register`, a callable taking no argument; an awaitable it returns runs as a task, and the task's cancellation when the agent closes is the context's end |
+| `SessionReport.DefaultTopics` | none: the session report of a program's agent carries no default topics |
+| `Agent.ReportSession` | `Agent.report_session`, raising instead of returning the error |
+| `AgentOptions.OnSessionValue` | the `on_session_value` keyword argument |
+| `AgentOptions.SessionMemory` | the `session_memory` keyword argument, None for none |
+| `Agent.SessionMemory` | the `Agent.session_memory` property, None while the agent holds no memory |
+| `SessionReport.StartedAt`, `SessionValue.UpdatedAt` | aware `datetime` values; a naive `started_at` fails check 4 |
+| `State.SessionScanInterval` | `State.session_scan_interval`, in seconds |
 
 Rules the Python API adds to the contract:
 
@@ -155,7 +173,10 @@ Rules the Python API adds to the contract:
 - A `send` whose task is cancelled after its request was written records `unknown` and re-raises `CancelledError`; a `send` whose deadline passes after its request was written raises `DeliveryUnknownError` with `broker_answered` false, whose `str` is the contract's delivery-unknown text with its cause and no code name.
 - `wait_registered` raises `TimeoutError` when its timeout ends while the agent is still connecting.
 - A handler may be a coroutine function or a plain function; a plain function runs on the event loop and must not block it.
-- `on_state`, `on_membership` and `on_dropped` are plain functions run on the event loop; `on_registered` may return an awaitable, which the SDK runs as a task. That task is cancelled when its completion ends, at the next `registration_complete`, a `not_registered` or the end of the stream; the next `on_registered` call is made only after the previous task has ended, and not at all when its own completion ends first. None of the callbacks may block; an exception they raise is logged at Error and ignored.
+- `on_state`, `on_membership` and `on_dropped` are plain functions run on the event loop; `on_registered` may return an awaitable, which the SDK runs as a task. That task is cancelled when its completion ends, at the next `registration_complete`, a `not_registered` or the end of the stream; the next `on_registered` call is made only after the previous task has ended, and not at all when its own completion ends first. `on_session_value` is a plain function run on the event loop, like `on_membership`. None of these callbacks may block; an exception they raise is logged at Error and ignored.
+- `session` is the one callback that may wait, as the contract allows. It may be a coroutine function: the SDK runs the awaitable it returns as a task right before every registration frame and awaits it as long as it takes, sending no registration frame of the agent meanwhile, while deliveries, topic calls and the other callbacks go on; closing the agent cancels the task. A plain function runs on the event loop and must not block it. An exception `session` raises, other than the cancellation that closing the agent causes, is handled as a failed report of [sdk](design-sdk.md) "Session-Bound Agents": no frame is sent, `state.err` is an `InvalidArgumentError` with the contract's text for a failed `Session` and the exception as its `__cause__`, and the SDK tries again after the registration backoff.
+- `register` with `session` and a non-empty `topics`, with `session_memory` and no `session`, or with a `session_memory` that fails check 5 raises `InvalidArgumentError` with the contract's text before anything starts, and calls no store method.
+- The package, the Broker and the adapters come from one release. Against a Broker of an earlier release, which ignores the session fields, an agent registered with `session` registers without topics and without an error, and the package neither refuses the registration nor joins topics itself, as [sdk](design-sdk.md) "Session-Bound Agents" states.
 - The logger defaults to the `peers` logger, to which the package adds only a `NullHandler`.
 
 The package is unstable: an incompatible change is allowed only in a minor release, is listed in the changelog as breaking for Python programs and is never made in a patch release. The modules whose names begin with `_`, the generated ones included, are not part of the API; `local()` returns a generated type whose shape follows `local.proto`.
@@ -246,7 +267,7 @@ The dispatcher of a registration is one task that takes the queued deliveries in
 
 ### Store Calls
 
-Each agent has one store task that runs its store calls one at a time from a queue. A store call enqueued by an operation runs to its end even when the calling task is cancelled, which is how the contract's context without its cancellation is kept: a send cancelled after its request was written still has its record appended. The calls stay one at a time after `close`: a call made once the queue is closed waits on the same lock the store task runs under, so it never runs beside one. `load_topics` runs inside `register` before the agent starts.
+Each agent has one store task that runs its store calls one at a time from a queue. A store call enqueued by an operation runs to its end even when the calling task is cancelled, which is how the contract's context without its cancellation is kept: a send cancelled after its request was written still has its record appended. The calls stay one at a time after `close`: a call made once the queue is closed waits on the same lock the store task runs under, so it never runs beside one. For a plain agent, `load_topics` runs inside `register` before the agent starts; for one registered with it, `register` checks `topics` first and calls neither `load_topics` nor `save_topics`, then or later, while `append_record` runs as for any agent (`REQ-sdk-014`).
 
 ### Applying the Name Rule
 
@@ -274,7 +295,7 @@ A client and its agents run on one event loop and are not thread-safe; a thread 
 
 ### Testing Support
 
-`peers.testing` offers `FakeBroker`, an async context manager that serves the local interface with grpclib's server on a Unix socket in a temporary directory short enough for a socket path, which it creates on entry and removes on exit; a test passes its `socket_path` to `Client`. It answers `Hello` with the SDK's protocol version; `next_agent()` returns each `RegisterAgent` stream in arrival order as a `FakeAgentConn`, on which the test reads upstream frames with `recv()` and answers with `complete`, `not_registered`, `changed`, `deliver`, `refuse`, `refuse_and_reset` and `end`, and sends the response headers before any event with `open_downstream`; `complete` takes a keyword `sender_field`; when it is empty, the event carries `<address>#` followed by the first 12 hexadecimal digits of the digest the default unique address uses, and the connection records the value sent as `sender_field`; `changed` updates `sender_field` from a non-empty `agent_sender_field`; `refuse_and_reset` reproduces the two shapes a Go gRPC server produces when it aborts a refused stream: before the response headers, a trailers-only status followed by a stream reset, and after `open_downstream`, the status in trailers followed by `RST_STREAM(NO_ERROR)`; each unary call is answered by a handler the test sets, recorded in order in `calls`, where each `Call` records the method, the request and its `timeout` field, the remaining deadline in seconds when the request arrived or None when the caller gave none; `stop()` ends every stream and stops listening, and only `restart()` serves again on the same path. It runs in the test's own process, so the account check accepts it. It is part of the package's unstable API and imports grpclib's server only when it is imported.
+`peers.testing` offers `FakeBroker`, an async context manager that serves the local interface with grpclib's server on a Unix socket in a temporary directory short enough for a socket path, which it creates on entry and removes on exit; a test passes its `socket_path` to `Client`. It answers `Hello` with the SDK's protocol version; `next_agent()` returns each `RegisterAgent` stream in arrival order as a `FakeAgentConn`, on which the test reads upstream frames with `recv()` and answers with `complete`, `not_registered`, `changed`, `deliver`, `refuse`, `refuse_and_reset` and `end`, and sends the response headers before any event with `open_downstream`; `complete` takes a keyword `sender_field`; when it is empty, the event carries `<address>#` followed by the first 12 hexadecimal digits of the digest the default unique address uses, and the connection records the value sent as `sender_field`; `changed` updates `sender_field` from a non-empty `agent_sender_field`; `refuse_and_reset` reproduces the two shapes a Go gRPC server produces when it aborts a refused stream: before the response headers, a trailers-only status followed by a stream reset, and after `open_downstream`, the status in trailers followed by `RST_STREAM(NO_ERROR)`; each unary call is answered by a handler the test sets, recorded in order in `calls`, where each `Call` records the method, the request and its `timeout` field, the remaining deadline in seconds when the request arrived or None when the caller gave none; `stop()` ends every stream and stops listening, and only `restart()` serves again on the same path. For session-bound agents, `complete` also takes a keyword `session_scan_interval` in seconds, the connection records each session report a `Registration` or `session_report` frame carries in `session_reports`, memory included, and `session_value(value)` sends a `SessionValue` the test supplies; the fake keeps no session entry. It runs in the test's own process, so the account check accepts it. It is part of the package's unstable API and imports grpclib's server only when it is imported.
 
 ## Implementation Status
 
@@ -288,6 +309,7 @@ A client and its agents run on one event loop and are not thread-safe; a thread 
 | Name rule and its generated tables | Implemented | `sdk/python/src/peers/_names.py` `check_name`; `sdk/python/src/peers/_unicode_tables.py` |
 | Generated code and `make gen-check` | Implemented | `sdk/python/src/peers/_localpb/`; `Makefile` `_gen-python` |
 | `peers.testing` | Implemented | `sdk/python/src/peers/testing.py` `FakeBroker` |
+| Session-bound agents: `session`, `report_session`, the local checks, the memory with `session_memory` in and out, `on_session_value`, `State.session_scan_interval`, the store rules and the session support of `peers.testing` | Not implemented | |
 | Distribution and publishing | Implemented | `sdk/python/pyproject.toml`; `.github/workflows/release.yml` `sdk-python-build`, `sdk-verify`, `publish-pypi`, `publish-release` |
 | File-transfer file-system layer: sending checks, hashing, never-send list, offer check, receiving directory, quota, part files and publication | Implemented | `sdk/python/src/peers/_transfer/_source.py` `open_source`; `_offercheck.py` `check_offer`; `_recvdir.py` `open_receive_dir`; `_quota.py`; `_part.py` `Part` |
 | File-transfer API, inline delivery, lifetimes, notices and the file support of `peers.testing` | Implemented | `sdk/python/src/peers/_agent.py` `Agent.send_file`, `accept_file`, `decline_file`, `cancel_transfer`, `transfers`; `sdk/python/src/peers/_transfer/_engine.py`; `sdk/python/src/peers/_transfer/_notice.py`; `sdk/python/src/peers/testing.py` `route_file_messages` |

@@ -12,7 +12,7 @@ A Go context's deadline is a call's `timeoutMs`, which Connect-ES sends as the g
 
 ## Responsibilities
 
-- Implement the contract of [sdk](design-sdk.md) for Node.js 22 or later on Linux and macOS, on x86-64 and arm64, with the same states, results, error codes, texts, delivery reports and store calls as the Go SDK (`REQ-sdk-016`, `REQ-sdk-020`, `REQ-sdk-021`).
+- Implement the contract of [sdk](design-sdk.md) for Node.js 22 or later on Linux and macOS, on x86-64 and arm64, with the same states, results, error codes, texts, delivery reports, store calls, session reports and session values as the Go SDK (`REQ-sdk-016`, `REQ-sdk-020`, `REQ-sdk-021`, `REQ-sdk-022`).
 - Select this account's Broker by the rules of [localclient](../design-localclient.md) "Selecting the Broker", reading no environment variable, or dial only the socket path the program gives, as the user Broker target [sdk](design-sdk.md) describes (`REQ-sdk-002`).
 - Connect every socket to the Broker through the addon and check the answering account before any byte is written, on the first connection and on every reconnection; the handoff client connection to the Broker's direct-handoff socket likewise checks the peer uid is this process's effective uid or 0 before it writes the hello. Build every Connect-ES transport through one factory that always sets `createConnection`. Open no TCP connection and no other socket except the private Unix-socket listener and client connection of a direct copy between two adapters of one Broker that run under the same operating-system account, the handoff client connection to the Broker's direct-handoff socket, and the direct-transport socketpair end received from the Broker; the addon's direct-copy functions make the direct-copy sockets under `peers-dc-*` in the temporary directory, mode `0700` and `0600`, and serve only the same-uid direct-copy handshake.
 - Exchange `Hello` on each new connection and treat both forms of a version mismatch as a mismatch, without ending the program (`REQ-sdk-012`).
@@ -49,7 +49,12 @@ export interface AgentOptions {
   onMembership?: (topics: Topic[]) => void;
   onDropped?: (topic: string, err: BrokerError) => void;
   fileHandler?: FileHandler; // absent: every offer that passes the policy is declined not_supported
+  session?: (signal: AbortSignal) => SessionReport | Promise<SessionReport>; // present: a session-bound agent; topics must be empty
+  sessionMemory?: SessionValue; // the value the program remembers for the agent's session key; only with session
+  onSessionValue?: (value: SessionValue) => void;
 }
+export interface SessionReport { pid: number; startedAt: Date; sessionId: string; continuedFrom?: string } // continuedFrom: the id of an earlier session this session continues, absent when none; no default topics: a program's agent has none
+export interface SessionValue { sessionId: string; name: string; topics: Topic[]; updatedAt: Date }
 export type FileHandler = (event: FileEvent, signal: AbortSignal) => void | Promise<void>;
 export type FileEventKind = "offered" | "offer_sent" | "accepted" | "declined" | "received" | "completed" | "failed" | "cancelled" | "expired";
 export type TransferState = "hashing" | "offered" | "accepted" | "transferring" | "completed" | "failed" | "declined" | "cancelled" | "expired";
@@ -62,6 +67,7 @@ export interface CallOptions { signal?: AbortSignal; timeoutMs?: number }
 
 export class Agent {
   get state(): State;
+  get sessionMemory(): SessionValue | undefined; // undefined while the agent holds none
   waitRegistered(options?: CallOptions): Promise<void>;
   send(to: string, text: string, options?: CallOptions): Promise<void>;
   sendTopic(topic: string, text: string, options?: CallOptions): Promise<SendResult[]>;
@@ -73,6 +79,7 @@ export class Agent {
   listTopics(options?: CallOptions): Promise<TopicList>;
   rename(name: string): void;          // throws InvalidNameError before sending
   setStatus(status: Status): void;
+  reportSession(report: SessionReport): void; // throws InvalidArgumentError before sending
   local(): LocalClient | undefined;    // generated client on the agent's connection
   sendFile(to: string, path: string, options?: CallOptions & { note?: string }): Promise<FileOffer>;
   acceptFile(offerId: string, options?: CallOptions): Promise<string>; // the receiving directory
@@ -89,7 +96,7 @@ export type Status = "unset" | "unknown" | "idle" | "busy" | "waiting" | "shell"
 export type Direction = "incoming" | "outgoing";
 export interface Topic { name: string; public?: boolean; description?: string }
 export interface Message { id: string; from: string; text: string; deadline: number } // performance.now() clock
-export interface State { phase: Phase; err?: PeersError; agentId: string; address: string; uniqueAddress: string; senderField: string; autoJoin: boolean }
+export interface State { phase: Phase; err?: PeersError; agentId: string; address: string; uniqueAddress: string; senderField: string; autoJoin: boolean; sessionScanInterval: number } // sessionScanInterval in milliseconds, 0 before the first completion
 export interface SendResult { to: string; err?: PeersError }
 export interface AgentFilter { topic?: string; broker?: string; name?: string }
 export interface AgentInfo { address: string; uniqueAddress: string; previousName: string; account: string; sharedTopics: string[]; status: Status }
@@ -134,6 +141,14 @@ The contract's names map to TypeScript names as follows; every name not listed m
 | `envelope.CheckName` | `checkName` |
 | a `Handler` that also implements `FileHandler` | `AgentOptions.fileHandler` |
 | `Transfer.Size`, `Transfer.Bytes`, `FileOffer.Size` | `number`, exact up to 2^53 − 1, the bound the offer's `size` has on the link |
+| `AgentOptions.Session` and its context | `AgentOptions.session` and its `signal`, aborted when the agent closes |
+| `SessionReport.DefaultTopics` | none: the session report of a program's agent carries no default topics |
+| `Agent.ReportSession` | `Agent.reportSession`, throwing instead of returning the error |
+| `AgentOptions.OnSessionValue` | `AgentOptions.onSessionValue` |
+| `AgentOptions.SessionMemory` | `AgentOptions.sessionMemory`, absent for none |
+| `Agent.SessionMemory` | the `Agent.sessionMemory` getter, `undefined` while the agent holds no memory |
+| `SessionReport.StartedAt`, `SessionValue.UpdatedAt` | `Date` values; an invalid `startedAt` fails check 4 |
+| `State.SessionScanInterval` | `state.sessionScanInterval`, in milliseconds |
 
 Rules the TypeScript API adds to the contract:
 
@@ -142,7 +157,10 @@ Rules the TypeScript API adds to the contract:
 - `waitRegistered` rejects with the signal's reason when its signal aborts while the agent is still connecting, and with an error named `TimeoutError` when its own `timeoutMs` ends.
 - A handler that throws or rejects is reported `UNCERTAIN` with the detail `handler panicked`.
 - `onRegistered`'s `signal` aborts when its completion ends, at the next `registration_complete`, a `not_registered` or the end of the stream; the next `onRegistered` call is made only after the promise the previous call returned has settled, and not at all when its own completion ends first.
-- None of the callbacks may block; an exception they throw is logged at error and ignored.
+- `session` is the one callback that may wait, as the contract allows. It is called right before every registration frame and may return a promise, which the SDK awaits as long as it takes, sending no registration frame of the agent meanwhile, while deliveries, topic calls and the other callbacks go on; its `signal` aborts when the agent closes. A synchronous `session` runs on the event loop and must not block it. A throw or a rejection, other than one after the agent closed, is handled as a failed report of [sdk](design-sdk.md) "Session-Bound Agents": no frame is sent, `state.err` is an `InvalidArgumentError` with the contract's text for a failed `Session` and the thrown value as its `cause`, and the SDK tries again after the registration backoff.
+- `register` with `session` and a non-empty `topics`, with `sessionMemory` and no `session`, or with a `sessionMemory` that fails check 5 rejects with `InvalidArgumentError` and the contract's text before anything starts, and calls no store method.
+- The package, the Broker and the adapters come from one release. Against a Broker of an earlier release, which ignores the session fields, an agent registered with `session` registers without topics and without an error, and the package neither refuses the registration nor joins topics itself, as [sdk](design-sdk.md) "Session-Bound Agents" states.
+- Every callback other than `session`, `onSessionValue` included, must not block; an exception one of them throws is logged at error and ignored.
 - An open `Client` keeps Node's event loop alive; `close` ends its connections, and the process may then exit. A process that exits with agents open ends their connections, and the Broker removes the agents (`REQ-sdk-011`).
 - The logger defaults to one that discards everything.
 
@@ -274,7 +292,7 @@ The dispatcher of a registration is one promise chain that takes the queued deli
 
 ### Store Calls
 
-Each agent has one promise queue for its store calls, which run one at a time. A store call is given no signal, and an operation whose signal aborts still has its queued store call run to its end, which keeps the contract's context without its cancellation.
+Each agent has one promise queue for its store calls, which run one at a time. A store call is given no signal, and an operation whose signal aborts still has its queued store call run to its end, which keeps the contract's context without its cancellation. For a plain agent, `loadTopics` runs inside `register` before the agent starts; for one registered with it, `register` checks `topics` first and calls neither `loadTopics` nor `saveTopics`, then or later, while `appendRecord` runs as for any agent (`REQ-sdk-014`).
 
 ### Applying the Name Rule
 
@@ -308,7 +326,7 @@ Node runs the SDK on one thread; the addon's `connectChecked`, account check and
 
 ### Testing Support
 
-`@wangzw85/peers/testing` exports `FakeBroker`, whose static `start()` serves the local interface with Connect-ES's Node server adapter on an `http2` server listening on a Unix socket in a temporary directory short enough for a socket path, and whose `close()` stops it and removes the directory; a test passes its `socketPath` to `Client`. It answers `Hello` with the SDK's protocol version; `nextAgent()` resolves to each `RegisterAgent` stream in arrival order as a `FakeAgentConn`, on which the test reads upstream frames with `recv()` and answers with `complete`, `notRegistered`, `changed`, `deliver`, `refuse` and `end`; `complete` takes `senderField` as its trailing parameter, and when it is empty the event carries `<address>#` followed by the first 12 hexadecimal digits of the digest the default unique address uses, recorded as `senderField`; `changed` updates `senderField` from a non-empty `agentSenderField`; each unary call is answered by a handler the test sets, recorded in order in `calls`; `stop()` and `restart()` end every stream and serve again on the same path. It runs in the test's own process, so the account check accepts it. `ErrorStatus(code, message)` returns the refusal a handler throws, a `ConnectError` carrying the gRPC status Go's `Error.GRPCStatus` gives that code and one `ErrorDetail` with the code and message: invalid argument for `INVALID_ARGUMENT` and `TOO_LARGE`, not found for `NOT_FOUND`, failed precondition for `AMBIGUOUS`, `NOT_VISIBLE`, `NOT_REGISTERED`, `VERSION_MISMATCH`, `PAIRING_REJECTED`, `BROKER_OFFLINE`, `BROKER_DEGRADED` and `REFUSED`, permission denied for `PERMISSION_DENIED`, unavailable for `PEER_UNREACHABLE`, `INBOX_UNWRITABLE`, `RELAY_FAILED` and `CONNECTION_LOST`, unknown for `DELIVERY_UNKNOWN`, resource exhausted for `QUOTA_EXCEEDED` and `BUSY`, and internal for `INTERNAL` and every other code. The handlers include `audit`, which returns the `AuditEvent`s the test wants and ends the stream when the iterable ends, and the file-transfer handlers `getFilePolicy`, `reportFileEvent` and `reportFileProgress`, recorded in `calls` like every other call. `defaultFilePolicy()` returns the `files.*` defaults of [config](../design-config.md), `filePolicyAnswer(policy)` returns a `getFilePolicy` handler answering one policy, and `relayFiles()` installs a `send` handler that relays a file message between attached agents with the sender's unique address and `sender_allowed`, answering a repeated message id with its stored outcome and an unknown address with `not_found`, and strips a local-only `local_direct_copy` block from an accept before delivery unless its option `keepDirectCopy` is true, as a Broker does for ineligible parties. The `transfer` handler serves `Transfer`, and `transferSplice()` returns one that pairs the two agents' streams of an offer id, answers each with `TransferOpened` and `TRANSFER_PATH_LOCAL` once both are open, copies records one to one, and ends the partner with `connection_lost` when one stream ends. It is part of the package's unstable API and is not loaded by the package's entry point.
+`@wangzw85/peers/testing` exports `FakeBroker`, whose static `start()` serves the local interface with Connect-ES's Node server adapter on an `http2` server listening on a Unix socket in a temporary directory short enough for a socket path, and whose `close()` stops it and removes the directory; a test passes its `socketPath` to `Client`. It answers `Hello` with the SDK's protocol version; `nextAgent()` resolves to each `RegisterAgent` stream in arrival order as a `FakeAgentConn`, on which the test reads upstream frames with `recv()` and answers with `complete`, `notRegistered`, `changed`, `deliver`, `refuse` and `end`; `complete` takes `senderField` as its trailing parameter, and when it is empty the event carries `<address>#` followed by the first 12 hexadecimal digits of the digest the default unique address uses, recorded as `senderField`; `changed` updates `senderField` from a non-empty `agentSenderField`; each unary call is answered by a handler the test sets, recorded in order in `calls`; `stop()` and `restart()` end every stream and serve again on the same path. For session-bound agents, `complete` also takes `sessionScanInterval` in milliseconds, the connection records each session report a `Registration` or `session_report` frame carries in `sessionReports`, memory included, and `sessionValue(value)` sends a `SessionValue` the test supplies; the fake keeps no session entry. It runs in the test's own process, so the account check accepts it. `ErrorStatus(code, message)` returns the refusal a handler throws, a `ConnectError` carrying the gRPC status Go's `Error.GRPCStatus` gives that code and one `ErrorDetail` with the code and message: invalid argument for `INVALID_ARGUMENT` and `TOO_LARGE`, not found for `NOT_FOUND`, failed precondition for `AMBIGUOUS`, `NOT_VISIBLE`, `NOT_REGISTERED`, `VERSION_MISMATCH`, `PAIRING_REJECTED`, `BROKER_OFFLINE`, `BROKER_DEGRADED` and `REFUSED`, permission denied for `PERMISSION_DENIED`, unavailable for `PEER_UNREACHABLE`, `INBOX_UNWRITABLE`, `RELAY_FAILED` and `CONNECTION_LOST`, unknown for `DELIVERY_UNKNOWN`, resource exhausted for `QUOTA_EXCEEDED` and `BUSY`, and internal for `INTERNAL` and every other code. The handlers include `audit`, which returns the `AuditEvent`s the test wants and ends the stream when the iterable ends, and the file-transfer handlers `getFilePolicy`, `reportFileEvent` and `reportFileProgress`, recorded in `calls` like every other call. `defaultFilePolicy()` returns the `files.*` defaults of [config](../design-config.md), `filePolicyAnswer(policy)` returns a `getFilePolicy` handler answering one policy, and `relayFiles()` installs a `send` handler that relays a file message between attached agents with the sender's unique address and `sender_allowed`, answering a repeated message id with its stored outcome and an unknown address with `not_found`, and strips a local-only `local_direct_copy` block from an accept before delivery unless its option `keepDirectCopy` is true, as a Broker does for ineligible parties. The `transfer` handler serves `Transfer`, and `transferSplice()` returns one that pairs the two agents' streams of an offer id, answers each with `TransferOpened` and `TRANSFER_PATH_LOCAL` once both are open, copies records one to one, and ends the partner with `connection_lost` when one stream ends. It is part of the package's unstable API and is not loaded by the package's entry point.
 
 ## Implementation Status
 
@@ -323,6 +341,7 @@ Node runs the SDK on one thread; the addon's `connectChecked`, account check and
 | Name rule and its generated tables | Implemented | `sdk/typescript/src/names.ts` `checkName`; `sdk/typescript/src/unicodeTables.ts` `unicodeVersion` |
 | Generated code and `make gen-check` | Implemented | `sdk/typescript/src/gen/pkg/peers/localpb/local_pb.ts`; `Makefile` `_gen` |
 | `@wangzw85/peers/testing` | Implemented | `sdk/typescript/src/testing.ts` `FakeBroker` |
+| Session-bound agents: `session`, `reportSession`, the local checks, the memory with `sessionMemory` in and out, `onSessionValue`, `state.sessionScanInterval`, the store rules and the session support of `@wangzw85/peers/testing` | Not implemented | |
 | Distribution and publishing | Implemented | `sdk/typescript/package.json`; `.github/workflows/release.yml` `sdk-addon`, `sdk-node-pack`, `sdk-verify`, `publish-npm`, `publish-release` |
 | The addon's file functions and the engine's file-system layer | Implemented | `sdk/typescript/native/files.c`; `sdk/typescript/src/native.ts` `fileFunctions`; `sdk/typescript/src/transfer/source.ts` `openSource`; `sdk/typescript/src/transfer/recvDir.ts` `openReceiveDir` |
 | File-transfer API with inline and channel delivery | Implemented | `sdk/typescript/src/agent.ts` `Agent.sendFile`; `sdk/typescript/src/transfer/engine.ts` `Engine`; `sdk/typescript/src/transfer/notice.ts` `quoteUntrusted` |
