@@ -28,6 +28,7 @@ This directory records the architecture decisions in force in peers whose reason
 |---|
 | [Make an agent a registration held by an adapter, and deliver through that adapter](adr-agents-as-adapter-registrations.md) |
 | [Register a session as an agent through its MCP adapter, which reads the session's own record](adr-register-through-mcp-server-process.md) |
+| [Keep a Claude Code session's name and topics in Broker memory by process and session id, and copy them to a new key](adr-session-value-copied-to-new-key.md) |
 | [Register an agent on the first tool call that carries its identity](adr-register-on-first-tool-call.md) |
 | [Derive an agent's identity from the account and a stable identifier string, in one hash with Claude Code's](adr-agent-identity-from-stable-identifier.md) |
 | [Offer a Go SDK by moving the local interface's contract, client and adapter runtime under pkg/](adr-agent-sdk-under-pkg.md) |

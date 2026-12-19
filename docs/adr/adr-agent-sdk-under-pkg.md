@@ -2,7 +2,7 @@
 
 ## Context
 
-A program outside this module cannot import a package under `internal/`, so no such program can become an [adapter](../glossary.md) through the code the system already has. The adapter runtime holds guarantees that are easy to get wrong and must stay identical for every adapter: exactly one report per delivery, topic restoration after every registration, at most 64 unreported deliveries per registration, and re-registration with backoff. Agents are registrations an adapter holds on the [local interface](../glossary.md) ([ADR-agents-as-adapter-registrations](adr-agents-as-adapter-registrations.md)).
+A program outside this module cannot import a package under `internal/`, so no such program can become an [adapter](../glossary.md) through the code the system already has. The adapter runtime holds guarantees that are easy to get wrong and must stay identical for every adapter: exactly one report per delivery, an agent's topics kept across registrations, restored by the SDK after every registration of an agent that reports no session and by the Broker for a [session-bound agent](../glossary.md), at most 64 unreported deliveries per registration, and re-registration with backoff. Agents are registrations an adapter holds on the [local interface](../glossary.md) ([ADR-agents-as-adapter-registrations](adr-agents-as-adapter-registrations.md)).
 
 The local interface's gRPC method paths carry the proto package: `/internal.broker.localpb.Local/Hello`. The protobuf registry rejects two copies of the same full names in one binary, so the proto cannot be split or duplicated.
 
