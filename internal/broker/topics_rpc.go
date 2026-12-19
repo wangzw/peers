@@ -73,10 +73,18 @@ func topicQuotaExceededError(message string) *Error {
 // overAccountTopicLimit reports whether joining name would exceed the account's
 // topic limit. The caller must hold b.accountTopicMu; this method takes b.mu.
 func (b *Broker) overAccountTopicLimit(a *agent, name string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.overAccountTopicLimitLocked(a, name)
+}
+
+// overAccountTopicLimitLocked reports whether joining name would exceed the
+// account's topic limit. The caller must hold b.mu (and, in a session event,
+// b.accountTopicMu as well).
+func (b *Broker) overAccountTopicLimitLocked(a *agent, name string) bool {
 	if !b.deps.System {
 		return false
 	}
-	b.mu.Lock()
 	topics := make(map[string]struct{})
 	for _, other := range b.agents {
 		if other.caller.UID != a.caller.UID {
@@ -86,7 +94,6 @@ func (b *Broker) overAccountTopicLimit(a *agent, name string) bool {
 			topics[t] = struct{}{}
 		}
 	}
-	b.mu.Unlock()
 	if _, ok := topics[name]; ok {
 		return false
 	}

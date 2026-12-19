@@ -891,6 +891,11 @@ type fakeTopics struct {
 	// recording the call.
 	blockAgentChanged   chan struct{}
 	agentChangedEntered chan struct{}
+
+	// onJoin and onLeave, when set, run after the call is recorded and
+	// outside the fake's lock, so a test can block or observe the call order.
+	onJoin  func(AgentID, string)
+	onLeave func(AgentID, string)
 }
 
 var _ TopicTable = (*fakeTopics)(nil)
@@ -947,8 +952,14 @@ func (f *fakeTopics) record(c topicCall) {
 
 func (f *fakeTopics) Join(agent AgentID, name string) error {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.record(topicCall{Method: "join", Agent: agent, Name: name})
+	hook := f.onJoin
+	f.mu.Unlock()
+	if hook != nil {
+		hook(agent, name)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if name == "" {
 		return ErrInvalidTopicName
 	}
@@ -967,8 +978,14 @@ func (f *fakeTopics) Join(agent AgentID, name string) error {
 
 func (f *fakeTopics) Leave(agent AgentID, name string) error {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.record(topicCall{Method: "leave", Agent: agent, Name: name})
+	hook := f.onLeave
+	f.mu.Unlock()
+	if hook != nil {
+		hook(agent, name)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if name == "" {
 		return ErrInvalidTopicName
 	}
@@ -977,6 +994,29 @@ func (f *fakeTopics) Leave(agent AgentID, name string) error {
 	}
 	delete(f.members[agent], name)
 	return nil
+}
+
+// setJoinLeaveHooks sets callbacks that run after Join or Leave records its
+// call, outside the fake's lock.
+func (f *fakeTopics) setJoinLeaveHooks(onJoin, onLeave func(AgentID, string)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.onJoin = onJoin
+	f.onLeave = onLeave
+}
+
+// JoinLeaveCalls returns the join and leave calls in the order they were made,
+// with other topic calls omitted.
+func (f *fakeTopics) JoinLeaveCalls() []topicCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []topicCall
+	for _, c := range f.calls {
+		if c.Method == "join" || c.Method == "leave" {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 func (f *fakeTopics) LeaveAll(agent AgentID) {
@@ -1173,6 +1213,12 @@ type fakeDirectory struct {
 	known  []PublicTopic
 	calls  []directoryCall
 	notify chan struct{}
+
+	// declareHook, when set, runs after DeclarePublicTopic records its call and
+	// outside the fake's lock, so a test can block, fail or inspect the call.
+	// retireHook likewise runs after RetirePublicTopic records its call.
+	declareHook func(name, description string) error
+	retireHook  func(name string)
 }
 
 var _ PublicTopicDirectory = (*fakeDirectory)(nil)
@@ -1191,9 +1237,16 @@ func (f *fakeDirectory) record(c directoryCall) {
 
 func (f *fakeDirectory) DeclarePublicTopic(name, description string) error {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.record(directoryCall{Method: "declare", Name: name, Description: description})
-	if !f.public {
+	public := f.public
+	hook := f.declareHook
+	f.mu.Unlock()
+	if hook != nil {
+		if err := hook(name, description); err != nil {
+			return err
+		}
+	}
+	if !public {
 		return Errorf(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT,
 			"this Broker is not public; set broker.public to true first")
 	}
@@ -1202,8 +1255,21 @@ func (f *fakeDirectory) DeclarePublicTopic(name, description string) error {
 
 func (f *fakeDirectory) RetirePublicTopic(name string) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.record(directoryCall{Method: "retire", Name: name})
+	hook := f.retireHook
+	f.mu.Unlock()
+	if hook != nil {
+		hook(name)
+	}
+}
+
+// setDeclareRetireHooks sets callbacks that run after the directory fake
+// records a declaration or retirement, outside its lock.
+func (f *fakeDirectory) setDeclareRetireHooks(declare func(name, description string) error, retire func(name string)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.declareHook = declare
+	f.retireHook = retire
 }
 
 func (f *fakeDirectory) PublicTopics() []PublicTopic {

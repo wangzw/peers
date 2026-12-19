@@ -382,6 +382,7 @@ func (b *Broker) unregisterLockedWithHolder(a *agent, holder agentHolder) []func
 	}
 	delete(b.agents, a.id)
 	b.releaseNameOwnerLocked(a.name, a.caller.UID, b.deps.Clock.Now())
+	b.endSessionKeyLocked(a, b.deps.Clock.Now())
 	b.deps.Topics.LeaveAll(a.id)
 
 	names := make([]string, 0, len(a.public))

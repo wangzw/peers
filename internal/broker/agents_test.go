@@ -516,3 +516,72 @@ func TestSenderFieldOfUsesZeroFingerprintWithoutPairing(t *testing.T) {
 		t.Fatalf("senderFieldOf = %q, want %q", got, want)
 	}
 }
+
+// TestUnregisterEndsSessionEntry checks that removing a session-bound agent
+// ends its live entry with the topics, public flags and descriptions it held
+// at that moment, before its membership is cleared.
+func TestUnregisterEndsSessionEntry(t *testing.T) {
+	tb := newTestBroker(t)
+	b := tb.b
+	id := testAgentID("session-rm")
+	uid := uint32(7)
+	c := &adapterReg{id: id, out: newAgentDownQueue()}
+	a := &agent{
+		id:     id,
+		name:   "worker",
+		caller: Caller{UID: uid},
+		public: map[string]string{"t1": "project"},
+	}
+	a.regs = append(a.regs, c)
+	c.agent = a
+	tb.topics.AgentChanged(id, Member{Name: "worker"})
+	for _, name := range []string{"t1", "t2"} {
+		if err := tb.topics.Join(id, name); err != nil {
+			t.Fatalf("Join(%s): %v", name, err)
+		}
+	}
+	now := tb.clock.Now()
+	key := testSessionKey(10, 100, "S")
+
+	b.accountTopicMu.Lock()
+	b.mu.Lock()
+	b.agents[id] = a
+	e := b.sessions.newLiveLocked(uid, key, a, nil, now.Add(-time.Hour))
+	stops := b.unregisterLockedWithHolder(a, agentHolder{UID: uid})
+	b.unlockAndNotify(stops)
+	b.accountTopicMu.Unlock()
+
+	if a.session != nil {
+		t.Fatal("the removed agent still points to a live session entry")
+	}
+	b.mu.Lock()
+	ended := b.sessions.byKey[sessionTableKey{uid: uid, key: key}]
+	b.mu.Unlock()
+	if ended == nil || ended != e {
+		t.Fatalf("held entry after removal = %v, want the ended live entry %v", ended, e)
+	}
+	if ended.agent != nil {
+		t.Fatalf("ended entry agent = %v, want nil", ended.agent)
+	}
+	if ended.name != "worker" {
+		t.Fatalf("ended entry name = %q, want worker", ended.name)
+	}
+	if !ended.endedAt.Equal(now) || ended.endSeq == 0 {
+		t.Fatalf("ended entry endedAt = %s, endSeq = %d, want %s and a nonzero endSeq", ended.endedAt, ended.endSeq, now)
+	}
+	want := []sessionTopic{
+		{name: "t1", public: true, description: "project"},
+		{name: "t2"},
+	}
+	if len(ended.topics) != len(want) {
+		t.Fatalf("ended topics = %+v, want %+v", ended.topics, want)
+	}
+	for i := range want {
+		if ended.topics[i] != want[i] {
+			t.Fatalf("ended topics[%d] = %+v, want %+v", i, ended.topics[i], want[i])
+		}
+	}
+	if got := tb.topics.TopicsOf(id); len(got) != 0 {
+		t.Fatalf("membership after removal = %v, want none", got)
+	}
+}
