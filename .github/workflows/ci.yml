@@ -880,13 +880,13 @@ jobs:
       # The conformance suite runs beside the end-to-end tests in the top-relay
       # shard. The slowest of its jobs in the ten latest CI runs (49052072188,
       # 49051712971, 49046379865, 49046168711, 49045326065, 49043472123,
-      # 49042172956, 49039180764, 49034948247, 49034539201) took 317 s; in the
-      # passing run 49065254312 the end-to-end step took 147 s and the suite
-      # took 215 s with the Go, Python and TypeScript drivers on both Node.js
-      # lines, so even the slowest job plus the suite, 532 s, leaves 2168 s of
-      # the 45-minute limit free, more than its quarter. The step writes its log
-      # beside the end-to-end log, where the scan and upload steps below already
-      # look.
+      # 49042172956, 49039180764, 49034948247, 49034539201) took 317 s; with the
+      # session scenarios a local container-mode run of 2026-12-20 took 476.5 s
+      # with the Go, Python and TypeScript drivers on both Node.js lines, so
+      # even the slowest job plus the suite, 793.5 s, leaves 1906.5 s of the
+      # 45-minute limit free, more than its quarter, and the job's limit stays
+      # above the 15-minute test-binary timeout. The step writes its log beside
+      # the end-to-end log, where the scan and upload steps below already look.
       - name: Run the conformance suite
         if: matrix.shard == 'top-relay'
         shell: bash

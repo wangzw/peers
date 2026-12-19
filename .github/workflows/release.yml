@@ -377,12 +377,13 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-22.04, ubuntu-22.04-arm, macos-15, macos-15-intel]
-    # The container-mode suite, the slowest part, took 363.6 s with a warm
-    # image in a local run of 2026-12-13 (Makefile, test-conformance) with the
-    # Go, Python and TypeScript entries. Setup, the wheelhouse and version checks add
-    # about 150 s, one stalled action download is 282 s as measured, and the
-    # TypeScript entries add a driver build and their scenarios on two Node.js
-    # lines, plus a second host-mode run on macOS; 45 minutes leaves room.
+    # The container-mode suite, the slowest part, took 476.5 s with a warm
+    # image in a local run of 2026-12-20 (Makefile, test-conformance) with the
+    # Go, Python and TypeScript entries, the session scenarios among them. Setup,
+    # the wheelhouse and version checks add about 150 s, one stalled action
+    # download is 282 s as measured, and the TypeScript entries add a driver build
+    # and their scenarios on two Node.js lines, plus a second host-mode run on
+    # macOS; 45 minutes still leaves room.
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

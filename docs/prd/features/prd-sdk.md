@@ -201,8 +201,8 @@ Each SDK MUST give the program the agent's own sender field, the string a recipi
 The Go, Python and TypeScript SDKs MUST let a program register an agent with its session, reporting the agent's process and session id when it registers and when they change, MUST give the program the [session value](../../glossary.md) the Broker sends for the agent's session key, and MUST bring that value back to the Broker at each registration. The SDKs MUST also give the program the last session value an agent holds, and MUST accept, when the program registers a new agent for the same session key, that value to bring back at the new agent's registrations.
 
 - **Acceptance**: In the conformance suite, for each language: register an agent with its session, join `t1` and restart the Broker; the agent is in `t1` again, and the program was given a session value holding `t1`. Register an agent with its session and join `t1`, read the session value it holds, close it, restart the Broker, and register a new agent with the same session and that value: the new agent is in `t1`.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/conformance/session_bound_test.go` `TestConformanceSession`
 
 ## External Interface Requirements
 

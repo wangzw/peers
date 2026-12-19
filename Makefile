@@ -711,16 +711,16 @@ _gen-python:
 # CONFORMANCE_LANGUAGES, CONFORMANCE_PYTHON_WHEEL and
 # CONFORMANCE_TYPESCRIPT_TARBALL pass through unchanged
 # from the caller's environment or command line. A local container-mode run of
-# 2026-12-13 with a warm image took 363.6 s with the Go, Python and TypeScript
-# drivers, the TypeScript ones on both Node.js lines, leaving 236 s of the
-# 10-minute timeout free, more than a third, so the timeout stays; -count=1
-# forces a full run, and -v writes every scenario to the test log.
+# 2026-12-20 with the session scenarios took 476.5 s with the Go, Python and
+# TypeScript drivers, the TypeScript ones on both Node.js lines, leaving 424 s
+# of the 15-minute timeout free, more than a third; -count=1 forces a full run,
+# and -v writes every scenario to the test log.
 test-conformance:
 	+$(MAKE) --no-print-directory tmpdir-check
 	+$(MAKE) --no-print-directory gate-test-conformance
 
 _test-conformance:
-	CONFORMANCE_PYTHON_WHEEL='$(CONFORMANCE_PYTHON_WHEEL)' CONFORMANCE_TYPESCRIPT_TARBALL='$(CONFORMANCE_TYPESCRIPT_TARBALL)' go test -tags conformance -timeout 10m -count=1 -v ./test/conformance/
+	CONFORMANCE_PYTHON_WHEEL='$(CONFORMANCE_PYTHON_WHEEL)' CONFORMANCE_TYPESCRIPT_TARBALL='$(CONFORMANCE_TYPESCRIPT_TARBALL)' go test -tags conformance -timeout 15m -count=1 -v ./test/conformance/
 
 # The demo records two real Claude Code sessions from scripts/demo/storyboard.yaml
 # and renders each language. It needs Docker and is not part of make check. The

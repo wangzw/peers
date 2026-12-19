@@ -1320,8 +1320,8 @@ When the `opencode` command is found for the account the install script register
 A Broker MUST accept `broker.session_scan_interval`, the interval at which the MCP adapter of the Claude Code agent type rereads its session registry record (`REQ-agent-messaging-150`), as a duration from `5s` to `1h`, defaulting to `30s`, MUST refuse any other value, and MUST give the value in force to an adapter each time one of its registrations completes, so that a change applies to the registrations completed after it.
 
 - **Acceptance**: With the Broker running and the key unset, register an SDK agent: the agent's state carries a scan interval of 30 seconds. Set `broker.session_scan_interval` to `5s` through `set_config`: an SDK agent whose registration completes afterwards carries a scan interval of 5 seconds, and the agent registered before still carries 30 seconds. Setting `4s` or `2h` is refused.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/conformance/session_bound_test.go` `TestConformanceSession`
 
 ## Data Requirements
 

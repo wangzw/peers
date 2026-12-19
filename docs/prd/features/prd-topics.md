@@ -285,7 +285,7 @@ An agent whose adapter has no working directory MUST have no default topic.
 
 - **Acceptance**: A test adapter registers an agent without a working directory, with auto-join on in the Broker configuration: after registration the agent is in no topic, and joining a topic without a name returns the error stating that there is no default topic (`REQ-topics-026`).
 - **Status**: Implemented
-- **E2E test**: `test/e2e/adapter_registration_test.go` `TestAdapterRegistration/REQ-topics-033 no default topic`
+- **E2E test**: `test/e2e/adapter_registration_test.go` `TestAdapterRegistration/REQ-topics-033 no default topic`; `test/conformance/session_bound_test.go` `TestConformanceSession`
 
 ### REQ-topics-034
 
@@ -308,8 +308,8 @@ When the link with a reconnecting peer is established again, that peer's agents 
 When a process registers a session-bound agent with a session key the Broker keeps no session entry for, its registration brings back no [session value](../../glossary.md) of that key (`REQ-topics-022`, `REQ-topics-045`), its adapter reports no session the process continues (`REQ-topics-037`), and the Broker keeps a session entry of another process with the key's session id, as after `claude --resume` or `claude --continue`, or when an SDK program registers an agent with the session id of a session another process ran (`REQ-sdk-022`), its agent MUST be in the topics of the most recently updated such entry, each public or not as in that entry, a public one with that entry's description.
 
 - **Acceptance**: On a public Broker, session A joins `t1`, joins `t2` publicly with a description, leaves its default topic and ends; resumed with `claude --resume` in a new process, an observer sees it sharing `t1` and `t2`, the result of listing public topics shows `t2` with that description, and it is not in the default topic. Session A, in `t1`, runs in process P1; resumed with `claude --resume` in P2, which starts in `t1`, P2 joins `t3` and ends; then P1 ends; resumed again in P3: P3 shares `t1` and `t3`, the topics P2 had, although P1 ended last. Session A joins `t1` and ends; an SDK program registers an agent with its session, giving its own process and A's session id: an observer sees the agent sharing `t1`.
-- **Status**: Not implemented
-- **E2E test**: `test/e2e/session_continuation_test.go` `TestLocalSessionContinuation/REQ-topics-036 resume copies the original session entry`
+- **Status**: Implemented
+- **E2E test**: `test/e2e/session_continuation_test.go` `TestLocalSessionContinuation/REQ-topics-036 resume copies the original session entry`; `test/conformance/session_bound_test.go` `TestConformanceSession`
 
 ### REQ-topics-037
 
@@ -324,32 +324,32 @@ When a process registers a session-bound agent with a session key the Broker kee
 When the process of a session-bound agent changes its session id in process to a session key the Broker keeps no session entry for, its report brings back no session value of that key, and the Broker keeps a session entry of another process with the new id, as for an in-process `/resume` of another conversation or an SDK program's report of the new session id while its agent is registered, its agent MUST be in exactly the topics of the most recently updated such entry: it MUST NOT stay in a topic of the session key it left that this entry lacks, and it MUST stay a member, without leaving and joining again, of a topic both have.
 
 - **Acceptance**: Session X joins `t1` and ends; session A, in `t2`, resumes X in process: A shares `t1` and is not in `t2`. Session X joins `t1` and `t3` and ends; session A, in `t2` and `t3`, resumes X in process: A shares `t1` and `t3` and is not in `t2`, and a unit test of the Broker with the same steps finds that the change neither removes A from `t3` nor adds it again. Session X joins `t1` and ends; an SDK program's agent registered with its session, in `t2`, reports X's session id while registered, its stream not cut: once the program is given the session value of its new session key, the agent shares `t1` and is not in `t2`.
-- **Status**: Not implemented
-- **E2E test**: `test/e2e/session_continuation_test.go` `TestLocalSessionContinuation/REQ-topics-038 in-process resume of another conversation`; the unit test of the Broker is `TestSessionKeyChangeInProcessResumeOfEndedSession` in `internal/broker/sessionevents_test.go`
+- **Status**: Implemented
+- **E2E test**: `test/e2e/session_continuation_test.go` `TestLocalSessionContinuation/REQ-topics-038 in-process resume of another conversation`; `test/conformance/session_bound_test.go` `TestConformanceSession`; the unit test of the Broker is `TestSessionKeyChangeInProcessResumeOfEndedSession` in `internal/broker/sessionevents_test.go`
 
 ### REQ-topics-039
 
 When the process of a session-bound agent changes its session id in process to a session key the Broker keeps no session entry for, its report brings back no session value of that key, and the Broker keeps no session entry with the new id, as for `/clear`, an in-process `/resume` of a conversation the Broker keeps nothing for, or an SDK program's report of a fresh session id while its agent is registered, its agent MUST stay in the topics of the session key it left.
 
 - **Acceptance**: Session A, in `t1`, changes to a fresh session id: A still shares `t1`. Session A, in `t1`, changes to the session id of an ended process's session entry in `t2`: A shares `t2` and is not in `t1` (`REQ-topics-038`). Session X joins `t2` and ends; session A then joins `t1`, so that A's topics last changed after X's; A resumes X in process, sharing `t2` (`REQ-topics-038`), and then changes to a fresh session id: A shares `t2` and is not in `t1`, the topics of the session key it left last, although the topics of the session key it left before changed later. An SDK program's agent registered with its session, in `t1`, reports a fresh session id while registered: once the program is given the session value of its new session key, the agent still shares `t1`.
-- **Status**: Not implemented
-- **E2E test**: `test/e2e/session_continuation_test.go` `TestLocalSessionContinuation/REQ-topics-039 in-process session id changes`
+- **Status**: Implemented
+- **E2E test**: `test/e2e/session_continuation_test.go` `TestLocalSessionContinuation/REQ-topics-039 in-process session id changes`; `test/conformance/session_bound_test.go` `TestConformanceSession`
 
 ### REQ-topics-040
 
 A session-bound agent whose process registers it with a session key the Broker keeps no session entry for, and whose registration brings back no session value of that key, MUST start in its default topics, joined as `REQ-topics-015` to `REQ-topics-021` require, when the Broker keeps none of these: when its adapter reports the session the process continues (`REQ-topics-037`), a session entry with that session's id; when it reports none, as after a move to a background session whose transcript line the adapter does not find, a session entry of another process with the key's session id; and a session entry of a session key the same process has left. An SDK program's agent, whose adapter has no working directory, has no default topic (`REQ-topics-033`) and starts in no topic.
 
 - **Acceptance**: Session A is in `t1`; `/fork` of A: the fork is in the default topic only, and A still shares `t1`. A background session whose recorded move names a session id the Broker keeps no session entry for: the default topic only. A background session whose recorded move names A's id but lies outside the last 4 KiB of A's transcript: the default topic only. A background session whose recorded move names A's id while 32 other transcripts were modified after A's within the last 60 seconds: the default topic only; with 31 others it shares `t1`. A background session whose recorded move names A's id in the last line of A's transcript, a line without a terminating newline: the default topic only. Session Z joins `t2` and ends; a background session whose move A's transcript records in two lines, the first naming A's id and the second Z's: the default topic only, in neither `t1` nor `t2`. For contrast, a background session whose recorded move names A's id shares `t1` (`REQ-topics-037`). An SDK program whose working directory is in a repository whose `origin` is `https://github.com/org/repo`, against a Broker with auto-join on, registers an agent with its session, giving its own process and a fresh session id: the agent is in no topic, and joining or leaving without a name fails locally as `REQ-sdk-008` requires.
-- **Status**: Not implemented
-- **E2E test**: `test/e2e/session_continuation_test.go` `TestLocalSessionContinuation/REQ-topics-040 default topics when the key starts new`
+- **Status**: Implemented
+- **E2E test**: `test/e2e/session_continuation_test.go` `TestLocalSessionContinuation/REQ-topics-040 default topics when the key starts new`; `test/conformance/session_bound_test.go` `TestConformanceSession`
 
 ### REQ-topics-041
 
 A process of a session-bound agent whose process id equals that of the process of a session entry the Broker keeps, but whose start time, as its adapter reports it, differs MUST be treated as another process: its agent MUST NOT take that entry's topics as the same process's, and takes topics only as `REQ-topics-036` and `REQ-topics-037` provide, or as a session value of its own session key its registration brings back (`REQ-topics-022`, `REQ-topics-045`), else starts in its default topics (`REQ-topics-040`).
 
 - **Acceptance**: Process P, in `t1`, ends. A session registry record with P's process id, another start time and a fresh session id registers in the default topic only. A record with P's process id, another start time and P's session id shares `t1`, as `REQ-topics-036` provides. An SDK program registers an agent with its session, giving process id P, start time T and session id S, joins `t1` and closes the agent; an agent it registers with P, another start time and a fresh session id is in no topic; for contrast, one it registers with P, T and a fresh session id shares `t1`.
-- **Status**: Not implemented
-- **E2E test**: `test/e2e/session_continuation_test.go` `TestLocalSessionContinuation/REQ-topics-041 reused process id is another process`
+- **Status**: Implemented
+- **E2E test**: `test/e2e/session_continuation_test.go` `TestLocalSessionContinuation/REQ-topics-041 reused process id is another process`; `test/conformance/session_bound_test.go` `TestConformanceSession`
 
 ### REQ-topics-042
 
