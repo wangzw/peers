@@ -71,6 +71,10 @@ class TopicMemory:
                 return topic
         return None
 
+    def replace(self, topics: list[Topic]) -> None:
+        """Replace the remembered topics with *topics*."""
+        self._topics = list(topics)
+
     def _remember(self, topic: Topic) -> None:
         for index, existing in enumerate(self._topics):
             if existing.name == topic.name:
@@ -171,6 +175,8 @@ class TopicMemory:
 
     def on_registration_complete(self, completion: Completion) -> None:
         """Start one restoring round over the topics the completion finds."""
+        if self._core._session_bound:
+            return
         pending = [topic.name for topic in self._topics]
         self._restore_task = asyncio.get_running_loop().create_task(
             self._restore(completion, pending)

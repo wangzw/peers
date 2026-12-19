@@ -19,17 +19,28 @@ from ._delivery import Dispatcher
 from ._errors import (
     BrokerDegradedError,
     DeliveryUnknownError,
+    InvalidArgumentError,
     NotRegisteredError,
     PeersError,
     VersionMismatchError,
     map_broker_error,
     no_default_topic_error,
     not_registered_error,
+    not_session_bound_error,
     older_broker_error,
+    session_failed_error,
 )
 from ._localpb import local_grpc, local_pb2
 from ._names import check_name, wire_text
 from ._operations import list_agents, list_topics, send, send_topic
+from ._session import (
+    check_report,
+    copy_value,
+    report_message,
+    report_process,
+    scan_interval,
+    value_from_message,
+)
 from ._status import (
     Code,
     Direction,
@@ -52,6 +63,8 @@ from ._types import (
     Message,
     Record,
     SendResult,
+    SessionReport,
+    SessionValue,
     State,
     Store,
     Topic,
@@ -68,6 +81,8 @@ OnState = Callable[[State], None]
 OnRegistered = Callable[["Agent", bool, bool], Awaitable[None] | None]
 OnMembership = Callable[[list[Topic]], None]
 OnDropped = Callable[[str, BaseException], None]
+SessionCallback = Callable[[], SessionReport | Awaitable[SessionReport]]
+OnSessionValue = Callable[[SessionValue], None]
 
 BACKOFF_INITIAL = 0.25
 BACKOFF_MAX = 5.0
@@ -83,6 +98,17 @@ async def _no_answer() -> None:
 
 async def _await_result(awaitable: Awaitable[None]) -> None:
     await awaitable
+
+
+async def _resolve_session(awaitable: Awaitable[Any]) -> Any:
+    return await awaitable
+
+
+async def _settle(*tasks: asyncio.Task[Any]) -> None:
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+
+_CLOSED = object()
 
 
 class _Stopped(Exception):
@@ -116,6 +142,7 @@ class _Stream:
     send_queue: asyncio.Queue[local_pb2.AgentUp | None]
     events: asyncio.Queue[tuple[str, object]]
     active: bool = True
+    session_carried: tuple[str, str] | None = None
 
     def enqueue(self, up: local_pb2.AgentUp | None) -> None:
         if self.active:
@@ -138,6 +165,7 @@ class _Result:
     kind: str
     state_err: BaseException | None
     completed: bool
+    refusal_code: int | None = None
 
 
 def _status_field(value: object) -> Any:
@@ -168,6 +196,9 @@ class Agent:
         on_membership: OnMembership | None,
         on_dropped: OnDropped | None,
         file_handler: FileHandler | None = None,
+        session: SessionCallback | None = None,
+        session_memory: SessionValue | None = None,
+        on_session_value: OnSessionValue | None = None,
     ) -> None:
         self._client = client
         self._logger: logging.Logger = client._logger
@@ -189,6 +220,13 @@ class Agent:
         self._stop = asyncio.Event()
         self._stream: _Stream | None = None
         self._stub: local_grpc.LocalStub | None = None
+        self._session = session
+        self._session_bound = session is not None
+        self._session_memory_value = session_memory
+        self._on_session_value = on_session_value
+        self._session_value_tail: asyncio.Task[None] | None = None
+        self._session_value_tasks: set[asyncio.Task[None]] = set()
+        self._process: tuple[int, int] | None = None
         self._refused_name = ""
         self._completions = 0
         self._completion: Completion | None = None
@@ -223,6 +261,13 @@ class Agent:
     def logger(self) -> logging.Logger:
         """The client's logger, which the restoring round warns through."""
         return self._logger
+
+    @property
+    def session_memory(self) -> SessionValue | None:
+        """A copy of the session value the agent holds, or None."""
+        if self._session_memory_value is None:
+            return None
+        return copy_value(self._session_memory_value)
 
     def start(self) -> None:
         """Start the registration loop; the client calls this once."""
@@ -280,6 +325,43 @@ class Agent:
                     status_report=local_pb2.StatusReport(status=_status_field(value))
                 )
             )
+
+    def report_session(self, report: SessionReport) -> None:
+        """Report a changed session while the agent is registered.
+
+        A report passed while the agent is not registered, or after ``close``
+        has begun, is dropped; call this again after the next registration
+        completion to send the change. A report that is not a ``SessionReport``
+        raises ``TypeError``.
+        """
+        if not isinstance(report, SessionReport):
+            raise TypeError(
+                f"report_session requires a SessionReport, not {type(report).__name__}"
+            )
+        if not self._session_bound:
+            raise not_session_bound_error()
+        memory = (
+            copy_value(self._session_memory_value)
+            if self._session_memory_value is not None
+            else None
+        )
+        check_report(report, memory=memory, process=self._process)
+        stream = self._stream
+        if (
+            self._closed
+            or self._state.phase is not Phase.REGISTERED
+            or stream is None
+            or not stream.active
+        ):
+            return
+        continued_from = (
+            "" if report.continued_from == report.session_id else report.continued_from
+        )
+        carried = (report.session_id, continued_from)
+        if stream.session_carried == carried:
+            return
+        stream.enqueue(local_pb2.AgentUp(session_report=report_message(report, memory)))
+        stream.session_carried = carried
 
     def local(self) -> local_grpc.LocalStub | None:
         """The generated client on the agent's connection, or None."""
@@ -394,6 +476,8 @@ class Agent:
 
     async def membership_changed(self, topics: list[Topic]) -> None:
         """Save the new membership, then hand a copy to on_membership."""
+        if self._session_bound:
+            return
         cancelled: asyncio.CancelledError | None = None
         if self._store_queue is not None and self._store is not None:
             save = self._loop.create_task(
@@ -427,6 +511,14 @@ class Agent:
             self.on_membership(list(topics))
         except Exception:
             self._logger.exception("on_membership raised")
+
+    def _notify_session_value(self, value: SessionValue) -> None:
+        if self._on_session_value is None:
+            return
+        try:
+            self._on_session_value(copy_value(value))
+        except Exception:
+            self._logger.exception("on_session_value raised")
 
     def dropped(self, topic: str, error: BaseException) -> None:
         """Report a topic the restoring round removed."""
@@ -563,6 +655,7 @@ class Agent:
         await self._mark_closed()
         await self._close_engine()
         self._stop.set()
+        await self._drain_session_values()
         if self._run_task is not None:
             try:
                 await self._run_task
@@ -587,6 +680,16 @@ class Agent:
             await self._store_queue.close()
         self._client._forget_agent(self)
         self._close_done.set()
+
+    async def _drain_session_values(self) -> None:
+        tasks = list(self._session_value_tasks)
+        for task in tasks:
+            task.cancel()
+        for task in tasks:
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                pass
 
     async def _cancel_on_registered(self) -> None:
         task = self._on_registered_task
@@ -615,6 +718,7 @@ class Agent:
             and left.unique_address == right.unique_address
             and left.auto_join == right.auto_join
             and left.sender_field == right.sender_field
+            and left.session_scan_interval == right.session_scan_interval
             and _error_equal(left.err, right.err)
         )
 
@@ -671,6 +775,17 @@ class Agent:
             if result.kind == "closed":
                 return
             if result.kind == "refused":
+                if self._session_bound and result.refusal_code == _INVALID_ARGUMENT:
+                    await self._set_state(
+                        State(Phase.REFUSED, _state_error(result.state_err))
+                    )
+                    delay = _next_backoff(backoff)
+                    if not await self.sleep(delay):
+                        return
+                    backoff = delay
+                    await self._set_state(State(Phase.CONNECTING, None))
+                    skip_wait = True
+                    continue
                 if self._refused_or_renamed(result.state_err):
                     await self._set_state(State(Phase.CONNECTING, None))
                     skip_wait = True
@@ -757,18 +872,116 @@ class Agent:
             and (canceller is None or not canceller.done())
         )
 
+    async def _build_session_report(
+        self,
+    ) -> tuple[local_pb2.SessionReport, tuple[int, int]] | None:
+        report = await self._call_session()
+        if report is _CLOSED:
+            return None
+        if not isinstance(report, SessionReport):
+            cause = TypeError(
+                f"the session callback returned {type(report).__name__}, "
+                "not a SessionReport"
+            )
+            error = session_failed_error(cause)
+            raise error from cause
+        memory = (
+            copy_value(self._session_memory_value)
+            if self._session_memory_value is not None
+            else None
+        )
+        try:
+            check_report(report, memory=memory, process=self._process)
+            message = report_message(report, memory)
+            process = report_process(report)
+        except InvalidArgumentError:
+            raise
+        except Exception as exc:
+            error = session_failed_error(exc)
+            raise error from exc
+        return message, process
+
+    async def _call_session(self) -> object:
+        session = self._session
+        assert session is not None
+        if self._stop.is_set():
+            return _CLOSED
+        try:
+            outcome = session()
+        except asyncio.CancelledError as exc:
+            if self._stop.is_set():
+                return _CLOSED
+            error = session_failed_error(exc)
+            raise error from exc
+        except Exception as exc:
+            if self._stop.is_set():
+                return _CLOSED
+            error = session_failed_error(exc)
+            raise error from exc
+        result: object = outcome
+        if inspect.isawaitable(outcome):
+            result = await self._await_session(outcome)
+            if result is _CLOSED:
+                return _CLOSED
+        if self._stop.is_set():
+            return _CLOSED
+        return result
+
+    async def _await_session(self, awaitable: Awaitable[Any]) -> object:
+        task: asyncio.Task[Any] = self._loop.create_task(_resolve_session(awaitable))
+        stopper: asyncio.Task[bool] = self._loop.create_task(self._stop.wait())
+        try:
+            await asyncio.wait({task, stopper}, return_when=asyncio.FIRST_COMPLETED)
+        except asyncio.CancelledError:
+            task.cancel()
+            stopper.cancel()
+            await _settle(task, stopper)
+            raise
+        if not stopper.done():
+            stopper.cancel()
+            await _settle(stopper)
+        if self._stop.is_set():
+            task.cancel()
+            await _settle(task)
+            return _CLOSED
+        try:
+            return task.result()
+        except asyncio.CancelledError as exc:
+            if self._stop.is_set():
+                return _CLOSED
+            error = session_failed_error(exc)
+            raise error from exc
+        except Exception as exc:
+            if self._stop.is_set():
+                return _CLOSED
+            error = session_failed_error(exc)
+            raise error from exc
+
     async def _serve(self, lease: _Lease) -> _Result:
+        session_message: local_pb2.SessionReport | None = None
+        session_process: tuple[int, int] | None = None
+        if self._session_bound:
+            try:
+                built = await self._build_session_report()
+            except InvalidArgumentError as exc:
+                lease.release(dead=False)
+                return _Result("connecting_refusal", exc, completed=False)
+            if built is None:
+                lease.release(dead=False)
+                return _Result("closed", None, completed=False)
+            session_message, session_process = built
         stream = lease.conn.stub.RegisterAgent.open()
         await stream.__aenter__()
         name = self._name
         status = self._status
-        first = local_pb2.AgentUp(
-            registration=local_pb2.Registration(
-                name=name,
-                stable_id=self._stable_id,
-                status=_status_field(status),
-            )
+        registration = local_pb2.Registration(
+            name=name,
+            stable_id=self._stable_id,
+            status=_status_field(status),
         )
+        if session_message is not None:
+            registration.session.CopyFrom(session_message)
+        first = local_pb2.AgentUp(registration=registration)
         try:
             await stream.send_message(first)
         except BaseException as exc:
@@ -776,6 +989,8 @@ class Agent:
             return await self._finish_stream(
                 exc, lease, completed=False, stream_name=name
             )
+        if session_process is not None and self._process is None:
+            self._process = session_process
 
         s = _Stream(
             stream=stream,
@@ -784,6 +999,11 @@ class Agent:
             status=status,
             send_queue=asyncio.Queue(),
             events=asyncio.Queue(),
+            session_carried=(
+                (session_message.session_id, session_message.continued_from)
+                if session_message is not None
+                else None
+            ),
         )
         self._stream = s
         self._stub = lease.conn.stub
@@ -810,6 +1030,7 @@ class Agent:
                     await self._flush_closing(s, writer)
                 except asyncio.CancelledError:
                     cancelled = True
+            s.active = False
             if not writer.done():
                 writer.cancel()
             if not reader.done():
@@ -971,8 +1192,40 @@ class Agent:
             await self._handle_not_registered(down.not_registered)
         elif event == "agent_changed":
             await self._handle_changed(down.agent_changed)
+        elif event == "session_value":
+            self._handle_session_value(down.session_value)
         elif event == "delivery":
             dispatcher.dispatch(down.delivery)
+
+    def _handle_session_value(self, message: local_pb2.SessionValue) -> None:
+        if not self._session_bound or self._closed:
+            return
+        value = value_from_message(message)
+        self._session_memory_value = copy_value(value)
+        previous = self._session_value_tail
+        task = self._loop.create_task(self._apply_session_value(value, previous))
+        self._session_value_tail = task
+        self._session_value_tasks.add(task)
+        task.add_done_callback(self._session_value_tasks.discard)
+
+    async def _apply_session_value(
+        self, value: SessionValue, previous: asyncio.Task[None] | None
+    ) -> None:
+        if previous is not None:
+            try:
+                await previous
+            except asyncio.CancelledError:
+                if self._closed:
+                    return
+                raise
+            except Exception:
+                pass
+        async with self.topic_lock:
+            if self._closed:
+                return
+            self._memory.replace(value.topics)
+            self._notify_session_value(value)
+            self._notify_membership(value.topics)
 
     async def _handle_complete(
         self, s: _Stream, event: local_pb2.RegistrationComplete
@@ -1005,6 +1258,7 @@ class Agent:
                 unique_address=event.agent_unique_address,
                 auto_join=event.auto_join,
                 sender_field=event.agent_sender_field,
+                session_scan_interval=scan_interval(event),
             )
         )
         self._memory.on_registration_complete(completion)
@@ -1042,6 +1296,7 @@ class Agent:
                 unique_address=event.agent_unique_address or self._state.unique_address,
                 auto_join=self._state.auto_join,
                 sender_field=event.agent_sender_field or self._state.sender_field,
+                session_scan_interval=self._state.session_scan_interval,
             )
         )
 
@@ -1147,7 +1402,7 @@ class Agent:
                 lease.release(dead=False)
                 if int(detail.code) in (_INVALID_ARGUMENT, _PERMISSION_DENIED):
                     self._refused_name = stream_name
-                    return _Result("refused", mapped, completed)
+                    return _Result("refused", mapped, completed, int(detail.code))
                 return _Result("connecting_refusal", mapped, completed)
             if exc.status is Status.UNIMPLEMENTED:
                 lease.release(dead=False)

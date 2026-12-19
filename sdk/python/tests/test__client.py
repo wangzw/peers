@@ -2,20 +2,28 @@
 
 import asyncio
 import sys
-from typing import cast
+from typing import Any, cast
 
 import pytest
 
 from peers._agent import _Stopped
 from peers._client import Client, _Pool
-from peers._errors import PeersError
+from peers._errors import (
+    MEMORY_WITHOUT_SESSION_TEXT,
+    REMEMBERED_SESSION_ID_TEXT,
+    SESSION_WITH_TOPICS_TEXT,
+    STABLE_ID_TEXT,
+    InvalidArgumentError,
+    PeersError,
+)
 from peers._localclient import Conn, Connector
+from peers._localpb import local_pb2
 from peers._names import InvalidNameError
-from peers._status import Phase
-from peers._types import Topic
-from peers.testing import FakeBroker
+from peers._status import Direction, Phase
+from peers._types import Record, Topic
+from peers.testing import FakeBroker, Handlers
 
-from ._agent_support import accept, start_agent
+from ._agent_support import accept, session_report, session_value, start_agent
 
 
 async def test_a_name_the_rule_refuses_starts_nothing() -> None:
@@ -284,3 +292,273 @@ async def test_a_connection_that_arrives_with_stop_is_closed() -> None:
     with pytest.raises(_Stopped):
         await pool.acquire(stop)
     assert connector.conn.closed is True
+
+
+class CountingStore:
+    def __init__(self, *, fail: bool = False) -> None:
+        self.fail = fail
+        self.loads = 0
+        self.saves = 0
+        self.records: list[Record] = []
+
+    async def load_topics(self) -> list[Topic]:
+        self.loads += 1
+        if self.fail:
+            raise OSError("disk")
+        return []
+
+    async def save_topics(self, topics: list[Topic]) -> None:
+        self.saves += 1
+        if self.fail:
+            raise OSError("disk")
+
+    async def append_record(self, record: Record) -> None:
+        self.records.append(record)
+
+
+async def test_session_register_checks_run_in_order_before_store_calls() -> None:
+    store = CountingStore()
+    async with FakeBroker() as fake:
+        client = Client(socket_path=fake.socket_path)
+        try:
+            with pytest.raises(InvalidNameError):
+                await client.register(
+                    name="Bad Name",
+                    stable_id="",
+                    handler=accept,
+                    topics=[Topic("t1")],
+                    store=store,
+                    session=lambda: session_report(),
+                    session_memory=session_value(session_id=""),
+                )
+            with pytest.raises(InvalidArgumentError) as raised:
+                await client.register(
+                    name="bot",
+                    stable_id="",
+                    handler=accept,
+                    topics=[Topic("t1")],
+                    store=store,
+                    session=lambda: session_report(),
+                    session_memory=session_value(session_id=""),
+                )
+            assert raised.value.message == STABLE_ID_TEXT
+            with pytest.raises(InvalidArgumentError) as raised:
+                await client.register(
+                    name="bot",
+                    stable_id="id-1",
+                    handler=accept,
+                    topics=[Topic("t1")],
+                    store=store,
+                    session=lambda: session_report(),
+                    session_memory=session_value(session_id=""),
+                )
+            assert raised.value.message == SESSION_WITH_TOPICS_TEXT
+            with pytest.raises(InvalidArgumentError) as raised:
+                await client.register(
+                    name="bot",
+                    stable_id="id-1",
+                    handler=accept,
+                    store=store,
+                    session_memory=session_value(session_id=""),
+                )
+            assert raised.value.message == MEMORY_WITHOUT_SESSION_TEXT
+            with pytest.raises(InvalidArgumentError) as raised:
+                await client.register(
+                    name="bot",
+                    stable_id="id-1",
+                    handler=accept,
+                    store=store,
+                    session=lambda: session_report(),
+                    session_memory=session_value(session_id=""),
+                )
+            assert raised.value.message == REMEMBERED_SESSION_ID_TEXT
+            assert store.loads == 0
+            assert store.saves == 0
+            assert fake.calls == []
+        finally:
+            await client.close()
+
+        closed = Client(socket_path=fake.socket_path)
+        await closed.close()
+        with pytest.raises(PeersError) as closed_error:
+            await closed.register(
+                name="bot",
+                stable_id="id-1",
+                handler=accept,
+                store=store,
+                session=lambda: session_report(),
+            )
+        assert str(closed_error.value) == "the client is closed"
+        with pytest.raises(InvalidArgumentError) as raised:
+            await closed.register(
+                name="bot",
+                stable_id="id-1",
+                handler=accept,
+                store=store,
+                topics=[Topic("t1")],
+                session=lambda: session_report(),
+            )
+        assert raised.value.message == SESSION_WITH_TOPICS_TEXT
+        with pytest.raises(InvalidArgumentError) as raised:
+            await closed.register(
+                name="bot",
+                stable_id="id-1",
+                handler=accept,
+                store=store,
+                session_memory=session_value(session_id=""),
+            )
+        assert raised.value.message == MEMORY_WITHOUT_SESSION_TEXT
+        with pytest.raises(InvalidArgumentError) as raised:
+            await closed.register(
+                name="bot",
+                stable_id="id-1",
+                handler=accept,
+                store=store,
+                session=lambda: session_report(),
+                session_memory=session_value(session_id=""),
+            )
+        assert raised.value.message == REMEMBERED_SESSION_ID_TEXT
+        assert store.loads == 0
+        assert store.saves == 0
+        assert fake.calls == []
+
+
+async def test_a_malformed_session_memory_is_refused_with_type_error() -> None:
+    store = CountingStore()
+    async with FakeBroker() as fake:
+        client = Client(socket_path=fake.socket_path)
+        try:
+            cases: list[tuple[Any, str]] = [
+                (session_value(name=cast("Any", 7)), "name"),
+                (session_value(topics=cast("Any", ["not-a-topic"])), "topics"),
+                (session_value(updated_at=cast("Any", "2026-01-01")), "updated_at"),
+            ]
+            for memory, field in cases:
+                with pytest.raises(TypeError) as raised:
+                    await client.register(
+                        name="bot",
+                        stable_id="id-1",
+                        handler=accept,
+                        store=store,
+                        session=lambda: session_report(),
+                        session_memory=memory,
+                    )
+                assert field in str(raised.value)
+            assert store.loads == 0
+            assert store.saves == 0
+            assert fake.calls == []
+        finally:
+            await client.close()
+
+
+async def echo_join(
+    request: local_pb2.JoinTopicRequest,
+) -> local_pb2.JoinTopicResponse:
+    return local_pb2.JoinTopicResponse(topics=[request.name])
+
+
+async def echo_leave(
+    request: local_pb2.LeaveTopicRequest,
+) -> local_pb2.LeaveTopicResponse:
+    return local_pb2.LeaveTopicResponse(topics=[])
+
+
+async def echo_send(
+    request: local_pb2.SendRequest,
+) -> local_pb2.SendResponse:
+    return local_pb2.SendResponse()
+
+
+async def test_a_session_bound_agent_skips_topic_store_calls_and_records() -> None:
+    store = CountingStore(fail=True)
+
+    async def fast_sleep(delay: float) -> None:
+        return None
+
+    async with FakeBroker(
+        Handlers(join_topic=echo_join, leave_topic=echo_leave, send=echo_send)
+    ) as fake:
+        client = Client(socket_path=fake.socket_path)
+        try:
+            agent = await client.register(
+                name="bot",
+                stable_id="id-1",
+                handler=accept,
+                store=store,
+                session=lambda: session_report(session_id="S1"),
+            )
+            agent.sleep_impl = fast_sleep
+            conn = await fake.next_agent(timeout=5)
+            await conn.complete("agent-1", "bot@hostA")
+            await agent.wait_registered(timeout=5)
+            assert await agent.join(Topic("t1")) == ["t1"]
+            assert await agent.leave("t1") == []
+            await conn.session_value(
+                local_pb2.SessionValue(
+                    session_id="S1",
+                    name="bot",
+                    topics=[local_pb2.SessionTopic(name="t1")],
+                    updated_at_ms=500,
+                )
+            )
+            for _ in range(500):
+                if agent.session_memory is not None:
+                    break
+                await asyncio.sleep(0.01)
+            await conn.deliver(
+                local_pb2.Delivery(
+                    delivery_id=1,
+                    message_id="m-1",
+                    sender="sender@host",
+                    text="hi",
+                    time_limit_ms=4000,
+                )
+            )
+            for _ in range(500):
+                if len(store.records) >= 1:
+                    break
+                await asyncio.sleep(0.01)
+            await agent.send("alice@hostA", "hello", timeout=5)
+            for _ in range(500):
+                if len(store.records) >= 2:
+                    break
+                await asyncio.sleep(0.01)
+            assert store.loads == 0
+            assert store.saves == 0
+            assert [record.dir for record in store.records] == [
+                Direction.INCOMING,
+                Direction.OUTGOING,
+            ]
+            assert store.records[0].text == "hi"
+            assert store.records[1].text == "hello"
+            assert store.records[1].result == "sent"
+            conn.end()
+            conn2 = await fake.next_agent(timeout=5)
+            await conn2.complete("agent-1", "bot@hostA")
+            await agent.wait_registered(timeout=5)
+            assert store.loads == 0
+            assert store.saves == 0
+        finally:
+            await client.close()
+
+
+async def test_a_session_bound_register_succeeds_with_a_failing_topic_store() -> None:
+    store = CountingStore(fail=True)
+    async with FakeBroker(Handlers(join_topic=echo_join)) as fake:
+        client = Client(socket_path=fake.socket_path)
+        try:
+            agent = await client.register(
+                name="bot",
+                stable_id="id-1",
+                handler=accept,
+                store=store,
+                session=lambda: session_report(),
+            )
+            conn = await fake.next_agent(timeout=5)
+            await conn.complete("agent-1", "bot@hostA")
+            await agent.wait_registered(timeout=5)
+            assert await agent.join(Topic("t1")) == ["t1"]
+            assert store.loads == 0
+            assert store.saves == 0
+        finally:
+            await client.close()

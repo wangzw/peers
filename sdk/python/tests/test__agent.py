@@ -5,6 +5,8 @@ import hashlib
 import logging
 import uuid
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta, tzinfo
+from typing import Any, cast
 
 import pytest
 from google.protobuf.duration_pb2 import Duration
@@ -14,17 +16,41 @@ from peers._agent import Agent, _error_equal, _Result, _Stream
 from peers._client import Client
 from peers._delivery import Dispatcher
 from peers._errors import (
+    EARLIER_SESSION_ID_TEXT,
+    NOT_SESSION_BOUND_TEXT,
+    REMEMBERED_SESSION_ID_TEXT,
+    SAME_PROCESS_TEXT,
+    SESSION_ID_TEXT,
+    SESSION_PROCESS_TEXT,
     BrokerDegradedError,
     InvalidArgumentError,
     NotRegisteredError,
+    PermissionDeniedError,
     QuotaExceededError,
     VersionMismatchError,
 )
 from peers._localpb import local_pb2
 from peers._status import Outcome, Phase, Status
-from peers._types import FileEvent, FileEventKind, Record, State, Topic
-from peers.testing import FakeBroker, Handlers, file_policy_answer
-from tests._agent_support import accept, error_detail, next_up, start_agent
+from peers._types import (
+    FileEvent,
+    FileEventKind,
+    Message,
+    Record,
+    SessionReport,
+    SessionValue,
+    State,
+    Topic,
+)
+from peers.testing import FakeAgentConn, FakeBroker, Handlers, file_policy_answer
+from tests._agent_support import (
+    EPOCH,
+    accept,
+    error_detail,
+    next_up,
+    session_report,
+    session_value,
+    start_agent,
+)
 
 
 async def wait_until(condition: Callable[[], bool], timeout: float = 5.0) -> None:
@@ -33,6 +59,10 @@ async def wait_until(condition: Callable[[], bool], timeout: float = 5.0) -> Non
             return
         await asyncio.sleep(0.01)
     raise AssertionError("condition did not hold")
+
+
+def current_phase(agent: Agent) -> Phase:
+    return agent.state.phase
 
 
 class RecordingStore:
@@ -1603,3 +1633,1934 @@ async def test_a_file_handler_coroutine_is_cancelled_on_close(
             await wait_until(lambda: started.is_set())
             await agent.close()
             assert cancelled["value"] is True
+
+
+async def assert_no_frame(conn: FakeAgentConn) -> None:
+    with pytest.raises(TimeoutError):
+        await conn.recv(timeout=0.05)
+
+
+async def test_a_session_bound_registration_carries_its_report() -> None:
+    async with FakeBroker() as fake:
+        client = Client(socket_path=fake.socket_path)
+        try:
+            agent = await client.register(
+                name="bot",
+                stable_id="id-1",
+                handler=accept,
+                session=lambda: session_report(
+                    pid=42, session_id="S1", continued_from="old"
+                ),
+            )
+            conn = await fake.next_agent(timeout=5)
+            up = conn.first
+            assert up.WhichOneof("event") == "registration"
+            assert up.registration.HasField("session")
+            message = up.registration.session
+            assert message.pid == 42
+            assert message.started_at_ms == 1500
+            assert message.session_id == "S1"
+            assert message.continued_from == "old"
+            assert list(message.default_topics) == []
+            assert not message.HasField("memory")
+            await conn.complete("agent-1", "bot@hostA")
+            await agent.wait_registered(timeout=5)
+        finally:
+            await client.close()
+
+
+async def test_a_session_report_equal_to_its_session_carries_no_continued_from() -> (
+    None
+):
+    async with FakeBroker() as fake:
+        client = Client(socket_path=fake.socket_path)
+        try:
+            await client.register(
+                name="bot",
+                stable_id="id-1",
+                handler=accept,
+                session=lambda: session_report(
+                    session_id="same", continued_from="same"
+                ),
+            )
+            conn = await fake.next_agent(timeout=5)
+            assert conn.first.registration.session.continued_from == ""
+        finally:
+            await client.close()
+
+
+async def test_a_session_bound_registration_carries_the_memory_and_updates_it() -> None:
+    initial = session_value(
+        session_id="S1",
+        name="bot",
+        topics=[Topic("t0")],
+        updated_at=EPOCH + timedelta(milliseconds=300),
+    )
+    updated = session_value(
+        session_id="S1",
+        name="bot",
+        topics=[Topic("t1", True, "d")],
+        updated_at=EPOCH + timedelta(milliseconds=900),
+    )
+
+    async def fast_sleep(delay: float) -> None:
+        return None
+
+    async with FakeBroker() as fake:
+        client = Client(socket_path=fake.socket_path)
+        try:
+            agent = await client.register(
+                name="bot",
+                stable_id="id-1",
+                handler=accept,
+                session=lambda: session_report(session_id="S1"),
+                session_memory=initial,
+            )
+            agent.sleep_impl = fast_sleep
+            conn = await fake.next_agent(timeout=5)
+            first = conn.first.registration.session
+            assert first.HasField("memory")
+            assert first.memory.session_id == "S1"
+            assert [topic.name for topic in first.memory.topics] == ["t0"]
+            await conn.complete("agent-1", "bot@hostA")
+            await agent.wait_registered(timeout=5)
+            assert agent.session_memory == initial
+            await conn.session_value(
+                local_pb2.SessionValue(
+                    session_id="S1",
+                    name="bot",
+                    topics=[
+                        local_pb2.SessionTopic(
+                            name="t1", is_public=True, description="d"
+                        )
+                    ],
+                    updated_at_ms=900,
+                )
+            )
+            await wait_until(lambda: agent.session_memory == updated)
+            conn.end()
+            conn2 = await fake.next_agent(timeout=5)
+            second = conn2.first.registration.session
+            assert second.HasField("memory")
+            assert second.memory.session_id == "S1"
+            assert second.memory.name == "bot"
+            assert second.memory.updated_at_ms == 900
+            assert len(second.memory.topics) == 1
+            assert second.memory.topics[0].name == "t1"
+            assert second.memory.topics[0].is_public is True
+            assert second.memory.topics[0].description == "d"
+            await conn2.complete("agent-1", "bot@hostA")
+            await agent.wait_registered(timeout=5)
+        finally:
+            await client.close()
+
+
+async def test_session_memory_is_copied_in_and_out_and_answers_after_close() -> None:
+    topics = [Topic("t1", True, "d")]
+    given = session_value(
+        session_id="S1", topics=topics, updated_at=EPOCH + timedelta(milliseconds=700)
+    )
+
+    async with FakeBroker() as fake:
+        client = Client(socket_path=fake.socket_path)
+        try:
+            agent = await client.register(
+                name="bot",
+                stable_id="id-1",
+                handler=accept,
+                session=lambda: session_report(session_id="S1"),
+                session_memory=given,
+            )
+            topics.append(Topic("t2"))
+            conn = await fake.next_agent(timeout=5)
+            wire = conn.first.registration.session.memory
+            assert [topic.name for topic in wire.topics] == ["t1"]
+            await conn.complete("agent-1", "bot@hostA")
+            await agent.wait_registered(timeout=5)
+            held = agent.session_memory
+            assert held is not None
+            assert held is not given
+            assert held.topics is not given.topics
+            assert held.updated_at is given.updated_at
+            held.topics.append(Topic("t3"))
+            again = agent.session_memory
+            assert again is not None
+            assert [topic.name for topic in again.topics] == ["t1"]
+            await agent.close()
+            after = agent.session_memory
+            assert after is not None
+            assert after == again
+            assert after.topics is not again.topics
+        finally:
+            await client.close()
+
+
+async def test_the_session_callback_runs_for_each_registration() -> None:
+    calls = 0
+
+    def session() -> Any:
+        nonlocal calls
+        calls += 1
+        return session_report(session_id=f"S-{calls}")
+
+    async def fast_sleep(delay: float) -> None:
+        return None
+
+    async with FakeBroker() as fake:
+        client = Client(socket_path=fake.socket_path)
+        try:
+            agent = await client.register(
+                name="bot",
+                stable_id="id-1",
+                handler=accept,
+                session=session,
+            )
+            agent.sleep_impl = fast_sleep
+            conn = await fake.next_agent(timeout=5)
+            assert conn.first.registration.session.session_id == "S-1"
+            await conn.complete("agent-1", "bot@hostA")
+            await agent.wait_registered(timeout=5)
+            conn.end()
+            conn2 = await fake.next_agent(timeout=5)
+            assert conn2.first.registration.session.session_id == "S-2"
+            assert calls == 2
+            await conn2.complete("agent-1", "bot@hostA")
+            await agent.wait_registered(timeout=5)
+        finally:
+            await client.close()
+
+
+async def test_a_raising_session_sends_no_frame_and_retries_after_the_backoff() -> None:
+    calls = 0
+
+    def session() -> Any:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("boom")
+        return session_report(session_id="S2")
+
+    async with FakeBroker() as fake:
+        client = Client(socket_path=fake.socket_path)
+        try:
+            agent = await client.register(
+                name="bot",
+                stable_id="id-1",
+                handler=accept,
+                session=session,
+            )
+            delays: list[float] = []
+            gate = asyncio.Event()
+
+            async def block_sleep(delay: float) -> None:
+                delays.append(delay)
+                await gate.wait()
+
+            agent.sleep_impl = block_sleep
+            await wait_until(lambda: agent.state.err is not None)
+            with pytest.raises(TimeoutError):
+                await agent.wait_registered(timeout=0.05)
+            assert calls == 1
+            assert agent.state.phase is Phase.CONNECTING
+            err = agent.state.err
+            assert isinstance(err, InvalidArgumentError)
+            assert err.code == local_pb2.ERROR_CODE_INVALID_ARGUMENT
+            assert err.message == "the session report could not be made: boom"
+            assert isinstance(err.__cause__, RuntimeError)
+            with pytest.raises(TimeoutError):
+                await fake.next_agent(timeout=0.05)
+            gate.set()
+            conn = await fake.next_agent(timeout=5)
+            assert conn.first.registration.session.session_id == "S2"
+            await conn.complete("agent-1", "bot@hostA")
+            await agent.wait_registered(timeout=5)
+            assert calls == 2
+            assert delays == [0.25]
+        finally:
+            await client.close()
+
+
+async def test_a_coroutine_session_that_raises_is_a_failed_report() -> None:
+    calls = 0
+
+    async def session() -> Any:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise ValueError("async boom")
+        return session_report(session_id="S3")
+
+    async with FakeBroker() as fake:
+        client = Client(socket_path=fake.socket_path)
+        try:
+            agent = await client.register(
+                name="bot",
+                stable_id="id-1",
+                handler=accept,
+                session=session,
+            )
+            gate = asyncio.Event()
+
+            async def block_sleep(delay: float) -> None:
+                await gate.wait()
+
+            agent.sleep_impl = block_sleep
+            await wait_until(lambda: agent.state.err is not None)
+            with pytest.raises(TimeoutError):
+                await agent.wait_registered(timeout=0.05)
+            err = agent.state.err
+            assert isinstance(err, InvalidArgumentError)
+            assert err.message == "the session report could not be made: async boom"
+            assert isinstance(err.__cause__, ValueError)
+            with pytest.raises(TimeoutError):
+                await fake.next_agent(timeout=0.05)
+            gate.set()
+            conn = await fake.next_agent(timeout=5)
+            assert conn.first.registration.session.session_id == "S3"
+            await conn.complete("agent-1", "bot@hostA")
+            await agent.wait_registered(timeout=5)
+            assert calls == 2
+        finally:
+            await client.close()
+
+
+@pytest.mark.parametrize("kind", ["sync", "async", "self_cancel"])
+async def test_a_cancelled_session_callback_is_a_failed_report(kind: str) -> None:
+    calls = 0
+    raised: asyncio.CancelledError | None = None
+
+    def sync_session() -> Any:
+        nonlocal calls, raised
+        calls += 1
+        if calls == 1:
+            raised = asyncio.CancelledError()
+            raise raised
+        return session_report(session_id="S2")
+
+    async def async_session() -> Any:
+        nonlocal calls, raised
+        calls += 1
+        if calls == 1:
+            raised = asyncio.CancelledError()
+            raise raised
+        return session_report(session_id="S2")
+
+    async def self_cancelling_session() -> Any:
+        nonlocal calls, raised
+        calls += 1
+        if calls == 1:
+            task = asyncio.current_task()
+            assert task is not None
+            task.cancel()
+            try:
+                await asyncio.sleep(0)
+            except asyncio.CancelledError as exc:
+                raised = exc
+                raise
+            raise AssertionError("the cancelled callback resumed")
+        return session_report(session_id="S2")
+
+    callbacks: dict[str, Callable[[], Any]] = {
+        "sync": sync_session,
+        "async": async_session,
+        "self_cancel": self_cancelling_session,
+    }
+    session = callbacks[kind]
+
+    async with FakeBroker() as fake:
+        client = Client(socket_path=fake.socket_path)
+        try:
+            agent = await client.register(
+                name="bot",
+                stable_id="id-1",
+                handler=accept,
+                session=session,
+            )
+            delays: list[float] = []
+            gate = asyncio.Event()
+
+            async def block_sleep(delay: float) -> None:
+                delays.append(delay)
+                await gate.wait()
+
+            agent.sleep_impl = block_sleep
+            await wait_until(lambda: agent.state.err is not None)
+            with pytest.raises(TimeoutError):
+                await agent.wait_registered(timeout=0.05)
+            assert calls == 1
+            assert agent.state.phase is Phase.CONNECTING
+            err = agent.state.err
+            assert isinstance(err, InvalidArgumentError)
+            assert err.message == (
+                "the session report could not be made: CancelledError"
+            )
+            assert isinstance(raised, asyncio.CancelledError)
+            assert err.__cause__ is raised
+            with pytest.raises(TimeoutError):
+                await fake.next_agent(timeout=0.05)
+            gate.set()
+            conn = await fake.next_agent(timeout=5)
+            assert conn.first.registration.session.session_id == "S2"
+            await conn.complete("agent-1", "bot@hostA")
+            await agent.wait_registered(timeout=5)
+            assert calls == 2
+            assert delays == [0.25]
+        finally:
+            await client.close()
+
+
+async def test_a_session_returning_another_type_is_a_failed_report() -> None:
+    calls = 0
+
+    def session() -> Any:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return 7
+        if calls == 2:
+            return _wrong_type_async()
+        return session_report(session_id="S4")
+
+    async with FakeBroker() as fake:
+        client = Client(socket_path=fake.socket_path)
+        try:
+            agent = await client.register(
+                name="bot",
+                stable_id="id-1",
+                handler=accept,
+                session=session,
+            )
+            permits: asyncio.Queue[None] = asyncio.Queue()
+
+            async def controlled_sleep(delay: float) -> None:
+                await permits.get()
+
+            agent.sleep_impl = controlled_sleep
+            await wait_until(lambda: agent.state.err is not None)
+            with pytest.raises(TimeoutError):
+                await agent.wait_registered(timeout=0.05)
+            err = agent.state.err
+            assert isinstance(err, InvalidArgumentError)
+            assert err.message == (
+                "the session report could not be made: the session callback "
+                "returned int, not a SessionReport"
+            )
+            assert isinstance(err.__cause__, TypeError)
+            permits.put_nowait(None)
+            await wait_until(
+                lambda: (
+                    isinstance(agent.state.err, InvalidArgumentError)
+                    and "returned str" in agent.state.err.message
+                )
+            )
+            err = agent.state.err
+            assert isinstance(err, InvalidArgumentError)
+            assert err.message == (
+                "the session report could not be made: the session callback "
+                "returned str, not a SessionReport"
+            )
+            assert isinstance(err.__cause__, TypeError)
+            permits.put_nowait(None)
+            conn = await fake.next_agent(timeout=5)
+            assert conn.first.registration.session.session_id == "S4"
+            await conn.complete("agent-1", "bot@hostA")
+            await agent.wait_registered(timeout=5)
+            assert calls == 3
+        finally:
+            await client.close()
+
+
+async def _wrong_type_async() -> Any:
+    return "not a report"
+
+
+async def test_a_session_report_failing_a_check_is_a_failed_report() -> None:
+    calls = 0
+
+    def session() -> Any:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return session_report(pid=0)
+        return session_report(session_id="S5")
+
+    async with FakeBroker() as fake:
+        client = Client(socket_path=fake.socket_path)
+        try:
+            agent = await client.register(
+                name="bot",
+                stable_id="id-1",
+                handler=accept,
+                session=session,
+            )
+            gate = asyncio.Event()
+
+            async def block_sleep(delay: float) -> None:
+                await gate.wait()
+
+            agent.sleep_impl = block_sleep
+            await wait_until(lambda: agent.state.err is not None)
+            with pytest.raises(TimeoutError):
+                await agent.wait_registered(timeout=0.05)
+            err = agent.state.err
+            assert isinstance(err, InvalidArgumentError)
+            assert err.message == SESSION_PROCESS_TEXT
+            assert err.__cause__ is None
+            with pytest.raises(TimeoutError):
+                await fake.next_agent(timeout=0.05)
+            gate.set()
+            conn = await fake.next_agent(timeout=5)
+            assert conn.first.registration.session.session_id == "S5"
+            await conn.complete("agent-1", "bot@hostA")
+            await agent.wait_registered(timeout=5)
+            assert calls == 2
+        finally:
+            await client.close()
+
+
+async def test_a_session_memory_conversion_failure_is_a_failed_report() -> None:
+    calls = 0
+
+    def session() -> SessionReport:
+        nonlocal calls
+        calls += 1
+        return session_report(session_id=f"S-{calls}")
+
+    memory = SessionValue(
+        session_id="S1",
+        name="bot",
+        topics=[Topic(name=cast(Any, 7))],
+        updated_at=EPOCH,
+    )
+    sleeps: list[float] = []
+    permits: asyncio.Queue[None] = asyncio.Queue()
+
+    async def controlled_sleep(delay: float) -> None:
+        sleeps.append(delay)
+        await permits.get()
+
+    async with FakeBroker() as fake:
+        client = Client(socket_path=fake.socket_path)
+        try:
+            agent = await client.register(
+                name="bot",
+                stable_id="id-1",
+                handler=accept,
+                session=session,
+                session_memory=memory,
+            )
+            agent.sleep_impl = controlled_sleep
+            await wait_until(lambda: len(sleeps) == 1)
+            assert calls == 1
+            assert agent.state.phase is Phase.CONNECTING
+            err = agent.state.err
+            assert isinstance(err, InvalidArgumentError)
+            assert err.message.startswith("the session report could not be made: ")
+            assert isinstance(err.__cause__, TypeError)
+            with pytest.raises(TimeoutError):
+                await agent.wait_registered(timeout=0.05)
+            with pytest.raises(TimeoutError):
+                await fake.next_agent(timeout=0.05)
+            permits.put_nowait(None)
+            await wait_until(lambda: len(sleeps) == 2)
+            assert calls == 2
+            assert agent.state.phase is Phase.CONNECTING
+            assert isinstance(agent.state.err, InvalidArgumentError)
+            await asyncio.wait_for(agent.close(), 5)
+            assert current_phase(agent) is Phase.CLOSED
+        finally:
+            await client.close()
+
+
+async def test_a_session_start_time_offset_failure_is_a_failed_report() -> None:
+    calls = 0
+    cause = ValueError("utcoffset failed")
+
+    class UnreadableTzInfo(tzinfo):
+        def utcoffset(self, dt: datetime | None) -> timedelta | None:
+            raise cause
+
+        def dst(self, dt: datetime | None) -> timedelta | None:
+            return None
+
+        def tzname(self, dt: datetime | None) -> str | None:
+            return None
+
+    def session() -> SessionReport:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return SessionReport(
+                pid=1234,
+                started_at=datetime(2025, 1, 1, tzinfo=UnreadableTzInfo()),
+                session_id="S1",
+            )
+        return session_report(session_id="S2")
+
+    async with FakeBroker() as fake:
+        client = Client(socket_path=fake.socket_path)
+        try:
+            agent = await client.register(
+                name="bot",
+                stable_id="id-1",
+                handler=accept,
+                session=session,
+            )
+            gate = asyncio.Event()
+
+            async def block_sleep(delay: float) -> None:
+                await gate.wait()
+
+            agent.sleep_impl = block_sleep
+            await wait_until(lambda: agent.state.err is not None)
+            with pytest.raises(TimeoutError):
+                await agent.wait_registered(timeout=0.05)
+            assert calls == 1
+            assert agent.state.phase is Phase.CONNECTING
+            err = agent.state.err
+            assert isinstance(err, InvalidArgumentError)
+            assert err.message.startswith("the session report could not be made: ")
+            assert err.__cause__ is cause
+            with pytest.raises(TimeoutError):
+                await fake.next_agent(timeout=0.05)
+            gate.set()
+            conn = await fake.next_agent(timeout=5)
+            assert conn.first.registration.session.session_id == "S2"
+            await conn.complete("agent-1", "bot@hostA")
+            await agent.wait_registered(timeout=5)
+            assert calls == 2
+            await asyncio.wait_for(agent.close(), 5)
+        finally:
+            await client.close()
+
+
+async def test_a_changed_process_after_the_first_frame_is_refused_and_retried() -> None:
+    calls = 0
+
+    def session() -> Any:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return session_report(session_id="S1")
+        if calls == 2:
+            return session_report(pid=999, session_id="S2")
+        return session_report(session_id="S3")
+
+    async with FakeBroker() as fake:
+        client = Client(socket_path=fake.socket_path)
+        try:
+            agent = await client.register(
+                name="bot",
+                stable_id="id-1",
+                handler=accept,
+                session=session,
+            )
+            sleeps: list[float] = []
+            blocked = asyncio.Event()
+            gate = asyncio.Event()
+
+            async def control_sleep(delay: float) -> None:
+                sleeps.append(delay)
+                if len(sleeps) == 2:
+                    blocked.set()
+                    await gate.wait()
+
+            agent.sleep_impl = control_sleep
+            conn = await fake.next_agent(timeout=5)
+            assert conn.first.registration.session.session_id == "S1"
+            await conn.complete("agent-1", "bot@hostA")
+            await agent.wait_registered(timeout=5)
+            conn.end()
+            await asyncio.wait_for(blocked.wait(), 5)
+            assert calls == 2
+            assert agent.state.phase is Phase.CONNECTING
+            err = agent.state.err
+            assert isinstance(err, InvalidArgumentError)
+            assert err.message == SAME_PROCESS_TEXT
+            with pytest.raises(TimeoutError):
+                await agent.wait_registered(timeout=0.05)
+            gate.set()
+            conn2 = await fake.next_agent(timeout=5)
+            assert conn2.first.registration.session.pid == 1234
+            assert conn2.first.registration.session.session_id == "S3"
+            await conn2.complete("agent-1", "bot@hostA")
+            await agent.wait_registered(timeout=5)
+            assert calls == 3
+            assert sleeps[:2] == [0.25, 0.5]
+        finally:
+            await client.close()
+
+
+@pytest.mark.parametrize("after_cancel", ["return", "raise"])
+async def test_closing_during_an_awaiting_session_discards_its_outcome(
+    after_cancel: str,
+) -> None:
+    started = asyncio.Event()
+    cancelled = {"value": False}
+
+    async def session() -> SessionReport:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled["value"] = True
+            if after_cancel == "return":
+                return session_report()
+            raise RuntimeError("after close") from None
+        raise AssertionError("unreachable")
+
+    async with FakeBroker() as fake:
+        client = Client(socket_path=fake.socket_path)
+        try:
+            _agent = await client.register(
+                name="bot",
+                stable_id="id-1",
+                handler=accept,
+                session=session,
+            )
+            await asyncio.wait_for(started.wait(), 5)
+            await asyncio.wait_for(_agent.close(), 5)
+            assert cancelled["value"] is True
+            assert _agent.state.phase is Phase.CLOSED
+            assert _agent.session_memory is None
+            with pytest.raises(TimeoutError):
+                await fake.next_agent(timeout=0.05)
+        finally:
+            await client.close()
+
+
+async def test_report_session_sends_only_on_a_changed_normalized_id() -> None:
+    async with FakeBroker() as fake:
+        client = Client(socket_path=fake.socket_path)
+        try:
+            agent = await client.register(
+                name="bot",
+                stable_id="id-1",
+                handler=accept,
+                session=lambda: session_report(session_id="S", continued_from="S"),
+            )
+            conn = await fake.next_agent(timeout=5)
+            assert conn.first.registration.session.continued_from == ""
+            await conn.complete("agent-1", "bot@hostA")
+            await agent.wait_registered(timeout=5)
+            await conn.session_value(
+                local_pb2.SessionValue(
+                    session_id="S",
+                    name="bot",
+                    topics=[local_pb2.SessionTopic(name="t1")],
+                    updated_at_ms=1234,
+                )
+            )
+            await wait_until(lambda: agent.session_memory is not None)
+            agent.report_session(session_report(session_id="S", continued_from="S"))
+            await assert_no_frame(conn)
+            agent.report_session(session_report(session_id="S2", continued_from="S"))
+            up = await next_up(conn)
+            assert up.WhichOneof("event") == "session_report"
+            message = up.session_report
+            assert message.pid == 1234
+            assert message.started_at_ms == 1500
+            assert message.session_id == "S2"
+            assert message.continued_from == "S"
+            assert list(message.default_topics) == []
+            assert message.HasField("memory")
+            assert message.memory.session_id == "S"
+            assert message.memory.name == "bot"
+            assert message.memory.updated_at_ms == 1234
+            assert [topic.name for topic in message.memory.topics] == ["t1"]
+            agent.report_session(session_report(session_id="S2", continued_from="S"))
+            await assert_no_frame(conn)
+            agent.report_session(session_report(session_id="S2", continued_from="S2"))
+            up = await next_up(conn)
+            assert up.session_report.session_id == "S2"
+            assert up.session_report.continued_from == ""
+            agent.report_session(session_report(session_id="S2", continued_from=""))
+            await assert_no_frame(conn)
+        finally:
+            await client.close()
+
+
+async def test_report_session_raises_each_check_text() -> None:
+    async with FakeBroker() as fake:
+        client = Client(socket_path=fake.socket_path)
+        try:
+            agent = await client.register(
+                name="bot",
+                stable_id="id-1",
+                handler=accept,
+                session=lambda: session_report(session_id="S"),
+            )
+            conn = await fake.next_agent(timeout=5)
+            await conn.complete("agent-1", "bot@hostA")
+            await agent.wait_registered(timeout=5)
+
+            def rejected(report: SessionReport) -> str:
+                with pytest.raises(InvalidArgumentError) as raised:
+                    agent.report_session(report)
+                assert raised.value.code == local_pb2.ERROR_CODE_INVALID_ARGUMENT
+                return raised.value.message
+
+            assert rejected(session_report(session_id="")) == SESSION_ID_TEXT
+            assert (
+                rejected(session_report(session_id="S", continued_from="\x00"))
+                == EARLIER_SESSION_ID_TEXT
+            )
+            assert (
+                rejected(session_report(session_id="S", pid=0)) == SESSION_PROCESS_TEXT
+            )
+            assert (
+                rejected(session_report(session_id="S", started_at=EPOCH))
+                == SESSION_PROCESS_TEXT
+            )
+            assert (
+                rejected(session_report(session_id="S", pid=999)) == SAME_PROCESS_TEXT
+            )
+            assert (
+                rejected(
+                    session_report(
+                        session_id="S",
+                        started_at=EPOCH + timedelta(milliseconds=1501),
+                    )
+                )
+                == SAME_PROCESS_TEXT
+            )
+            await conn.session_value(
+                local_pb2.SessionValue(session_id="", name="bot", updated_at_ms=0)
+            )
+            await wait_until(
+                lambda: (
+                    agent.session_memory is not None
+                    and agent.session_memory.session_id == ""
+                )
+            )
+            assert (
+                rejected(session_report(session_id="S2")) == REMEMBERED_SESSION_ID_TEXT
+            )
+            await assert_no_frame(conn)
+        finally:
+            await client.close()
+
+
+async def test_report_session_on_a_plain_agent_raises() -> None:
+    async with FakeBroker() as fake:
+        client = Client(socket_path=fake.socket_path)
+        try:
+            agent, conn = await start_agent(fake, client)
+            with pytest.raises(InvalidArgumentError) as raised:
+                agent.report_session(session_report())
+            assert raised.value.message == NOT_SESSION_BOUND_TEXT
+            assert raised.value.code == local_pb2.ERROR_CODE_INVALID_ARGUMENT
+            await assert_no_frame(conn)
+        finally:
+            await client.close()
+
+
+async def test_report_session_sends_and_keeps_nothing_while_not_registered() -> None:
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def session() -> SessionReport:
+        started.set()
+        await release.wait()
+        return session_report(session_id="S1")
+
+    async def fast_sleep(delay: float) -> None:
+        return None
+
+    async with FakeBroker() as fake:
+        client = Client(socket_path=fake.socket_path)
+        try:
+            agent = await client.register(
+                name="bot",
+                stable_id="id-1",
+                handler=accept,
+                session=session,
+            )
+            await asyncio.wait_for(started.wait(), 5)
+            assert agent.state.phase is Phase.CONNECTING
+            agent.report_session(session_report(pid=999, session_id="S2"))
+            with pytest.raises(InvalidArgumentError) as raised:
+                agent.report_session(session_report(session_id=""))
+            assert raised.value.message == SESSION_ID_TEXT
+            release.set()
+            conn = await fake.next_agent(timeout=5)
+            assert conn.first.registration.session.session_id == "S1"
+            agent.report_session(session_report(session_id="S2"))
+            await assert_no_frame(conn)
+            await conn.complete("agent-1", "bot@hostA")
+            await agent.wait_registered(timeout=5)
+            await assert_no_frame(conn)
+            agent.report_session(session_report(session_id="S2"))
+            up = await next_up(conn)
+            assert up.WhichOneof("event") == "session_report"
+            assert up.session_report.session_id == "S2"
+            await assert_no_frame(conn)
+            await conn.not_registered(
+                local_pb2.NOT_REGISTERED_REASON_BROKER_DEGRADED,
+                "diagnostics only",
+            )
+            await wait_until(lambda: agent.state.phase is Phase.WAITING)
+            agent.report_session(session_report(session_id="S3"))
+            with pytest.raises(InvalidArgumentError) as raised:
+                agent.report_session(session_report(pid=999, session_id="S3"))
+            assert raised.value.message == SAME_PROCESS_TEXT
+            await assert_no_frame(conn)
+            await conn.complete("agent-1", "bot@hostA")
+            await wait_until(lambda: agent.state.phase is Phase.REGISTERED)
+            await assert_no_frame(conn)
+            agent.sleep_impl = fast_sleep
+            conn.end()
+            conn2 = await fake.next_agent(timeout=5)
+            assert conn2.first.registration.session.session_id == "S1"
+            await conn2.complete("agent-1", "bot@hostA")
+            await agent.wait_registered(timeout=5)
+        finally:
+            await client.close()
+
+
+async def test_session_values_run_callbacks_in_order_with_copies() -> None:
+    events: list[str] = []
+    seen_values: list[SessionValue] = []
+    seen_memberships: list[list[Topic]] = []
+
+    def on_value(value: SessionValue) -> None:
+        events.append("value")
+        seen_values.append(value)
+        value.topics.append(Topic("mutated-in-value"))
+
+    def on_membership(topics: list[Topic]) -> None:
+        events.append("membership")
+        seen_memberships.append(list(topics))
+        topics.append(Topic("mutated-in-membership"))
+
+    async def leave(
+        request: local_pb2.LeaveTopicRequest,
+    ) -> local_pb2.LeaveTopicResponse:
+        return local_pb2.LeaveTopicResponse(topics=[])
+
+    async with FakeBroker(Handlers(leave_topic=leave)) as fake:
+        client = Client(socket_path=fake.socket_path)
+        try:
+            agent = await client.register(
+                name="bot",
+                stable_id="id-1",
+                handler=accept,
+                session=lambda: session_report(session_id="S1"),
+                on_session_value=on_value,
+                on_membership=on_membership,
+            )
+            conn = await fake.next_agent(timeout=5)
+            await conn.complete("agent-1", "bot@hostA")
+            await agent.wait_registered(timeout=5)
+            await conn.session_value(
+                local_pb2.SessionValue(
+                    session_id="S1",
+                    name="bot",
+                    topics=[
+                        local_pb2.SessionTopic(
+                            name="t1", is_public=True, description="d"
+                        )
+                    ],
+                    updated_at_ms=2500,
+                )
+            )
+            await wait_until(
+                lambda: len(seen_values) == 1 and len(seen_memberships) == 1
+            )
+            assert events == ["value", "membership"]
+            assert [topic.name for topic in seen_values[0].topics] == [
+                "t1",
+                "mutated-in-value",
+            ]
+            assert seen_values[0].updated_at == EPOCH + timedelta(milliseconds=2500)
+            assert seen_memberships[0] == [Topic("t1", True, "d")]
+            memory = agent.session_memory
+            assert memory is not None
+            assert memory.session_id == "S1"
+            assert memory.name == "bot"
+            assert memory.updated_at == EPOCH + timedelta(milliseconds=2500)
+            assert memory.topics == [Topic("t1", True, "d")]
+            assert await agent.leave_joined(["t1"]) == []
+            leaves = [
+                call.request
+                for call in fake.calls
+                if call.method == "LeaveTopic"
+                and isinstance(call.request, local_pb2.LeaveTopicRequest)
+            ]
+            assert [request.name for request in leaves] == ["t1"]
+            assert events == ["value", "membership"]
+            await conn.session_value(
+                local_pb2.SessionValue(session_id="S1", name="bot", updated_at_ms=2600)
+            )
+            await wait_until(lambda: len(seen_values) == 2)
+            assert events == ["value", "membership", "value", "membership"]
+            memory = agent.session_memory
+            assert memory is not None
+            assert memory.topics == []
+            assert seen_memberships[1] == []
+        finally:
+            await client.close()
+
+
+async def test_a_raising_session_value_callback_is_logged_and_ignored(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.ERROR, logger="peers")
+
+    def on_value(value: SessionValue) -> None:
+        raise RuntimeError("value boom")
+
+    def on_membership(topics: list[Topic]) -> None:
+        raise RuntimeError("membership boom")
+
+    async with FakeBroker() as fake:
+        client = Client(socket_path=fake.socket_path)
+        try:
+            agent = await client.register(
+                name="bot",
+                stable_id="id-1",
+                handler=accept,
+                session=lambda: session_report(session_id="S1"),
+                on_session_value=on_value,
+                on_membership=on_membership,
+            )
+            conn = await fake.next_agent(timeout=5)
+            await conn.complete("agent-1", "bot@hostA")
+            await agent.wait_registered(timeout=5)
+            await conn.session_value(
+                local_pb2.SessionValue(
+                    session_id="S1",
+                    name="bot",
+                    topics=[local_pb2.SessionTopic(name="t1")],
+                    updated_at_ms=100,
+                )
+            )
+            await wait_until(
+                lambda: (
+                    agent.session_memory is not None
+                    and agent.session_memory.topics == [Topic("t1")]
+                )
+            )
+            await wait_until(
+                lambda: any(
+                    "on_session_value raised" in record.message
+                    for record in caplog.records
+                )
+            )
+            assert any(
+                "on_membership raised" in record.message for record in caplog.records
+            )
+        finally:
+            await client.close()
+
+
+async def test_a_session_value_is_ignored_on_a_plain_agent() -> None:
+    events: list[object] = []
+    async with FakeBroker() as fake:
+        client = Client(socket_path=fake.socket_path)
+        try:
+            agent, conn = await start_agent(
+                fake,
+                client,
+                on_session_value=lambda value: events.append(value),
+                on_membership=lambda topics: events.append(topics),
+            )
+            await conn.session_value(
+                local_pb2.SessionValue(
+                    session_id="S1",
+                    name="bot",
+                    topics=[local_pb2.SessionTopic(name="t1")],
+                    updated_at_ms=100,
+                )
+            )
+            await conn.changed(
+                local_pb2.AgentChangedEvent(
+                    agent_id="agent-1", agent_address="renamed@hostA"
+                )
+            )
+            await wait_until(lambda: agent.state.address == "renamed@hostA")
+            assert events == []
+            assert agent.session_memory is None
+        finally:
+            await client.close()
+
+
+async def test_state_session_scan_interval_follows_the_completion() -> None:
+    seen_in_registered: list[float] = []
+    states: list[State] = []
+
+    def on_registered(registered: Agent, first: bool, auto_join: bool) -> None:
+        seen_in_registered.append(registered.state.session_scan_interval)
+
+    async with FakeBroker() as fake:
+        client = Client(socket_path=fake.socket_path)
+        try:
+            agent = await client.register(
+                name="bot",
+                stable_id="id-1",
+                handler=accept,
+                on_state=states.append,
+                on_registered=on_registered,
+            )
+            conn = await fake.next_agent(timeout=5)
+            await conn.complete("agent-1", "bot@hostA", session_scan_interval=5.5)
+            await agent.wait_registered(timeout=5)
+            await wait_until(lambda: len(seen_in_registered) == 1)
+            assert seen_in_registered == [5.5]
+            assert agent.state.session_scan_interval == 5.5
+            assert [state.phase for state in states] == [
+                Phase.CONNECTING,
+                Phase.REGISTERED,
+            ]
+            await conn.changed(
+                local_pb2.AgentChangedEvent(
+                    agent_id="agent-1", agent_address="renamed@hostA"
+                )
+            )
+            await wait_until(lambda: agent.state.address == "renamed@hostA")
+            assert agent.state.session_scan_interval == 5.5
+            assert states[-1].session_scan_interval == 5.5
+            await conn.not_registered(
+                local_pb2.NOT_REGISTERED_REASON_BROKER_DEGRADED,
+                "diagnostics only",
+            )
+            await wait_until(lambda: agent.state.phase is Phase.WAITING)
+            assert agent.state.session_scan_interval == 0.0
+            await conn.complete("agent-1", "bot@hostA")
+            await wait_until(
+                lambda: (
+                    agent.state.phase is Phase.REGISTERED
+                    and len(seen_in_registered) == 2
+                )
+            )
+            assert seen_in_registered == [5.5, 0.0]
+            assert agent.state.session_scan_interval == 0.0
+            assert [state.phase for state in states] == [
+                Phase.CONNECTING,
+                Phase.REGISTERED,
+                Phase.REGISTERED,
+                Phase.WAITING,
+                Phase.REGISTERED,
+            ]
+        finally:
+            await client.close()
+
+
+def test_state_equality_includes_the_session_scan_interval() -> None:
+    state = State(Phase.REGISTERED, None)
+    assert Agent._state_equal(state, State(Phase.REGISTERED, None))
+    assert not Agent._state_equal(
+        state, State(Phase.REGISTERED, None, session_scan_interval=1.5)
+    )
+
+
+async def test_an_earlier_release_broker_registers_a_session_bound_agent_untouched() -> (
+    None
+):
+    memory = session_value(session_id="S1", topics=[Topic("t0")])
+    joins: list[local_pb2.JoinTopicRequest] = []
+
+    async def join(
+        request: local_pb2.JoinTopicRequest,
+    ) -> local_pb2.JoinTopicResponse:
+        joins.append(request)
+        return local_pb2.JoinTopicResponse(topics=[request.name])
+
+    async with FakeBroker(Handlers(join_topic=join)) as fake:
+        client = Client(socket_path=fake.socket_path)
+        try:
+            agent = await client.register(
+                name="bot",
+                stable_id="id-1",
+                handler=accept,
+                session=lambda: session_report(session_id="S1"),
+                session_memory=memory,
+            )
+            conn = await fake.next_agent(timeout=5)
+            assert conn.first.registration.session.HasField("memory")
+            await conn.complete("agent-1", "bot@hostA")
+            await agent.wait_registered(timeout=5)
+            await conn.changed(
+                local_pb2.AgentChangedEvent(
+                    agent_id="agent-1", agent_address="renamed@hostA"
+                )
+            )
+            await wait_until(lambda: agent.state.address == "renamed@hostA")
+            assert agent.state.phase is Phase.REGISTERED
+            assert agent.state.err is None
+            assert agent.state.session_scan_interval == 0.0
+            assert agent.session_memory == memory
+            assert joins == []
+            assert await agent.leave_joined(["t0"]) == []
+        finally:
+            await client.close()
+
+
+async def test_an_invalid_argument_refusal_on_a_session_bound_agent_retries() -> None:
+    phases: list[Phase] = []
+    calls = 0
+
+    def session() -> SessionReport:
+        nonlocal calls
+        calls += 1
+        return session_report(session_id=f"S-{calls}")
+
+    async with FakeBroker() as fake:
+        client = Client(socket_path=fake.socket_path)
+        try:
+            agent = await client.register(
+                name="bot",
+                stable_id="id-1",
+                handler=accept,
+                session=session,
+                on_state=lambda state: phases.append(state.phase),
+            )
+            sleeps: list[float] = []
+            gate = asyncio.Event()
+
+            async def block_sleep(delay: float) -> None:
+                sleeps.append(delay)
+                await gate.wait()
+
+            agent.sleep_impl = block_sleep
+            conn = await fake.next_agent(timeout=5)
+            conn.refuse(
+                GRPCStatus.INVALID_ARGUMENT,
+                error_detail(local_pb2.ERROR_CODE_INVALID_ARGUMENT, "session conflict"),
+            )
+            await wait_until(
+                lambda: agent.state.phase is Phase.REFUSED and len(sleeps) == 1
+            )
+            err = agent.state.err
+            assert isinstance(err, InvalidArgumentError)
+            assert err.message == "session conflict"
+            assert sleeps == [0.25]
+            with pytest.raises(InvalidArgumentError) as raised:
+                await agent.wait_registered(timeout=0.1)
+            assert raised.value.message == "session conflict"
+            assert agent.state.phase is Phase.REFUSED
+            with pytest.raises(TimeoutError):
+                await fake.next_agent(timeout=0.05)
+            assert calls == 1
+            gate.set()
+            await wait_until(
+                lambda: (
+                    agent.state.phase is Phase.CONNECTING and agent.state.err is None
+                )
+            )
+            conn2 = await fake.next_agent(timeout=5)
+            assert conn2.first.registration.name == "bot"
+            assert conn2.first.registration.session.session_id == "S-2"
+            await conn2.complete("agent-1", "bot@hostA")
+            await agent.wait_registered(timeout=5)
+            assert calls == 2
+            assert phases == [
+                Phase.CONNECTING,
+                Phase.REFUSED,
+                Phase.CONNECTING,
+                Phase.REGISTERED,
+            ]
+        finally:
+            await client.close()
+
+
+async def test_a_permission_denied_refusal_on_a_session_bound_agent_waits() -> None:
+    sleeps: list[float] = []
+    calls = 0
+
+    def session() -> SessionReport:
+        nonlocal calls
+        calls += 1
+        return session_report(session_id=f"S{calls}")
+
+    async def record_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    async with FakeBroker() as fake:
+        client = Client(socket_path=fake.socket_path)
+        try:
+            agent = await client.register(
+                name="bot",
+                stable_id="id-1",
+                handler=accept,
+                session=session,
+            )
+            agent.sleep_impl = record_sleep
+            conn = await fake.next_agent(timeout=5)
+            conn.refuse(
+                GRPCStatus.PERMISSION_DENIED,
+                error_detail(local_pb2.ERROR_CODE_PERMISSION_DENIED, "no permission"),
+            )
+            await wait_until(lambda: agent.state.phase is Phase.REFUSED)
+            err = agent.state.err
+            assert isinstance(err, PermissionDeniedError)
+            assert err.message == "no permission"
+            with pytest.raises(PermissionDeniedError) as raised:
+                await agent.wait_registered(timeout=0.1)
+            assert raised.value.message == "no permission"
+            for _ in range(20):
+                await asyncio.sleep(0)
+            assert sleeps == []
+            assert calls == 1
+            with pytest.raises(TimeoutError):
+                await fake.next_agent(timeout=0.05)
+            agent.rename("newbot")
+            conn2 = await fake.next_agent(timeout=5)
+            assert conn2.first.registration.name == "newbot"
+            await conn2.complete("agent-1", "newbot@hostA")
+            await agent.wait_registered(timeout=5)
+            assert calls == 2
+        finally:
+            await client.close()
+
+
+async def test_a_session_bound_agent_runs_no_restoring_round() -> None:
+    joins: list[local_pb2.JoinTopicRequest] = []
+
+    async def join(
+        request: local_pb2.JoinTopicRequest,
+    ) -> local_pb2.JoinTopicResponse:
+        joins.append(request)
+        return local_pb2.JoinTopicResponse(topics=[request.name])
+
+    async def fast_sleep(delay: float) -> None:
+        return None
+
+    async with FakeBroker(Handlers(join_topic=join)) as fake:
+        client = Client(socket_path=fake.socket_path)
+        try:
+            agent = await client.register(
+                name="bot",
+                stable_id="id-1",
+                handler=accept,
+                session=lambda: session_report(session_id="S1"),
+            )
+            agent.sleep_impl = fast_sleep
+            conn = await fake.next_agent(timeout=5)
+            await conn.complete("agent-1", "bot@hostA")
+            await agent.wait_registered(timeout=5)
+            await conn.session_value(
+                local_pb2.SessionValue(
+                    session_id="S1",
+                    name="bot",
+                    topics=[local_pb2.SessionTopic(name="t1")],
+                    updated_at_ms=100,
+                )
+            )
+            await wait_until(
+                lambda: (
+                    agent.session_memory is not None
+                    and agent.session_memory.topics == [Topic("t1")]
+                )
+            )
+            assert joins == []
+            conn.end()
+            conn2 = await fake.next_agent(timeout=5)
+            assert len(conn2.first.registration.session.memory.topics) == 1
+            await conn2.complete("agent-1", "bot@hostA")
+            await agent.wait_registered(timeout=5)
+            await conn2.changed(
+                local_pb2.AgentChangedEvent(
+                    agent_id="agent-1", agent_address="renamed@hostA"
+                )
+            )
+            await wait_until(lambda: agent.state.address == "renamed@hostA")
+            assert joins == []
+            assert agent._memory._restore_task is None
+        finally:
+            await client.close()
+
+
+async def test_a_session_value_does_not_block_the_stream_while_a_topic_call_waits() -> (
+    None
+):
+    join_started = asyncio.Event()
+    join_gate = asyncio.Event()
+    messages: list[str] = []
+    seen_values: list[SessionValue] = []
+    seen_memberships: list[list[Topic]] = []
+
+    async def join(
+        request: local_pb2.JoinTopicRequest,
+    ) -> local_pb2.JoinTopicResponse:
+        join_started.set()
+        await join_gate.wait()
+        return local_pb2.JoinTopicResponse(topics=[request.name])
+
+    def on_value(value: SessionValue) -> None:
+        seen_values.append(value)
+
+    def on_membership(topics: list[Topic]) -> None:
+        seen_memberships.append(list(topics))
+
+    def handler(message: Message) -> Outcome:
+        messages.append(message.text)
+        return Outcome.ACCEPTED
+
+    async with FakeBroker(Handlers(join_topic=join)) as fake:
+        client = Client(socket_path=fake.socket_path)
+        try:
+            agent = await client.register(
+                name="bot",
+                stable_id="id-1",
+                handler=handler,
+                session=lambda: session_report(session_id="S1"),
+                on_session_value=on_value,
+                on_membership=on_membership,
+            )
+            conn = await fake.next_agent(timeout=5)
+            await conn.complete("agent-1", "bot@hostA")
+            await agent.wait_registered(timeout=5)
+            join_task = asyncio.create_task(agent.join(Topic("t")))
+            await asyncio.wait_for(join_started.wait(), 5)
+            value1_at = EPOCH + timedelta(milliseconds=100)
+            value2_at = EPOCH + timedelta(milliseconds=200)
+            await conn.session_value(
+                local_pb2.SessionValue(
+                    session_id="S1",
+                    name="bot",
+                    topics=[local_pb2.SessionTopic(name="t1")],
+                    updated_at_ms=100,
+                )
+            )
+            await wait_until(
+                lambda: (
+                    agent.session_memory is not None
+                    and agent.session_memory.updated_at == value1_at
+                )
+            )
+            await conn.session_value(
+                local_pb2.SessionValue(
+                    session_id="S1",
+                    name="bot",
+                    topics=[local_pb2.SessionTopic(name="t2")],
+                    updated_at_ms=200,
+                )
+            )
+            await wait_until(
+                lambda: (
+                    agent.session_memory is not None
+                    and agent.session_memory.updated_at == value2_at
+                )
+            )
+            await conn.deliver(delivery(1, text="after value"))
+            await wait_until(lambda: messages == ["after value"])
+            await conn.changed(
+                local_pb2.AgentChangedEvent(
+                    agent_id="agent-1", agent_address="renamed@hostA"
+                )
+            )
+            await wait_until(lambda: agent.state.address == "renamed@hostA")
+            assert seen_values == []
+            assert seen_memberships == []
+            memory = agent.session_memory
+            assert memory is not None
+            assert memory.topics == [Topic("t2")]
+            join_gate.set()
+            assert await join_task == ["t"]
+            await wait_until(
+                lambda: len(seen_values) == 2 and len(seen_memberships) == 2
+            )
+            assert [value.updated_at for value in seen_values] == [
+                value1_at,
+                value2_at,
+            ]
+            assert seen_memberships == [[Topic("t1")], [Topic("t2")]]
+            assert agent._memory.snapshot() == [Topic("t2")]
+            await agent.close()
+            assert len(seen_values) == 2
+            assert len(seen_memberships) == 2
+        finally:
+            await client.close()
+
+
+async def test_session_value_callbacks_do_not_run_after_close() -> None:
+    join_started = asyncio.Event()
+    join_gate = asyncio.Event()
+    seen_values: list[SessionValue] = []
+    seen_memberships: list[list[Topic]] = []
+
+    async def join(
+        request: local_pb2.JoinTopicRequest,
+    ) -> local_pb2.JoinTopicResponse:
+        join_started.set()
+        await join_gate.wait()
+        return local_pb2.JoinTopicResponse(topics=[request.name])
+
+    async with FakeBroker(Handlers(join_topic=join)) as fake:
+        client = Client(socket_path=fake.socket_path)
+        try:
+            agent = await client.register(
+                name="bot",
+                stable_id="id-1",
+                handler=accept,
+                session=lambda: session_report(session_id="S1"),
+                on_session_value=seen_values.append,
+                on_membership=lambda topics: seen_memberships.append(list(topics)),
+            )
+            conn = await fake.next_agent(timeout=5)
+            await conn.complete("agent-1", "bot@hostA")
+            await agent.wait_registered(timeout=5)
+            join_task = asyncio.create_task(agent.join(Topic("t")))
+            await asyncio.wait_for(join_started.wait(), 5)
+            await conn.session_value(
+                local_pb2.SessionValue(
+                    session_id="S1",
+                    name="bot",
+                    topics=[local_pb2.SessionTopic(name="t1")],
+                    updated_at_ms=100,
+                )
+            )
+            await wait_until(
+                lambda: (
+                    agent.session_memory is not None
+                    and agent.session_memory.updated_at
+                    == EPOCH + timedelta(milliseconds=100)
+                )
+            )
+            await asyncio.wait_for(agent.close(), 5)
+            assert agent.state.phase is Phase.CLOSED
+            assert seen_values == []
+            assert seen_memberships == []
+            join_gate.set()
+            join_task.cancel()
+            await asyncio.gather(join_task, return_exceptions=True)
+            for _ in range(20):
+                await asyncio.sleep(0)
+            assert seen_values == []
+            assert seen_memberships == []
+        finally:
+            await client.close()
+
+
+async def test_a_session_callback_awaiting_its_own_close_is_cancelled() -> None:
+    holder: dict[str, Agent] = {}
+    started = asyncio.Event()
+    outcome: dict[str, object] = {}
+
+    async def session() -> SessionReport:
+        started.set()
+        try:
+            await holder["agent"].close()
+            outcome["after"] = "returned"
+        except asyncio.CancelledError:
+            outcome["after"] = "cancelled"
+            raise
+        return session_report()
+
+    async with FakeBroker() as fake:
+        client = Client(socket_path=fake.socket_path)
+        try:
+            agent = await client.register(
+                name="bot",
+                stable_id="id-1",
+                handler=accept,
+                session=session,
+            )
+            holder["agent"] = agent
+            await asyncio.wait_for(started.wait(), 5)
+            await asyncio.wait_for(agent.close(), 5)
+            assert agent.state.phase is Phase.CLOSED
+            assert outcome == {"after": "cancelled"}
+            with pytest.raises(TimeoutError):
+                await fake.next_agent(timeout=0.05)
+        finally:
+            await client.close()
+
+
+async def test_report_session_sends_nothing_once_close_has_begun() -> None:
+    async with FakeBroker() as fake:
+        client = Client(socket_path=fake.socket_path)
+        try:
+            agent, conn = await start_agent(
+                fake,
+                client,
+                session=lambda: session_report(session_id="S"),
+            )
+            initial = len(conn.session_reports)
+            close_task = asyncio.create_task(agent.close())
+            await asyncio.sleep(0)
+            assert agent._closed is True
+            assert agent.state.phase is Phase.REGISTERED
+            agent.report_session(session_report(session_id="S2"))
+            with pytest.raises(InvalidArgumentError) as raised:
+                agent.report_session(session_report(session_id=""))
+            assert raised.value.message == SESSION_ID_TEXT
+            await asyncio.wait_for(close_task, 5)
+            assert len(conn.session_reports) == initial
+            assert current_phase(agent) is Phase.CLOSED
+        finally:
+            await client.close()
+
+
+async def test_the_first_frame_fixes_the_process_before_completion() -> None:
+    calls = 0
+
+    def session() -> SessionReport:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return session_report(session_id="S1")
+        return session_report(pid=999, session_id="S2")
+
+    sleeps: list[float] = []
+    gate = asyncio.Event()
+
+    async def control_sleep(delay: float) -> None:
+        sleeps.append(delay)
+        if len(sleeps) >= 2:
+            await gate.wait()
+
+    async with FakeBroker() as fake:
+        client = Client(socket_path=fake.socket_path)
+        try:
+            agent = await client.register(
+                name="bot",
+                stable_id="id-1",
+                handler=accept,
+                session=session,
+            )
+            agent.sleep_impl = control_sleep
+            conn = await fake.next_agent(timeout=5)
+            assert conn.first.registration.session.session_id == "S1"
+            await wait_until(lambda: agent._process == (1234, 1500))
+            with pytest.raises(InvalidArgumentError) as raised:
+                agent.report_session(session_report(pid=999, session_id="S2"))
+            assert raised.value.message == SAME_PROCESS_TEXT
+            conn.end()
+
+            def failed_with_same_process() -> bool:
+                err = agent.state.err
+                return (
+                    isinstance(err, InvalidArgumentError)
+                    and err.message == SAME_PROCESS_TEXT
+                    and len(sleeps) >= 2
+                )
+
+            await wait_until(failed_with_same_process)
+            assert calls == 2
+            assert sleeps[:2] == [0.25, 0.5]
+            with pytest.raises(TimeoutError):
+                await fake.next_agent(timeout=0.05)
+            assert calls == 2
+        finally:
+            await client.close()
+
+
+async def test_a_session_bound_agent_doubles_the_refusal_backoff() -> None:
+    sleeps: list[float] = []
+    permits: asyncio.Queue[None] = asyncio.Queue()
+    calls = 0
+
+    def session() -> SessionReport:
+        nonlocal calls
+        calls += 1
+        return session_report(session_id=f"S{calls}")
+
+    async def gated_sleep(delay: float) -> None:
+        sleeps.append(delay)
+        await permits.get()
+
+    async with FakeBroker() as fake:
+        client = Client(socket_path=fake.socket_path)
+        try:
+            agent = await client.register(
+                name="bot",
+                stable_id="id-1",
+                handler=accept,
+                session=session,
+            )
+            agent.sleep_impl = gated_sleep
+            conn = await fake.next_agent(timeout=5)
+            conn.refuse(
+                GRPCStatus.INVALID_ARGUMENT,
+                error_detail(local_pb2.ERROR_CODE_INVALID_ARGUMENT, "first conflict"),
+            )
+            await wait_until(lambda: len(sleeps) == 1)
+            assert sleeps == [0.25]
+            assert agent.state.phase is Phase.REFUSED
+            err = agent.state.err
+            assert isinstance(err, InvalidArgumentError)
+            assert err.message == "first conflict"
+            permits.put_nowait(None)
+            conn2 = await fake.next_agent(timeout=5)
+            conn2.refuse(
+                GRPCStatus.INVALID_ARGUMENT,
+                error_detail(local_pb2.ERROR_CODE_INVALID_ARGUMENT, "second conflict"),
+            )
+            await wait_until(lambda: len(sleeps) == 2)
+            assert sleeps == [0.25, 0.5]
+            assert agent.state.phase is Phase.REFUSED
+            err = agent.state.err
+            assert isinstance(err, InvalidArgumentError)
+            assert err.message == "second conflict"
+            permits.put_nowait(None)
+            conn3 = await fake.next_agent(timeout=5)
+            assert conn3.first.registration.session.session_id == "S3"
+            await conn3.complete("agent-1", "bot@hostA")
+            await agent.wait_registered(timeout=5)
+            assert calls == 3
+        finally:
+            await client.close()
+
+
+async def test_a_refusal_after_completion_restarts_the_backoff_and_clears_the_interval() -> (
+    None
+):
+    sleeps: list[float] = []
+    permits: asyncio.Queue[None] = asyncio.Queue()
+    phases: list[Phase] = []
+    calls = 0
+
+    def session() -> SessionReport:
+        nonlocal calls
+        calls += 1
+        return session_report(session_id=f"S{calls}")
+
+    async def gated_sleep(delay: float) -> None:
+        sleeps.append(delay)
+        await permits.get()
+
+    async with FakeBroker() as fake:
+        client = Client(socket_path=fake.socket_path)
+        try:
+            agent = await client.register(
+                name="bot",
+                stable_id="id-1",
+                handler=accept,
+                session=session,
+                on_state=lambda state: phases.append(state.phase),
+            )
+            agent.sleep_impl = gated_sleep
+            conn = await fake.next_agent(timeout=5)
+            conn.refuse(
+                GRPCStatus.INVALID_ARGUMENT,
+                error_detail(local_pb2.ERROR_CODE_INVALID_ARGUMENT, "pre-conflict"),
+            )
+            await wait_until(lambda: len(sleeps) == 1)
+            assert sleeps == [0.25]
+            permits.put_nowait(None)
+            conn2 = await fake.next_agent(timeout=5)
+            await conn2.complete("agent-1", "bot@hostA", session_scan_interval=5.5)
+            await agent.wait_registered(timeout=5)
+            assert agent.state.phase is Phase.REGISTERED
+            assert agent.state.session_scan_interval == 5.5
+            conn2.refuse(
+                GRPCStatus.INVALID_ARGUMENT,
+                error_detail(local_pb2.ERROR_CODE_INVALID_ARGUMENT, "post-conflict"),
+            )
+            await wait_until(lambda: len(sleeps) == 2)
+            assert sleeps == [0.25, 0.25]
+            assert current_phase(agent) is Phase.REFUSED
+            err = agent.state.err
+            assert isinstance(err, InvalidArgumentError)
+            assert err.message == "post-conflict"
+            assert agent.state.session_scan_interval == 0.0
+            with pytest.raises(InvalidArgumentError) as raised:
+                await agent.wait_registered(timeout=0.1)
+            assert raised.value.message == "post-conflict"
+            permits.put_nowait(None)
+            conn3 = await fake.next_agent(timeout=5)
+            assert conn3.first.registration.name == "bot"
+            await conn3.complete("agent-1", "bot@hostA")
+            await agent.wait_registered(timeout=5)
+            assert calls == 3
+            assert phases == [
+                Phase.CONNECTING,
+                Phase.REFUSED,
+                Phase.CONNECTING,
+                Phase.REGISTERED,
+                Phase.REFUSED,
+                Phase.CONNECTING,
+                Phase.REGISTERED,
+            ]
+        finally:
+            await client.close()
+
+
+async def test_a_blocked_session_opens_no_registration_stream() -> None:
+    started = asyncio.Event()
+    release = asyncio.Event()
+    observed: dict[str, object] = {}
+
+    async with FakeBroker() as fake:
+        client = Client(socket_path=fake.socket_path)
+        try:
+
+            async def session() -> SessionReport:
+                started.set()
+                pooled = client._pool._conns[0]
+                channel = pooled.conn.channel
+                protocol = channel._protocol
+                observed["pooled_streams"] = pooled.streams
+                observed["open_streams"] = (
+                    len(protocol.processor.streams) if protocol is not None else None
+                )
+                observed["calls_started"] = channel._calls_started
+                observed["register_calls"] = [
+                    call for call in fake.calls if call.method == "RegisterAgent"
+                ]
+                await release.wait()
+                return session_report(session_id="S1")
+
+            agent = await client.register(
+                name="bot",
+                stable_id="id-1",
+                handler=accept,
+                session=session,
+            )
+            await asyncio.wait_for(started.wait(), 5)
+            assert observed["pooled_streams"] == 1
+            assert observed["open_streams"] == 0
+            assert observed["register_calls"] == []
+            hello_calls = sum(1 for call in fake.calls if call.method == "Hello")
+            assert observed["calls_started"] == hello_calls
+            with pytest.raises(TimeoutError):
+                await fake.next_agent(timeout=0.05)
+            release.set()
+            conn = await fake.next_agent(timeout=5)
+            assert conn.first.registration.session.session_id == "S1"
+            await conn.complete("agent-1", "bot@hostA")
+            await agent.wait_registered(timeout=5)
+        finally:
+            await client.close()
+
+
+async def test_a_failed_session_releases_its_connection_lease() -> None:
+    calls = 0
+
+    def session() -> SessionReport:
+        nonlocal calls
+        calls += 1
+        raise RuntimeError("boom")
+
+    sleeps: list[float] = []
+    permits: asyncio.Queue[None] = asyncio.Queue()
+
+    async def gated_sleep(delay: float) -> None:
+        sleeps.append(delay)
+        await permits.get()
+
+    async with FakeBroker() as fake:
+        client = Client(socket_path=fake.socket_path)
+        try:
+            agent = await client.register(
+                name="bot",
+                stable_id="id-1",
+                handler=accept,
+                session=session,
+            )
+            agent.sleep_impl = gated_sleep
+            await wait_until(lambda: len(sleeps) == 1)
+            assert calls == 1
+            assert client._pool._conns == []
+            assert isinstance(agent.state.err, InvalidArgumentError)
+            permits.put_nowait(None)
+            await wait_until(lambda: len(sleeps) == 2)
+            assert calls == 2
+            assert client._pool._conns == []
+            permits.put_nowait(None)
+            await wait_until(lambda: len(sleeps) == 3)
+            assert calls == 3
+            assert client._pool._conns == []
+            assert sleeps == [0.25, 0.5, 1.0]
+            assert not any(call.method == "RegisterAgent" for call in fake.calls)
+        finally:
+            await client.close()
+
+
+async def test_a_base_exception_from_a_session_propagates() -> None:
+    class _Abort(BaseException):
+        pass
+
+    def sync_exit() -> SessionReport:
+        raise SystemExit(3)
+
+    def sync_interrupt() -> SessionReport:
+        raise KeyboardInterrupt
+
+    async def async_abort() -> SessionReport:
+        raise _Abort("abort")
+
+    async with FakeBroker() as fake:
+        client = Client(socket_path=fake.socket_path)
+        try:
+
+            def agent_for(callback: Any) -> Agent:
+                return Agent(
+                    client,
+                    name="bot",
+                    stable_id="id-1",
+                    handler=accept,
+                    status=Status.UNSET,
+                    topics=[],
+                    store=None,
+                    on_state=None,
+                    on_registered=None,
+                    on_membership=None,
+                    on_dropped=None,
+                    session=callback,
+                )
+
+            with pytest.raises(SystemExit) as raised:
+                await agent_for(sync_exit)._call_session()
+            assert raised.value.code == 3
+            with pytest.raises(KeyboardInterrupt):
+                await agent_for(sync_interrupt)._call_session()
+            with pytest.raises(_Abort):
+                await agent_for(async_abort)._call_session()
+        finally:
+            await client.close()
+
+
+async def test_an_out_of_range_session_value_time_keeps_the_stream() -> None:
+    async with FakeBroker() as fake:
+        client = Client(socket_path=fake.socket_path)
+        try:
+            agent = await client.register(
+                name="bot",
+                stable_id="id-1",
+                handler=accept,
+                session=lambda: session_report(session_id="S1"),
+            )
+            conn = await fake.next_agent(timeout=5)
+            await conn.complete("agent-1", "bot@hostA")
+            await agent.wait_registered(timeout=5)
+            await conn.session_value(
+                local_pb2.SessionValue(
+                    session_id="S1",
+                    name="bot",
+                    topics=[local_pb2.SessionTopic(name="t1")],
+                    updated_at_ms=300_000_000_000_000,
+                )
+            )
+            await wait_until(
+                lambda: (
+                    agent.session_memory is not None
+                    and agent.session_memory.updated_at
+                    == datetime.max.replace(tzinfo=UTC)
+                )
+            )
+            conn.end()
+            conn2 = await fake.next_agent(timeout=5)
+            assert len(conn2.first.registration.session.memory.topics) == 1
+            await conn2.complete("agent-1", "bot@hostA")
+            await agent.wait_registered(timeout=5)
+            await agent.close()
+        finally:
+            await client.close()
+
+
+async def test_report_session_requires_a_session_report() -> None:
+    async with FakeBroker() as fake:
+        client = Client(socket_path=fake.socket_path)
+        try:
+            agent, conn = await start_agent(
+                fake, client, session=lambda: session_report(session_id="S")
+            )
+            with pytest.raises(TypeError) as raised:
+                agent.report_session("not a report")
+            assert "SessionReport" in str(raised.value)
+            await assert_no_frame(conn)
+        finally:
+            await client.close()

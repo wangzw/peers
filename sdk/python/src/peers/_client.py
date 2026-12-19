@@ -13,20 +13,25 @@ from ._agent import (
     OnDropped,
     OnMembership,
     OnRegistered,
+    OnSessionValue,
     OnState,
+    SessionCallback,
     _Stopped,
 )
 from ._errors import (
     PeersError,
     client_closed_error,
     loading_topics_error,
+    memory_without_session_error,
+    session_with_topics_error,
     stable_id_error,
 )
 from ._localclient import BrokerUnavailableError, Conn, Connector
 from ._names import check_name, stable_id_valid
+from ._session import check_memory, check_memory_types, copy_value
 from ._status import Status
 from ._store import merge_topics
-from ._types import FileHandler, Store, Topic
+from ._types import FileHandler, SessionValue, Store, Topic
 
 MAX_STREAMS_PER_CONNECTION = 64
 
@@ -164,9 +169,18 @@ class Client:
         on_registered: OnRegistered | None = None,
         on_membership: OnMembership | None = None,
         on_dropped: OnDropped | None = None,
+        session: SessionCallback | None = None,
+        session_memory: SessionValue | None = None,
+        on_session_value: OnSessionValue | None = None,
         file_handler: FileHandler | None = None,
     ) -> Agent:
-        """Start one agent and return it without waiting for the Broker."""
+        """Start one agent and return it without waiting for the Broker.
+
+        A ``session`` callback must not close its own agent: ``close`` cancels
+        the task running the callback and waits for it to end, so a callback
+        that awaits ``close`` on its own agent receives ``CancelledError``
+        while the close completes.
+        """
         loop = asyncio.get_running_loop()
         if self._loop is None:
             self._loop = loop
@@ -179,11 +193,19 @@ class Client:
         check_name(name)
         if not stable_id_valid(stable_id):
             raise stable_id_error()
+        session_bound = session is not None
+        topic_list = list(topics)
+        if session_bound and topic_list:
+            raise session_with_topics_error()
+        if not session_bound and session_memory is not None:
+            raise memory_without_session_error()
+        if session_memory is not None:
+            check_memory_types(session_memory)
+            check_memory(session_memory)
         if self._closed:
             raise client_closed_error()
 
-        topic_list = list(topics)
-        if store is not None:
+        if not session_bound and store is not None:
             try:
                 loaded = await store.load_topics()
             except asyncio.CancelledError:
@@ -200,6 +222,7 @@ class Client:
         if self._closed:
             raise client_closed_error()
 
+        memory = copy_value(session_memory) if session_memory is not None else None
         agent = Agent(
             self,
             name=name,
@@ -213,6 +236,9 @@ class Client:
             on_membership=on_membership,
             on_dropped=on_dropped,
             file_handler=file_handler,
+            session=session,
+            session_memory=memory,
+            on_session_value=on_session_value,
         )
         self._agents.add(agent)
         agent.start()

@@ -11,7 +11,7 @@ from peers._localpb import local_pb2
 from peers._topics import RESTORE_TIMEOUT
 from peers._types import Topic
 from peers.testing import FakeBroker, Handlers, broker_refusal
-from tests._agent_support import accept, start_agent
+from tests._agent_support import accept, session_report, start_agent
 
 
 async def echo_join(
@@ -378,3 +378,88 @@ async def test_a_cancelled_join_still_reports_membership() -> None:
         assert memberships[-1] == ["t1"]
         await agent.close()
         await client.close()
+
+
+async def test_a_session_bound_agent_never_notifies_or_saves_membership() -> None:
+    memberships: list[list[Topic]] = []
+    store = RecordingStore()
+
+    async with FakeBroker(
+        Handlers(join_topic=echo_join, leave_topic=empty_leave)
+    ) as fake:
+        client = Client(socket_path=fake.socket_path)
+        try:
+            agent, conn = await start_agent(
+                fake,
+                client,
+                store=store,
+                session=lambda: session_report(session_id="S1"),
+                on_membership=lambda topics: memberships.append(list(topics)),
+            )
+            assert await agent.join(Topic("t1")) == ["t1"]
+            assert await agent.join_if(Topic("t2"), lambda: True) is True
+            assert await agent.join_if(Topic("t3"), lambda: False) is False
+            assert await agent.leave("t1") == []
+            assert memberships == []
+            assert store.saved == []
+            await conn.session_value(
+                local_pb2.SessionValue(
+                    session_id="S1",
+                    name="bot",
+                    topics=[
+                        local_pb2.SessionTopic(
+                            name="t4", is_public=True, description="d"
+                        )
+                    ],
+                    updated_at_ms=500,
+                )
+            )
+            await wait_until(lambda: len(memberships) == 1)
+            assert memberships[0] == [Topic("t4", True, "d")]
+            assert await agent.leave_joined(["t2"]) == ["t4"]
+            assert await agent.leave_joined(["t4"]) == []
+            leaves = [
+                call.request
+                for call in fake.calls
+                if call.method == "LeaveTopic"
+                and isinstance(call.request, local_pb2.LeaveTopicRequest)
+            ]
+            assert [request.name for request in leaves] == ["t1", "t4"]
+            assert len(memberships) == 1
+            assert store.saved == []
+        finally:
+            await client.close()
+
+
+async def test_a_session_bound_topic_call_without_a_name_fails_locally() -> None:
+    async with FakeBroker(
+        Handlers(join_topic=echo_join, leave_topic=empty_leave)
+    ) as fake:
+        client = Client(socket_path=fake.socket_path)
+        try:
+            agent, conn = await start_agent(
+                fake,
+                client,
+                session=lambda: session_report(),
+            )
+            with pytest.raises(InvalidArgumentError) as raised:
+                await agent.join(Topic(""))
+            assert str(raised.value) == (
+                "invalid_argument: this agent has no default topic; pass a topic name"
+            )
+            with pytest.raises(InvalidArgumentError) as raised:
+                await agent.join_if(Topic(""), lambda: True)
+            assert str(raised.value) == (
+                "invalid_argument: this agent has no default topic; pass a topic name"
+            )
+            with pytest.raises(InvalidArgumentError) as raised:
+                await agent.leave("")
+            assert str(raised.value) == (
+                "invalid_argument: this agent has no default topic; pass a topic name"
+            )
+            assert not join_calls(fake)
+            assert not [call for call in fake.calls if call.method == "LeaveTopic"]
+            with pytest.raises(TimeoutError):
+                await conn.recv(timeout=0.05)
+        finally:
+            await client.close()
