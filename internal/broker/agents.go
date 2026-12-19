@@ -33,6 +33,9 @@ type agent struct {
 	public            map[string]string
 	// regs holds an agent's open registrations in attachment order.
 	regs []*adapterReg
+	// session is the live session entry of a session-bound agent; nil for a
+	// plain agent.
+	session *sessionEntry
 
 	introduced bool
 }

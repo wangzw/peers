@@ -26,6 +26,7 @@ const (
 	EvAgentRegistered               = "agent_registered"
 	EvAgentUnregistered             = "agent_unregistered"
 	EvRegisterEventsOverflow        = "register_events_overflow"
+	EvSessionTopicDropped           = "session_topic_dropped"
 	EvAgentRenamed                  = "agent_renamed"
 	EvLogLevelChanged               = "log_level_changed"
 	EvUpdateCheckFailed             = "update_check_failed"

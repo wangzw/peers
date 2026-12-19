@@ -29,8 +29,8 @@ type Broker struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	// mu guards agents, unregHooks, gone, lastAlias, nextAgentSeq, nameOwners
-	// (except the fields nameOwnerState documents otherwise) and
-	// nameOwnerPushPending.
+	// (except the fields nameOwnerState documents otherwise),
+	// nameOwnerPushPending and sessions.
 	mu sync.Mutex
 
 	agents     map[AgentID]*agent
@@ -40,6 +40,7 @@ type Broker struct {
 
 	nextAgentSeq uint64
 	nameOwners   *nameOwnerState
+	sessions     *sessionTable
 
 	nameOwnerPushPending bool
 
@@ -137,13 +138,14 @@ func New(deps Deps) (*Broker, error) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	b := &Broker{
-		deps:   deps,
-		log:    deps.Logger,
-		grpc:   grpc.NewServer(opts...),
-		ctx:    ctx,
-		cancel: cancel,
-		agents: make(map[AgentID]*agent),
-		conns:  conns,
+		deps:     deps,
+		log:      deps.Logger,
+		grpc:     grpc.NewServer(opts...),
+		ctx:      ctx,
+		cancel:   cancel,
+		agents:   make(map[AgentID]*agent),
+		sessions: newSessionTable(),
+		conns:    conns,
 	}
 	b.updateChecker = update.NewChecker(update.CheckerOptions{
 		Version:   deps.Version,
