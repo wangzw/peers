@@ -23,6 +23,8 @@ import type {
   Handler,
   Record as StoredRecord,
   SendResult,
+  SessionReport,
+  SessionValue,
   State,
   Status,
   Store,
@@ -30,11 +32,16 @@ import type {
   Transfer,
 } from "@wangzw85/peers";
 import { readFileSync, writeFileSync } from "node:fs";
+import { createConnection, createServer, type Server, type Socket } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 
 type Command = Record<string, unknown>;
 
 type WireEvent = Record<string, unknown>;
+
+const MAX_FORWARD_SOCKET_PATH = 103;
 
 const STATUSES: Record<string, Status> = {
   unknown: "unknown",
@@ -178,6 +185,180 @@ function sleep(milliseconds: number): Promise<void> {
   });
 }
 
+function emitEvent(event: WireEvent): void {
+  process.stdout.write(JSON.stringify(event) + "\n");
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function numberField(object: Record<string, unknown>, name: string): number {
+  const value = object[name];
+  return typeof value === "number" ? value : 0;
+}
+
+function optionalPresent(command: Command, name: string): boolean {
+  const value = command[name];
+  return value !== undefined && value !== null;
+}
+
+function sessionReportOf(value: unknown): SessionReport {
+  const object = isObject(value) ? value : {};
+  return {
+    pid: numberField(object, "pid"),
+    startedAt: new Date(numberField(object, "started_at_ms")),
+    sessionId: field(object, "session_id"),
+    continuedFrom: field(object, "continued_from"),
+  };
+}
+
+function cloneSessionReport(report: SessionReport): SessionReport {
+  return {
+    pid: report.pid,
+    startedAt: new Date(report.startedAt.getTime()),
+    sessionId: report.sessionId,
+    continuedFrom: report.continuedFrom ?? "",
+  };
+}
+
+function sessionTopicOf(value: unknown): Topic {
+  const object = isObject(value) ? value : {};
+  return {
+    name: field(object, "name"),
+    public: object["public"] === true,
+    description: field(object, "description"),
+  };
+}
+
+function sessionTopicsOf(value: unknown): Topic[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value.map((entry) => sessionTopicOf(entry));
+}
+
+function sessionValueOf(value: unknown): SessionValue {
+  const object = isObject(value) ? value : {};
+  return {
+    sessionId: field(object, "session_id"),
+    name: field(object, "name"),
+    topics: sessionTopicsOf(object["topics"]),
+    updatedAt: new Date(numberField(object, "updated_at_ms")),
+  };
+}
+
+function wireSessionTopics(topics: Topic[]): Record<string, unknown>[] {
+  return topics.map((topic) => ({
+    name: topic.name,
+    public: topic.public === true,
+    description: topic.description ?? "",
+  }));
+}
+
+function millisecondsOf(date: Date): number {
+  const milliseconds = date.getTime();
+  return Number.isFinite(milliseconds) ? Math.trunc(milliseconds) : 0;
+}
+
+function wireSessionValue(value: SessionValue): WireEvent {
+  return {
+    session_id: value.sessionId,
+    name: value.name,
+    topics: wireSessionTopics(value.topics),
+    updated_at_ms: millisecondsOf(value.updatedAt),
+  };
+}
+
+function sessionScanIntervalMs(value: number): number {
+  return Number.isFinite(value) ? Math.trunc(value) : 0;
+}
+
+class ForwardConnection {
+  readonly client: Socket;
+  readonly upstream: Socket;
+  onClose: (() => void) | undefined;
+
+  constructor(client: Socket, upstream: Socket) {
+    this.client = client;
+    this.upstream = upstream;
+    const finish = () => {
+      client.destroy();
+      upstream.destroy();
+      this.onClose?.();
+    };
+    client.on("error", finish);
+    upstream.on("error", finish);
+    client.on("close", finish);
+    upstream.on("close", finish);
+    client.pipe(upstream);
+    upstream.pipe(client);
+  }
+
+  cut(): void {
+    this.client.destroy();
+    this.upstream.destroy();
+  }
+}
+
+class Forwarder {
+  readonly #server: Server;
+  readonly #target: string;
+  readonly #connections = new Set<ForwardConnection>();
+
+  private constructor(server: Server, target: string) {
+    this.#server = server;
+    this.#target = target;
+    server.on("connection", (client) => this.#join(client));
+  }
+
+  static listen(socketPath: string, target: string): Promise<Forwarder> {
+    return new Promise((resolve, reject) => {
+      const server = createServer();
+      const forwarder = new Forwarder(server, target);
+      const onListenError = (err: Error) => {
+        reject(err);
+      };
+      server.once("error", onListenError);
+      server.listen(socketPath, () => {
+        server.off("error", onListenError);
+        server.on("error", (err) => {
+          console.error(`conformance driver forwarder: ${errorText(err)}`);
+        });
+        resolve(forwarder);
+      });
+    });
+  }
+
+  #join(client: Socket): void {
+    const upstream = createConnection({ path: this.#target });
+    const connection = new ForwardConnection(client, upstream);
+    connection.onClose = () => {
+      this.#connections.delete(connection);
+    };
+    this.#connections.add(connection);
+  }
+
+  cut(): void {
+    for (const connection of [...this.#connections]) {
+      connection.cut();
+    }
+  }
+
+  async close(): Promise<void> {
+    this.cut();
+    await new Promise<void>((resolve) => {
+      this.#server.close(() => resolve());
+    });
+  }
+}
+
+function forwardSocketPath(): string {
+  const directory = process.env["TMPDIR"];
+  const base = directory !== undefined && directory !== "" ? directory : tmpdir();
+  return join(base, "fwd.sock");
+}
+
 function whenAborted(signal: AbortSignal): Promise<void> {
   if (signal.aborted) {
     return Promise.resolve();
@@ -206,6 +387,7 @@ interface StoreRecord {
 interface StoreDocument {
   topics: StoreTopic[];
   records: StoreRecord[];
+  topic_calls?: number;
 }
 
 function isMissing(err: unknown): boolean {
@@ -238,11 +420,15 @@ function readDocument(path: string): StoreDocument {
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
     return { topics: [], records: [] };
   }
-  const document = parsed as { topics?: unknown; records?: unknown };
-  return {
+  const document = parsed as { topics?: unknown; records?: unknown; topic_calls?: unknown };
+  const result: StoreDocument = {
     topics: readStoredTopics(document.topics),
     records: readStoredRecords(document.records),
   };
+  if (typeof document.topic_calls === "number") {
+    result.topic_calls = document.topic_calls;
+  }
+  return result;
 }
 
 function readStoredTopics(value: unknown): StoreTopic[] {
@@ -336,17 +522,67 @@ class FailingStore implements Store {
   }
 }
 
+class LoadFailingStore implements Store {
+  readonly #path: string;
+  #topicCalls = 0;
+
+  constructor(path: string) {
+    this.#path = path;
+  }
+
+  /** Writes the store document with its count once, when the driver registers the agent. */
+  writeRegistration(): void {
+    this.#writeCount();
+  }
+
+  async loadTopics(): Promise<Topic[]> {
+    this.#topicCalls += 1;
+    this.#writeCount();
+    throw new Error("conformance: the load_failing store refuses loadTopics");
+  }
+
+  async saveTopics(_topics: Topic[]): Promise<void> {
+    this.#topicCalls += 1;
+    this.#writeCount();
+    throw new Error("conformance: the load_failing store refuses saveTopics");
+  }
+
+  async appendRecord(record: StoredRecord): Promise<void> {
+    const document = readDocument(this.#path);
+    document.records.push({
+      dir: record.dir,
+      at: record.at.toISOString(),
+      id: record.id,
+      peer: record.peer,
+      text: record.text,
+      result: record.result,
+      error: errorText(record.err),
+    });
+    document.topic_calls = this.#topicCalls;
+    writeDocument(this.#path, document);
+  }
+
+  #writeCount(): void {
+    const document = readDocument(this.#path);
+    document.topic_calls = this.#topicCalls;
+    writeDocument(this.#path, document);
+  }
+}
+
 class Driver {
   readonly #client: Client;
   readonly #agents = new Map<string, Agent>();
+  readonly #sessions = new Map<string, SessionReport>();
+  readonly #forwarder: Forwarder | undefined;
   #exitCode = 0;
 
-  constructor(socket: string | undefined) {
+  constructor(socket: string | undefined, forwarder?: Forwarder) {
     const options: ClientOptions = {};
     if (socket !== undefined && socket !== "") {
       options.socketPath = socket;
     }
     this.#client = new Client(options);
+    this.#forwarder = forwarder;
   }
 
   async run(): Promise<number> {
@@ -360,12 +596,15 @@ class Driver {
     } finally {
       lines.close();
       await this.closeClient();
+      if (this.#forwarder !== undefined) {
+        await this.#forwarder.close();
+      }
     }
     return this.#exitCode;
   }
 
   emit(event: WireEvent): void {
-    process.stdout.write(JSON.stringify(event) + "\n");
+    emitEvent(event);
   }
 
   async closeClient(): Promise<void> {
@@ -426,6 +665,7 @@ class Driver {
       unique_address: state.uniqueAddress,
       sender_field: state.senderField,
       auto_join: state.autoJoin,
+      session_scan_interval_ms: sessionScanIntervalMs(state.sessionScanInterval),
     };
   }
 
@@ -474,6 +714,15 @@ class Driver {
         break;
       case "rename":
         this.rename(command, key);
+        break;
+      case "report_session":
+        this.reportSession(command, key);
+        break;
+      case "session_memory":
+        this.sessionMemory(command, key);
+        break;
+      case "cut_stream":
+        this.cutStream(command, key);
         break;
       case "close":
         await this.closeAgent(command, key);
@@ -551,12 +800,16 @@ class Driver {
     const handlerMs = integerField(command, "handler_ms") ?? 0;
     const storeKind = field(command, "store");
     let store: Store | undefined;
+    let loadFailing: LoadFailingStore | undefined;
     if (storeKind === "") {
       store = undefined;
     } else if (storeKind === "file") {
       store = new FileStore(field(command, "store_path"));
     } else if (storeKind === "failing") {
       store = new FailingStore(field(command, "store_path"));
+    } else if (storeKind === "load_failing") {
+      loadFailing = new LoadFailingStore(field(command, "store_path"));
+      store = loadFailing;
     } else {
       this.fail(command, new Error(`unknown store "${storeKind}"`));
       return;
@@ -570,6 +823,14 @@ class Driver {
     ) {
       this.fail(command, new Error(`unknown file handler "${fileHandlerMode}"`));
       return;
+    }
+
+    const hasSession = optionalPresent(command, "session");
+    const previousSession = this.#sessions.get(key);
+    if (hasSession) {
+      this.#sessions.set(key, sessionReportOf(command["session"]));
+    } else {
+      this.#sessions.delete(key);
     }
 
     const options: AgentOptions = {
@@ -591,6 +852,24 @@ class Driver {
           error: errorText(err),
         }),
     };
+    if (hasSession) {
+      options.session = () => {
+        const latest = this.#sessions.get(key);
+        if (latest === undefined) {
+          throw new Error("conformance: the driver holds no session report");
+        }
+        return cloneSessionReport(latest);
+      };
+    }
+    if (optionalPresent(command, "session_memory")) {
+      options.sessionMemory = sessionValueOf(command["session_memory"]);
+    }
+    options.onSessionValue = (value) =>
+      this.emit({
+        event: "session_value",
+        agent: key,
+        ...wireSessionValue(value),
+      });
     if (store !== undefined) {
       options.store = store;
     }
@@ -617,8 +896,16 @@ class Driver {
     const handler = this.handler(key, mode, handlerMs);
     let agent: Agent;
     try {
+      if (loadFailing !== undefined) {
+        loadFailing.writeRegistration();
+      }
       agent = await this.#client.register(options, handler);
     } catch (err) {
+      if (previousSession === undefined) {
+        this.#sessions.delete(key);
+      } else {
+        this.#sessions.set(key, previousSession);
+      }
       this.fail(command, err);
       return;
     }
@@ -627,6 +914,54 @@ class Driver {
       await old.close();
     }
     this.#agents.set(key, agent);
+    this.succeed(command);
+  }
+
+  reportSession(command: Command, key: string): void {
+    const agent = this.agent(key);
+    if (agent === undefined) {
+      this.missingAgent(command, key);
+      return;
+    }
+    const report = sessionReportOf(command["session"]);
+    try {
+      agent.reportSession(report);
+    } catch (err) {
+      this.fail(command, err);
+      return;
+    }
+    this.#sessions.set(key, report);
+    this.succeed(command);
+  }
+
+  sessionMemory(command: Command, key: string): void {
+    const agent = this.agent(key);
+    if (agent === undefined) {
+      this.missingAgent(command, key);
+      return;
+    }
+    const memory = agent.sessionMemory;
+    this.succeed(command, {
+      memory: memory === undefined ? null : wireSessionValue(memory),
+    });
+  }
+
+  cutStream(command: Command, key: string): void {
+    if (this.#forwarder === undefined) {
+      this.fail(
+        command,
+        new Error("cut_stream requires the driver to be started with --forward"),
+      );
+      return;
+    }
+    if (this.agent(key) === undefined) {
+      this.missingAgent(command, key);
+      return;
+    }
+    if (optionalPresent(command, "session")) {
+      this.#sessions.set(key, sessionReportOf(command["session"]));
+    }
+    this.#forwarder.cut();
     this.succeed(command);
   }
 
@@ -664,6 +999,7 @@ class Driver {
       unique_address: state.uniqueAddress,
       sender_field: state.senderField,
       auto_join: state.autoJoin,
+      session_scan_interval_ms: sessionScanIntervalMs(state.sessionScanInterval),
     });
   }
 
@@ -973,28 +1309,61 @@ class Driver {
   }
 }
 
-function parseArgs(argv: string[]): string | undefined {
-  let socket: string | undefined;
+interface DriverArgs {
+  socket?: string;
+  forward?: string;
+}
+
+function parseArgs(argv: string[]): DriverArgs {
+  const args: DriverArgs = {};
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === undefined) {
       break;
     }
     if (arg === "--socket") {
-      socket = argv[i + 1];
+      args.socket = argv[i + 1];
       i++;
     } else if (arg.startsWith("--socket=")) {
-      socket = arg.slice("--socket=".length);
+      args.socket = arg.slice("--socket=".length);
+    } else if (arg === "--forward") {
+      args.forward = argv[i + 1];
+      i++;
+    } else if (arg.startsWith("--forward=")) {
+      args.forward = arg.slice("--forward=".length);
     } else {
       throw new Error(`unknown argument "${arg}"`);
     }
   }
-  return socket;
+  return args;
 }
 
 async function main(): Promise<number> {
-  const socket = parseArgs(process.argv.slice(2));
-  return new Driver(socket).run();
+  const args = parseArgs(process.argv.slice(2));
+  if (args.socket !== undefined && args.forward !== undefined) {
+    emitEvent({ event: "fatal", error: "give either --socket or --forward, not both" });
+    return 2;
+  }
+  if (args.forward !== undefined) {
+    const listenPath = forwardSocketPath();
+    const length = Buffer.byteLength(listenPath, "utf8");
+    if (length > MAX_FORWARD_SOCKET_PATH) {
+      emitEvent({
+        event: "fatal",
+        error: `forward socket path ${JSON.stringify(listenPath)} is ${length} bytes, over ${MAX_FORWARD_SOCKET_PATH}`,
+      });
+      return 2;
+    }
+    let forwarder: Forwarder;
+    try {
+      forwarder = await Forwarder.listen(listenPath, args.forward);
+    } catch (err) {
+      emitEvent({ event: "fatal", error: "starting the forwarder: " + errorText(err) });
+      return 2;
+    }
+    return new Driver(listenPath, forwarder).run();
+  }
+  return new Driver(args.socket).run();
 }
 
 void main().then(
