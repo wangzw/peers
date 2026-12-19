@@ -1019,3 +1019,76 @@ func TestReadRecordData_ReportsOpenPermissionDenied(t *testing.T) {
 		t.Fatal("readRecordData returned no bytes for a readable record")
 	}
 }
+
+// TestParseRecordSessionFields checks that sessionId, startedAt and jobId are read leniently and that a missing or mistyped field leaves the record complete.
+func TestParseRecordSessionFields(t *testing.T) {
+	cases := []struct {
+		name      string
+		record    string
+		sessionID string
+		startedAt time.Time
+		jobID     string
+	}{
+		{"present", `{"name":"n","sessionId":"sid-1","startedAt":1700000000123,"jobId":"job-1"}`, "sid-1", time.UnixMilli(1700000000123), "job-1"},
+		{"one-millisecond", `{"startedAt":1}`, "", time.UnixMilli(1), ""},
+		{"missing", `{"name":"n"}`, "", time.Time{}, ""},
+		{"session-id-number", `{"sessionId":42}`, "", time.Time{}, ""},
+		{"session-id-null", `{"sessionId":null}`, "", time.Time{}, ""},
+		{"session-id-bool", `{"sessionId":true}`, "", time.Time{}, ""},
+		{"job-id-number", `{"jobId":42}`, "", time.Time{}, ""},
+		{"job-id-empty", `{"jobId":""}`, "", time.Time{}, ""},
+		{"job-id-object", `{"jobId":{"id":"x"}}`, "", time.Time{}, ""},
+		{"started-at-zero", `{"startedAt":0}`, "", time.Time{}, ""},
+		{"started-at-negative", `{"startedAt":-1700000000123}`, "", time.Time{}, ""},
+		{"started-at-float", `{"startedAt":1700000000123.5}`, "", time.Time{}, ""},
+		{"started-at-string", `{"startedAt":"1700000000123"}`, "", time.Time{}, ""},
+		{"started-at-bool", `{"startedAt":true}`, "", time.Time{}, ""},
+		{"started-at-null", `{"startedAt":null}`, "", time.Time{}, ""},
+		{"started-at-too-large", `{"startedAt":1e20}`, "", time.Time{}, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := parseRecord([]byte(tc.record), 7)
+			if err != nil {
+				t.Fatalf("parseRecord: %v", err)
+			}
+			if s.SessionID != tc.sessionID || !s.StartedAt.Equal(tc.startedAt) || s.JobID != tc.jobID {
+				t.Fatalf("SessionID=%q StartedAt=%v JobID=%q, want %q %v %q",
+					s.SessionID, s.StartedAt, s.JobID, tc.sessionID, tc.startedAt, tc.jobID)
+			}
+			if s.PID != 7 {
+				t.Fatalf("PID = %d, want 7", s.PID)
+			}
+		})
+	}
+}
+
+// TestLookup_RereadSessionFields checks that Lookup and Reread carry sessionId, startedAt and jobId, and that a record losing them stays complete.
+func TestLookup_RereadSessionFields(t *testing.T) {
+	dir := t.TempDir()
+	socket := filepath.Join(dir, "inbox.sock")
+	aWriteRecord(t, dir, 6101, map[string]any{
+		"name":                "agent",
+		"messagingSocketPath": socket,
+		"sessionId":           "session-a",
+		"startedAt":           int64(1700000000456),
+		"jobId":               "job-a",
+	})
+	s, err := Lookup(dir, socket)
+	if err != nil {
+		t.Fatalf("Lookup: %v", err)
+	}
+	if s.SessionID != "session-a" || !s.StartedAt.Equal(time.UnixMilli(1700000000456)) || s.JobID != "job-a" {
+		t.Fatalf("Lookup session fields = (%q, %v, %q), want (session-a, %v, job-a)",
+			s.SessionID, s.StartedAt, s.JobID, time.UnixMilli(1700000000456))
+	}
+
+	aWriteRaw(t, dir, 6101, []byte(`{"name":"agent","messagingSocketPath":`+strconv.Quote(socket)+`}`))
+	next, err := Reread(s)
+	if err != nil {
+		t.Fatalf("Reread of a record without session fields: %v", err)
+	}
+	if next.SessionID != "" || !next.StartedAt.IsZero() || next.JobID != "" {
+		t.Fatalf("Reread session fields = (%q, %v, %q), want zero values", next.SessionID, next.StartedAt, next.JobID)
+	}
+}

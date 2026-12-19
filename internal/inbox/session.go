@@ -115,6 +115,9 @@ func parseRecord(data []byte, pid int) (Session, error) {
 		SocketPath:   stringField(fields, "messagingSocketPath"),
 		PeerProtocol: protocolField(fields, "peerProtocol"),
 		Parked:       stringField(fields, "parkedJobId") != "",
+		SessionID:    stringField(fields, "sessionId"),
+		StartedAt:    startedAtField(fields, "startedAt"),
+		JobID:        stringField(fields, "jobId"),
 	}, nil
 }
 
@@ -132,6 +135,14 @@ func protocolField(fields map[string]any, key string) int {
 		return 0
 	}
 	return int(value)
+}
+
+func startedAtField(fields map[string]any, key string) time.Time {
+	value, ok := fields[key].(float64)
+	if !ok || value != math.Trunc(value) || value <= 0 || value >= 1<<63 {
+		return time.Time{}
+	}
+	return time.UnixMilli(int64(value))
 }
 
 func readRecord(path string, pid int) (Session, error) {
@@ -187,5 +198,6 @@ func readRecordData(path string) ([]byte, error) {
 	if len(data) > maxRecordSize {
 		return nil, ErrNoRecord
 	}
+	recordOpen(path, 0, int64(len(data)))
 	return data, nil
 }

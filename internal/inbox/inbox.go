@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // maxRecordSize matches the limit Claude Code applies when it reads the
@@ -15,13 +16,16 @@ const maxRecordSize = 256 << 10
 
 // Session is one session registry record.
 type Session struct {
-	ConfigDir    string // the configuration directory the record lives under
-	PID          int    // session process id, the record file name
-	Name         string // session name, verbatim from the record
-	Status       string // verbatim from the record, may be empty
-	SocketPath   string // verbatim from the record; empty until the session binds its inbox
-	PeerProtocol int    // peerProtocol from the record; 0 unless it is an integer from 1 to MaxInt32
-	Parked       bool   // true when parkedJobId is a non-empty string in the record
+	ConfigDir    string    // the configuration directory the record lives under
+	PID          int       // session process id, the record file name
+	Name         string    // session name, verbatim from the record
+	Status       string    // verbatim from the record, may be empty
+	SocketPath   string    // verbatim from the record; empty until the session binds its inbox
+	PeerProtocol int       // peerProtocol from the record; 0 unless it is an integer from 1 to MaxInt32
+	Parked       bool      // true when parkedJobId is a non-empty string in the record
+	SessionID    string    // the record's sessionId; empty when missing or not a string
+	StartedAt    time.Time // the record's startedAt, Unix milliseconds; zero when missing or not a positive integer
+	JobID        string    // the record's jobId; empty when missing or not a string
 }
 
 // Errors returned by Lookup, Reread and Deliver.
