@@ -2,6 +2,7 @@ package peers
 
 import (
 	"testing"
+	"time"
 
 	"github.com/wangzw/peers/pkg/peers/localclient"
 )
@@ -55,5 +56,32 @@ func TestStateEqualComparesSenderField(t *testing.T) {
 	b.SenderField = "bot@hostB#222222222222"
 	if stateEqual(a, b) {
 		t.Fatalf("stateEqual(%+v, %+v) = true, want false", a, b)
+	}
+}
+
+// TestStateEqualComparesSessionScanInterval checks that stateEqual treats two
+// states as different when only their session scan intervals differ.
+func TestStateEqualComparesSessionScanInterval(t *testing.T) {
+	a := State{
+		Phase:               Registered,
+		AgentID:             "agent-1",
+		Address:             "bot@hostB",
+		UniqueAddress:       "bot[1]@fp",
+		AutoJoin:            true,
+		SenderField:         "bot@hostB#111111111111",
+		SessionScanInterval: 30 * time.Second,
+	}
+	if !stateEqual(a, a) {
+		t.Fatal("stateEqual reports a state different from itself")
+	}
+	b := a
+	b.SessionScanInterval = 0
+	if stateEqual(a, b) {
+		t.Fatalf("stateEqual(%+v, %+v) = true, want false", a, b)
+	}
+	c := a
+	c.SessionScanInterval = 5 * time.Second
+	if stateEqual(a, c) {
+		t.Fatalf("stateEqual(%+v, %+v) = true, want false", a, c)
 	}
 }

@@ -45,6 +45,38 @@ type AgentOptions struct {
 	// Store persists the agent's topics and message records; nil persists
 	// nothing.
 	Store Store
+	// Session, when non-nil, makes the agent session-bound for the life of the
+	// Agent: the SDK calls it right before every Registration frame, on the
+	// goroutine that opens the agent's registrations and one call at a time,
+	// and sends the report it returns with the memory added. It may block, and
+	// while it runs no Registration frame of the agent is sent; Topics must be
+	// empty when Session is set. The context passed to it ends when the Agent
+	// closes, and Close returns only after a running Session call returns, so
+	// Session must honour its context; a report or panic obtained after the
+	// context ended is discarded, sending no frame and changing no state. A
+	// report that fails the checks, including the process check once the agent
+	// has a process, or a panic sends no frame and leaves the agent Connecting
+	// with the error as State.Err; a panic gives an invalid_argument error
+	// whose text is "the session report could not be made: <cause>".
+	// WaitRegistered keeps waiting and the SDK retries after the registration
+	// backoff, calling Session again. A Broker invalid_argument refusal leaves
+	// the agent Refused with the Broker's error and it retries after the same
+	// backoff without waiting for a rename. The PID and StartedAt of the report
+	// the first Registration carries fix the agent's process for the life of
+	// the Agent. ReportSession reports a change only while the agent is
+	// registered; a change reported while it is not registered is not kept and
+	// must be reported again with ReportSession after the next completion.
+	// Session must not call Close on its own agent, because Close waits for a
+	// running Session call to return.
+	Session func(ctx context.Context) SessionReport
+	// SessionMemory is the session value the program remembers for the agent's
+	// session key and is set only with Session. The SDK deep-copies it, adds it
+	// to every report, and replaces its copy with each value the Broker sends;
+	// Agent.SessionMemory returns a deep copy of the value the agent holds.
+	// Register returns an invalid_argument error, starting nothing, when
+	// SessionMemory is set without Session or when its SessionID fails check 5
+	// (1 to 256 bytes of UTF-8 without control or format characters).
+	SessionMemory *SessionValue
 	// OnState receives every state change except Closed.
 	OnState func(State)
 	// OnRegistered runs after each completion's restoring round has taken its
@@ -58,6 +90,11 @@ type AgentOptions struct {
 	// lock, so it must not call Join, JoinIf, Leave or LeaveJoined on the same
 	// agent.
 	OnDropped func(topic string, err error)
+	// OnSessionValue receives each session value the Broker sends. It must not
+	// block. It runs under the topic-operation lock, so it must not call Join,
+	// JoinIf, Leave or LeaveJoined on the same agent; it is called before
+	// OnMembership for the same value and is not called after Close returns.
+	OnSessionValue func(SessionValue)
 }
 
 // Handler receives one registration's messages.

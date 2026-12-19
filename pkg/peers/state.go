@@ -3,6 +3,7 @@ package peers
 import (
 	"reflect"
 	"strings"
+	"time"
 
 	"github.com/wangzw/peers/pkg/peers/localclient"
 	"github.com/wangzw/peers/pkg/peers/localpb"
@@ -53,6 +54,13 @@ type State struct {
 	// SenderField is the agent's sender field from registration_complete in
 	// Registered, replaced by each agent_changed that carries one.
 	SenderField string
+	// SessionScanInterval is the Broker's session scan interval from
+	// registration_complete in Registered. It is set in the state update that
+	// enters Registered, before OnRegistered for that completion runs, and is
+	// kept through an agent_changed in Registered. It is zero in every other
+	// phase, before the first completion, and after a completion whose interval
+	// is absent, invalid or not positive. The SDK does not act on it.
+	SessionScanInterval time.Duration
 }
 
 // mismatchError reports an incompatible local interface version while keeping
@@ -100,7 +108,7 @@ func reasonName(r localpb.NotRegisteredReason) string {
 func stateEqual(a, b State) bool {
 	if a.Phase != b.Phase || a.AgentID != b.AgentID || a.Address != b.Address ||
 		a.UniqueAddress != b.UniqueAddress || a.AutoJoin != b.AutoJoin ||
-		a.SenderField != b.SenderField {
+		a.SenderField != b.SenderField || a.SessionScanInterval != b.SessionScanInterval {
 		return false
 	}
 	return errorEqual(a.Err, b.Err)
