@@ -81,6 +81,8 @@ func (s *manualIdentitySource) Refresh() {}
 
 func (s *manualIdentitySource) Stop() {}
 
+func (s *manualIdentitySource) ResetScanInterval(time.Duration) {}
+
 func (s *manualIdentitySource) found(id identity) {
 	s.report(identityEvent{kind: identityFound, id: id})
 }
@@ -377,6 +379,97 @@ func joinNamesAfter(srv *peerstest.Server, skip int) []string {
 		out = append(out, req.GetName())
 	}
 	return out
+}
+
+func sessionValueMsg(sessionID, name string, topics ...*localpb.SessionTopic) *localpb.SessionValue {
+	return &localpb.SessionValue{
+		SessionId:   sessionID,
+		Name:        name,
+		Topics:      topics,
+		UpdatedAtMs: time.Now().UnixMilli(),
+	}
+}
+
+func sessionTopicMsg(name string, public bool, description string) *localpb.SessionTopic {
+	return &localpb.SessionTopic{Name: name, IsPublic: public, Description: description}
+}
+
+func waitSessionReports(t *testing.T, conn *peerstest.AgentConn, n int) []*localpb.SessionReport {
+	t.Helper()
+	deadline := time.Now().Add(eventTimeout)
+	for {
+		reports := conn.SessionReports()
+		if len(reports) >= n {
+			return reports
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("got %d session reports, want %d", len(reports), n)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+// sendSessionValueAndWait sends value and waits until the SDK has applied it by
+// forcing a session report through a session-id probe and back to sessionID.
+func sendSessionValueAndWait(t *testing.T, conn *peerstest.AgentConn, f *fakesession.Fake, sessionID string, value *localpb.SessionValue) {
+	t.Helper()
+	before := len(conn.SessionReports())
+	if err := conn.SendSessionValue(value); err != nil {
+		t.Fatalf("SendSessionValue: %v", err)
+	}
+	f.SetSessionID(sessionID + "-probe")
+	waitSessionReports(t, conn, before+1)
+	f.SetSessionID(sessionID)
+	waitSessionReports(t, conn, before+2)
+}
+
+// checkSessionReport checks the process and session fields of a session report
+// against the simulated session's record.
+func checkSessionReport(t *testing.T, report *localpb.SessionReport, f *fakesession.Fake, sessionID string, wantContinuedFrom string) {
+	t.Helper()
+	if report == nil {
+		t.Fatal("the registration carries no session report")
+	}
+	if got, want := report.GetPid(), uint32(f.PID()); got != want {
+		t.Errorf("session report pid = %d, want %d", got, want)
+	}
+	if got, want := report.GetStartedAtMs(), f.StartedAt().UnixMilli(); got != want {
+		t.Errorf("session report started_at_ms = %d, want %d", got, want)
+	}
+	if got := report.GetSessionId(); got != sessionID {
+		t.Errorf("session report session_id = %q, want %q", got, sessionID)
+	}
+	if got := report.GetContinuedFrom(); got != wantContinuedFrom {
+		t.Errorf("session report continued_from = %q, want %q", got, wantContinuedFrom)
+	}
+}
+
+func defaultSessionID(f *fakesession.Fake) string {
+	return fmt.Sprintf("session-%d", f.PID())
+}
+
+func checkSessionTopic(t *testing.T, topic *localpb.SessionTopic, name string, public bool, description string) {
+	t.Helper()
+	if topic.GetName() != name || topic.GetIsPublic() != public || topic.GetDescription() != description {
+		t.Errorf("session topic = {name %q public %v description %q}, want {%q %v %q}",
+			topic.GetName(), topic.GetIsPublic(), topic.GetDescription(), name, public, description)
+	}
+}
+
+func checkSessionMemory(t *testing.T, memory *localpb.SessionValue, sessionID string, want ...*localpb.SessionTopic) {
+	t.Helper()
+	if memory == nil {
+		t.Fatal("the session report carries no memory")
+	}
+	if got := memory.GetSessionId(); got != sessionID {
+		t.Errorf("memory session id = %q, want %q", got, sessionID)
+	}
+	if len(memory.GetTopics()) != len(want) {
+		t.Fatalf("memory topics = %v, want %v", memory.GetTopics(), want)
+	}
+	for i, topic := range want {
+		checkSessionTopic(t, memory.GetTopics()[i], topic.GetName(), topic.GetIsPublic(), topic.GetDescription())
+	}
 }
 
 // TestRegistrationStatement checks the first frame: the normalized name, the
@@ -711,7 +804,7 @@ func TestRegistrationUnusableNameAndRenameBack(t *testing.T) {
 	sock := peerstest.SocketPath(t)
 	dir := t.TempDir()
 	writeProjectFile(t, dir, "topics: [team]\n")
-	f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle"})
+	f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle", NoStartedAt: true})
 	env := map[string]string{
 		"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
 		"CLAUDE_CONFIG_DIR":            f.ConfigDir(),
@@ -795,7 +888,7 @@ func TestRegistrationSessionParkedAndUnparked(t *testing.T) {
 	sock := peerstest.SocketPath(t)
 	dir := t.TempDir()
 	writeProjectFile(t, dir, "topics: [team]\n")
-	f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle"})
+	f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle", NoStartedAt: true})
 	env := map[string]string{
 		"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
 		"CLAUDE_CONFIG_DIR":            f.ConfigDir(),
@@ -947,7 +1040,7 @@ func TestRegistrationDefaultTopicQuotaAndPending(t *testing.T) {
 		sock := peerstest.SocketPath(t)
 		dir := t.TempDir()
 		writeProjectFile(t, dir, "topics: [team]\n")
-		f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle"})
+		f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle", NoStartedAt: true})
 		env := map[string]string{
 			"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
 			"CLAUDE_CONFIG_DIR":            f.ConfigDir(),
@@ -988,7 +1081,7 @@ func TestRegistrationDefaultTopicQuotaAndPending(t *testing.T) {
 		sock := peerstest.SocketPath(t)
 		dir := t.TempDir()
 		writeProjectFile(t, dir, "topics: [team]\n")
-		f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle"})
+		f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle", NoStartedAt: true})
 		env := map[string]string{
 			"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
 			"CLAUDE_CONFIG_DIR":            f.ConfigDir(),
@@ -1026,7 +1119,7 @@ func TestRegistrationDefaultTopicQuotaAndPending(t *testing.T) {
 		sock := peerstest.SocketPath(t)
 		dir := t.TempDir()
 		writeProjectFile(t, dir, "topics: [team]\n")
-		f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle"})
+		f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle", NoStartedAt: true})
 		env := map[string]string{
 			"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
 			"CLAUDE_CONFIG_DIR":            f.ConfigDir(),
@@ -2870,4 +2963,608 @@ func TestRegistrationAwaitRegistrationCancelled(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > time.Second {
 		t.Fatalf("awaitRegistration on a cancelled context returned after %s, want at once", elapsed)
 	}
+}
+
+// TestRegistrationUnusableNameAndRenameBackSessionBound checks that a
+// session-bound agent whose name becomes unusable registers again after the
+// rename with no Topics of its own, its last session report and the held
+// memory, also when the Broker restarts in between.
+func TestRegistrationUnusableNameAndRenameBackSessionBound(t *testing.T) {
+	sock := peerstest.SocketPath(t)
+	dir := t.TempDir()
+	writeProjectFile(t, dir, "topics: [team]\n")
+	f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle", SessionID: "sess-rename"})
+	env := map[string]string{
+		"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
+		"CLAUDE_CONFIG_DIR":            f.ConfigDir(),
+	}
+	opts := runTestOptions(t, env)
+	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
+	opts.getwd = func() (string, error) { return dir, nil }
+	opts.defaultTopics = nil
+	handlers := peerstest.Handlers{
+		ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
+			return &localpb.ListAgentsResponse{SelfAddress: "api-worker@hostA"}, nil
+		},
+	}
+	srv := peerstest.Start(t, sock, handlers)
+	h := startRunClient(t, opts)
+
+	conn := runNextAgent(t, srv)
+	checkSessionReport(t, registrationOf(conn.First).GetSession(), f, "sess-rename", "")
+	if err := conn.Complete("agent-1", "api-worker@hostA", true); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	runWaitRegistered(t, h.cs)
+
+	memory := sessionValueMsg("sess-rename", "api-worker", sessionTopicMsg("t1", false, ""))
+	sendSessionValueAndWait(t, conn, f, "sess-rename", memory)
+
+	f.Rename("a@b")
+	waitConnDone(t, conn, "unusable name")
+	res := callTool(t, h.cs, "list_agents", nil)
+	if !res.IsError || !strings.Contains(textContent(t, res), `the session name contains "@"`) {
+		t.Fatalf("list_agents with an unusable name = %q, want the name rule", textContent(t, res))
+	}
+
+	srv.Stop()
+	srv = peerstest.Start(t, sock, handlers)
+	f.Rename("API Worker")
+	conn2 := runNextAgent(t, srv)
+	reg := registrationOf(conn2.First)
+	report := reg.GetSession()
+	checkSessionReport(t, report, f, "sess-rename", "")
+	checkSessionMemory(t, report.GetMemory(), "sess-rename", sessionTopicMsg("t1", false, ""))
+	if err := conn2.Complete("agent-1", "api-worker@hostA", true); err != nil {
+		t.Fatalf("Complete after rename: %v", err)
+	}
+	runWaitRegistered(t, h.cs)
+	time.Sleep(100 * time.Millisecond)
+	if names := runJoinTopicNames(srv, 0); len(names) != 0 {
+		t.Fatalf("the rebuilt session-bound agent sent JoinTopic for %v, want none", names)
+	}
+}
+
+// TestRegistrationSessionParkedAndUnparkedSessionBound checks that a parked
+// session-bound agent unregisters and registers again when the mark clears with
+// its last report and held memory, also when the Broker restarts in between.
+func TestRegistrationSessionParkedAndUnparkedSessionBound(t *testing.T) {
+	sock := peerstest.SocketPath(t)
+	dir := t.TempDir()
+	writeProjectFile(t, dir, "topics: [team]\n")
+	f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle", SessionID: "sess-park"})
+	env := map[string]string{
+		"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
+		"CLAUDE_CONFIG_DIR":            f.ConfigDir(),
+	}
+	opts := runTestOptions(t, env)
+	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
+	opts.getwd = func() (string, error) { return dir, nil }
+	opts.defaultTopics = nil
+	handlers := peerstest.Handlers{
+		ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
+			return &localpb.ListAgentsResponse{SelfAddress: "api-worker@hostA"}, nil
+		},
+	}
+	srv := peerstest.Start(t, sock, handlers)
+	h := startRunClient(t, opts)
+
+	conn := runNextAgent(t, srv)
+	first := registrationOf(conn.First)
+	checkSessionReport(t, first.GetSession(), f, "sess-park", "")
+	if err := conn.Complete("agent-1", "api-worker@hostA", true); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	runWaitRegistered(t, h.cs)
+
+	value := sessionValueMsg("sess-park", "api-worker",
+		sessionTopicMsg("team", false, ""),
+		sessionTopicMsg("x", true, "d"),
+	)
+	sendSessionValueAndWait(t, conn, f, "sess-park", value)
+
+	f.SetParkedJobID("8705e2bf")
+	waitConnDone(t, conn, "parked session")
+	res := callTool(t, h.cs, "list_agents", nil)
+	if !res.IsError || !strings.Contains(textContent(t, res), textSessionParked) {
+		t.Fatalf("list_agents while parked = %q, want %q", textContent(t, res), textSessionParked)
+	}
+
+	srv.Stop()
+	srv = peerstest.Start(t, sock, handlers)
+	f.ClearParkedJobID()
+	conn2 := runNextAgent(t, srv)
+	reg := registrationOf(conn2.First)
+	if reg.GetName() != first.GetName() || reg.GetStableId() != first.GetStableId() || reg.GetInboxSocketPath() != first.GetInboxSocketPath() {
+		t.Fatalf("re-registration = {%q, %q, %q}, want {%q, %q, %q}", reg.GetName(), reg.GetStableId(), reg.GetInboxSocketPath(),
+			first.GetName(), first.GetStableId(), first.GetInboxSocketPath())
+	}
+	report := reg.GetSession()
+	checkSessionReport(t, report, f, "sess-park", "")
+	checkSessionMemory(t, report.GetMemory(), "sess-park",
+		sessionTopicMsg("team", false, ""), sessionTopicMsg("x", true, "d"))
+	if err := conn2.Complete("agent-1", "api-worker@hostA", true); err != nil {
+		t.Fatalf("Complete after clearing the parked mark: %v", err)
+	}
+	runWaitRegistered(t, h.cs)
+	time.Sleep(100 * time.Millisecond)
+	if names := runJoinTopicNames(srv, 0); len(names) != 0 {
+		t.Fatalf("the unparked session-bound agent sent JoinTopic for %v, want none", names)
+	}
+}
+
+// TestRegistrationContinuedInScan checks that the continued-in scan runs once
+// per process, before the first Registration, only when the first record
+// carries jobId, and that the id leaves the report once the session id changes.
+func TestRegistrationContinuedInScan(t *testing.T) {
+	t.Run("first record with jobId", func(t *testing.T) {
+		sock := peerstest.SocketPath(t)
+		configDir := filepath.Join(t.TempDir(), ".claude")
+		f := fakesession.New(t, fakesession.Options{
+			Name:      "API Worker",
+			Status:    "idle",
+			ConfigDir: configDir,
+			SessionID: "S2",
+			JobID:     "job-1",
+		})
+		f.AppendContinuedIn("proj", "S1", "S2", time.Now().Add(-time.Second))
+		env := map[string]string{
+			"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
+			"CLAUDE_CONFIG_DIR":            f.ConfigDir(),
+		}
+		opts := runTestOptions(t, env)
+		opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
+		srv := peerstest.Start(t, sock, peerstest.Handlers{
+			ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
+				return &localpb.ListAgentsResponse{SelfAddress: "me@b"}, nil
+			},
+		})
+		h := startRunClient(t, opts)
+
+		conn := runNextAgent(t, srv)
+		report := registrationOf(conn.First).GetSession()
+		checkSessionReport(t, report, f, "S2", "S1")
+		if err := conn.Complete("agent-1", "me@b", true); err != nil {
+			t.Fatalf("Complete: %v", err)
+		}
+		runWaitRegistered(t, h.cs)
+
+		f.AppendContinuedIn("proj", "S4", "S3", time.Now())
+		f.SetSessionID("S3")
+		reports := waitSessionReports(t, conn, 2)
+		changed := reports[len(reports)-1]
+		if got := changed.GetSessionId(); got != "S3" {
+			t.Errorf("session report session id = %q, want S3", got)
+		}
+		if got := changed.GetContinuedFrom(); got != "" {
+			t.Errorf("session report continued_from = %q, want empty after the session id changed", got)
+		}
+	})
+
+	t.Run("first record without jobId", func(t *testing.T) {
+		sock := peerstest.SocketPath(t)
+		configDir := filepath.Join(t.TempDir(), ".claude")
+		f := fakesession.New(t, fakesession.Options{
+			Name:      "API Worker",
+			Status:    "idle",
+			ConfigDir: configDir,
+			SessionID: "S2",
+		})
+		f.AppendContinuedIn("proj", "S1", "S2", time.Now().Add(-time.Second))
+		env := map[string]string{
+			"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
+			"CLAUDE_CONFIG_DIR":            f.ConfigDir(),
+		}
+		opts := runTestOptions(t, env)
+		opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
+		srv := peerstest.Start(t, sock, peerstest.Handlers{
+			ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
+				return &localpb.ListAgentsResponse{SelfAddress: "me@b"}, nil
+			},
+		})
+		h := startRunClient(t, opts)
+
+		conn := runNextAgent(t, srv)
+		report := registrationOf(conn.First).GetSession()
+		checkSessionReport(t, report, f, "S2", "")
+		if err := conn.Complete("agent-1", "me@b", true); err != nil {
+			t.Fatalf("Complete: %v", err)
+		}
+		runWaitRegistered(t, h.cs)
+
+		f.AppendContinuedIn("proj", "S4", "S3", time.Now())
+		f.SetJobID("job-1")
+		f.SetSessionID("S3")
+		reports := waitSessionReports(t, conn, 2)
+		changed := reports[len(reports)-1]
+		if got := changed.GetSessionId(); got != "S3" {
+			t.Errorf("session report session id = %q, want S3", got)
+		}
+		if got := changed.GetContinuedFrom(); got != "" {
+			t.Errorf("session report continued_from = %q, want empty, because the first record carried no jobId", got)
+		}
+	})
+}
+
+// TestRegistrationUnusableRecordKeepsLastReport checks that a record that
+// loses its start time or session id while registered calls no ReportSession,
+// and the next Registration after a parked mark carries the last valid report.
+func TestRegistrationUnusableRecordKeepsLastReport(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		remove func(*fakesession.Fake)
+	}{
+		{name: "startedAt", remove: func(f *fakesession.Fake) { f.ClearStartedAt() }},
+		{name: "sessionId", remove: func(f *fakesession.Fake) { f.ClearSessionID() }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sock := peerstest.SocketPath(t)
+			f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle", SessionID: "s1"})
+			started := f.StartedAt()
+			env := map[string]string{
+				"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
+				"CLAUDE_CONFIG_DIR":            f.ConfigDir(),
+			}
+			opts := runTestOptions(t, env)
+			opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
+			handlers := peerstest.Handlers{
+				ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
+					return &localpb.ListAgentsResponse{SelfAddress: "me@b"}, nil
+				},
+			}
+			srv := peerstest.Start(t, sock, handlers)
+			h := startRunClient(t, opts)
+			conn := runNextAgent(t, srv)
+			checkSessionReport(t, registrationOf(conn.First).GetSession(), f, "s1", "")
+			if err := conn.Complete("agent-1", "me@b", true); err != nil {
+				t.Fatalf("Complete: %v", err)
+			}
+			runWaitRegistered(t, h.cs)
+
+			tc.remove(f)
+			res := callTool(t, h.cs, "list_agents", nil)
+			if res.IsError {
+				t.Fatalf("list_agents after an unusable record failed: %s", textContent(t, res))
+			}
+			if got := len(conn.SessionReports()); got != 1 {
+				t.Fatalf("session reports after an unusable record = %d, want 1", got)
+			}
+
+			f.SetParkedJobID("job-1")
+			waitConnDone(t, conn, "parked after an unusable record")
+			f.ClearParkedJobID()
+			conn2 := runNextAgent(t, srv)
+			report := registrationOf(conn2.First).GetSession()
+			if report == nil {
+				t.Fatal("the rebuilt agent carries no session report")
+			}
+			if report.GetSessionId() != "s1" || report.GetStartedAtMs() != started.UnixMilli() || report.GetPid() != uint32(f.PID()) {
+				t.Fatalf("re-registration report = {pid %d started %d session %q}, want {%d %d s1}",
+					report.GetPid(), report.GetStartedAtMs(), report.GetSessionId(), f.PID(), started.UnixMilli())
+			}
+			if err := conn2.Complete("agent-1", "me@b", true); err != nil {
+				t.Fatalf("Complete after clearing parked: %v", err)
+			}
+			runWaitRegistered(t, h.cs)
+		})
+	}
+}
+
+// TestRegistrationKindKeptAcrossUnusableRecord checks that a record that gains
+// or loses sessionId or startedAt while the name is not usable or the record
+// is parked leaves the kind the process had and, for a session-bound agent, its
+// last valid report; a plain agent that gains them still reports no session.
+func TestRegistrationKindKeptAcrossUnusableRecord(t *testing.T) {
+	t.Run("session-bound loses startedAt while name unusable", func(t *testing.T) {
+		sock := peerstest.SocketPath(t)
+		f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle", SessionID: "s1"})
+		started := f.StartedAt()
+		env := map[string]string{
+			"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
+			"CLAUDE_CONFIG_DIR":            f.ConfigDir(),
+		}
+		opts := runTestOptions(t, env)
+		opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
+		srv := peerstest.Start(t, sock, peerstest.Handlers{
+			ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
+				return &localpb.ListAgentsResponse{SelfAddress: "me@b"}, nil
+			},
+		})
+		h := startRunClient(t, opts)
+		conn := runNextAgent(t, srv)
+		if err := conn.Complete("agent-1", "me@b", true); err != nil {
+			t.Fatalf("Complete: %v", err)
+		}
+		runWaitRegistered(t, h.cs)
+
+		f.Rename("a@b")
+		waitConnDone(t, conn, "unusable name")
+		f.ClearStartedAt()
+		f.Rename("API Worker")
+		conn2 := runNextAgent(t, srv)
+		report := registrationOf(conn2.First).GetSession()
+		if report == nil {
+			t.Fatal("the rebuilt agent carries no session report")
+		}
+		if report.GetSessionId() != "s1" || report.GetStartedAtMs() != started.UnixMilli() {
+			t.Fatalf("re-registration report = {started %d session %q}, want {%d s1}",
+				report.GetStartedAtMs(), report.GetSessionId(), started.UnixMilli())
+		}
+		if err := conn2.Complete("agent-1", "me@b", true); err != nil {
+			t.Fatalf("Complete after rename back: %v", err)
+		}
+		runWaitRegistered(t, h.cs)
+	})
+
+	t.Run("session-bound loses sessionId while parked", func(t *testing.T) {
+		sock := peerstest.SocketPath(t)
+		f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle", SessionID: "s1"})
+		env := map[string]string{
+			"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
+			"CLAUDE_CONFIG_DIR":            f.ConfigDir(),
+		}
+		opts := runTestOptions(t, env)
+		opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
+		srv := peerstest.Start(t, sock, peerstest.Handlers{
+			ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
+				return &localpb.ListAgentsResponse{SelfAddress: "me@b"}, nil
+			},
+		})
+		h := startRunClient(t, opts)
+		conn := runNextAgent(t, srv)
+		if err := conn.Complete("agent-1", "me@b", true); err != nil {
+			t.Fatalf("Complete: %v", err)
+		}
+		runWaitRegistered(t, h.cs)
+
+		f.SetParkedJobID("job-1")
+		waitConnDone(t, conn, "parked")
+		f.ClearSessionID()
+		f.ClearParkedJobID()
+		conn2 := runNextAgent(t, srv)
+		report := registrationOf(conn2.First).GetSession()
+		checkSessionReport(t, report, f, "s1", "")
+		if err := conn2.Complete("agent-1", "me@b", true); err != nil {
+			t.Fatalf("Complete after clearing parked: %v", err)
+		}
+		runWaitRegistered(t, h.cs)
+	})
+
+	t.Run("plain gains session fields while name unusable", func(t *testing.T) {
+		sock := peerstest.SocketPath(t)
+		f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle", NoStartedAt: true})
+		env := map[string]string{
+			"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
+			"CLAUDE_CONFIG_DIR":            f.ConfigDir(),
+		}
+		opts := runTestOptions(t, env)
+		opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
+		srv := peerstest.Start(t, sock, peerstest.Handlers{
+			ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
+				return &localpb.ListAgentsResponse{SelfAddress: "me@b"}, nil
+			},
+		})
+		h := startRunClient(t, opts)
+		conn := runNextAgent(t, srv)
+		if report := registrationOf(conn.First).GetSession(); report != nil {
+			t.Fatalf("plain registration carries a session report: %v", report)
+		}
+		if err := conn.Complete("agent-1", "me@b", true); err != nil {
+			t.Fatalf("Complete: %v", err)
+		}
+		runWaitRegistered(t, h.cs)
+
+		f.Rename("a@b")
+		waitConnDone(t, conn, "unusable name")
+		f.SetStartedAt(time.UnixMilli(1766200009000))
+		f.SetSessionID("gained-session")
+		f.Rename("API Worker")
+		conn2 := runNextAgent(t, srv)
+		if report := registrationOf(conn2.First).GetSession(); report != nil {
+			t.Fatalf("re-registration after gaining session fields carries a session report: %v", report)
+		}
+		if err := conn2.Complete("agent-1", "me@b", true); err != nil {
+			t.Fatalf("Complete after rename back: %v", err)
+		}
+		runWaitRegistered(t, h.cs)
+	})
+
+	t.Run("plain gains startedAt while registered", func(t *testing.T) {
+		sock := peerstest.SocketPath(t)
+		f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle", NoStartedAt: true})
+		env := map[string]string{
+			"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
+			"CLAUDE_CONFIG_DIR":            f.ConfigDir(),
+		}
+		opts := runTestOptions(t, env)
+		opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
+		srv := peerstest.Start(t, sock, peerstest.Handlers{
+			ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
+				return &localpb.ListAgentsResponse{SelfAddress: "me@b"}, nil
+			},
+		})
+		h := startRunClient(t, opts)
+		conn := runNextAgent(t, srv)
+		if err := conn.Complete("agent-1", "me@b", true); err != nil {
+			t.Fatalf("Complete: %v", err)
+		}
+		runWaitRegistered(t, h.cs)
+
+		f.SetStartedAt(time.UnixMilli(1766200009000))
+		f.Rename("renamed-plain")
+		res := callTool(t, h.cs, "list_agents", nil)
+		if res.IsError {
+			t.Fatalf("list_agents after the record gained a start time failed: %s", textContent(t, res))
+		}
+		up := connRecvUntil(t, conn, "name report after the record gained a start time", func(up *localpb.AgentUp) bool {
+			return up.GetNameReport() != nil
+		})
+		if got := up.GetNameReport().GetName(); got != "renamed-plain" {
+			t.Errorf("name report = %q, want renamed-plain", got)
+		}
+		waitNoAgentFrame(t, conn, 100*time.Millisecond)
+		if got := len(conn.SessionReports()); got != 0 {
+			t.Fatalf("plain agent sent %d session reports, want 0", got)
+		}
+	})
+}
+
+// TestRegistrationSessionReportRefusals checks the states a Broker refusal and
+// a local check failure give the session report.
+func TestRegistrationSessionReportRefusals(t *testing.T) {
+	t.Run("registration invalid_argument refusal retries after backoff", func(t *testing.T) {
+		sock := peerstest.SocketPath(t)
+		f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle", SessionID: "s1"})
+		env := map[string]string{
+			"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
+			"CLAUDE_CONFIG_DIR":            f.ConfigDir(),
+		}
+		opts := runTestOptions(t, env)
+		opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
+		srv := peerstest.Start(t, sock, peerstest.Handlers{
+			ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
+				return &localpb.ListAgentsResponse{SelfAddress: "me@b"}, nil
+			},
+		})
+		h := startRunClient(t, opts)
+		conn := runNextAgent(t, srv)
+		if report := registrationOf(conn.First).GetSession(); report == nil {
+			t.Fatal("the registration carries no session report")
+		}
+		conn.Refuse(codes.InvalidArgument, &localpb.ErrorDetail{
+			Code:    localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT,
+			Message: "another agent of this user id runs this process and session id",
+		})
+		waitToolError(t, h.cs, "list_agents", "(code: invalid_argument)")
+		res := callTool(t, h.cs, "list_agents", nil)
+		if text := textContent(t, res); !strings.Contains(text, "another agent of this user id runs this process and session id") {
+			t.Fatalf("list_agents error = %q, want the Broker's refusal text", text)
+		}
+
+		conn2 := runNextAgent(t, srv)
+		if report := registrationOf(conn2.First).GetSession(); report == nil {
+			t.Fatal("the retried registration carries no session report")
+		}
+		if err := conn2.Complete("agent-1", "me@b", true); err != nil {
+			t.Fatalf("Complete after retry: %v", err)
+		}
+		runWaitRegistered(t, h.cs)
+	})
+
+	t.Run("session_report invalid_argument refusal retries after backoff", func(t *testing.T) {
+		sock := peerstest.SocketPath(t)
+		f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle", SessionID: "s1"})
+		env := map[string]string{
+			"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
+			"CLAUDE_CONFIG_DIR":            f.ConfigDir(),
+		}
+		opts := runTestOptions(t, env)
+		opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
+		srv := peerstest.Start(t, sock, peerstest.Handlers{
+			ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
+				return &localpb.ListAgentsResponse{SelfAddress: "me@b"}, nil
+			},
+		})
+		h := startRunClient(t, opts)
+		conn := runNextAgent(t, srv)
+		if err := conn.Complete("agent-1", "me@b", true); err != nil {
+			t.Fatalf("Complete: %v", err)
+		}
+		runWaitRegistered(t, h.cs)
+
+		f.SetSessionID("s2")
+		waitSessionReports(t, conn, 2)
+		conn.Refuse(codes.InvalidArgument, &localpb.ErrorDetail{
+			Code:    localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT,
+			Message: "every registration of this agent must report the same process",
+		})
+		waitToolError(t, h.cs, "list_agents", "every registration of this agent must report the same process")
+		conn2 := runNextAgent(t, srv)
+		report := registrationOf(conn2.First).GetSession()
+		if got := report.GetSessionId(); got != "s2" {
+			t.Fatalf("retried registration session id = %q, want s2", got)
+		}
+		if err := conn2.Complete("agent-1", "me@b", true); err != nil {
+			t.Fatalf("Complete after retry: %v", err)
+		}
+		runWaitRegistered(t, h.cs)
+	})
+
+	t.Run("local check failure before registration sends no frame", func(t *testing.T) {
+		sock := peerstest.SocketPath(t)
+		f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle", SessionID: strings.Repeat("s", 257)})
+		env := map[string]string{
+			"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
+			"CLAUDE_CONFIG_DIR":            f.ConfigDir(),
+		}
+		opts := runTestOptions(t, env)
+		opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
+		srv := peerstest.Start(t, sock, peerstest.Handlers{
+			ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
+				return &localpb.ListAgentsResponse{SelfAddress: "me@b"}, nil
+			},
+		})
+		h := startRunClient(t, opts)
+		waitToolError(t, h.cs, "list_agents", "the session id must be 1 to 256 bytes of UTF-8 without control or format characters")
+		res := callTool(t, h.cs, "list_agents", nil)
+		if text := textContent(t, res); !strings.Contains(text, "(code: invalid_argument)") {
+			t.Fatalf("list_agents error = %q, want code invalid_argument", text)
+		}
+		for _, call := range srv.Calls() {
+			if call.Method == "RegisterAgent" {
+				t.Fatal("a locally refused session report was sent")
+			}
+		}
+
+		f.SetSessionID("s-recovered")
+		conn := runNextAgent(t, srv)
+		if report := registrationOf(conn.First).GetSession(); report == nil {
+			t.Fatal("the recovered registration carries no session report")
+		}
+		if err := conn.Complete("agent-1", "me@b", true); err != nil {
+			t.Fatalf("Complete after recovery: %v", err)
+		}
+		runWaitRegistered(t, h.cs)
+	})
+
+	t.Run("ReportSession local check failure leaves the registration", func(t *testing.T) {
+		sock := peerstest.SocketPath(t)
+		f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle", SessionID: "s1"})
+		env := map[string]string{
+			"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
+			"CLAUDE_CONFIG_DIR":            f.ConfigDir(),
+		}
+		opts := runTestOptions(t, env)
+		opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
+		srv := peerstest.Start(t, sock, peerstest.Handlers{
+			ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
+				return &localpb.ListAgentsResponse{SelfAddress: "me@b"}, nil
+			},
+		})
+		h := startRunClient(t, opts)
+		conn := runNextAgent(t, srv)
+		if err := conn.Complete("agent-1", "me@b", true); err != nil {
+			t.Fatalf("Complete: %v", err)
+		}
+		runWaitRegistered(t, h.cs)
+
+		f.SetSessionID(strings.Repeat("x", 257))
+		res := callTool(t, h.cs, "list_agents", nil)
+		if res.IsError {
+			t.Fatalf("list_agents after a locally refused ReportSession failed: %s", textContent(t, res))
+		}
+		if got := len(conn.SessionReports()); got != 1 {
+			t.Fatalf("session reports after a locally refused ReportSession = %d, want 1", got)
+		}
+
+		f.SetSessionID("s-ok")
+		res = callTool(t, h.cs, "list_agents", nil)
+		if res.IsError {
+			t.Fatalf("list_agents after the session id became valid failed: %s", textContent(t, res))
+		}
+		reports := waitSessionReports(t, conn, 2)
+		if got := reports[len(reports)-1].GetSessionId(); got != "s-ok" {
+			t.Fatalf("session report session id = %q, want s-ok", got)
+		}
+	})
 }

@@ -128,6 +128,17 @@ func runSession(t *testing.T, name, status string) (*fakesession.Fake, map[strin
 	}
 }
 
+// runPlainSession starts a fake Claude Code session whose record carries no
+// startedAt, so the adapter registers a plain agent.
+func runPlainSession(t *testing.T, name, status string) (*fakesession.Fake, map[string]string) {
+	t.Helper()
+	f := fakesession.New(t, fakesession.Options{Name: name, Status: status, NoStartedAt: true})
+	return f, map[string]string{
+		"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
+		"CLAUDE_CONFIG_DIR":            f.ConfigDir(),
+	}
+}
+
 func runTestOptions(t *testing.T, env map[string]string) Options {
 	t.Helper()
 	dir := t.TempDir()
@@ -722,7 +733,7 @@ func TestRunJoinsDefaultTopicFromProjectConfig(t *testing.T) {
 	dir := t.TempDir()
 	writeProjectFile(t, dir, "topics: [team]\n")
 
-	_, env := runSession(t, "API Worker", "idle")
+	_, env := runPlainSession(t, "API Worker", "idle")
 	opts := runTestOptions(t, env)
 	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
 	opts.getwd = func() (string, error) { return dir, nil }
@@ -756,7 +767,7 @@ func TestRunNamelessLeaveUsesTheTopicsJoinedAtRegistration(t *testing.T) {
 	dir := t.TempDir()
 	writeProjectFile(t, dir, "topics: [team]\n")
 
-	_, env := runSession(t, "API Worker", "idle")
+	_, env := runPlainSession(t, "API Worker", "idle")
 	opts := runTestOptions(t, env)
 	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
 	opts.getwd = func() (string, error) { return dir, nil }
@@ -809,7 +820,7 @@ func TestRunDoesNotJoinWhenAutoJoinIsOff(t *testing.T) {
 	dir := t.TempDir()
 	writeProjectFile(t, dir, "topics: [team]\n")
 
-	_, env := runSession(t, "API Worker", "idle")
+	_, env := runPlainSession(t, "API Worker", "idle")
 	opts := runTestOptions(t, env)
 	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
 	opts.getwd = func() (string, error) { return dir, nil }
@@ -876,7 +887,7 @@ func TestRunRestoresTopicsAfterBrokerRestart(t *testing.T) {
 	dir := t.TempDir()
 	writeProjectFile(t, dir, "topics: [team]\n")
 
-	_, env := runSession(t, "API Worker", "idle")
+	_, env := runPlainSession(t, "API Worker", "idle")
 	opts := runTestOptions(t, env)
 	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
 	opts.getwd = func() (string, error) { return dir, nil }
@@ -924,7 +935,7 @@ func TestRunForgetsManualTopicsAcrossProcesses(t *testing.T) {
 	dir := t.TempDir()
 	writeProjectFile(t, dir, "topics: [team]\n")
 
-	_, env := runSession(t, "API Worker", "idle")
+	_, env := runPlainSession(t, "API Worker", "idle")
 	opts := runTestOptions(t, env)
 	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
 	opts.getwd = func() (string, error) { return dir, nil }
@@ -981,6 +992,581 @@ func TestRunForgetsManualTopicsAcrossProcesses(t *testing.T) {
 		if name == "x" {
 			t.Fatalf("the second process restored the manually joined topic x")
 		}
+	}
+}
+
+// TestRunJoinsDefaultTopicFromProjectConfigSessionBound checks that a
+// session-bound agent's first registration carries the working directory's
+// default topics in its session report and sends no JoinTopic of its own.
+func TestRunJoinsDefaultTopicFromProjectConfigSessionBound(t *testing.T) {
+	sock := peerstest.SocketPath(t)
+	dir := t.TempDir()
+	writeProjectFile(t, dir, "topics: [team]\n")
+
+	f, env := runSession(t, "API Worker", "idle")
+	opts := runTestOptions(t, env)
+	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
+	opts.getwd = func() (string, error) { return dir, nil }
+	opts.defaultTopics = nil
+
+	srv := peerstest.Start(t, sock, peerstest.Handlers{
+		ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
+			return &localpb.ListAgentsResponse{SelfAddress: "me@b"}, nil
+		},
+	})
+	h := startRunClient(t, opts)
+
+	conn := runNextAgent(t, srv)
+	report := registrationOf(conn.First).GetSession()
+	checkSessionReport(t, report, f, defaultSessionID(f), "")
+	if got := report.GetDefaultTopics(); len(got) != 1 || got[0] != "team" {
+		t.Fatalf("default topics = %v, want [team]", got)
+	}
+	if err := conn.Complete("agent-1", "me@b", true); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	runWaitRegistered(t, h.cs)
+	time.Sleep(100 * time.Millisecond)
+	if names := runJoinTopicNames(srv, 0); len(names) != 0 {
+		t.Fatalf("a session-bound agent sent JoinTopic for %v, want none", names)
+	}
+}
+
+// TestRunNamelessLeaveUsesTheTopicsJoinedAtRegistrationSessionBound checks
+// that a session-bound agent's nameless leave_topic leaves the default topic
+// the fake Broker reports as joined.
+func TestRunNamelessLeaveUsesTheTopicsJoinedAtRegistrationSessionBound(t *testing.T) {
+	sock := peerstest.SocketPath(t)
+	dir := t.TempDir()
+	writeProjectFile(t, dir, "topics: [team]\n")
+
+	f, env := runSession(t, "API Worker", "idle")
+	opts := runTestOptions(t, env)
+	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
+	opts.getwd = func() (string, error) { return dir, nil }
+	opts.defaultTopics = nil
+
+	srv := peerstest.Start(t, sock, peerstest.Handlers{
+		ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
+			return &localpb.ListAgentsResponse{SelfAddress: "me@b"}, nil
+		},
+		ListTopics: func(context.Context, *localpb.ListTopicsRequest) (*localpb.ListTopicsResponse, error) {
+			return &localpb.ListTopicsResponse{JoinedTopics: []string{"team"}}, nil
+		},
+		LeaveTopic: func(context.Context, *localpb.LeaveTopicRequest) (*localpb.LeaveTopicResponse, error) {
+			return &localpb.LeaveTopicResponse{}, nil
+		},
+	})
+	h := startRunClient(t, opts)
+
+	conn := runNextAgent(t, srv)
+	if err := conn.Complete("agent-1", "me@b", true); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	runWaitRegistered(t, h.cs)
+	if err := conn.SendSessionValue(sessionValueMsg(defaultSessionID(f), "api-worker", sessionTopicMsg("team", false, ""))); err != nil {
+		t.Fatalf("SendSessionValue: %v", err)
+	}
+	res := callTool(t, h.cs, "leave_topic", nil)
+	if res.IsError {
+		t.Fatalf("leave_topic without a name failed: %s", textContent(t, res))
+	}
+	req := waitLeaveTopicNamed(t, srv, "team")
+	if req.GetAgentId() != "agent-1" {
+		t.Errorf("LeaveTopic agent_id = %q, want agent-1", req.GetAgentId())
+	}
+	if names := runJoinTopicNames(srv, 0); len(names) != 0 {
+		t.Fatalf("a session-bound agent sent JoinTopic for %v, want none", names)
+	}
+}
+
+// TestRunDoesNotJoinWhenAutoJoinIsOffSessionBound checks that a session-bound
+// agent reports the default topics whatever the completion's auto_join says,
+// and none when the project file turns automatic joining off.
+func TestRunDoesNotJoinWhenAutoJoinIsOffSessionBound(t *testing.T) {
+	t.Run("broker auto_join off", func(t *testing.T) {
+		sock := peerstest.SocketPath(t)
+		dir := t.TempDir()
+		writeProjectFile(t, dir, "topics: [team]\n")
+
+		f, env := runSession(t, "API Worker", "idle")
+		opts := runTestOptions(t, env)
+		opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
+		opts.getwd = func() (string, error) { return dir, nil }
+		opts.defaultTopics = nil
+		srv := peerstest.Start(t, sock, peerstest.Handlers{
+			ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
+				return &localpb.ListAgentsResponse{SelfAddress: "me@b"}, nil
+			},
+		})
+		h := startRunClient(t, opts)
+		conn := runNextAgent(t, srv)
+		report := registrationOf(conn.First).GetSession()
+		checkSessionReport(t, report, f, defaultSessionID(f), "")
+		if got := report.GetDefaultTopics(); len(got) != 1 || got[0] != "team" {
+			t.Fatalf("default topics = %v, want [team] whatever auto_join the completion carries", got)
+		}
+		if err := conn.Complete("agent-1", "me@b", false); err != nil {
+			t.Fatalf("Complete: %v", err)
+		}
+		runWaitRegistered(t, h.cs)
+		time.Sleep(100 * time.Millisecond)
+		if names := runJoinTopicNames(srv, 0); len(names) != 0 {
+			t.Fatalf("a session-bound agent sent JoinTopic for %v, want none", names)
+		}
+	})
+
+	t.Run("project auto_join off", func(t *testing.T) {
+		sock := peerstest.SocketPath(t)
+		dir := t.TempDir()
+		writeProjectFile(t, dir, "topics: [team]\nauto_join: false\n")
+
+		f, env := runSession(t, "API Worker", "idle")
+		opts := runTestOptions(t, env)
+		opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
+		opts.getwd = func() (string, error) { return dir, nil }
+		opts.defaultTopics = nil
+		srv := peerstest.Start(t, sock, peerstest.Handlers{
+			ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
+				return &localpb.ListAgentsResponse{SelfAddress: "me@b"}, nil
+			},
+		})
+		h := startRunClient(t, opts)
+		conn := runNextAgent(t, srv)
+		report := registrationOf(conn.First).GetSession()
+		checkSessionReport(t, report, f, defaultSessionID(f), "")
+		if got := report.GetDefaultTopics(); len(got) != 0 {
+			t.Fatalf("default topics = %v, want none with auto_join off in the project file", got)
+		}
+		if err := conn.Complete("agent-1", "me@b", true); err != nil {
+			t.Fatalf("Complete: %v", err)
+		}
+		runWaitRegistered(t, h.cs)
+		time.Sleep(100 * time.Millisecond)
+		if names := runJoinTopicNames(srv, 0); len(names) != 0 {
+			t.Fatalf("a session-bound agent sent JoinTopic for %v, want none", names)
+		}
+	})
+}
+
+// TestRunRestoresTopicsAfterBrokerRestartSessionBound checks that after the
+// fake Broker restarts, the session-bound agent's first Registration carries
+// the last session value the fake sent as its memory.
+func TestRunRestoresTopicsAfterBrokerRestartSessionBound(t *testing.T) {
+	sock := peerstest.SocketPath(t)
+	dir := t.TempDir()
+	writeProjectFile(t, dir, "topics: [team]\n")
+
+	f, env := runSession(t, "API Worker", "idle")
+	opts := runTestOptions(t, env)
+	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
+	opts.getwd = func() (string, error) { return dir, nil }
+	opts.defaultTopics = nil
+	handlers := peerstest.Handlers{
+		ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
+			return &localpb.ListAgentsResponse{SelfAddress: "me@b"}, nil
+		},
+		JoinTopic: func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+			return &localpb.JoinTopicResponse{}, nil
+		},
+	}
+	srv := peerstest.Start(t, sock, handlers)
+	h := startRunClient(t, opts)
+
+	conn := runNextAgent(t, srv)
+	sessionID := defaultSessionID(f)
+	if report := registrationOf(conn.First).GetSession(); report.GetMemory() != nil {
+		t.Fatalf("first registration memory = %v, want none", report.GetMemory())
+	}
+	if err := conn.Complete("agent-1", "me@b", true); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	runWaitRegistered(t, h.cs)
+
+	value := sessionValueMsg(sessionID, "api-worker",
+		sessionTopicMsg("team", false, ""),
+		sessionTopicMsg("x", true, "d"),
+	)
+	sendSessionValueAndWait(t, conn, f, sessionID, value)
+
+	srv.Stop()
+	srv = peerstest.Start(t, sock, handlers)
+	conn2 := runNextAgent(t, srv)
+	report := registrationOf(conn2.First).GetSession()
+	checkSessionReport(t, report, f, sessionID, "")
+	memory := report.GetMemory()
+	if memory == nil {
+		t.Fatal("first registration after the restart carries no memory")
+	}
+	if got := memory.GetSessionId(); got != sessionID {
+		t.Errorf("memory session id = %q, want %q", got, sessionID)
+	}
+	if len(memory.GetTopics()) != 2 {
+		t.Fatalf("memory topics = %v, want team and x", memory.GetTopics())
+	}
+	checkSessionTopic(t, memory.GetTopics()[0], "team", false, "")
+	checkSessionTopic(t, memory.GetTopics()[1], "x", true, "d")
+
+	if err := conn2.Complete("agent-1", "me@b", true); err != nil {
+		t.Fatalf("Complete after restart: %v", err)
+	}
+	runWaitRegistered(t, h.cs)
+	time.Sleep(100 * time.Millisecond)
+	if names := runJoinTopicNames(srv, 0); len(names) != 0 {
+		t.Fatalf("a session-bound agent sent JoinTopic for %v, want none", names)
+	}
+}
+
+// TestRunForgetsManualTopicsAcrossProcessesSessionBound checks that a second
+// MCP server process of the same session reports the same process and session
+// id with no memory and sends no JoinTopic of its own.
+func TestRunForgetsManualTopicsAcrossProcessesSessionBound(t *testing.T) {
+	sock := peerstest.SocketPath(t)
+	dir := t.TempDir()
+	writeProjectFile(t, dir, "topics: [team]\n")
+
+	f, env := runSession(t, "API Worker", "idle")
+	opts := runTestOptions(t, env)
+	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
+	opts.getwd = func() (string, error) { return dir, nil }
+	opts.defaultTopics = nil
+	handlers := peerstest.Handlers{
+		ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
+			return &localpb.ListAgentsResponse{SelfAddress: "me@b"}, nil
+		},
+		JoinTopic: func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+			return &localpb.JoinTopicResponse{}, nil
+		},
+	}
+	srv := peerstest.Start(t, sock, handlers)
+	first := startRunClient(t, opts)
+	conn := runNextAgent(t, srv)
+	sessionID := defaultSessionID(f)
+	if err := conn.Complete("agent-1", "me@b", true); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	runWaitRegistered(t, first.cs)
+	time.Sleep(100 * time.Millisecond)
+	if names := runJoinTopicNames(srv, 0); len(names) != 0 {
+		t.Fatalf("the first process sent JoinTopic for %v, want none", names)
+	}
+	res := callTool(t, first.cs, "join_topic", map[string]any{"name": "x"})
+	if res.IsError {
+		t.Fatalf("join_topic x failed: %s", textContent(t, res))
+	}
+	runWaitJoinTopic(t, srv, "x")
+
+	first.cancel()
+	if err := first.wait(t, eventTimeout); err != nil {
+		t.Fatalf("Run returned %v, want nil", err)
+	}
+
+	second := startRunClient(t, opts)
+	conn2 := runNextAgent(t, srv)
+	report := registrationOf(conn2.First).GetSession()
+	checkSessionReport(t, report, f, sessionID, "")
+	if report.GetMemory() != nil {
+		t.Fatalf("the second process's first Registration carries memory %v, want none", report.GetMemory())
+	}
+	skip := len(topicsJoinRequests(srv))
+	if err := conn2.Complete("agent-2", "me2@b", true); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	runWaitRegistered(t, second.cs)
+	time.Sleep(100 * time.Millisecond)
+	if names := joinNamesAfter(srv, skip); len(names) != 0 {
+		t.Fatalf("the second process sent JoinTopic for %v, want none", names)
+	}
+}
+
+// TestRunPeriodicScanReportsLostChanges checks that a periodic scan reports a
+// changed name, status and session id when the registry watch events are lost,
+// for a session-bound agent, and only the name and status reports for a plain
+// agent whose record gained a start time and a session id.
+func TestRunPeriodicScanReportsLostChanges(t *testing.T) {
+	dropEvents := func(string, func(int)) (func(), error) { return func() {}, nil }
+
+	t.Run("session-bound", func(t *testing.T) {
+		sock := peerstest.SocketPath(t)
+		f, env := runSession(t, "API Worker", "idle")
+		opts := runTestOptions(t, env)
+		opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
+		opts.sessionWatch = sessionWatchOptions{
+			retryInterval: 10 * time.Millisecond,
+			install:       dropEvents,
+			scanInterval:  20 * time.Millisecond,
+		}
+		srv := peerstest.Start(t, sock, peerstest.Handlers{
+			ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
+				return &localpb.ListAgentsResponse{SelfAddress: "me@b"}, nil
+			},
+		})
+		h := startRunClient(t, opts)
+		conn := runNextAgent(t, srv)
+		sessionID := defaultSessionID(f)
+		if err := conn.CompleteWithScanInterval("agent-1", "me@b", true, 15*time.Millisecond); err != nil {
+			t.Fatalf("CompleteWithScanInterval: %v", err)
+		}
+		runWaitRegistered(t, h.cs)
+
+		f.Rename("renamed")
+		f.SetStatus("busy")
+		f.SetSessionID(sessionID + "-next")
+
+		var gotName, gotStatus, gotSession int
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		for gotName == 0 || gotStatus == 0 || gotSession == 0 {
+			up, err := conn.Recv(ctx)
+			if err != nil {
+				t.Fatalf("waiting for scan reports (name %d, status %d, session %d): %v", gotName, gotStatus, gotSession, err)
+			}
+			switch {
+			case up.GetNameReport() != nil:
+				gotName++
+				if got := up.GetNameReport().GetName(); got != "renamed" {
+					t.Errorf("name report = %q, want renamed", got)
+				}
+			case up.GetStatusReport() != nil:
+				gotStatus++
+				if got := up.GetStatusReport().GetStatus(); got != localpb.AgentStatus_AGENT_STATUS_BUSY {
+					t.Errorf("status report = %v, want busy", got)
+				}
+			case up.GetSessionReport() != nil:
+				gotSession++
+				report := up.GetSessionReport()
+				if got := report.GetSessionId(); got != sessionID+"-next" {
+					t.Errorf("session report session id = %q, want %q", got, sessionID+"-next")
+				}
+				if got, want := report.GetPid(), uint32(f.PID()); got != want {
+					t.Errorf("session report pid = %d, want %d", got, want)
+				}
+			default:
+				t.Fatalf("unexpected frame after a scan: %v", up)
+			}
+		}
+		waitNoAgentFrame(t, conn, 80*time.Millisecond)
+	})
+
+	t.Run("plain gains a start time", func(t *testing.T) {
+		sock := peerstest.SocketPath(t)
+		f, env := runPlainSession(t, "API Worker", "idle")
+		opts := runTestOptions(t, env)
+		opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
+		opts.sessionWatch = sessionWatchOptions{
+			retryInterval: 10 * time.Millisecond,
+			install:       dropEvents,
+			scanInterval:  20 * time.Millisecond,
+		}
+		srv := peerstest.Start(t, sock, peerstest.Handlers{
+			ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
+				return &localpb.ListAgentsResponse{SelfAddress: "me@b"}, nil
+			},
+		})
+		h := startRunClient(t, opts)
+		conn := runNextAgent(t, srv)
+		if !f.StartedAt().IsZero() {
+			t.Fatalf("the plain session's record has a start time %v", f.StartedAt())
+		}
+		if err := conn.CompleteWithScanInterval("agent-1", "me@b", true, 15*time.Millisecond); err != nil {
+			t.Fatalf("CompleteWithScanInterval: %v", err)
+		}
+		runWaitRegistered(t, h.cs)
+
+		f.SetStartedAt(time.UnixMilli(1766200009000))
+		f.Rename("renamed-plain")
+		f.SetStatus("busy")
+		f.SetSessionID("session-plain-next")
+
+		var gotName, gotStatus int
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		for gotName == 0 || gotStatus == 0 {
+			up, err := conn.Recv(ctx)
+			if err != nil {
+				t.Fatalf("waiting for plain scan reports (name %d, status %d): %v", gotName, gotStatus, err)
+			}
+			switch {
+			case up.GetNameReport() != nil:
+				gotName++
+				if got := up.GetNameReport().GetName(); got != "renamed-plain" {
+					t.Errorf("name report = %q, want renamed-plain", got)
+				}
+			case up.GetStatusReport() != nil:
+				gotStatus++
+				if got := up.GetStatusReport().GetStatus(); got != localpb.AgentStatus_AGENT_STATUS_BUSY {
+					t.Errorf("status report = %v, want busy", got)
+				}
+			default:
+				t.Fatalf("a plain agent sent a frame other than name and status reports: %v", up)
+			}
+		}
+		waitNoAgentFrame(t, conn, 80*time.Millisecond)
+	})
+}
+
+// TestRunScanIntervalDefaultsTo30Seconds checks that a completion without a
+// scan interval, or with one that is not positive, resets the periodic scan to
+// 30 seconds after a completion that carried 5 seconds.
+func TestRunScanIntervalDefaultsTo30Seconds(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		complete func(*peerstest.AgentConn) error
+	}{
+		{
+			name: "absent",
+			complete: func(conn *peerstest.AgentConn) error {
+				return conn.Complete("agent-1", "me@b", true)
+			},
+		},
+		{
+			name: "not positive",
+			complete: func(conn *peerstest.AgentConn) error {
+				return conn.CompleteWithScanInterval("agent-1", "me@b", true, -2*time.Second)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sock := peerstest.SocketPath(t)
+			_, env := runPlainSession(t, "API Worker", "idle")
+			opts := runTestOptions(t, env)
+			opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
+			ticker := newFakeScanTicker()
+			opts.sessionWatch = sessionWatchOptions{
+				retryInterval: 10 * time.Millisecond,
+				install:       func(string, func(int)) (func(), error) { return func() {}, nil },
+				scanInterval:  7 * time.Second,
+				newTicker:     func(time.Duration) scanTicker { return ticker },
+			}
+			srv := peerstest.Start(t, sock, peerstest.Handlers{
+				ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
+					return &localpb.ListAgentsResponse{SelfAddress: "me@b"}, nil
+				},
+			})
+			h := startRunClient(t, opts)
+			conn := runNextAgent(t, srv)
+			if err := conn.CompleteWithScanInterval("agent-1", "me@b", true, 5*time.Second); err != nil {
+				t.Fatalf("CompleteWithScanInterval: %v", err)
+			}
+			runWaitRegistered(t, h.cs)
+			waitTickerResets(t, ticker, 1)
+			if got := ticker.resetsCopy()[0]; got != 5*time.Second {
+				t.Fatalf("first reset = %v, want 5s", got)
+			}
+			if err := tc.complete(conn); err != nil {
+				t.Fatalf("second completion: %v", err)
+			}
+			waitTickerResets(t, ticker, 2)
+			if got := ticker.resetsCopy()[1]; got != 30*time.Second {
+				t.Fatalf("reset after a completion without a positive interval = %v, want 30s", got)
+			}
+		})
+	}
+}
+
+// TestRunDefaultTopicsRetriedAtNextSessionCall checks that an unsettled
+// default-topic result leaves the session report without default topics and is
+// asked again at the next call of the SDK's Session callback.
+func TestRunDefaultTopicsRetriedAtNextSessionCall(t *testing.T) {
+	sock := peerstest.SocketPath(t)
+	dir := t.TempDir()
+	f, env := runSession(t, "API Worker", "idle")
+	opts := runTestOptions(t, env)
+	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
+	opts.getwd = func() (string, error) { return dir, nil }
+	var calls atomic.Int32
+	opts.defaultTopics = func(context.Context, string) adapter.DefaultTopicsResult {
+		if calls.Add(1) == 1 {
+			return adapter.DefaultTopicsResult{Settled: false}
+		}
+		return adapter.DefaultTopicsResult{Topics: []string{"later"}, Settled: true}
+	}
+	handlers := peerstest.Handlers{
+		ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
+			return &localpb.ListAgentsResponse{SelfAddress: "me@b"}, nil
+		},
+	}
+	srv := peerstest.Start(t, sock, handlers)
+	h := startRunClient(t, opts)
+
+	conn := runNextAgent(t, srv)
+	report := registrationOf(conn.First).GetSession()
+	checkSessionReport(t, report, f, defaultSessionID(f), "")
+	if got := report.GetDefaultTopics(); len(got) != 0 {
+		t.Fatalf("first registration default topics = %v, want none while the answer is unsettled", got)
+	}
+	if err := conn.Complete("agent-1", "me@b", true); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	runWaitRegistered(t, h.cs)
+
+	srv.Stop()
+	srv = peerstest.Start(t, sock, handlers)
+	conn2 := runNextAgent(t, srv)
+	report2 := registrationOf(conn2.First).GetSession()
+	checkSessionReport(t, report2, f, defaultSessionID(f), "")
+	if got := report2.GetDefaultTopics(); len(got) != 1 || got[0] != "later" {
+		t.Fatalf("second registration default topics = %v, want [later]", got)
+	}
+	if got := calls.Load(); got != 2 {
+		t.Errorf("default-topic lookups = %d, want 2", got)
+	}
+	if err := conn2.Complete("agent-1", "me@b", true); err != nil {
+		t.Fatalf("Complete after restart: %v", err)
+	}
+	runWaitRegistered(t, h.cs)
+	if names := runJoinTopicNames(srv, 0); len(names) != 0 {
+		t.Fatalf("a session-bound agent sent JoinTopic for %v, want none", names)
+	}
+}
+
+func waitNoAgentFrame(t *testing.T, conn *peerstest.AgentConn, d time.Duration) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), d)
+	defer cancel()
+	for {
+		up, err := conn.Recv(ctx)
+		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) {
+				return
+			}
+			t.Fatalf("waiting for no further frame: %v", err)
+		}
+		t.Fatalf("unexpected frame: %v", up)
+	}
+}
+
+func waitTickerResets(t *testing.T, ticker *fakeScanTicker, n int) []time.Duration {
+	t.Helper()
+	deadline := time.Now().Add(eventTimeout)
+	for {
+		if resets := ticker.resetsCopy(); len(resets) >= n {
+			return resets
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("got %d ticker resets, want %d", len(ticker.resetsCopy()), n)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+func waitLeaveTopicNamed(t *testing.T, srv *peerstest.Server, name string) *localpb.LeaveTopicRequest {
+	t.Helper()
+	deadline := time.Now().Add(eventTimeout)
+	for {
+		for _, call := range srv.Calls() {
+			if call.Method != "LeaveTopic" {
+				continue
+			}
+			req := call.Request.(*localpb.LeaveTopicRequest)
+			if req.GetName() == name {
+				return req
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no LeaveTopic for %q arrived", name)
+		}
+		time.Sleep(2 * time.Millisecond)
 	}
 }
 

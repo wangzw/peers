@@ -151,6 +151,40 @@ func startSessionRecordWatch(t *testing.T, configDir, sock string, rec *sessionE
 	return w
 }
 
+// fakeScanTicker is a scanTicker a test drives without a real timer. It records
+// each Reset duration and counts its Stop calls.
+type fakeScanTicker struct {
+	ch chan time.Time
+
+	mu      sync.Mutex
+	resets  []time.Duration
+	stopped int
+}
+
+func newFakeScanTicker() *fakeScanTicker {
+	return &fakeScanTicker{ch: make(chan time.Time)}
+}
+
+func (t *fakeScanTicker) C() <-chan time.Time { return t.ch }
+
+func (t *fakeScanTicker) Reset(d time.Duration) {
+	t.mu.Lock()
+	t.resets = append(t.resets, d)
+	t.mu.Unlock()
+}
+
+func (t *fakeScanTicker) Stop() {
+	t.mu.Lock()
+	t.stopped++
+	t.mu.Unlock()
+}
+
+func (t *fakeScanTicker) resetsCopy() []time.Duration {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return append([]time.Duration(nil), t.resets...)
+}
+
 // TestSessionRecordFoundAfterRegistryEvent checks that an absent record emits
 // nothing, a complete one emits sessionFound once with the normalized name, and
 // an unchanged reread emits nothing.
@@ -655,6 +689,81 @@ func TestSessionRecordStopWaitsForEvent(t *testing.T) {
 	sessionWaitChannel(t, stopped, "Stop to return")
 
 	w.Refresh()
+}
+
+// TestSessionRecordPeriodicScan checks that a watch whose registry events are
+// lost still reports a changed name, status or session id within one scan
+// interval, and reports nothing for an unchanged record.
+func TestSessionRecordPeriodicScan(t *testing.T) {
+	cases := []struct {
+		name   string
+		change func(*sessionEventRecorder, *fakesession.Fake)
+		check  func(*testing.T, sessionRecord)
+	}{
+		{
+			name: "name",
+			change: func(_ *sessionEventRecorder, f *fakesession.Fake) {
+				f.Rename("renamed")
+			},
+			check: func(t *testing.T, got sessionRecord) {
+				if got.Name != "renamed" {
+					t.Errorf("record name = %q, want renamed", got.Name)
+				}
+			},
+		},
+		{
+			name: "status",
+			change: func(_ *sessionEventRecorder, f *fakesession.Fake) {
+				f.SetStatus("busy")
+			},
+			check: func(t *testing.T, got sessionRecord) {
+				if got.Status != localpb.AgentStatus_AGENT_STATUS_BUSY {
+					t.Errorf("record status = %v, want busy", got.Status)
+				}
+			},
+		},
+		{
+			name: "session id",
+			change: func(_ *sessionEventRecorder, f *fakesession.Fake) {
+				f.SetSessionID("session-scan")
+			},
+			check: func(t *testing.T, got sessionRecord) {
+				if got.SessionID != "session-scan" {
+					t.Errorf("record session id = %q, want session-scan", got.SessionID)
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := newSessionRecordConfigDir(t)
+			sock := filepath.Join(t.TempDir(), "inbox.sock")
+			rec := newSessionEventRecorder()
+			fake := newSessionRecordFake(t, dir, sock, "scan-record", "idle", nil)
+			w := newSessionWatch(dir, sock, sessionRecordDiscardLogger(), rec.onEvent, sessionWatchOptions{
+				install: func(string, func(int)) (func(), error) {
+					return func() {}, nil
+				},
+				scanInterval: 20 * time.Millisecond,
+			})
+			t.Cleanup(w.Stop)
+
+			initial := rec.waitAtLeast(t, 1)
+			if initial[0].Kind != sessionFound {
+				t.Fatalf("first event = %v, want sessionFound", initial[0].Kind)
+			}
+
+			tc.change(rec, fake)
+			events := rec.waitAtLeast(t, 2)
+			last := events[len(events)-1]
+			if last.Kind != sessionChanged {
+				t.Fatalf("event after the change = %v, want sessionChanged", last.Kind)
+			}
+			tc.check(t, last.Record)
+
+			rec.expectCountFor(t, len(events), 80*time.Millisecond)
+		})
+	}
 }
 
 func sessionWaitChannel(t *testing.T, ch <-chan struct{}, what string) {

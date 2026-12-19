@@ -52,6 +52,13 @@ type registrationController struct {
 	opening         bool
 	regName         string
 	regStatus       localpb.AgentStatus
+	kindFixed       bool
+	sessionBound    bool
+	haveReport      bool
+	lastReport      peers.SessionReport
+	reportDefaults  []string
+	haveMemory      bool
+	memory          peers.SessionValue
 	membership      []peers.Topic
 	pending         []string
 	defaultsSettled bool
@@ -221,10 +228,22 @@ func (c *registrationController) handleIdentity(id identity) {
 	reg := c.reg
 	regName := c.regName
 	regStatus := c.regStatus
+	sessionBound := c.sessionBound
 	c.mu.Unlock()
 	if reg == nil {
 		c.openRegistration(id)
 		return
+	}
+
+	var report peers.SessionReport
+	reportChanged := sessionBound && id.sessionReportUsable()
+	if reportChanged {
+		report = id.sessionReport()
+		c.mu.Lock()
+		report.DefaultTopics = append([]string(nil), c.reportDefaults...)
+		c.lastReport = report
+		c.haveReport = true
+		c.mu.Unlock()
 	}
 
 	if id.name != regName {
@@ -245,6 +264,9 @@ func (c *registrationController) handleIdentity(id identity) {
 		c.regStatus = status
 		c.mu.Unlock()
 	}
+	if reportChanged {
+		_ = reg.ReportSession(report)
+	}
 }
 
 // openRegistration states the identity through the runtime and attaches the
@@ -258,7 +280,27 @@ func (c *registrationController) openRegistration(id identity) {
 	c.opening = true
 	c.regName = id.name
 	c.regStatus = identityStatus(id)
-	topics := append([]peers.Topic(nil), c.membership...)
+	if !c.kindFixed {
+		c.kindFixed = true
+		c.sessionBound = id.sessionReportUsable()
+	}
+	if c.sessionBound && id.sessionReportUsable() {
+		report := id.sessionReport()
+		report.DefaultTopics = append([]string(nil), c.reportDefaults...)
+		c.lastReport = report
+		c.haveReport = true
+	}
+	sessionBound := c.sessionBound
+	var topics []peers.Topic
+	if !sessionBound {
+		topics = append([]peers.Topic(nil), c.membership...)
+	}
+	var memory *peers.SessionValue
+	if sessionBound && c.haveMemory {
+		m := c.memory
+		m.Topics = append([]peers.Topic(nil), c.memory.Topics...)
+		memory = &m
+	}
 	stopCtx := c.stopCtx
 	c.mu.Unlock()
 
@@ -278,6 +320,11 @@ func (c *registrationController) openRegistration(id identity) {
 		FileNoticeTools: "accept_file and decline_file",
 		OnRegistered:    c.onComplete,
 		OnMembership:    c.setMembership,
+	}
+	if sessionBound {
+		opts.Session = c.sessionReport
+		opts.SessionMemory = memory
+		opts.OnSessionValue = c.storeSessionValue
 	}
 	h := &registrationHandler{writer: writer, ctrl: c, ctx: stopCtx}
 	opts.OnState = h.onState
@@ -375,6 +422,46 @@ func (c *registrationController) setMembership(topics []peers.Topic) {
 	c.mu.Lock()
 	c.membership = copied
 	c.mu.Unlock()
+}
+
+// storeSessionValue keeps the latest session value the Broker sent, for the
+// next peers.Agent the adapter builds in this process. OnSessionValue must not
+// block.
+func (c *registrationController) storeSessionValue(value peers.SessionValue) {
+	copied := value
+	copied.Topics = append([]peers.Topic(nil), value.Topics...)
+	c.mu.Lock()
+	c.memory = copied
+	c.haveMemory = true
+	c.mu.Unlock()
+}
+
+// sessionReport builds the report for a session-bound agent's SDK Session
+// callback. It may block on the default-topic lookup, and returns the latest
+// valid record's report with the process's default topics.
+func (c *registrationController) sessionReport(ctx context.Context) peers.SessionReport {
+	defaults := c.defaultTopicsForReport(ctx)
+	c.mu.Lock()
+	report := c.lastReport
+	c.reportDefaults = append([]string(nil), defaults...)
+	c.mu.Unlock()
+	report.DefaultTopics = defaults
+	return report
+}
+
+// defaultTopicsForReport returns the working directory's default topics for a
+// session report, or nil when the project file turns automatic joining off or
+// the lookup has not settled. An unsettled result is asked for again by the
+// next Session callback.
+func (c *registrationController) defaultTopicsForReport(ctx context.Context) []string {
+	if c.topics == nil {
+		return nil
+	}
+	res := c.topics.lookup(ctx)
+	if !res.Settled || res.AutoJoinOff {
+		return nil
+	}
+	return append([]string(nil), res.Topics...)
 }
 
 // setState publishes one runtime state, ignoring a callback from a registration
@@ -493,13 +580,32 @@ func (c *registrationController) publishWaiting(reg *peers.Agent, err error) {
 // completion lasts. A default topic left pending is joined at the next
 // completion or when the next handle is attached.
 func (c *registrationController) onComplete(ctx context.Context, reg *peers.Agent, first bool, autoJoin bool) {
+	interval := reg.State().SessionScanInterval
 	c.mu.Lock()
 	ended := c.ended || c.stopped
 	current := c.reg
 	opening := c.opening
 	settled := c.defaultsSettled
+	sessionBound := c.sessionBound
+	source := c.source
+	valid := !ended && (current == nil || current == reg) && (current != nil || opening)
+	if valid && source != nil {
+		source.ResetScanInterval(interval)
+	}
 	c.mu.Unlock()
-	if ended || (current != nil && current != reg) || (current == nil && !opening) {
+	if !valid {
+		return
+	}
+
+	if sessionBound {
+		c.mu.Lock()
+		report := c.lastReport
+		report.DefaultTopics = append([]string(nil), c.reportDefaults...)
+		haveReport := c.haveReport
+		c.mu.Unlock()
+		if haveReport {
+			_ = reg.ReportSession(report)
+		}
 		return
 	}
 

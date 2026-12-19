@@ -41,14 +41,30 @@ func startClaudeCode(env typeEnv, log *slog.Logger, report func(identityEvent)) 
 		return nil
 	}
 	cleaned := filepath.Clean(socketPath)
-	return watchSession(configDir, socketPath, log, func(ev sessionEvent) {
-		report(claudeCodeIdentityEvent(cleaned, ev))
-	})
+	scanned := false
+	var scannedFor, continuedFrom string
+	return newSessionWatch(configDir, socketPath, log, func(ev sessionEvent) {
+		// The continued-in scan runs once per process, in the callback for the
+		// first complete record, and only when that record carries jobId.
+		if ev.Kind == sessionFound && !scanned {
+			scanned = true
+			if ev.Record.JobID != "" {
+				scannedFor = ev.Record.SessionID
+				continuedFrom = inbox.ContinuedFrom(configDir, ev.Record.SessionID)
+			}
+		}
+		continued := ""
+		if scannedFor != "" && ev.Record.SessionID == scannedFor {
+			continued = continuedFrom
+		}
+		report(claudeCodeIdentityEvent(cleaned, ev, continued))
+	}, env.sessionWatch)
 }
 
 // claudeCodeIdentityEvent translates one session record event into the identity
-// event the controller handles.
-func claudeCodeIdentityEvent(cleanedSocketPath string, ev sessionEvent) identityEvent {
+// event the controller handles. continuedFrom is the continued-in scan's result
+// while the record's session id is the id the scan looked for.
+func claudeCodeIdentityEvent(cleanedSocketPath string, ev sessionEvent, continuedFrom string) identityEvent {
 	switch ev.Kind {
 	case sessionEnded:
 		return identityEvent{kind: identityEnded, phase: PhaseSessionEnded}
@@ -75,6 +91,10 @@ func claudeCodeIdentityEvent(cleanedSocketPath string, ev sessionEvent) identity
 				stableID:        cleanedSocketPath,
 				inboxSocketPath: cleanedSocketPath,
 				status:          &status,
+				pid:             ev.Record.PID,
+				sessionID:       ev.Record.SessionID,
+				startedAt:       ev.Record.StartedAt,
+				continuedFrom:   continuedFrom,
 			},
 		}
 	}

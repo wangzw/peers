@@ -641,13 +641,13 @@ A new agent program served through MCP becomes a new value of `--agent-type`. An
 | Ending the registration on SIGINT, SIGTERM and transport end | Implemented | `internal/mcpserver/run.go` `Run`; `cmd/peers/app.go` `newSignalContext` |
 | Writing deliveries into the session with the token rule | Implemented | `internal/mcpserver/sessionwrite.go` `sessionWriter.write`; `internal/mcpserver/registration.go` `registrationHandler.Deliver`; `internal/inbox/deliver.go` `Deliver` |
 | Default topics of a plain agent and calls without a name | Implemented | `internal/adapter/defaulttopic.go` `DefaultTopics`; `internal/mcpserver/registration.go` `onComplete`; `internal/mcpserver/sessiontopics.go` `sessionTopicList`; `internal/mcpserver/handlers_topics.go` `joinDefaultTopics`, `leaveDefaultTopics` |
-| Session report, session values and the memory of a session-bound agent | Not implemented | — |
-| The memory kept for the life of the MCP server process and passed as `SessionMemory` to every `peers.Agent` the adapter builds | Not implemented | — |
-| The kind fixed for the MCP server process, and a session-bound agent registered with no `Topics` | Not implemented | — |
-| Default topics in the session report | Not implemented | — |
-| Unusable record keeping the last valid report | Not implemented | — |
-| Continued-in scan before the first registration | Not implemented | — |
-| Periodic scan of the own record | Not implemented | — |
+| Session report, session values and the memory of a session-bound agent | Implemented | `internal/mcpserver/registration.go` `registrationController.sessionReport`, `storeSessionValue`, `handleIdentity`, `onComplete`; `internal/mcpserver/agenttype.go` `identity.sessionReport` |
+| The memory kept for the life of the MCP server process and passed as `SessionMemory` to every `peers.Agent` the adapter builds | Implemented | `internal/mcpserver/registration.go` `storeSessionValue`, `openRegistration` |
+| The kind fixed for the MCP server process, and a session-bound agent registered with no `Topics` | Implemented | `internal/mcpserver/registration.go` `openRegistration` |
+| Default topics in the session report | Implemented | `internal/mcpserver/registration.go` `defaultTopicsForReport`, `sessionReport` |
+| Unusable record keeping the last valid report | Implemented | `internal/mcpserver/registration.go` `handleIdentity`, `openRegistration`; `internal/mcpserver/agenttype.go` `identity.sessionReportUsable` |
+| Continued-in scan before the first registration | Implemented | `internal/mcpserver/claudecode.go` `startClaudeCode`; `internal/inbox/continuedfrom.go` `ContinuedFrom` |
+| Periodic scan of the own record | Implemented | `internal/mcpserver/sessionrecord.go` `scanLoop`, `resetScanInterval`, `sessionWatchOptions`; `internal/mcpserver/registration.go` `onComplete` |
 | The fake's `startedAt`, `jobId` and transcript steps, and the harness options that pass them through | Not implemented | — |
 | Tool call forwarding and error text | Implemented | `internal/mcpserver/handlers_messaging.go`, `handlers_topics.go`, `handlers_brokers.go`, `handlers_config.go`; `internal/mcpserver/errtext.go` `rpcError`, `codeName` |
 | Relay fields of `list_brokers` | Implemented | `internal/mcpserver/handlers_brokers.go` `ListBrokers`, `BrokerOutOf`; `internal/mcpserver/tools.go` `BrokerOut`, `ListBrokersOut`, `RelayOut` |
