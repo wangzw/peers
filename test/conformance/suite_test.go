@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"sort"
 	"strconv"
@@ -20,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wangzw/peers/pkg/peers/peerstest"
 	"github.com/wangzw/peers/test/conformance/lineproto"
 )
 
@@ -599,6 +601,10 @@ type brokerHandle struct {
 	account string
 	socket  string
 	config  string
+	// env is the environment the Broker runs with, and binary its peers-broker
+	// path in the container mode; SetConfig uses both.
+	env    []string
+	binary string
 
 	hostCmd *exec.Cmd
 	pidFile string
@@ -669,6 +675,29 @@ func (h *brokerHandle) Restart() {
 
 // SocketPath returns the Broker's local socket.
 func (h *brokerHandle) SocketPath() string { return h.socket }
+
+// SetConfig runs peers-broker config set <key> <value> as the Broker's account
+// with the Broker's environment and returns the command's output and error. It
+// fails the test for a system Broker without running any command.
+func (h *brokerHandle) SetConfig(key, value string) (string, error) {
+	if h.level == levelSystem {
+		h.s.t.Fatalf("SetConfig cannot change the configuration of the system Broker")
+	}
+	if h.s.mode == modeContainer {
+		args := []string{"exec", "-u", h.account}
+		for _, entry := range h.env {
+			args = append(args, "-e", entry)
+		}
+		args = append(args, h.s.containerID, h.binary, "config", "set", key, value)
+		return h.s.docker(args...)
+	}
+	cmd := exec.Command(h.s.peers)
+	cmd.Args = []string{"peers-broker", "config", "set", key, value}
+	cmd.Dir = h.s.work
+	cmd.Env = h.env
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
 
 // brokerConfig renders the configuration every Broker the suite starts has:
 // no TCP listener and no update check, with the scenario's extra keys.
@@ -889,6 +918,10 @@ func TestConformanceRunner(t *testing.T) {
 	t.Run("runtime lines", testRuntimeLines)
 	t.Run("non-JSON line", testNonJSONDriver)
 	t.Run("protocol rules", testDriverProtocolRules)
+	t.Run("forwarding driver launch", testForwardingDriverLaunch)
+	t.Run("one agent per forwarding driver", testForwardingDriverSecondRegister)
+	t.Run("forwarding driver do refuses second register", testForwardingDriverSecondRegisterDo)
+	t.Run("system Broker SetConfig", testSystemBrokerSetConfig)
 	t.Run("cleanup violation", testCleanupViolation)
 	t.Run("typescript image", testTypeScriptImage)
 	t.Run("typescript entry", testTypeScriptEntry)
@@ -1096,6 +1129,206 @@ func testDriverProtocolRules(t *testing.T) {
 			t.Errorf("the runner took %s to notice the exit, want less than 10s", elapsed)
 		}
 	})
+}
+
+// testForwardingDriverLaunch checks the driver launch spec of a forwarding
+// start and of an ordinary start without starting either driver.
+func testForwardingDriverLaunch(t *testing.T) {
+	probe := &language{
+		name:          "probe",
+		driverCommand: "probe-driver",
+		driverArgs:    []string{"{program}/run"},
+		build: func(testing.TB, buildRequest) (string, error) {
+			return "/program", nil
+		},
+	}
+	s := newScenario(t, probe)
+	const dir = "/program"
+	socket := s.userSocketPath()
+
+	forward := s.driverLaunchSpec(probe, dir, driverOptions{Forward: true})
+	if len(forward.argv) < 2 || forward.argv[len(forward.argv)-2] != "--forward" || forward.argv[len(forward.argv)-1] != socket {
+		t.Errorf("the forwarding driver's argv = %v, want it to end in --forward %s", forward.argv, socket)
+	}
+	tmpdir := envValue(forward.env, "TMPDIR")
+	if tmpdir == "" {
+		t.Fatalf("the forwarding driver's environment %v holds no TMPDIR", forward.env)
+	}
+	if path := filepath.Join(tmpdir, "fwd.sock"); len(path) > peerstest.MaxSocketPath {
+		t.Errorf("the forwarding socket path %q is %d bytes, over %d", path, len(path), peerstest.MaxSocketPath)
+	}
+	second := s.driverLaunchSpec(probe, dir, driverOptions{Forward: true})
+	secondTMPDIR := envValue(second.env, "TMPDIR")
+	if secondTMPDIR == "" {
+		t.Fatalf("the second forwarding driver's environment %v holds no TMPDIR", second.env)
+	}
+	if secondTMPDIR == tmpdir {
+		t.Errorf("two forwarding drivers share TMPDIR %q, want a fresh directory for each", tmpdir)
+	}
+	if s.mode == modeContainer {
+		for _, tmp := range []string{tmpdir, secondTMPDIR} {
+			out, err := s.containerExec("conformance", "stat", "-c", "%U %a", tmp)
+			if err != nil {
+				t.Fatalf("stat of the forwarding driver's TMPDIR %s: %v", tmp, err)
+			}
+			if got := strings.TrimSpace(out); got != "conformance 700" {
+				t.Errorf("stat -c '%%U %%a' %s = %q, want %q", tmp, got, "conformance 700")
+			}
+		}
+	}
+
+	plain := s.driverLaunchSpec(probe, dir, driverOptions{Socket: true})
+	if got := envValue(plain.env, "TMPDIR"); got != "" {
+		t.Errorf("a driver started without Forward got TMPDIR=%q, want none", got)
+	}
+	wantPlain := []string{filepath.Join(dir, probe.driverCommand), "/program/run", "--socket", socket}
+	if !reflect.DeepEqual(plain.argv, wantPlain) {
+		t.Errorf("a driver started without Forward has argv %v, want %v", plain.argv, wantPlain)
+	}
+
+	directed := s.driverLaunchSpec(probe, dir, driverOptions{Dir: "/work/repo"})
+	if directed.work != "/work/repo" {
+		t.Errorf("a driver started with Dir has working directory %q, want /work/repo", directed.work)
+	}
+}
+
+// testForwardingDriverSecondRegister checks that a forwarding driver refuses a
+// second register command: a child test binary runs the second register and
+// must fail with the runner's message.
+func testForwardingDriverSecondRegister(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("locating the test binary: %v", err)
+	}
+	cmd := exec.Command(exe, "-test.run=^TestConformanceForwardSecondRegister$", "-test.v", "-test.timeout=3m")
+	childEnv := setEnv(os.Environ(), "CONFORMANCE_MODE", "host")
+	childEnv = setEnv(childEnv, "CONFORMANCE_LANGUAGES", "go")
+	cmd.Env = setEnv(childEnv, "CONFORMANCE_FORWARD_SECOND_REGISTER", "1")
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("a second register on a forwarding driver did not fail the test; output:\n%s", out)
+	}
+	if !strings.Contains(string(out), "forwarding driver") {
+		t.Errorf("the child's output does not name the forwarding driver:\n%s", out)
+	}
+}
+
+// TestConformanceForwardSecondRegister is run only by
+// testForwardingDriverSecondRegister: it sends a second register to a
+// forwarding driver, which must fail the test.
+func TestConformanceForwardSecondRegister(t *testing.T) {
+	if os.Getenv("CONFORMANCE_FORWARD_SECOND_REGISTER") != "1" {
+		t.Skip("run only by the runner's forwarding driver test")
+	}
+	s := &scenario{t: t, mode: modeHost}
+	raw := s.StartRawDriver([]string{"sh", "-c", `read line; printf '{"event":"result","id":"r1","ok":true}\n'; read line; exit 0`}, nil)
+	raw.forward = true
+	if _, err := raw.do(lineproto.Command{Cmd: "register", ID: "r1"}); err != nil {
+		t.Fatalf("the first register failed: %v", err)
+	}
+	raw.Do(lineproto.Command{Cmd: "register", ID: "r2", Agent: "b"})
+	t.Fatal("the forwarding driver accepted a second register")
+}
+
+// testForwardingDriverSecondRegisterDo checks that do returns an error for a
+// second register on a forwarding driver without recording the command.
+func testForwardingDriverSecondRegisterDo(t *testing.T) {
+	s := &scenario{t: t, mode: modeHost}
+	raw := s.StartRawDriver([]string{"sh", "-c", `read line; printf '{"event":"result","id":"r1","ok":true}\n'; read line; exit 0`}, nil)
+	raw.forward = true
+	if _, err := raw.do(lineproto.Command{Cmd: "register", ID: "r1"}); err != nil {
+		t.Fatalf("the first register failed: %v", err)
+	}
+	raw.mu.Lock()
+	beforeCommands, beforeSent := len(raw.commands), raw.sent["r2"]
+	raw.mu.Unlock()
+	_, err := raw.do(lineproto.Command{Cmd: "register", ID: "r2", Agent: "b"})
+	if err == nil {
+		t.Fatal("do accepted a second register on a forwarding driver")
+	}
+	if !strings.Contains(err.Error(), "forwarding driver") {
+		t.Errorf("do's error = %q, want it to name the forwarding driver", err)
+	}
+	raw.mu.Lock()
+	afterCommands, afterSent := len(raw.commands), raw.sent["r2"]
+	raw.mu.Unlock()
+	if afterCommands != beforeCommands || beforeSent || afterSent {
+		t.Errorf("do recorded the refused register: commands %d -> %d, sent %v -> %v", beforeCommands, afterCommands, beforeSent, afterSent)
+	}
+}
+
+// testSystemBrokerSetConfig checks that SetConfig fails the test for a system
+// Broker without running any docker command: a child test binary calls it and
+// must fail with the runner's message.
+func testSystemBrokerSetConfig(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("locating the test binary: %v", err)
+	}
+	fakeBin := t.TempDir()
+	marker := filepath.Join(t.TempDir(), "docker-called")
+	// TestMain probes docker version for selectMode, so the fake answers that
+	// probe silently and records any other command.
+	script := "#!/bin/sh\nif [ \"$1\" = version ]; then exit 0; fi\nprintf '%s\\n' \"$*\" >> " + shellQuote(marker) + "\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(fakeBin, "docker"), []byte(script), 0o755); err != nil {
+		t.Fatalf("writing the fake docker: %v", err)
+	}
+	cmd := exec.Command(exe, "-test.run=^TestConformanceSystemBrokerSetConfig$", "-test.v", "-test.timeout=1m")
+	childEnv := setEnv(os.Environ(), "PATH", fakeBin+string(filepath.ListSeparator)+os.Getenv("PATH"))
+	childEnv = setEnv(childEnv, "CONFORMANCE_MODE", "host")
+	childEnv = setEnv(childEnv, "CONFORMANCE_LANGUAGES", "go")
+	cmd.Env = setEnv(childEnv, "CONFORMANCE_SYSTEM_BROKER_SETCONFIG", "1")
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("SetConfig against the system Broker did not fail the test; output:\n%s", out)
+	}
+	if !strings.Contains(string(out), "system Broker") {
+		t.Errorf("the child's output does not name the system Broker:\n%s", out)
+	}
+	if data, err := os.ReadFile(marker); err == nil {
+		t.Errorf("SetConfig ran a docker command for the system Broker: %s", data)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("reading the docker marker: %v", err)
+	}
+}
+
+// TestConformanceSystemBrokerSetConfig is run only by
+// testSystemBrokerSetConfig: it calls SetConfig on a system Broker, which must
+// fail the test before running any command.
+func TestConformanceSystemBrokerSetConfig(t *testing.T) {
+	if os.Getenv("CONFORMANCE_SYSTEM_BROKER_SETCONFIG") != "1" {
+		t.Skip("run only by the runner's system Broker SetConfig test")
+	}
+	s := &scenario{t: t, mode: modeContainer, containerID: "system-broker-test", work: t.TempDir()}
+	h := &brokerHandle{s: s, level: levelSystem, account: "root", binary: "/opt/conformance/bin/peers-broker"}
+	if _, err := h.SetConfig("broker.session_scan_interval", "5s"); err != nil {
+		t.Fatalf("SetConfig returned %v for the system Broker without failing the test", err)
+	}
+	t.Fatal("SetConfig returned without failing the test")
+}
+
+// envValue returns the value of name in env, or "" when it is absent.
+func envValue(env []string, name string) string {
+	prefix := name + "="
+	for _, entry := range env {
+		if value, ok := strings.CutPrefix(entry, prefix); ok {
+			return value
+		}
+	}
+	return ""
+}
+
+// setEnv returns a copy of env with name set to value, replacing earlier
+// entries of the same name.
+func setEnv(env []string, name, value string) []string {
+	prefix := name + "="
+	out := make([]string, 0, len(env)+1)
+	for _, entry := range env {
+		if !strings.HasPrefix(entry, prefix) {
+			out = append(out, entry)
+		}
+	}
+	return append(out, prefix+value)
 }
 
 // testCleanupViolation checks that a protocol violation nobody waited for is

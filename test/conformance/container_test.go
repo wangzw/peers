@@ -178,6 +178,16 @@ func (s *scenario) containerExec(account string, argv ...string) (string, error)
 	return out, nil
 }
 
+// containerForwardTMPDIR creates a fresh directory under the container's /tmp
+// for one forwarding driver's socket and returns its path.
+func (s *scenario) containerForwardTMPDIR() string {
+	dir := "/tmp/conformance-forward-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	if out, err := s.containerExec("conformance", "mkdir", "-m", "0700", "-p", dir); err != nil {
+		s.t.Fatalf("creating the forwarding driver's TMPDIR %s: %v: %s", dir, err, strings.TrimSpace(out))
+	}
+	return dir
+}
+
 // containerReadFile reads path as account.
 func (s *scenario) containerReadFile(account, path string) ([]byte, error) {
 	out, err := s.containerExec(account, "cat", path)
@@ -287,6 +297,7 @@ func (s *scenario) startContainerBroker(h *brokerHandle) error {
 		}
 	}
 
+	h.binary = binary
 	h.pidFile = "/tmp/peers-broker-" + strconv.FormatInt(time.Now().UnixNano(), 10) + ".pid"
 	h.logFile = "/tmp/peers-broker-" + strconv.FormatInt(time.Now().UnixNano(), 10) + ".log"
 	command := shellQuote(binary) + " run"
@@ -295,6 +306,7 @@ func (s *scenario) startContainerBroker(h *brokerHandle) error {
 	}
 	script := "echo $$ > " + shellQuote(h.pidFile) + "; exec " + command + " > " + shellQuote(h.logFile) + " 2>&1"
 	if h.level == levelSystem {
+		h.env = []string{"HOME=/root"}
 		// The only root use in the suite: the system Broker runs as root.
 		//rootreq:allow REQ-broker-config-118 the system Broker runs as root
 		cmd := exec.Command("docker", "exec", "-d", "-u", "root", "-e", "HOME=/root", s.containerID, "sh", "-c", script)
@@ -302,6 +314,7 @@ func (s *scenario) startContainerBroker(h *brokerHandle) error {
 			return fmt.Errorf("starting the system Broker: %w: %s", err, strings.TrimSpace(string(out)))
 		}
 	} else {
+		h.env = append([]string(nil), env...)
 		args := []string{"exec", "-d", "-u", h.account}
 		for _, e := range env {
 			args = append(args, "-e", e)

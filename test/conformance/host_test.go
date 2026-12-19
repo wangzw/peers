@@ -11,6 +11,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/wangzw/peers/pkg/peers/peerstest"
 )
 
 // hostNodeLine returns the host mode's one Node.js line: the node the caller's
@@ -85,6 +87,12 @@ func (s *scenario) setupHost() {
 	s.peers = peers
 }
 
+// hostForwardTMPDIR returns a fresh directory for one forwarding driver's
+// socket, leaving room for "fwd.sock" within peerstest.MaxSocketPath.
+func (s *scenario) hostForwardTMPDIR() string {
+	return peerstest.SocketDir(s.t)
+}
+
 // startHostBroker writes the configuration and starts peers-broker run with
 // the test's runtime root and home, then waits for the socket.
 func (s *scenario) startHostBroker(h *brokerHandle) error {
@@ -129,6 +137,7 @@ func (s *scenario) startHostBroker(h *brokerHandle) error {
 	if h.opts.DirectDump != "" {
 		env = append(env, "PEERS_TEST_FILE_DIRECT_SOCKET_DUMP="+h.opts.DirectDump)
 	}
+	h.env = append([]string(nil), env...)
 	cmd := exec.Command(s.peers)
 	cmd.Args = append([]string{"peers-broker", "run"}, h.opts.Args...)
 	cmd.Dir = s.work

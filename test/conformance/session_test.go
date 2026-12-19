@@ -20,12 +20,18 @@ import (
 )
 
 // driverOptions configures one driver start: the account it runs as in the
-// container mode, and whether it takes --socket.
+// container mode, whether it takes --socket or --forward, its working
+// directory and whether it runs isolated.
 type driverOptions struct {
 	Account string
 	Socket  bool
+	// Forward starts the driver with --forward naming the account's user Broker
+	// socket and gives it a fresh TMPDIR for its own forwarding socket.
+	Forward bool
 	// Isolated gives the driver its own empty home and working directory.
 	Isolated bool
+	// Dir is the driver's working directory; empty keeps the mode's default.
+	Dir string
 }
 
 // driverHandle is one running driver process.
@@ -52,6 +58,10 @@ type driverHandle struct {
 	// expectedViolation lets the runner's own test exercise a driver that
 	// breaks the protocol without the cleanup failing the test for it.
 	expectedViolation bool
+	// forward records whether the driver was started with Forward; a forwarding
+	// driver holds one agent.
+	forward    bool
+	registered bool
 }
 
 // nextID returns an id no earlier command used.
@@ -69,6 +79,16 @@ func (s *scenario) StartDriver(lang *language, opts driverOptions) *driverHandle
 	if err != nil {
 		s.t.Fatalf("preparing the %s driver: %v", lang.name, err)
 	}
+	spec := s.driverLaunchSpec(lang, dir, opts)
+	d := s.launch(spec)
+	d.home, d.work = spec.home, spec.work
+	d.forward = opts.Forward
+	return d
+}
+
+// driverLaunchSpec builds the launch spec of one driver start without starting
+// it: dir is the language's built program directory.
+func (s *scenario) driverLaunchSpec(lang *language, dir string, opts driverOptions) launchSpec {
 	command := filepath.Join(dir, lang.driverCommand)
 	if lang.driverOnPath {
 		// The command is a name the driver's search path resolves, such as the
@@ -79,7 +99,10 @@ func (s *scenario) StartDriver(lang *language, opts driverOptions) *driverHandle
 	for _, arg := range lang.driverArgs {
 		argv = append(argv, strings.ReplaceAll(arg, programPlaceholder, dir))
 	}
-	if opts.Socket {
+	switch {
+	case opts.Forward:
+		argv = append(argv, "--forward", s.userSocketPath())
+	case opts.Socket:
 		socket := s.brokerSocket
 		if socket == "" {
 			// The host mode always names a socket; a scenario with no Broker
@@ -126,9 +149,21 @@ func (s *scenario) StartDriver(lang *language, opts driverOptions) *driverHandle
 			spec.env[0] = "HOME=" + spec.home
 		}
 	}
-	d := s.launch(spec)
-	d.home, d.work = spec.home, spec.work
-	return d
+	if opts.Dir != "" {
+		spec.work = opts.Dir
+	}
+	if opts.Forward {
+		spec.env = append(spec.env, "TMPDIR="+s.driverTMPDIR())
+	}
+	return spec
+}
+
+// driverTMPDIR returns a fresh TMPDIR for one forwarding driver.
+func (s *scenario) driverTMPDIR() string {
+	if s.mode == modeContainer {
+		return s.containerForwardTMPDIR()
+	}
+	return s.hostForwardTMPDIR()
 }
 
 // dirEntries returns the names directly inside dir, hidden entries included.
@@ -317,7 +352,7 @@ func (d *driverHandle) read(stdout io.Reader) {
 			default:
 				d.results[ev.ID] = ev
 			}
-		case "state", "registered", "membership", "dropped", "message", "file":
+		case "state", "registered", "membership", "session_value", "dropped", "message", "file":
 		case "fatal":
 			d.protocolErr = fmt.Errorf("the driver wrote a fatal event: %s", ev.Error)
 		default:
@@ -353,6 +388,10 @@ func (d *driverHandle) do(c lineproto.Command) (lineproto.Event, error) {
 		return lineproto.Event{}, fmt.Errorf("marshalling the %q command: %w", c.Cmd, err)
 	}
 	d.mu.Lock()
+	if d.forward && c.Cmd == "register" && d.registered {
+		d.mu.Unlock()
+		return lineproto.Event{}, fmt.Errorf("a forwarding driver holds one agent, and this driver already registered an agent")
+	}
 	d.commands = append(d.commands, c)
 	d.sent[c.ID] = true
 	d.mu.Unlock()
@@ -381,6 +420,11 @@ func (d *driverHandle) do(c lineproto.Command) (lineproto.Event, error) {
 	d.mu.Unlock()
 	// A result the driver wrote just before exiting is still its answer.
 	if result.Event == "result" && result.ID == c.ID {
+		if d.forward && c.Cmd == "register" && result.OK {
+			d.mu.Lock()
+			d.registered = true
+			d.mu.Unlock()
+		}
 		return result, nil
 	}
 	if protocolErr != nil {
