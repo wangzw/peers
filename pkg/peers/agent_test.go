@@ -16,6 +16,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/durationpb"
 
 	"github.com/wangzw/peers/pkg/peers/envelope"
 	"github.com/wangzw/peers/pkg/peers/localclient"
@@ -2243,4 +2244,1011 @@ func TestSecondCloseWaitsForOnRegistered(t *testing.T) {
 	case <-time.After(testTimeout):
 		t.Fatal("the second Close did not return")
 	}
+}
+
+// stepWait records each registration wait and blocks until the test permits it.
+type stepWait struct {
+	mu      sync.Mutex
+	waits   []time.Duration
+	permits chan struct{}
+}
+
+func newStepWait() *stepWait { return &stepWait{permits: make(chan struct{})} }
+
+func (w *stepWait) record(ctx context.Context, d time.Duration) error {
+	w.mu.Lock()
+	w.waits = append(w.waits, d)
+	w.mu.Unlock()
+	select {
+	case <-w.permits:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (w *stepWait) permit(t *testing.T) {
+	t.Helper()
+	select {
+	case w.permits <- struct{}{}:
+	case <-time.After(testTimeout):
+		t.Fatal("timed out permitting a registration wait")
+	}
+}
+
+func (w *stepWait) snapshot() []time.Duration {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return append([]time.Duration(nil), w.waits...)
+}
+
+func assertRegistrationSession(t *testing.T, up *localpb.AgentUp, report SessionReport, memory *SessionValue) {
+	t.Helper()
+	reg := up.GetRegistration()
+	if reg == nil {
+		t.Fatalf("frame = %v, want a registration", up)
+	}
+	session := reg.GetSession()
+	if session == nil {
+		t.Fatal("the registration carries no session report")
+	}
+	wantID, wantContinued := report.SessionID, report.ContinuedFrom
+	if wantContinued == wantID {
+		wantContinued = ""
+	}
+	if session.GetPid() != uint32(report.PID) ||
+		session.GetStartedAtMs() != report.StartedAt.UnixMilli() ||
+		session.GetSessionId() != wantID ||
+		session.GetContinuedFrom() != wantContinued {
+		t.Fatalf("session report = %+v, want pid %d started_at_ms %d session %q continued_from %q",
+			session, report.PID, report.StartedAt.UnixMilli(), wantID, wantContinued)
+	}
+	if len(session.GetDefaultTopics()) != len(report.DefaultTopics) {
+		t.Fatalf("default topics = %v, want %v", session.GetDefaultTopics(), report.DefaultTopics)
+	}
+	for i, topic := range report.DefaultTopics {
+		if session.GetDefaultTopics()[i] != topic {
+			t.Fatalf("default topics = %v, want %v", session.GetDefaultTopics(), report.DefaultTopics)
+		}
+	}
+	if memory == nil {
+		if session.GetMemory() != nil {
+			t.Fatalf("session report carries memory %v, want none", session.GetMemory())
+		}
+		return
+	}
+	got := session.GetMemory()
+	if got == nil {
+		t.Fatal("the session report carries no memory")
+	}
+	wantUpdated := int64(0)
+	if !memory.UpdatedAt.IsZero() {
+		wantUpdated = memory.UpdatedAt.UnixMilli()
+	}
+	if got.GetSessionId() != memory.SessionID || got.GetName() != memory.Name || got.GetUpdatedAtMs() != wantUpdated {
+		t.Fatalf("memory = %+v, want session %q name %q updated_at_ms %d",
+			got, memory.SessionID, memory.Name, wantUpdated)
+	}
+	if len(got.GetTopics()) != len(memory.Topics) {
+		t.Fatalf("memory topics = %v, want %+v", got.GetTopics(), memory.Topics)
+	}
+	for i, topic := range memory.Topics {
+		want := &localpb.SessionTopic{Name: topic.Name, IsPublic: topic.Public, Description: topic.Description}
+		if !reflect.DeepEqual(got.GetTopics()[i], want) {
+			t.Fatalf("memory topic %d = %+v, want %+v", i, got.GetTopics()[i], want)
+		}
+	}
+}
+
+// TestSessionCalledBeforeEachRegistration checks that Session runs once before
+// every Registration frame, never concurrently, not after Close, and that each
+// frame carries the report and the memory from SessionMemory, normalized.
+func TestSessionCalledBeforeEachRegistration(t *testing.T) {
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{})
+	report := sessionTestWith(func(r *SessionReport) {
+		r.ContinuedFrom = r.SessionID
+		r.DefaultTopics = []string{"default-topic"}
+	})
+	memory := sessionTestMemory()
+	var calls, active atomic.Int32
+	var overlapped atomic.Bool
+	c := newFakeClient(t, path, fastWait)
+	h := &testHandler{}
+	r := register(t, c, AgentOptions{
+		Name:          "bot",
+		StableID:      "room-7",
+		SessionMemory: memory,
+		Session: func(context.Context) SessionReport {
+			if active.Add(1) > 1 {
+				overlapped.Store(true)
+			}
+			defer active.Add(-1)
+			time.Sleep(2 * time.Millisecond)
+			calls.Add(1)
+			return report
+		},
+	}, h)
+	t.Cleanup(r.Close)
+
+	first := nextAgent(t, s)
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("Session calls = %d, want 1", got)
+	}
+	assertRegistrationSession(t, first.First, report, memory)
+	if err := first.Complete("agent-1", "bot@hostB", false); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	wantLastState(t, h, func(st State) bool { return st.Phase == Registered }, "the registered state")
+
+	first.End()
+	second := nextAgent(t, s)
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("Session calls after a lost stream = %d, want 2", got)
+	}
+	assertRegistrationSession(t, second.First, report, memory)
+
+	second.Refuse(codes.InvalidArgument, &localpb.ErrorDetail{
+		Code: localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, Message: "refused",
+	})
+	third := nextAgent(t, s)
+	if got := calls.Load(); got != 3 {
+		t.Fatalf("Session calls after a refusal = %d, want 3", got)
+	}
+	assertRegistrationSession(t, third.First, report, memory)
+	if overlapped.Load() {
+		t.Fatal("two Session calls ran at the same time")
+	}
+
+	r.Close()
+	after := calls.Load()
+	time.Sleep(30 * time.Millisecond)
+	if got := calls.Load(); got != after {
+		t.Fatalf("Session calls after Close = %d, want %d", got, after)
+	}
+}
+
+// TestSessionReportFailuresRetry checks that a report failing each check, and a
+// panicking Session, sends no frame, shows Connecting with the text while
+// WaitRegistered waits, and retries after the backoff.
+func TestSessionReportFailuresRetry(t *testing.T) {
+	cases := []struct {
+		name     string
+		first    func() SessionReport
+		wantText string
+	}{
+		{"session id", func() SessionReport {
+			return sessionTestWith(func(r *SessionReport) { r.SessionID = "" })
+		}, sessionIDText},
+		{"continued from", func() SessionReport {
+			return sessionTestWith(func(r *SessionReport) { r.ContinuedFrom = "bad\x01" })
+		}, earlierSessionIDText},
+		{"process id", func() SessionReport {
+			return sessionTestWith(func(r *SessionReport) { r.PID = 0 })
+		}, sessionProcessText},
+		{"start time", func() SessionReport {
+			return sessionTestWith(func(r *SessionReport) { r.StartedAt = time.Unix(0, 0).UTC() })
+		}, sessionProcessText},
+		{"panic", func() SessionReport { panic("boom") }, sessionFailedPrefix + "boom"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := peerstest.SocketPath(t)
+			s := peerstest.Start(t, path, peerstest.Handlers{})
+			wp := newStepWait()
+			c := newFakeClient(t, path, wp.record)
+			h := &testHandler{}
+			var calls atomic.Int32
+			r := register(t, c, AgentOptions{
+				Name:     "bot",
+				StableID: "room-7",
+				Session: func(context.Context) SessionReport {
+					if calls.Add(1) == 1 {
+						return tc.first()
+					}
+					return sessionTestValidReport()
+				},
+			}, h)
+			t.Cleanup(r.Close)
+
+			st := wantLastState(t, h, func(st State) bool {
+				return st.Phase == Connecting && st.Err != nil
+			}, "the failed-report state")
+			assertSessionLocalError(t, st.Err, tc.wantText)
+			expectNoAgent(t, s)
+
+			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+			defer cancel()
+			if err := r.WaitRegistered(ctx); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("WaitRegistered with a failing report = %v, want DeadlineExceeded", err)
+			}
+			waitUntil(t, "the registration backoff", func() bool { return len(wp.snapshot()) >= 1 })
+			if got := wp.snapshot()[0]; got != registrationBackoffInitial {
+				t.Fatalf("backoff = %v, want %v", got, registrationBackoffInitial)
+			}
+			wp.permit(t)
+
+			conn := nextAgent(t, s)
+			if got := calls.Load(); got != 2 {
+				t.Fatalf("Session calls = %d, want 2", got)
+			}
+			assertRegistrationSession(t, conn.First, sessionTestValidReport(), nil)
+			if err := conn.Complete("agent-1", "bot@hostB", false); err != nil {
+				t.Fatalf("Complete: %v", err)
+			}
+			waitCtx, waitCancel := context.WithTimeout(context.Background(), testTimeout)
+			defer waitCancel()
+			if err := r.WaitRegistered(waitCtx); err != nil {
+				t.Fatalf("WaitRegistered after the retry = %v", err)
+			}
+		})
+	}
+}
+
+// TestSessionMemoryCheckFailureConnecting checks that a memory failing check 5
+// leaves the agent Connecting with the text and sends no frame.
+func TestSessionMemoryCheckFailureConnecting(t *testing.T) {
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{})
+	wp := newStepWait()
+	c := newFakeClient(t, path, wp.record)
+	h := &testHandler{}
+	a := newAgent(c, AgentOptions{
+		Name:          "bot",
+		StableID:      "room-7",
+		Session:       func(context.Context) SessionReport { return sessionTestValidReport() },
+		SessionMemory: sessionTestMemoryWith(func(v *SessionValue) { v.SessionID = "" }),
+		OnState:       h.recordState,
+	}, h)
+	a.start()
+	t.Cleanup(a.Close)
+
+	st := wantLastState(t, h, func(st State) bool {
+		return st.Phase == Connecting && st.Err != nil
+	}, "the remembered-session-id state")
+	assertSessionLocalError(t, st.Err, rememberedSessionIDText)
+	expectNoAgent(t, s)
+	waitUntil(t, "the registration backoff", func() bool { return len(wp.snapshot()) >= 1 })
+	if got := wp.snapshot()[0]; got != registrationBackoffInitial {
+		t.Fatalf("backoff = %v, want %v", got, registrationBackoffInitial)
+	}
+}
+
+// TestSessionProcessFixedAfterFirstFrame checks that the process of the first
+// Registration frame stays fixed across registrations, compared in Unix
+// milliseconds.
+func TestSessionProcessFixedAfterFirstFrame(t *testing.T) {
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{})
+	wp := newStepWait()
+	c := newFakeClient(t, path, wp.record)
+	h := &testHandler{}
+	base := sessionTestBaseTime()
+	var calls atomic.Int32
+	r := register(t, c, AgentOptions{
+		Name:     "bot",
+		StableID: "room-7",
+		Session: func(context.Context) SessionReport {
+			switch calls.Add(1) {
+			case 1:
+				return sessionTestValidReport()
+			case 2:
+				return sessionTestWith(func(r *SessionReport) { r.StartedAt = base.Add(500 * time.Microsecond) })
+			case 3:
+				return sessionTestWith(func(r *SessionReport) { r.StartedAt = base.Add(2 * time.Millisecond) })
+			default:
+				return sessionTestValidReport()
+			}
+		},
+	}, h)
+	t.Cleanup(r.Close)
+
+	first := nextAgent(t, s)
+	assertRegistrationSession(t, first.First, sessionTestValidReport(), nil)
+	if err := first.Complete("agent-1", "bot@hostB", false); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	wantLastState(t, h, func(st State) bool { return st.Phase == Registered }, "the first registered state")
+
+	first.End()
+	wantLastState(t, h, func(st State) bool { return st.Phase == Connecting && hasUnavailable(st.Err) }, "the lost-stream state")
+	wp.permit(t)
+	second := nextAgent(t, s)
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("Session calls = %d, want 2", got)
+	}
+	assertRegistrationSession(t, second.First, sessionTestWith(func(r *SessionReport) {
+		r.StartedAt = base.Add(500 * time.Microsecond)
+	}), nil)
+	if err := second.Complete("agent-1", "bot@hostB", false); err != nil {
+		t.Fatalf("Complete on the second stream: %v", err)
+	}
+	wantLastState(t, h, func(st State) bool { return st.Phase == Registered }, "the second registered state")
+
+	second.End()
+	wantLastState(t, h, func(st State) bool { return st.Phase == Connecting && hasUnavailable(st.Err) }, "the second lost-stream state")
+	wp.permit(t)
+	st := wantLastState(t, h, func(st State) bool {
+		return st.Phase == Connecting && st.Err != nil && !hasUnavailable(st.Err)
+	}, "the same-process error state")
+	assertSessionLocalError(t, st.Err, sessionSameProcessText)
+	expectNoAgent(t, s)
+	if got := calls.Load(); got != 3 {
+		t.Fatalf("Session calls = %d, want 3", got)
+	}
+
+	wp.permit(t)
+	third := nextAgent(t, s)
+	if got := calls.Load(); got != 4 {
+		t.Fatalf("Session calls = %d, want 4", got)
+	}
+	assertRegistrationSession(t, third.First, sessionTestValidReport(), nil)
+	if err := third.Complete("agent-1", "bot@hostB", false); err != nil {
+		t.Fatalf("Complete on the third stream: %v", err)
+	}
+	wantLastState(t, h, func(st State) bool { return st.Phase == Registered }, "the third registered state")
+}
+
+// TestSessionCloseWhileBlocking checks that Close cancels a blocking Session
+// call's context, waits for it to return, discards a late report or panic, and
+// sends no frame.
+func TestSessionCloseWhileBlocking(t *testing.T) {
+	cases := []struct {
+		name string
+		late func()
+	}{
+		{"report", func() {}},
+		{"panic", func() { panic("late") }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := peerstest.SocketPath(t)
+			s := peerstest.Start(t, path, peerstest.Handlers{})
+			c := newFakeClient(t, path, fastWait)
+			started := make(chan struct{})
+			ctxEnded := make(chan error, 1)
+			release := make(chan struct{})
+			h := &testHandler{}
+			r := register(t, c, AgentOptions{
+				Name:     "bot",
+				StableID: "room-7",
+				Session: func(ctx context.Context) SessionReport {
+					close(started)
+					<-ctx.Done()
+					ctxEnded <- ctx.Err()
+					<-release
+					tc.late()
+					return sessionTestValidReport()
+				},
+			}, h)
+			select {
+			case <-started:
+			case <-time.After(testTimeout):
+				t.Fatal("Session did not start")
+			}
+
+			closed := make(chan struct{})
+			go func() {
+				r.Close()
+				close(closed)
+			}()
+			select {
+			case err := <-ctxEnded:
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("Session ctx error = %v, want context.Canceled", err)
+				}
+			case <-time.After(testTimeout):
+				t.Fatal("Close did not end the Session context")
+			}
+			select {
+			case <-closed:
+				t.Fatal("Close returned before Session returned")
+			case <-time.After(50 * time.Millisecond):
+			}
+			close(release)
+			select {
+			case <-closed:
+			case <-time.After(testTimeout):
+				t.Fatal("Close did not return after Session returned")
+			}
+
+			expectNoAgent(t, s)
+			for _, call := range s.Calls() {
+				if call.Method == "RegisterAgent" {
+					t.Fatal("a RegisterAgent stream opened after Close began")
+				}
+			}
+			if st := r.State(); st.Phase != Closed || st.Err != nil {
+				t.Fatalf("State = %+v, want Closed with no error", st)
+			}
+		})
+	}
+}
+
+// TestSessionInvalidArgumentRefusalRetries checks that an invalid_argument
+// refusal of a session-bound agent shows Refused with the Broker's error,
+// returns it from WaitRegistered, and retries after the backoff through
+// Connecting without a rename.
+func TestSessionInvalidArgumentRefusalRetries(t *testing.T) {
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{})
+	wp := newStepWait()
+	c := newFakeClient(t, path, wp.record)
+	h := &testHandler{}
+	var calls atomic.Int32
+	r := register(t, c, AgentOptions{
+		Name:     "bot",
+		StableID: "room-7",
+		Session: func(context.Context) SessionReport {
+			calls.Add(1)
+			return sessionTestValidReport()
+		},
+	}, h)
+	t.Cleanup(r.Close)
+
+	conn := nextAgent(t, s)
+	conn.Refuse(codes.InvalidArgument, &localpb.ErrorDetail{
+		Code: localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, Message: "bad report",
+	})
+	st := wantLastState(t, h, func(st State) bool { return st.Phase == Refused }, "the refused state")
+	e := peerErrorOf(t, st)
+	if e.Code != CodeInvalidArgument || e.Message != "bad report" {
+		t.Fatalf("refused error = %+v, want invalid_argument bad report", e)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if err := r.WaitRegistered(ctx); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("WaitRegistered = %v, want ErrInvalidArgument", err)
+	}
+
+	waitUntil(t, "the refusal backoff", func() bool { return len(wp.snapshot()) >= 1 })
+	if got := wp.snapshot()[0]; got != registrationBackoffInitial {
+		t.Fatalf("backoff = %v, want %v", got, registrationBackoffInitial)
+	}
+	expectNoAgent(t, s)
+
+	h.mu.Lock()
+	refusedIndex := len(h.states) - 1
+	h.mu.Unlock()
+	wp.permit(t)
+	second := nextAgent(t, s)
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("Session calls = %d, want 2", got)
+	}
+	assertRegistrationSession(t, second.First, sessionTestValidReport(), nil)
+	waitUntil(t, "the connecting state after the refusal", func() bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		for i := refusedIndex + 1; i < len(h.states); i++ {
+			if h.states[i].Phase == Connecting && h.states[i].Err == nil {
+				return true
+			}
+		}
+		return false
+	})
+	if err := second.Complete("agent-1", "bot@hostB", false); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	wantLastState(t, h, func(st State) bool { return st.Phase == Registered }, "the registered state")
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	connecting, registered := -1, -1
+	for i := refusedIndex + 1; i < len(h.states); i++ {
+		if h.states[i].Phase == Connecting && h.states[i].Err == nil && connecting == -1 {
+			connecting = i
+		}
+		if h.states[i].Phase == Registered && registered == -1 {
+			registered = i
+		}
+	}
+	if connecting == -1 || registered == -1 || connecting > registered {
+		t.Fatalf("states after the refusal = %+v, want Connecting then Registered", h.states[refusedIndex+1:])
+	}
+}
+
+// TestSessionPermissionDeniedWaitsForRename checks that a permission_denied
+// refusal of a session-bound agent stays Refused until a rename.
+func TestSessionPermissionDeniedWaitsForRename(t *testing.T) {
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{})
+	c := newFakeClient(t, path, fastWait)
+	h := &testHandler{}
+	var calls atomic.Int32
+	r := register(t, c, AgentOptions{
+		Name:     "bot",
+		StableID: "room-7",
+		Session: func(context.Context) SessionReport {
+			calls.Add(1)
+			return sessionTestValidReport()
+		},
+	}, h)
+	t.Cleanup(r.Close)
+
+	conn := nextAgent(t, s)
+	conn.Refuse(codes.PermissionDenied, &localpb.ErrorDetail{
+		Code: localpb.ErrorCode_ERROR_CODE_PERMISSION_DENIED, Message: "denied",
+	})
+	st := wantLastState(t, h, func(st State) bool { return st.Phase == Refused }, "the refused state")
+	if e := peerErrorOf(t, st); e.Code != CodePermissionDenied || e.Message != "denied" {
+		t.Fatalf("refused error = %+v, want permission_denied denied", e)
+	}
+	expectNoAgent(t, s)
+	if err := r.Rename("bot"); err != nil {
+		t.Fatalf("Rename with the same name: %v", err)
+	}
+	expectNoAgent(t, s)
+	if err := r.Rename("bot2"); err != nil {
+		t.Fatalf("Rename: %v", err)
+	}
+	second := nextAgent(t, s)
+	if got := second.First.GetRegistration().GetName(); got != "bot2" {
+		t.Fatalf("registration name = %q, want bot2", got)
+	}
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("Session calls = %d, want 2", got)
+	}
+	assertRegistrationSession(t, second.First, sessionTestValidReport(), nil)
+}
+
+// TestSessionNoRestoringRound checks that a session-bound agent makes no
+// JoinTopic call after completion while OnRegistered runs.
+func TestSessionNoRestoringRound(t *testing.T) {
+	path := peerstest.SocketPath(t)
+	var joins atomic.Int32
+	s := peerstest.Start(t, path, peerstest.Handlers{
+		JoinTopic: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+			joins.Add(1)
+			return &localpb.JoinTopicResponse{Topics: []string{req.GetName()}}, nil
+		},
+	})
+	completions := make(chan int32, 4)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseFn := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(releaseFn)
+	var registered atomic.Int32
+	c := newFakeClient(t, path, fastWait)
+	h := &testHandler{}
+	r := register(t, c, AgentOptions{
+		Name:     "bot",
+		StableID: "room-7",
+		Session:  func(context.Context) SessionReport { return sessionTestValidReport() },
+		OnRegistered: func(_ context.Context, _ *Agent, first, _ bool) {
+			n := registered.Add(1)
+			completions <- n
+			if !first {
+				<-release
+			}
+		},
+	}, h)
+	t.Cleanup(r.Close)
+
+	first := nextAgent(t, s)
+	if err := first.Complete("agent-1", "bot@hostB", false); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	select {
+	case n := <-completions:
+		if n != 1 {
+			t.Fatalf("OnRegistered call = %d, want 1", n)
+		}
+	case <-time.After(testTimeout):
+		t.Fatal("the first OnRegistered did not run")
+	}
+	if _, err := r.Join(context.Background(), Topic{Name: "t1"}); err != nil {
+		t.Fatalf("Join: %v", err)
+	}
+	if got := joins.Load(); got != 1 {
+		t.Fatalf("JoinTopic calls = %d, want 1", got)
+	}
+
+	first.End()
+	wantLastState(t, h, func(st State) bool { return st.Phase == Connecting && hasUnavailable(st.Err) }, "the lost-stream state")
+	second := nextAgent(t, s)
+	if err := second.Complete("agent-1", "bot@hostB", false); err != nil {
+		t.Fatalf("Complete on the second stream: %v", err)
+	}
+	select {
+	case n := <-completions:
+		if n != 2 {
+			t.Fatalf("OnRegistered call = %d, want 2", n)
+		}
+	case <-time.After(testTimeout):
+		t.Fatal("the second OnRegistered did not run")
+	}
+	time.Sleep(50 * time.Millisecond)
+	if got := joins.Load(); got != 1 {
+		t.Fatalf("JoinTopic calls while OnRegistered runs = %d, want 1 (no restoring round)", got)
+	}
+	releaseFn()
+}
+
+// TestSessionBeforeStreamOpen checks that a blocking Session callback opens no
+// RegisterAgent stream until it returns.
+func TestSessionBeforeStreamOpen(t *testing.T) {
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{})
+	c := newFakeClient(t, path, fastWait)
+	h := &testHandler{}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseFn := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(releaseFn)
+	r := register(t, c, AgentOptions{
+		Name:     "bot",
+		StableID: "room-7",
+		Session: func(ctx context.Context) SessionReport {
+			close(started)
+			select {
+			case <-release:
+				return sessionTestValidReport()
+			case <-ctx.Done():
+				return SessionReport{}
+			}
+		},
+	}, h)
+	t.Cleanup(r.Close)
+
+	select {
+	case <-started:
+	case <-time.After(testTimeout):
+		t.Fatal("Session did not start")
+	}
+	deadline := time.Now().Add(50 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if got := s.AgentStreams(); got != 0 {
+			t.Fatalf("open RegisterAgent streams while Session was blocked = %d, want 0", got)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if got := s.AgentStreams(); got != 0 {
+		t.Fatalf("open RegisterAgent streams while Session was blocked = %d, want 0", got)
+	}
+	releaseFn()
+	waitUntil(t, "the registration stream after Session returned", func() bool { return s.AgentStreams() > 0 })
+}
+
+// TestSessionReportRefusedAfterCompletion checks that an invalid_argument
+// refusal after a session-bound completion and a ReportSession call shows
+// Refused with the Broker's error and retries after the initial backoff without
+// a rename.
+func TestSessionReportRefusedAfterCompletion(t *testing.T) {
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{})
+	wp := newStepWait()
+	c := newFakeClient(t, path, wp.record)
+	h := &testHandler{}
+	var calls atomic.Int32
+	r := register(t, c, AgentOptions{
+		Name:     "bot",
+		StableID: "room-7",
+		Session: func(context.Context) SessionReport {
+			calls.Add(1)
+			return sessionTestValidReport()
+		},
+	}, h)
+	t.Cleanup(r.Close)
+
+	conn := nextAgent(t, s)
+	if err := conn.Complete("agent-1", "bot@hostB", false); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	wantLastState(t, h, func(st State) bool { return st.Phase == Registered }, "the registered state")
+	if err := r.ReportSession(sessionTestWith(func(r *SessionReport) { r.SessionID = "S2" })); err != nil {
+		t.Fatalf("ReportSession: %v", err)
+	}
+	waitUntil(t, "the session_report before the refusal", func() bool { return len(conn.SessionReports()) >= 2 })
+	if got := conn.SessionReports()[1].GetSessionId(); got != "S2" {
+		t.Fatalf("session_report session id = %q, want S2", got)
+	}
+
+	conn.Refuse(codes.InvalidArgument, &localpb.ErrorDetail{
+		Code: localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, Message: "bad session report",
+	})
+	st := wantLastState(t, h, func(st State) bool { return st.Phase == Refused }, "the refused state")
+	e := peerErrorOf(t, st)
+	if e.Code != CodeInvalidArgument || e.Message != "bad session report" {
+		t.Fatalf("refused error = %+v, want invalid_argument bad session report", e)
+	}
+	waitUntil(t, "the refusal backoff", func() bool { return len(wp.snapshot()) >= 1 })
+	if got := wp.snapshot()[0]; got != registrationBackoffInitial {
+		t.Fatalf("backoff = %v, want %v", got, registrationBackoffInitial)
+	}
+	expectNoAgent(t, s)
+	wp.permit(t)
+	second := nextAgent(t, s)
+	if got := second.First.GetRegistration().GetName(); got != "bot" {
+		t.Fatalf("registration name = %q, want bot (no rename)", got)
+	}
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("Session calls = %d, want 2", got)
+	}
+	assertRegistrationSession(t, second.First, sessionTestValidReport(), nil)
+}
+
+// TestSessionInvalidArgumentRefusalAfterCompletionResetsScanInterval checks
+// that an invalid_argument refusal after CompleteWithScanInterval clears the
+// scan interval in Refused and retries after the initial backoff.
+func TestSessionInvalidArgumentRefusalAfterCompletionResetsScanInterval(t *testing.T) {
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{})
+	wp := newStepWait()
+	c := newFakeClient(t, path, wp.record)
+	h := &testHandler{}
+	var calls atomic.Int32
+	r := register(t, c, AgentOptions{
+		Name:     "bot",
+		StableID: "room-7",
+		Session: func(context.Context) SessionReport {
+			calls.Add(1)
+			return sessionTestValidReport()
+		},
+	}, h)
+	t.Cleanup(r.Close)
+
+	conn := nextAgent(t, s)
+	if err := conn.CompleteWithScanInterval("agent-1", "bot@hostB", false, 30*time.Second); err != nil {
+		t.Fatalf("CompleteWithScanInterval: %v", err)
+	}
+	st := wantLastState(t, h, func(st State) bool { return st.Phase == Registered }, "the registered state")
+	if st.SessionScanInterval != 30*time.Second {
+		t.Fatalf("registered SessionScanInterval = %v, want 30s", st.SessionScanInterval)
+	}
+	conn.Refuse(codes.InvalidArgument, &localpb.ErrorDetail{
+		Code: localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, Message: "bad after completion",
+	})
+	st = wantLastState(t, h, func(st State) bool { return st.Phase == Refused }, "the refused state")
+	if st.SessionScanInterval != 0 {
+		t.Fatalf("Refused SessionScanInterval = %v, want 0", st.SessionScanInterval)
+	}
+	e := peerErrorOf(t, st)
+	if e.Code != CodeInvalidArgument || e.Message != "bad after completion" {
+		t.Fatalf("refused error = %+v, want invalid_argument bad after completion", e)
+	}
+	waitUntil(t, "the refusal backoff", func() bool { return len(wp.snapshot()) >= 1 })
+	if got := wp.snapshot()[0]; got != registrationBackoffInitial {
+		t.Fatalf("backoff = %v, want %v", got, registrationBackoffInitial)
+	}
+	expectNoAgent(t, s)
+	wp.permit(t)
+	second := nextAgent(t, s)
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("Session calls = %d, want 2", got)
+	}
+	assertRegistrationSession(t, second.First, sessionTestValidReport(), nil)
+}
+
+// TestSessionInvalidArgumentRefusalBackoffDoublingAndReset checks that two
+// refusals without a completion double the backoff, and a completion resets it.
+func TestSessionInvalidArgumentRefusalBackoffDoublingAndReset(t *testing.T) {
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{})
+	wp := newStepWait()
+	c := newFakeClient(t, path, wp.record)
+	h := &testHandler{}
+	var calls atomic.Int32
+	r := register(t, c, AgentOptions{
+		Name:     "bot",
+		StableID: "room-7",
+		Session: func(context.Context) SessionReport {
+			calls.Add(1)
+			return sessionTestValidReport()
+		},
+	}, h)
+	t.Cleanup(r.Close)
+
+	refused := func(message string) func(State) bool {
+		return func(st State) bool {
+			var e *Error
+			return st.Phase == Refused && errors.As(st.Err, &e) && e.Message == message
+		}
+	}
+	refuse := func(conn *peerstest.AgentConn, message string) {
+		t.Helper()
+		conn.Refuse(codes.InvalidArgument, &localpb.ErrorDetail{
+			Code: localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, Message: message,
+		})
+	}
+
+	first := nextAgent(t, s)
+	refuse(first, "first refusal")
+	wantLastState(t, h, refused("first refusal"), "the first refused state")
+	waitUntil(t, "the first refusal backoff", func() bool { return len(wp.snapshot()) >= 1 })
+	if got := wp.snapshot()[0]; got != registrationBackoffInitial {
+		t.Fatalf("first backoff = %v, want %v", got, registrationBackoffInitial)
+	}
+	wp.permit(t)
+
+	second := nextAgent(t, s)
+	refuse(second, "second refusal")
+	wantLastState(t, h, refused("second refusal"), "the second refused state")
+	waitUntil(t, "the second refusal backoff", func() bool { return len(wp.snapshot()) >= 2 })
+	got := wp.snapshot()
+	if len(got) < 2 || got[0] != registrationBackoffInitial || got[1] != 2*registrationBackoffInitial {
+		t.Fatalf("first two backoffs = %v, want [%v %v]", got, registrationBackoffInitial, 2*registrationBackoffInitial)
+	}
+	wp.permit(t)
+
+	third := nextAgent(t, s)
+	if err := third.Complete("agent-1", "bot@hostB", false); err != nil {
+		t.Fatalf("Complete on the third stream: %v", err)
+	}
+	wantLastState(t, h, func(st State) bool { return st.Phase == Registered }, "the registered state")
+	refuse(third, "third refusal")
+	wantLastState(t, h, refused("third refusal"), "the third refused state")
+	waitUntil(t, "the third refusal backoff", func() bool { return len(wp.snapshot()) >= 3 })
+	got = wp.snapshot()
+	if len(got) < 3 || got[2] != registrationBackoffInitial {
+		t.Fatalf("backoff after completion = %v, want third entry %v", got, registrationBackoffInitial)
+	}
+	if got := calls.Load(); got != 3 {
+		t.Fatalf("Session calls = %d, want 3", got)
+	}
+}
+
+// TestSessionScanIntervalState checks that State.SessionScanInterval is set
+// inside OnRegistered and in Registered states only.
+func TestSessionScanIntervalState(t *testing.T) {
+	type intervalCase struct {
+		name     string
+		complete func(*peerstest.AgentConn) error
+	}
+	cases := []intervalCase{
+		{"absent", func(conn *peerstest.AgentConn) error {
+			return conn.Complete("agent-1", "bot@hostB", false)
+		}},
+		{"zero", func(conn *peerstest.AgentConn) error {
+			return conn.Send(&localpb.AgentDown{Event: &localpb.AgentDown_RegistrationComplete{
+				RegistrationComplete: &localpb.RegistrationComplete{
+					AgentId:             "agent-1",
+					AgentAddress:        "bot@hostB",
+					SessionScanInterval: durationpb.New(0),
+				},
+			}})
+		}},
+		{"negative", func(conn *peerstest.AgentConn) error {
+			return conn.CompleteWithScanInterval("agent-1", "bot@hostB", false, -5*time.Second)
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := peerstest.SocketPath(t)
+			s := peerstest.Start(t, path, peerstest.Handlers{})
+			c := newFakeClient(t, path, fastWait)
+			h := &testHandler{}
+			intervals := make(chan time.Duration, 1)
+			r := register(t, c, AgentOptions{
+				Name:     "bot",
+				StableID: "room-7",
+				Session:  func(context.Context) SessionReport { return sessionTestValidReport() },
+				OnRegistered: func(_ context.Context, a *Agent, _, _ bool) {
+					intervals <- a.State().SessionScanInterval
+				},
+			}, h)
+			t.Cleanup(r.Close)
+
+			conn := nextAgent(t, s)
+			if err := tc.complete(conn); err != nil {
+				t.Fatalf("completion: %v", err)
+			}
+			select {
+			case got := <-intervals:
+				if got != 0 {
+					t.Fatalf("SessionScanInterval in OnRegistered = %v, want 0", got)
+				}
+			case <-time.After(testTimeout):
+				t.Fatal("OnRegistered did not run")
+			}
+			st := wantLastState(t, h, func(st State) bool { return st.Phase == Registered }, "the registered state")
+			if st.Err != nil || st.SessionScanInterval != 0 {
+				t.Fatalf("registered state = %+v, want no error and zero interval", st)
+			}
+			for _, call := range s.Calls() {
+				if call.Method == "JoinTopic" {
+					t.Fatalf("JoinTopic called after completion: %+v", call.Request)
+				}
+			}
+		})
+	}
+
+	t.Run("plain agent", func(t *testing.T) {
+		path := peerstest.SocketPath(t)
+		s := peerstest.Start(t, path, peerstest.Handlers{})
+		c := newFakeClient(t, path, fastWait)
+		h := &testHandler{}
+		intervals := make(chan time.Duration, 1)
+		r := register(t, c, AgentOptions{
+			Name:     "bot",
+			StableID: "room-7",
+			OnRegistered: func(_ context.Context, a *Agent, _, _ bool) {
+				intervals <- a.State().SessionScanInterval
+			},
+		}, h)
+		t.Cleanup(r.Close)
+
+		conn := nextAgent(t, s)
+		if err := conn.CompleteWithScanInterval("agent-1", "bot@hostB", false, 30*time.Second); err != nil {
+			t.Fatalf("CompleteWithScanInterval: %v", err)
+		}
+		select {
+		case got := <-intervals:
+			if got != 30*time.Second {
+				t.Fatalf("SessionScanInterval in OnRegistered = %v, want 30s", got)
+			}
+		case <-time.After(testTimeout):
+			t.Fatal("OnRegistered did not run")
+		}
+		st := wantLastState(t, h, func(st State) bool { return st.Phase == Registered }, "the registered state")
+		if st.SessionScanInterval != 30*time.Second {
+			t.Fatalf("SessionScanInterval = %v, want 30s", st.SessionScanInterval)
+		}
+	})
+
+	t.Run("positive lifecycle", func(t *testing.T) {
+		path := peerstest.SocketPath(t)
+		s := peerstest.Start(t, path, peerstest.Handlers{})
+		wp := newStepWait()
+		c := newFakeClient(t, path, wp.record)
+		h := &testHandler{}
+		intervals := make(chan time.Duration, 1)
+		r := register(t, c, AgentOptions{
+			Name:     "bot",
+			StableID: "room-7",
+			Session:  func(context.Context) SessionReport { return sessionTestValidReport() },
+			OnRegistered: func(_ context.Context, a *Agent, _, _ bool) {
+				intervals <- a.State().SessionScanInterval
+			},
+		}, h)
+		t.Cleanup(r.Close)
+
+		conn := nextAgent(t, s)
+		if err := conn.CompleteWithScanInterval("agent-1", "bot@hostB", false, 30*time.Second); err != nil {
+			t.Fatalf("CompleteWithScanInterval: %v", err)
+		}
+		select {
+		case got := <-intervals:
+			if got != 30*time.Second {
+				t.Fatalf("SessionScanInterval in OnRegistered = %v, want 30s", got)
+			}
+		case <-time.After(testTimeout):
+			t.Fatal("OnRegistered did not run")
+		}
+		st := wantLastState(t, h, func(st State) bool { return st.Phase == Registered }, "the registered state")
+		if st.SessionScanInterval != 30*time.Second {
+			t.Fatalf("SessionScanInterval = %v, want 30s", st.SessionScanInterval)
+		}
+
+		if err := conn.Changed(&localpb.AgentChangedEvent{AgentAddress: "bot2@hostB"}); err != nil {
+			t.Fatalf("Changed: %v", err)
+		}
+		st = wantLastState(t, h, func(st State) bool {
+			return st.Phase == Registered && st.Address == "bot2@hostB"
+		}, "the changed address")
+		if st.SessionScanInterval != 30*time.Second {
+			t.Fatalf("SessionScanInterval after agent_changed = %v, want 30s", st.SessionScanInterval)
+		}
+
+		conn.End()
+		st = wantLastState(t, h, func(st State) bool {
+			return st.Phase == Connecting && hasUnavailable(st.Err)
+		}, "the lost-stream state")
+		if st.SessionScanInterval != 0 {
+			t.Fatalf("SessionScanInterval after a lost stream = %v, want 0", st.SessionScanInterval)
+		}
+
+		wp.permit(t)
+		second := nextAgent(t, s)
+		second.Refuse(codes.InvalidArgument, &localpb.ErrorDetail{
+			Code: localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, Message: "refused",
+		})
+		st = wantLastState(t, h, func(st State) bool { return st.Phase == Refused }, "the refused state")
+		if st.SessionScanInterval != 0 {
+			t.Fatalf("SessionScanInterval in Refused = %v, want 0", st.SessionScanInterval)
+		}
+		if e := peerErrorOf(t, st); e.Code != CodeInvalidArgument || e.Message != "refused" {
+			t.Fatalf("refused error = %+v, want invalid_argument refused", e)
+		}
+	})
 }

@@ -158,6 +158,11 @@ type Agent struct {
 	local       localpb.LocalClient
 	refusedName string
 	completions int
+	// sessionMem is the latest session value the agent holds; nil means none.
+	// sessionProc is the agent's process once its first Registration frame was
+	// sent. Both are guarded by mu.
+	sessionMem  *SessionValue
+	sessionProc *sessionProcess
 	// dispatchers holds every stream's dispatcher, including those of streams
 	// that were lost, so Close waits for the deliveries still running on them.
 	// An ended stream's dispatcher is retired in a work goroutine that waits for
@@ -187,6 +192,10 @@ func newAgent(c *Client, o AgentOptions, h Handler) *Agent {
 		state: State{Phase: Connecting},
 	}
 	a.memory = newTopicMemory(o.Topics, a.membershipChanged, o.OnDropped, c.log)
+	if o.SessionMemory != nil {
+		memory := cloneSessionValue(*o.SessionMemory)
+		a.sessionMem = &memory
+	}
 	if fh, ok := h.(FileHandler); ok {
 		a.fileHandler = fh
 	}
@@ -570,6 +579,17 @@ func (a *Agent) run() {
 		case resClosed:
 			return
 		case resRefused:
+			if a.opts.Session != nil && res.detail.GetCode() == localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT {
+				a.setRefusedState(res.stateErr)
+				d := nextRegistrationBackoff(backoff)
+				if !a.client.waitFor(a.stop, d) {
+					return
+				}
+				backoff = d
+				a.setState(State{Phase: Connecting})
+				skipWait = true
+				continue
+			}
 			if a.setRefusedOrRenamed(res.detail, res.stateErr) {
 				// The name changed while the attempt was in flight; retry at
 				// once with it instead of waiting in Refused.
@@ -646,6 +666,26 @@ func (a *Agent) setRefusedOrRenamed(detail *localpb.ErrorDetail, stateErr error)
 	return false
 }
 
+// setRefusedState records a refusal without waiting for a rename; a closed
+// agent keeps Closed.
+func (a *Agent) setRefusedState(stateErr error) {
+	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+		return
+	}
+	s := State{Phase: Refused, Err: stateErr}
+	changed := a.storeStateLocked(s)
+	a.mu.Unlock()
+	if !changed {
+		return
+	}
+	select {
+	case a.stateCh <- s:
+	case <-a.stop.Done():
+	}
+}
+
 func (a *Agent) waitForRename() bool {
 	for {
 		select {
@@ -690,9 +730,69 @@ type streamResult struct {
 	completed bool
 }
 
+// buildSessionReport calls Session and checks its report against the memory
+// and the agent's fixed process. A nil report with a nil error means the agent
+// is closing and nothing must be sent or recorded.
+func (a *Agent) buildSessionReport() (*localpb.SessionReport, *sessionProcess, error) {
+	if a.stop.Err() != nil {
+		return nil, nil, nil
+	}
+	report, panicked, recovered := a.callSession()
+	if a.stop.Err() != nil {
+		return nil, nil, nil
+	}
+	if panicked {
+		return nil, nil, errSessionFailed(recovered)
+	}
+	a.mu.Lock()
+	var memory *SessionValue
+	if a.sessionMem != nil {
+		v := cloneSessionValue(*a.sessionMem)
+		memory = &v
+	}
+	var process *sessionProcess
+	if a.sessionProc != nil {
+		p := *a.sessionProc
+		process = &p
+	}
+	a.mu.Unlock()
+	if err := checkSessionReport(report, memory, process); err != nil {
+		return nil, nil, err
+	}
+	proc := sessionProcessOf(report)
+	return sessionReportProto(report, memory), &proc, nil
+}
+
+// callSession calls the program's Session callback, recovering a panic as a
+// failed report.
+func (a *Agent) callSession() (report SessionReport, panicked bool, recovered any) {
+	defer func() {
+		if r := recover(); r != nil {
+			panicked, recovered = true, r
+		}
+	}()
+	report = a.opts.Session(a.stop)
+	return
+}
+
 // serveStream opens one stream and serves it until it ends or the agent
 // closes; it releases the connection before returning.
 func (a *Agent) serveStream(cc *clientConn) streamResult {
+	var session *localpb.SessionReport
+	var sessionProc *sessionProcess
+	if a.opts.Session != nil {
+		var err error
+		session, sessionProc, err = a.buildSessionReport()
+		if err != nil {
+			a.client.release(cc, false)
+			return streamResult{kind: resConnectingRefusal, stateErr: err}
+		}
+		if session == nil {
+			a.client.release(cc, false)
+			return streamResult{kind: resClosed}
+		}
+	}
+
 	sctx, scancel := context.WithCancel(context.Background())
 
 	stream, err := cc.conn.Client.RegisterAgent(sctx)
@@ -707,18 +807,26 @@ func (a *Agent) serveStream(cc *clientConn) streamResult {
 	a.mu.Unlock()
 
 	s := newStreamState(sctx, scancel, cc.conn.Client, name, status)
-	first := &localpb.AgentUp{Event: &localpb.AgentUp_Registration{Registration: &localpb.Registration{
+	if session != nil {
+		s.sessionCarried = carriedSession{id: session.GetSessionId(), continuedFrom: session.GetContinuedFrom()}
+	}
+	reg := &localpb.Registration{
 		Name:            name,
 		StableId:        a.opts.StableID,
 		InboxSocketPath: a.opts.InboxSocketPath,
 		Status:          status,
-	}}}
+		Session:         session,
+	}
+	first := &localpb.AgentUp{Event: &localpb.AgentUp_Registration{Registration: reg}}
 	if err := stream.Send(first); err != nil {
 		scancel()
 		return a.finishStream(err, cc, false, name)
 	}
 
 	a.mu.Lock()
+	if sessionProc != nil && a.sessionProc == nil {
+		a.sessionProc = sessionProc
+	}
 	a.stream = s
 	a.local = cc.conn.Client
 	a.mu.Unlock()
@@ -895,22 +1003,25 @@ func (a *Agent) handleComplete(s *streamState, ev *localpb.RegistrationComplete,
 	address := ev.GetAgentAddress()
 	autoJoin := ev.GetAutoJoin()
 	a.setState(State{
-		Phase:         Registered,
-		AgentID:       agentID,
-		Address:       address,
-		UniqueAddress: ev.GetAgentUniqueAddress(),
-		AutoJoin:      autoJoin,
-		SenderField:   ev.GetAgentSenderField(),
+		Phase:               Registered,
+		AgentID:             agentID,
+		Address:             address,
+		UniqueAddress:       ev.GetAgentUniqueAddress(),
+		AutoJoin:            autoJoin,
+		SenderField:         ev.GetAgentSenderField(),
+		SessionScanInterval: scanIntervalFromProto(ev.GetSessionScanInterval()),
 	})
 
-	// Snapshot the topics before OnRegistered runs: a topic it joins belongs to
-	// no restoring round, so the round cannot rejoin it.
-	pending := topicNames(a.memory.list())
-	a.work.Add(1)
-	go func() {
-		defer a.work.Done()
-		a.memory.restore(ctx, s.client, agentID, pending)
-	}()
+	if a.opts.Session == nil {
+		// Snapshot the topics before OnRegistered runs: a topic it joins belongs
+		// to no restoring round, so the round cannot rejoin it.
+		pending := topicNames(a.memory.list())
+		a.work.Add(1)
+		go func() {
+			defer a.work.Done()
+			a.memory.restore(ctx, s.client, agentID, pending)
+		}()
+	}
 	a.startOnRegistered(ctx, first, autoJoin)
 
 	if name != s.name {
@@ -1066,12 +1177,20 @@ type completionState struct {
 	cancel context.CancelFunc
 }
 
+// carriedSession is the normalized session ids a stream last carried.
+type carriedSession struct {
+	id, continuedFrom string
+}
+
 type streamState struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	client localpb.LocalClient
 	name   string
 	status *localpb.AgentStatus
+	// sessionCarried is the normalized session ids the stream last carried;
+	// guarded by Agent.mu.
+	sessionCarried carriedSession
 
 	sendCh        chan *localpb.AgentUp
 	events        chan streamEvent
