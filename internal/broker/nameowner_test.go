@@ -212,6 +212,37 @@ func TestNameOwnerScanExpiresIdleEntry(t *testing.T) {
 	}
 }
 
+// TestNameOwnerScanExpiresEndedSessionEntries checks the hourly scan's exact
+// seven-day boundary for ended session entries: one that ended exactly seven
+// days before the scan is removed and one that ended a second later is kept.
+func TestNameOwnerScanExpiresEndedSessionEntries(t *testing.T) {
+	nb := newNameOwnerTest(t, "")
+	b := nb.b
+	start := nb.clock.Now()
+	scanAt := start.Add(time.Hour)
+	expiredEndedAt := scanAt.Add(-sessionEntryLifetime)
+	keptEndedAt := expiredEndedAt.Add(time.Second)
+
+	expiredKey := sessionKey{pid: 10, startedAtMs: 100, sessionID: "expired"}
+	keptKey := sessionKey{pid: 11, startedAtMs: 110, sessionID: "kept"}
+
+	b.mu.Lock()
+	b.sessions.insertMemoryLocked(1001, expiredKey, "expired", []sessionTopic{{name: "repo"}}, expiredEndedAt, expiredEndedAt)
+	b.sessions.insertMemoryLocked(1001, keptKey, "kept", []sessionTopic{{name: "repo"}}, keptEndedAt, keptEndedAt)
+	b.mu.Unlock()
+
+	nb.clock.Advance(time.Hour)
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if _, ok := b.sessions.byKey[sessionTableKey{uid: 1001, key: expiredKey}]; ok {
+		t.Fatal("the hourly scan left an ended session entry that ended exactly seven days before it")
+	}
+	if _, ok := b.sessions.byKey[sessionTableKey{uid: 1001, key: keptKey}]; !ok {
+		t.Fatal("the hourly scan removed an ended session entry that ended a second after the seven-day boundary")
+	}
+}
+
 // TestNameOwnerHeldEntryDoesNotExpire checks that an entry an account still
 // holds survives the sweep no matter how long the account keeps it.
 func TestNameOwnerHeldEntryDoesNotExpire(t *testing.T) {

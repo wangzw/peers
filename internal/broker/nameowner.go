@@ -474,8 +474,9 @@ func (b *Broker) armNameOwnerScan() {
 	b.mu.Unlock()
 }
 
-// nameOwnerScan expires and refreshes name owners and recomputes refs when an
-// owner expired, within a single hold of Broker.mu.
+// nameOwnerScan expires and refreshes name owners, expires ended session
+// entries, and recomputes refs when an owner expired, within a single hold of
+// Broker.mu.
 func (b *Broker) nameOwnerScan() {
 	select {
 	case <-b.ctx.Done():
@@ -486,6 +487,9 @@ func (b *Broker) nameOwnerScan() {
 	now := b.deps.Clock.Now()
 	changed := b.expireNameOwnersLocked(now)
 	b.refreshHeldNameOwnersLocked(now)
+	if b.sessions != nil {
+		b.sessions.expireLocked(now)
+	}
 	if changed {
 		b.recomputeRefsLocked()
 	}
