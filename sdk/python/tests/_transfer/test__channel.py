@@ -2938,6 +2938,7 @@ async def test_close_leaves_no_watcher_or_cleanup_pending(
             and request.file.result.outcome == "failed"
         ]
         assert not h.sender._cleanups
+        await h.receiver.close()
         assert not [
             task
             for task in asyncio.all_tasks()
