@@ -20,6 +20,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -69,6 +70,32 @@ type command struct {
 	Plan        string `json:"plan,omitempty"`
 	DropAfter   int64  `json:"drop_after,omitempty"`
 	PauseMS     int    `json:"pause_ms,omitempty"`
+
+	Session       *sessionReportJSON `json:"session,omitempty"`
+	SessionMemory *sessionValueJSON  `json:"session_memory,omitempty"`
+}
+
+// sessionReportJSON is a session report as the line protocol spells it.
+type sessionReportJSON struct {
+	PID           int64  `json:"pid"`
+	StartedAtMS   int64  `json:"started_at_ms"`
+	SessionID     string `json:"session_id"`
+	ContinuedFrom string `json:"continued_from"`
+}
+
+// sessionTopicJSON is one topic of a session value.
+type sessionTopicJSON struct {
+	Name        string `json:"name"`
+	Public      bool   `json:"public"`
+	Description string `json:"description"`
+}
+
+// sessionValueJSON is a session value as the line protocol spells it.
+type sessionValueJSON struct {
+	SessionID   string             `json:"session_id"`
+	Name        string             `json:"name"`
+	Topics      []sessionTopicJSON `json:"topics"`
+	UpdatedAtMS int64              `json:"updated_at_ms"`
 }
 
 // event is one output line.
@@ -89,6 +116,9 @@ type event struct {
 	SenderField      string `json:"sender_field,omitempty"`
 	AutoJoin         bool   `json:"auto_join,omitempty"`
 	First            bool   `json:"first,omitempty"`
+
+	SessionScanIntervalMS *int64          `json:"session_scan_interval_ms,omitempty"`
+	Memory                json.RawMessage `json:"memory,omitempty"`
 
 	Topics     []string          `json:"topics,omitempty"`
 	Topic      string            `json:"topic,omitempty"`
@@ -179,9 +209,15 @@ type emit struct {
 }
 
 func (e *emit) write(ev event) {
+	e.writeValue(ev)
+}
+
+// writeValue serializes one output value, such as the session_value event
+// whose wire form differs from event's.
+func (e *emit) writeValue(v any) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	_ = e.enc.Encode(ev)
+	_ = e.enc.Encode(v)
 }
 
 // driver holds one process's client and its agents by key.
@@ -189,17 +225,122 @@ type driver struct {
 	out    *emit
 	socket string
 
-	client *peers.Client
-	agents map[string]*peers.Agent
+	client    *peers.Client
+	agents    map[string]*peers.Agent
+	sessions  map[string]*agentSession
+	forwarder *forwarder
 }
+
+// agentSession holds the session report one agent's callback returns. register
+// creates it; report_session and cut_stream replace its report.
+type agentSession struct {
+	mu     sync.Mutex
+	report sessionReportJSON
+}
+
+func (s *agentSession) set(r sessionReportJSON) {
+	s.mu.Lock()
+	s.report = r
+	s.mu.Unlock()
+}
+
+func (s *agentSession) current() peers.SessionReport {
+	s.mu.Lock()
+	r := s.report
+	s.mu.Unlock()
+	return reportFromJSON(r)
+}
+
+func reportFromJSON(r sessionReportJSON) peers.SessionReport {
+	return peers.SessionReport{
+		PID:           int(r.PID),
+		StartedAt:     time.UnixMilli(r.StartedAtMS),
+		SessionID:     r.SessionID,
+		ContinuedFrom: r.ContinuedFrom,
+	}
+}
+
+func sessionValueFromJSON(v sessionValueJSON) peers.SessionValue {
+	topics := make([]peers.Topic, 0, len(v.Topics))
+	for _, t := range v.Topics {
+		topics = append(topics, peers.Topic{Name: t.Name, Public: t.Public, Description: t.Description})
+	}
+	return peers.SessionValue{
+		SessionID: v.SessionID,
+		Name:      v.Name,
+		Topics:    topics,
+		UpdatedAt: time.UnixMilli(v.UpdatedAtMS),
+	}
+}
+
+func sessionTopicsJSON(topics []peers.Topic) []sessionTopicJSON {
+	out := make([]sessionTopicJSON, 0, len(topics))
+	for _, t := range topics {
+		out = append(out, sessionTopicJSON{Name: t.Name, Public: t.Public, Description: t.Description})
+	}
+	return out
+}
+
+// sessionUpdatedAtMS renders the value's update time in milliseconds, and 0
+// for the zero time as the SDK's wire conversion does.
+func sessionUpdatedAtMS(v peers.SessionValue) int64 {
+	if v.UpdatedAt.IsZero() {
+		return 0
+	}
+	return v.UpdatedAt.UnixMilli()
+}
+
+func sessionValueToJSON(v peers.SessionValue) sessionValueJSON {
+	return sessionValueJSON{
+		SessionID:   v.SessionID,
+		Name:        v.Name,
+		Topics:      sessionTopicsJSON(v.Topics),
+		UpdatedAtMS: sessionUpdatedAtMS(v),
+	}
+}
+
+// sessionValueEvent is the session_value event. It has its own wire type so
+// every member is written, including a false public flag and an empty
+// description.
+type sessionValueEvent struct {
+	Event       string             `json:"event"`
+	Agent       string             `json:"agent"`
+	SessionID   string             `json:"session_id"`
+	Name        string             `json:"name"`
+	Topics      []sessionTopicJSON `json:"topics"`
+	UpdatedAtMS int64              `json:"updated_at_ms"`
+}
+
+func int64Pointer(v int64) *int64 { return &v }
 
 func main() {
 	out := &emit{enc: json.NewEncoder(os.Stdout)}
 	out.enc.SetEscapeHTML(false)
 	socket := flag.String("socket", "", "the Broker socket to use instead of selecting one")
+	forward := flag.String("forward", "", "listen on $TMPDIR/fwd.sock and forward to this Broker socket")
 	flag.Parse()
 
-	d := &driver{out: out, socket: *socket, agents: map[string]*peers.Agent{}}
+	if *socket != "" && *forward != "" {
+		out.write(event{Event: "fatal", Error: "give --socket or --forward, not both"})
+		os.Exit(2)
+	}
+	d := &driver{out: out, agents: map[string]*peers.Agent{}, sessions: map[string]*agentSession{}}
+	if *forward != "" {
+		path := filepath.Join(os.TempDir(), "fwd.sock")
+		if len(path) > maxForwardSocketPath {
+			out.write(event{Event: "fatal", Error: fmt.Sprintf("the forward socket path %q is %d bytes, over the %d-byte limit", path, len(path), maxForwardSocketPath)})
+			os.Exit(2)
+		}
+		f, err := startForwarder(*forward, path)
+		if err != nil {
+			out.write(event{Event: "fatal", Error: fmt.Sprintf("listening on %q: %v", path, err)})
+			os.Exit(2)
+		}
+		d.forwarder = f
+		d.socket = path
+	} else {
+		d.socket = *socket
+	}
 	scanner := bufio.NewScanner(os.Stdin)
 	scanner.Buffer(make([]byte, 0, 64<<10), 4<<20)
 	for scanner.Scan() {
@@ -251,6 +392,12 @@ func (d *driver) handle(line []byte) bool {
 		d.withAgent(cmd, func(a *peers.Agent) error { return a.SetStatus(statusFromName(cmd.Status)) })
 	case "rename":
 		d.withAgent(cmd, func(a *peers.Agent) error { return a.Rename(cmd.Name) })
+	case "report_session":
+		d.reportSession(cmd)
+	case "session_memory":
+		d.sessionMemory(cmd)
+	case "cut_stream":
+		d.cutStream(cmd)
 	case "close":
 		d.withAgent(cmd, func(a *peers.Agent) error { a.Close(); return nil })
 	case "client_close":
@@ -310,6 +457,9 @@ func (d *driver) shutdown() {
 	if d.client != nil {
 		_ = d.client.Close()
 	}
+	if d.forwarder != nil {
+		d.forwarder.close()
+	}
 }
 
 func (d *driver) register(cmd command) {
@@ -325,6 +475,13 @@ func (d *driver) register(cmd command) {
 		store = &fileStore{path: cmd.StorePath}
 	case "failing":
 		store = &failingStore{path: cmd.StorePath}
+	case "load_failing":
+		lf := &loadFailingStore{path: cmd.StorePath}
+		if err := lf.start(); err != nil {
+			d.result(cmd, err, nil)
+			return
+		}
+		store = lf
 	default:
 		d.result(cmd, fmt.Errorf("unknown store %q", cmd.Store), nil)
 		return
@@ -354,9 +511,28 @@ func (d *driver) register(cmd command) {
 			sentinel, _ := sentinelOf(err)
 			d.out.write(event{Event: "dropped", Agent: key, Topic: topic, Sentinel: sentinel, Error: errorText(err)})
 		},
+		OnSessionValue: func(v peers.SessionValue) {
+			d.out.writeValue(sessionValueEvent{
+				Event:       "session_value",
+				Agent:       key,
+				SessionID:   v.SessionID,
+				Name:        v.Name,
+				Topics:      sessionTopicsJSON(v.Topics),
+				UpdatedAtMS: sessionUpdatedAtMS(v),
+			})
+		},
 	}
 	for _, name := range cmd.Topics {
 		opts.Topics = append(opts.Topics, peers.Topic{Name: name})
+	}
+	var sess *agentSession
+	if cmd.Session != nil {
+		sess = &agentSession{report: *cmd.Session}
+		opts.Session = func(context.Context) peers.SessionReport { return sess.current() }
+	}
+	if cmd.SessionMemory != nil {
+		memory := sessionValueFromJSON(*cmd.SessionMemory)
+		opts.SessionMemory = &memory
 	}
 	var handler peers.Handler
 	var fh *fileHandler
@@ -389,6 +565,11 @@ func (d *driver) register(cmd command) {
 		old.Close()
 	}
 	d.agents[key] = inst
+	if sess != nil {
+		d.sessions[key] = sess
+	} else {
+		delete(d.sessions, key)
+	}
 	d.result(cmd, nil, nil)
 }
 
@@ -492,6 +673,7 @@ func (d *driver) state(cmd command) {
 		ev.UniqueAddress = state.UniqueAddress
 		ev.SenderField = state.SenderField
 		ev.AutoJoin = state.AutoJoin
+		ev.SessionScanIntervalMS = state.SessionScanIntervalMS
 	})
 }
 
@@ -735,6 +917,67 @@ func (d *driver) withAgent(cmd command, f func(*peers.Agent) error) {
 	d.result(cmd, f(inst), nil)
 }
 
+func (d *driver) reportSession(cmd command) {
+	key := agentKey(cmd)
+	inst := d.agents[key]
+	if inst == nil {
+		d.result(cmd, fmt.Errorf("no agent %q", key), nil)
+		return
+	}
+	var report peers.SessionReport
+	if cmd.Session != nil {
+		report = reportFromJSON(*cmd.Session)
+	}
+	err := inst.ReportSession(report)
+	if err == nil && cmd.Session != nil {
+		if sess := d.sessions[key]; sess != nil {
+			sess.set(*cmd.Session)
+		}
+	}
+	d.result(cmd, err, nil)
+}
+
+func (d *driver) sessionMemory(cmd command) {
+	key := agentKey(cmd)
+	inst := d.agents[key]
+	if inst == nil {
+		d.result(cmd, fmt.Errorf("no agent %q", key), nil)
+		return
+	}
+	memory, ok := inst.SessionMemory()
+	if !ok {
+		d.result(cmd, nil, func(ev *event) { ev.Memory = json.RawMessage("null") })
+		return
+	}
+	data, err := json.Marshal(sessionValueToJSON(memory))
+	if err != nil {
+		d.result(cmd, err, nil)
+		return
+	}
+	d.result(cmd, nil, func(ev *event) { ev.Memory = data })
+}
+
+// cutStream replaces the agent's session report when one is given and closes
+// every connection the forwarder joined.
+func (d *driver) cutStream(cmd command) {
+	if d.forwarder == nil {
+		d.result(cmd, errors.New("cut_stream needs a driver started with --forward"), nil)
+		return
+	}
+	key := agentKey(cmd)
+	if d.agents[key] == nil {
+		d.result(cmd, fmt.Errorf("no agent %q", key), nil)
+		return
+	}
+	if cmd.Session != nil {
+		if sess := d.sessions[key]; sess != nil {
+			sess.set(*cmd.Session)
+		}
+	}
+	d.forwarder.cut()
+	d.result(cmd, nil, nil)
+}
+
 func topicOf(cmd command) peers.Topic {
 	return peers.Topic{Name: cmd.Topic, Public: cmd.Public, Description: cmd.Description}
 }
@@ -769,17 +1012,18 @@ func deadline(ms int) (context.Context, context.CancelFunc) {
 func stateEvent(key string, s peers.State) event {
 	sentinel, unavailable := sentinelOf(s.Err)
 	return event{
-		Event:            "state",
-		Agent:            key,
-		Phase:            phaseName(s.Phase),
-		Sentinel:         sentinel,
-		Error:            errorText(s.Err),
-		UnavailablePhase: unavailable,
-		AgentID:          s.AgentID,
-		Address:          s.Address,
-		UniqueAddress:    s.UniqueAddress,
-		SenderField:      s.SenderField,
-		AutoJoin:         s.AutoJoin,
+		Event:                 "state",
+		Agent:                 key,
+		Phase:                 phaseName(s.Phase),
+		Sentinel:              sentinel,
+		Error:                 errorText(s.Err),
+		UnavailablePhase:      unavailable,
+		AgentID:               s.AgentID,
+		Address:               s.Address,
+		UniqueAddress:         s.UniqueAddress,
+		SenderField:           s.SenderField,
+		AutoJoin:              s.AutoJoin,
+		SessionScanIntervalMS: int64Pointer(s.SessionScanInterval.Milliseconds()),
 	}
 }
 
@@ -1799,10 +2043,140 @@ func runRawPlan(ctx context.Context, local localpb.LocalClient, ra *rawAgent, cm
 	return 0, fmt.Errorf("raw_transfer: unknown plan %q", cmd.Plan)
 }
 
+// maxForwardSocketPath is the longest Unix socket path that binds on both
+// supported platforms; it is peerstest.MaxSocketPath, which the driver does
+// not import.
+const maxForwardSocketPath = 103
+
+// forwarder listens on a Unix socket and joins every accepted connection to a
+// new connection to target. cut closes every joined connection, which the SDK
+// sees as a lost Broker stream.
+type forwarder struct {
+	target string
+	path   string
+	ln     net.Listener
+
+	mu     sync.Mutex
+	gen    uint64
+	nextID uint64
+	closed bool
+	conns  map[uint64]*forwardConn
+}
+
+type forwardConn struct {
+	client   net.Conn
+	upstream net.Conn
+}
+
+func startForwarder(target, path string) (*forwarder, error) {
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		return nil, err
+	}
+	f := &forwarder{target: target, path: path, ln: ln, conns: map[uint64]*forwardConn{}}
+	go f.serve()
+	return f, nil
+}
+
+func (f *forwarder) serve() {
+	for {
+		client, err := f.ln.Accept()
+		if err != nil {
+			f.mu.Lock()
+			closed := f.closed
+			f.mu.Unlock()
+			if !closed {
+				fmt.Fprintf(os.Stderr, "forwarding: accept: %v\n", err)
+			}
+			return
+		}
+		f.mu.Lock()
+		gen := f.gen
+		f.mu.Unlock()
+		go f.join(client, gen)
+	}
+}
+
+// join connects one accepted client to the target and copies both ways. A
+// connection accepted before a cut is dropped instead of registered.
+func (f *forwarder) join(client net.Conn, gen uint64) {
+	upstream, err := net.Dial("unix", f.target)
+	if err != nil {
+		_ = client.Close()
+		return
+	}
+	f.mu.Lock()
+	if f.closed || f.gen != gen {
+		f.mu.Unlock()
+		_ = client.Close()
+		_ = upstream.Close()
+		return
+	}
+	f.nextID++
+	id := f.nextID
+	f.conns[id] = &forwardConn{client: client, upstream: upstream}
+	f.mu.Unlock()
+
+	done := make(chan struct{}, 2)
+	copyDirection := func(dst, src net.Conn) {
+		_, _ = io.Copy(dst, src)
+		done <- struct{}{}
+	}
+	go copyDirection(upstream, client)
+	go copyDirection(client, upstream)
+	<-done
+
+	f.mu.Lock()
+	delete(f.conns, id)
+	f.mu.Unlock()
+	_ = client.Close()
+	_ = upstream.Close()
+}
+
+// cut closes every connection joined so far; connections accepted from now on
+// are kept.
+func (f *forwarder) cut() {
+	f.mu.Lock()
+	f.gen++
+	pairs := make([]*forwardConn, 0, len(f.conns))
+	for id, c := range f.conns {
+		pairs = append(pairs, c)
+		delete(f.conns, id)
+	}
+	f.mu.Unlock()
+	for _, c := range pairs {
+		_ = c.client.Close()
+		_ = c.upstream.Close()
+	}
+}
+
+func (f *forwarder) close() {
+	f.mu.Lock()
+	if f.closed {
+		f.mu.Unlock()
+		return
+	}
+	f.closed = true
+	f.gen++
+	pairs := make([]*forwardConn, 0, len(f.conns))
+	for id, c := range f.conns {
+		pairs = append(pairs, c)
+		delete(f.conns, id)
+	}
+	f.mu.Unlock()
+	_ = f.ln.Close()
+	for _, c := range pairs {
+		_ = c.client.Close()
+		_ = c.upstream.Close()
+	}
+	_ = os.Remove(f.path)
+}
+
 // storeDocument is the file store's language-neutral JSON document.
 type storeDocument struct {
-	Topics  []storeTopic  `json:"topics"`
-	Records []storeRecord `json:"records"`
+	Topics     []storeTopic  `json:"topics"`
+	Records    []storeRecord `json:"records"`
+	TopicCalls *int64        `json:"topic_calls,omitempty"`
 }
 
 type storeTopic struct {
@@ -1854,11 +2228,16 @@ func (s *fileStore) AppendRecord(_ context.Context, r peers.Record) error {
 	if err != nil {
 		return err
 	}
+	doc.Records = append(doc.Records, storeRecordOf(r))
+	return writeStore(s.path, doc)
+}
+
+func storeRecordOf(r peers.Record) storeRecord {
 	dir := "incoming"
 	if r.Dir == peers.Outgoing {
 		dir = "outgoing"
 	}
-	doc.Records = append(doc.Records, storeRecord{
+	return storeRecord{
 		Dir:    dir,
 		At:     r.At.UTC().Format(time.RFC3339Nano),
 		ID:     r.ID,
@@ -1866,8 +2245,7 @@ func (s *fileStore) AppendRecord(_ context.Context, r peers.Record) error {
 		Text:   r.Text,
 		Result: r.Result,
 		Error:  errorText(r.Err),
-	})
-	return writeStore(s.path, doc)
+	}
 }
 
 // failingStore loads its topics from the file store's document and fails every
@@ -1886,6 +2264,73 @@ func (s *failingStore) SaveTopics(context.Context, []peers.Topic) error {
 
 func (s *failingStore) AppendRecord(context.Context, peers.Record) error {
 	return errors.New("conformance: the failing store refuses AppendRecord")
+}
+
+// loadFailingStore fails LoadTopics and SaveTopics, writes AppendRecord like
+// the file store, and counts every LoadTopics and SaveTopics call in the
+// document's topic_calls member.
+type loadFailingStore struct {
+	path  string
+	mu    sync.Mutex
+	calls int64
+}
+
+// start writes the document with topic_calls zero when the driver registers
+// the agent.
+func (s *loadFailingStore) start() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	doc, err := readStore(s.path)
+	if err != nil {
+		return err
+	}
+	return s.writeLocked(doc)
+}
+
+func (s *loadFailingStore) LoadTopics(context.Context) ([]peers.Topic, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls++
+	if err := s.touchLocked(); err != nil {
+		return nil, err
+	}
+	return nil, errors.New("conformance: the load_failing store refuses LoadTopics")
+}
+
+func (s *loadFailingStore) SaveTopics(context.Context, []peers.Topic) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls++
+	if err := s.touchLocked(); err != nil {
+		return err
+	}
+	return errors.New("conformance: the load_failing store refuses SaveTopics")
+}
+
+func (s *loadFailingStore) AppendRecord(_ context.Context, r peers.Record) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	doc, err := readStore(s.path)
+	if err != nil {
+		return err
+	}
+	doc.Records = append(doc.Records, storeRecordOf(r))
+	return s.writeLocked(doc)
+}
+
+// touchLocked rewrites the document with the current call count.
+func (s *loadFailingStore) touchLocked() error {
+	doc, err := readStore(s.path)
+	if err != nil {
+		return err
+	}
+	return s.writeLocked(doc)
+}
+
+func (s *loadFailingStore) writeLocked(doc storeDocument) error {
+	calls := s.calls
+	doc.TopicCalls = &calls
+	return writeStore(s.path, doc)
 }
 
 func readStore(path string) (storeDocument, error) {

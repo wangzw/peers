@@ -303,63 +303,73 @@ func buildDriver(t *testing.T) string {
 
 // testCommand is the input line the test writes.
 type testCommand struct {
-	Cmd         string `json:"cmd"`
-	ID          string `json:"id"`
-	Name        string `json:"name,omitempty"`
-	StableID    string `json:"stable_id,omitempty"`
-	Handler     string `json:"handler,omitempty"`
-	HandlerMS   int    `json:"handler_ms,omitempty"`
-	Store       string `json:"store,omitempty"`
-	StorePath   string `json:"store_path,omitempty"`
-	To          string `json:"to,omitempty"`
-	Text        string `json:"text,omitempty"`
-	TimeoutMS   int    `json:"timeout_ms,omitempty"`
-	FileHandler string `json:"file_handler,omitempty"`
-	Path        string `json:"path,omitempty"`
-	Note        string `json:"note,omitempty"`
-	OfferID     string `json:"offer_id,omitempty"`
-	Peer        string `json:"peer,omitempty"`
-	Plan        string `json:"plan,omitempty"`
-	DropAfter   int64  `json:"drop_after,omitempty"`
-	PauseMS     int    `json:"pause_ms,omitempty"`
+	Cmd         string   `json:"cmd"`
+	ID          string   `json:"id"`
+	Agent       string   `json:"agent,omitempty"`
+	Name        string   `json:"name,omitempty"`
+	StableID    string   `json:"stable_id,omitempty"`
+	Topics      []string `json:"topics,omitempty"`
+	Handler     string   `json:"handler,omitempty"`
+	HandlerMS   int      `json:"handler_ms,omitempty"`
+	Store       string   `json:"store,omitempty"`
+	StorePath   string   `json:"store_path,omitempty"`
+	To          string   `json:"to,omitempty"`
+	Text        string   `json:"text,omitempty"`
+	TimeoutMS   int      `json:"timeout_ms,omitempty"`
+	FileHandler string   `json:"file_handler,omitempty"`
+	Path        string   `json:"path,omitempty"`
+	Note        string   `json:"note,omitempty"`
+	OfferID     string   `json:"offer_id,omitempty"`
+	Peer        string   `json:"peer,omitempty"`
+	Plan        string   `json:"plan,omitempty"`
+	DropAfter   int64    `json:"drop_after,omitempty"`
+	PauseMS     int      `json:"pause_ms,omitempty"`
+
+	Session       *sessionReportJSON `json:"session,omitempty"`
+	SessionMemory *sessionValueJSON  `json:"session_memory,omitempty"`
 }
 
 // testEvent is the part of an output line the test reads.
 type testEvent struct {
-	Event           string             `json:"event"`
-	ID              string             `json:"id"`
-	OK              bool               `json:"ok"`
-	Sentinel        string             `json:"sentinel"`
-	Error           string             `json:"error"`
-	Agent           string             `json:"agent"`
-	Phase           string             `json:"phase"`
-	Address         string             `json:"address"`
-	SenderField     string             `json:"sender_field"`
-	Self            string             `json:"self"`
-	SelfUnique      string             `json:"self_unique"`
-	SelfSender      string             `json:"self_sender"`
-	First           bool               `json:"first"`
-	AutoJoin        bool               `json:"auto_join"`
-	Handler         string             `json:"handler"`
-	From            string             `json:"from"`
-	Text            string             `json:"text"`
-	MessageID       string             `json:"message_id"`
-	OfferID         string             `json:"offer_id"`
-	Delivery        string             `json:"delivery"`
-	Directory       string             `json:"directory"`
-	Kind            string             `json:"kind"`
-	Peer            string             `json:"peer"`
-	Name            string             `json:"name"`
-	SHA256          string             `json:"sha256"`
-	Size            int64              `json:"size"`
-	Bytes           int64              `json:"bytes"`
-	State           string             `json:"state"`
-	Reason          string             `json:"reason"`
-	LocalPath       string             `json:"local_path"`
-	SecurityWarning bool               `json:"security_warning"`
-	Notice          string             `json:"notice"`
-	Incoming        []testTransferInfo `json:"incoming"`
-	Outgoing        []testTransferInfo `json:"outgoing"`
+	Event                 string             `json:"event"`
+	ID                    string             `json:"id"`
+	OK                    bool               `json:"ok"`
+	Sentinel              string             `json:"sentinel"`
+	Error                 string             `json:"error"`
+	Agent                 string             `json:"agent"`
+	Phase                 string             `json:"phase"`
+	Address               string             `json:"address"`
+	SenderField           string             `json:"sender_field"`
+	Self                  string             `json:"self"`
+	SelfUnique            string             `json:"self_unique"`
+	SelfSender            string             `json:"self_sender"`
+	First                 bool               `json:"first"`
+	AutoJoin              bool               `json:"auto_join"`
+	SessionScanIntervalMS *int64             `json:"session_scan_interval_ms"`
+	SessionID             string             `json:"session_id"`
+	UpdatedAtMS           *int64             `json:"updated_at_ms"`
+	Topics                json.RawMessage    `json:"topics"`
+	Memory                json.RawMessage    `json:"memory"`
+	Handler               string             `json:"handler"`
+	From                  string             `json:"from"`
+	Text                  string             `json:"text"`
+	MessageID             string             `json:"message_id"`
+	OfferID               string             `json:"offer_id"`
+	Delivery              string             `json:"delivery"`
+	Directory             string             `json:"directory"`
+	Kind                  string             `json:"kind"`
+	Peer                  string             `json:"peer"`
+	Name                  string             `json:"name"`
+	SHA256                string             `json:"sha256"`
+	Size                  int64              `json:"size"`
+	Bytes                 int64              `json:"bytes"`
+	State                 string             `json:"state"`
+	Reason                string             `json:"reason"`
+	LocalPath             string             `json:"local_path"`
+	SecurityWarning       bool               `json:"security_warning"`
+	Notice                string             `json:"notice"`
+	Incoming              []testTransferInfo `json:"incoming"`
+	Outgoing              []testTransferInfo `json:"outgoing"`
 }
 
 type testTransferInfo struct {
@@ -381,7 +391,8 @@ func (e testEvent) String() string {
 }
 
 type testStoreDocument struct {
-	Records []testStoreRecord `json:"records"`
+	Records    []testStoreRecord `json:"records"`
+	TopicCalls *int64            `json:"topic_calls"`
 }
 
 type testStoreRecord struct {
@@ -402,6 +413,7 @@ type driverProc struct {
 
 	mu       sync.Mutex
 	events   []testEvent
+	raws     []string
 	results  map[string]testEvent
 	readErr  error
 	exited   bool
@@ -410,7 +422,42 @@ type driverProc struct {
 
 func startDriver(t *testing.T, bin, socket string) *driverProc {
 	t.Helper()
-	cmd := exec.Command(bin, "--socket", socket)
+	return startDriverWith(t, bin, nil, "--socket", socket)
+}
+
+// startDriverForward starts the driver with --forward target and TMPDIR dir.
+func startDriverForward(t *testing.T, bin, target, dir string) *driverProc {
+	t.Helper()
+	return startDriverWith(t, bin, []string{"TMPDIR=" + dir}, "--forward", target)
+}
+
+// envWith returns the process environment with extra entries replacing any
+// entry of the same name.
+func envWith(extra ...string) []string {
+	base := os.Environ()
+	out := make([]string, 0, len(base)+len(extra))
+	for _, kv := range base {
+		drop := false
+		for _, add := range extra {
+			key, _, _ := strings.Cut(add, "=")
+			if strings.HasPrefix(kv, key+"=") {
+				drop = true
+				break
+			}
+		}
+		if !drop {
+			out = append(out, kv)
+		}
+	}
+	return append(out, extra...)
+}
+
+func startDriverWith(t *testing.T, bin string, extraEnv []string, args ...string) *driverProc {
+	t.Helper()
+	cmd := exec.Command(bin, args...)
+	if len(extraEnv) > 0 {
+		cmd.Env = envWith(extraEnv...)
+	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatalf("opening the driver's standard input: %v", err)
@@ -464,8 +511,9 @@ func (p *driverProc) read(stdout io.Reader) {
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 0, 64<<10), 4<<20)
 	for scanner.Scan() {
+		line := append([]byte(nil), scanner.Bytes()...)
 		var ev testEvent
-		if err := json.Unmarshal(scanner.Bytes(), &ev); err != nil {
+		if err := json.Unmarshal(line, &ev); err != nil {
 			p.mu.Lock()
 			p.readErr = err
 			p.mu.Unlock()
@@ -473,11 +521,24 @@ func (p *driverProc) read(stdout io.Reader) {
 		}
 		p.mu.Lock()
 		p.events = append(p.events, ev)
+		p.raws = append(p.raws, string(line))
 		if ev.Event == "result" {
 			p.results[ev.ID] = ev
 		}
 		p.mu.Unlock()
 	}
+}
+
+// rawEvent returns the raw JSON line of the first event matching pred.
+func (p *driverProc) rawEvent(pred func(testEvent) bool) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for i, ev := range p.events {
+		if pred(ev) {
+			return p.raws[i]
+		}
+	}
+	return ""
 }
 
 // log returns the events received so far, one per line.
@@ -1020,5 +1081,624 @@ func TestDriverRegisteredEvent(t *testing.T) {
 	}
 	if !ev.First || !ev.AutoJoin {
 		t.Errorf("registered event = %+v, want first and auto_join as the Broker stated them", ev)
+	}
+}
+
+// TestDriverForward checks that --forward listens at $TMPDIR/fwd.sock and
+// carries the SDK's traffic through it, and that a TMPDIR making that path
+// longer than 103 bytes fails at startup.
+func TestDriverForward(t *testing.T) {
+	t.Run("listens and forwards", func(t *testing.T) {
+		bin := buildDriver(t)
+		target := peerstest.SocketPath(t)
+		srv := peerstest.Start(t, target, peerstest.Handlers{})
+		dir := peerstest.SocketDir(t)
+		d := startDriverForward(t, bin, target, dir)
+
+		socket := filepath.Join(dir, "fwd.sock")
+		if !d.waitFor(func() bool {
+			_, err := os.Stat(socket)
+			return err == nil
+		}, 10*time.Second) {
+			t.Fatalf("the driver did not create %s; events:\n%s", socket, d.log())
+		}
+		if info, err := os.Stat(socket); err != nil || info.Mode()&os.ModeSocket == 0 {
+			t.Errorf("stat %s = %v, %v; want a Unix socket", socket, info, err)
+		}
+		registerAndWait(t, d, srv)
+		state := d.do(testCommand{Cmd: "state", ID: "state-1"})
+		if !state.OK || state.Phase != "registered" {
+			t.Errorf("state through the forwarder = %+v, want ok and registered", state)
+		}
+	})
+
+	t.Run("socket path too long", func(t *testing.T) {
+		bin := buildDriver(t)
+		dir := filepath.Join(t.TempDir(), strings.Repeat("x", 90))
+		if got := len(filepath.Join(dir, "fwd.sock")); got <= 103 {
+			t.Fatalf("the test directory %q gives a socket path of %d bytes, want over 103", dir, got)
+		}
+		d := startDriverForward(t, bin, filepath.Join(t.TempDir(), "target.sock"), dir)
+		fatal := d.expect(func(ev testEvent) bool { return ev.Event == "fatal" }, 10*time.Second)
+		if fatal.Error == "" {
+			t.Errorf("the fatal event names no error")
+		}
+		if code := d.waitExit(t, 10*time.Second); code != 2 {
+			t.Errorf("exit status = %d, want 2", code)
+		}
+	})
+}
+
+// forwardDriverWithSession starts a forwarding driver, registers the session
+// report, completes the registration and returns the driver, fake Broker and
+// agent.
+func forwardDriverWithSession(t *testing.T, report sessionReportJSON) (*driverProc, *peerstest.Server, *peerstest.AgentConn) {
+	t.Helper()
+	bin := buildDriver(t)
+	target := peerstest.SocketPath(t)
+	srv := peerstest.Start(t, target, peerstest.Handlers{})
+	dir := peerstest.SocketDir(t)
+	d := startDriverForward(t, bin, target, dir)
+	first := report
+	if result := d.do(testCommand{Cmd: "register", ID: "register-1", Name: "worker", StableID: "stable-1", Handler: "accept", Session: &first}); !result.OK {
+		t.Fatalf("register = %+v, want ok", result)
+	}
+	agent := nextAgentNamed(t, srv, "worker")
+	if err := agent.Complete("agent-1", "worker@hostA#abc", false); err != nil {
+		t.Fatalf("completing the registration: %v", err)
+	}
+	d.expect(func(ev testEvent) bool { return ev.Event == "registered" }, 10*time.Second)
+	return d, srv, agent
+}
+
+// cutStreamAndNextSession checks that cut_stream ends the stream and that the
+// next Registration frame reports want.
+func cutStreamAndNextSession(t *testing.T, d *driverProc, srv *peerstest.Server, agent *peerstest.AgentConn, want sessionReportJSON) {
+	t.Helper()
+	if result := d.do(testCommand{Cmd: "cut_stream", ID: "cut-1"}); !result.OK {
+		t.Fatalf("cut_stream = %+v, want ok", result)
+	}
+	select {
+	case <-agent.Done():
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the fake's stream did not end after cut_stream; events:\n%s", d.log())
+	}
+	next := nextAgentNamed(t, srv, "worker")
+	reg := next.First.GetRegistration()
+	if reg == nil {
+		t.Fatalf("the next frame is %+v, want a Registration", next.First)
+	}
+	got := reg.GetSession()
+	if got == nil {
+		t.Fatalf("the next registration carries no session report")
+	}
+	if int64(got.GetPid()) != want.PID || got.GetStartedAtMs() != want.StartedAtMS ||
+		got.GetSessionId() != want.SessionID || got.GetContinuedFrom() != want.ContinuedFrom {
+		t.Errorf("next registration session = %+v, want pid %d, started_at_ms %d, session id %q and continued from %q", got, want.PID, want.StartedAtMS, want.SessionID, want.ContinuedFrom)
+	}
+	if len(got.GetDefaultTopics()) != 0 {
+		t.Errorf("default_topics = %v, want empty", got.GetDefaultTopics())
+	}
+}
+
+// TestDriverCutStream checks that cut_stream ends the forwarded stream and the
+// next registration carries the report cut_stream set, how the callback's
+// report changes after report_session and a refused register, that an unknown
+// agent is refused, and that a driver started without --forward refuses
+// cut_stream.
+func TestDriverCutStream(t *testing.T) {
+	t.Run("without forward", func(t *testing.T) {
+		bin := buildDriver(t)
+		sock := peerstest.SocketPath(t)
+		srv := peerstest.Start(t, sock, peerstest.Handlers{})
+		d := startDriver(t, bin, sock)
+		registerAndWait(t, d, srv)
+		result := d.do(testCommand{Cmd: "cut_stream", ID: "cut-1"})
+		if result.OK || result.Error == "" {
+			t.Errorf("cut_stream without --forward = %+v, want ok false and an error", result)
+		}
+	})
+
+	t.Run("cuts and reports the new session", func(t *testing.T) {
+		first := sessionReportJSON{PID: 4242, StartedAtMS: 1700000000420, SessionID: "sess-1"}
+		d, srv, agent := forwardDriverWithSession(t, first)
+		second := sessionReportJSON{PID: 4242, StartedAtMS: 1700000000420, SessionID: "sess-2", ContinuedFrom: "sess-1"}
+		if result := d.do(testCommand{Cmd: "cut_stream", ID: "cut-1", Session: &second}); !result.OK {
+			t.Fatalf("cut_stream = %+v, want ok", result)
+		}
+		select {
+		case <-agent.Done():
+		case <-time.After(10 * time.Second):
+			t.Fatalf("the fake's stream did not end after cut_stream; events:\n%s", d.log())
+		}
+		next := nextAgentNamed(t, srv, "worker")
+		got := next.First.GetRegistration().GetSession()
+		if got == nil {
+			t.Fatalf("the next registration carries no session report")
+		}
+		if got.GetPid() != 4242 || got.GetStartedAtMs() != 1700000000420 ||
+			got.GetSessionId() != "sess-2" || got.GetContinuedFrom() != "sess-1" {
+			t.Errorf("next registration session = %+v, want the cut_stream session", got)
+		}
+		if len(got.GetDefaultTopics()) != 0 {
+			t.Errorf("default_topics = %v, want empty", got.GetDefaultTopics())
+		}
+	})
+
+	t.Run("unknown agent", func(t *testing.T) {
+		first := sessionReportJSON{PID: 4242, StartedAtMS: 1700000000420, SessionID: "sess-1"}
+		d, _, agent := forwardDriverWithSession(t, first)
+		result := d.do(testCommand{Cmd: "cut_stream", ID: "cut-missing", Agent: "missing"})
+		if result.OK || !strings.Contains(result.Error, "no agent") || !strings.Contains(result.Error, "missing") {
+			t.Errorf("cut_stream for an unknown agent = %+v, want ok false and a no-agent error naming missing", result)
+		}
+		select {
+		case <-agent.Done():
+			t.Error("cut_stream for an unknown agent cut the registered agent's stream")
+		case <-time.After(200 * time.Millisecond):
+		}
+	})
+
+	t.Run("report_session replaces the report", func(t *testing.T) {
+		first := sessionReportJSON{PID: 4242, StartedAtMS: 1700000000420, SessionID: "sess-1"}
+		d, srv, agent := forwardDriverWithSession(t, first)
+		second := sessionReportJSON{PID: 4242, StartedAtMS: 1700000000420, SessionID: "sess-2", ContinuedFrom: "sess-1"}
+		if result := d.do(testCommand{Cmd: "report_session", ID: "report-1", Session: &second}); !result.OK {
+			t.Fatalf("report_session = %+v, want ok", result)
+		}
+		cutStreamAndNextSession(t, d, srv, agent, second)
+	})
+
+	t.Run("refused report_session keeps the report", func(t *testing.T) {
+		first := sessionReportJSON{PID: 4242, StartedAtMS: 1700000000420, SessionID: "sess-1"}
+		d, srv, agent := forwardDriverWithSession(t, first)
+		refused := sessionReportJSON{PID: 4243, StartedAtMS: 1700000000420, SessionID: "sess-refused"}
+		result := d.do(testCommand{Cmd: "report_session", ID: "report-refused", Session: &refused})
+		if result.OK || result.Sentinel != "invalid_argument" || !strings.Contains(result.Error, "every registration of this agent must report the same process") {
+			t.Fatalf("report_session naming another process = %+v, want a local invalid_argument refusal", result)
+		}
+		cutStreamAndNextSession(t, d, srv, agent, first)
+	})
+
+	t.Run("refused register keeps the report", func(t *testing.T) {
+		first := sessionReportJSON{PID: 4242, StartedAtMS: 1700000000420, SessionID: "sess-1"}
+		d, srv, agent := forwardDriverWithSession(t, first)
+		other := sessionReportJSON{PID: 4242, StartedAtMS: 1700000000420, SessionID: "sess-other"}
+		result := d.do(testCommand{Cmd: "register", ID: "register-refused", Name: "worker", StableID: "stable-2", Handler: "accept", Topics: []string{"t1"}, Session: &other})
+		if result.OK || result.Sentinel != "invalid_argument" || !strings.Contains(result.Error, "an agent registered with its session takes its topics from the Broker") {
+			t.Fatalf("register with session and topics = %+v, want a local invalid_argument refusal", result)
+		}
+		cutStreamAndNextSession(t, d, srv, agent, first)
+	})
+}
+
+// TestDriverSessionRegistration checks that register passes session and
+// session_memory to the SDK and refuses a session with topics and a memory
+// without a session with the SDK's texts.
+func TestDriverSessionRegistration(t *testing.T) {
+	const (
+		pid             = 9876
+		startedAtMS     = 1700000000123
+		memoryUpdatedMS = 1700000000456
+	)
+	report := sessionReportJSON{PID: pid, StartedAtMS: startedAtMS, SessionID: "sess-1", ContinuedFrom: "sess-0"}
+	memory := sessionValueJSON{
+		SessionID: "sess-1",
+		Name:      "worker",
+		Topics: []sessionTopicJSON{
+			{Name: "t1", Public: true, Description: "first topic"},
+			{Name: "t2", Public: false, Description: ""},
+		},
+		UpdatedAtMS: memoryUpdatedMS,
+	}
+
+	bin := buildDriver(t)
+	sock := peerstest.SocketPath(t)
+	srv := peerstest.Start(t, sock, peerstest.Handlers{})
+	d := startDriver(t, bin, sock)
+
+	result := d.do(testCommand{Cmd: "register", ID: "register-1", Name: "worker", StableID: "stable-1", Handler: "accept", Session: &report, SessionMemory: &memory})
+	if !result.OK {
+		t.Fatalf("register with session and memory = %+v, want ok", result)
+	}
+	agent := nextAgentNamed(t, srv, "worker")
+	reg := agent.First.GetRegistration()
+	if reg == nil {
+		t.Fatalf("the first frame is %+v, want a Registration", agent.First)
+	}
+	if reg.GetName() != "worker" || reg.GetStableId() != "stable-1" {
+		t.Errorf("registration = %+v, want name worker and stable id stable-1", reg)
+	}
+	got := reg.GetSession()
+	if got == nil {
+		t.Fatalf("the registration carries no session report")
+	}
+	if got.GetPid() != pid || got.GetStartedAtMs() != startedAtMS ||
+		got.GetSessionId() != "sess-1" || got.GetContinuedFrom() != "sess-0" {
+		t.Errorf("registration session = %+v, want pid %d, started_at_ms %d, session id sess-1 and continued from sess-0", got, pid, startedAtMS)
+	}
+	if len(got.GetDefaultTopics()) != 0 {
+		t.Errorf("registration default_topics = %v, want empty", got.GetDefaultTopics())
+	}
+	gotMemory := got.GetMemory()
+	if gotMemory == nil {
+		t.Fatalf("the registration session carries no memory")
+	}
+	if gotMemory.GetSessionId() != memory.SessionID || gotMemory.GetName() != memory.Name || gotMemory.GetUpdatedAtMs() != memoryUpdatedMS {
+		t.Errorf("registration memory = %+v, want session %q, name %q and updated_at_ms %d", gotMemory, memory.SessionID, memory.Name, memoryUpdatedMS)
+	}
+	if len(gotMemory.GetTopics()) != len(memory.Topics) {
+		t.Fatalf("registration memory has %d topics, want %d", len(gotMemory.GetTopics()), len(memory.Topics))
+	}
+	for i, want := range memory.Topics {
+		gotTopic := gotMemory.GetTopics()[i]
+		if gotTopic.GetName() != want.Name || gotTopic.GetIsPublic() != want.Public || gotTopic.GetDescription() != want.Description {
+			t.Errorf("registration memory topic %d = %+v, want %+v", i, gotTopic, want)
+		}
+	}
+
+	sm := d.do(testCommand{Cmd: "session_memory", ID: "memory-1"})
+	if !sm.OK {
+		t.Fatalf("session_memory = %+v, want ok", sm)
+	}
+	assertSessionValueJSON(t, "initial session_memory", sm.Memory, memory)
+
+	if err := agent.Complete("agent-1", "worker@hostA#abc", false); err != nil {
+		t.Fatalf("completing the registration: %v", err)
+	}
+	d.expect(func(ev testEvent) bool { return ev.Event == "registered" }, 10*time.Second)
+}
+
+// TestDriverSessionRefusals checks the SDK's refusals of a session with topics
+// and of a session memory without a session at register.
+func TestDriverSessionRefusals(t *testing.T) {
+	bin := buildDriver(t)
+	d := startDriver(t, bin, filepath.Join(t.TempDir(), "missing.sock"))
+	report := sessionReportJSON{PID: 123, StartedAtMS: 1700000000000, SessionID: "sess-1"}
+	memory := sessionValueJSON{SessionID: "sess-1", Name: "worker", UpdatedAtMS: 1}
+
+	withTopics := d.do(testCommand{Cmd: "register", ID: "r1", Name: "worker", StableID: "s1", Topics: []string{"t1"}, Session: &report})
+	const topicsText = "an agent registered with its session takes its topics from the Broker; give it no topics to join"
+	if withTopics.OK || withTopics.Sentinel != "invalid_argument" || withTopics.Error != "invalid_argument: "+topicsText {
+		t.Errorf("register with session and topics = %+v, want invalid_argument with %q", withTopics, topicsText)
+	}
+
+	memoryOnly := d.do(testCommand{Cmd: "register", ID: "r2", Name: "worker", StableID: "s2", SessionMemory: &memory})
+	const memoryText = "an agent registered without its session takes no session memory"
+	if memoryOnly.OK || memoryOnly.Sentinel != "invalid_argument" || memoryOnly.Error != "invalid_argument: "+memoryText {
+		t.Errorf("register with session_memory and no session = %+v, want invalid_argument with %q", memoryOnly, memoryText)
+	}
+}
+
+// TestDriverSessionCommands checks report_session, session_memory and the
+// session_value event.
+func TestDriverSessionCommands(t *testing.T) {
+	t.Run("report_session", func(t *testing.T) {
+		bin := buildDriver(t)
+		sock := peerstest.SocketPath(t)
+		srv := peerstest.Start(t, sock, peerstest.Handlers{})
+		d := startDriver(t, bin, sock)
+
+		first := sessionReportJSON{PID: 5555, StartedAtMS: 1700000000555, SessionID: "sess-1"}
+		if result := d.do(testCommand{Cmd: "register", ID: "register-1", Name: "worker", StableID: "stable-1", Handler: "accept", Session: &first}); !result.OK {
+			t.Fatalf("register = %+v, want ok", result)
+		}
+		agent := nextAgentNamed(t, srv, "worker")
+		if err := agent.Complete("agent-1", "worker@hostA#abc", false); err != nil {
+			t.Fatalf("completing the registration: %v", err)
+		}
+		d.expect(func(ev testEvent) bool { return ev.Event == "registered" }, 10*time.Second)
+
+		second := sessionReportJSON{PID: 5555, StartedAtMS: 1700000000555, SessionID: "sess-2"}
+		if result := d.do(testCommand{Cmd: "report_session", ID: "report-1", Session: &second}); !result.OK {
+			t.Fatalf("report_session = %+v, want ok", result)
+		}
+		var reports []*localpb.SessionReport
+		if !d.waitFor(func() bool {
+			reports = agent.SessionReports()
+			return len(reports) >= 2
+		}, 10*time.Second) {
+			t.Fatalf("the fake saw %d session reports, want the registration and the session_report", len(reports))
+		}
+		got := reports[1]
+		if got.GetPid() != 5555 || got.GetStartedAtMs() != 1700000000555 || got.GetSessionId() != "sess-2" || got.GetContinuedFrom() != "" {
+			t.Errorf("session_report = %+v, want the report_session report", got)
+		}
+	})
+
+	t.Run("memory and session_value", func(t *testing.T) {
+		bin := buildDriver(t)
+		sock := peerstest.SocketPath(t)
+		srv := peerstest.Start(t, sock, peerstest.Handlers{})
+		d := startDriver(t, bin, sock)
+
+		report := sessionReportJSON{PID: 6666, StartedAtMS: 1700000000666, SessionID: "sess-1"}
+		if result := d.do(testCommand{Cmd: "register", ID: "register-1", Name: "worker", StableID: "stable-1", Handler: "accept", Session: &report}); !result.OK {
+			t.Fatalf("register = %+v, want ok", result)
+		}
+		agent := nextAgentNamed(t, srv, "worker")
+		if err := agent.Complete("agent-1", "worker@hostA#abc", false); err != nil {
+			t.Fatalf("completing the registration: %v", err)
+		}
+		d.expect(func(ev testEvent) bool { return ev.Event == "registered" }, 10*time.Second)
+
+		none := d.do(testCommand{Cmd: "session_memory", ID: "memory-1"})
+		if !none.OK || string(none.Memory) != "null" {
+			t.Fatalf("session_memory before a value = %+v, want ok with memory null", none)
+		}
+
+		first := sessionValueJSON{
+			SessionID: "sess-9",
+			Name:      "worker",
+			Topics: []sessionTopicJSON{
+				{Name: "t1", Public: true, Description: "first topic"},
+				{Name: "t2", Public: false, Description: ""},
+			},
+			UpdatedAtMS: 1700000000789,
+		}
+		if err := agent.SendSessionValue(&localpb.SessionValue{
+			SessionId: first.SessionID,
+			Name:      first.Name,
+			Topics: []*localpb.SessionTopic{
+				{Name: "t1", IsPublic: true, Description: "first topic"},
+				{Name: "t2", IsPublic: false, Description: ""},
+			},
+			UpdatedAtMs: first.UpdatedAtMS,
+		}); err != nil {
+			t.Fatalf("sending the first session value: %v", err)
+		}
+		firstPred := func(ev testEvent) bool { return ev.Event == "session_value" && ev.SessionID == first.SessionID }
+		d.expect(firstPred, 10*time.Second)
+		assertSessionValueEvent(t, d.rawEvent(firstPred), "a", first)
+		got := d.do(testCommand{Cmd: "session_memory", ID: "memory-2"})
+		if !got.OK {
+			t.Fatalf("session_memory after a value = %+v, want ok", got)
+		}
+		assertSessionValueJSON(t, "session_memory after a value", got.Memory, first)
+
+		second := sessionValueJSON{SessionID: "sess-10", Name: "", Topics: []sessionTopicJSON{}, UpdatedAtMS: 0}
+		if err := agent.SendSessionValue(&localpb.SessionValue{SessionId: second.SessionID}); err != nil {
+			t.Fatalf("sending the second session value: %v", err)
+		}
+		secondPred := func(ev testEvent) bool { return ev.Event == "session_value" && ev.SessionID == second.SessionID }
+		d.expect(secondPred, 10*time.Second)
+		assertSessionValueEvent(t, d.rawEvent(secondPred), "a", second)
+		emptied := d.do(testCommand{Cmd: "session_memory", ID: "memory-3"})
+		if !emptied.OK {
+			t.Fatalf("session_memory after the second value = %+v, want ok", emptied)
+		}
+		assertSessionValueJSON(t, "session_memory after the second value", emptied.Memory, second)
+	})
+}
+
+// TestDriverSessionScanInterval checks that the state event and the state
+// command result both carry session_scan_interval_ms, 5000 for a 5 s scan
+// interval and 0 when the completion carries none.
+func TestDriverSessionScanInterval(t *testing.T) {
+	tests := []struct {
+		name   string
+		with5s bool
+		wantMS int64
+	}{
+		{"with interval", true, 5000},
+		{"without interval", false, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			bin := buildDriver(t)
+			sock := peerstest.SocketPath(t)
+			srv := peerstest.Start(t, sock, peerstest.Handlers{})
+			d := startDriver(t, bin, sock)
+			d.do(testCommand{Cmd: "register", ID: "register-1", Name: "worker", StableID: "stable-1", Handler: "accept"})
+			agent := nextAgentNamed(t, srv, "worker")
+			if tt.with5s {
+				if err := agent.CompleteWithScanInterval("agent-1", "worker@hostA#abc", false, 5*time.Second); err != nil {
+					t.Fatalf("completing with a scan interval: %v", err)
+				}
+			} else {
+				if err := agent.Complete("agent-1", "worker@hostA#abc", false); err != nil {
+					t.Fatalf("completing the registration: %v", err)
+				}
+			}
+			stateEv := d.expect(func(ev testEvent) bool { return ev.Event == "state" && ev.Agent == "a" && ev.Phase == "registered" }, 10*time.Second)
+			if stateEv.SessionScanIntervalMS == nil {
+				t.Fatalf("state event omits session_scan_interval_ms: %s", stateEv)
+			}
+			if *stateEv.SessionScanIntervalMS != tt.wantMS {
+				t.Errorf("state event session_scan_interval_ms = %d, want %d", *stateEv.SessionScanIntervalMS, tt.wantMS)
+			}
+			state := d.do(testCommand{Cmd: "state", ID: "state-1"})
+			if !state.OK || state.SessionScanIntervalMS == nil {
+				t.Fatalf("state result = %+v, want ok with session_scan_interval_ms", state)
+			}
+			if *state.SessionScanIntervalMS != tt.wantMS {
+				t.Errorf("state result session_scan_interval_ms = %d, want %d", *state.SessionScanIntervalMS, tt.wantMS)
+			}
+			if *state.SessionScanIntervalMS != *stateEv.SessionScanIntervalMS {
+				t.Errorf("state result interval %d differs from the event's %d", *state.SessionScanIntervalMS, *stateEv.SessionScanIntervalMS)
+			}
+		})
+	}
+}
+
+// TestDriverLoadFailingStore checks that a load_failing store writes
+// topic_calls 0 at a session-bound registration, keeps it 0 while recording
+// messages, and counts the topic calls a plain agent makes.
+func TestDriverLoadFailingStore(t *testing.T) {
+	t.Run("session-bound", func(t *testing.T) {
+		bin := buildDriver(t)
+		sock := peerstest.SocketPath(t)
+		srv := peerstest.Start(t, sock, peerstest.Handlers{
+			Send: func(context.Context, *localpb.SendRequest) (*localpb.SendResponse, error) {
+				return &localpb.SendResponse{}, nil
+			},
+		})
+		d := startDriver(t, bin, sock)
+		storePath := filepath.Join(t.TempDir(), "store.json")
+		session := sessionReportJSON{PID: 4242, StartedAtMS: 1700000000420, SessionID: "sess-1"}
+
+		result := d.do(testCommand{Cmd: "register", ID: "register-1", Name: "worker", StableID: "stable-1", Handler: "accept", Store: "load_failing", StorePath: storePath, Session: &session})
+		if !result.OK {
+			t.Fatalf("register = %+v, want ok", result)
+		}
+		doc, err := readTestStoreDoc(storePath)
+		if err != nil {
+			t.Fatalf("reading the store document: %v", err)
+		}
+		if doc.TopicCalls == nil || *doc.TopicCalls != 0 {
+			t.Fatalf("topic_calls after a session-bound registration = %v, want 0", doc.TopicCalls)
+		}
+
+		agent := nextAgentNamed(t, srv, "worker")
+		if err := agent.Complete("agent-1", "worker@hostA#abc", false); err != nil {
+			t.Fatalf("completing the registration: %v", err)
+		}
+		d.expect(func(ev testEvent) bool { return ev.Event == "registered" }, 10*time.Second)
+
+		if send := d.do(testCommand{Cmd: "send", ID: "send-1", To: "boss@hostB#def", Text: "hello", TimeoutMS: 5000}); !send.OK {
+			t.Fatalf("send = %+v, want ok", send)
+		}
+		if err := agent.Deliver(&localpb.Delivery{
+			DeliveryId:  1,
+			MessageId:   "11111111-1111-1111-1111-111111111111",
+			Sender:      "sender@hostB#def",
+			Text:        "hi",
+			TimeLimitMs: 5000,
+		}); err != nil {
+			t.Fatalf("delivering: %v", err)
+		}
+		d.expect(func(ev testEvent) bool { return ev.Event == "message" }, 10*time.Second)
+
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			doc, err = readTestStoreDoc(storePath)
+			if err == nil && len(doc.Records) == 2 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("the store holds %d records (err %v), want 2: %+v", len(doc.Records), err, doc)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if doc.TopicCalls == nil || *doc.TopicCalls != 0 {
+			t.Errorf("topic_calls after messages = %v, want 0", doc.TopicCalls)
+		}
+		out := doc.Records[0]
+		if out.Dir != "outgoing" || out.Peer != "boss@hostB#def" || out.Text != "hello" || out.Result != "sent" {
+			t.Errorf("outgoing record = %+v, want the send", out)
+		}
+		if _, err := time.Parse(time.RFC3339Nano, out.At); err != nil {
+			t.Errorf("outgoing record time %q is not RFC 3339: %v", out.At, err)
+		}
+		incoming := doc.Records[1]
+		if incoming.Dir != "incoming" || incoming.ID != "11111111-1111-1111-1111-111111111111" ||
+			incoming.Peer != "sender@hostB#def" || incoming.Text != "hi" || incoming.Result != "" {
+			t.Errorf("incoming record = %+v, want the accepted message", incoming)
+		}
+	})
+
+	t.Run("plain agent counts calls", func(t *testing.T) {
+		bin := buildDriver(t)
+		d := startDriver(t, bin, filepath.Join(t.TempDir(), "missing.sock"))
+		storePath := filepath.Join(t.TempDir(), "store.json")
+		result := d.do(testCommand{Cmd: "register", ID: "register-1", Name: "worker", StableID: "stable-1", Store: "load_failing", StorePath: storePath})
+		if result.OK {
+			t.Fatalf("register with a load_failing store = %+v, want the loader's refusal", result)
+		}
+		if !strings.Contains(result.Error, "load_failing store refuses LoadTopics") {
+			t.Errorf("result error = %q, want the load_failing refusal", result.Error)
+		}
+		doc, err := readTestStoreDoc(storePath)
+		if err != nil {
+			t.Fatalf("reading the store document: %v", err)
+		}
+		if doc.TopicCalls == nil || *doc.TopicCalls != 1 {
+			t.Errorf("topic_calls after a plain agent registered = %v, want 1", doc.TopicCalls)
+		}
+	})
+}
+
+func readTestStoreDoc(path string) (testStoreDocument, error) {
+	var doc testStoreDocument
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return doc, err
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return doc, err
+	}
+	return doc, nil
+}
+
+// assertSessionValueEvent checks that raw is a session_value event carrying
+// every member and the value want.
+func assertSessionValueEvent(t *testing.T, raw string, wantAgent string, want sessionValueJSON) {
+	t.Helper()
+	if raw == "" {
+		t.Fatalf("no raw session_value event found")
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &obj); err != nil {
+		t.Fatalf("decoding the session_value event: %v (%s)", err, raw)
+	}
+	for _, key := range []string{"event", "agent", "session_id", "name", "topics", "updated_at_ms"} {
+		if _, ok := obj[key]; !ok {
+			t.Errorf("session_value event lacks member %q: %s", key, raw)
+		}
+	}
+	assertSessionValueJSON(t, "session_value event", []byte(raw), want)
+	if got := string(obj["agent"]); got == "" {
+		t.Errorf("session_value event agent is empty: %s", raw)
+	}
+	var ev testEvent
+	if err := json.Unmarshal([]byte(raw), &ev); err != nil {
+		t.Fatalf("decoding the session_value event: %v", err)
+	}
+	if ev.Event != "session_value" || ev.Agent != wantAgent {
+		t.Errorf("session_value event = %s, want event session_value for agent %q", raw, wantAgent)
+	}
+}
+
+// assertSessionValueJSON checks that raw is a session value object that carries
+// every member, including a false public flag and an empty description, and
+// that its values equal want.
+func assertSessionValueJSON(t *testing.T, what string, raw []byte, want sessionValueJSON) {
+	t.Helper()
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		t.Fatalf("%s: decoding %s: %v", what, raw, err)
+	}
+	for _, key := range []string{"session_id", "name", "topics", "updated_at_ms"} {
+		if _, ok := obj[key]; !ok {
+			t.Errorf("%s: lacks member %q: %s", what, key, raw)
+		}
+	}
+	if len(want.Topics) == 0 && string(obj["topics"]) == "null" {
+		t.Errorf("%s: topics is null, want an empty array: %s", what, raw)
+	}
+	var got sessionValueJSON
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("%s: decoding %s: %v", what, raw, err)
+	}
+	if got.SessionID != want.SessionID || got.Name != want.Name || got.UpdatedAtMS != want.UpdatedAtMS {
+		t.Errorf("%s = %+v, want session_id %q, name %q and updated_at_ms %d", what, got, want.SessionID, want.Name, want.UpdatedAtMS)
+	}
+	if len(got.Topics) != len(want.Topics) {
+		t.Fatalf("%s has %d topics, want %d: %s", what, len(got.Topics), len(want.Topics), raw)
+	}
+	var rawTopics []map[string]json.RawMessage
+	if err := json.Unmarshal(obj["topics"], &rawTopics); err != nil {
+		t.Fatalf("%s: decoding topics: %v (%s)", what, err, raw)
+	}
+	for i, wantTopic := range want.Topics {
+		gotTopic := got.Topics[i]
+		if gotTopic.Name != wantTopic.Name || gotTopic.Public != wantTopic.Public || gotTopic.Description != wantTopic.Description {
+			t.Errorf("%s topic %d = %+v, want %+v", what, i, gotTopic, wantTopic)
+		}
+		for _, key := range []string{"name", "public", "description"} {
+			if _, ok := rawTopics[i][key]; !ok {
+				t.Errorf("%s topic %d lacks member %q: %s", what, i, key, raw)
+			}
+		}
 	}
 }
