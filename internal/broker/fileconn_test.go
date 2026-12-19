@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -1341,6 +1342,68 @@ func (s *blockingSink) put([]byte) error {
 	return nil
 }
 
+// failingSink fails every write, as a write to an ended stream does.
+type failingSink struct{ err error }
+
+func (s failingSink) put([]byte) error { return s.err }
+
+// waitStoppedSource waits until a direction has stopped, then yields rec once
+// and ends.
+type waitStoppedSource struct {
+	c     *fileCopy
+	rec   []byte
+	first bool
+}
+
+func (s *waitStoppedSource) next() ([]byte, error) {
+	if s.first {
+		return nil, errSourceEnded
+	}
+	s.first = true
+	deadline := time.Now().Add(eventTimeout)
+	for time.Now().Before(deadline) {
+		s.c.mu.Lock()
+		stopped := s.c.stopped || s.c.stoppedDirections > 0
+		s.c.mu.Unlock()
+		if stopped {
+			return s.rec, nil
+		}
+		time.Sleep(time.Millisecond)
+	}
+	return nil, errors.New("the other direction did not stop")
+}
+
+// TestFileCopyLocalWriteErrorStopsOnlyItsDirection checks that a failed write
+// on a local direction stops that direction alone, so the opposite direction
+// still forwards the record it reads.
+func TestFileCopyLocalWriteErrorStopsOnlyItsDirection(t *testing.T) {
+	c := newFileCopy(SystemClock(), nil, nil)
+	sink := &recordingSink{}
+	src := &waitStoppedSource{c: c, rec: []byte("forwarded")}
+	dirs := []fileDirection{
+		{
+			src:            &oneSource{rec: []byte("rejected")},
+			dst:            failingSink{err: errors.New("write failed")},
+			towardReceiver: true,
+			stop:           make(chan struct{}),
+		},
+		{src: src, dst: sink, stop: make(chan struct{})},
+	}
+	done := make(chan error, 1)
+	go func() { done <- c.run(dirs) }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("run returned no end error")
+		}
+	case <-time.After(eventTimeout):
+		t.Fatal("run did not return")
+	}
+	if got := sink.records(); len(got) != 1 || string(got[0]) != "forwarded" {
+		t.Fatalf("forwarded records = %q, want [forwarded]", got)
+	}
+}
+
 // TestFileCopyDoesNotWaitForBlockedWrite checks that a client that stops
 // reading cannot keep the copy from returning once the transfer ends.
 func TestFileCopyDoesNotWaitForBlockedWrite(t *testing.T) {
@@ -2143,6 +2206,93 @@ func TestFileCopyDoneAfterEndJudgedAtArrival(t *testing.T) {
 	case <-time.After(eventTimeout):
 		t.Fatal("a Done past the deadline was not judged at its arrival")
 	}
+}
+
+// TestFileSpliceForwardsRecordReadBeforeCancel checks that when the first-opened
+// stream of a local splice sends a record and cancels, the Broker forwards that
+// record to the other stream before the splice ends.
+func TestFileSpliceForwardsRecordReadBeforeCancel(t *testing.T) {
+	for i := 0; i < 5; i++ {
+		tb := newTransferBroker(t)
+		a := registerAgentAs(t, tb, nil, "alice")
+		b := registerAgentAs(t, tb, nil, "bob")
+		admitLocalPair(t, tb.b, a.id, b.id, a.uniqueAddress, b.uniqueAddress, transferTestOffer)
+
+		// The receiver opens first, so its handler awaits the splice when the
+		// sender joins.
+		bStream, bCancel := startTransfer(t, tb.client,
+			transferOpen(string(b.id), transferTestOffer, a.uniqueAddress))
+		deadline := time.Now().Add(eventTimeout)
+		for time.Now().Before(deadline) {
+			if _, _, locals := tb.b.offers.transfers.sizes(); locals == 1 {
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
+		if _, _, locals := tb.b.offers.transfers.sizes(); locals != 1 {
+			t.Fatalf("attempt %d: the receiver stream did not register", i)
+		}
+		aStream, _ := startTransfer(t, tb.client,
+			transferOpen(string(a.id), transferTestOffer, b.uniqueAddress))
+		recvTransferOpened(t, aStream)
+		recvTransferOpened(t, bStream)
+
+		// Warm up the copy before cancelling, so the Abort is not raced by the
+		// receiver stream's cancellation.
+		if err := bStream.Send(transferRecord([]byte("warmup"))); err != nil {
+			t.Fatalf("attempt %d: receiver warmup send: %v", i, err)
+		}
+		if got := recvTransferRecord(t, aStream); string(got) != "warmup" {
+			t.Fatalf("attempt %d: sender got %q, want the warmup", i, got)
+		}
+
+		if err := bStream.Send(transferRecord([]byte("Abort{token_rejected}"))); err != nil {
+			t.Fatalf("attempt %d: receiver send: %v", i, err)
+		}
+		bCancel()
+
+		down, err := aStream.Recv()
+		if err != nil {
+			t.Fatalf("attempt %d: sender stream ended before the Abort record: %v", i, err)
+		}
+		if down.GetOpened() != nil {
+			t.Fatalf("attempt %d: sender got TransferOpened, want the record", i)
+		}
+		if got := string(down.GetRecord()); !strings.Contains(got, "token_rejected") {
+			t.Fatalf("attempt %d: sender got record %q, want the Abort", i, got)
+		}
+	}
+}
+
+// TestFileSpliceFirstSideCancelAbortsHandoffWait checks that when the
+// first-opened stream of a local direct-transport splice cancels while the
+// Broker waits for the adapters' handoff authentication, the wait ends promptly
+// with connection_lost instead of its timeout.
+func TestFileSpliceFirstSideCancelAbortsHandoffWait(t *testing.T) {
+	tb := newTransferBroker(t)
+	a := registerAgentAs(t, tb, nil, "alice")
+	b := registerAgentAs(t, tb, nil, "bob")
+	admitLocalPair(t, tb.b, a.id, b.id, a.uniqueAddress, b.uniqueAddress, transferTestOffer)
+
+	bStream, bCancel := startTransfer(t, tb.client,
+		transferOpenDirect(string(b.id), transferTestOffer, a.uniqueAddress))
+	deadline := time.Now().Add(eventTimeout)
+	for time.Now().Before(deadline) {
+		if _, _, locals := tb.b.offers.transfers.sizes(); locals == 1 {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if _, _, locals := tb.b.offers.transfers.sizes(); locals != 1 {
+		t.Fatal("the receiver stream did not register")
+	}
+	aStream, _ := startTransfer(t, tb.client,
+		transferOpenDirect(string(a.id), transferTestOffer, b.uniqueAddress))
+	recvTransferHandoff(t, aStream)
+	recvTransferHandoff(t, bStream)
+	bCancel()
+	expectTransferStreamEnd(t, aStream, codes.Unavailable, localpb.ErrorCode_ERROR_CODE_CONNECTION_LOST)
+	assertRegistryEmpty(t, tb.b)
 }
 
 // TestFileSpliceOpenedStreamCanceledWithoutPartner checks that a local Transfer

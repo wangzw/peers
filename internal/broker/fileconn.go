@@ -96,10 +96,13 @@ type fileDirection struct {
 	// end is the entry's closed signal the toward-receiver direction reads to
 	// return the status that really ended a vanished entry.
 	end *transferEnd
+	// stop, when closed, ends this direction alone because the stream it writes
+	// to ended; the other direction keeps forwarding what it reads.
+	stop <-chan struct{}
 }
 
-// fileCopy copies one record at a time in each direction of a joined file
-// transfer until a direction ends.
+// fileCopy copies one record at a time in each direction of a file transfer
+// until the copy ends.
 type fileCopy struct {
 	clock          Clock
 	offers         *offerTable
@@ -119,6 +122,10 @@ type fileCopy struct {
 	expiry  Timer
 	stopped bool
 	waiting int
+	// directions is the number of directions run, and stoppedDirections how
+	// many ended because their destination stream ended.
+	directions        int
+	stoppedDirections int
 }
 
 func newFileCopy(clock Clock, offers *offerTable, closeEndpoints func()) *fileCopy {
@@ -136,6 +143,7 @@ func newFileCopy(clock Clock, offers *offerTable, closeEndpoints func()) *fileCo
 func (c *fileCopy) run(dirs []fileDirection) error {
 	c.mu.Lock()
 	c.last = c.clock.Now()
+	c.directions = len(dirs)
 	c.mu.Unlock()
 	c.armIdle()
 	c.armExpiry()
@@ -163,18 +171,22 @@ func (c *fileCopy) watchEnd(e *transferEnd) {
 // write and holding at most one record.
 func (c *fileCopy) copyOne(d fileDirection) {
 	for {
-		select {
-		case <-c.done:
+		if c.shouldStop(d) {
 			return
-		default:
 		}
 		rec, err := d.src.next()
 		if err != nil {
+			if c.shouldStop(d) {
+				return
+			}
 			if errors.Is(err, errTransferStrayOpen) || errors.Is(err, errTransferEmpty) {
 				c.end(toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "%v", err)))
 			} else {
 				c.end(toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_CONNECTION_LOST, "the transfer ended: %v", err)))
 			}
+			return
+		}
+		if c.shouldStop(d) {
 			return
 		}
 		testBrokerForwardedRecord(rec)
@@ -226,10 +238,8 @@ func (c *fileCopy) copyOne(d fileDirection) {
 				return
 			}
 		}
-		select {
-		case <-c.done:
+		if c.shouldStop(d) {
 			return
-		default:
 		}
 		now := c.clock.Now()
 		c.mu.Lock()
@@ -240,6 +250,13 @@ func (c *fileCopy) copyOne(d fileDirection) {
 		select {
 		case err = <-putDone:
 			if err != nil {
+				if d.stop != nil {
+					// A local write fails when its destination stream ends; the
+					// direction reading that stream ends the copy when its Recv
+					// reports the end.
+					c.directionStopped()
+					return
+				}
 				c.end(toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_CONNECTION_LOST, "writing a record failed: %v", err)))
 				return
 			}
@@ -247,7 +264,42 @@ func (c *fileCopy) copyOne(d fileDirection) {
 			// A client that stops reading may hold this write until the handler
 			// returns and the stream closes; do not wait for it.
 			return
+		case <-d.stop:
+			c.directionStopped()
+			return
 		}
+	}
+}
+
+// shouldStop reports whether a direction must return: the copy ended, or the
+// stream this direction writes to ended. When d.stop is closed it calls
+// directionStopped, which increments the stopped count and may end the copy; it
+// must not be called twice for the same direction, because a second count ends
+// the copy early.
+func (c *fileCopy) shouldStop(d fileDirection) bool {
+	select {
+	case <-c.done:
+		return true
+	default:
+	}
+	select {
+	case <-d.stop:
+		c.directionStopped()
+		return true
+	default:
+		return false
+	}
+}
+
+// directionStopped records that a direction ended because its destination
+// stream ended; when every direction has stopped, the copy ends.
+func (c *fileCopy) directionStopped() {
+	c.mu.Lock()
+	c.stoppedDirections++
+	all := c.stoppedDirections >= c.directions
+	c.mu.Unlock()
+	if all {
+		c.end(toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_CONNECTION_LOST, "the Transfer stream ended")))
 	}
 }
 
@@ -872,11 +924,6 @@ func (b *Broker) spliceLocal(mine, partner *localEnd) error {
 	copy := newFileCopy(b.deps.Clock, b.offers, nil)
 	copy.ends = []*transferEnd{sender.end, receiver.end}
 	copy.expiryKeys = []offerKey{sender.key, receiver.key}
-	cancel := func() {
-		copy.end(toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_CONNECTION_LOST, "the Transfer stream ended")))
-	}
-	sender.setCancel(cancel)
-	receiver.setCancel(cancel)
 	if err := sender.stream.Send(transferOpenedDown(localpb.TransferPath_TRANSFER_PATH_LOCAL)); err != nil {
 		end := toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_CONNECTION_LOST, "sending TransferOpened failed: %v", err))
 		partner.deliver(end)
@@ -888,8 +935,44 @@ func (b *Broker) spliceLocal(mine, partner *localEnd) error {
 		return end
 	}
 
+	// Once the copy runs, a stream's end stops only writes toward it: a failed
+	// write ends that direction alone, and records already read from the stream
+	// still reach the other stream. When every direction has stopped, the copy
+	// ends.
+	stopSender := make(chan struct{})
+	stopReceiver := make(chan struct{})
+	var stopSenderOnce, stopReceiverOnce sync.Once
+	stopWritingToSender := func() { stopSenderOnce.Do(func() { close(stopSender) }) }
+	stopWritingToReceiver := func() { stopReceiverOnce.Do(func() { close(stopReceiver) }) }
+	sender.setCancel(stopWritingToSender)
+	receiver.setCancel(stopWritingToReceiver)
+
 	dirs := testMaybeDropLocal(localFileDirections(sender.stream, receiver.stream, sender.key, sender.end, receiver.end))
+	for i := range dirs {
+		if dirs[i].towardReceiver {
+			dirs[i].stop = stopReceiver
+		} else {
+			dirs[i].stop = stopSender
+		}
+	}
+	copyDone := make(chan struct{})
+	var watchWG sync.WaitGroup
+	watchCancel := func(ctx context.Context, stop func()) {
+		watchWG.Add(1)
+		go func() {
+			defer watchWG.Done()
+			select {
+			case <-ctx.Done():
+				stop()
+			case <-copyDone:
+			}
+		}()
+	}
+	watchCancel(sender.ctx, stopWritingToSender)
+	watchCancel(receiver.ctx, stopWritingToReceiver)
 	err := copy.run(dirs)
+	close(copyDone)
+	watchWG.Wait()
 	partner.deliver(err)
 	return err
 }
