@@ -46,15 +46,28 @@ type registrationController struct {
 	// sleeps on a real timer.
 	wait func(ctx context.Context, d time.Duration) error
 
-	mu              sync.Mutex
-	source          identitySource
-	reg             *peers.Agent
-	opening         bool
-	regName         string
-	regStatus       localpb.AgentStatus
-	membership      []peers.Topic
-	pending         []string
-	defaultsSettled bool
+	mu             sync.Mutex
+	source         identitySource
+	reg            *peers.Agent
+	opening        bool
+	regName        string
+	regStatus      localpb.AgentStatus
+	kindFixed      bool
+	sessionBound   bool
+	haveReport     bool
+	lastReport     peers.SessionReport
+	reportDefaults []string
+	// reportMu serializes reading lastReport and sending ReportSession with
+	// updating lastReport and sending ReportSession, so an older report cannot
+	// overwrite a newer one.
+	reportMu            sync.Mutex
+	havePendingScan     bool
+	pendingScanInterval time.Duration
+	haveMemory          bool
+	memory              peers.SessionValue
+	membership          []peers.Topic
+	pending             []string
+	defaultsSettled     bool
 	// notice is I18's pending receiver notice: the middleware that appends the
 	// update hint appends it once to this registration's next tool result.
 	notice string
@@ -85,6 +98,15 @@ type registrationController struct {
 	// list; tests use it to hold a join between the adapter's lock and that
 	// removal. It is nil in production.
 	beforePendingForget func()
+	// beforeSessionReport, when set, runs in onComplete while reportMu is held,
+	// after the controller reads the stored session report to send and before it
+	// calls ReportSession; tests use it to interleave an identity change's
+	// report behind the one onComplete is sending. It is nil in production.
+	beforeSessionReport func()
+	// beforeSendSessionReport, when set, runs at the start of sendSessionReport
+	// before it takes reportMu; tests use it to wait until an identity change is
+	// about to send its report. It is nil in production.
+	beforeSendSessionReport func()
 }
 
 // begin prepares the controller to start an identity source: it creates the
@@ -95,10 +117,17 @@ func (c *registrationController) begin() {
 	c.mu.Unlock()
 }
 
-// setSource records the identity source the controller stops and rereads.
+// setSource records the identity source the controller stops and rereads. A
+// completion that arrived before the source was set has its scan interval
+// applied now.
 func (c *registrationController) setSource(source identitySource) {
 	c.mu.Lock()
 	c.source = source
+	if source != nil && c.havePendingScan {
+		source.ResetScanInterval(c.pendingScanInterval)
+		c.havePendingScan = false
+		c.pendingScanInterval = 0
+	}
 	c.mu.Unlock()
 }
 
@@ -221,16 +250,26 @@ func (c *registrationController) handleIdentity(id identity) {
 	reg := c.reg
 	regName := c.regName
 	regStatus := c.regStatus
+	sessionBound := c.sessionBound
 	c.mu.Unlock()
 	if reg == nil {
 		c.openRegistration(id)
 		return
 	}
 
+	var report peers.SessionReport
+	reportChanged := sessionBound && id.sessionReportUsable()
+	if reportChanged {
+		report = id.sessionReport()
+	}
+
 	if id.name != regName {
 		if err := reg.Rename(id.name); err != nil {
 			var nameErr *envelope.NameError
 			if errors.As(err, &nameErr) {
+				if reportChanged {
+					c.recordSessionReport(report)
+				}
 				c.setUnusable(PhaseNameUnusable, nameErr.Rule)
 				return
 			}
@@ -245,6 +284,39 @@ func (c *registrationController) handleIdentity(id identity) {
 		c.regStatus = status
 		c.mu.Unlock()
 	}
+	if reportChanged {
+		c.sendSessionReport(reg, report)
+	}
+}
+
+// recordSessionReport stores report as the latest valid report without sending
+// it.
+func (c *registrationController) recordSessionReport(report peers.SessionReport) {
+	c.reportMu.Lock()
+	defer c.reportMu.Unlock()
+	c.recordSessionReportLocked(report)
+}
+
+// recordSessionReportLocked is recordSessionReport for a caller that holds
+// reportMu.
+func (c *registrationController) recordSessionReportLocked(report peers.SessionReport) {
+	c.mu.Lock()
+	report.DefaultTopics = append([]string(nil), c.reportDefaults...)
+	c.lastReport = report
+	c.haveReport = true
+	c.mu.Unlock()
+}
+
+// sendSessionReport stores report as the latest valid report and sends it under
+// reportMu, so onComplete cannot send an older stored report after it.
+func (c *registrationController) sendSessionReport(reg *peers.Agent, report peers.SessionReport) {
+	if c.beforeSendSessionReport != nil {
+		c.beforeSendSessionReport()
+	}
+	c.reportMu.Lock()
+	defer c.reportMu.Unlock()
+	c.recordSessionReportLocked(report)
+	_ = reg.ReportSession(report)
 }
 
 // openRegistration states the identity through the runtime and attaches the
@@ -258,7 +330,27 @@ func (c *registrationController) openRegistration(id identity) {
 	c.opening = true
 	c.regName = id.name
 	c.regStatus = identityStatus(id)
-	topics := append([]peers.Topic(nil), c.membership...)
+	if !c.kindFixed {
+		c.kindFixed = true
+		c.sessionBound = id.sessionReportUsable()
+	}
+	if c.sessionBound && id.sessionReportUsable() {
+		report := id.sessionReport()
+		report.DefaultTopics = append([]string(nil), c.reportDefaults...)
+		c.lastReport = report
+		c.haveReport = true
+	}
+	sessionBound := c.sessionBound
+	var topics []peers.Topic
+	if !sessionBound {
+		topics = append([]peers.Topic(nil), c.membership...)
+	}
+	var memory *peers.SessionValue
+	if sessionBound && c.haveMemory {
+		m := c.memory
+		m.Topics = append([]peers.Topic(nil), c.memory.Topics...)
+		memory = &m
+	}
 	stopCtx := c.stopCtx
 	c.mu.Unlock()
 
@@ -278,6 +370,11 @@ func (c *registrationController) openRegistration(id identity) {
 		FileNoticeTools: "accept_file and decline_file",
 		OnRegistered:    c.onComplete,
 		OnMembership:    c.setMembership,
+	}
+	if sessionBound {
+		opts.Session = c.sessionReport
+		opts.SessionMemory = memory
+		opts.OnSessionValue = c.storeSessionValue
 	}
 	h := &registrationHandler{writer: writer, ctrl: c, ctx: stopCtx}
 	opts.OnState = h.onState
@@ -375,6 +472,46 @@ func (c *registrationController) setMembership(topics []peers.Topic) {
 	c.mu.Lock()
 	c.membership = copied
 	c.mu.Unlock()
+}
+
+// storeSessionValue keeps the latest session value the Broker sent, for the
+// next peers.Agent the adapter builds in this process. OnSessionValue must not
+// block.
+func (c *registrationController) storeSessionValue(value peers.SessionValue) {
+	copied := value
+	copied.Topics = append([]peers.Topic(nil), value.Topics...)
+	c.mu.Lock()
+	c.memory = copied
+	c.haveMemory = true
+	c.mu.Unlock()
+}
+
+// sessionReport builds the report for a session-bound agent's SDK Session
+// callback. It may block on the default-topic lookup, and returns the latest
+// valid record's report with the process's default topics.
+func (c *registrationController) sessionReport(ctx context.Context) peers.SessionReport {
+	defaults := c.defaultTopicsForReport(ctx)
+	c.mu.Lock()
+	report := c.lastReport
+	c.reportDefaults = append([]string(nil), defaults...)
+	c.mu.Unlock()
+	report.DefaultTopics = defaults
+	return report
+}
+
+// defaultTopicsForReport returns the working directory's default topics for a
+// session report, or nil when the project file turns automatic joining off or
+// the lookup has not settled. An unsettled result is asked for again by the
+// next Session callback.
+func (c *registrationController) defaultTopicsForReport(ctx context.Context) []string {
+	if c.topics == nil {
+		return nil
+	}
+	res := c.topics.lookup(ctx)
+	if !res.Settled || res.AutoJoinOff {
+		return nil
+	}
+	return append([]string(nil), res.Topics...)
 }
 
 // setState publishes one runtime state, ignoring a callback from a registration
@@ -493,13 +630,45 @@ func (c *registrationController) publishWaiting(reg *peers.Agent, err error) {
 // completion lasts. A default topic left pending is joined at the next
 // completion or when the next handle is attached.
 func (c *registrationController) onComplete(ctx context.Context, reg *peers.Agent, first bool, autoJoin bool) {
+	interval := reg.State().SessionScanInterval
 	c.mu.Lock()
 	ended := c.ended || c.stopped
 	current := c.reg
 	opening := c.opening
 	settled := c.defaultsSettled
+	sessionBound := c.sessionBound
+	source := c.source
+	valid := !ended && (current == nil || current == reg) && (current != nil || opening)
+	if valid {
+		if source != nil {
+			source.ResetScanInterval(interval)
+		} else {
+			c.pendingScanInterval = interval
+			c.havePendingScan = true
+		}
+	}
 	c.mu.Unlock()
-	if ended || (current != nil && current != reg) || (current == nil && !opening) {
+	if !valid {
+		return
+	}
+
+	if sessionBound {
+		// Keep reading and sending the stored report under reportMu until after
+		// the hook and ReportSession, so a concurrent identity change's report
+		// cannot be overwritten by this one.
+		c.reportMu.Lock()
+		defer c.reportMu.Unlock()
+		c.mu.Lock()
+		report := c.lastReport
+		report.DefaultTopics = append([]string(nil), c.reportDefaults...)
+		haveReport := c.haveReport
+		c.mu.Unlock()
+		if haveReport {
+			if c.beforeSessionReport != nil {
+				c.beforeSessionReport()
+			}
+			_ = reg.ReportSession(report)
+		}
 		return
 	}
 

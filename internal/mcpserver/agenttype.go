@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"log/slog"
+	"time"
 
 	"github.com/wangzw/peers/pkg/peers"
 	"github.com/wangzw/peers/pkg/peers/localpb"
@@ -24,8 +25,9 @@ const (
 // typeEnv is what an agent type reads from its environment; the environment is
 // read once, so getenv may answer from a value captured at start.
 type typeEnv struct {
-	getenv  func(string) string
-	workDir string // "" when unknown
+	getenv       func(string) string
+	workDir      string // "" when unknown
+	sessionWatch sessionWatchOptions
 }
 
 // identity is what an agent type reports about one registered agent.
@@ -34,6 +36,32 @@ type identity struct {
 	stableID        string
 	inboxSocketPath string               // claude-code only
 	status          *localpb.AgentStatus // nil: no status reported
+
+	// Claude Code session report fields, read from the session's record.
+	pid           int
+	sessionID     string
+	startedAt     time.Time
+	continuedFrom string
+}
+
+// sessionReportUsable reports whether the identity's session fields are usable
+// for a session report: both the session id and the start time are present.
+func (id identity) sessionReportUsable() bool {
+	return id.sessionID != "" && !id.startedAt.IsZero()
+}
+
+// sessionReport builds the report for this identity.
+func (id identity) sessionReport() peers.SessionReport {
+	continuedFrom := id.continuedFrom
+	if continuedFrom == id.sessionID {
+		continuedFrom = ""
+	}
+	return peers.SessionReport{
+		PID:           id.pid,
+		StartedAt:     id.startedAt,
+		SessionID:     id.sessionID,
+		ContinuedFrom: continuedFrom,
+	}
 }
 
 // deliveryWriter writes one delivery into the agent program.
@@ -69,6 +97,7 @@ type identityEvent struct {
 type identitySource interface {
 	Refresh() // reread before a call that needs the agent identity
 	Stop()
+	ResetScanInterval(time.Duration)
 }
 
 // sessionScope says how many sessions one MCP server process serves.

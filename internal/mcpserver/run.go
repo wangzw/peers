@@ -52,6 +52,9 @@ type Options struct {
 	defaultTopics func(ctx context.Context, dir string) adapter.DefaultTopicsResult
 	topicWait     func(ctx context.Context, d time.Duration) error
 	updateStatus  updateStatusSource
+	// sessionWatch configures the claude-code session watch and its periodic
+	// scan; tests shorten the retry and scan intervals and drive the ticker.
+	sessionWatch sessionWatchOptions
 }
 
 // Run serves the MCP server "peer" until ctx is done or the client closes the
@@ -105,7 +108,7 @@ func Run(ctx context.Context, opts Options) error {
 	if haveDir {
 		workDir = dir
 	}
-	env := typeEnv{getenv: envOnce(getenv), workDir: workDir}
+	env := typeEnv{getenv: envOnce(getenv), workDir: workDir, sessionWatch: opts.sessionWatch.withDefaults()}
 
 	defaultTopics := opts.defaultTopics
 	if defaultTopics == nil {

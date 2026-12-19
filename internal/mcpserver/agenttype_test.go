@@ -3,7 +3,23 @@ package mcpserver
 import (
 	"slices"
 	"testing"
+	"time"
 )
+
+// TestIdentitySessionReportNormalizesContinuedFrom checks that a continued-from
+// id equal to the session id is cleared in the report and a different one is
+// kept.
+func TestIdentitySessionReportNormalizesContinuedFrom(t *testing.T) {
+	started := time.UnixMilli(1)
+	same := identity{pid: 7, sessionID: "S", startedAt: started, continuedFrom: "S"}.sessionReport()
+	if same.SessionID != "S" || same.ContinuedFrom != "" || same.PID != 7 || !same.StartedAt.Equal(started) {
+		t.Fatalf("report with continuedFrom equal to session id = %+v, want session S and no continuedFrom", same)
+	}
+	other := identity{pid: 7, sessionID: "S", startedAt: started, continuedFrom: "earlier"}.sessionReport()
+	if other.SessionID != "S" || other.ContinuedFrom != "earlier" {
+		t.Fatalf("report with a different continuedFrom = %+v, want continuedFrom earlier", other)
+	}
+}
 
 // TestSupportedAgentTypes checks that the values are claude-code, codex and
 // opencode, in that order, and that a caller's change to the returned slice

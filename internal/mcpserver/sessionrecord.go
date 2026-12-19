@@ -13,10 +13,14 @@ import (
 
 // sessionRecord is the part of the session's registry record the adapter uses.
 type sessionRecord struct {
-	Name    string
-	NameErr *envelope.NameError
-	Status  localpb.AgentStatus
-	Parked  bool
+	PID       int
+	Name      string
+	NameErr   *envelope.NameError
+	Status    localpb.AgentStatus
+	Parked    bool
+	SessionID string
+	StartedAt time.Time
+	JobID     string
 }
 
 // sessionEventKind names what happened to the session's registry record.
@@ -25,8 +29,8 @@ type sessionEventKind int
 const (
 	// sessionFound is the first event, after a complete record for the socket appears.
 	sessionFound sessionEventKind = iota
-	// sessionChanged follows a reread whose name, name error, status or parked
-	// mark differs.
+	// sessionChanged follows a reread whose name, name error, status, parked
+	// mark, session id or start time differs.
 	sessionChanged
 	// sessionEnded is the last event; the record is gone or names another socket.
 	sessionEnded
@@ -39,11 +43,51 @@ type sessionEvent struct {
 	Record sessionRecord
 }
 
-// sessionWatchOptions carries the two seams tests shorten: how long a failed
-// inbox.Watch waits before it is retried, and the watch itself.
+// defaultSessionScanInterval is the scan interval used before a completion
+// carries one and when a completion carries none or one that is not positive.
+const defaultSessionScanInterval = 30 * time.Second
+
+// scanTicker is the periodic scan's ticker. It is an interface so a test can
+// drive the scan without a real timer; a *time.Ticker a test builds by hand
+// panics on Reset.
+type scanTicker interface {
+	C() <-chan time.Time
+	Reset(time.Duration)
+	Stop()
+}
+
+// wallTicker adapts *time.Ticker to scanTicker.
+type wallTicker struct {
+	*time.Ticker
+}
+
+func (t wallTicker) C() <-chan time.Time { return t.Ticker.C }
+
+// sessionWatchOptions carries the seams tests shorten or drive: how long a
+// failed inbox.Watch waits before it is retried, the watch itself, the scan
+// interval before the first completion and the ticker's constructor.
 type sessionWatchOptions struct {
 	retryInterval time.Duration
 	install       func(configDir string, onChange func(int)) (stop func(), err error)
+	scanInterval  time.Duration
+	newTicker     func(time.Duration) scanTicker
+}
+
+// withDefaults fills every field left zero with its production value.
+func (o sessionWatchOptions) withDefaults() sessionWatchOptions {
+	if o.retryInterval == 0 {
+		o.retryInterval = time.Second
+	}
+	if o.install == nil {
+		o.install = inbox.Watch
+	}
+	if o.scanInterval <= 0 {
+		o.scanInterval = defaultSessionScanInterval
+	}
+	if o.newTicker == nil {
+		o.newTicker = func(d time.Duration) scanTicker { return wallTicker{time.NewTicker(d)} }
+	}
+	return o
 }
 
 // sessionWatch follows the session's own registry record at socketPath under
@@ -68,6 +112,8 @@ type sessionWatch struct {
 	stopOnce  sync.Once
 	stopCh    chan struct{}
 	done      chan struct{}
+	scanDone  chan struct{}
+	ticker    scanTicker
 	watchMu   sync.Mutex
 	watchStop func()
 	watchErr  string
@@ -79,10 +125,13 @@ func watchSession(configDir, socketPath string, log *slog.Logger, onEvent func(s
 	return newSessionWatch(configDir, socketPath, log, onEvent, sessionWatchOptions{
 		retryInterval: time.Second,
 		install:       inbox.Watch,
+		scanInterval:  defaultSessionScanInterval,
+		newTicker:     func(d time.Duration) scanTicker { return wallTicker{time.NewTicker(d)} },
 	})
 }
 
 func newSessionWatch(configDir, socketPath string, log *slog.Logger, onEvent func(sessionEvent), opts sessionWatchOptions) *sessionWatch {
+	opts = opts.withDefaults()
 	w := &sessionWatch{
 		configDir:  configDir,
 		socketPath: socketPath,
@@ -91,7 +140,10 @@ func newSessionWatch(configDir, socketPath string, log *slog.Logger, onEvent fun
 		opts:       opts,
 		protocols:  make(map[int]bool),
 		stopCh:     make(chan struct{}),
+		scanDone:   make(chan struct{}),
+		ticker:     opts.newTicker(opts.scanInterval),
 	}
+	go w.scanLoop()
 	// Install the watch before the first lookup so a record written between the
 	// lookup and the installation is still reported by the watch.
 	stop, err := opts.install(configDir, w.onRegistryEvent)
@@ -128,6 +180,10 @@ func (w *sessionWatch) Stop() {
 
 		close(w.stopCh)
 
+		if w.ticker != nil {
+			w.ticker.Stop()
+		}
+
 		w.watchMu.Lock()
 		stop := w.watchStop
 		w.watchStop = nil
@@ -136,10 +192,50 @@ func (w *sessionWatch) Stop() {
 			stop()
 		}
 
+		if w.scanDone != nil {
+			<-w.scanDone
+		}
 		if w.done != nil {
 			<-w.done
 		}
 	})
+}
+
+// scanLoop rereads the record on each tick, serialized with the watch's
+// callbacks by w.mu. It stops when the watch stops or the session ends.
+func (w *sessionWatch) scanLoop() {
+	defer close(w.scanDone)
+	for {
+		select {
+		case <-w.stopCh:
+			return
+		case <-w.ticker.C():
+			w.mu.Lock()
+			if w.stopped || w.ended {
+				w.mu.Unlock()
+				return
+			}
+			w.refreshLocked()
+			w.mu.Unlock()
+		}
+	}
+}
+
+// resetScanInterval restarts the periodic scan's timer; a duration that is not
+// positive restarts it at the default of 30 seconds. It does not take w.mu: the
+// controller calls it under its own lock, which watch callbacks take after
+// w.mu, so taking w.mu here would invert the lock order.
+func (w *sessionWatch) resetScanInterval(d time.Duration) {
+	if d <= 0 {
+		d = defaultSessionScanInterval
+	}
+	w.ticker.Reset(d)
+}
+
+// ResetScanInterval is resetScanInterval as the identitySource interface
+// presents it to the registration controller.
+func (w *sessionWatch) ResetScanInterval(d time.Duration) {
+	w.resetScanInterval(d)
 }
 
 func (w *sessionWatch) onRegistryEvent(pid int) {
@@ -263,9 +359,13 @@ func (w *sessionWatch) logProtocolLocked(s inbox.Session) {
 
 func readSessionRecord(s inbox.Session) sessionRecord {
 	record := sessionRecord{
-		Name:   envelope.NormalizeName(s.Name),
-		Status: sessionStatus(s.Status),
-		Parked: s.Parked,
+		PID:       s.PID,
+		Name:      envelope.NormalizeName(s.Name),
+		Status:    sessionStatus(s.Status),
+		Parked:    s.Parked,
+		SessionID: s.SessionID,
+		StartedAt: s.StartedAt,
+		JobID:     s.JobID,
 	}
 	if err := envelope.CheckName(record.Name); err != nil {
 		record.NameErr, _ = err.(*envelope.NameError)
@@ -289,7 +389,8 @@ func sessionStatus(status string) localpb.AgentStatus {
 }
 
 func sameSessionRecord(a, b sessionRecord) bool {
-	if a.Name != b.Name || a.Status != b.Status || a.Parked != b.Parked {
+	if a.Name != b.Name || a.Status != b.Status || a.Parked != b.Parked ||
+		a.SessionID != b.SessionID || !a.StartedAt.Equal(b.StartedAt) {
 		return false
 	}
 	if (a.NameErr == nil) != (b.NameErr == nil) {
