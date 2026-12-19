@@ -16,6 +16,16 @@ const noDefaultTopicMessage = "this agent has no default topic; pass a topic nam
 
 const maxAccountTopics = 128
 
+var (
+	// accountTopicWaitHook, when set by a test, runs just before a session-bound
+	// path waits for accountTopicMu; path names the calling path.
+	accountTopicWaitHook func(path string)
+	// agentCallMuWaitHook, when set by a test, runs just before agentFor (which
+	// every call naming an agent ID reaches) or agentSessionBound waits for
+	// Broker.mu; site names the function that locks it.
+	agentCallMuWaitHook func(site string)
+)
+
 type privateDirectory struct{}
 
 func (privateDirectory) DeclarePublicTopic(string, string) error {
@@ -162,6 +172,9 @@ func (b *Broker) agentSessionBound(a *agent) bool {
 	if a == nil {
 		return false
 	}
+	if hook := agentCallMuWaitHook; hook != nil {
+		hook("agentSessionBound")
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return a.session != nil && b.agents[a.id] == a
@@ -171,6 +184,9 @@ func (b *Broker) agentSessionBound(a *agent) bool {
 // accountTopicMu and Broker.mu, recording a public join and queuing the new
 // value before both locks are released.
 func (b *Broker) joinSessionBoundTopic(a *agent, name string, isPublic bool, description string, declared bool) (*localpb.JoinTopicResponse, error) {
+	if hook := accountTopicWaitHook; hook != nil {
+		hook("join")
+	}
 	b.accountTopicMu.Lock()
 	b.mu.Lock()
 	if b.agents[a.id] != a || a.session == nil {
@@ -266,6 +282,9 @@ func (b *Broker) LeaveTopic(ctx context.Context, req *localpb.LeaveTopicRequest)
 // accountTopicMu and Broker.mu, updating PublicTopics and queuing the new value
 // before both locks are released.
 func (b *Broker) leaveSessionBoundTopic(a *agent, name string) (*localpb.LeaveTopicResponse, error) {
+	if hook := accountTopicWaitHook; hook != nil {
+		hook("leave")
+	}
 	b.accountTopicMu.Lock()
 	b.mu.Lock()
 	wasMember := false

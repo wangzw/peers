@@ -110,14 +110,6 @@ func runSessionKeyChange(t *testing.T, tb *testBroker, a *agent, in sessionKeyIn
 	return w
 }
 
-func sessionTopicNames(topics []sessionTopic) []string {
-	names := make([]string, 0, len(topics))
-	for _, t := range topics {
-		names = append(names, t.name)
-	}
-	return names
-}
-
 func sessionValueTopics(v *localpb.SessionValue) map[string]*localpb.SessionTopic {
 	out := make(map[string]*localpb.SessionTopic, len(v.GetTopics()))
 	for _, t := range v.GetTopics() {
@@ -737,24 +729,24 @@ func TestSessionKeyChangeTakesNoToken(t *testing.T) {
 func TestSessionKeyChangeLiveSourceTopics(t *testing.T) {
 	tb := newTestBroker(t)
 	makePublicBroker(t, tb)
-	source := registerSessionTestAdapter(t, tb, "source")
-	target := registerSessionTestAdapter(t, tb, "target")
-	base := tb.clock.Now()
-
-	installLiveSession(t, tb, source, testSessionKey(10, 100, "shared"), []sessionTopic{
-		{name: "t1"},
-	}, base.Add(-2*time.Hour))
+	source, _ := registerSessionAgent(t, tb, nil, "source", "live-source", testSessionReport(10, 100, "shared"))
+	sessionJoinTopic(t, tb, nil, source, "t1")
+	tb.dir.ResetCalls()
+	sessionJoinPublicTopic(t, tb, nil, source, "t2", "shared desc")
 
 	tb.b.mu.Lock()
-	if err := tb.topics.Join(source.id, "t2"); err != nil {
-		tb.b.mu.Unlock()
-		t.Fatalf("Join source t2: %v", err)
-	}
-	source.public["t2"] = "shared desc"
+	sourceAgent := tb.b.agents[source.id]
+	sourceEntry := sourceAgent.session
+	sourceUpdated := sourceEntry.updatedAt
+	sourceStored := append([]sessionTopic(nil), sourceEntry.topics...)
 	tb.b.mu.Unlock()
-	tb.dir.ResetCalls()
+	if len(sourceStored) != 0 {
+		t.Fatalf("source stored topics = %+v, want the stale empty creation snapshot", sourceStored)
+	}
 
-	runSessionKeyChange(t, tb, target, sessionKeyInputs{key: testSessionKey(20, 200, "shared")}, base)
+	target := registerSessionTestAdapter(t, tb, "target")
+	tb.dir.ResetCalls()
+	runSessionKeyChange(t, tb, target, sessionKeyInputs{key: testSessionKey(20, 200, "shared")}, tb.clock.Now())
 
 	assertMembership(t, tb, target, "t1", "t2")
 	if got := target.public["t2"]; got != "shared desc" {
@@ -771,17 +763,386 @@ func TestSessionKeyChangeLiveSourceTopics(t *testing.T) {
 	if t2 := topics["t2"]; t2 == nil || !t2.GetIsPublic() || t2.GetDescription() != "shared desc" {
 		t.Fatalf("value topic t2 = %+v, want public with shared desc", t2)
 	}
-	if got := value.GetUpdatedAtMs(); got != base.Add(-2*time.Hour).UnixMilli() {
-		t.Fatalf("updated_at_ms = %d, want source updatedAt %d", got, base.Add(-2*time.Hour).UnixMilli())
+	if got := value.GetUpdatedAtMs(); got != sourceUpdated.UnixMilli() {
+		t.Fatalf("updated_at_ms = %d, want source updatedAt %d", got, sourceUpdated.UnixMilli())
 	}
 	if declares := directoryCallsOf(tb.dir, "declare"); len(declares) != 1 || declares[0].Name != "t2" || declares[0].Description != "shared desc" {
 		t.Fatalf("declare calls = %+v, want one for t2 with shared desc", declares)
 	}
-	// The source entry's stored topics were not changed by the copy.
+	// The source entry's stale stored topics were not changed by the copy.
 	tb.b.mu.Lock()
-	sourceTopics := append([]sessionTopic(nil), source.session.topics...)
+	sourceTopics := append([]sessionTopic(nil), tb.b.agents[source.id].session.topics...)
 	tb.b.mu.Unlock()
-	if len(sourceTopics) != 1 || sourceTopics[0].name != "t1" {
-		t.Fatalf("source stored topics = %+v, want unchanged [t1]", sourceTopics)
+	if len(sourceTopics) != 0 {
+		t.Fatalf("source stored topics after the copy = %+v, want unchanged empty snapshot", sourceTopics)
 	}
+}
+
+// TestSessionKeyChangeSerializesTopicCalls checks that a session-bound agent's
+// JoinTopic and LeaveTopic land wholly before or after a key change's leaves
+// and joins, never between them.
+func TestSessionKeyChangeSerializesTopicCalls(t *testing.T) {
+	t.Run("key change does not yield between its leaves and joins", func(t *testing.T) {
+		tb := newTestBroker(t)
+		_, a := startSessionTestStream(t, tb, "worker")
+		now := tb.clock.Now()
+		installLiveSession(t, tb, a, testSessionKey(10, 100, "old"), []sessionTopic{
+			{name: "t1"}, {name: "t2"},
+		}, now.Add(-time.Hour))
+		addEndedSessionSource(t, tb, a.caller.UID, testSessionKey(20, 200, "target"), []sessionTopic{
+			{name: "t2"}, {name: "t3"},
+		}, now.Add(-time.Hour), now.Add(-time.Minute))
+		in := sessionKeyInputs{key: testSessionKey(10, 100, "new"), continuedFrom: "target"}
+		tb.topics.ResetCalls()
+
+		entered := make(chan string, 1)
+		releaseCh := make(chan struct{})
+		var releaseOnce sync.Once
+		release := func() { releaseOnce.Do(func() { close(releaseCh) }) }
+		defer release()
+		var blockOnce sync.Once
+		tb.topics.setJoinLeaveHooks(nil, func(id AgentID, name string) {
+			if id != a.id {
+				return
+			}
+			blockOnce.Do(func() {
+				entered <- "leave:" + name
+				<-releaseCh
+			})
+		})
+
+		changeDone := make(chan struct{})
+		go func() {
+			defer close(changeDone)
+			tb.b.accountTopicMu.Lock()
+			tb.b.mu.Lock()
+			w := tb.b.changeSessionKeyLocked(a, in, now)
+			tb.b.mu.Unlock()
+			tb.b.finishSessionKeyChange(a, w)
+			tb.b.accountTopicMu.Unlock()
+		}()
+		select {
+		case got := <-entered:
+			if got != "leave:t1" {
+				release()
+				<-changeDone
+				t.Fatalf("key change blocked on %q, want leave:t1", got)
+			}
+		case <-time.After(eventTimeout):
+			release()
+			<-changeDone
+			t.Fatal("key change did not reach its first leave")
+		}
+
+		enteredMu := make(chan string, 2)
+		agentCallMuWaitHook = func(site string) { enteredMu <- site }
+		t.Cleanup(func() { agentCallMuWaitHook = nil })
+		ctx := topicCallContext(t)
+		joinErr := make(chan error, 1)
+		leaveErr := make(chan error, 1)
+		go func() {
+			_, err := tb.client.JoinTopic(ctx, &localpb.JoinTopicRequest{AgentId: string(a.id), Name: "t4"})
+			joinErr <- err
+		}()
+		go func() {
+			_, err := tb.client.LeaveTopic(ctx, &localpb.LeaveTopicRequest{AgentId: string(a.id), Name: "t2"})
+			leaveErr <- err
+		}()
+		for i := 0; i < 2; i++ {
+			select {
+			case <-enteredMu:
+			case <-time.After(eventTimeout):
+				release()
+				<-changeDone
+				t.Fatal("a topic call did not reach agentFor")
+			}
+		}
+		agentCallMuWaitHook = nil
+		calls := tb.topics.JoinLeaveCalls()
+		if len(calls) != 1 || calls[0].Method != "leave" || calls[0].Name != "t1" {
+			release()
+			<-changeDone
+			t.Fatalf("topic calls while the key change was blocked = %+v, want only leave t1", calls)
+		}
+
+		release()
+		select {
+		case <-changeDone:
+		case <-time.After(eventTimeout):
+			t.Fatal("the key change did not finish")
+		}
+		for name, ch := range map[string]chan error{"JoinTopic": joinErr, "LeaveTopic": leaveErr} {
+			select {
+			case err := <-ch:
+				if err != nil {
+					t.Fatalf("%s: %v", name, err)
+				}
+			case <-time.After(eventTimeout):
+				t.Fatalf("%s did not finish", name)
+			}
+		}
+		finalCalls := tb.topics.JoinLeaveCalls()
+		if len(finalCalls) != 4 {
+			t.Fatalf("topic calls = %+v, want the key change's two calls then the two RPC calls", finalCalls)
+		}
+		if finalCalls[0].Method != "leave" || finalCalls[0].Name != "t1" ||
+			finalCalls[1].Method != "join" || finalCalls[1].Name != "t3" {
+			t.Fatalf("first two topic calls = %+v, want the key change's leave t1 then join t3", finalCalls[:2])
+		}
+		rest := make(map[string]bool)
+		for _, c := range finalCalls[2:] {
+			rest[c.Method+":"+c.Name] = true
+		}
+		if len(rest) != 2 || !rest["join:t4"] || !rest["leave:t2"] {
+			t.Fatalf("topic calls after the key change = %+v, want join t4 and leave t2", finalCalls[2:])
+		}
+	})
+
+	t.Run("topic call holds accountTopicMu before a key change", func(t *testing.T) {
+		tb := newTestBroker(t)
+		_, a := startSessionTestStream(t, tb, "worker")
+		now := tb.clock.Now()
+		installLiveSession(t, tb, a, testSessionKey(10, 100, "old"), []sessionTopic{
+			{name: "t1"}, {name: "t2"},
+		}, now.Add(-time.Hour))
+		addEndedSessionSource(t, tb, a.caller.UID, testSessionKey(20, 200, "target"), []sessionTopic{
+			{name: "t2"}, {name: "t3"},
+		}, now.Add(-time.Hour), now.Add(-time.Minute))
+		in := sessionKeyInputs{key: testSessionKey(10, 100, "new"), continuedFrom: "target"}
+		tb.topics.ResetCalls()
+
+		entered := make(chan string, 1)
+		releaseCh := make(chan struct{})
+		var releaseOnce sync.Once
+		release := func() { releaseOnce.Do(func() { close(releaseCh) }) }
+		defer release()
+		var blockOnce sync.Once
+		tb.topics.setJoinLeaveHooks(func(id AgentID, name string) {
+			if id != a.id || name != "t4" {
+				return
+			}
+			blockOnce.Do(func() {
+				entered <- "join:" + name
+				<-releaseCh
+			})
+		}, nil)
+
+		ctx := topicCallContext(t)
+		joinErr := make(chan error, 1)
+		go func() {
+			_, err := tb.client.JoinTopic(ctx, &localpb.JoinTopicRequest{AgentId: string(a.id), Name: "t4"})
+			joinErr <- err
+		}()
+		select {
+		case got := <-entered:
+			if got != "join:t4" {
+				release()
+				t.Fatalf("JoinTopic blocked on %q, want join:t4", got)
+			}
+		case <-time.After(eventTimeout):
+			release()
+			t.Fatal("JoinTopic did not reach its join")
+		}
+
+		changeWaiting := make(chan struct{})
+		changeDone := make(chan struct{})
+		go func() {
+			defer close(changeDone)
+			close(changeWaiting)
+			tb.b.accountTopicMu.Lock()
+			tb.b.mu.Lock()
+			w := tb.b.changeSessionKeyLocked(a, in, now)
+			tb.b.mu.Unlock()
+			tb.b.finishSessionKeyChange(a, w)
+			tb.b.accountTopicMu.Unlock()
+		}()
+		select {
+		case <-changeWaiting:
+		case <-time.After(eventTimeout):
+			release()
+			t.Fatal("the key change did not start")
+		}
+		calls := tb.topics.JoinLeaveCalls()
+		if len(calls) != 1 || calls[0].Method != "join" || calls[0].Name != "t4" {
+			release()
+			<-changeDone
+			t.Fatalf("topic calls while JoinTopic was blocked = %+v, want only join t4", calls)
+		}
+
+		release()
+		select {
+		case err := <-joinErr:
+			if err != nil {
+				t.Fatalf("JoinTopic: %v", err)
+			}
+		case <-time.After(eventTimeout):
+			t.Fatal("JoinTopic did not finish")
+		}
+		select {
+		case <-changeDone:
+		case <-time.After(eventTimeout):
+			t.Fatal("the key change did not finish")
+		}
+		want := []topicCall{
+			{Method: "join", Agent: a.id, Name: "t4"},
+			{Method: "leave", Agent: a.id, Name: "t1"},
+			{Method: "leave", Agent: a.id, Name: "t4"},
+			{Method: "join", Agent: a.id, Name: "t3"},
+		}
+		got := tb.topics.JoinLeaveCalls()
+		if len(got) != len(want) {
+			t.Fatalf("topic calls = %+v, want %+v", got, want)
+		}
+		for i := range want {
+			if got[i].Method != want[i].Method || got[i].Name != want[i].Name {
+				t.Fatalf("topic call %d = %+v, want %+v", i, got[i], want[i])
+			}
+		}
+	})
+
+	t.Run("key change directory call holds accountTopicMu", func(t *testing.T) {
+		tb := newTestBroker(t)
+		makePublicBroker(t, tb)
+		_, a := startSessionTestStream(t, tb, "worker")
+		now := tb.clock.Now()
+		installLiveSession(t, tb, a, testSessionKey(10, 100, "old"), []sessionTopic{
+			{name: "tkeep"},
+		}, now.Add(-time.Hour))
+		addEndedSessionSource(t, tb, a.caller.UID, testSessionKey(20, 200, "target"), []sessionTopic{
+			{name: "tkeep"},
+			{name: "kept", public: true, description: "kept desc"},
+		}, now.Add(-time.Hour), now.Add(-time.Minute))
+		in := sessionKeyInputs{key: testSessionKey(10, 100, "new"), continuedFrom: "target"}
+		tb.topics.ResetCalls()
+		tb.dir.ResetCalls()
+
+		declaring := make(chan struct{}, 1)
+		releaseCh := make(chan struct{})
+		var releaseOnce sync.Once
+		release := func() { releaseOnce.Do(func() { close(releaseCh) }) }
+		defer release()
+		tb.dir.setDeclareRetireHooks(func(name, _ string) error {
+			if name == "kept" {
+				select {
+				case declaring <- struct{}{}:
+				default:
+				}
+				<-releaseCh
+			}
+			return nil
+		}, nil)
+
+		changeDone := make(chan struct{})
+		go func() {
+			defer close(changeDone)
+			tb.b.accountTopicMu.Lock()
+			tb.b.mu.Lock()
+			w := tb.b.changeSessionKeyLocked(a, in, now)
+			tb.b.mu.Unlock()
+			tb.b.finishSessionKeyChange(a, w)
+			tb.b.accountTopicMu.Unlock()
+		}()
+		stopChange := func() {
+			release()
+			select {
+			case <-changeDone:
+			case <-time.After(eventTimeout):
+			}
+		}
+		select {
+		case <-declaring:
+		case <-time.After(eventTimeout):
+			stopChange()
+			t.Fatal("the key change did not reach its directory declaration")
+		}
+
+		waitCh := make(chan string, 2)
+		accountTopicWaitHook = func(path string) {
+			if path == "join" || path == "leave" {
+				waitCh <- path
+			}
+		}
+		t.Cleanup(func() { accountTopicWaitHook = nil })
+
+		tb.clock.Advance(time.Second)
+		ctx := topicCallContext(t)
+		joinDone := make(chan error, 1)
+		go func() {
+			_, err := tb.client.JoinTopic(ctx, &localpb.JoinTopicRequest{
+				AgentId: string(a.id), Name: "joinpub", IsPublic: true, Description: "jd",
+			})
+			joinDone <- err
+		}()
+		leaveDone := make(chan error, 1)
+		go func() {
+			_, err := tb.client.LeaveTopic(ctx, &localpb.LeaveTopicRequest{AgentId: string(a.id), Name: "tkeep"})
+			leaveDone <- err
+		}()
+		waited := map[string]bool{}
+		for i := 0; i < 2; i++ {
+			select {
+			case path := <-waitCh:
+				waited[path] = true
+			case <-time.After(eventTimeout):
+				stopChange()
+				t.Fatal("a session topic call did not reach accountTopicMu")
+			}
+		}
+		accountTopicWaitHook = nil
+		if !waited["join"] || !waited["leave"] {
+			stopChange()
+			t.Fatalf("topic calls waiting on accountTopicMu = %v, want join and leave", waited)
+		}
+		select {
+		case err := <-joinDone:
+			stopChange()
+			t.Fatalf("JoinTopic finished while the key change held accountTopicMu: %v", err)
+		case err := <-leaveDone:
+			stopChange()
+			t.Fatalf("LeaveTopic finished while the key change held accountTopicMu: %v", err)
+		case <-time.After(100 * time.Millisecond):
+		}
+
+		if calls := tb.topics.JoinLeaveCalls(); len(calls) != 1 || calls[0].Method != "join" || calls[0].Name != "kept" {
+			stopChange()
+			t.Fatalf("topic calls while the key change's directory call was blocked = %+v, want only join kept", calls)
+		}
+		tb.b.mu.Lock()
+		pub := make(map[string]string, len(a.public))
+		for name, desc := range a.public {
+			pub[name] = desc
+		}
+		tb.b.mu.Unlock()
+		if len(pub) != 1 || pub["kept"] != "kept desc" {
+			stopChange()
+			t.Fatalf("PublicTopics while the key change's directory call was blocked = %v, want only kept", pub)
+		}
+
+		release()
+		select {
+		case <-changeDone:
+		case <-time.After(eventTimeout):
+			t.Fatal("the key change did not finish")
+		}
+		for name, ch := range map[string]chan error{"JoinTopic": joinDone, "LeaveTopic": leaveDone} {
+			select {
+			case err := <-ch:
+				if err != nil {
+					t.Fatalf("%s: %v", name, err)
+				}
+			case <-time.After(eventTimeout):
+				t.Fatalf("%s did not finish", name)
+			}
+		}
+		assertMembership(t, tb, a, "joinpub", "kept")
+		tb.b.mu.Lock()
+		finalPub := make(map[string]string, len(a.public))
+		for name, desc := range a.public {
+			finalPub[name] = desc
+		}
+		tb.b.mu.Unlock()
+		if len(finalPub) != 2 || finalPub["kept"] != "kept desc" || finalPub["joinpub"] != "jd" {
+			t.Fatalf("final PublicTopics = %v, want kept=kept desc and joinpub=jd", finalPub)
+		}
+	})
 }

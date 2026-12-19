@@ -189,6 +189,9 @@ func (b *Broker) agentFor(ctx context.Context, id string) (*agent, error) {
 	if !ok {
 		return nil, Errorf(localpb.ErrorCode_ERROR_CODE_INTERNAL, "no caller identified on this connection")
 	}
+	if hook := agentCallMuWaitHook; hook != nil {
+		hook("agentFor")
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	a, ok := b.agents[AgentID(id)]
