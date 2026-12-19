@@ -34,6 +34,7 @@ func TestRegistrationStreamDescriptor(t *testing.T) {
 					{"name_report", 2, protoreflect.MessageKind, "internal.broker.localpb.NameReport", "event", false},
 					{"status_report", 3, protoreflect.MessageKind, "internal.broker.localpb.StatusReport", "event", false},
 					{"delivery_report", 4, protoreflect.MessageKind, "internal.broker.localpb.DeliveryReport", "event", false},
+					{"session_report", 5, protoreflect.MessageKind, "internal.broker.localpb.SessionReport", "event", false},
 				},
 			},
 			{
@@ -43,6 +44,7 @@ func TestRegistrationStreamDescriptor(t *testing.T) {
 					{"stable_id", 2, protoreflect.StringKind, "", "", false},
 					{"inbox_socket_path", 3, protoreflect.StringKind, "", "", false},
 					{"status", 4, protoreflect.EnumKind, "internal.broker.localpb.AgentStatus", "", true},
+					{"session", 5, protoreflect.MessageKind, "internal.broker.localpb.SessionReport", "", false},
 				},
 			},
 			{
@@ -72,6 +74,7 @@ func TestRegistrationStreamDescriptor(t *testing.T) {
 					{"not_registered", 2, protoreflect.MessageKind, "internal.broker.localpb.RegistrationProblem", "event", false},
 					{"agent_changed", 3, protoreflect.MessageKind, "internal.broker.localpb.AgentChangedEvent", "event", false},
 					{"delivery", 4, protoreflect.MessageKind, "internal.broker.localpb.Delivery", "event", false},
+					{"session_value", 5, protoreflect.MessageKind, "internal.broker.localpb.SessionValue", "event", false},
 				},
 			},
 			{
@@ -216,6 +219,129 @@ func TestRegistrationStreamDescriptor(t *testing.T) {
 		}
 		if got, want := Local_RegisterAgent_FullMethodName, "/internal.broker.localpb.Local/RegisterAgent"; got != want {
 			t.Errorf("full method name = %q, want %q", got, want)
+		}
+	})
+}
+
+// TestSessionDescriptor pins the session contract of the local interface: the
+// SessionReport, SessionValue and SessionTopic messages with their field
+// numbers, kinds, message types and repeated fields, the
+// RegistrationComplete.session_scan_interval field, and that ProtocolVersion
+// stays 1.
+func TestSessionDescriptor(t *testing.T) {
+	file := File_pkg_peers_localpb_local_proto
+
+	type field struct {
+		name     protoreflect.Name
+		number   protoreflect.FieldNumber
+		kind     protoreflect.Kind
+		typeName protoreflect.FullName // message type; empty for scalars
+		list     bool                  // repeated
+	}
+	messages := []struct {
+		message protoreflect.FullName
+		fields  []field
+	}{
+		{
+			"internal.broker.localpb.SessionReport",
+			[]field{
+				{"pid", 1, protoreflect.Uint32Kind, "", false},
+				{"started_at_ms", 2, protoreflect.Int64Kind, "", false},
+				{"session_id", 3, protoreflect.StringKind, "", false},
+				{"continued_from", 4, protoreflect.StringKind, "", false},
+				{"default_topics", 5, protoreflect.StringKind, "", true},
+				{"memory", 6, protoreflect.MessageKind, "internal.broker.localpb.SessionValue", false},
+			},
+		},
+		{
+			"internal.broker.localpb.SessionValue",
+			[]field{
+				{"session_id", 1, protoreflect.StringKind, "", false},
+				{"name", 2, protoreflect.StringKind, "", false},
+				{"topics", 3, protoreflect.MessageKind, "internal.broker.localpb.SessionTopic", true},
+				{"updated_at_ms", 4, protoreflect.Int64Kind, "", false},
+			},
+		},
+		{
+			"internal.broker.localpb.SessionTopic",
+			[]field{
+				{"name", 1, protoreflect.StringKind, "", false},
+				{"is_public", 2, protoreflect.BoolKind, "", false},
+				{"description", 3, protoreflect.StringKind, "", false},
+			},
+		},
+	}
+
+	for _, tc := range messages {
+		t.Run(string(tc.message.Name()), func(t *testing.T) {
+			md := file.Messages().ByName(tc.message.Name())
+			if md == nil {
+				t.Fatalf("message %s not found", tc.message)
+			}
+			fields := md.Fields()
+			if got, want := fields.Len(), len(tc.fields); got != want {
+				t.Fatalf("field count = %d, want %d", got, want)
+			}
+			for _, want := range tc.fields {
+				fd := fields.ByName(want.name)
+				if fd == nil {
+					t.Errorf("field %s not found", want.name)
+					continue
+				}
+				if got := fd.Number(); got != want.number {
+					t.Errorf("%s number = %d, want %d", want.name, got, want.number)
+				}
+				if got := fd.Kind(); got != want.kind {
+					t.Errorf("%s kind = %s, want %s", want.name, got, want.kind)
+				}
+				if got := fd.IsList(); got != want.list {
+					t.Errorf("%s IsList = %v, want %v", want.name, got, want.list)
+				}
+				if want.kind == protoreflect.MessageKind {
+					if got := fd.Message().FullName(); got != want.typeName {
+						t.Errorf("%s message type = %s, want %s", want.name, got, want.typeName)
+					}
+				}
+				if oneof := fd.ContainingOneof(); oneof != nil {
+					t.Errorf("%s belongs to oneof %s, want none", want.name, oneof.Name())
+				}
+			}
+		})
+	}
+
+	t.Run("registration_complete_interval", func(t *testing.T) {
+		md := file.Messages().ByName("RegistrationComplete")
+		if md == nil {
+			t.Fatal("message RegistrationComplete not found")
+		}
+		fields := md.Fields()
+		if fd := fields.ByNumber(6); fd == nil {
+			t.Fatalf("RegistrationComplete field 6 not found among %d fields", fields.Len())
+		}
+		fd := fields.ByName("session_scan_interval")
+		if fd == nil {
+			t.Fatal("RegistrationComplete.session_scan_interval not found")
+		}
+		if got, want := fd.Number(), protoreflect.FieldNumber(6); got != want {
+			t.Errorf("session_scan_interval number = %d, want %d", got, want)
+		}
+		if got, want := fd.Kind(), protoreflect.MessageKind; got != want {
+			t.Errorf("session_scan_interval kind = %s, want %s", got, want)
+		}
+		if got, want := fd.Message().FullName(), protoreflect.FullName("google.protobuf.Duration"); got != want {
+			t.Errorf("session_scan_interval message type = %s, want %s", got, want)
+		}
+		if fd.IsList() || fd.IsMap() {
+			t.Error("session_scan_interval should not be repeated or a map")
+		}
+		if oneof := fd.ContainingOneof(); oneof != nil {
+			t.Errorf("session_scan_interval belongs to oneof %s, want none", oneof.Name())
+		}
+	})
+
+	t.Run("protocol_version", func(t *testing.T) {
+		if ProtocolVersion != 1 {
+			t.Fatalf("ProtocolVersion = %d, want 1", ProtocolVersion)
 		}
 	})
 }

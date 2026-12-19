@@ -312,28 +312,32 @@ class RegisterResponse(_message.Message):
     def __init__(self, registration_complete: _Optional[_Union[RegistrationComplete, _Mapping]] = ..., not_registered: _Optional[_Union[RegistrationProblem, _Mapping]] = ..., agent_changed: _Optional[_Union[AgentChangedEvent, _Mapping]] = ...) -> None: ...
 
 class AgentUp(_message.Message):
-    __slots__ = ("registration", "name_report", "status_report", "delivery_report")
+    __slots__ = ("registration", "name_report", "status_report", "delivery_report", "session_report")
     REGISTRATION_FIELD_NUMBER: _ClassVar[int]
     NAME_REPORT_FIELD_NUMBER: _ClassVar[int]
     STATUS_REPORT_FIELD_NUMBER: _ClassVar[int]
     DELIVERY_REPORT_FIELD_NUMBER: _ClassVar[int]
+    SESSION_REPORT_FIELD_NUMBER: _ClassVar[int]
     registration: Registration
     name_report: NameReport
     status_report: StatusReport
     delivery_report: DeliveryReport
-    def __init__(self, registration: _Optional[_Union[Registration, _Mapping]] = ..., name_report: _Optional[_Union[NameReport, _Mapping]] = ..., status_report: _Optional[_Union[StatusReport, _Mapping]] = ..., delivery_report: _Optional[_Union[DeliveryReport, _Mapping]] = ...) -> None: ...
+    session_report: SessionReport
+    def __init__(self, registration: _Optional[_Union[Registration, _Mapping]] = ..., name_report: _Optional[_Union[NameReport, _Mapping]] = ..., status_report: _Optional[_Union[StatusReport, _Mapping]] = ..., delivery_report: _Optional[_Union[DeliveryReport, _Mapping]] = ..., session_report: _Optional[_Union[SessionReport, _Mapping]] = ...) -> None: ...
 
 class Registration(_message.Message):
-    __slots__ = ("name", "stable_id", "inbox_socket_path", "status")
+    __slots__ = ("name", "stable_id", "inbox_socket_path", "status", "session")
     NAME_FIELD_NUMBER: _ClassVar[int]
     STABLE_ID_FIELD_NUMBER: _ClassVar[int]
     INBOX_SOCKET_PATH_FIELD_NUMBER: _ClassVar[int]
     STATUS_FIELD_NUMBER: _ClassVar[int]
+    SESSION_FIELD_NUMBER: _ClassVar[int]
     name: str
     stable_id: str
     inbox_socket_path: str
     status: AgentStatus
-    def __init__(self, name: _Optional[str] = ..., stable_id: _Optional[str] = ..., inbox_socket_path: _Optional[str] = ..., status: _Optional[_Union[AgentStatus, str]] = ...) -> None: ...
+    session: SessionReport
+    def __init__(self, name: _Optional[str] = ..., stable_id: _Optional[str] = ..., inbox_socket_path: _Optional[str] = ..., status: _Optional[_Union[AgentStatus, str]] = ..., session: _Optional[_Union[SessionReport, _Mapping]] = ...) -> None: ...
 
 class NameReport(_message.Message):
     __slots__ = ("name",)
@@ -358,16 +362,18 @@ class DeliveryReport(_message.Message):
     def __init__(self, delivery_id: _Optional[int] = ..., outcome: _Optional[_Union[DeliveryOutcome, str]] = ..., detail: _Optional[str] = ...) -> None: ...
 
 class AgentDown(_message.Message):
-    __slots__ = ("registration_complete", "not_registered", "agent_changed", "delivery")
+    __slots__ = ("registration_complete", "not_registered", "agent_changed", "delivery", "session_value")
     REGISTRATION_COMPLETE_FIELD_NUMBER: _ClassVar[int]
     NOT_REGISTERED_FIELD_NUMBER: _ClassVar[int]
     AGENT_CHANGED_FIELD_NUMBER: _ClassVar[int]
     DELIVERY_FIELD_NUMBER: _ClassVar[int]
+    SESSION_VALUE_FIELD_NUMBER: _ClassVar[int]
     registration_complete: RegistrationComplete
     not_registered: RegistrationProblem
     agent_changed: AgentChangedEvent
     delivery: Delivery
-    def __init__(self, registration_complete: _Optional[_Union[RegistrationComplete, _Mapping]] = ..., not_registered: _Optional[_Union[RegistrationProblem, _Mapping]] = ..., agent_changed: _Optional[_Union[AgentChangedEvent, _Mapping]] = ..., delivery: _Optional[_Union[Delivery, _Mapping]] = ...) -> None: ...
+    session_value: SessionValue
+    def __init__(self, registration_complete: _Optional[_Union[RegistrationComplete, _Mapping]] = ..., not_registered: _Optional[_Union[RegistrationProblem, _Mapping]] = ..., agent_changed: _Optional[_Union[AgentChangedEvent, _Mapping]] = ..., delivery: _Optional[_Union[Delivery, _Mapping]] = ..., session_value: _Optional[_Union[SessionValue, _Mapping]] = ...) -> None: ...
 
 class Delivery(_message.Message):
     __slots__ = ("delivery_id", "message_id", "sender", "text", "time_limit_ms", "file", "sender_unique_address", "sender_allowed")
@@ -390,18 +396,58 @@ class Delivery(_message.Message):
     def __init__(self, delivery_id: _Optional[int] = ..., message_id: _Optional[str] = ..., sender: _Optional[str] = ..., text: _Optional[str] = ..., time_limit_ms: _Optional[int] = ..., file: _Optional[_Union[FileMessage, _Mapping]] = ..., sender_unique_address: _Optional[str] = ..., sender_allowed: _Optional[bool] = ...) -> None: ...
 
 class RegistrationComplete(_message.Message):
-    __slots__ = ("agent_id", "agent_address", "auto_join", "agent_unique_address", "agent_sender_field")
+    __slots__ = ("agent_id", "agent_address", "auto_join", "agent_unique_address", "agent_sender_field", "session_scan_interval")
     AGENT_ID_FIELD_NUMBER: _ClassVar[int]
     AGENT_ADDRESS_FIELD_NUMBER: _ClassVar[int]
     AUTO_JOIN_FIELD_NUMBER: _ClassVar[int]
     AGENT_UNIQUE_ADDRESS_FIELD_NUMBER: _ClassVar[int]
     AGENT_SENDER_FIELD_FIELD_NUMBER: _ClassVar[int]
+    SESSION_SCAN_INTERVAL_FIELD_NUMBER: _ClassVar[int]
     agent_id: str
     agent_address: str
     auto_join: bool
     agent_unique_address: str
     agent_sender_field: str
-    def __init__(self, agent_id: _Optional[str] = ..., agent_address: _Optional[str] = ..., auto_join: _Optional[bool] = ..., agent_unique_address: _Optional[str] = ..., agent_sender_field: _Optional[str] = ...) -> None: ...
+    session_scan_interval: _duration_pb2.Duration
+    def __init__(self, agent_id: _Optional[str] = ..., agent_address: _Optional[str] = ..., auto_join: _Optional[bool] = ..., agent_unique_address: _Optional[str] = ..., agent_sender_field: _Optional[str] = ..., session_scan_interval: _Optional[_Union[datetime.timedelta, _duration_pb2.Duration, _Mapping]] = ...) -> None: ...
+
+class SessionReport(_message.Message):
+    __slots__ = ("pid", "started_at_ms", "session_id", "continued_from", "default_topics", "memory")
+    PID_FIELD_NUMBER: _ClassVar[int]
+    STARTED_AT_MS_FIELD_NUMBER: _ClassVar[int]
+    SESSION_ID_FIELD_NUMBER: _ClassVar[int]
+    CONTINUED_FROM_FIELD_NUMBER: _ClassVar[int]
+    DEFAULT_TOPICS_FIELD_NUMBER: _ClassVar[int]
+    MEMORY_FIELD_NUMBER: _ClassVar[int]
+    pid: int
+    started_at_ms: int
+    session_id: str
+    continued_from: str
+    default_topics: _containers.RepeatedScalarFieldContainer[str]
+    memory: SessionValue
+    def __init__(self, pid: _Optional[int] = ..., started_at_ms: _Optional[int] = ..., session_id: _Optional[str] = ..., continued_from: _Optional[str] = ..., default_topics: _Optional[_Iterable[str]] = ..., memory: _Optional[_Union[SessionValue, _Mapping]] = ...) -> None: ...
+
+class SessionValue(_message.Message):
+    __slots__ = ("session_id", "name", "topics", "updated_at_ms")
+    SESSION_ID_FIELD_NUMBER: _ClassVar[int]
+    NAME_FIELD_NUMBER: _ClassVar[int]
+    TOPICS_FIELD_NUMBER: _ClassVar[int]
+    UPDATED_AT_MS_FIELD_NUMBER: _ClassVar[int]
+    session_id: str
+    name: str
+    topics: _containers.RepeatedCompositeFieldContainer[SessionTopic]
+    updated_at_ms: int
+    def __init__(self, session_id: _Optional[str] = ..., name: _Optional[str] = ..., topics: _Optional[_Iterable[_Union[SessionTopic, _Mapping]]] = ..., updated_at_ms: _Optional[int] = ...) -> None: ...
+
+class SessionTopic(_message.Message):
+    __slots__ = ("name", "is_public", "description")
+    NAME_FIELD_NUMBER: _ClassVar[int]
+    IS_PUBLIC_FIELD_NUMBER: _ClassVar[int]
+    DESCRIPTION_FIELD_NUMBER: _ClassVar[int]
+    name: str
+    is_public: bool
+    description: str
+    def __init__(self, name: _Optional[str] = ..., is_public: _Optional[bool] = ..., description: _Optional[str] = ...) -> None: ...
 
 class RegistrationProblem(_message.Message):
     __slots__ = ("reason", "detail")

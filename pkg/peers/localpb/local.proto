@@ -79,6 +79,10 @@ message AgentUp {
     NameReport name_report = 2;         // after registration_complete
     StatusReport status_report = 3;     // after registration_complete
     DeliveryReport delivery_report = 4; // once per delivery
+    // session_report is sent only after registration_complete, only on a
+    // registration whose Registration carried a report, whenever session_id or
+    // continued_from differs from what the stream last carried.
+    SessionReport session_report = 5;
   }
 }
 
@@ -90,6 +94,8 @@ message Registration {
   string inbox_socket_path = 3;
   // status is absent when the adapter reports no status.
   optional AgentStatus status = 4;
+  // session is absent for an agent that reports no session.
+  SessionReport session = 5;
 }
 
 message NameReport {
@@ -122,6 +128,8 @@ message AgentDown {
     RegistrationProblem not_registered = 2;
     AgentChangedEvent agent_changed = 3;
     Delivery delivery = 4;
+    // session_value is sent only to a session-bound agent.
+    SessionValue session_value = 5;
   }
 }
 
@@ -159,6 +167,49 @@ message RegistrationComplete {
   // messages to agents on this Broker; empty where it cannot render one or
   // from a Broker of an earlier release.
   string agent_sender_field = 5;
+  // session_scan_interval is the value of broker.session_scan_interval in force
+  // when the registration completed. Absent or not positive means no interval.
+  google.protobuf.Duration session_scan_interval = 6;
+}
+
+// SessionReport is a session-bound agent's statement about the process it runs
+// for and the session that process runs now.
+message SessionReport {
+  // pid is the process the agent runs for.
+  uint32 pid = 1;
+  // started_at_ms is that process's start time, Unix milliseconds.
+  int64 started_at_ms = 2;
+  // session_id is the session that process runs now.
+  string session_id = 3;
+  // continued_from is the id of an earlier session this session continues;
+  // empty when none, and a value equal to session_id is treated as empty.
+  string continued_from = 4;
+  // default_topics are the topics a session that starts new joins.
+  repeated string default_topics = 5;
+  // memory is the latest session value the Broker sent; absent before the
+  // first.
+  SessionValue memory = 6;
+}
+
+// SessionValue is the Broker's statement of a session key's name and topics.
+message SessionValue {
+  // session_id is the session id of the session key the value belongs to.
+  string session_id = 1;
+  // name is the agent's name.
+  string name = 2;
+  // topics are the agent's topics, each with its public flag and, when
+  // public, its description.
+  repeated SessionTopic topics = 3;
+  // updated_at_ms is when the topics last changed, Unix milliseconds.
+  int64 updated_at_ms = 4;
+}
+
+// SessionTopic is one topic of a session value.
+message SessionTopic {
+  string name = 1;
+  bool is_public = 2;
+  // description is set only when is_public.
+  string description = 3;
 }
 
 message RegistrationProblem {
