@@ -20,6 +20,7 @@ func TestConformanceLocalChecks(t *testing.T) {
 	forEachLanguage(t, "before-registration", testBeforeRegistration)
 	forEachLanguage(t, "stable-id-identity", testStableIDIdentity)
 	forEachLanguage(t, "raw-transfer-go-only", testRawTransferGoOnly)
+	forEachLanguage(t, "session-local-checks", testSessionLocalChecks)
 }
 
 func testNameVectorsThroughDriver(t *testing.T, lang *language) {
@@ -211,6 +212,330 @@ func testRawTransferGoOnly(t *testing.T, lang *language) {
 	if result.OK || !strings.Contains(result.Error, "Go") {
 		t.Errorf("raw_transfer = %+v, want a refusal naming the Go driver", result)
 	}
+	driver.Exit()
+}
+
+const (
+	localSessionIDText            = "the session id must be 1 to 256 bytes of UTF-8 without control or format characters"
+	localEarlierSessionIDText     = "the earlier session id must be 1 to 256 bytes of UTF-8 without control or format characters"
+	localRememberedSessionIDText  = "the remembered session id must be 1 to 256 bytes of UTF-8 without control or format characters"
+	localSessionProcessText       = "the session report must give a positive process id and start time"
+	localSessionSameProcessText   = "every registration of this agent must report the same process"
+	localSessionWithTopicsText    = "an agent registered with its session takes its topics from the Broker; give it no topics to join"
+	localMemoryWithoutSessionText = "an agent registered without its session takes no session memory"
+	localNotSessionBoundText      = "this agent was registered without its session"
+	localInvalidArgumentPrefix    = "invalid_argument: "
+)
+
+const (
+	localSessionPID       = 4242
+	localSessionStartedMS = int64(1_766_200_000_000)
+)
+
+type localSessionReportCase struct {
+	name   string
+	report lineproto.SessionReport
+	text   string
+}
+
+func localSessionBaseReport() lineproto.SessionReport {
+	return lineproto.SessionReport{PID: localSessionPID, StartedAtMS: localSessionStartedMS, SessionID: "session-S"}
+}
+
+// localSessionIDOver256Bytes is 86 three-byte characters: 258 bytes over fewer
+// than 256 characters and UTF-16 code units.
+var localSessionIDOver256Bytes = strings.Repeat("\u20ac", 86)
+
+// localSessionID256Bytes is 85 three-byte characters and one ASCII character:
+// exactly 256 bytes with multibyte characters.
+var localSessionID256Bytes = strings.Repeat("\u20ac", 85) + "x"
+
+func localSessionReportCases() []localSessionReportCase {
+	long := strings.Repeat("x", 257)
+	base := localSessionBaseReport()
+	variant := func(mutate func(*lineproto.SessionReport)) lineproto.SessionReport {
+		r := base
+		mutate(&r)
+		return r
+	}
+	return []localSessionReportCase{
+		{"session-id-empty", variant(func(r *lineproto.SessionReport) { r.SessionID = "" }), localSessionIDText},
+		{"session-id-long", variant(func(r *lineproto.SessionReport) { r.SessionID = long }), localSessionIDText},
+		{"session-id-long-utf8", variant(func(r *lineproto.SessionReport) { r.SessionID = localSessionIDOver256Bytes }), localSessionIDText},
+		{"session-id-control", variant(func(r *lineproto.SessionReport) { r.SessionID = "a\x01b" }), localSessionIDText},
+		{"session-id-format", variant(func(r *lineproto.SessionReport) { r.SessionID = "a\u200bb" }), localSessionIDText},
+		{"earlier-session-id-long", variant(func(r *lineproto.SessionReport) { r.ContinuedFrom = long }), localEarlierSessionIDText},
+		{"earlier-session-id-long-utf8", variant(func(r *lineproto.SessionReport) { r.ContinuedFrom = localSessionIDOver256Bytes }), localEarlierSessionIDText},
+		{"earlier-session-id-control", variant(func(r *lineproto.SessionReport) { r.ContinuedFrom = "a\x01b" }), localEarlierSessionIDText},
+		{"earlier-session-id-format", variant(func(r *lineproto.SessionReport) { r.ContinuedFrom = "a\u200bb" }), localEarlierSessionIDText},
+		{"process-id-zero", variant(func(r *lineproto.SessionReport) { r.PID = 0 }), localSessionProcessText},
+		{"process-id-negative", variant(func(r *lineproto.SessionReport) { r.PID = -1 }), localSessionProcessText},
+		{"process-id-over-uint32", variant(func(r *lineproto.SessionReport) { r.PID = 4294967296 }), localSessionProcessText},
+		{"started-at-zero", variant(func(r *lineproto.SessionReport) { r.StartedAtMS = 0 }), localSessionProcessText},
+		{"started-at-negative", variant(func(r *lineproto.SessionReport) { r.StartedAtMS = -1 }), localSessionProcessText},
+	}
+}
+
+func localSessionMemoryCases() []struct {
+	name      string
+	sessionID string
+} {
+	return []struct {
+		name      string
+		sessionID string
+	}{
+		{"remembered-session-id-empty", ""},
+		{"remembered-session-id-long", strings.Repeat("m", 257)},
+		{"remembered-session-id-long-utf8", localSessionIDOver256Bytes},
+		{"remembered-session-id-control", "m\x01n"},
+		{"remembered-session-id-format", "m\u200bn"},
+	}
+}
+
+func localSessionInvalidText(text string) string {
+	return localInvalidArgumentPrefix + text
+}
+
+func expectLocalSessionRefusal(t *testing.T, label string, result lineproto.Event, text string) {
+	t.Helper()
+	if result.OK || result.Sentinel != "invalid_argument" || result.Error != localSessionInvalidText(text) {
+		t.Errorf("%s = %+v, want invalid_argument with text %q", label, result, text)
+	}
+}
+
+func localSessionRegisteredState(t *testing.T, driver *driverHandle, key, address string) {
+	t.Helper()
+	state := driver.Do(lineproto.Command{Cmd: "state", ID: driver.nextID("check-state"), Agent: key})
+	if !state.OK || state.Phase != "registered" || state.Address != address {
+		t.Errorf("after a refused report_session the agent's state = %+v, want still registered at %q", state, address)
+	}
+}
+
+// localWaitSessionValue waits for a session_value event of key with sessionID.
+func localWaitSessionValue(t *testing.T, d *driverHandle, start int, key, sessionID string, timeout time.Duration) lineproto.Event {
+	t.Helper()
+	var found lineproto.Event
+	ok := d.waitFor(func() bool {
+		events := d.Events()
+		for i := start; i < len(events); i++ {
+			if events[i].Event == "session_value" && events[i].Agent == key && events[i].SessionID == sessionID {
+				found = events[i]
+				return true
+			}
+		}
+		return false
+	}, timeout)
+	if err := d.protocolError(); err != nil {
+		t.Fatalf("waiting for the session value of agent %q and session %q: %v\n%s", key, sessionID, err, d.log())
+	}
+	if !ok {
+		t.Fatalf("the session value of agent %q and session %q did not arrive within %s\n%s", key, sessionID, timeout, d.log())
+	}
+	return found
+}
+
+// testSessionLocalChecks checks the session report's local checks and the
+// session-specific refusals at register and report_session.
+func testSessionLocalChecks(t *testing.T, lang *language) {
+	s := newScenario(t, lang)
+	s.StartBroker(brokerOptions{})
+	driver := s.StartDriver(lang, driverOptions{Socket: s.mode == modeHost})
+
+	// The report the Session callback returns is checked after the agent
+	// starts, so the check shows as the Connecting state and no Registration
+	// frame is sent.
+	reports := localSessionReportCases()
+	for i, tc := range reports {
+		key := "register-refused-" + itoa(i)
+		report := tc.report
+		result := driver.Do(lineproto.Command{
+			Cmd:      "register",
+			ID:       driver.nextID("register-refused"),
+			Agent:    key,
+			Name:     "candidate",
+			StableID: "candidate-" + itoa(i),
+			Handler:  "accept",
+			Session:  &report,
+		})
+		if !result.OK {
+			t.Errorf("register with the %s report = %+v, want the agent to start with the check in its state", tc.name, result)
+			continue
+		}
+		pollState(t, driver, key, func(state lineproto.Event) bool {
+			return state.Phase == "connecting" && state.Sentinel == "invalid_argument" && state.Error == localSessionInvalidText(tc.text)
+		}, 15*time.Second)
+		if closed := driver.Do(lineproto.Command{Cmd: "close", ID: driver.nextID("close-refused"), Agent: key}); !closed.OK {
+			t.Errorf("closing the agent refused at register (%s) = %+v, want ok", tc.name, closed)
+		}
+	}
+
+	// A session id of exactly 256 bytes with multibyte characters is accepted:
+	// the length check counts UTF-8 bytes, not characters or UTF-16 code units.
+	exactIDReport := localSessionBaseReport()
+	exactIDReport.SessionID = localSessionID256Bytes
+	mark := len(driver.Events())
+	if result := driver.Do(lineproto.Command{
+		Cmd:      "register",
+		ID:       "register-session-id-256-bytes",
+		Agent:    "session-id-256-bytes",
+		Name:     "candidate-bytes",
+		StableID: "candidate-bytes-1",
+		Handler:  "accept",
+		Session:  &exactIDReport,
+	}); !result.OK {
+		t.Errorf("register with a 256-byte multibyte session id = %+v, want ok", result)
+	} else {
+		driver.Do(lineproto.Command{Cmd: "wait_registered", ID: "wait-session-id-256-bytes", Agent: "session-id-256-bytes", TimeoutMS: 15000})
+		localWaitSessionValue(t, driver, mark, "session-id-256-bytes", localSessionID256Bytes, 15*time.Second)
+		if closed := driver.Do(lineproto.Command{Cmd: "close", ID: "close-session-id-256-bytes", Agent: "session-id-256-bytes"}); !closed.OK {
+			t.Errorf("closing the agent registered with a 256-byte session id = %+v, want ok", closed)
+		}
+	}
+
+	valid := localSessionBaseReport()
+	withTopics := valid
+	result := driver.Do(lineproto.Command{
+		Cmd:      "register",
+		ID:       "register-session-topics",
+		Agent:    "register-session-topics",
+		Name:     "candidate-topics",
+		StableID: "candidate-topics-1",
+		Handler:  "accept",
+		Session:  &withTopics,
+		Topics:   []string{"some-topic"},
+	})
+	expectLocalSessionRefusal(t, "register with a session and topics", result, localSessionWithTopicsText)
+
+	memory := lineproto.SessionValue{SessionID: "remembered-S", Name: "remembered", Topics: []lineproto.SessionTopic{}, UpdatedAtMS: localSessionStartedMS}
+	result = driver.Do(lineproto.Command{
+		Cmd:           "register",
+		ID:            "register-memory-no-session",
+		Agent:         "register-memory-no-session",
+		Name:          "candidate-memory",
+		StableID:      "candidate-memory-1",
+		Handler:       "accept",
+		SessionMemory: &memory,
+	})
+	expectLocalSessionRefusal(t, "register with a session_memory and no session", result, localMemoryWithoutSessionText)
+
+	for i, tc := range localSessionMemoryCases() {
+		badMemory := lineproto.SessionValue{SessionID: tc.sessionID, Name: "remembered", Topics: []lineproto.SessionTopic{}, UpdatedAtMS: localSessionStartedMS}
+		report := valid
+		result := driver.Do(lineproto.Command{
+			Cmd:           "register",
+			ID:            driver.nextID("register-memory-id"),
+			Agent:         "register-memory-id-" + itoa(i),
+			Name:          "candidate-memory-id",
+			StableID:      "candidate-memory-id-" + itoa(i),
+			Handler:       "accept",
+			Session:       &report,
+			SessionMemory: &badMemory,
+		})
+		expectLocalSessionRefusal(t, "register with a "+tc.name, result, localRememberedSessionIDText)
+	}
+
+	// A remembered session id of exactly 256 bytes with multibyte characters is
+	// accepted.
+	exactMemory := lineproto.SessionValue{SessionID: localSessionID256Bytes, Name: "remembered", Topics: []lineproto.SessionTopic{}, UpdatedAtMS: localSessionStartedMS}
+	if result := driver.Do(lineproto.Command{
+		Cmd:           "register",
+		ID:            "register-memory-256-bytes",
+		Agent:         "memory-256-bytes",
+		Name:          "candidate-memory-bytes",
+		StableID:      "candidate-memory-bytes-1",
+		Handler:       "accept",
+		Session:       &valid,
+		SessionMemory: &exactMemory,
+	}); !result.OK {
+		t.Errorf("register with a 256-byte multibyte remembered session id = %+v, want ok", result)
+	} else {
+		if wait := driver.Do(lineproto.Command{Cmd: "wait_registered", ID: "wait-memory-256-bytes", Agent: "memory-256-bytes", TimeoutMS: 15000}); !wait.OK {
+			t.Errorf("wait_registered for the agent with a 256-byte remembered session id = %+v, want ok", wait)
+		}
+		if closed := driver.Do(lineproto.Command{Cmd: "close", ID: "close-memory-256-bytes", Agent: "memory-256-bytes"}); !closed.OK {
+			t.Errorf("closing the agent with a 256-byte remembered session id = %+v, want ok", closed)
+		}
+	}
+
+	report := valid
+	if result := driver.Do(lineproto.Command{
+		Cmd:      "register",
+		ID:       "register-session-bound",
+		Agent:    "session-bound",
+		Name:     "session-bound",
+		StableID: "session-bound-1",
+		Handler:  "accept",
+		Session:  &report,
+	}); !result.OK {
+		t.Fatalf("registering the session-bound agent = %+v, want ok", result)
+	}
+	driver.Do(lineproto.Command{Cmd: "wait_registered", ID: "wait-session-bound", Agent: "session-bound", TimeoutMS: 15000})
+	address := driver.Do(lineproto.Command{Cmd: "state", ID: "state-session-bound", Agent: "session-bound"}).Address
+	if address == "" {
+		t.Fatalf("the session-bound agent has no address")
+	}
+
+	for _, tc := range reports {
+		bad := tc.report
+		result := driver.Do(lineproto.Command{Cmd: "report_session", ID: driver.nextID("report-refused"), Agent: "session-bound", Session: &bad})
+		expectLocalSessionRefusal(t, "report_session with the "+tc.name+" report", result, tc.text)
+		localSessionRegisteredState(t, driver, "session-bound", address)
+	}
+	for _, tc := range []struct {
+		name   string
+		report lineproto.SessionReport
+	}{
+		{"another pid", lineproto.SessionReport{PID: localSessionPID + 1, StartedAtMS: localSessionStartedMS, SessionID: valid.SessionID}},
+		{"another start time", lineproto.SessionReport{PID: localSessionPID, StartedAtMS: localSessionStartedMS + 1, SessionID: valid.SessionID}},
+	} {
+		other := tc.report
+		result := driver.Do(lineproto.Command{Cmd: "report_session", ID: driver.nextID("report-refused-process"), Agent: "session-bound", Session: &other})
+		expectLocalSessionRefusal(t, "report_session naming another process by "+tc.name, result, localSessionSameProcessText)
+		localSessionRegisteredState(t, driver, "session-bound", address)
+	}
+
+	// A report_session whose earlier session id is exactly 256 bytes with
+	// multibyte characters is accepted.
+	earlierExact := lineproto.SessionReport{PID: localSessionPID, StartedAtMS: localSessionStartedMS, SessionID: valid.SessionID, ContinuedFrom: localSessionID256Bytes}
+	if result := driver.Do(lineproto.Command{Cmd: "report_session", ID: "report-earlier-256-bytes", Agent: "session-bound", Session: &earlierExact}); !result.OK {
+		t.Errorf("report_session with a 256-byte multibyte earlier session id = %+v, want ok", result)
+	}
+
+	// A valid report_session after the refused ones gives a session value under
+	// the new session id.
+	renewedID := "session-renewed"
+	mark = len(driver.Events())
+	renewed := lineproto.SessionReport{PID: localSessionPID, StartedAtMS: localSessionStartedMS, SessionID: renewedID}
+	if result := driver.Do(lineproto.Command{Cmd: "report_session", ID: "report-renewed", Agent: "session-bound", Session: &renewed}); !result.OK {
+		t.Fatalf("report_session with a new session id after the refused ones = %+v, want ok", result)
+	}
+	renewedValue := localWaitSessionValue(t, driver, mark, "session-bound", renewedID, 15*time.Second)
+	if renewedValue.Name != "session-bound" {
+		t.Errorf("the renewed session value's name = %q, want session-bound", renewedValue.Name)
+	}
+	if len(renewedValue.SessionTopics) != 0 {
+		t.Errorf("the renewed session value's topics = %+v, want none", renewedValue.SessionTopics)
+	}
+
+	if result := driver.Do(lineproto.Command{Cmd: "register", ID: "register-plain", Agent: "plain", Name: "plain-session", StableID: "plain-session-1", Handler: "accept"}); !result.OK {
+		t.Fatalf("registering the plain agent = %+v, want ok", result)
+	}
+	driver.Do(lineproto.Command{Cmd: "wait_registered", ID: "wait-plain", Agent: "plain", TimeoutMS: 15000})
+	plainAddress := driver.Do(lineproto.Command{Cmd: "state", ID: "state-plain", Agent: "plain"}).Address
+	if plainAddress == "" {
+		t.Fatalf("the plain agent has no address")
+	}
+	plainReport := valid
+	result = driver.Do(lineproto.Command{Cmd: "report_session", ID: "report-plain", Agent: "plain", Session: &plainReport})
+	expectLocalSessionRefusal(t, "report_session on a plain agent", result, localNotSessionBoundText)
+	// A round trip that needs a registered agent shows the refused report_session
+	// did not cut the stream or change the plain agent's registration.
+	plainJoined := driver.Do(lineproto.Command{Cmd: "join", ID: "plain-join", Agent: "plain", Topic: "plain-topic", TimeoutMS: 10000})
+	if !plainJoined.OK || !contains(plainJoined.Joined, "plain-topic") {
+		t.Fatalf("the plain agent joining after the refused report_session = %+v, want ok and the topic listed", plainJoined)
+	}
+	localSessionRegisteredState(t, driver, "plain", plainAddress)
+
 	driver.Exit()
 }
 

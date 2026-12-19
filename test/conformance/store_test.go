@@ -18,6 +18,7 @@ func TestConformanceStore(t *testing.T) {
 	forEachLanguage(t, "no-store", testNoStore)
 	forEachLanguage(t, "file-store", testFileStore)
 	forEachLanguage(t, "failing-store", testFailingStore)
+	forEachLanguage(t, "session-load-failing-store", testSessionLoadFailingStore)
 }
 
 func (s *scenario) storePath(name string) string {
@@ -196,6 +197,104 @@ func testFailingStore(t *testing.T, lang *language) {
 	if result := peer.Do(lineproto.Command{Cmd: "send", ID: "send-in", To: alphaAddress, Text: "incoming", TimeoutMS: 20000}); !result.OK {
 		t.Errorf("the send to an agent with a failing store = %+v, want ok", result)
 	}
+	peer.Exit()
+	alpha.Exit()
+}
+
+// testSessionLoadFailingStore checks that a session-bound agent whose store
+// fails its topic calls registers, joins, leaves, sends and accepts, registers
+// again after a Broker restart, and never calls the store's topic methods.
+func testSessionLoadFailingStore(t *testing.T, lang *language) {
+	s := newScenario(t, lang)
+	broker := s.StartBroker(brokerOptions{})
+	path := s.storePath("load-failing.json")
+
+	peer := startAgent(t, s, lang, "beta", "accept", []string{"msgs"})
+	betaAddress := peer.Do(lineproto.Command{Cmd: "state", ID: "beta-state"}).Address
+	if betaAddress == "" {
+		t.Fatalf("beta has no address")
+	}
+
+	report := lineproto.SessionReport{PID: 4242, StartedAtMS: 1_766_200_000_000, SessionID: "session-load-failing"}
+	alpha := s.StartDriver(lang, driverOptions{Socket: s.mode == modeHost})
+	registered := alpha.Do(lineproto.Command{
+		Cmd:       "register",
+		ID:        "alpha-register",
+		Agent:     "a",
+		Name:      "alpha",
+		StableID:  "alpha-1",
+		Handler:   "accept",
+		Store:     "load_failing",
+		StorePath: path,
+		Session:   &report,
+	})
+	if !registered.OK {
+		t.Fatalf("registering the session-bound agent with a load_failing store = %+v, want ok", registered)
+	}
+	alpha.Do(lineproto.Command{Cmd: "wait_registered", ID: "alpha-wait", TimeoutMS: 15000})
+	alphaAddress := alpha.Do(lineproto.Command{Cmd: "state", ID: "alpha-state", Agent: "a"}).Address
+	if alphaAddress == "" {
+		t.Fatalf("alpha has no address")
+	}
+
+	joined := alpha.Do(lineproto.Command{Cmd: "join", ID: "join-t1", Agent: "a", Topic: "t1", TimeoutMS: 10000})
+	if !joined.OK || !contains(joined.Joined, "t1") {
+		t.Fatalf("joining t1 with a load_failing store = %+v, want ok and the topic listed", joined)
+	}
+	left := alpha.Do(lineproto.Command{Cmd: "leave", ID: "leave-t1", Agent: "a", Topic: "t1"})
+	if !left.OK {
+		t.Fatalf("leaving t1 with a load_failing store = %+v, want ok", left)
+	}
+	if joined := alpha.Do(lineproto.Command{Cmd: "join", ID: "join-msgs", Agent: "a", Topic: "msgs", TimeoutMS: 10000}); !joined.OK || !contains(joined.Joined, "msgs") {
+		t.Fatalf("joining msgs with a load_failing store = %+v, want ok and the topic listed", joined)
+	}
+
+	if sent := alpha.Do(lineproto.Command{Cmd: "send", ID: "send-out", Agent: "a", To: betaAddress, Text: "outgoing", TimeoutMS: 20000}); !sent.OK {
+		t.Fatalf("alpha's send with a load_failing store = %+v, want ok", sent)
+	}
+	peer.Expect(func(ev lineproto.Event) bool { return ev.Event == "message" && ev.Text == "outgoing" }, 15*time.Second)
+	if sent := peer.Do(lineproto.Command{Cmd: "send", ID: "send-in", To: alphaAddress, Text: "incoming", TimeoutMS: 20000}); !sent.OK {
+		t.Fatalf("beta's send to alpha with a load_failing store = %+v, want ok", sent)
+	}
+	alpha.Expect(func(ev lineproto.Event) bool { return ev.Event == "message" && ev.Text == "incoming" }, 15*time.Second)
+
+	mark := len(alpha.Events())
+	broker.Restart()
+	alpha.Expect(func(ev lineproto.Event) bool { return ev.Event == "registered" && !ev.First }, 60*time.Second)
+	// Wait for the value of the registration after the restart, then make a
+	// topic call: the SDK serializes it with the recovery round, so any store
+	// call the round makes has finished before the store is read.
+	reconnectExpectAfter(t, alpha, mark, "alpha's session value after the Broker restart", func(ev lineproto.Event) bool {
+		return ev.Event == "session_value" && ev.Agent == "a" && ev.SessionID == report.SessionID
+	}, 60*time.Second)
+	joinedAfterRestart := alpha.Do(lineproto.Command{Cmd: "join", ID: "join-after-restart", Agent: "a", Topic: "sync", TimeoutMS: 10000})
+	if !joinedAfterRestart.OK || !contains(joinedAfterRestart.Joined, "sync") {
+		t.Fatalf("joining sync after the Broker restart = %+v, want ok and the topic listed", joinedAfterRestart)
+	}
+
+	stored := readStore(t, s, path)
+	if stored.TopicCalls == nil {
+		t.Fatalf("the load_failing store document carries no topic_calls after the registration that follows the restart")
+	}
+	if *stored.TopicCalls != 0 {
+		t.Errorf("the load_failing store's topic_calls = %d, want 0", *stored.TopicCalls)
+	}
+	if len(stored.Records) != 2 {
+		t.Errorf("the load_failing store holds %d records, want one per send and one per accepted message: %+v", len(stored.Records), stored.Records)
+	}
+	if sent := countResult(stored.Records, "outgoing", "sent"); sent != 1 {
+		t.Errorf("the load_failing store holds %d sent outgoing records, want one", sent)
+	}
+	if incoming := countRecords(stored.Records, "incoming"); incoming != 1 {
+		t.Errorf("the load_failing store holds %d incoming records, want one", incoming)
+	}
+	if findRecord(stored.Records, "outgoing", "outgoing") == nil {
+		t.Errorf("the load_failing store holds no outgoing record for the sent message: %+v", stored.Records)
+	}
+	if findRecord(stored.Records, "incoming", "incoming") == nil {
+		t.Errorf("the load_failing store holds no incoming record for the accepted message: %+v", stored.Records)
+	}
+
 	peer.Exit()
 	alpha.Exit()
 }
