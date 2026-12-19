@@ -94,10 +94,10 @@ Join, JoinIf and Leave MUST require a topic name: a call with an empty name MUST
 
 ### REQ-sdk-009
 
-An agent's joined topics MUST be joined again after it registers again within the program's run.
+An agent registered without its session (`REQ-sdk-022`) MUST have its joined topics joined again after it registers again within the program's run. An agent registered with its session MUST, after it registers again, be in the topics of its [session key](../../glossary.md). With its session id unchanged, these are the topics it had joined, except as `REQ-topics-022` provides after a Broker restart. With its session id changed while it was not registered, they are the topics of the new session key's own [session entry](../../glossary.md) when the Broker still keeps one; otherwise those of the first of these sources the Broker keeps: the most recently updated session entry with the id of the session the agent reports continuing, or, when it reports none, the most recently updated session entry of another process with the new session id; the session entry, among those of the session keys its process has left, that ended last, which is that of the session key it left while the Broker keeps it; and otherwise no topic, since an SDK program's agent has no default topic (`REQ-topics-033`, `REQ-topics-040`). A reported continued session that no session entry has passes to the same process's source, not to the new session id.
 
-- **Acceptance**: After a Broker restart the agent is in its topics again with no program action.
-- **Status**: Implemented
+- **Acceptance**: After a Broker restart the agent is in its topics again with no program action. For an agent registered with its session, the conformance suite's driver command that cuts one agent's registration stream, the Broker still running, cuts it, and the agent's next registration reports the change each case gives. In `t1`, its session id changed to `X` while the Broker keeps another process's session entry of `X` in `t2`: it registers again in `t2` and not in `t1`. The same with an `X` the Broker keeps no session entry for: it registers again in `t1`. In `t1`, its session id changed to `X` together with the report that it continues `Y`, while the Broker keeps other processes' session entries of `X` in `t2` and of `Y` in `t3`: it registers again in `t3` and in neither `t1` nor `t2`. The same with a `Y` the Broker keeps no session entry for: it registers again in `t1` and not in `t2`. In `t1` under session id `S`, the agent reports a fresh session id `X` while registered and stays in `t1`, joins `t2`, and its stream is cut with its session id changed back to `S`: it registers again in `t1` and not in `t2`. A unit test of the Broker, with auto-join on: a registration whose session report gives no default topic, as an SDK program's gives none, whose session id changed to one no session entry has, that reports no continued session and brings back no session value, from a process of which the Broker keeps no session entry, is in no topic.
+- **Status**: Not implemented
 - **E2E test**: `test/e2e/sdk_test.go` `TestSDKSameHost`; `test/conformance/reconnect_test.go` `TestConformanceReconnect`
 
 ### REQ-sdk-010
@@ -134,10 +134,10 @@ Given no storage, the SDK MUST write no file.
 
 ### REQ-sdk-014
 
-Given storage by the program, the SDK MUST restore the agent's topics from it when the program starts again, save them after each change, and record each message sent and each message accepted.
+Given storage by the program, the SDK MUST restore the agent's topics from it when the program starts again, save them after each change, and record each message sent and each message accepted. For an agent registered with its session (`REQ-sdk-022`), the Broker gives its topics, and the SDK MUST neither restore nor save them through the storage, which still records each message.
 
-- **Acceptance**: Given storage, after a restart the agent is in its topics with no join, and the storage holds one record per send and per accepted message and none for a message not accepted.
-- **Status**: Implemented
+- **Acceptance**: Given storage, after a restart the agent is in its topics with no join, and the storage holds one record per send and per accepted message and none for a message not accepted. Given storage that records every call made to it, an agent registered with its session joins `t1`, leaves it, sends a message, accepts one, and registers again after a Broker restart: the storage was asked neither to load nor to save topics, and it holds one record per send and per accepted message. Given storage whose loading and saving of topics fail, registering an agent with its session succeeds and joining `t1` succeeds.
+- **Status**: Not implemented
 - **E2E test**: `test/e2e/sdk_test.go` `TestSDKSameHost`; `test/conformance/store_test.go` `TestConformanceStore`
 
 ### REQ-sdk-015
@@ -145,7 +145,7 @@ Given storage by the program, the SDK MUST restore the agent's topics from it wh
 A Python program on Linux or macOS MUST be able to do through the Python SDK what `REQ-sdk-001` to `REQ-sdk-014` require of the Go SDK.
 
 - **Acceptance**: On Linux and on macOS, a Python program that depends only on the Python SDK exchanges messages with a Go SDK program. For each acceptance of `REQ-sdk-002` to `REQ-sdk-014`, a Python program that takes the same steps observes the same outcome as the Go program; on macOS this holds for every one of them except the choice between a user Broker and the system Broker in `REQ-sdk-002`.
-- **Status**: Implemented
+- **Status**: Not implemented
 - **E2E test**: `test/conformance/local_checks_test.go` `TestConformanceLocalChecks`; `test/conformance/selection_test.go` `TestConformanceSelection`; `test/conformance/reconnect_test.go` `TestConformanceReconnect`; `test/conformance/messaging_test.go` `TestConformanceMessaging`; `test/conformance/version_mismatch_test.go` `TestConformanceVersionMismatch`; `test/conformance/store_test.go` `TestConformanceStore`; `test/conformance/interop_test.go` `TestConformanceInterop`
 
 ### REQ-sdk-016
@@ -153,7 +153,7 @@ A Python program on Linux or macOS MUST be able to do through the Python SDK wha
 A TypeScript or JavaScript program on Node.js on Linux or macOS MUST be able to do through the TypeScript SDK what `REQ-sdk-001` to `REQ-sdk-014` require of the Go SDK.
 
 - **Acceptance**: On Linux and on macOS, a Node.js program that depends only on the TypeScript SDK exchanges messages with a Go SDK program and with a Python SDK program. For each acceptance of `REQ-sdk-002` to `REQ-sdk-014`, a Node.js program that takes the same steps observes the same outcome as the Go program; on macOS this holds for every one of them except the choice between a user Broker and the system Broker in `REQ-sdk-002`.
-- **Status**: Implemented
+- **Status**: Not implemented
 - **E2E test**: `test/conformance/local_checks_test.go` `TestConformanceLocalChecks`; `test/conformance/selection_test.go` `TestConformanceSelection`; `test/conformance/reconnect_test.go` `TestConformanceReconnect`; `test/conformance/messaging_test.go` `TestConformanceMessaging`; `test/conformance/version_mismatch_test.go` `TestConformanceVersionMismatch`; `test/conformance/store_test.go` `TestConformanceStore`; `test/conformance/interop_test.go` `TestConformanceInterop`
 
 ### REQ-sdk-017
@@ -196,6 +196,14 @@ Each SDK MUST give the program the agent's own sender field, the string a recipi
 - **Status**: Implemented
 - **E2E test**: `test/conformance/messaging_test.go` `TestConformanceMessaging`; `test/conformance/interop_test.go` `TestConformanceInterop`; `pkg/peers/agent_test.go` `TestSenderFieldEmptyWhenCompletionOmitsIt`
 
+### REQ-sdk-022
+
+The Go, Python and TypeScript SDKs MUST let a program register an agent with its session, reporting the agent's process and session id when it registers and when they change, MUST give the program the [session value](../../glossary.md) the Broker sends for the agent's session key, and MUST bring that value back to the Broker at each registration. The SDKs MUST also give the program the last session value an agent holds, and MUST accept, when the program registers a new agent for the same session key, that value to bring back at the new agent's registrations.
+
+- **Acceptance**: In the conformance suite, for each language: register an agent with its session, join `t1` and restart the Broker; the agent is in `t1` again, and the program was given a session value holding `t1`. Register an agent with its session and join `t1`, read the session value it holds, close it, restart the Broker, and register a new agent with the same session and that value: the new agent is in `t1`.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
 ## External Interface Requirements
 
 The SDK is offered as:
@@ -209,5 +217,5 @@ Each speaks the local interface version negotiated at `Hello`. Each is unstable:
 ## Assumptions and Dependencies
 
 - The program runs on a host that runs a system or user Broker it may connect to; the SDK starts no Broker.
-- The SDK and the Broker speak the same local interface version (`REQ-broker-config-016`).
+- The SDK, the Broker and the adapters come from the same release and speak the same local interface version (`REQ-broker-config-016`). Registration with a session (`REQ-sdk-022`) belongs to the same local interface version that earlier releases speak, so a mix of releases is not refused: an agent registered with its session against a Broker of an earlier release registers without topics and without an error.
 - A Go program is built with a Go toolchain that satisfies the module's Go directive; a Python program runs on a Python interpreter, and a Node.js program on a Node.js runtime, that satisfies the version its SDK package declares.

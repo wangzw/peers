@@ -1315,6 +1315,14 @@ When the `opencode` command is found for the account the install script register
 - **Status**: Implemented
 - **E2E test**: `test/e2e/system/uninstall_test.go` `TestUninstallREQBrokerConfig163Opencode`
 
+### REQ-broker-config-164
+
+A Broker MUST accept `broker.session_scan_interval`, the interval at which the MCP adapter of the Claude Code agent type rereads its session registry record (`REQ-agent-messaging-150`), as a duration from `5s` to `1h`, defaulting to `30s`, MUST refuse any other value, and MUST give the value in force to an adapter each time one of its registrations completes, so that a change applies to the registrations completed after it.
+
+- **Acceptance**: With the Broker running and the key unset, register an SDK agent: the agent's state carries a scan interval of 30 seconds. Set `broker.session_scan_interval` to `5s` through `set_config`: an SDK agent whose registration completes afterwards carries a scan interval of 5 seconds, and the agent registered before still carries 30 seconds. Setting `4s` or `2h` is refused.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
 ## Data Requirements
 
 A Broker's configuration and audit log are stored on the local disk, and who can read and who can change them is decided by their file permissions. A user Broker's configuration file and audit log belong to the account running it, and only that account can read and write them. A system Broker's configuration file by default can be read and written only by root and the admin group. The audit log is append-only and no record is rewritten; the system removes records only by dropping the oldest rotated generation beyond `log.audit_keep`, so `log.audit_keep: 2` leaves `audit.log`, `audit.log.1` and `audit.log.2` (`REQ-broker-config-138`), or by an uninstallation that removes the data. A relay API key is stored in the Broker's relays.yaml, beside the configuration file and with the configuration file's owner, group and mode, and any account that can read relays.yaml can read it. An embedded Broker without a persistence directory keeps its configuration and relay entries, relay API keys included, only in memory and writes its audit records to its run log; one with a persistence directory keeps them there, the relay entries in its relays.yaml, readable only by the account running the session (`REQ-embedded-broker-010`, `REQ-embedded-broker-015`). An embedded Broker decides no permission by these files (`REQ-embedded-broker-009`).
