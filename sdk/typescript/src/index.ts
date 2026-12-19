@@ -22,6 +22,7 @@ export type {
 } from "./agent.js";
 export type { Handler, Message } from "./delivery.js";
 export type { CallOptions, Logger, Topic } from "./topics.js";
+export type { SessionReport, SessionValue } from "./session.js";
 export type { Record, Store } from "./store.js";
 export { Code } from "./status.js";
 export type { Direction, Outcome, Phase, Status } from "./status.js";

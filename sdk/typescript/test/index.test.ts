@@ -10,6 +10,8 @@ import {
   PeersError,
   RefusedError,
   version,
+  type SessionReport,
+  type SessionValue,
 } from "../src/index.js";
 
 const packageRoot = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -33,6 +35,22 @@ describe("the package entry point", () => {
     }
   });
 
+
+  it("exports the session report and value types", () => {
+    const report: SessionReport = {
+      pid: 1,
+      startedAt: new Date(1),
+      sessionId: "session-1",
+    };
+    const value: SessionValue = {
+      sessionId: "session-1",
+      name: "bot",
+      topics: [{ name: "t1", public: true, description: "d1" }],
+      updatedAt: new Date(0),
+    };
+    expect(report.sessionId).toBe("session-1");
+    expect(value.topics).toHaveLength(1);
+  });
 
   it("exposes the five file-transfer methods on the agent", () => {
     for (const method of ["sendFile", "acceptFile", "declineFile", "cancelTransfer", "transfers"]) {

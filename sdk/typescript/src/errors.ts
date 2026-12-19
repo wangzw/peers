@@ -16,6 +16,40 @@ import { Code, codeName, relayReasonName } from "./status.js";
 export const STABLE_ID_TEXT =
   "the stable identifier string must be 1 to 512 bytes of UTF-8 without control or format characters";
 
+/** The text of a session id that fails its form check. */
+export const SESSION_ID_TEXT =
+  "the session id must be 1 to 256 bytes of UTF-8 without control or format characters";
+
+/** The text of an earlier session id that fails its form check. */
+export const EARLIER_SESSION_ID_TEXT =
+  "the earlier session id must be 1 to 256 bytes of UTF-8 without control or format characters";
+
+/** The text of a remembered session id that fails its form check. */
+export const REMEMBERED_SESSION_ID_TEXT =
+  "the remembered session id must be 1 to 256 bytes of UTF-8 without control or format characters";
+
+/** The text of a session report whose process id or start time is not positive. */
+export const SESSION_PROCESS_TEXT =
+  "the session report must give a positive process id and start time";
+
+/** The text of a session report naming another process than the agent's own. */
+export const SESSION_SAME_PROCESS_TEXT =
+  "every registration of this agent must report the same process";
+
+/** The text of registering with its session and a non-empty topic list. */
+export const SESSION_TOPICS_TEXT =
+  "an agent registered with its session takes its topics from the Broker; give it no topics to join";
+
+/** The text of registering with session memory and without its session. */
+export const SESSION_MEMORY_TEXT =
+  "an agent registered without its session takes no session memory";
+
+/** The text of a failed session callback, completed with its cause. */
+export const SESSION_FAILED_TEXT = "the session report could not be made: {cause}";
+
+/** The text of reporting a session on an agent registered without one. */
+export const REPORT_SESSION_PLAIN_TEXT = "this agent was registered without its session";
+
 /** The text of a registration attempted through a closed client. */
 export const CLIENT_CLOSED_TEXT = "the client is closed";
 

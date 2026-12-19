@@ -48,6 +48,11 @@ import type { Connection, LocalClient } from "./localclient/connector.js";
 import { unavailable } from "./localclient/texts.js";
 import { checkName, wireText } from "./names.js";
 import {
+  sessionScanIntervalMs,
+  type SessionReport,
+  type SessionValue,
+} from "./session.js";
+import {
   Code,
   reasonName,
   registrationStatus,
@@ -98,6 +103,8 @@ export interface State {
   senderField: string;
   /** The Broker's automatic-join setting from registration_complete. */
   autoJoin: boolean;
+  /** The Broker's session scan interval from registration_complete, in milliseconds; 0 before the first completion. */
+  sessionScanInterval: number;
 }
 
 /** One agent's registration options. */
@@ -127,6 +134,17 @@ export interface AgentOptions {
   onDropped?: (topic: string, err: BrokerError) => void;
   /** Receives each file event; absent declines every offer that passes the policy. */
   fileHandler?: FileHandler;
+  /**
+   * Produces the session report before every registration; present makes the
+   * agent session-bound and requires empty `topics`. The signal aborts when
+   * the agent closes. Must not close its own agent, because `close` waits for
+   * a pending `session` call to settle.
+   */
+  session?: (signal: AbortSignal) => SessionReport | Promise<SessionReport>;
+  /** The session value the program remembers for the agent's session key; only with `session`. */
+  sessionMemory?: SessionValue;
+  /** Receives each session value the Broker sends. */
+  onSessionValue?: (value: SessionValue) => void;
 }
 
 /** One recipient's result of {@link Agent.sendTopic}. */
@@ -1086,6 +1104,7 @@ export class Agent {
       uniqueAddress: event.agentUniqueAddress,
       senderField: event.agentSenderField,
       autoJoin: event.autoJoin,
+      sessionScanInterval: sessionScanIntervalMs(event.sessionScanInterval),
     });
 
     this.track(this.memory.restore(completion.signal).catch(() => undefined));
@@ -1562,7 +1581,15 @@ class FrameWriter {
 }
 
 function emptyState(phase: Phase): State {
-  return { phase, agentId: "", address: "", uniqueAddress: "", senderField: "", autoJoin: false };
+  return {
+    phase,
+    agentId: "",
+    address: "",
+    uniqueAddress: "",
+    senderField: "",
+    autoJoin: false,
+    sessionScanInterval: 0,
+  };
 }
 
 function stateEqual(left: State, right: State): boolean {
@@ -1573,6 +1600,7 @@ function stateEqual(left: State, right: State): boolean {
     left.uniqueAddress === right.uniqueAddress &&
     left.senderField === right.senderField &&
     left.autoJoin === right.autoJoin &&
+    left.sessionScanInterval === right.sessionScanInterval &&
     errorEqual(left.err, right.err)
   );
 }

@@ -12,6 +12,7 @@ import {
   ConnectionLostError,
   DeliveryUnknownError,
   DELIVERY_UNKNOWN_TEXT,
+  EARLIER_SESSION_ID_TEXT,
   EMPTY_TOPIC_NAME_TEXT,
   InboxUnwritableError,
   InternalError,
@@ -29,7 +30,15 @@ import {
   QuotaExceededError,
   RefusedError,
   RelayFailedError,
+  REMEMBERED_SESSION_ID_TEXT,
+  REPORT_SESSION_PLAIN_TEXT,
   SEND_NOT_MADE_TEXT,
+  SESSION_FAILED_TEXT,
+  SESSION_ID_TEXT,
+  SESSION_MEMORY_TEXT,
+  SESSION_PROCESS_TEXT,
+  SESSION_SAME_PROCESS_TEXT,
+  SESSION_TOPICS_TEXT,
   TooLargeError,
   UnspecifiedError,
   VersionMismatchError,
@@ -247,6 +256,31 @@ describe("the texts the SDK produces", () => {
     expect(LISTING_NOT_MADE_TEXT).toBe("the listing was not made: {cause}");
     expect(DELIVERY_UNKNOWN_TEXT).toBe(
       "the send ended without the Broker's answer, so the message may already have been delivered: {cause}",
+    );
+    expect(SESSION_ID_TEXT).toBe(
+      "the session id must be 1 to 256 bytes of UTF-8 without control or format characters",
+    );
+    expect(EARLIER_SESSION_ID_TEXT).toBe(
+      "the earlier session id must be 1 to 256 bytes of UTF-8 without control or format characters",
+    );
+    expect(REMEMBERED_SESSION_ID_TEXT).toBe(
+      "the remembered session id must be 1 to 256 bytes of UTF-8 without control or format characters",
+    );
+    expect(SESSION_PROCESS_TEXT).toBe(
+      "the session report must give a positive process id and start time",
+    );
+    expect(SESSION_SAME_PROCESS_TEXT).toBe(
+      "every registration of this agent must report the same process",
+    );
+    expect(SESSION_TOPICS_TEXT).toBe(
+      "an agent registered with its session takes its topics from the Broker; give it no topics to join",
+    );
+    expect(SESSION_MEMORY_TEXT).toBe(
+      "an agent registered without its session takes no session memory",
+    );
+    expect(SESSION_FAILED_TEXT).toBe("the session report could not be made: {cause}");
+    expect(REPORT_SESSION_PLAIN_TEXT).toBe(
+      "this agent was registered without its session",
     );
   });
 });

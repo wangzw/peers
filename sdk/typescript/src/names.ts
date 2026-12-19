@@ -9,6 +9,7 @@ import { cc, cf, lowerChanges, print, space } from "./unicodeTables.js";
 
 const MAX_NAME_BYTES = 128;
 const MAX_STABLE_ID_BYTES = 512;
+const MAX_SESSION_ID_BYTES = 256;
 const MAX_SIGNATURE_RUNES = 64;
 
 const encoder = new TextEncoder();
@@ -220,4 +221,27 @@ export function checkStableId(stableId: string): void {
   if (size < 1 || size > MAX_STABLE_ID_BYTES || hasControlOrFormat(text)) {
     throw new InvalidArgumentError({ code: Code.InvalidArgument, text: STABLE_ID_TEXT });
   }
+}
+
+/**
+ * Reports whether `value` has the form of a session id: 1 to 256 bytes of
+ * UTF-8 without control or format characters. A string that holds a lone
+ * surrogate is not valid UTF-8.
+ */
+export function hasSessionIdForm(value: string): boolean {
+  if (typeof value !== "string" || value === "") {
+    return false;
+  }
+  let size = 0;
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code >= 0xd800 && code <= 0xdfff) {
+      return false;
+    }
+    size += encoder.encode(char).length;
+    if (size > MAX_SESSION_ID_BYTES) {
+      return false;
+    }
+  }
+  return !hasControlOrFormat(value);
 }

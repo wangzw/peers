@@ -9,12 +9,13 @@ import {
   checkName,
   checkStableId,
   cleanSignature,
+  hasSessionIdForm,
   normalizeName,
   wireText,
 } from "../src/names.js";
 import { Code } from "../src/status.js";
 
-const ZWJ = "‍";
+const ZWJ = "\u200D";
 const NBSP = " ";
 const PRIVATE_USE = "";
 const COMBINING_ACUTE = "́";
@@ -22,7 +23,7 @@ const REPLACEMENT = "�";
 const HIGH_SURROGATE = "\uD800";
 const LOW_SURROGATE = "\uDC00";
 const SURROGATE_PAIR = "😀";
-const BOM = "﻿";
+const BOM = "\uFEFF";
 const BACKSLASH = "\\";
 
 function refusal(name: string): InvalidNameError {
@@ -149,6 +150,46 @@ describe("the stable identifier rule", () => {
         `invalid_argument: ${STABLE_ID_TEXT}`,
       );
     }
+  });
+});
+
+describe("the session identifier form", () => {
+  it("accepts a session id of 1 to 256 bytes", () => {
+    expect(hasSessionIdForm("a")).toBe(true);
+    expect(hasSessionIdForm("session-1")).toBe(true);
+    expect(hasSessionIdForm("é".repeat(128))).toBe(true);
+    expect(hasSessionIdForm("\u{1F600}".repeat(64))).toBe(true);
+    expect(hasSessionIdForm(SURROGATE_PAIR)).toBe(true);
+  });
+
+  it("refuses a session id outside the rule", () => {
+    const values = [
+      "",
+      "a".repeat(257),
+      "é".repeat(128) + "a",
+      "\u{1F600}".repeat(64) + "a",
+      "a\u0000b",
+      "a\u001fb",
+      "a\u007fb",
+      "a\u009fb",
+      "a" + ZWJ + "b",
+      "a" + BOM + "b",
+      "a\u200Eb",
+      "a" + HIGH_SURROGATE + "b",
+      "a" + LOW_SURROGATE + "b",
+      HIGH_SURROGATE,
+      LOW_SURROGATE,
+    ];
+    for (const value of values) {
+      expect(hasSessionIdForm(value), JSON.stringify(value)).toBe(false);
+    }
+  });
+
+  it("judges a lone surrogate as not valid UTF-8, unlike the stable identifier rule", () => {
+    checkStableId(HIGH_SURROGATE);
+    expect(hasSessionIdForm(HIGH_SURROGATE)).toBe(false);
+    expect(hasSessionIdForm(LOW_SURROGATE)).toBe(false);
+    expect(hasSessionIdForm("a" + HIGH_SURROGATE + LOW_SURROGATE + "b")).toBe(true);
   });
 });
 
