@@ -356,16 +356,16 @@ A process of a session-bound agent whose process id equals that of the process o
 The Broker MUST forget a session entry no agent holds 7 days after the entry ended: when the last agent holding its session key ended or left it, or, for an entry a registration brought back (`REQ-topics-045`) and no agent has held since, when the Broker took it.
 
 - **Acceptance**: A unit test of the Broker with an injected clock, a session in `t1` that has left its default topic and whose process ends: resumed 7 days less 1 second after its process ended, it is in `t1` and not in the default topic; resumed 7 days, or 7 days and 1 second, after its process ended, it is in the default topic only. A session in `t1` whose topics last changed 8 days before a Broker restart, and whose process changes its session id during the restart's downtime, so that its MCP server process brings back the topics of the session key it left: resumed 7 days less 1 second after the Broker took them, it is in `t1`; resumed 7 days after the Broker took them, it is in the default topic only.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: Not applicable: session-entry expiry is verified in unit tests with an injected clock, independent of real time; covered by `TestSessionEntryExpiresSevenDaysAfterItEnded` in `internal/broker/registeragent_test.go`
 
 ### REQ-topics-043
 
 When the session entries no agent holds would exceed the cap on their number for one user id, each user id counted on its own even when it has no account on the host, the cap on their number in the Broker, or the cap on the topic memberships they hold in the Broker, the Broker MUST forget the entry that ended first, among that user id's entries for the cap on one user id and among all entries for the other caps, an entry's end being dated as `REQ-topics-042` dates it, until every cap holds.
 
 - **Acceptance**: A unit test of the Broker, one case per cap, with that cap lowered to 2, counted in entries or in topic memberships as the cap counts, and the other caps at their values: three session keys of different processes and session ids each join one topic, the first joining last, so that its topics changed after those of the second and the third, and are then left in turn, first to third, at the same instant of the injected clock; a later registration of the first that brings back no session value takes no topic from its entry, while registrations of the second and the third are in their topics again. For the cap on one user id lowered to 2 after a Broker restart: two session keys, each in one topic, are left in turn; then a registration whose session id changed during the downtime brings back the session value of the session key its process left, a value whose topics last changed before those of the other two, so that the Broker keeps that value as the entry of a key no agent holds, dated from when it took it; a later registration of the first key left that brings back no session value takes no topic from its entry, and a registration of another process with the brought-back key's session id that brings back nothing is in that value's topic (`REQ-topics-036`). For the cap on one user id, two user ids that have no account each keep two entries, and a third entry of one of them forgets none of the other's.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: Not applicable: ended session-entry caps and eviction are verified in unit tests with an injected clock, independent of real time; covered by `TestSessionEntryCapsForgetTheEntryEndedFirst` in `internal/broker/registeragent_test.go`
 
 ### REQ-topics-044
 
@@ -380,8 +380,8 @@ When the process of a session-bound agent changes back to a session key it left 
 When an accepted registration of a session-bound agent brings back the session value of a session key the Broker keeps no session entry for, whether the Broker restarted (`REQ-topics-022`), forgot the entry 7 days after it ended (`REQ-topics-042`) or forgot it for a cap (`REQ-topics-043`), the Broker MUST keep that value as the key's session entry, so that a registration with that session key is in the value's topics, and MUST NOT give the key topics by `REQ-topics-036` to `REQ-topics-041`.
 
 - **Acceptance**: A unit test of the Broker with an injected clock. A session-bound agent in `t1` that has left its default topic ends its registration, and the test keeps the last session value the Broker sent it. 7 days after the registration ended, a registration with the same session key that brings back that value is in `t1` and not in the default topic; in the same steps with a registration that brings back nothing in its place, it is in the default topic only. With the cap on one user id lowered to 1, the agent's entry is forgotten when another session key of the same user id is left, and a registration of the first session key that brings back its value is in `t1`. While an agent of another process registered with the same session id is in `t2`, 7 days after the registration ended a registration of the first session key that brings back its value is in `t1` and not in `t2`.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: Not applicable: restoring a session key from its memory is verified in unit tests with an injected clock, independent of real time; covered by `TestSessionMemoryRestoresAKeyWithoutEntry` in `internal/broker/registeragent_test.go`
 
 ## Data Requirements
 

@@ -157,6 +157,14 @@ func (as *agentStream) sendStatus(value localpb.AgentStatus) {
 	}
 }
 
+func testSessionReport(pid uint32, startedAtMs int64, sessionID string) *localpb.SessionReport {
+	return &localpb.SessionReport{
+		Pid:         pid,
+		StartedAtMs: startedAtMs,
+		SessionId:   sessionID,
+	}
+}
+
 func agentErrorDetail(t *testing.T, err error) *localpb.ErrorDetail {
 	t.Helper()
 	if err == nil {
@@ -883,6 +891,7 @@ type testAdapterStatement struct {
 	stableID   string
 	socketPath string
 	status     *localpb.AgentStatus
+	session    *localpb.SessionReport
 }
 
 // withStableID states the plain form's stable identifier string.
@@ -902,6 +911,11 @@ func withInboxSocket(path string) testAdapterOption {
 // withStatus states the status the registration carries.
 func withStatus(status localpb.AgentStatus) testAdapterOption {
 	return func(s *testAdapterStatement) { s.status = &status }
+}
+
+// withSession states the session report the registration carries.
+func withSession(report *localpb.SessionReport) testAdapterOption {
+	return func(s *testAdapterStatement) { s.session = report }
 }
 
 // testAdapter is one adapter registration driven from a test: a pump is the only
@@ -924,9 +938,12 @@ type testAdapter struct {
 	deliveryRead       int
 	changes            []*localpb.AgentChangedEvent
 	changeRead         int
+	sessionValues      []*localpb.SessionValue
+	sessionValueRead   int
 
 	wakeDelivery chan struct{}
 	wakeChange   chan struct{}
+	wakeSession  chan struct{}
 	complete     chan *localpb.RegistrationComplete
 	sendMu       sync.Mutex
 	errs         chan error
@@ -951,6 +968,7 @@ func registerAgentAs(t *testing.T, tb *testBroker, client localpb.LocalClient, n
 		StableId:        statement.stableID,
 		InboxSocketPath: statement.socketPath,
 		Status:          statement.status,
+		Session:         statement.session,
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -974,6 +992,7 @@ func registerAgentAs(t *testing.T, tb *testBroker, client localpb.LocalClient, n
 		answer:       localpb.DeliveryOutcome_DELIVERY_OUTCOME_ACCEPTED,
 		wakeDelivery: make(chan struct{}, 1),
 		wakeChange:   make(chan struct{}, 1),
+		wakeSession:  make(chan struct{}, 1),
 		complete:     make(chan *localpb.RegistrationComplete, 1),
 		errs:         make(chan error, 1),
 	}
@@ -1037,6 +1056,11 @@ func (a *testAdapter) pump(ctx context.Context) {
 			a.changes = append(a.changes, down.GetAgentChanged())
 			a.mu.Unlock()
 			notify(a.wakeChange)
+		case down.GetSessionValue() != nil:
+			a.mu.Lock()
+			a.sessionValues = append(a.sessionValues, down.GetSessionValue())
+			a.mu.Unlock()
+			notify(a.wakeSession)
 		}
 	}
 }
@@ -1118,6 +1142,81 @@ func (a *testAdapter) expectNoChange(d time.Duration) {
 			return
 		}
 	}
+}
+
+// sendSessionReport sends a session_report frame.
+func (a *testAdapter) sendSessionReport(report *localpb.SessionReport) {
+	a.t.Helper()
+	if err := a.send(&localpb.AgentUp{
+		Event: &localpb.AgentUp_SessionReport{SessionReport: report},
+	}); err != nil {
+		a.t.Fatalf("send session_report: %v", err)
+	}
+}
+
+// nextSessionValue returns the next unread session_value event within d.
+func (a *testAdapter) nextSessionValue(d time.Duration) *localpb.SessionValue {
+	a.t.Helper()
+	deadline := time.Now().Add(d)
+	for {
+		a.mu.Lock()
+		if a.sessionValueRead < len(a.sessionValues) {
+			value := a.sessionValues[a.sessionValueRead]
+			a.sessionValueRead++
+			a.mu.Unlock()
+			return value
+		}
+		a.mu.Unlock()
+		wait := time.Until(deadline)
+		if wait <= 0 {
+			a.t.Fatalf("no session_value within %s", d)
+		}
+		select {
+		case <-a.wakeSession:
+		case err := <-a.errs:
+			a.t.Fatalf("registration stream ended: %v", err)
+		case <-time.After(wait):
+			a.t.Fatalf("no session_value within %s", d)
+		}
+	}
+}
+
+// expectNoSessionValue fails when a session_value event arrives within d.
+func (a *testAdapter) expectNoSessionValue(d time.Duration) {
+	a.t.Helper()
+	deadline := time.Now().Add(d)
+	for {
+		a.mu.Lock()
+		pending := len(a.sessionValues) - a.sessionValueRead
+		a.mu.Unlock()
+		if pending > 0 {
+			a.t.Fatalf("unexpected session_value event")
+		}
+		wait := time.Until(deadline)
+		if wait <= 0 {
+			return
+		}
+		select {
+		case <-a.wakeSession:
+		case err := <-a.errs:
+			a.t.Fatalf("registration stream ended unexpectedly: %v", err)
+		case <-time.After(wait):
+			return
+		}
+	}
+}
+
+// closeErr waits for the stream to end and returns its error, failing when an
+// event arrives instead or the stream does not end within d.
+func (a *testAdapter) closeErr(d time.Duration) error {
+	a.t.Helper()
+	select {
+	case err := <-a.errs:
+		return err
+	case <-time.After(d):
+		a.t.Fatalf("the registration stream did not end within %s", d)
+	}
+	return nil
 }
 
 // answerWith changes how later deliveries are answered. UNSPECIFIED sends no
@@ -2342,4 +2441,1424 @@ func TestAgentChangedCarriesShortenedSenderFieldForLongName(t *testing.T) {
 	if expected := strings.Repeat("a", 30) + " [" + snap.Ref + "]@hostA#010101010101"; want != expected {
 		t.Fatalf("FormatSender = %q, want %q", want, expected)
 	}
+}
+
+// newSessionBrokerWithClock builds a test Broker using clock, so a restart
+// test can keep the injected time across two Broker instances.
+func newSessionBrokerWithClock(t *testing.T, clock *fakeClock) *testBroker {
+	t.Helper()
+	tb := newTestBroker(t, func(d *Deps) { d.Clock = clock })
+	tb.clock = clock
+	return tb
+}
+
+// registerSessionAgent opens one session-bound registration and waits for its
+// first session_value, which also waits for the key change to finish.
+func registerSessionAgent(t *testing.T, tb *testBroker, client localpb.LocalClient, name, stable string, report *localpb.SessionReport) (*testAdapter, *localpb.SessionValue) {
+	t.Helper()
+	if client == nil {
+		client = tb.client
+	}
+	a := registerAgentAs(t, tb, client, name, withStableID(stable), withSession(report))
+	return a, a.nextSessionValue(eventTimeout)
+}
+
+// attachSessionRegistration attaches another registration to an existing
+// session-bound agent and waits for the session value it receives.
+func attachSessionRegistration(t *testing.T, tb *testBroker, client localpb.LocalClient, name, stable string, report *localpb.SessionReport) (*testAdapter, *localpb.SessionValue) {
+	t.Helper()
+	if client == nil {
+		client = tb.client
+	}
+	a := registerAgentAs(t, tb, client, name, withStableID(stable), withSession(report))
+	return a, a.nextSessionValue(eventTimeout)
+}
+
+func sessionJoinTopic(t *testing.T, tb *testBroker, client localpb.LocalClient, a *testAdapter, topic string) *localpb.SessionValue {
+	t.Helper()
+	if client == nil {
+		client = tb.client
+	}
+	if _, err := client.JoinTopic(topicCallContext(t), &localpb.JoinTopicRequest{AgentId: string(a.id), Name: topic}); err != nil {
+		t.Fatalf("JoinTopic(%s): %v", topic, err)
+	}
+	return a.nextSessionValue(eventTimeout)
+}
+
+func sessionJoinPublicTopic(t *testing.T, tb *testBroker, client localpb.LocalClient, a *testAdapter, topic, description string) *localpb.SessionValue {
+	t.Helper()
+	if client == nil {
+		client = tb.client
+	}
+	if _, err := client.JoinTopic(topicCallContext(t), &localpb.JoinTopicRequest{
+		AgentId: string(a.id), Name: topic, IsPublic: true, Description: description,
+	}); err != nil {
+		t.Fatalf("JoinTopic(%s, public): %v", topic, err)
+	}
+	return a.nextSessionValue(eventTimeout)
+}
+
+func sessionLeaveTopic(t *testing.T, tb *testBroker, client localpb.LocalClient, a *testAdapter, topic string) *localpb.SessionValue {
+	t.Helper()
+	if client == nil {
+		client = tb.client
+	}
+	if _, err := client.LeaveTopic(topicCallContext(t), &localpb.LeaveTopicRequest{AgentId: string(a.id), Name: topic}); err != nil {
+		t.Fatalf("LeaveTopic(%s): %v", topic, err)
+	}
+	return a.nextSessionValue(eventTimeout)
+}
+
+func sessionValueTopicNames(v *localpb.SessionValue) []string {
+	names := make([]string, 0, len(v.GetTopics()))
+	for _, t := range v.GetTopics() {
+		names = append(names, t.GetName())
+	}
+	return names
+}
+
+func lockedSessionKey(t *testing.T, tb *testBroker, id AgentID) (sessionKey, *sessionEntry) {
+	t.Helper()
+	tb.b.mu.Lock()
+	defer tb.b.mu.Unlock()
+	a := tb.b.agents[id]
+	if a == nil || a.session == nil {
+		return sessionKey{}, nil
+	}
+	return a.session.key, a.session
+}
+
+// TestRegisterAgentSessionReportPresence checks that a statement of one kind
+// attached to an agent of the other ends with the presence refusal and leaves
+// the agent and its registrations unchanged.
+func TestRegisterAgentSessionReportPresence(t *testing.T) {
+	t.Run("report attached to plain agent", func(t *testing.T) {
+		tb := newTestBroker(t)
+		plain := registerAgentAs(t, tb, nil, "plain", withStableID("presence-plain"))
+		uid := uint32(os.Geteuid())
+		busy := localpb.AgentStatus_AGENT_STATUS_BUSY
+		report := &localpb.SessionReport{
+			Pid: 10, StartedAtMs: 100, SessionId: "S",
+			Memory: &localpb.SessionValue{SessionId: "M1", Name: "mem"},
+		}
+		refused := startAgentRegistration(t, tb.client, &localpb.Registration{
+			Name: "renamed", StableId: "presence-plain", Status: &busy, Session: report,
+		})
+		assertAgentRefusal(t, refused.closeErr(eventTimeout), localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, sessionReportPresenceText)
+		plain.expectNoChange(100 * time.Millisecond)
+
+		tb.b.mu.Lock()
+		a := tb.b.agents[plain.id]
+		regs := len(a.regs)
+		sess := a.session
+		name := a.name
+		status := a.status
+		_, memEntry := tb.b.sessions.byKey[sessionTableKey{uid: uid, key: testSessionKey(10, 100, "M1")}]
+		tableLen := len(tb.b.sessions.byKey)
+		tb.b.mu.Unlock()
+		if regs != 1 || sess != nil || name != "plain" || status != "idle" {
+			t.Fatalf("plain agent after refusal = regs %d session %v name %q status %q, want 1, nil, plain, idle", regs, sess, name, status)
+		}
+		if memEntry || tableLen != 0 {
+			t.Fatalf("refused report inserted session state: mem %v, entries %d", memEntry, tableLen)
+		}
+		if n := tb.lockedAgentCount(); n != 1 {
+			t.Fatalf("agent count = %d, want 1", n)
+		}
+	})
+
+	t.Run("statement without report attached to session agent", func(t *testing.T) {
+		tb := newTestBroker(t)
+		first, _ := registerSessionAgent(t, tb, nil, "session-agent", "presence-session", testSessionReport(10, 100, "S"))
+		tb.b.mu.Lock()
+		a := tb.b.agents[first.id]
+		beforeRegs := len(a.regs)
+		beforeSession := a.session
+		tb.b.mu.Unlock()
+
+		busy := localpb.AgentStatus_AGENT_STATUS_BUSY
+		refused := startAgentRegistration(t, tb.client, &localpb.Registration{
+			Name: "renamed", StableId: "presence-session", Status: &busy,
+		})
+		assertAgentRefusal(t, refused.closeErr(eventTimeout), localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, sessionReportPresenceText)
+		first.expectNoChange(100 * time.Millisecond)
+
+		tb.b.mu.Lock()
+		a = tb.b.agents[first.id]
+		afterRegs := len(a.regs)
+		afterSession := a.session
+		name := a.name
+		status := a.status
+		tb.b.mu.Unlock()
+		if afterRegs != beforeRegs || afterSession != beforeSession || name != "session-agent" || status != "idle" {
+			t.Fatalf("session agent after refusal = regs %d session %p name %q status %q, want %d, %p, session-agent, idle",
+				afterRegs, afterSession, name, status, beforeRegs, beforeSession)
+		}
+		if n := tb.lockedAgentCount(); n != 1 {
+			t.Fatalf("agent count = %d, want 1", n)
+		}
+	})
+}
+
+// TestRegisterAgentSessionReportRefusals covers E1's refusals through the
+// registration stream and checks that a refused frame applies nothing,
+// including the agent-limit refusal inserting no memory.
+func TestRegisterAgentSessionReportRefusals(t *testing.T) {
+	t.Run("invalid report form", func(t *testing.T) {
+		tb := newTestBroker(t)
+		report := testSessionReport(10, 100, "")
+		refused := startAgentRegistration(t, tb.client, &localpb.Registration{
+			Name: "worker", StableId: "e1-form", Session: report,
+		})
+		assertAgentRefusal(t, refused.closeErr(eventTimeout), localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, sessionReportInvalidSessionIDText)
+		if n := tb.lockedAgentCount(); n != 0 {
+			t.Fatalf("agent count after a refused report = %d, want 0", n)
+		}
+	})
+
+	t.Run("process differs from other open registrations", func(t *testing.T) {
+		tb := newTestBroker(t)
+		uid := uint32(os.Geteuid())
+		const stable = "e1-process"
+		first, _ := registerSessionAgent(t, tb, nil, "worker", stable, testSessionReport(10, 100, "S0"))
+		second, _ := attachSessionRegistration(t, tb, nil, "worker", stable, testSessionReport(10, 100, "S0"))
+
+		third := startAgentRegistration(t, tb.client, &localpb.Registration{
+			Name: "renamed", StableId: stable,
+			Session: &localpb.SessionReport{
+				Pid: 20, StartedAtMs: 200, SessionId: "S1",
+				Memory: &localpb.SessionValue{SessionId: "M", Name: "mem"},
+			},
+		})
+		assertAgentRefusal(t, third.closeErr(eventTimeout), localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, sessionReportSameProcessText)
+
+		tb.b.mu.Lock()
+		a := tb.b.agents[first.id]
+		regs := len(a.regs)
+		name := a.name
+		key := a.session.key
+		_, memEntry := tb.b.sessions.byKey[sessionTableKey{uid: uid, key: testSessionKey(20, 200, "M")}]
+		tb.b.mu.Unlock()
+		if regs != 2 || name != "worker" || key != testSessionKey(10, 100, "S0") {
+			t.Fatalf("agent after refusal = regs %d name %q key %+v, want 2, worker, S0", regs, name, key)
+		}
+		if memEntry {
+			t.Fatal("refused registration inserted its memory")
+		}
+		if second.id != first.id {
+			t.Fatalf("second registration agent = %s, want %s", second.id, first.id)
+		}
+	})
+
+	t.Run("key live under another agent", func(t *testing.T) {
+		tb := newTestBroker(t)
+		uid := uint32(os.Geteuid())
+		holder, holderValue := registerSessionAgent(t, tb, nil, "holder", "e1-holder", &localpb.SessionReport{
+			Pid: 10, StartedAtMs: 100, SessionId: "Held", DefaultTopics: []string{"t1"},
+		})
+		if got := sessionValueTopicNames(holderValue); len(got) != 1 || got[0] != "t1" {
+			t.Fatalf("holder initial topics = %v, want [t1]", got)
+		}
+		refused := startAgentRegistration(t, tb.client, &localpb.Registration{
+			Name: "intruder", StableId: "e1-intruder",
+			Session: &localpb.SessionReport{
+				Pid: 10, StartedAtMs: 100, SessionId: "Held",
+				Memory: &localpb.SessionValue{SessionId: "M", Name: "mem"},
+			},
+		})
+		assertAgentRefusal(t, refused.closeErr(eventTimeout), localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, sessionReportKeyLiveText)
+		if n := tb.lockedAgentCount(); n != 1 {
+			t.Fatalf("agent count = %d, want only the holder", n)
+		}
+		holderKey, holderEntry := lockedSessionKey(t, tb, holder.id)
+		if holderKey != testSessionKey(10, 100, "Held") || holderEntry == nil {
+			t.Fatalf("holder session key = %+v entry = %v, want Held live", holderKey, holderEntry)
+		}
+		if got := tb.topics.TopicsOf(holder.id); len(got) != 1 || got[0] != "t1" {
+			t.Fatalf("holder membership = %v, want [t1]", got)
+		}
+		tb.b.mu.Lock()
+		_, memEntry := tb.b.sessions.byKey[sessionTableKey{uid: uid, key: testSessionKey(10, 100, "M")}]
+		tb.b.mu.Unlock()
+		if memEntry {
+			t.Fatal("refused registration inserted its memory")
+		}
+	})
+
+	t.Run("existing agent attaches key live under another agent", func(t *testing.T) {
+		tb := newTestBroker(t)
+		uid := uint32(os.Geteuid())
+		const stable = "e1-existing"
+		existing, _ := registerSessionAgent(t, tb, nil, "worker", stable, testSessionReport(10, 100, "S1"))
+		holder, _ := registerSessionAgent(t, tb, nil, "holder", "e1-existing-holder", &localpb.SessionReport{
+			Pid: 10, StartedAtMs: 100, SessionId: "Held", DefaultTopics: []string{"t1"},
+		})
+
+		refused := startAgentRegistration(t, tb.client, &localpb.Registration{
+			Name: "renamed", StableId: stable,
+			Session: &localpb.SessionReport{
+				Pid: 10, StartedAtMs: 100, SessionId: "Held",
+				Memory: &localpb.SessionValue{SessionId: "M", Name: "mem"},
+			},
+		})
+		assertAgentRefusal(t, refused.closeErr(eventTimeout), localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, sessionReportKeyLiveText)
+
+		tb.b.mu.Lock()
+		a := tb.b.agents[existing.id]
+		regs := len(a.regs)
+		name := a.name
+		key := a.session.key
+		_, memEntry := tb.b.sessions.byKey[sessionTableKey{uid: uid, key: testSessionKey(10, 100, "M")}]
+		tb.b.mu.Unlock()
+		if regs != 1 || name != "worker" || key != testSessionKey(10, 100, "S1") {
+			t.Fatalf("existing agent after refusal = regs %d name %q key %+v, want 1, worker, S1", regs, name, key)
+		}
+		if memEntry {
+			t.Fatal("refused attachment inserted its memory")
+		}
+		holderKey, holderEntry := lockedSessionKey(t, tb, holder.id)
+		if holderKey != testSessionKey(10, 100, "Held") || holderEntry == nil {
+			t.Fatalf("holder session key = %+v entry = %v, want Held live", holderKey, holderEntry)
+		}
+		if got := tb.topics.TopicsOf(holder.id); len(got) != 1 || got[0] != "t1" {
+			t.Fatalf("holder membership = %v, want [t1]", got)
+		}
+	})
+
+	t.Run("agent limit inserts no memory", func(t *testing.T) {
+		tb := newTestBroker(t)
+		setAgentLimit(tb, 1)
+		uid := uint32(os.Geteuid())
+		registerAgentAs(t, tb, nil, "filler", withStableID("e1-filler"))
+
+		refused := startAgentRegistration(t, tb.client, &localpb.Registration{
+			Name: "worker", StableId: "e1-limited",
+			Session: &localpb.SessionReport{
+				Pid: 10, StartedAtMs: 100, SessionId: "S",
+				Memory: &localpb.SessionValue{SessionId: "M", Name: "mem"},
+			},
+		})
+		assertAgentRefusal(t, refused.closeErr(eventTimeout),
+			localpb.ErrorCode_ERROR_CODE_QUOTA_EXCEEDED, adapterLimitMessage(usernameFor(uid), 1))
+		if n := tb.lockedAgentCount(); n != 1 {
+			t.Fatalf("agent count = %d, want only the filler", n)
+		}
+		tb.b.mu.Lock()
+		tableLen := len(tb.b.sessions.byKey)
+		_, memEntry := tb.b.sessions.byKey[sessionTableKey{uid: uid, key: testSessionKey(10, 100, "M")}]
+		tb.b.mu.Unlock()
+		if tableLen != 0 || memEntry {
+			t.Fatalf("agent-limit refusal inserted session state: entries %d, memory %v", tableLen, memEntry)
+		}
+	})
+}
+
+// TestRegisterAgentSessionReportFrameRefusals covers E3's refusals of a
+// session_report and checks that a refused frame ends its stream and applies
+// nothing.
+func TestRegisterAgentSessionReportFrameRefusals(t *testing.T) {
+	t.Run("plain registration", func(t *testing.T) {
+		tb := newTestBroker(t)
+		first := registerAgentAs(t, tb, nil, "plain", withStableID("e3-plain"))
+		registerAgentAs(t, tb, nil, "plain", withStableID("e3-plain"))
+		first.sendSessionReport(testSessionReport(10, 100, "S"))
+		assertAgentRefusal(t, first.closeErr(eventTimeout), localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, sessionReportPresenceText)
+		waitForReg(t, "the first plain registration to detach", func() bool {
+			tb.b.mu.Lock()
+			defer tb.b.mu.Unlock()
+			a := tb.b.agents[first.id]
+			return a != nil && len(a.regs) == 1
+		})
+		tb.b.mu.Lock()
+		tableLen := len(tb.b.sessions.byKey)
+		a := tb.b.agents[first.id]
+		sess := a.session
+		tb.b.mu.Unlock()
+		if tableLen != 0 || sess != nil {
+			t.Fatalf("refused session_report created session state: entries %d session %v", tableLen, sess)
+		}
+	})
+
+	t.Run("different process", func(t *testing.T) {
+		tb := newTestBroker(t)
+		uid := uint32(os.Geteuid())
+		const stable = "e3-process"
+		first, _ := registerSessionAgent(t, tb, nil, "worker", stable, testSessionReport(10, 100, "S"))
+		second, _ := attachSessionRegistration(t, tb, nil, "worker", stable, testSessionReport(10, 100, "S"))
+		keyBefore, entryBefore := lockedSessionKey(t, tb, first.id)
+		updatedBefore := entryBefore.updatedAt
+
+		second.sendSessionReport(&localpb.SessionReport{
+			Pid: 20, StartedAtMs: 200, SessionId: "S2",
+			Memory: &localpb.SessionValue{SessionId: "M", Name: "mem"},
+		})
+		assertAgentRefusal(t, second.closeErr(eventTimeout), localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, sessionReportSameProcessText)
+		waitForReg(t, "the refused registration to detach", func() bool {
+			tb.b.mu.Lock()
+			defer tb.b.mu.Unlock()
+			a := tb.b.agents[first.id]
+			return a != nil && len(a.regs) == 1
+		})
+
+		keyAfter, entryAfter := lockedSessionKey(t, tb, first.id)
+		if keyAfter != keyBefore || entryAfter != entryBefore || !entryAfter.updatedAt.Equal(updatedBefore) {
+			t.Fatalf("agent changed after a refused session_report: key %+v entry %p updated %s", keyAfter, entryAfter, entryAfter.updatedAt)
+		}
+		tb.b.mu.Lock()
+		_, memEntry := tb.b.sessions.byKey[sessionTableKey{uid: uid, key: testSessionKey(20, 200, "M")}]
+		tb.b.mu.Unlock()
+		if memEntry {
+			t.Fatal("refused session_report inserted its memory")
+		}
+	})
+
+	t.Run("key live under another agent", func(t *testing.T) {
+		tb := newTestBroker(t)
+		uid := uint32(os.Geteuid())
+		const targetStable = "e3-target"
+		first, _ := registerSessionAgent(t, tb, nil, "target", targetStable, testSessionReport(10, 100, "S1"))
+		second, _ := attachSessionRegistration(t, tb, nil, "target", targetStable, testSessionReport(10, 100, "S1"))
+		holder, _ := registerSessionAgent(t, tb, nil, "holder", "e3-holder", &localpb.SessionReport{
+			Pid: 10, StartedAtMs: 100, SessionId: "Held", DefaultTopics: []string{"t1"},
+		})
+		keyBefore, entryBefore := lockedSessionKey(t, tb, first.id)
+
+		second.sendSessionReport(&localpb.SessionReport{
+			Pid: 10, StartedAtMs: 100, SessionId: "Held",
+			Memory: &localpb.SessionValue{SessionId: "M", Name: "mem"},
+		})
+		assertAgentRefusal(t, second.closeErr(eventTimeout), localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, sessionReportKeyLiveText)
+		waitForReg(t, "the refused registration to detach", func() bool {
+			tb.b.mu.Lock()
+			defer tb.b.mu.Unlock()
+			a := tb.b.agents[first.id]
+			return a != nil && len(a.regs) == 1
+		})
+
+		keyAfter, entryAfter := lockedSessionKey(t, tb, first.id)
+		if keyAfter != keyBefore || entryAfter != entryBefore {
+			t.Fatalf("target changed after a refused session_report: key %+v entry %p, want %+v %p", keyAfter, entryAfter, keyBefore, entryBefore)
+		}
+		holderKey, _ := lockedSessionKey(t, tb, holder.id)
+		if holderKey != testSessionKey(10, 100, "Held") {
+			t.Fatalf("holder key = %+v, want Held", holderKey)
+		}
+		if got := tb.topics.TopicsOf(holder.id); len(got) != 1 || got[0] != "t1" {
+			t.Fatalf("holder membership = %v, want [t1]", got)
+		}
+		tb.b.mu.Lock()
+		_, memEntry := tb.b.sessions.byKey[sessionTableKey{uid: uid, key: testSessionKey(10, 100, "M")}]
+		tb.b.mu.Unlock()
+		if memEntry {
+			t.Fatal("refused session_report inserted its memory")
+		}
+	})
+
+	t.Run("invalid report form", func(t *testing.T) {
+		tb := newTestBroker(t)
+		const stable = "e3-form"
+		first, _ := registerSessionAgent(t, tb, nil, "worker", stable, testSessionReport(10, 100, "S"))
+		second, _ := attachSessionRegistration(t, tb, nil, "worker", stable, testSessionReport(10, 100, "S"))
+		keyBefore, entryBefore := lockedSessionKey(t, tb, first.id)
+
+		second.sendSessionReport(testSessionReport(10, 100, ""))
+		assertAgentRefusal(t, second.closeErr(eventTimeout), localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, sessionReportInvalidSessionIDText)
+		waitForReg(t, "the refused registration to detach", func() bool {
+			tb.b.mu.Lock()
+			defer tb.b.mu.Unlock()
+			a := tb.b.agents[first.id]
+			return a != nil && len(a.regs) == 1
+		})
+		keyAfter, entryAfter := lockedSessionKey(t, tb, first.id)
+		if keyAfter != keyBefore || entryAfter != entryBefore {
+			t.Fatalf("agent changed after invalid session_report: key %+v entry %p", keyAfter, entryAfter)
+		}
+	})
+}
+
+// TestSessionKeyRecomputedLiveUnderAnotherAgent checks E4: when a registration
+// ends and the remaining ones agree on a key live under another agent, the
+// remaining streams end with the key-live refusal, nothing is applied, and the
+// other agent keeps the key and its topics.
+func TestSessionKeyRecomputedLiveUnderAnotherAgent(t *testing.T) {
+	tb := newTestBroker(t)
+	const targetStable = "recompute-target"
+	first, _ := registerSessionAgent(t, tb, nil, "target", targetStable, testSessionReport(10, 100, "S1"))
+	second, _ := attachSessionRegistration(t, tb, nil, "target", targetStable, testSessionReport(10, 100, "S2"))
+	holder, holderValue := registerSessionAgent(t, tb, nil, "holder", "recompute-holder", &localpb.SessionReport{
+		Pid: 10, StartedAtMs: 100, SessionId: "S2", DefaultTopics: []string{"h1"},
+	})
+	if got := sessionValueTopicNames(holderValue); len(got) != 1 || got[0] != "h1" {
+		t.Fatalf("holder initial topics = %v, want [h1]", got)
+	}
+	holderKey, holderEntry := lockedSessionKey(t, tb, holder.id)
+	if holderKey != testSessionKey(10, 100, "S2") {
+		t.Fatalf("holder key = %+v, want S2", holderKey)
+	}
+
+	first.close()
+	assertAgentRefusal(t, second.closeErr(eventTimeout), localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, sessionReportKeyLiveText)
+	waitForReg(t, "the target agent to be removed", func() bool {
+		tb.b.mu.Lock()
+		defer tb.b.mu.Unlock()
+		_, ok := tb.b.agents[first.id]
+		return !ok
+	})
+
+	holderKeyAfter, holderEntryAfter := lockedSessionKey(t, tb, holder.id)
+	if holderKeyAfter != holderKey || holderEntryAfter != holderEntry {
+		t.Fatalf("holder changed: key %+v entry %p, want %+v %p", holderKeyAfter, holderEntryAfter, holderKey, holderEntry)
+	}
+	if got := tb.topics.TopicsOf(holder.id); len(got) != 1 || got[0] != "h1" {
+		t.Fatalf("holder membership = %v, want [h1]", got)
+	}
+	if got := tb.topics.TopicsOf(first.id); len(got) != 0 {
+		t.Fatalf("target membership after removal = %v, want none", got)
+	}
+	if key, _ := lockedSessionKey(t, tb, first.id); key != (sessionKey{}) {
+		t.Fatalf("removed target still has session key %+v", key)
+	}
+}
+
+// TestSessionRegistrationsChangeKeyOnlyWhenTheyAgree checks that two
+// registrations change the key only when they agree; continued_from is the
+// first non-empty in opened order and default_topics the earliest
+// registration's.
+func TestSessionRegistrationsChangeKeyOnlyWhenTheyAgree(t *testing.T) {
+	t.Run("continued_from in opened order", func(t *testing.T) {
+		tb := newTestBroker(t)
+		uid := uint32(os.Geteuid())
+		const stable = "agree-continued"
+		first, firstValue := registerSessionAgent(t, tb, nil, "worker", stable, &localpb.SessionReport{
+			Pid: 10, StartedAtMs: 100, SessionId: "S0", DefaultTopics: []string{"d-first"},
+		})
+		if got := sessionValueTopicNames(firstValue); len(got) != 1 || got[0] != "d-first" {
+			t.Fatalf("initial topics = %v, want [d-first]", got)
+		}
+		second, secondValue := attachSessionRegistration(t, tb, nil, "worker", stable, &localpb.SessionReport{
+			Pid: 10, StartedAtMs: 100, SessionId: "S1", ContinuedFrom: "second-c", DefaultTopics: []string{"d-second"},
+		})
+		if got := secondValue.GetSessionId(); got != "S0" {
+			t.Fatalf("second registration's initial value session id = %q, want S0", got)
+		}
+		if key, _ := lockedSessionKey(t, tb, first.id); key != testSessionKey(10, 100, "S0") {
+			t.Fatalf("key before agreement = %+v, want S0", key)
+		}
+
+		now := tb.clock.Now()
+		addEndedSessionSource(t, tb, uid, testSessionKey(40, 400, "first-c"), []sessionTopic{{name: "first-src"}}, now.Add(-2*time.Hour), now.Add(-time.Hour))
+		addEndedSessionSource(t, tb, uid, testSessionKey(50, 500, "second-c"), []sessionTopic{{name: "second-src"}}, now.Add(-2*time.Hour), now.Add(-time.Hour))
+
+		first.sendSessionReport(&localpb.SessionReport{
+			Pid: 10, StartedAtMs: 100, SessionId: "S2", ContinuedFrom: "first-c", DefaultTopics: []string{"d-first-latest"},
+		})
+		first.expectNoSessionValue(150 * time.Millisecond)
+		second.expectNoSessionValue(50 * time.Millisecond)
+		if key, _ := lockedSessionKey(t, tb, first.id); key != testSessionKey(10, 100, "S0") {
+			t.Fatalf("key after one report changed = %+v, want S0 while registrations disagree", key)
+		}
+
+		second.sendSessionReport(&localpb.SessionReport{
+			Pid: 10, StartedAtMs: 100, SessionId: "S2", ContinuedFrom: "second-c", DefaultTopics: []string{"d-second-latest"},
+		})
+		for name, a := range map[string]*testAdapter{"first": first, "second": second} {
+			value := a.nextSessionValue(eventTimeout)
+			if got := value.GetSessionId(); got != "S2" {
+				t.Fatalf("%s session value session id = %q, want S2", name, got)
+			}
+			if got := sessionValueTopicNames(value); len(got) != 1 || got[0] != "first-src" {
+				t.Fatalf("%s session value topics = %v, want [first-src] from the first registration's continued_from", name, got)
+			}
+		}
+		if key, _ := lockedSessionKey(t, tb, first.id); key != testSessionKey(10, 100, "S2") {
+			t.Fatalf("key after agreement = %+v, want S2", key)
+		}
+		assertMembership(t, tb, tb.b.agents[first.id], "first-src")
+	})
+
+	t.Run("default_topics of earliest registration", func(t *testing.T) {
+		tb := newTestBroker(t)
+		tb.b.mu.Lock()
+		tb.b.sessions.endedLimit = 0
+		tb.b.mu.Unlock()
+		const stable = "agree-defaults"
+		first, firstValue := registerSessionAgent(t, tb, nil, "worker", stable, &localpb.SessionReport{
+			Pid: 10, StartedAtMs: 100, SessionId: "S0", DefaultTopics: []string{"early"},
+		})
+		if got := sessionValueTopicNames(firstValue); len(got) != 1 || got[0] != "early" {
+			t.Fatalf("initial topics = %v, want [early]", got)
+		}
+		second, secondValue := attachSessionRegistration(t, tb, nil, "worker", stable, &localpb.SessionReport{
+			Pid: 10, StartedAtMs: 100, SessionId: "S1", ContinuedFrom: "unknown-second", DefaultTopics: []string{"late"},
+		})
+		if got := secondValue.GetSessionId(); got != "S0" {
+			t.Fatalf("second registration value session id = %q, want S0", got)
+		}
+
+		first.sendSessionReport(&localpb.SessionReport{
+			Pid: 10, StartedAtMs: 100, SessionId: "S2", DefaultTopics: []string{"earliest-latest"},
+		})
+		first.expectNoSessionValue(100 * time.Millisecond)
+		second.sendSessionReport(&localpb.SessionReport{
+			Pid: 10, StartedAtMs: 100, SessionId: "S2", DefaultTopics: []string{"latest-latest"},
+		})
+		for name, a := range map[string]*testAdapter{"first": first, "second": second} {
+			value := a.nextSessionValue(eventTimeout)
+			if got := value.GetSessionId(); got != "S2" {
+				t.Fatalf("%s session value session id = %q, want S2", name, got)
+			}
+			if got := sessionValueTopicNames(value); len(got) != 1 || got[0] != "earliest-latest" {
+				t.Fatalf("%s session value topics = %v, want [earliest-latest] from the earliest-opened registration", name, got)
+			}
+		}
+		assertMembership(t, tb, tb.b.agents[first.id], "earliest-latest")
+	})
+}
+
+// TestSessionBoundNameAndEndWaitForAccountTopicMu checks that a session-bound
+// agent's name_report and its last registration's end both wait for
+// accountTopicMu.
+func TestSessionBoundNameAndEndWaitForAccountTopicMu(t *testing.T) {
+	t.Run("name report", func(t *testing.T) {
+		tb := newTestBroker(t)
+		a, _ := registerSessionAgent(t, tb, nil, "oldname", "lock-name", testSessionReport(10, 100, "S"))
+		key, entry := lockedSessionKey(t, tb, a.id)
+		oldUpdatedAt := entry.updatedAt
+
+		nameWaiting := make(chan struct{}, 1)
+		accountTopicWaitHook = func(path string) {
+			if path == "name" {
+				select {
+				case nameWaiting <- struct{}{}:
+				default:
+				}
+			}
+		}
+		t.Cleanup(func() { accountTopicWaitHook = nil })
+		tb.b.accountTopicMu.Lock()
+		a.rename("newname")
+		select {
+		case <-nameWaiting:
+		case <-time.After(eventTimeout):
+			tb.b.accountTopicMu.Unlock()
+			t.Fatal("the name report did not reach accountTopicMu")
+		}
+		tb.b.mu.Lock()
+		nameWhileHeld := tb.b.agents[a.id].name
+		tb.b.mu.Unlock()
+		if nameWhileHeld != "oldname" {
+			tb.b.accountTopicMu.Unlock()
+			t.Fatalf("name while accountTopicMu was held = %q, want oldname", nameWhileHeld)
+		}
+		tb.b.accountTopicMu.Unlock()
+
+		changed := a.changed(eventTimeout)
+		if got := changed.GetAgentAddress(); got != "newname@hostA" {
+			t.Fatalf("agent_changed address = %q, want newname@hostA", got)
+		}
+		value := a.nextSessionValue(eventTimeout)
+		if value.GetName() != "newname" {
+			t.Fatalf("session value name = %q, want newname", value.GetName())
+		}
+		if got := value.GetUpdatedAtMs(); got != oldUpdatedAt.UnixMilli() {
+			t.Fatalf("updated_at_ms = %d, want unchanged %d", got, oldUpdatedAt.UnixMilli())
+		}
+		if gotKey, _ := lockedSessionKey(t, tb, a.id); gotKey != key {
+			t.Fatalf("session key = %+v, want %+v", gotKey, key)
+		}
+	})
+
+	t.Run("last registration end", func(t *testing.T) {
+		tb := newTestBroker(t)
+		now := tb.clock.Now()
+		a, value := registerSessionAgent(t, tb, nil, "worker", "lock-end", &localpb.SessionReport{
+			Pid: 10, StartedAtMs: 100, SessionId: "S", DefaultTopics: []string{"t1"},
+		})
+		if got := sessionValueTopicNames(value); len(got) != 1 || got[0] != "t1" {
+			t.Fatalf("initial topics = %v, want [t1]", got)
+		}
+		key, entry := lockedSessionKey(t, tb, a.id)
+
+		dropWaiting := make(chan struct{}, 1)
+		accountTopicWaitHook = func(path string) {
+			if path == "drop" {
+				select {
+				case dropWaiting <- struct{}{}:
+				default:
+				}
+			}
+		}
+		t.Cleanup(func() { accountTopicWaitHook = nil })
+		tb.b.accountTopicMu.Lock()
+		a.cancel()
+		select {
+		case <-dropWaiting:
+		case <-time.After(eventTimeout):
+			tb.b.accountTopicMu.Unlock()
+			t.Fatal("the last registration end did not reach accountTopicMu")
+		}
+		// Let an implementation that skipped accountTopicMu finish removing the
+		// agent before checking that it stayed while the mutex was held.
+		<-time.After(100 * time.Millisecond)
+		tb.b.mu.Lock()
+		agentWhileHeld := tb.b.agents[a.id]
+		var entryWhileHeld *sessionEntry
+		if agentWhileHeld != nil {
+			entryWhileHeld = agentWhileHeld.session
+		}
+		tb.b.mu.Unlock()
+		if agentWhileHeld == nil || entryWhileHeld != entry {
+			tb.b.accountTopicMu.Unlock()
+			t.Fatalf("agent left the table while accountTopicMu was held: agent %v entry %v", agentWhileHeld, entryWhileHeld)
+		}
+		if got := tb.topics.TopicsOf(a.id); len(got) != 1 || got[0] != "t1" {
+			tb.b.accountTopicMu.Unlock()
+			t.Fatalf("membership while accountTopicMu was held = %v, want [t1]", got)
+		}
+		tb.b.accountTopicMu.Unlock()
+
+		waitForReg(t, "the agent to leave after its last registration ended", func() bool {
+			return tb.lockedAgentCount() == 0
+		})
+		tb.b.mu.Lock()
+		ended := tb.b.sessions.byKey[sessionTableKey{uid: uint32(os.Geteuid()), key: key}]
+		tb.b.mu.Unlock()
+		if ended == nil || ended != entry || ended.agent != nil {
+			t.Fatalf("ended entry after last registration end = %v, want ended %v", ended, entry)
+		}
+		if !ended.endedAt.Equal(now) {
+			t.Fatalf("endedAt = %s, want %s", ended.endedAt, now)
+		}
+		if len(ended.topics) != 1 || ended.topics[0].name != "t1" {
+			t.Fatalf("ended topics = %+v, want [t1]", ended.topics)
+		}
+	})
+}
+
+// TestPlainRegistrationsDoNotWaitForAccountTopicMu checks that a plain
+// registration's attach, name_report and last-registration end do not take
+// accountTopicMu.
+func TestPlainRegistrationsDoNotWaitForAccountTopicMu(t *testing.T) {
+	tb := newTestBroker(t)
+	tb.b.accountTopicMu.Lock()
+	defer tb.b.accountTopicMu.Unlock()
+
+	a := registerAgentAs(t, tb, nil, "plain", withStableID("plain-lock"))
+	a.rename("renamed")
+	if changed := a.changed(eventTimeout); changed.GetAgentAddress() != "renamed@hostA" {
+		t.Fatalf("agent_changed address = %q, want renamed@hostA", changed.GetAgentAddress())
+	}
+	a.cancel()
+	waitForReg(t, "the plain agent to leave after its last registration ended", func() bool {
+		return tb.lockedAgentCount() == 0
+	})
+}
+
+// TestSessionReportKeyChangeTakesNoToken checks that a key change through a
+// session_report consumes no topic-change token.
+func TestSessionReportKeyChangeTakesNoToken(t *testing.T) {
+	tb := newTestBroker(t)
+	uid := uint32(os.Geteuid())
+	a, _ := registerSessionAgent(t, tb, nil, "worker", "stream-token", testSessionReport(10, 100, "S1"))
+	base := tb.clock.Now()
+	for i := 0; i < topicRateBurst-1; i++ {
+		if !tb.b.topicRate.allow(uid, base) {
+			t.Fatalf("token %d before the key change was refused", i+1)
+		}
+	}
+
+	a.sendSessionReport(testSessionReport(10, 100, "S2"))
+	if got := a.nextSessionValue(eventTimeout).GetSessionId(); got != "S2" {
+		t.Fatalf("session value after the stream key change = %q, want S2", got)
+	}
+	if !tb.b.topicRate.allow(uid, base) {
+		t.Fatal("the token after the stream key change was refused; the key change consumed a token")
+	}
+	if tb.b.topicRate.allow(uid, base) {
+		t.Fatal("the rate limiter granted a token past its burst after the key change")
+	}
+}
+
+// TestAttachedSessionRegistrationGetsCompleteBeforeSessionValue checks that a
+// session-bound registration attaching to an existing agent receives
+// registration_complete before session_value.
+func TestAttachedSessionRegistrationGetsCompleteBeforeSessionValue(t *testing.T) {
+	tb := newTestBroker(t)
+	const stable = "attach-order"
+	registerSessionAgent(t, tb, nil, "worker", stable, testSessionReport(10, 100, "S"))
+	second := startAgentRegistration(t, tb.client, &localpb.Registration{
+		Name: "worker", StableId: stable, Session: testSessionReport(10, 100, "S"),
+	})
+	complete := second.complete(eventTimeout)
+	if complete.GetAgentId() == "" {
+		t.Fatal("registration_complete carries no agent id")
+	}
+	down := second.next(eventTimeout)
+	value := down.GetSessionValue()
+	if value == nil || value.GetSessionId() != "S" {
+		t.Fatalf("second event = %v, want session_value for S", down)
+	}
+}
+
+func assertValueTopics(t *testing.T, what string, value *localpb.SessionValue, want ...string) {
+	t.Helper()
+	got := sessionValueTopics(value)
+	if len(got) != len(want) {
+		t.Fatalf("%s topics = %v, want %v", what, sessionValueTopicNames(value), want)
+	}
+	for _, name := range want {
+		if _, ok := got[name]; !ok {
+			t.Fatalf("%s topics = %v, want %v", what, sessionValueTopicNames(value), want)
+		}
+	}
+}
+
+func assertMembershipSet(t *testing.T, tb *testBroker, id AgentID, want ...string) {
+	t.Helper()
+	got := tb.topics.TopicsOf(id)
+	if len(got) != len(want) {
+		t.Fatalf("membership of %s = %v, want %v", id, got, want)
+	}
+	set := make(map[string]struct{}, len(got))
+	for _, name := range got {
+		set[name] = struct{}{}
+	}
+	for _, name := range want {
+		if _, ok := set[name]; !ok {
+			t.Fatalf("membership of %s = %v, want %v", id, got, want)
+		}
+	}
+}
+
+// TestSessionEntryExpiresSevenDaysAfterItEnded checks REQ-topics-042 with an
+// injected clock: an ended entry is kept one second before seven days and
+// expired at seven days; an entry a registration brought back is dated from
+// when the Broker took it, not from its topics' old updatedAt.
+func TestSessionEntryExpiresSevenDaysAfterItEnded(t *testing.T) {
+	const sevenDays = 7 * 24 * time.Hour
+
+	setupEnded := func(t *testing.T, advance time.Duration) *testBroker {
+		t.Helper()
+		tb := newTestBroker(t)
+		a, _ := registerSessionAgent(t, tb, nil, "worker", "expiry-agent", &localpb.SessionReport{
+			Pid: 10, StartedAtMs: 100, SessionId: "S", DefaultTopics: []string{"repo"},
+		})
+		sessionJoinTopic(t, tb, nil, a, "t1")
+		sessionLeaveTopic(t, tb, nil, a, "repo")
+		a.close()
+		tb.clock.Advance(advance)
+		return tb
+	}
+
+	for _, tc := range []struct {
+		name    string
+		advance time.Duration
+		want    []string
+	}{
+		{"seven days less one second", sevenDays - time.Second, []string{"t1"}},
+		{"seven days", sevenDays, []string{"repo"}},
+		{"seven days and one second", sevenDays + time.Second, []string{"repo"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tb := setupEnded(t, tc.advance)
+			_, value := registerSessionAgent(t, tb, nil, "resumed", "expiry-resumed", &localpb.SessionReport{
+				Pid: 20, StartedAtMs: 200, SessionId: "S", DefaultTopics: []string{"repo"},
+			})
+			assertValueTopics(t, "resumed", value, tc.want...)
+		})
+	}
+
+	t.Run("brought back entry dated from when the Broker took it", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			advance time.Duration
+			want    []string
+		}{
+			{"seven days less one second after take", sevenDays - time.Second, []string{"t1"}},
+			{"seven days after take", sevenDays, []string{"repo"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+				clock := newFakeClock(base)
+				first := newSessionBrokerWithClock(t, clock)
+				a, _ := registerSessionAgent(t, first, nil, "worker", "expiry-memory", &localpb.SessionReport{
+					Pid: 10, StartedAtMs: 100, SessionId: "S-old", DefaultTopics: []string{"repo"},
+				})
+				sessionJoinTopic(t, first, nil, a, "t1")
+				memory := sessionLeaveTopic(t, first, nil, a, "repo")
+				a.close()
+				first.b.Stop()
+
+				// The topics last changed eight days before the restart.
+				clock.Advance(8 * 24 * time.Hour)
+				restarted := newSessionBrokerWithClock(t, clock)
+				worker, value := registerSessionAgent(t, restarted, nil, "worker", "expiry-memory", &localpb.SessionReport{
+					Pid: 10, StartedAtMs: 100, SessionId: "S-new", Memory: memory,
+				})
+				assertValueTopics(t, "restarted worker", value, "t1")
+				_ = worker
+
+				clock.Advance(tc.advance)
+				_, resumed := registerSessionAgent(t, restarted, nil, "resumed", "expiry-memory-resumed", &localpb.SessionReport{
+					Pid: 20, StartedAtMs: 200, SessionId: "S-old", DefaultTopics: []string{"repo"},
+				})
+				assertValueTopics(t, "resumed", resumed, tc.want...)
+			})
+		}
+	})
+}
+
+// TestSessionMemoryRestoresAKeyWithoutEntry checks REQ-topics-045: a memory
+// restores a key with no held entry after expiry or eviction and takes
+// precedence over another process's entry with the same session id.
+func TestSessionMemoryRestoresAKeyWithoutEntry(t *testing.T) {
+	const sevenDays = 7 * 24 * time.Hour
+
+	t.Run("after expiry", func(t *testing.T) {
+		tb := newTestBroker(t)
+		a, _ := registerSessionAgent(t, tb, nil, "worker", "restore-expiry", &localpb.SessionReport{
+			Pid: 10, StartedAtMs: 100, SessionId: "S1", DefaultTopics: []string{"repo"},
+		})
+		sessionJoinTopic(t, tb, nil, a, "t1")
+		memory := sessionLeaveTopic(t, tb, nil, a, "repo")
+		a.close()
+		tb.clock.Advance(sevenDays)
+
+		_, value := registerSessionAgent(t, tb, nil, "restored", "restore-expiry-new", &localpb.SessionReport{
+			Pid: 10, StartedAtMs: 100, SessionId: "S1", DefaultTopics: []string{"repo"}, Memory: memory,
+		})
+		assertValueTopics(t, "restored", value, "t1")
+	})
+
+	t.Run("no memory in the same steps", func(t *testing.T) {
+		tb := newTestBroker(t)
+		a, _ := registerSessionAgent(t, tb, nil, "worker", "restore-nomem", &localpb.SessionReport{
+			Pid: 10, StartedAtMs: 100, SessionId: "S1", DefaultTopics: []string{"repo"},
+		})
+		sessionJoinTopic(t, tb, nil, a, "t1")
+		sessionLeaveTopic(t, tb, nil, a, "repo")
+		a.close()
+		tb.clock.Advance(sevenDays)
+
+		_, value := registerSessionAgent(t, tb, nil, "resumed", "restore-nomem-new", &localpb.SessionReport{
+			Pid: 10, StartedAtMs: 100, SessionId: "S1", DefaultTopics: []string{"repo"},
+		})
+		assertValueTopics(t, "resumed", value, "repo")
+	})
+
+	t.Run("after eviction", func(t *testing.T) {
+		tb := newTestBroker(t)
+		tb.b.mu.Lock()
+		tb.b.sessions.endedPerUIDLimit = 1
+		tb.b.mu.Unlock()
+
+		a, _ := registerSessionAgent(t, tb, nil, "worker", "restore-edit", &localpb.SessionReport{
+			Pid: 10, StartedAtMs: 100, SessionId: "S1", DefaultTopics: []string{"repo"},
+		})
+		sessionJoinTopic(t, tb, nil, a, "t1")
+		memory := sessionLeaveTopic(t, tb, nil, a, "repo")
+		a.close()
+
+		other, _ := registerSessionAgent(t, tb, nil, "other", "restore-edit-other", testSessionReport(20, 200, "S2"))
+		other.close()
+
+		_, value := registerSessionAgent(t, tb, nil, "restored", "restore-edit-new", &localpb.SessionReport{
+			Pid: 10, StartedAtMs: 100, SessionId: "S1", DefaultTopics: []string{"repo"}, Memory: memory,
+		})
+		assertValueTopics(t, "restored", value, "t1")
+	})
+
+	t.Run("memory precedes another process with the same session id", func(t *testing.T) {
+		tb := newTestBroker(t)
+		a, _ := registerSessionAgent(t, tb, nil, "worker", "restore-other", &localpb.SessionReport{
+			Pid: 10, StartedAtMs: 100, SessionId: "S1", DefaultTopics: []string{"repo"},
+		})
+		sessionJoinTopic(t, tb, nil, a, "t1")
+		memory := sessionLeaveTopic(t, tb, nil, a, "repo")
+		a.close()
+		tb.clock.Advance(sevenDays)
+
+		other, otherValue := registerSessionAgent(t, tb, nil, "other", "restore-other-process", testSessionReport(20, 200, "S1"))
+		if got := sessionValueTopicNames(otherValue); len(got) != 0 {
+			t.Fatalf("other process initial topics = %v, want none", got)
+		}
+		sessionJoinTopic(t, tb, nil, other, "t2")
+
+		restored, value := registerSessionAgent(t, tb, nil, "restored", "restore-other-new", &localpb.SessionReport{
+			Pid: 10, StartedAtMs: 100, SessionId: "S1", DefaultTopics: []string{"repo"}, Memory: memory,
+		})
+		assertValueTopics(t, "restored", value, "t1")
+		assertMembershipSet(t, tb, restored.id, "t1")
+		if got := tb.topics.TopicsOf(other.id); len(got) != 1 || got[0] != "t2" {
+			t.Fatalf("other process membership = %v, want [t2]", got)
+		}
+	})
+}
+
+// TestSessionEntryCapsForgetTheEntryEndedFirst checks REQ-topics-043: each
+// ended-entry cap forgets the entry that ended first, an entry brought back by
+// memory is dated from when the Broker took it, and unknown uids keep separate
+// tables.
+func TestSessionEntryCapsForgetTheEntryEndedFirst(t *testing.T) {
+	capCases := []struct {
+		name  string
+		lower func(*Broker)
+	}{
+		{"per uid", func(b *Broker) { b.sessions.endedPerUIDLimit = 2 }},
+		{"broker total", func(b *Broker) { b.sessions.endedLimit = 2 }},
+		{"memberships", func(b *Broker) { b.sessions.membershipLimit = 2 }},
+	}
+	for _, tc := range capCases {
+		t.Run(tc.name, func(t *testing.T) {
+			tb := newTestBroker(t)
+			tb.b.mu.Lock()
+			tc.lower(tb.b)
+			tb.b.mu.Unlock()
+
+			const firstStable = "cap-first"
+			second, _ := registerSessionAgent(t, tb, nil, "second", "cap-second", testSessionReport(20, 200, "S-second"))
+			sessionJoinTopic(t, tb, nil, second, "topic-second")
+			tb.clock.Advance(time.Second)
+			third, _ := registerSessionAgent(t, tb, nil, "third", "cap-third", testSessionReport(30, 300, "S-third"))
+			sessionJoinTopic(t, tb, nil, third, "topic-third")
+			tb.clock.Advance(time.Second)
+			first, _ := registerSessionAgent(t, tb, nil, "first", firstStable, testSessionReport(10, 100, "S-first"))
+			sessionJoinTopic(t, tb, nil, first, "topic-first")
+
+			// All three end at the same instant, in the order first, second,
+			// third; first's topics changed most recently.
+			tb.clock.Advance(time.Second)
+			first.close()
+			second.close()
+			third.close()
+
+			_, firstResumed := registerSessionAgent(t, tb, nil, "resume-first", "cap-resume-first", testSessionReport(110, 1100, "S-first"))
+			assertValueTopics(t, "first resumed", firstResumed)
+			_, secondResumed := registerSessionAgent(t, tb, nil, "resume-second", "cap-resume-second", testSessionReport(120, 1200, "S-second"))
+			assertValueTopics(t, "second resumed", secondResumed, "topic-second")
+			_, thirdResumed := registerSessionAgent(t, tb, nil, "resume-third", "cap-resume-third", testSessionReport(130, 1300, "S-third"))
+			assertValueTopics(t, "third resumed", thirdResumed, "topic-third")
+		})
+	}
+
+	t.Run("per uid after restart with memory", func(t *testing.T) {
+		tb := newTestBroker(t)
+		tb.b.mu.Lock()
+		tb.b.sessions.endedPerUIDLimit = 2
+		tb.b.mu.Unlock()
+
+		firstLeft, _ := registerSessionAgent(t, tb, nil, "left-a", "cap28-a", testSessionReport(10, 100, "S-A"))
+		sessionJoinTopic(t, tb, nil, firstLeft, "topic-A")
+		firstLeft.close()
+		tb.clock.Advance(time.Second)
+
+		secondLeft, _ := registerSessionAgent(t, tb, nil, "left-b", "cap28-b", testSessionReport(20, 200, "S-B"))
+		sessionJoinTopic(t, tb, nil, secondLeft, "topic-B")
+		secondLeft.close()
+		tb.clock.Advance(time.Second)
+
+		memory := &localpb.SessionValue{
+			SessionId:   "S-old",
+			Name:        "old",
+			UpdatedAtMs: tb.clock.Now().Add(-time.Hour).UnixMilli(),
+			Topics:      []*localpb.SessionTopic{{Name: "topic-old"}},
+		}
+		_, cValue := registerSessionAgent(t, tb, nil, "changed", "cap28-c", &localpb.SessionReport{
+			Pid: 30, StartedAtMs: 300, SessionId: "S-new", Memory: memory,
+		})
+		assertValueTopics(t, "changed session", cValue, "topic-old")
+
+		_, dValue := registerSessionAgent(t, tb, nil, "first-left-again", "cap28-d", testSessionReport(40, 400, "S-A"))
+		assertValueTopics(t, "first key left resumed", dValue)
+
+		_, eValue := registerSessionAgent(t, tb, nil, "brought-back", "cap28-e", testSessionReport(50, 500, "S-old"))
+		assertValueTopics(t, "brought-back session id", eValue, "topic-old")
+	})
+
+	t.Run("unknown uids keep separate tables", func(t *testing.T) {
+		stubAccountDB(t, map[uint32]string{})
+		tb := newTestBroker(t, func(d *Deps) {
+			d.AllowCaller = allowEveryCaller
+			d.ReadPeerCred = credSequence(t, 6001, 6002)
+		})
+		tb.b.mu.Lock()
+		tb.b.sessions.endedPerUIDLimit = 2
+		tb.b.mu.Unlock()
+		client2 := tb.newClient(t)
+
+		// Closing through the stream handler ends each session entry.
+		endEntry := func(client localpb.LocalClient, name, stable string, pid uint32, start int64, sid string) (uint32, sessionKey) {
+			t.Helper()
+			a, _ := registerSessionAgent(t, tb, client, name, stable, testSessionReport(pid, start, sid))
+			key, _ := lockedSessionKey(t, tb, a.id)
+			tb.b.mu.Lock()
+			uid := tb.b.agents[a.id].caller.UID
+			tb.b.mu.Unlock()
+			a.close()
+			return uid, key
+		}
+
+		uid1First, key1First := endEntry(tb.client, "u1-first", "uid1-first", 10, 100, "U1-S1")
+		if uid1First != 6001 {
+			t.Fatalf("first connection uid = %d, want 6001", uid1First)
+		}
+		uid1Second, key1Second := endEntry(tb.client, "u1-second", "uid1-second", 11, 110, "U1-S2")
+		if uid1Second != 6001 {
+			t.Fatalf("second registration uid = %d, want 6001", uid1Second)
+		}
+		uid2First, key2First := endEntry(client2, "u2-first", "uid2-first", 20, 200, "U2-S1")
+		if uid2First != 6002 {
+			t.Fatalf("second connection uid = %d, want 6002", uid2First)
+		}
+		uid2Second, key2Second := endEntry(client2, "u2-second", "uid2-second", 21, 210, "U2-S2")
+		if uid2Second != 6002 {
+			t.Fatalf("fourth registration uid = %d, want 6002", uid2Second)
+		}
+
+		// A third ended entry of uid 6001 evicts its own first entry only.
+		_, key1Third := endEntry(tb.client, "u1-third", "uid1-third", 12, 120, "U1-S3")
+
+		tb.b.mu.Lock()
+		defer tb.b.mu.Unlock()
+		_, firstPresent := tb.b.sessions.byKey[sessionTableKey{uid: 6001, key: key1First}]
+		_, secondPresent := tb.b.sessions.byKey[sessionTableKey{uid: 6001, key: key1Second}]
+		_, thirdPresent := tb.b.sessions.byKey[sessionTableKey{uid: 6001, key: key1Third}]
+		_, u2FirstPresent := tb.b.sessions.byKey[sessionTableKey{uid: 6002, key: key2First}]
+		_, u2SecondPresent := tb.b.sessions.byKey[sessionTableKey{uid: 6002, key: key2Second}]
+		if firstPresent || !secondPresent || !thirdPresent {
+			t.Fatalf("uid 6001 entries = first %v second %v third %v, want the first evicted", firstPresent, secondPresent, thirdPresent)
+		}
+		if !u2FirstPresent || !u2SecondPresent {
+			t.Fatalf("uid 6002 entries = first %v second %v, want both kept", u2FirstPresent, u2SecondPresent)
+		}
+		if got := tb.b.sessions.endedByUID[6001]; got != 2 {
+			t.Fatalf("endedByUID[6001] = %d, want 2", got)
+		}
+		if got := tb.b.sessions.endedByUID[6002]; got != 2 {
+			t.Fatalf("endedByUID[6002] = %d, want 2", got)
+		}
+	})
+}
+
+// TestSessionRegistrationResumesEndedSessionReq036 checks the Broker side of
+// REQ-topics-036: a new process with an ended session's id takes its most
+// recently updated entry, with public flags and descriptions, even when
+// another entry of that session ended later.
+func TestSessionRegistrationResumesEndedSessionReq036(t *testing.T) {
+	t.Run("public flags and descriptions", func(t *testing.T) {
+		tb := newTestBroker(t)
+		makePublicBroker(t, tb)
+		a, _ := registerSessionAgent(t, tb, nil, "session-a", "req036-a", &localpb.SessionReport{
+			Pid: 10, StartedAtMs: 100, SessionId: "S1", DefaultTopics: []string{"repo"},
+		})
+		sessionJoinTopic(t, tb, nil, a, "t1")
+		sessionJoinPublicTopic(t, tb, nil, a, "t2", "nightly builds")
+		sessionLeaveTopic(t, tb, nil, a, "repo")
+		a.close()
+		tb.dir.ResetCalls()
+
+		b, value := registerSessionAgent(t, tb, nil, "session-b", "req036-b", testSessionReport(20, 200, "S1"))
+		assertValueTopics(t, "resumed session", value, "t1", "t2")
+		topics := sessionValueTopics(value)
+		if t2 := topics["t2"]; t2 == nil || !t2.GetIsPublic() || t2.GetDescription() != "nightly builds" {
+			t.Fatalf("resumed t2 = %+v, want public with nightly builds", t2)
+		}
+		if t1 := topics["t1"]; t1 == nil || t1.GetIsPublic() {
+			t.Fatalf("resumed t1 = %+v, want non-public", t1)
+		}
+		assertMembershipSet(t, tb, b.id, "t1", "t2")
+		tb.b.mu.Lock()
+		desc := tb.b.agents[b.id].public["t2"]
+		tb.b.mu.Unlock()
+		if desc != "nightly builds" {
+			t.Fatalf("PublicTopics[t2] = %q, want nightly builds", desc)
+		}
+		declares := directoryCallsOf(tb.dir, "declare")
+		if len(declares) != 1 || declares[0].Name != "t2" || declares[0].Description != "nightly builds" {
+			t.Fatalf("declare calls = %+v, want one for t2 with nightly builds", declares)
+		}
+	})
+
+	t.Run("most recently updated although another ended last", func(t *testing.T) {
+		tb := newTestBroker(t)
+		p1, _ := registerSessionAgent(t, tb, nil, "p1", "req036-p1", testSessionReport(10, 100, "S1"))
+		sessionJoinTopic(t, tb, nil, p1, "t1")
+		p2, p2Value := registerSessionAgent(t, tb, nil, "p2", "req036-p2", testSessionReport(20, 200, "S1"))
+		assertValueTopics(t, "p2 initial", p2Value, "t1")
+		tb.clock.Advance(time.Second)
+		sessionJoinTopic(t, tb, nil, p2, "t3")
+		p2.close()
+		p1.close()
+
+		_, p3Value := registerSessionAgent(t, tb, nil, "p3", "req036-p3", testSessionReport(30, 300, "S1"))
+		assertValueTopics(t, "p3", p3Value, "t1", "t3")
+	})
+}
+
+// TestSessionRegistrationContinuedFromReq037And040 checks REQ-topics-037 and
+// the default-topic outcome of an unknown continued_from in REQ-topics-040.
+func TestSessionRegistrationContinuedFromReq037And040(t *testing.T) {
+	tb := newTestBroker(t)
+	a, _ := registerSessionAgent(t, tb, nil, "session-a", "req037-a", testSessionReport(10, 100, "S1"))
+	sessionJoinTopic(t, tb, nil, a, "t1")
+
+	_, bValue := registerSessionAgent(t, tb, nil, "background", "req037-b", &localpb.SessionReport{
+		Pid: 20, StartedAtMs: 200, SessionId: "S2", ContinuedFrom: "S1", DefaultTopics: []string{"default-topic"},
+	})
+	assertValueTopics(t, "background session", bValue, "t1")
+
+	_, cValue := registerSessionAgent(t, tb, nil, "unknown", "req037-c", &localpb.SessionReport{
+		Pid: 30, StartedAtMs: 300, SessionId: "S3", ContinuedFrom: "missing", DefaultTopics: []string{"default-topic"},
+	})
+	assertValueTopics(t, "unknown continued_from", cValue, "default-topic")
+}
+
+// TestSessionRegistrationClearAndResumeReq039 checks REQ-topics-039: an
+// in-process session id change keeps the topics of the key it left, or takes
+// the ended session it resumes, and a later clear keeps the key it left last
+// even when that key's topics changed earlier.
+func TestSessionRegistrationClearAndResumeReq039(t *testing.T) {
+	t.Run("fresh session id keeps topics", func(t *testing.T) {
+		tb := newTestBroker(t)
+		a, _ := registerSessionAgent(t, tb, nil, "session-a", "req039-fresh", &localpb.SessionReport{
+			Pid: 10, StartedAtMs: 100, SessionId: "S1", DefaultTopics: []string{"repo"},
+		})
+		sessionJoinTopic(t, tb, nil, a, "t1")
+		sessionLeaveTopic(t, tb, nil, a, "repo")
+
+		a.sendSessionReport(testSessionReport(10, 100, "S2"))
+		value := a.nextSessionValue(eventTimeout)
+		if got := value.GetSessionId(); got != "S2" {
+			t.Fatalf("session value session id = %q, want S2", got)
+		}
+		assertValueTopics(t, "fresh session id", value, "t1")
+	})
+
+	t.Run("resume another ended session", func(t *testing.T) {
+		tb := newTestBroker(t)
+		x, _ := registerSessionAgent(t, tb, nil, "x", "req039-x", testSessionReport(5, 500, "SX"))
+		sessionJoinTopic(t, tb, nil, x, "t2")
+		x.close()
+		a, _ := registerSessionAgent(t, tb, nil, "a", "req039-a", testSessionReport(10, 100, "SA"))
+		sessionJoinTopic(t, tb, nil, a, "t1")
+
+		a.sendSessionReport(testSessionReport(10, 100, "SX"))
+		value := a.nextSessionValue(eventTimeout)
+		if got := value.GetSessionId(); got != "SX" {
+			t.Fatalf("session value session id = %q, want SX", got)
+		}
+		assertValueTopics(t, "resumed session", value, "t2")
+	})
+
+	t.Run("last key left decides a later clear", func(t *testing.T) {
+		tb := newTestBroker(t)
+		x, _ := registerSessionAgent(t, tb, nil, "x", "req039-last-x", testSessionReport(5, 500, "SX"))
+		sessionJoinTopic(t, tb, nil, x, "t2")
+		x.close()
+		tb.clock.Advance(time.Second)
+
+		a, _ := registerSessionAgent(t, tb, nil, "a", "req039-last-a", testSessionReport(10, 100, "SA"))
+		sessionJoinTopic(t, tb, nil, a, "t1")
+		a.sendSessionReport(testSessionReport(10, 100, "SX"))
+		value := a.nextSessionValue(eventTimeout)
+		assertValueTopics(t, "resumed X", value, "t2")
+
+		a.sendSessionReport(testSessionReport(10, 100, "Sfresh"))
+		fresh := a.nextSessionValue(eventTimeout)
+		if got := fresh.GetSessionId(); got != "Sfresh" {
+			t.Fatalf("fresh session value session id = %q, want Sfresh", got)
+		}
+		assertValueTopics(t, "fresh after resume", fresh, "t2")
+	})
+}
+
+// TestSessionRegistrationReusedPIDReq041 checks REQ-topics-041: a reused pid
+// with another start time is another process, and with the same session id it
+// still resumes that session's entry.
+func TestSessionRegistrationReusedPIDReq041(t *testing.T) {
+	t.Run("fresh session id starts in default topics", func(t *testing.T) {
+		tb := newTestBroker(t)
+		old, _ := registerSessionAgent(t, tb, nil, "old", "req041-old", testSessionReport(10, 100, "S1"))
+		sessionJoinTopic(t, tb, nil, old, "t1")
+		old.close()
+
+		_, value := registerSessionAgent(t, tb, nil, "new", "req041-new", &localpb.SessionReport{
+			Pid: 10, StartedAtMs: 200, SessionId: "S2", DefaultTopics: []string{"repo"},
+		})
+		assertValueTopics(t, "reused pid fresh session", value, "repo")
+	})
+
+	t.Run("same session id resumes the entry", func(t *testing.T) {
+		tb := newTestBroker(t)
+		old, _ := registerSessionAgent(t, tb, nil, "old", "req041-same-old", testSessionReport(10, 100, "S1"))
+		sessionJoinTopic(t, tb, nil, old, "t1")
+		old.close()
+
+		_, value := registerSessionAgent(t, tb, nil, "new", "req041-same-new", &localpb.SessionReport{
+			Pid: 10, StartedAtMs: 200, SessionId: "S1", DefaultTopics: []string{"repo"},
+		})
+		assertValueTopics(t, "reused pid same session id", value, "t1")
+	})
+}
+
+// TestSessionTwoAgentsSameSessionReq147 checks the Broker side of
+// REQ-agent-messaging-147: two processes sharing a session id are two agents
+// that start in the same topics and whose later changes stay apart.
+func TestSessionTwoAgentsSameSessionReq147(t *testing.T) {
+	tb := newTestBroker(t)
+	p1, _ := registerSessionAgent(t, tb, nil, "p1", "req147-p1", testSessionReport(10, 100, "S1"))
+	sessionJoinTopic(t, tb, nil, p1, "t1")
+	p2, p2Value := registerSessionAgent(t, tb, nil, "p2", "req147-p2", testSessionReport(20, 200, "S1"))
+	assertValueTopics(t, "p2 initial", p2Value, "t1")
+	if p1.id == p2.id {
+		t.Fatal("two processes of one session share an agent id")
+	}
+	assertMembershipSet(t, tb, p1.id, "t1")
+	assertMembershipSet(t, tb, p2.id, "t1")
+
+	sessionJoinTopic(t, tb, nil, p2, "t2")
+	p1.expectNoSessionValue(100 * time.Millisecond)
+	assertMembershipSet(t, tb, p1.id, "t1")
+	assertMembershipSet(t, tb, p2.id, "t1", "t2")
+
+	sessionLeaveTopic(t, tb, nil, p1, "t1")
+	sessionJoinTopic(t, tb, nil, p1, "t3")
+	p2.expectNoSessionValue(100 * time.Millisecond)
+	assertMembershipSet(t, tb, p1.id, "t3")
+	assertMembershipSet(t, tb, p2.id, "t1", "t2")
+}
+
+// TestSessionRestartCasesReq022And027 checks the restart cases of
+// REQ-topics-022 and REQ-topics-027: a memory first restores the value, a
+// changed session id during the downtime copies the key the process left, and
+// a memory-less registration first makes a later memory ignored.
+func TestSessionRestartCasesReq022And027(t *testing.T) {
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	firstBrokerWithMemory := func(t *testing.T, clock *fakeClock, stable string) *localpb.SessionValue {
+		t.Helper()
+		first := newSessionBrokerWithClock(t, clock)
+		a, _ := registerSessionAgent(t, first, nil, "worker", stable, &localpb.SessionReport{
+			Pid: 10, StartedAtMs: 100, SessionId: "S1", DefaultTopics: []string{"repo"},
+		})
+		sessionJoinTopic(t, first, nil, a, "t1")
+		memory := sessionLeaveTopic(t, first, nil, a, "repo")
+		a.close()
+		first.b.Stop()
+		return memory
+	}
+
+	t.Run("memory first", func(t *testing.T) {
+		clock := newFakeClock(base)
+		memory := firstBrokerWithMemory(t, clock, "restart-022")
+		restarted := newSessionBrokerWithClock(t, clock)
+		_, value := registerSessionAgent(t, restarted, nil, "worker", "restart-022", &localpb.SessionReport{
+			Pid: 10, StartedAtMs: 100, SessionId: "S1", DefaultTopics: []string{"repo"}, Memory: memory,
+		})
+		assertValueTopics(t, "restarted worker", value, "t1")
+	})
+
+	t.Run("changed session id during downtime", func(t *testing.T) {
+		clock := newFakeClock(base)
+		memory := firstBrokerWithMemory(t, clock, "restart-022-id")
+		restarted := newSessionBrokerWithClock(t, clock)
+		_, value := registerSessionAgent(t, restarted, nil, "worker", "restart-022-id", &localpb.SessionReport{
+			Pid: 10, StartedAtMs: 100, SessionId: "S2", DefaultTopics: []string{"repo"}, Memory: memory,
+		})
+		assertValueTopics(t, "changed session id", value, "t1")
+	})
+
+	t.Run("memory-less first, later memory ignored", func(t *testing.T) {
+		clock := newFakeClock(base)
+		memory := firstBrokerWithMemory(t, clock, "restart-027")
+		restarted := newSessionBrokerWithClock(t, clock)
+		const stable = "restart-027"
+		first, firstValue := registerSessionAgent(t, restarted, nil, "worker", stable, &localpb.SessionReport{
+			Pid: 10, StartedAtMs: 100, SessionId: "S1", DefaultTopics: []string{"repo"},
+		})
+		assertValueTopics(t, "memory-less first", firstValue, "repo")
+
+		second, secondValue := attachSessionRegistration(t, restarted, nil, "worker", stable, &localpb.SessionReport{
+			Pid: 10, StartedAtMs: 100, SessionId: "S1", DefaultTopics: []string{"repo"}, Memory: memory,
+		})
+		assertValueTopics(t, "later memory ignored", secondValue, "repo")
+		first.expectNoSessionValue(150 * time.Millisecond)
+		assertMembershipSet(t, restarted, first.id, "repo")
+		_ = second
+	})
+}
+
+// TestSessionUIDSeparationReq148 checks REQ-agent-messaging-148: two uids
+// without an account keep separate session tables, so one never copies or
+// changes the other's entry.
+func TestSessionUIDSeparationReq148(t *testing.T) {
+	stubAccountDB(t, map[uint32]string{})
+	tb := newTestBroker(t, func(d *Deps) {
+		d.AllowCaller = allowEveryCaller
+		d.ReadPeerCred = credSequence(t, 6001, 6002)
+	})
+	const shared = "S-shared"
+
+	firstAccount, _ := registerSessionAgent(t, tb, tb.client, "alice", "req148-a1", &localpb.SessionReport{
+		Pid: 10, StartedAtMs: 100, SessionId: shared, DefaultTopics: []string{"repo"},
+	})
+	sessionJoinTopic(t, tb, tb.client, firstAccount, "t1")
+	sessionLeaveTopic(t, tb, tb.client, firstAccount, "repo")
+	client2 := tb.newClient(t)
+	secondAccount, secondValue := registerSessionAgent(t, tb, client2, "bob", "req148-b2", &localpb.SessionReport{
+		Pid: 20, StartedAtMs: 200, SessionId: shared, DefaultTopics: []string{"repo"},
+	})
+	assertValueTopics(t, "second account", secondValue, "repo")
+	assertMembershipSet(t, tb, secondAccount.id, "repo")
+
+	tb.b.mu.Lock()
+	uidFirst := tb.b.agents[firstAccount.id].caller.UID
+	uidSecond := tb.b.agents[secondAccount.id].caller.UID
+	tb.b.mu.Unlock()
+	if uidFirst != 6001 || uidSecond != 6002 {
+		t.Fatalf("account uids = %d and %d, want 6001 and 6002", uidFirst, uidSecond)
+	}
+
+	sessionJoinTopic(t, tb, client2, secondAccount, "t2")
+	assertMembershipSet(t, tb, firstAccount.id, "t1")
+	assertMembershipSet(t, tb, secondAccount.id, "repo", "t2")
+
+	firstAccount.close()
+	secondAccount.close()
+	_, resumedFirst := registerSessionAgent(t, tb, tb.client, "alice-resumed", "req148-r1", &localpb.SessionReport{
+		Pid: 30, StartedAtMs: 300, SessionId: shared, DefaultTopics: []string{"repo"},
+	})
+	assertValueTopics(t, "first account resumed", resumedFirst, "t1")
+	_, resumedSecond := registerSessionAgent(t, tb, client2, "bob-resumed", "req148-r2", &localpb.SessionReport{
+		Pid: 40, StartedAtMs: 400, SessionId: shared, DefaultTopics: []string{"repo"},
+	})
+	assertValueTopics(t, "second account resumed", resumedSecond, "repo", "t2")
+}
+
+// TestSessionDefaultTopicsAutoJoin checks REQ-sdk-009's empty default topics
+// and the topics.auto_join switch for defaults reported by a session.
+func TestSessionDefaultTopicsAutoJoin(t *testing.T) {
+	t.Run("empty default topics auto-join on", func(t *testing.T) {
+		tb := newTestBroker(t)
+		a, value := registerSessionAgent(t, tb, nil, "worker", "sdk009-empty", testSessionReport(10, 100, "S"))
+		assertValueTopics(t, "empty defaults", value)
+		if got := tb.topics.TopicsOf(a.id); len(got) != 0 {
+			t.Fatalf("membership = %v, want none", got)
+		}
+	})
+
+	t.Run("topics.auto_join switch", func(t *testing.T) {
+		tb := newTestBroker(t)
+		tb.cfg.setValue("topics.auto_join", config.Value{Kind: config.KindBool, Bool: false})
+		_, offValue := registerSessionAgent(t, tb, nil, "off", "sdk009-off", &localpb.SessionReport{
+			Pid: 10, StartedAtMs: 100, SessionId: "S-off", DefaultTopics: []string{"repo"},
+		})
+		assertValueTopics(t, "auto-join off", offValue)
+
+		tb.cfg.setValue("topics.auto_join", config.Value{Kind: config.KindBool, Bool: true})
+		_, onValue := registerSessionAgent(t, tb, nil, "on", "sdk009-on", &localpb.SessionReport{
+			Pid: 20, StartedAtMs: 200, SessionId: "S-on", DefaultTopics: []string{"repo"},
+		})
+		assertValueTopics(t, "auto-join on", onValue, "repo")
+	})
 }
