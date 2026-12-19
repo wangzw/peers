@@ -43,7 +43,7 @@ export async function start(program: string): Promise<void> {
 }
 ```
 
-`register` rejects, and starts nothing, only for a local check: a name the Broker would refuse, a stable identifier string outside its rule, or a failed `store.loadTopics`. `waitRegistered` resolves once the agent is registered; it rejects with the reason carried in the refused state, the version-mismatch error, `NotRegisteredError` after `close`, the signal's reason when its `signal` aborts, or its own timeout when `timeoutMs` ends first. When no Broker answers it waits until its timeout, so a program reads `agent.state.err` for the reason and the remedy.
+`register` rejects, and starts nothing, only for a local check: a name the Broker would refuse, a stable identifier string outside its rule, a session-bound agent given non-empty `topics`, `sessionMemory` without `session`, a `sessionMemory` whose session id fails its check, or a plain agent's failed `store.loadTopics`. `waitRegistered` resolves once the agent is registered; it rejects with the reason carried in the refused state, the version-mismatch error, `NotRegisteredError` after `close`, the signal's reason when its `signal` aborts, or its own timeout when `timeoutMs` ends first. When no Broker answers it waits until its timeout, so a program reads `agent.state.err` for the reason and the remedy.
 
 The SDK hands the deliveries of one registration to your handler one at a time, in the order they arrived. The handler returns an `Outcome` that decides the sender's result. `"accepted"` means your program took responsibility and the sender's send succeeds. `"not_accepted"` means the message certainly went nowhere, the sender's send returns not sent, and the Broker may hand the message again. `"uncertain"` makes the sender's result delivery unknown. `Message.deadline` is the delivery's time limit as a `performance.now()` reading: the handler's `signal` aborts at that deadline, a handler that has not settled by then is reported uncertain with the detail `time limit reached` and its later settlement is ignored, and a handler that throws or rejects is reported uncertain with the detail `handler panicked`. A delivery that has waited past its time limit when its turn comes is reported not accepted with the detail `waited past its time limit` without calling the handler. A handler that blocks the event loop cannot be interrupted at its deadline; its report goes out when it returns control.
 
@@ -127,7 +127,61 @@ export interface Store {
 
 The SDK serializes the store calls of one agent, so an implementation need not be safe for concurrent calls, and it must not call back into the `Agent` or the `Client`. A `saveTopics` or `appendRecord` failure is logged and changes no outcome, send result or membership. A `loadTopics` failure makes `register` reject. The stable identifier string is yours to keep; the store does not hold it.
 
+An agent registered with `session` is session-bound: `register` calls neither `loadTopics` nor `saveTopics`, then or later, and the agent takes its topics from the Broker's session values; `appendRecord` still receives its message records.
+
 The SDK assumes no file layout. `peers chat` keeps its own files, and its layout is not a reference for yours; see [Message agents from a terminal]({{< relref "/docs/guides/chat" >}}).
+
+## Register with the session
+
+An agent that serves an interactive session registers as a session-bound agent by passing `session` to `register`. The SDK calls the callback before every registration, giving each call its own `signal`, which aborts when the agent closes while the call is pending and is released when the call settles, and awaits the session report it returns. A `session` callback must not close its own agent, because `close` waits for a pending `session` call to settle. The report names the process the agent runs for, that process's start time, the session it runs now and, when the session continues an earlier one, the earlier session id. The first report's `pid` and `startedAt` are the agent's process for the life of the `Agent`; a later report that changes either fails the local checks. A report that fails the checks, or a callback that throws or rejects, sends nothing, leaves `state.err` an `InvalidArgumentError` while the agent stays `connecting`, and is tried again after the registration backoff; a thrown or returned value that cannot be converted to a string is named by its type in the error text.
+
+A Broker `invalid_argument` refusal on a session-bound agent's registration stream or `session_report`, during a retry or after a completion, leaves the agent in `refused` with the Broker's `InvalidArgumentError` and `state.sessionScanInterval` 0; `waitRegistered` rejects with it, and the agent retries after the registration backoff without waiting for a rename, entering `connecting` with no error when the retry begins. A `permission_denied` refusal is handled as for a plain agent: the agent stays `refused` until it is renamed.
+
+A session-bound agent takes its topics from the Broker: `register` rejects if `topics` is non-empty, the SDK joins no default topic and runs no restoring round, and the Broker restores the agent's membership from its session entry after every registration. `sessionMemory` is the session value the program remembers for the agent's session key; the SDK adds it to every report and replaces it with each session value the Broker sends. The `agent.sessionMemory` getter returns a copy of that value, or `undefined` while the agent holds none, and still answers after `close`. To hand the memory to a new `Agent`, keep the value from the getter, close the old agent and pass it as `sessionMemory` to a new agent whose `session` reports the same process and session key.
+
+The SDK replaces the session memory when a session value frame arrives; the value's topic memory replacement, then `onSessionValue`, then `onMembership` with that value's topics run in arrival order on the same topic queue as `join`, `joinIf`, `leave` and `leaveJoined`, so an in-flight call cannot overwrite a newer value. For a session-bound agent, `onMembership` is called only for session values; `join`, `joinIf`, `leave` and `leaveJoined` work as for any plain agent, and the Broker answers each membership change with a new session value. `reportSession` replaces the report while the agent is registered; it sends a `session_report` only when the session id or earlier session id changes, carrying the current memory, and throws `InvalidArgumentError` on a plain agent or for a report that fails its checks. While the agent is not registered it sends nothing and keeps nothing: report the change again with `reportSession` after the next completion.
+
+`state.sessionScanInterval` carries the Broker's `broker.session_scan_interval` in milliseconds from `registration_complete`, so it is readable inside `onRegistered`; it is `0` before the first completion, when the completion carries no interval, a non-positive interval or a `Duration` that `Duration.IsValid` rejects, and in every phase other than `registered`. The SDK does not act on it. A Broker of an earlier release ignores the session fields and accepts the registration: the agent registers there without topics and without an error, and receives no session value and no interval.
+
+```ts
+import { Client, type SessionReport, type SessionValue } from "@wangzw85/peers";
+
+export async function registerWithSession(
+  client: Client,
+  remembered: SessionValue | undefined,
+  startedAt: Date,
+): Promise<void> {
+  const agent = await client.register(
+    {
+      name: "bot",
+      stableId: "mybot-1",
+      session: (): SessionReport => ({
+        pid: process.pid,
+        startedAt,
+        sessionId: "session-a",
+      }),
+      sessionMemory: remembered,
+      onSessionValue: (value) => {
+        console.log(value.sessionId, value.name, value.topics);
+      },
+      onMembership: (topics) => {
+        console.log(topics);
+      },
+    },
+    () => "accepted",
+  );
+  await agent.waitRegistered({ timeoutMs: 30_000 });
+  const memory = agent.sessionMemory;
+  agent.reportSession({
+    pid: process.pid,
+    startedAt,
+    sessionId: "session-b",
+    continuedFrom: "session-a",
+  });
+  console.log(memory, agent.state.sessionScanInterval);
+  await client.close();
+}
+```
 
 ## Send and receive files
 
@@ -164,7 +218,9 @@ A received file is published under a random name with no extension and mode `060
 
 ## Testing your program
 
-`FakeBroker` from `@wangzw85/peers/testing` is the public fake of the Broker's local interface. `FakeBroker.start()` serves the local interface on a Unix socket in a temporary directory short enough for a socket path; pass its `socketPath` to `Client`. `nextAgent()` resolves to each registration stream a test starts, on which the test reads the frames the SDK sent with `recv()` and answers with `complete`, `notRegistered`, `changed`, `deliver`, `refuse` and `end`; each unary call is answered by a handler the test sets, and `calls` records them in order. `stop()` ends every stream and stops listening, `restart()` serves again on the same path, and `close()` stops the server and removes the directory. It runs in the test's own process, so the account check accepts it, and it is part of the package's unstable API.
+`FakeBroker` from `@wangzw85/peers/testing` is the public fake of the Broker's local interface. `FakeBroker.start()` serves the local interface on a Unix socket in a temporary directory short enough for a socket path; pass its `socketPath` to `Client`. `nextAgent()` resolves to each registration stream a test starts, on which the test reads the frames the SDK sent with `recv()` and answers with `complete`, `notRegistered`, `changed`, `deliver`, `refuse` and `end`; each unary call is answered by a handler the test sets, and `calls` records them in order. `agentStreams` counts the open registration streams, including one whose first frame has not arrived. `stop()` ends every stream and stops listening, `restart()` serves again on the same path, and `close()` stops the server and removes the directory. It runs in the test's own process, so the account check accepts it, and it is part of the package's unstable API.
+
+For a session-bound program, `complete` takes the optional session scan interval in milliseconds as its last argument (0 leaves it absent, and a negative value is sent as it is), `sessionReports` records, in arrival order, each session report a registration or `session_report` frame carries, memory included, and `sessionValue(value)` sends a session value the test supplies. The fake keeps no session entry.
 
 To test a program's file transfer, `Handlers` answers `getFilePolicy` and `reportFileEvent`; `defaultFilePolicy()` returns the Broker's defaults, `filePolicyAnswer(policy)` builds a `getFilePolicy` handler, `FakeBroker.relayFiles()` installs a `send` handler that delivers file messages between the registered agents of one test server, and `transferSplice()` returns a `transfer` handler that joins the two agents' Transfer streams for a channel transfer.
 

@@ -43,7 +43,7 @@ export async function start(program: string): Promise<void> {
 }
 ```
 
-`register` 只在本地检查失败时 reject，并且不启动任何东西：Broker 会拒绝的名字、形式不合规的稳定标识字符串，或者 `store.loadTopics` 失败。`waitRegistered` 在 Agent 登记完成后 resolve；Broker 拒绝这次登记时以拒绝状态里的原因 reject，版本不匹配时 reject 相应错误，`close` 之后 reject `NotRegisteredError`，自己的 `signal` 中止时 reject 它的 reason，`timeoutMs` 先到时 reject 自己的超时。没有 Broker 应答时它会一直等到超时，所以要读取 `agent.state.err` 才能看到原因和补救办法。
+`register` 只在本地检查失败时 reject，并且不启动任何东西：Broker 会拒绝的名字、形式不合规的稳定标识字符串、绑定会话的 Agent 传入了非空 `topics`、没有 `session` 却传了 `sessionMemory`、`sessionMemory` 中的会话 ID 通不过检查，或者普通 Agent 的 `store.loadTopics` 失败。`waitRegistered` 在 Agent 登记完成后 resolve；Broker 拒绝这次登记时以拒绝状态里的原因 reject，版本不匹配时 reject 相应错误，`close` 之后 reject `NotRegisteredError`，自己的 `signal` 中止时 reject 它的 reason，`timeoutMs` 先到时 reject 自己的超时。没有 Broker 应答时它会一直等到超时，所以要读取 `agent.state.err` 才能看到原因和补救办法。
 
 同一个登记的投递由 SDK 一次一个、按到达顺序交给你的处理函数。处理函数返回一个 `Outcome`，这个回答决定发送方的结果。`"accepted"` 表示你的程序接手了这条消息并对它负责，发送方的发送成功。`"not_accepted"` 表示消息肯定没有送去任何地方，发送方的发送返回未送达，Broker 可以再次投递。`"uncertain"` 让发送方的结果成为送达情况未知。`Message.deadline` 是投递时限，读数是 `performance.now()` 时钟上的值：处理函数的 `signal` 到这个时限时中止，到那时还没结束的处理函数按未知上报，细节是 `time limit reached`，它之后的结束会被忽略；抛出或 reject 的处理函数按未知上报，细节是 `handler panicked`。轮到时已经等过时限的投递按未接受上报，细节是 `waited past its time limit`，不调用处理函数。阻塞事件循环的处理函数无法在时限处被打断；它的上报要等它交回控制权时发出。
 
@@ -127,7 +127,61 @@ export interface Store {
 
 同一个 Agent 的 Store 调用由 SDK 串行执行，所以实现不必对并发调用安全，但不得回调 `Agent` 或 `Client`。`saveTopics` 或 `appendRecord` 失败会记入日志，不改变 `Outcome`、发送结果或成员关系。`loadTopics` 失败会让 `register` reject。稳定标识字符串由你自己保存，Store 不保存它。
 
+用 `session` 登记的 Agent 是绑定会话的 Agent（session-bound agent）：`register` 在登记时和之后都不调用 `loadTopics` 和 `saveTopics`，Agent 的 topic 来自 Broker 的会话值（session value）；`appendRecord` 仍然收到它的消息记录。
+
 SDK 不假定任何文件布局。`peers chat` 保存自己的文件，它的布局不能当作你的参考；见[在终端里和 Agent 聊天]({{< relref "/docs/guides/chat" >}})。
+
+## 随会话登记
+
+为交互式会话提供服务的 Agent 在 `register` 中传入 `session`，作为绑定会话的 Agent 登记。SDK 在每次登记之前调用这个回调，每次调用都有自己独立的 `signal`：调用尚未结束时 Agent 关闭，它就中止；调用结束后它会被释放。SDK 等待这次调用返回的会话报告（session report）。`session` 回调不得关闭自己的 Agent，因为 `close` 会等待正在运行的 `session` 调用结束。报告给出 Agent 所服务的进程、该进程的启动时间、该进程当前运行的会话，以及会话延续更早会话时的更早会话 ID。第一份报告的 `pid` 和 `startedAt` 是 Agent 在整个生命周期里的进程；之后的报告只要改变其中一项，本地检查就会失败。报告通不过检查，或者回调抛出、reject，都不会发送任何东西，Agent 在 `connecting` 阶段时 `state.err` 是一个 `InvalidArgumentError`，并在登记退避之后重试；抛出或返回的值无法转换成字符串时，错误说明里用它的类型名代替。
+
+绑定会话的 Agent 在登记流或 `session_report` 上收到 Broker 的 `invalid_argument` 拒绝时，无论发生在重试中还是登记完成之后，都会进入 `refused`，`state.err` 是 Broker 返回的 `InvalidArgumentError`，`state.sessionScanInterval` 为 0；`waitRegistered` 以这个错误 reject，SDK 在登记退避之后重新登记，不等待改名，重新开始时会进入不带错误的 `connecting`。`permission_denied` 拒绝与普通 Agent 一样处理：Agent 停在 `refused`，直到改名。
+
+绑定会话的 Agent 从 Broker 取得 topic：`topics` 非空时 `register` 拒绝这次登记，SDK 不加入任何默认 topic，也不运行恢复成员关系的轮次，Broker 在每次登记后从该 Agent 的会话条目（session entry）恢复它的成员关系。`sessionMemory` 是程序为 Agent 的会话键（session key）记下的会话值；SDK 把它加入每份报告，并在每次收到 Broker 发送的会话值时替换它。`agent.sessionMemory` getter 返回这个值的一份副本，Agent 还没有任何值时返回 `undefined`，在 `close` 之后也仍然可用。要把这个值交给新的 `Agent`，程序从 getter 取值，关闭旧 Agent，再把它作为 `sessionMemory` 传给新 Agent，新 Agent 的 `session` 要报告同一个进程和同一个会话键。
+
+收到会话值帧时，SDK 先替换记住的会话值；然后按到达顺序，在这个值与 `join`、`joinIf`、`leave`、`leaveJoined` 共用的 topic 队列上，替换该值记下的 topic，调用 `onSessionValue`，再把这个值的 topic 交给 `onMembership`，所以进行中的调用不会覆盖更新的值。对绑定会话的 Agent，`onMembership` 只为会话值调用；`join`、`joinIf`、`leave` 和 `leaveJoined` 与普通 Agent 一样工作，Broker 对每次成员关系的变化都会用一个新会话值回应。`reportSession` 在 Agent 已登记时替换报告；只有会话 ID 或更早会话 ID 变化时才发送 `session_report`，并带上当前记住的会话值；对普通 Agent 或通不过检查的报告，它抛出 `InvalidArgumentError`。Agent 没有登记时，它不发送任何东西，也不保留这次变化；请在下一次登记完成后用 `reportSession` 再次报告。
+
+`state.sessionScanInterval` 以毫秒为单位带上 `registration_complete` 中的 Broker 配置 `broker.session_scan_interval`，所以在 `onRegistered` 里可以读到；在第一次完成之前、完成没有给出间隔、给出的间隔不是正数或给出的 Duration 通不过 `Duration.IsValid` 检查时，以及 `registered` 以外的每个阶段，它都是 `0`。SDK 不据此执行任何动作。更早版本的 Broker 会忽略这些会话字段并接受登记：绑定会话的 Agent 在那里登记时没有 topic，也不报错，并且收不到会话值和会话扫描间隔。
+
+```ts
+import { Client, type SessionReport, type SessionValue } from "@wangzw85/peers";
+
+export async function registerWithSession(
+  client: Client,
+  remembered: SessionValue | undefined,
+  startedAt: Date,
+): Promise<void> {
+  const agent = await client.register(
+    {
+      name: "bot",
+      stableId: "mybot-1",
+      session: (): SessionReport => ({
+        pid: process.pid,
+        startedAt,
+        sessionId: "session-a",
+      }),
+      sessionMemory: remembered,
+      onSessionValue: (value) => {
+        console.log(value.sessionId, value.name, value.topics);
+      },
+      onMembership: (topics) => {
+        console.log(topics);
+      },
+    },
+    () => "accepted",
+  );
+  await agent.waitRegistered({ timeoutMs: 30_000 });
+  const memory = agent.sessionMemory;
+  agent.reportSession({
+    pid: process.pid,
+    startedAt,
+    sessionId: "session-b",
+    continuedFrom: "session-a",
+  });
+  console.log(memory, agent.state.sessionScanInterval);
+  await client.close();
+}
+```
 
 ## 发送与接收文件
 
@@ -164,7 +218,9 @@ export async function sendOne(client: Client): Promise<void> {
 
 ## 测试你的程序
 
-`@wangzw85/peers/testing` 里的 `FakeBroker` 是 Broker 本机接口的公开假实现。`FakeBroker.start()` 在一个短到足以容纳套接字路径的临时目录里用 Unix 套接字提供本机接口；把它的 `socketPath` 传给 `Client`。`nextAgent()` 按顺序 resolve 测试启动的每个登记流，测试在上面用 `recv()` 读取 SDK 发出的帧，用 `complete`、`notRegistered`、`changed`、`deliver`、`refuse` 和 `end` 作答；每个单次调用由测试设置的处理器应答，`calls` 按顺序记录它们。`stop()` 结束所有流并停止监听，只有 `restart()` 会在同一路径上重新提供服务，`close()` 停止服务器并删除目录。它在测试自己的进程里运行，所以账户检查接受它；它属于包的不稳定 API。
+`@wangzw85/peers/testing` 里的 `FakeBroker` 是 Broker 本机接口的公开假实现。`FakeBroker.start()` 在一个短到足以容纳套接字路径的临时目录里用 Unix 套接字提供本机接口；把它的 `socketPath` 传给 `Client`。`nextAgent()` 按顺序 resolve 测试启动的每个登记流，测试在上面用 `recv()` 读取 SDK 发出的帧，用 `complete`、`notRegistered`、`changed`、`deliver`、`refuse` 和 `end` 作答；每个单次调用由测试设置的处理器应答，`calls` 按顺序记录它们；`agentStreams` 统计当前打开的登记流数量，包括首帧尚未到达的流。`stop()` 结束所有流并停止监听，只有 `restart()` 会在同一路径上重新提供服务，`close()` 停止服务器并删除目录。它在测试自己的进程里运行，所以账户检查接受它；它属于包的不稳定 API。
+
+对于绑定会话的程序，`complete` 把可选的会话扫描间隔（毫秒）作为最后一个参数（`0` 不发送该字段，负值按原样发送）；`sessionReports` 按到达顺序记录每个登记帧或 `session_report` 帧携带的会话报告，其中包含记住的会话值；`sessionValue(value)` 发送测试提供的会话值。假实现不保存会话条目。
 
 要测试程序的文件传输，`Handlers` 应答 `getFilePolicy` 和 `reportFileEvent`；`defaultFilePolicy()` 返回 Broker 的默认值，`filePolicyAnswer(policy)` 构造一个 `getFilePolicy` 处理函数，`FakeBroker.relayFiles()` 安装一个 `send` 处理函数，在一个测试服务器的已登记 Agent 之间投递文件消息，`transferSplice()` 返回一个 `transfer` 处理函数，为通道传输把两个 Agent 的 Transfer 流对接起来。
 
