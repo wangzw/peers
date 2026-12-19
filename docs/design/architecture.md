@@ -540,20 +540,20 @@ The extension points reserved in the design are below, with the rules in the own
 
 | Module | Status |
 |---|---|
-| [broker](modules/design-broker.md) | Partially implemented |
-| [adapter](modules/design-adapter.md) | Partially implemented |
-| [sdk](modules/sdk/design-sdk.md) | Partially implemented |
+| [broker](modules/design-broker.md) | Implemented |
+| [adapter](modules/design-adapter.md) | Implemented |
+| [sdk](modules/sdk/design-sdk.md) | Implemented |
 | [localclient](modules/design-localclient.md) | Implemented |
 | [envelope](modules/design-envelope.md) | Implemented |
 | [macacl](modules/design-macacl.md) | Implemented |
-| [mcpserver](modules/design-mcpserver.md) | Partially implemented |
-| [inbox](modules/design-inbox.md) | Partially implemented |
+| [mcpserver](modules/design-mcpserver.md) | Implemented |
+| [inbox](modules/design-inbox.md) | Implemented |
 | [chat](modules/design-chat.md) | Implemented |
-| [topic](modules/design-topic.md) | Partially implemented |
+| [topic](modules/design-topic.md) | Implemented |
 | [link](modules/design-link.md) | Implemented |
 | [pairing](modules/design-pairing.md) | Implemented |
 | [directory](modules/design-directory.md) | Implemented |
-| [config](modules/design-config.md) | Partially implemented |
+| [config](modules/design-config.md) | Implemented |
 | [relayaddr](modules/design-relayaddr.md) | Implemented |
 | [relayproto](modules/design-relayproto.md) | Implemented |
 | [relayws](modules/design-relayws.md) | Implemented |
