@@ -643,6 +643,18 @@ def _default_sender_field(address: str) -> str:
     return f"{address}#{fingerprint[:12]}"
 
 
+def _duration_from_seconds(seconds: float) -> Duration:
+    whole = int(seconds)
+    nanos = round((seconds - whole) * 1_000_000_000)
+    if nanos >= 1_000_000_000:
+        whole += 1
+        nanos -= 1_000_000_000
+    elif nanos <= -1_000_000_000:
+        whole -= 1
+        nanos += 1_000_000_000
+    return Duration(seconds=whole, nanos=nanos)
+
+
 def _socket_dir(base: str) -> str:
     directory = tempfile.mkdtemp(prefix="peerstest-", dir=base)
     directory = os.path.abspath(directory)
@@ -798,7 +810,11 @@ class Handlers:
 
 
 class FakeAgentConn:
-    """One open RegisterAgent stream, controlled by the test."""
+    """One open RegisterAgent stream, controlled by the test.
+
+    ``session_reports`` records, in arrival order, each session report a
+    ``Registration`` or ``session_report`` frame carried, memory included.
+    """
 
     def __init__(
         self,
@@ -815,6 +831,7 @@ class FakeAgentConn:
         self.address = ""
         self.unique_address = ""
         self.sender_field = ""
+        self.session_reports: list[local_pb2.SessionReport] = []
         self._delivery_counter = 0
         self._recv: asyncio.Queue[local_pb2.AgentUp | None] = asyncio.Queue()
         self._closed = False
@@ -824,6 +841,12 @@ class FakeAgentConn:
         self._reset_after_end = False
         self._ended = asyncio.Event()
         self._done = asyncio.Event()
+
+    def _record_session(self, frame: local_pb2.AgentUp) -> None:
+        if frame.HasField("registration") and frame.registration.HasField("session"):
+            self.session_reports.append(frame.registration.session)
+        if frame.HasField("session_report"):
+            self.session_reports.append(frame.session_report)
 
     async def recv(self, *, timeout: float | None = None) -> local_pb2.AgentUp | None:
         """The next frame the client sent, or None once the client ended its side."""
@@ -873,23 +896,29 @@ class FakeAgentConn:
         unique_address: str = "",
         auto_join: bool = False,
         sender_field: str = "",
+        session_scan_interval: float = 0.0,
     ) -> None:
-        """Send registration_complete, recording addresses and sender field."""
+        """Send registration_complete, recording addresses and sender field.
+
+        ``session_scan_interval`` is in seconds; 0.0 leaves the field absent and
+        any other value, negative included, is sent as a Duration.
+        """
         self.agent_id = agent_id
         self.address = address
         self.unique_address = unique_address or _default_unique_address(address)
         self.sender_field = sender_field or _default_sender_field(address)
-        await self.send(
-            local_pb2.AgentDown(
-                registration_complete=local_pb2.RegistrationComplete(
-                    agent_id=agent_id,
-                    agent_address=address,
-                    auto_join=auto_join,
-                    agent_unique_address=self.unique_address,
-                    agent_sender_field=self.sender_field,
-                )
-            )
+        complete = local_pb2.RegistrationComplete(
+            agent_id=agent_id,
+            agent_address=address,
+            auto_join=auto_join,
+            agent_unique_address=self.unique_address,
+            agent_sender_field=self.sender_field,
         )
+        if session_scan_interval != 0.0:
+            complete.session_scan_interval.CopyFrom(
+                _duration_from_seconds(session_scan_interval)
+            )
+        await self.send(local_pb2.AgentDown(registration_complete=complete))
 
     def next_delivery_id(self) -> int:
         """The next delivery id on this stream, from 1."""
@@ -915,6 +944,10 @@ class FakeAgentConn:
     async def deliver(self, delivery: local_pb2.Delivery) -> None:
         """Send a delivery event."""
         await self.send(local_pb2.AgentDown(delivery=delivery))
+
+    async def session_value(self, value: local_pb2.SessionValue) -> None:
+        """Send a session_value event with *value*."""
+        await self.send(local_pb2.AgentDown(session_value=value))
 
     def refuse(
         self, status: Status, detail: local_pb2.ErrorDetail | None = None
@@ -1105,6 +1138,7 @@ class _Service:
         if first is None:
             return
         conn = FakeAgentConn(self._broker, stream, first, self._broker._conn_id(stream))
+        conn._record_session(first)
         self._broker._agent_started(conn)
         reader = asyncio.create_task(self._read_agent(conn))
         reader.add_done_callback(_discard_outcome)
@@ -1129,6 +1163,8 @@ class _Service:
         try:
             while True:
                 up = await conn._stream.recv_message()
+                if up is not None:
+                    conn._record_session(up)
                 conn._recv.put_nowait(up)
                 if up is None:
                     return

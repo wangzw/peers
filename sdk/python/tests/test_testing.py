@@ -1198,6 +1198,136 @@ async def test_complete_sends_an_explicit_sender_field(
             )
 
 
+async def test_complete_omits_the_scan_interval_by_default(
+    channel_factory: Callable[[str], grpclib.client.Channel],
+) -> None:
+    async with FakeBroker() as fake:
+        stub = local_grpc.LocalStub(channel_factory(fake.socket_path))
+        async with agent_stream(stub) as stream:
+            await stream.send_message(
+                local_pb2.AgentUp(
+                    registration=local_pb2.Registration(name="bot", stable_id="b")
+                )
+            )
+            conn = await fake.next_agent(timeout=5)
+            assert conn.session_reports == []
+            await conn.complete("agent-1", "bot@hostA")
+            down = await asyncio.wait_for(stream.recv_message(), 5)
+            assert down is not None
+            assert not down.registration_complete.HasField("session_scan_interval")
+            await conn.complete("agent-1", "bot@hostA", session_scan_interval=0.0)
+            down = await asyncio.wait_for(stream.recv_message(), 5)
+            assert down is not None
+            assert not down.registration_complete.HasField("session_scan_interval")
+
+
+@pytest.mark.parametrize(
+    ("seconds", "expected"),
+    [
+        (30.0, (30, 0)),
+        (1.5, (1, 500_000_000)),
+        (-0.25, (0, -250_000_000)),
+        (-2.5, (-2, -500_000_000)),
+        (0.000_000_001, (0, 1)),
+    ],
+)
+async def test_complete_sends_a_nonzero_scan_interval_exactly(
+    channel_factory: Callable[[str], grpclib.client.Channel],
+    seconds: float,
+    expected: tuple[int, int],
+) -> None:
+    async with FakeBroker() as fake:
+        stub = local_grpc.LocalStub(channel_factory(fake.socket_path))
+        async with agent_stream(stub) as stream:
+            await stream.send_message(
+                local_pb2.AgentUp(
+                    registration=local_pb2.Registration(name="bot", stable_id="b")
+                )
+            )
+            conn = await fake.next_agent(timeout=5)
+            await conn.complete("agent-1", "bot@hostA", session_scan_interval=seconds)
+            down = await asyncio.wait_for(stream.recv_message(), 5)
+            assert down is not None
+            complete = down.registration_complete
+            assert complete.HasField("session_scan_interval")
+            duration = complete.session_scan_interval
+            assert (duration.seconds, duration.nanos) == expected
+
+
+async def test_session_reports_records_registration_and_session_report(
+    channel_factory: Callable[[str], grpclib.client.Channel],
+) -> None:
+    memory = local_pb2.SessionValue(
+        session_id="session-1",
+        name="bot",
+        topics=[local_pb2.SessionTopic(name="t1", is_public=True, description="d")],
+        updated_at_ms=1500,
+    )
+    first_report = local_pb2.SessionReport(
+        pid=123, started_at_ms=1000, session_id="session-1", memory=memory
+    )
+    later_report = local_pb2.SessionReport(
+        pid=123,
+        started_at_ms=1000,
+        session_id="session-2",
+        continued_from="session-1",
+        memory=memory,
+    )
+    async with FakeBroker() as fake:
+        stub = local_grpc.LocalStub(channel_factory(fake.socket_path))
+        async with agent_stream(stub) as stream:
+            await stream.send_message(
+                local_pb2.AgentUp(
+                    registration=local_pb2.Registration(
+                        name="bot", stable_id="b", session=first_report
+                    )
+                )
+            )
+            conn = await fake.next_agent(timeout=5)
+            assert conn.first.registration.session == first_report
+            assert conn.session_reports == [first_report]
+            await conn.complete("agent-1", "bot@hostA")
+            assert await asyncio.wait_for(stream.recv_message(), 5) is not None
+            await stream.send_message(local_pb2.AgentUp(session_report=later_report))
+            await wait_until(lambda: len(conn.session_reports) == 2)
+            assert conn.session_reports == [first_report, later_report]
+            assert conn.session_reports[0].HasField("memory")
+            assert conn.session_reports[0].memory == memory
+            assert conn.session_reports[1].HasField("memory")
+            assert conn.session_reports[1].memory == memory
+            frame = await conn.recv(timeout=5)
+            assert frame == local_pb2.AgentUp(session_report=later_report)
+        assert conn.session_reports == [first_report, later_report]
+
+
+async def test_session_value_sends_the_value_unchanged(
+    channel_factory: Callable[[str], grpclib.client.Channel],
+) -> None:
+    value = local_pb2.SessionValue(
+        session_id="session-1",
+        name="bot",
+        topics=[
+            local_pb2.SessionTopic(name="t1", is_public=True, description="d"),
+            local_pb2.SessionTopic(name="t2", is_public=False, description=""),
+        ],
+        updated_at_ms=2500,
+    )
+    async with FakeBroker() as fake:
+        stub = local_grpc.LocalStub(channel_factory(fake.socket_path))
+        async with agent_stream(stub) as stream:
+            await stream.send_message(
+                local_pb2.AgentUp(
+                    registration=local_pb2.Registration(name="bot", stable_id="b")
+                )
+            )
+            conn = await fake.next_agent(timeout=5)
+            await conn.session_value(value)
+            down = await asyncio.wait_for(stream.recv_message(), 5)
+            assert down is not None
+            assert down.HasField("session_value")
+            assert down.session_value == value
+
+
 async def test_changed_records_a_non_empty_sender_field(
     channel_factory: Callable[[str], grpclib.client.Channel],
 ) -> None:
