@@ -53,6 +53,7 @@ jobs:
             adapter-token) ;;
             adapter-lifecycle) ;;
             registry-status) ;;
+            session-continuation) ;;
             mcp-adapter-delivery) ;;
             mcp-adapter-lifecycle) ;;
             mcp-adapter-token) ;;
