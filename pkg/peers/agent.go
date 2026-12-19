@@ -34,7 +34,9 @@ type AgentOptions struct {
 	StableID string
 	// Status is the status stated at registration; StatusUnset states none.
 	Status Status
-	// Topics is the topic memory restored on every registration.
+	// Topics is the topic memory restored on every registration. It must be
+	// empty when Session is set; Register refuses a session-bound agent with
+	// non-empty Topics, since its topics come from the Broker.
 	Topics []Topic
 	// InboxSocketPath is the inbox socket the agent receives on, empty for the
 	// plain form.
@@ -80,9 +82,15 @@ type AgentOptions struct {
 	// OnState receives every state change except Closed.
 	OnState func(State)
 	// OnRegistered runs after each completion's restoring round has taken its
-	// topics and been started.
+	// topics and been started. A session-bound agent runs no restoring round,
+	// so the callback still runs after every completion.
 	OnRegistered func(ctx context.Context, a *Agent, first bool, autoJoin bool)
-	// OnMembership receives a copy of the topic memory after each change.
+	// OnMembership receives a copy of the topic memory after each change. For a
+	// session-bound agent it is called only for each session value, with that
+	// value's topics, after OnSessionValue; Join, JoinIf, Leave and LeaveJoined
+	// save no topics and call no OnMembership. It runs under the topic-operation
+	// lock, so it must not call Join, JoinIf, Leave or LeaveJoined on the same
+	// agent.
 	OnMembership func(topics []Topic)
 	// OnDropped receives the name of a topic restoration removed on a definite
 	// refusal, with the Broker's refusal as an *Error, before OnMembership
@@ -160,9 +168,15 @@ type Agent struct {
 	completions int
 	// sessionMem is the latest session value the agent holds; nil means none.
 	// sessionProc is the agent's process once its first Registration frame was
-	// sent. Both are guarded by mu.
-	sessionMem  *SessionValue
-	sessionProc *sessionProcess
+	// sent. sessionApplyDone is closed when the latest session value's callbacks
+	// returned. All three are guarded by mu.
+	sessionMem       *SessionValue
+	sessionProc      *sessionProcess
+	sessionApplyDone chan struct{}
+	// sessionReportMu serializes ReportSession's carried-id update and its
+	// session_report send, so frames leave in the order the ids were recorded
+	// without holding mu across the enqueue.
+	sessionReportMu sync.Mutex
 	// dispatchers holds every stream's dispatcher, including those of streams
 	// that were lost, so Close waits for the deliveries still running on them.
 	// An ended stream's dispatcher is retired in a work goroutine that waits for
@@ -192,7 +206,7 @@ func newAgent(c *Client, o AgentOptions, h Handler) *Agent {
 		state: State{Phase: Connecting},
 	}
 	a.memory = newTopicMemory(o.Topics, a.membershipChanged, o.OnDropped, c.log)
-	if o.SessionMemory != nil {
+	if o.Session != nil && o.SessionMemory != nil {
 		memory := cloneSessionValue(*o.SessionMemory)
 		a.sessionMem = &memory
 	}
@@ -881,6 +895,8 @@ loop:
 				a.setState(State{Phase: Waiting, Err: waitingError(evt.NotRegistered)})
 			case *localpb.AgentDown_AgentChanged:
 				a.handleChanged(evt.AgentChanged)
+			case *localpb.AgentDown_SessionValue:
+				a.handleSessionValue(evt.SessionValue)
 			case *localpb.AgentDown_Delivery:
 				if evt.Delivery != nil {
 					if a.stop.Err() != nil {

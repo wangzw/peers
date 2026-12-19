@@ -89,6 +89,14 @@ func topicCopy(topics []Topic) []Topic {
 	return out
 }
 
+// replace sets the remembered topics to a copy of topics without notifying
+// membership.
+func (m *topicMemory) replace(topics []Topic) {
+	m.mu.Lock()
+	m.topics = topicCopy(topics)
+	m.mu.Unlock()
+}
+
 func (m *topicMemory) get(name string) (Topic, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

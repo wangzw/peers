@@ -1151,3 +1151,91 @@ func TestTopicLeaveJoinedFailureKeepsEarlierLeaves(t *testing.T) {
 		t.Fatalf("membership after the refused second leave = %+v, want one snapshot with b", snapshots)
 	}
 }
+
+// TestTopicMemoryReplace checks that replace swaps the full topic list without
+// notifying membership and copies the given slice.
+func TestTopicMemoryReplace(t *testing.T) {
+	var notifications int
+	m := newTopicMemory([]Topic{{Name: "old"}}, func(context.Context, []Topic) {
+		notifications++
+	}, nil, nil)
+
+	topics := []Topic{
+		{Name: "a", Public: true, Description: "first"},
+		{Name: "b"},
+	}
+	m.replace(topics)
+	want := []Topic{
+		{Name: "a", Public: true, Description: "first"},
+		{Name: "b"},
+	}
+	if got := m.list(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("memory after replace = %+v, want %+v", got, want)
+	}
+	topics[0].Name = "changed"
+	if got := m.list(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("replace kept the caller's slice: %+v", got)
+	}
+	if notifications != 0 {
+		t.Fatalf("replace notified membership %d times, want 0", notifications)
+	}
+}
+
+// TestSessionBoundTopicCallsRefuseEmptyName checks that Join, JoinIf and Leave
+// of a session-bound agent refuse an empty topic name locally, before any
+// Broker call (REQ-sdk-008).
+func TestSessionBoundTopicCallsRefuseEmptyName(t *testing.T) {
+	sock := peerstest.SocketPath(t)
+	var topicCalls atomic.Int32
+	srv := peerstest.Start(t, sock, peerstest.Handlers{
+		JoinTopic: func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+			topicCalls.Add(1)
+			return &localpb.JoinTopicResponse{}, nil
+		},
+		LeaveTopic: func(context.Context, *localpb.LeaveTopicRequest) (*localpb.LeaveTopicResponse, error) {
+			topicCalls.Add(1)
+			return &localpb.LeaveTopicResponse{}, nil
+		},
+	})
+	c := newFakeClient(t, srv.Path(), fastWait)
+	h := &testHandler{}
+	r := register(t, c, AgentOptions{
+		Name:     "bot",
+		StableID: "room-7",
+		Session:  func(context.Context) SessionReport { return sessionTestValidReport() },
+	}, h)
+	t.Cleanup(r.Close)
+	conn := nextAgent(t, srv)
+	if err := conn.Complete("agent-1", "bot@hostB", false); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	wantLastState(t, h, func(st State) bool { return st.Phase == Registered }, "the registered state")
+
+	calls := []struct {
+		name string
+		call func() error
+	}{
+		{"Join", func() error {
+			_, err := r.Join(context.Background(), Topic{})
+			return err
+		}},
+		{"JoinIf", func() error {
+			_, err := r.JoinIf(context.Background(), Topic{}, func() bool { return true })
+			return err
+		}},
+		{"Leave", func() error {
+			_, err := r.Leave(context.Background(), "")
+			return err
+		}},
+	}
+	const noTopicNameText = "this agent has no default topic; pass a topic name"
+	for _, tc := range calls {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.call()
+			assertSessionLocalError(t, err, noTopicNameText)
+		})
+	}
+	if got := topicCalls.Load(); got != 0 {
+		t.Fatalf("topic calls reached the Broker: %d", got)
+	}
+}
