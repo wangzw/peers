@@ -263,6 +263,283 @@ func TestWritePartialRecord(t *testing.T) {
 	}
 }
 
+// TestDefaultStartedAt checks that every record carries a distinct startedAt and that StartedAt reports the value in effect.
+func TestDefaultStartedAt(t *testing.T) {
+	first := New(t, Options{PID: 8100})
+	second := New(t, Options{PID: 8101})
+
+	firstValue, ok := readRecord(t, first.RecordPath())["startedAt"].(float64)
+	if !ok || firstValue <= 0 {
+		t.Fatalf("first record startedAt = %v, want a positive number", firstValue)
+	}
+	secondValue, ok := readRecord(t, second.RecordPath())["startedAt"].(float64)
+	if !ok || secondValue <= 0 {
+		t.Fatalf("second record startedAt = %v, want a positive number", secondValue)
+	}
+	if firstValue == secondValue {
+		t.Fatalf("two fakes share startedAt %v", firstValue)
+	}
+	if secondValue <= firstValue {
+		t.Fatalf("second startedAt %v is not after the first %v", secondValue, firstValue)
+	}
+	if got := first.StartedAt().UnixMilli(); got != int64(firstValue) {
+		t.Errorf("first StartedAt() = %d, want %d", got, int64(firstValue))
+	}
+	if got := second.StartedAt().UnixMilli(); got != int64(secondValue) {
+		t.Errorf("second StartedAt() = %d, want %d", got, int64(secondValue))
+	}
+}
+
+// TestDefaultStartedAtFiftyFakes checks that fifty NoBind fakes created in a tight loop carry pairwise distinct, strictly increasing startedAt values.
+func TestDefaultStartedAtFiftyFakes(t *testing.T) {
+	dir := t.TempDir()
+	seen := make(map[int64]int, 50)
+	var previous int64
+	for i := 0; i < 50; i++ {
+		f := New(t, Options{ConfigDir: dir, NoBind: true})
+		ms := f.StartedAt().UnixMilli()
+		if ms <= 0 {
+			t.Fatalf("fake %d StartedAt() = %d, want a positive Unix millisecond", i, ms)
+		}
+		if earlier, ok := seen[ms]; ok {
+			t.Fatalf("fakes %d and %d share startedAt %d", earlier, i, ms)
+		}
+		if i > 0 && ms <= previous {
+			t.Fatalf("fake %d startedAt %d is not after the previous %d", i, ms, previous)
+		}
+		if got := readRecord(t, f.RecordPath())["startedAt"]; got != float64(ms) {
+			t.Fatalf("fake %d record startedAt = %v, want %d", i, got, ms)
+		}
+		seen[ms] = i
+		previous = ms
+	}
+}
+
+// TestStartedAtAndJobIDOptionsAndSteps checks that startedAt and jobId are written when set, kept across later writes, and removed when cleared.
+func TestStartedAtAndJobIDOptionsAndSteps(t *testing.T) {
+	explicit := time.Unix(1700000000, 123456789)
+	f := New(t, Options{PID: 8110, StartedAt: explicit, JobID: "job-1"})
+	wantMS := explicit.UnixMilli()
+
+	record := readRecord(t, f.RecordPath())
+	if got := record["startedAt"]; got != float64(wantMS) {
+		t.Fatalf("startedAt = %v, want %d", got, wantMS)
+	}
+	if got := record["jobId"]; got != "job-1" {
+		t.Fatalf("jobId = %v, want job-1", got)
+	}
+	if got := f.StartedAt(); !got.Equal(time.UnixMilli(wantMS)) {
+		t.Fatalf("StartedAt() = %v, want %v", got, time.UnixMilli(wantMS))
+	}
+
+	f.SetName("renamed")
+	record = readRecord(t, f.RecordPath())
+	if got := record["name"]; got != "renamed" {
+		t.Fatalf("name = %v, want renamed", got)
+	}
+	if got := record["startedAt"]; got != float64(wantMS) {
+		t.Fatalf("startedAt after SetName = %v, want %d", got, wantMS)
+	}
+	if got := record["jobId"]; got != "job-1" {
+		t.Fatalf("jobId after SetName = %v, want job-1", got)
+	}
+
+	f.SetJobID("job-2")
+	if got := readRecord(t, f.RecordPath())["jobId"]; got != "job-2" {
+		t.Fatalf("jobId after SetJobID = %v, want job-2", got)
+	}
+	f.SetJobID("")
+	if _, ok := readRecord(t, f.RecordPath())["jobId"]; ok {
+		t.Fatal("jobId is still present after SetJobID(\"\")")
+	}
+	f.SetName("later")
+	if _, ok := readRecord(t, f.RecordPath())["jobId"]; ok {
+		t.Fatal("cleared jobId returned after SetName")
+	}
+	if got := readRecord(t, f.RecordPath())["startedAt"]; got != float64(wantMS) {
+		t.Fatalf("startedAt after clearing jobId = %v, want %d", got, wantMS)
+	}
+
+	f.ClearStartedAt()
+	if _, ok := readRecord(t, f.RecordPath())["startedAt"]; ok {
+		t.Fatal("startedAt is still present after ClearStartedAt")
+	}
+	if got := f.StartedAt(); !got.IsZero() {
+		t.Fatalf("StartedAt() after ClearStartedAt = %v, want zero", got)
+	}
+	f.SetStatus("busy")
+	if _, ok := readRecord(t, f.RecordPath())["startedAt"]; ok {
+		t.Fatal("cleared startedAt returned after SetStatus")
+	}
+
+	restored := time.Unix(1700000500, 0)
+	f.SetStartedAt(restored)
+	if got := readRecord(t, f.RecordPath())["startedAt"]; got != float64(restored.UnixMilli()) {
+		t.Fatalf("startedAt after SetStartedAt = %v, want %d", got, restored.UnixMilli())
+	}
+	if got := f.StartedAt(); !got.Equal(restored) {
+		t.Fatalf("StartedAt() after SetStartedAt = %v, want %v", got, restored)
+	}
+	f.SetName("final")
+	if got := readRecord(t, f.RecordPath())["startedAt"]; got != float64(restored.UnixMilli()) {
+		t.Fatalf("startedAt after SetName = %v, want %d", got, restored.UnixMilli())
+	}
+}
+
+// TestNoStartedAt checks that Options.NoStartedAt writes a record without startedAt and later writes leave it out.
+func TestNoStartedAt(t *testing.T) {
+	f := New(t, Options{PID: 8120, NoStartedAt: true})
+
+	record := readRecord(t, f.RecordPath())
+	if _, ok := record["startedAt"]; ok {
+		t.Fatalf("record has startedAt %v with NoStartedAt", record["startedAt"])
+	}
+	if got := f.StartedAt(); !got.IsZero() {
+		t.Fatalf("StartedAt() = %v, want zero with NoStartedAt", got)
+	}
+	f.SetName("later")
+	if _, ok := readRecord(t, f.RecordPath())["startedAt"]; ok {
+		t.Fatal("startedAt appeared after SetName on a record without it")
+	}
+
+	f.SetStartedAt(time.Unix(1700000100, 0))
+	if got := readRecord(t, f.RecordPath())["startedAt"]; got != float64(1700000100000) {
+		t.Fatalf("startedAt after SetStartedAt = %v, want 1700000100000", got)
+	}
+}
+
+// TestClearAndSetSessionID checks that ClearSessionID removes sessionId, later writes keep it absent, and SetSessionID writes it again.
+func TestClearAndSetSessionID(t *testing.T) {
+	f := New(t, Options{PID: 8130, SessionID: "first"})
+	if got := readRecord(t, f.RecordPath())["sessionId"]; got != "first" {
+		t.Fatalf("sessionId = %v, want first", got)
+	}
+
+	f.ClearSessionID()
+	if _, ok := readRecord(t, f.RecordPath())["sessionId"]; ok {
+		t.Fatal("sessionId is still present after ClearSessionID")
+	}
+	f.SetName("later")
+	if _, ok := readRecord(t, f.RecordPath())["sessionId"]; ok {
+		t.Fatal("cleared sessionId returned after SetName")
+	}
+
+	f.SetSessionID("second")
+	if got := readRecord(t, f.RecordPath())["sessionId"]; got != "second" {
+		t.Fatalf("sessionId after SetSessionID = %v, want second", got)
+	}
+	f.SetName("final")
+	if got := readRecord(t, f.RecordPath())["sessionId"]; got != "second" {
+		t.Fatalf("sessionId after SetName = %v, want second", got)
+	}
+}
+
+// TestSecondFakeSamePIDWithAnotherStartedAt checks that a second fake reusing a pid after the first ends writes another process's record.
+func TestSecondFakeSamePIDWithAnotherStartedAt(t *testing.T) {
+	dir := t.TempDir()
+	first := New(t, Options{ConfigDir: dir, PID: 8140, Name: "first", SessionID: "first-session"})
+	firstStarted := first.StartedAt()
+	if firstStarted.IsZero() {
+		t.Fatal("first fake has no startedAt")
+	}
+	first.Close()
+
+	secondStarted := firstStarted.Add(time.Second)
+	second := New(t, Options{
+		ConfigDir: dir,
+		PID:       first.PID(),
+		Name:      "second",
+		SessionID: "second-session",
+		StartedAt: secondStarted,
+	})
+	if second.RecordPath() != first.RecordPath() {
+		t.Fatalf("second record path = %q, want %q", second.RecordPath(), first.RecordPath())
+	}
+	record := readRecord(t, second.RecordPath())
+	if got := record["startedAt"]; got != float64(secondStarted.UnixMilli()) {
+		t.Fatalf("startedAt = %v, want %d", got, secondStarted.UnixMilli())
+	}
+	if got := record["name"]; got != "second" {
+		t.Fatalf("name = %v, want second", got)
+	}
+	if got := record["sessionId"]; got != "second-session" {
+		t.Fatalf("sessionId = %v, want second-session", got)
+	}
+	if got := second.StartedAt(); !got.Equal(secondStarted) {
+		t.Fatalf("StartedAt() = %v, want %v", got, secondStarted)
+	}
+}
+
+// TestAppendTranscript checks that AppendTranscript creates the transcript path, appends rather than overwrites and sets the modification time.
+func TestAppendTranscript(t *testing.T) {
+	dir := t.TempDir()
+	f := New(t, Options{ConfigDir: dir, PID: 8150, NoBind: true})
+
+	firstMod := time.Unix(1700000001, 0)
+	f.AppendTranscript("project", "session-a", []byte("line-1\n"), firstMod)
+	path := filepath.Join(dir, "projects", "project", "session-a.jsonl")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading transcript %s: %v", path, err)
+	}
+	if string(data) != "line-1\n" {
+		t.Fatalf("transcript content = %q, want line-1\\n", data)
+	}
+	if got := mustModTime(t, path); !got.Equal(firstMod) {
+		t.Fatalf("transcript modification time = %v, want %v", got, firstMod)
+	}
+
+	secondMod := time.Unix(1700000002, 0)
+	f.AppendTranscript("project", "session-a", []byte("line-2\n"), secondMod)
+	data, err = os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading appended transcript %s: %v", path, err)
+	}
+	if string(data) != "line-1\nline-2\n" {
+		t.Fatalf("appended transcript content = %q, want line-1\\nline-2\\n", data)
+	}
+	if got := mustModTime(t, path); !got.Equal(secondMod) {
+		t.Fatalf("transcript modification time after append = %v, want %v", got, secondMod)
+	}
+}
+
+// TestAppendContinuedIn checks that AppendContinuedIn writes the exact continued-in line shape and appends it through the transcript.
+func TestAppendContinuedIn(t *testing.T) {
+	dir := t.TempDir()
+	f := New(t, Options{ConfigDir: dir, PID: 8160, NoBind: true})
+
+	mod := time.Unix(1700000003, 0)
+	f.AppendContinuedIn("project", "original", "background", mod)
+	path := filepath.Join(dir, "projects", "project", "original.jsonl")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading transcript %s: %v", path, err)
+	}
+	want := "{\"type\":\"continued-in\",\"sessionId\":\"original\",\"continuedInSessionId\":\"background\"}\n"
+	if string(data) != want {
+		t.Fatalf("continued-in transcript = %q, want %q", data, want)
+	}
+	if got := mustModTime(t, path); !got.Equal(mod) {
+		t.Fatalf("continued-in transcript modification time = %v, want %v", got, mod)
+	}
+
+	f.AppendTranscript("other", "orig2", []byte("earlier\n"), time.Unix(1700000004, 0))
+	nextMod := time.Unix(1700000005, 0)
+	f.AppendContinuedIn("other", "orig2", "new", nextMod)
+	path2 := filepath.Join(dir, "projects", "other", "orig2.jsonl")
+	data, err = os.ReadFile(path2)
+	if err != nil {
+		t.Fatalf("reading transcript %s: %v", path2, err)
+	}
+	want2 := "earlier\n" + "{\"type\":\"continued-in\",\"sessionId\":\"orig2\",\"continuedInSessionId\":\"new\"}\n"
+	if string(data) != want2 {
+		t.Fatalf("appended continued-in transcript = %q, want %q", data, want2)
+	}
+	if got := mustModTime(t, path2); !got.Equal(nextMod) {
+		t.Fatalf("appended transcript modification time = %v, want %v", got, nextMod)
+	}
+}
+
 // TestCloseAfterReadRecordsFrame checks that a frame preceded by an
 // authentication line is recorded with every decoded field.
 func TestCloseAfterReadRecordsFrame(t *testing.T) {
