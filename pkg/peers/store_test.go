@@ -751,6 +751,146 @@ func TestStoreErrorsChangeNothing(t *testing.T) {
 	}
 }
 
+func wantNoStoreCalls(t *testing.T, s *recordingStore) {
+	t.Helper()
+	loads, saves, records, events, _, _ := s.snapshot()
+	if loads != 0 || len(saves) != 0 || len(records) != 0 || len(events) != 0 {
+		t.Fatalf("store calls = loads %d, saves %v, records %v, events %v, want none", loads, saves, records, events)
+	}
+}
+
+// TestStoreSessionBoundCallsNoTopicMethods checks that a session-bound agent
+// calls neither LoadTopics nor SaveTopics across registrations, joins, leaves,
+// sends and accepted messages, while AppendRecord still gets every message and
+// the agent's own topic calls call no OnMembership.
+func TestStoreSessionBoundCallsNoTopicMethods(t *testing.T) {
+	sock := peerstest.SocketPath(t)
+	srv := peerstest.Start(t, sock, peerstest.Handlers{
+		Send: func(context.Context, *localpb.SendRequest) (*localpb.SendResponse, error) {
+			return &localpb.SendResponse{}, nil
+		},
+		JoinTopic: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+			return &localpb.JoinTopicResponse{Topics: []string{req.GetName()}}, nil
+		},
+		LeaveTopic: func(context.Context, *localpb.LeaveTopicRequest) (*localpb.LeaveTopicResponse, error) {
+			return &localpb.LeaveTopicResponse{}, nil
+		},
+	})
+	store := &recordingStore{}
+	var memberships int
+	var mu sync.Mutex
+	c := newFakeClient(t, srv.Path(), fastWait)
+	h := &testHandler{}
+	r := register(t, c, AgentOptions{
+		Name:     "bot",
+		StableID: "room-7",
+		Store:    store,
+		Session:  func(context.Context) SessionReport { return sessionTestValidReport() },
+		OnMembership: func([]Topic) {
+			mu.Lock()
+			memberships++
+			mu.Unlock()
+		},
+	}, h)
+	t.Cleanup(r.Close)
+	conn := nextAgent(t, srv)
+	if err := conn.Complete("agent-1", "bot@hostB", true); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	wantLastState(t, h, func(s State) bool { return s.Phase == Registered }, "the registered state")
+
+	if _, err := r.Join(context.Background(), Topic{Name: "t1"}); err != nil {
+		t.Fatalf("Join: %v", err)
+	}
+	if _, err := r.Leave(context.Background(), "t1"); err != nil {
+		t.Fatalf("Leave: %v", err)
+	}
+	if err := r.Send(context.Background(), "worker@hostB", "hello"); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if err := conn.Deliver(&localpb.Delivery{
+		DeliveryId: 1, MessageId: "uuid-1", Sender: "alice@hostA", Text: "hi", TimeLimitMs: 5000,
+	}); err != nil {
+		t.Fatalf("Deliver: %v", err)
+	}
+	if got := recvAgentUp(t, conn).GetDeliveryReport(); got.GetOutcome() != localpb.DeliveryOutcome_DELIVERY_OUTCOME_ACCEPTED {
+		t.Fatalf("delivery report = %+v, want ACCEPTED", got)
+	}
+
+	conn.End()
+	wantLastState(t, h, func(s State) bool { return s.Phase == Connecting && hasUnavailable(s.Err) }, "the lost-stream state")
+	second := nextAgent(t, srv)
+	if err := second.Complete("agent-1", "bot@hostB", true); err != nil {
+		t.Fatalf("Complete on the second stream: %v", err)
+	}
+	wantLastState(t, h, func(s State) bool { return s.Phase == Registered }, "the second registered state")
+
+	loads, saves, records, events, _, _ := store.snapshot()
+	if loads != 0 || len(saves) != 0 {
+		t.Fatalf("store loads = %d, saves = %v, want no topic calls", loads, saves)
+	}
+	if len(records) != 2 {
+		t.Fatalf("records = %+v, want one send and one accepted message", records)
+	}
+	if records[0].Dir != Outgoing || records[0].Peer != "worker@hostB" || records[0].Result != resultSent {
+		t.Fatalf("outgoing record = %+v", records[0])
+	}
+	if records[1].Dir != Incoming || records[1].Peer != "alice@hostA" || records[1].ID != "uuid-1" {
+		t.Fatalf("incoming record = %+v", records[1])
+	}
+	for _, e := range events {
+		if e == "load" || strings.HasPrefix(e, "save:") {
+			t.Fatalf("store events = %v, want only records", events)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if memberships != 0 {
+		t.Fatalf("OnMembership calls = %d, want 0 for a session-bound agent's own topic calls", memberships)
+	}
+}
+
+// TestStoreTopicFailuresDoNotFailSessionBound checks that a store whose topic
+// methods fail neither fails Register nor blocks Join of a session-bound agent.
+func TestStoreTopicFailuresDoNotFailSessionBound(t *testing.T) {
+	sock := peerstest.SocketPath(t)
+	srv := peerstest.Start(t, sock, peerstest.Handlers{
+		JoinTopic: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+			return &localpb.JoinTopicResponse{Topics: []string{req.GetName()}}, nil
+		},
+	})
+	store := &recordingStore{
+		load:    func() ([]Topic, error) { return nil, errors.New("load failed") },
+		saveErr: errors.New("save failed"),
+	}
+	c := newFakeClient(t, srv.Path(), fastWait)
+	h := &testHandler{}
+	r := register(t, c, AgentOptions{
+		Name:     "bot",
+		StableID: "room-7",
+		Store:    store,
+		Session:  func(context.Context) SessionReport { return sessionTestValidReport() },
+	}, h)
+	t.Cleanup(r.Close)
+	conn := nextAgent(t, srv)
+	if err := conn.Complete("agent-1", "bot@hostB", true); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	wantLastState(t, h, func(s State) bool { return s.Phase == Registered }, "the registered state")
+
+	topics, err := r.Join(context.Background(), Topic{Name: "t1"})
+	if err != nil {
+		t.Fatalf("Join with failing topic store methods: %v", err)
+	}
+	if len(topics) != 1 || topics[0] != "t1" {
+		t.Fatalf("Join topics = %v, want [t1]", topics)
+	}
+	loads, saves, _, events, _, _ := store.snapshot()
+	if loads != 0 || len(saves) != 0 || len(events) != 0 {
+		t.Fatalf("store calls = loads %d, saves %v, events %v, want none", loads, saves, events)
+	}
+}
+
 // TestStoreCallsStripCancellation checks that a Store call from a send whose
 // context had ended gets a context without cancellation.
 func TestStoreCallsStripCancellation(t *testing.T) {

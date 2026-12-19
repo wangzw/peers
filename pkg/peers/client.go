@@ -95,15 +95,30 @@ func NewClient(o ClientOptions) *Client {
 // Register starts one agent and returns it without waiting for the Broker. It
 // returns an error, and starts nothing, for a local check the Broker would
 // refuse: a name envelope.CheckName refuses, a stable identifier string outside
-// 1 to 512 bytes of UTF-8 without control or format characters, or a failed
-// Store.LoadTopics. When the agent has a Store, its topics are the loaded ones
-// followed by each AgentOptions.Topics entry whose name the loaded topics do
-// not hold, and that merge is saved once when it adds an entry.
+// 1 to 512 bytes of UTF-8 without control or format characters, a Session set
+// with non-empty Topics, a SessionMemory set without a Session, a SessionMemory
+// whose session id is not 1 to 256 bytes of UTF-8 without control or format
+// characters, or a failed Store.LoadTopics of a plain agent. When a plain agent
+// has a Store, its topics are the loaded ones followed by each
+// AgentOptions.Topics entry whose name the loaded topics do not hold, and that
+// merge is saved once when it adds an entry. A session-bound agent calls
+// neither Store.LoadTopics nor Store.SaveTopics. SessionMemory is deep-copied,
+// so a later change to the caller's value does not reach the agent.
 func (c *Client) Register(o AgentOptions, h Handler) (*Agent, error) {
 	if err := envelope.CheckName(o.Name); err != nil {
 		return nil, err
 	}
 	if err := checkStableID(o.StableID); err != nil {
+		return nil, err
+	}
+	sessionBound := o.Session != nil
+	if sessionBound && len(o.Topics) > 0 {
+		return nil, errSessionWithTopics()
+	}
+	if !sessionBound && o.SessionMemory != nil {
+		return nil, errMemoryWithoutSession()
+	}
+	if err := checkSessionMemory(o.SessionMemory); err != nil {
 		return nil, err
 	}
 
@@ -114,7 +129,12 @@ func (c *Client) Register(o AgentOptions, h Handler) (*Agent, error) {
 	}
 	c.mu.Unlock()
 
-	if o.Store != nil {
+	if o.SessionMemory != nil {
+		memory := cloneSessionValue(*o.SessionMemory)
+		o.SessionMemory = &memory
+	}
+
+	if !sessionBound && o.Store != nil {
 		loaded, err := o.Store.LoadTopics(context.Background())
 		if err != nil {
 			return nil, fmt.Errorf("loading the agent's topics: %w", err)

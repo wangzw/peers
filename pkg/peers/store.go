@@ -83,9 +83,14 @@ func mergeTopics(loaded, requested []Topic) ([]Topic, bool) {
 	return merged, added
 }
 
-// membershipChanged saves the new membership when the agent has a Store, then
-// hands the copy to AgentOptions.OnMembership. A Store error changes nothing.
+// membershipChanged saves the new membership of a plain agent when the agent
+// has a Store, then hands the copy to AgentOptions.OnMembership. A session-bound
+// agent's membership reaches the program through session values, and a Store
+// error changes nothing.
 func (a *Agent) membershipChanged(ctx context.Context, topics []Topic) {
+	if a.opts.Session != nil {
+		return
+	}
 	if a.store != nil {
 		// Each receives its own slice, so a Store that holds or adjusts the
 		// slice cannot change what OnMembership sees.

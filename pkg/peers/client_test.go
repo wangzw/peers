@@ -487,6 +487,133 @@ func TestRegisterAcceptsTheLimits(t *testing.T) {
 	nextAgent(t, s)
 }
 
+// TestRegisterSessionRefusals checks each local session refusal's text, code
+// and order, and that a refused registration starts nothing or calls a store.
+func TestRegisterSessionRefusals(t *testing.T) {
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{})
+	c := newFakeClient(t, path, fastWait)
+	session := func(context.Context) SessionReport { return sessionTestValidReport() }
+	badMemory := sessionTestMemoryWith(func(v *SessionValue) { v.SessionID = "" })
+
+	t.Run("name wins", func(t *testing.T) {
+		store := &recordingStore{}
+		_, err := c.Register(AgentOptions{
+			Name: "Bad Name", StableID: "\x01", Session: session, Topics: []Topic{{Name: "t1"}},
+			SessionMemory: badMemory, Store: store,
+		}, &testHandler{})
+		var nameErr *envelope.NameError
+		if !errors.As(err, &nameErr) {
+			t.Fatalf("Register = %v, want *envelope.NameError", err)
+		}
+		wantNoStoreCalls(t, store)
+	})
+
+	t.Run("stable id wins", func(t *testing.T) {
+		store := &recordingStore{}
+		_, err := c.Register(AgentOptions{
+			Name: "bot", StableID: "", Session: session, Topics: []Topic{{Name: "t1"}},
+			SessionMemory: badMemory, Store: store,
+		}, &testHandler{})
+		assertSessionLocalError(t, err, stableIDRuleText)
+		wantNoStoreCalls(t, store)
+	})
+
+	t.Run("session with topics", func(t *testing.T) {
+		store := &recordingStore{}
+		_, err := c.Register(AgentOptions{
+			Name: "bot", StableID: "room-7", Session: session, Topics: []Topic{{Name: "t1"}},
+			SessionMemory: badMemory, Store: store,
+		}, &testHandler{})
+		assertSessionLocalError(t, err, sessionWithTopicsText)
+		wantNoStoreCalls(t, store)
+	})
+
+	t.Run("memory without session", func(t *testing.T) {
+		store := &recordingStore{}
+		_, err := c.Register(AgentOptions{
+			Name: "bot", StableID: "room-7", Topics: []Topic{{Name: "t1"}},
+			SessionMemory: sessionTestMemory(), Store: store,
+		}, &testHandler{})
+		assertSessionLocalError(t, err, memoryWithoutSessionText)
+		wantNoStoreCalls(t, store)
+	})
+
+	t.Run("memory failing check 5", func(t *testing.T) {
+		store := &recordingStore{}
+		_, err := c.Register(AgentOptions{
+			Name: "bot", StableID: "room-7", Session: session, SessionMemory: badMemory, Store: store,
+		}, &testHandler{})
+		assertSessionLocalError(t, err, rememberedSessionIDText)
+		wantNoStoreCalls(t, store)
+	})
+
+	expectNoAgent(t, s)
+
+	t.Run("session refusals win over a closed client", func(t *testing.T) {
+		closedPath := peerstest.SocketPath(t)
+		closedServer := peerstest.Start(t, closedPath, peerstest.Handlers{})
+		closed := newFakeClient(t, closedPath, fastWait)
+		if err := closed.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		legal := func(context.Context) SessionReport { return sessionTestValidReport() }
+
+		_, err := closed.Register(AgentOptions{
+			Name: "bot", StableID: "room-7", Session: legal, Topics: []Topic{{Name: "t1"}},
+		}, &testHandler{})
+		assertSessionLocalError(t, err, sessionWithTopicsText)
+
+		_, err = closed.Register(AgentOptions{
+			Name: "bot", StableID: "room-7", SessionMemory: sessionTestMemory(),
+		}, &testHandler{})
+		assertSessionLocalError(t, err, memoryWithoutSessionText)
+
+		_, err = closed.Register(AgentOptions{
+			Name: "bot", StableID: "room-7", Session: legal, SessionMemory: badMemory,
+		}, &testHandler{})
+		assertSessionLocalError(t, err, rememberedSessionIDText)
+
+		_, err = closed.Register(AgentOptions{
+			Name: "bot", StableID: "room-7", Session: legal, SessionMemory: sessionTestMemory(),
+		}, &testHandler{})
+		if !errors.Is(err, errClientClosed) {
+			t.Fatalf("Register on a closed client = %v, want %v", err, errClientClosed)
+		}
+		expectNoAgent(t, closedServer)
+	})
+}
+
+// TestRegisterCopiesSessionMemory checks that a later change to the caller's
+// memory value does not reach the agent.
+func TestRegisterCopiesSessionMemory(t *testing.T) {
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.Handlers{})
+	c := newFakeClient(t, path, fastWait)
+	memory := sessionTestMemory()
+	r := register(t, c, AgentOptions{
+		Name:          "bot",
+		StableID:      "room-7",
+		Session:       func(context.Context) SessionReport { return sessionTestValidReport() },
+		SessionMemory: memory,
+	}, &testHandler{})
+	t.Cleanup(r.Close)
+
+	memory.SessionID = "changed"
+	memory.Topics[0].Name = "changed"
+
+	got := r.opts.SessionMemory
+	if got == nil {
+		t.Fatal("the agent holds no session memory")
+	}
+	if got.SessionID != sessionTestSessionID || got.Name != "bot" {
+		t.Fatalf("agent memory = %+v, want the registered value", got)
+	}
+	if len(got.Topics) != 1 || got.Topics[0].Name != "t1" {
+		t.Fatalf("agent memory topics = %+v, want t1 unchanged", got.Topics)
+	}
+}
+
 // TestClientCloseClosesAgents checks that Client.Close closes every agent and
 // makes a later Register fail.
 func TestClientCloseClosesAgents(t *testing.T) {
