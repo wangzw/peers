@@ -41,6 +41,31 @@ OLDER_BROKER_TEXT = (
     "the running Broker is an older peers than this adapter; restart it with the "
     "installed peers"
 )
+SESSION_WITH_TOPICS_TEXT = (
+    "an agent registered with its session takes its topics from the Broker; "
+    "give it no topics to join"
+)
+MEMORY_WITHOUT_SESSION_TEXT = (
+    "an agent registered without its session takes no session memory"
+)
+SESSION_ID_TEXT = (
+    "the session id must be 1 to 256 bytes of UTF-8 without control or format "
+    "characters"
+)
+EARLIER_SESSION_ID_TEXT = (
+    "the earlier session id must be 1 to 256 bytes of UTF-8 without control or "
+    "format characters"
+)
+REMEMBERED_SESSION_ID_TEXT = (
+    "the remembered session id must be 1 to 256 bytes of UTF-8 without control "
+    "or format characters"
+)
+SESSION_PROCESS_TEXT = (
+    "the session report must give a positive process id and start time"
+)
+SAME_PROCESS_TEXT = "every registration of this agent must report the same process"
+SESSION_FAILED_TEXT = "the session report could not be made: {cause}"
+NOT_SESSION_BOUND_TEXT = "this agent was registered without its session"
 
 # Delivery report details; they reach only the Broker's debug log.
 REPORT_WAITED_TEXT = "waited past its time limit"
@@ -66,6 +91,18 @@ def _cause_text(exc: BaseException) -> str:
     if text:
         return text
     return f"{type(exc).__name__}: timed out"
+
+
+def _session_cause_text(exc: BaseException) -> str:
+    """A session callback failure's cause, naming the type when its message is empty."""
+    if isinstance(exc, GRPCError):
+        if exc.message:
+            return str(exc.message)
+        return type(exc).__name__
+    text = str(exc)
+    if text:
+        return text
+    return type(exc).__name__
 
 
 class PeersError(Exception):
@@ -311,6 +348,68 @@ def empty_topic_name_error() -> InvalidArgumentError:
 def stable_id_error() -> InvalidArgumentError:
     """The local refusal of a stable identifier outside its rule."""
     return InvalidArgumentError(code=Code.INVALID_ARGUMENT, message=STABLE_ID_TEXT)
+
+
+def session_with_topics_error() -> InvalidArgumentError:
+    """The local refusal of a session-bound agent given topics to join."""
+    return InvalidArgumentError(
+        code=Code.INVALID_ARGUMENT, message=SESSION_WITH_TOPICS_TEXT
+    )
+
+
+def memory_without_session_error() -> InvalidArgumentError:
+    """The local refusal of session memory given without a session."""
+    return InvalidArgumentError(
+        code=Code.INVALID_ARGUMENT, message=MEMORY_WITHOUT_SESSION_TEXT
+    )
+
+
+def session_id_error() -> InvalidArgumentError:
+    """The local refusal of a session id outside its rule."""
+    return InvalidArgumentError(code=Code.INVALID_ARGUMENT, message=SESSION_ID_TEXT)
+
+
+def earlier_session_id_error() -> InvalidArgumentError:
+    """The local refusal of an earlier session id outside its rule."""
+    return InvalidArgumentError(
+        code=Code.INVALID_ARGUMENT, message=EARLIER_SESSION_ID_TEXT
+    )
+
+
+def remembered_session_id_error() -> InvalidArgumentError:
+    """The local refusal of a remembered session id outside its rule."""
+    return InvalidArgumentError(
+        code=Code.INVALID_ARGUMENT, message=REMEMBERED_SESSION_ID_TEXT
+    )
+
+
+def session_process_error() -> InvalidArgumentError:
+    """The local refusal of a report whose process id or start time is not positive."""
+    return InvalidArgumentError(
+        code=Code.INVALID_ARGUMENT, message=SESSION_PROCESS_TEXT
+    )
+
+
+def same_process_error() -> InvalidArgumentError:
+    """The local refusal of a report naming another process than the agent's."""
+    return InvalidArgumentError(code=Code.INVALID_ARGUMENT, message=SAME_PROCESS_TEXT)
+
+
+def session_failed_error(cause: BaseException) -> InvalidArgumentError:
+    """The local refusal of a session callback that failed to make a report."""
+    error = InvalidArgumentError(
+        code=Code.INVALID_ARGUMENT,
+        message=SESSION_FAILED_TEXT.format(cause=_session_cause_text(cause)),
+    )
+    error.__cause__ = cause
+    return error
+
+
+def not_session_bound_error() -> InvalidArgumentError:
+    """The local refusal of report_session on a plain agent."""
+    return InvalidArgumentError(
+        code=Code.INVALID_ARGUMENT, message=NOT_SESSION_BOUND_TEXT
+    )
 
 
 def older_broker_error() -> VersionMismatchError:

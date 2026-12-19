@@ -17,6 +17,8 @@ from peers._types import (
     PublicTopic,
     Record,
     SendResult,
+    SessionReport,
+    SessionValue,
     State,
     Topic,
     TopicList,
@@ -42,6 +44,42 @@ def test_message_and_state_fields() -> None:
     assert state.agent_id == ""
     assert state.auto_join is False
     assert state.sender_field == ""
+    assert state.session_scan_interval == 0.0
+
+
+def test_state_equality_includes_the_scan_interval() -> None:
+    base = State(Phase.CONNECTING, None)
+    assert base == State(Phase.CONNECTING, None)
+    assert base == State(Phase.CONNECTING, None, session_scan_interval=0.0)
+    assert base != State(Phase.CONNECTING, None, session_scan_interval=1.5)
+
+
+def test_session_report_and_value_fields_and_defaults() -> None:
+    started = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
+    report = SessionReport(pid=123, started_at=started, session_id="s1")
+    assert report.pid == 123
+    assert report.started_at is started
+    assert report.session_id == "s1"
+    assert report.continued_from == ""
+    unvalidated = SessionReport(pid=0, started_at=datetime(1970, 1, 1), session_id="")
+    assert unvalidated.pid == 0
+    assert unvalidated.started_at == datetime(1970, 1, 1)
+    assert unvalidated.session_id == ""
+    with pytest.raises(FrozenInstanceError):
+        setattr(report, "pid", 124)  # noqa: B010
+
+    value = SessionValue(
+        session_id="s1",
+        name="bot",
+        topics=[Topic("t1")],
+        updated_at=started,
+    )
+    assert value.session_id == "s1"
+    assert value.name == "bot"
+    assert value.topics == [Topic("t1")]
+    assert value.updated_at is started
+    with pytest.raises(FrozenInstanceError):
+        setattr(value, "name", "other")  # noqa: B010
 
 
 def test_send_result_and_record() -> None:

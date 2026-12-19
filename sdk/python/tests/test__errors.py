@@ -8,18 +8,27 @@ from grpclib.exceptions import GRPCError
 from peers._errors import (
     CLIENT_CLOSED_TEXT,
     DELIVERY_UNKNOWN_TEXT,
+    EARLIER_SESSION_ID_TEXT,
     EMPTY_TOPIC_NAME_TEXT,
     LISTING_NOT_MADE_TEXT,
     LOADING_TOPICS_TEXT,
+    MEMORY_WITHOUT_SESSION_TEXT,
     NAME_TEXT,
     NO_DEFAULT_TOPIC_TEXT,
     NOT_REGISTERED_TEXT,
+    NOT_SESSION_BOUND_TEXT,
     OLDER_BROKER_TEXT,
+    REMEMBERED_SESSION_ID_TEXT,
     REPORT_CLOSING_TEXT,
     REPORT_PANICKED_TEXT,
     REPORT_TIME_LIMIT_TEXT,
     REPORT_WAITED_TEXT,
+    SAME_PROCESS_TEXT,
     SEND_NOT_MADE_TEXT,
+    SESSION_FAILED_TEXT,
+    SESSION_ID_TEXT,
+    SESSION_PROCESS_TEXT,
+    SESSION_WITH_TOPICS_TEXT,
     STABLE_ID_TEXT,
     BrokerError,
     DeliveryUnknownError,
@@ -29,11 +38,20 @@ from peers._errors import (
     _cause_text,
     client_closed_error,
     delivery_unknown_error,
+    earlier_session_id_error,
     loading_topics_error,
     map_broker_error,
+    memory_without_session_error,
     no_default_topic_error,
     not_registered_error,
+    not_session_bound_error,
     older_broker_error,
+    remembered_session_id_error,
+    same_process_error,
+    session_failed_error,
+    session_id_error,
+    session_process_error,
+    session_with_topics_error,
     stable_id_error,
 )
 from peers._localclient import BrokerUnavailableError, UnavailablePhase
@@ -219,3 +237,70 @@ def test_the_design_texts() -> None:
     assert REPORT_TIME_LIMIT_TEXT == "time limit reached"
     assert REPORT_PANICKED_TEXT == "handler panicked"
     assert REPORT_CLOSING_TEXT == "closing"
+
+
+def test_the_session_texts() -> None:
+    assert SESSION_WITH_TOPICS_TEXT == (
+        "an agent registered with its session takes its topics from the Broker; "
+        "give it no topics to join"
+    )
+    assert MEMORY_WITHOUT_SESSION_TEXT == (
+        "an agent registered without its session takes no session memory"
+    )
+    assert SESSION_ID_TEXT == (
+        "the session id must be 1 to 256 bytes of UTF-8 without control or "
+        "format characters"
+    )
+    assert EARLIER_SESSION_ID_TEXT == (
+        "the earlier session id must be 1 to 256 bytes of UTF-8 without control "
+        "or format characters"
+    )
+    assert REMEMBERED_SESSION_ID_TEXT == (
+        "the remembered session id must be 1 to 256 bytes of UTF-8 without "
+        "control or format characters"
+    )
+    assert SESSION_PROCESS_TEXT == (
+        "the session report must give a positive process id and start time"
+    )
+    assert SAME_PROCESS_TEXT == (
+        "every registration of this agent must report the same process"
+    )
+    assert SESSION_FAILED_TEXT == "the session report could not be made: {cause}"
+    assert NOT_SESSION_BOUND_TEXT == ("this agent was registered without its session")
+
+
+def test_the_session_helper_errors() -> None:
+    cases = [
+        (session_with_topics_error(), SESSION_WITH_TOPICS_TEXT),
+        (memory_without_session_error(), MEMORY_WITHOUT_SESSION_TEXT),
+        (session_id_error(), SESSION_ID_TEXT),
+        (earlier_session_id_error(), EARLIER_SESSION_ID_TEXT),
+        (remembered_session_id_error(), REMEMBERED_SESSION_ID_TEXT),
+        (session_process_error(), SESSION_PROCESS_TEXT),
+        (same_process_error(), SAME_PROCESS_TEXT),
+        (not_session_bound_error(), NOT_SESSION_BOUND_TEXT),
+    ]
+    for error, text in cases:
+        assert isinstance(error, InvalidArgumentError)
+        assert error.code is Code.INVALID_ARGUMENT
+        assert error.message == text
+        assert str(error) == f"invalid_argument: {text}"
+
+    cause = OSError("disk")
+    failed = session_failed_error(cause)
+    assert isinstance(failed, InvalidArgumentError)
+    assert failed.code is Code.INVALID_ARGUMENT
+    assert failed.message == "the session report could not be made: disk"
+    assert failed.__cause__ is cause
+    assert session_failed_error(RuntimeError()).message == (
+        "the session report could not be made: RuntimeError"
+    )
+    assert session_failed_error(TimeoutError()).message == (
+        "the session report could not be made: TimeoutError"
+    )
+    assert session_failed_error(GRPCError(Status.UNAVAILABLE)).message == (
+        "the session report could not be made: GRPCError"
+    )
+    assert session_failed_error(GRPCError(Status.INTERNAL, "boom")).message == (
+        "the session report could not be made: boom"
+    )

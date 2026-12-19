@@ -43,6 +43,36 @@ class State:
     unique_address: str = ""
     auto_join: bool = False
     sender_field: str = ""
+    session_scan_interval: float = 0.0
+
+
+@dataclass(frozen=True)
+class SessionReport:
+    """A session-bound agent's report of its process and session.
+
+    ``pid`` and ``started_at`` identify the process; ``session_id`` names the
+    session it runs now, and ``continued_from`` an earlier session it continues,
+    empty when none.
+    """
+
+    pid: int
+    started_at: datetime
+    session_id: str
+    continued_from: str = ""
+
+
+@dataclass(frozen=True)
+class SessionValue:
+    """The Broker's value for one session key.
+
+    ``topics`` is the agent's membership and ``updated_at`` when it last
+    changed.
+    """
+
+    session_id: str
+    name: str
+    topics: list[Topic]
+    updated_at: datetime
 
 
 @dataclass(frozen=True)
