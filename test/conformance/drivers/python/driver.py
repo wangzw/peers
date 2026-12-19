@@ -13,11 +13,17 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import sys
-from datetime import UTC, datetime
+import tempfile
+from datetime import UTC, datetime, timedelta
 from typing import Any, BinaryIO
 
 import peers
+
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+_ONE_MS = timedelta(milliseconds=1)
+_MAX_FORWARD_SOCKET_PATH = 103
 
 
 class Emitter:
@@ -48,6 +54,104 @@ def string_list(command: dict[str, Any], name: str) -> list[str]:
     if not isinstance(value, list):
         return []
     return [item for item in value if isinstance(item, str)]
+
+
+def int_member(obj: dict[str, Any], name: str) -> int:
+    """An integer member of a JSON object, zero when absent or not an integer."""
+    value = obj.get(name)
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    return 0
+
+
+def string_member(obj: dict[str, Any], name: str) -> str:
+    """A string member of a JSON object, empty when absent or not a string."""
+    value = obj.get(name)
+    return value if isinstance(value, str) else ""
+
+
+def time_from_milliseconds(milliseconds: int) -> datetime:
+    """The UTC time for Unix *milliseconds*."""
+    return _EPOCH + timedelta(milliseconds=milliseconds)
+
+
+def milliseconds_of(at: datetime) -> int:
+    """The Unix milliseconds of an aware datetime, a naive one read as UTC."""
+    if at.tzinfo is None or at.utcoffset() is None:
+        at = at.replace(tzinfo=UTC)
+    return (at - _EPOCH) // _ONE_MS
+
+
+def session_report_of(value: dict[str, Any]) -> peers.SessionReport:
+    """The SDK session report a line protocol session object gives."""
+    return peers.SessionReport(
+        pid=int_member(value, "pid"),
+        started_at=time_from_milliseconds(int_member(value, "started_at_ms")),
+        session_id=string_member(value, "session_id"),
+        continued_from=string_member(value, "continued_from"),
+    )
+
+
+def session_value_of(value: dict[str, Any]) -> peers.SessionValue:
+    """The SDK session value a line protocol session value object gives."""
+    topics: list[peers.Topic] = []
+    raw_topics = value.get("topics")
+    if isinstance(raw_topics, list):
+        for entry in raw_topics:
+            if not isinstance(entry, dict):
+                continue
+            public = entry.get("public")
+            topics.append(
+                peers.Topic(
+                    name=string_member(entry, "name"),
+                    public=public if isinstance(public, bool) else False,
+                    description=string_member(entry, "description"),
+                )
+            )
+    return peers.SessionValue(
+        session_id=string_member(value, "session_id"),
+        name=string_member(value, "name"),
+        topics=topics,
+        updated_at=time_from_milliseconds(int_member(value, "updated_at_ms")),
+    )
+
+
+def session_value_json(value: peers.SessionValue) -> dict[str, Any]:
+    """A session value as the line protocol writes it, every member included."""
+    return {
+        "session_id": value.session_id,
+        "name": value.name,
+        "topics": [
+            {
+                "name": topic.name,
+                "public": topic.public,
+                "description": topic.description,
+            }
+            for topic in value.topics
+        ],
+        "updated_at_ms": milliseconds_of(value.updated_at),
+    }
+
+
+def session_value_event(key: str, value: peers.SessionValue) -> dict[str, Any]:
+    """The session_value event one agent's callback writes."""
+    event: dict[str, Any] = {"event": "session_value", "agent": key}
+    event.update(session_value_json(value))
+    return event
+
+
+def forward_socket_path() -> str:
+    """The forwarder's socket path: fwd.sock directly in the directory TMPDIR names."""
+    return os.path.join(os.environ.get("TMPDIR") or tempfile.gettempdir(), "fwd.sock")
+
+
+async def close_writer(writer: asyncio.StreamWriter) -> None:
+    """Close *writer* and wait for its transport, ignoring a broken peer."""
+    writer.close()
+    try:
+        await writer.wait_closed()
+    except (ConnectionError, OSError):
+        pass
 
 
 def timeout_of(command: dict[str, Any]) -> float | None:
@@ -119,6 +223,7 @@ def state_event(key: str, state: peers.State) -> dict[str, Any]:
         "unique_address": state.unique_address,
         "sender_field": state.sender_field,
         "auto_join": state.auto_join,
+        "session_scan_interval_ms": round(state.session_scan_interval * 1000),
     }
 
 
@@ -183,6 +288,19 @@ def write_document(path: str, document: dict[str, Any]) -> None:
         json.dump(document, file, ensure_ascii=False)
 
 
+def record_document(record: peers.Record) -> dict[str, Any]:
+    """One record as the store document gives it."""
+    return {
+        "dir": record.dir.value,
+        "at": rfc3339(record.at),
+        "id": record.id,
+        "peer": record.peer,
+        "text": record.text,
+        "result": record.result,
+        "error": error_text(record.err),
+    }
+
+
 class FileStore:
     """One JSON document at a path, rewritten whole after every call."""
 
@@ -215,17 +333,7 @@ class FileStore:
         records = document.get("records")
         if not isinstance(records, list):
             records = []
-        records.append(
-            {
-                "dir": record.dir.value,
-                "at": rfc3339(record.at),
-                "id": record.id,
-                "peer": record.peer,
-                "text": record.text,
-                "result": record.result,
-                "error": error_text(record.err),
-            }
-        )
+        records.append(record_document(record))
         document["records"] = records
         write_document(self._path, document)
 
@@ -246,13 +354,62 @@ class FailingStore:
         raise RuntimeError("conformance: the failing store refuses append_record")
 
 
+class LoadFailingStore:
+    """Fails its topic calls, counts them and writes records to the file store."""
+
+    def __init__(self, path: str) -> None:
+        self._path = path
+        self._topic_calls = 0
+
+    async def write_initial(self) -> None:
+        await asyncio.to_thread(self._write_topic_calls)
+
+    async def load_topics(self) -> list[peers.Topic]:
+        self._topic_calls += 1
+        await asyncio.to_thread(self._write_topic_calls)
+        raise RuntimeError("conformance: the load_failing store refuses load_topics")
+
+    async def save_topics(self, topics: list[peers.Topic]) -> None:
+        self._topic_calls += 1
+        await asyncio.to_thread(self._write_topic_calls)
+        raise RuntimeError("conformance: the load_failing store refuses save_topics")
+
+    async def append_record(self, record: peers.Record) -> None:
+        await asyncio.to_thread(self._append_record, record)
+
+    def _write_topic_calls(self) -> None:
+        document = read_document(self._path)
+        document["topic_calls"] = self._topic_calls
+        write_document(self._path, document)
+
+    def _append_record(self, record: peers.Record) -> None:
+        document = read_document(self._path)
+        records = document.get("records")
+        if not isinstance(records, list):
+            records = []
+        records.append(record_document(record))
+        document["records"] = records
+        document["topic_calls"] = self._topic_calls
+        write_document(self._path, document)
+
+
 class Driver:
     """One driver process's client and its agents by key."""
 
-    def __init__(self, socket: str | None) -> None:
+    def __init__(self, socket: str | None, forward: str | None = None) -> None:
         self._emit = Emitter(sys.stdout.buffer)
-        self._client = peers.Client(socket_path=socket)
+        self._forward_target = forward
+        self._forward_socket: str | None = None
+        if forward is not None:
+            self._forward_socket = forward_socket_path()
+            self._client = peers.Client(socket_path=self._forward_socket)
+        else:
+            self._client = peers.Client(socket_path=socket)
+        self._forward_server: asyncio.AbstractServer | None = None
+        self._forward_writers: set[asyncio.StreamWriter] = set()
+        self._forward_tasks: set[asyncio.Task[Any]] = set()
         self._agents: dict[str, peers.Agent] = {}
+        self._sessions: dict[str, dict[str, Any]] = {}
         self._accept_tasks: set[asyncio.Task[None]] = set()
 
     def agent_key(self, command: dict[str, Any]) -> str:
@@ -344,33 +501,140 @@ class Driver:
     def agent(self, key: str) -> peers.Agent | None:
         return self._agents.get(key)
 
-    async def run(self) -> int:
-        while True:
-            line = await asyncio.to_thread(sys.stdin.buffer.readline)
-            if not line:
-                break
+    async def _start_forwarder(self) -> bool:
+        if self._forward_target is None:
+            return True
+        socket = self._forward_socket
+        assert socket is not None
+        if len(os.fsencode(socket)) > _MAX_FORWARD_SOCKET_PATH:
+            self._emit.write(
+                {
+                    "event": "fatal",
+                    "error": (
+                        f"the forward socket path is longer than "
+                        f"{_MAX_FORWARD_SOCKET_PATH} bytes: {socket}"
+                    ),
+                }
+            )
+            return False
+        try:
+            self._forward_server = await asyncio.start_unix_server(
+                self._relay, path=socket
+            )
+        except OSError as exc:
+            self._emit.write(
+                {"event": "fatal", "error": "starting the forwarder: " + str(exc)}
+            )
+            return False
+        return True
+
+    async def _close_forwarder(self) -> None:
+        server = self._forward_server
+        self._forward_server = None
+        if server is not None:
+            server.close()
+            await server.wait_closed()
+        await self._cut_forward_connections()
+        tasks = list(self._forward_tasks)
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def _cut_forward_connections(self) -> None:
+        writers = list(self._forward_writers)
+        self._forward_writers.clear()
+        await asyncio.gather(*(close_writer(writer) for writer in writers))
+
+    async def _relay(
+        self,
+        client_reader: asyncio.StreamReader,
+        client_writer: asyncio.StreamWriter,
+    ) -> None:
+        target = self._forward_target
+        if target is None:
+            await close_writer(client_writer)
+            return
+        task = asyncio.current_task()
+        if task is not None:
+            self._forward_tasks.add(task)
+        self._forward_writers.add(client_writer)
+        upstream_writer: asyncio.StreamWriter | None = None
+        try:
             try:
-                command = json.loads(line.decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-                self._emit.write(
-                    {"event": "fatal", "error": "decoding a command: " + str(exc)}
+                upstream_reader, upstream_writer = await asyncio.open_unix_connection(
+                    target
                 )
-                await self._client.close()
-                return 2
-            if not isinstance(command, dict):
-                self._emit.write(
-                    {
-                        "event": "fatal",
-                        "error": "decoding a command: not one JSON object",
-                    }
-                )
-                await self._client.close()
-                return 2
-            if not await self.handle(command):
-                await self._client.close()
-                return 0
-        await self._client.close()
-        return 0
+            except OSError as exc:
+                print(f"forwarding to {target}: {exc}", file=sys.stderr)
+                return
+            self._forward_writers.add(upstream_writer)
+            pumps = [
+                asyncio.create_task(self._pump(client_reader, upstream_writer)),
+                asyncio.create_task(self._pump(upstream_reader, client_writer)),
+            ]
+            try:
+                await asyncio.wait(pumps, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                for pump in pumps:
+                    pump.cancel()
+                await asyncio.gather(*pumps, return_exceptions=True)
+        finally:
+            writers: list[asyncio.StreamWriter] = [client_writer]
+            if upstream_writer is not None:
+                writers.append(upstream_writer)
+            for writer in writers:
+                self._forward_writers.discard(writer)
+            await asyncio.gather(*(close_writer(writer) for writer in writers))
+            if task is not None:
+                self._forward_tasks.discard(task)
+
+    async def _pump(
+        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        try:
+            while True:
+                data = await reader.read(65536)
+                if not data:
+                    return
+                writer.write(data)
+                await writer.drain()
+        except (ConnectionError, OSError, EOFError):
+            return
+
+    async def run(self) -> int:
+        if not await self._start_forwarder():
+            await self._client.close()
+            return 2
+        try:
+            while True:
+                line = await asyncio.to_thread(sys.stdin.buffer.readline)
+                if not line:
+                    break
+                try:
+                    command = json.loads(line.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    self._emit.write(
+                        {"event": "fatal", "error": "decoding a command: " + str(exc)}
+                    )
+                    await self._client.close()
+                    return 2
+                if not isinstance(command, dict):
+                    self._emit.write(
+                        {
+                            "event": "fatal",
+                            "error": "decoding a command: not one JSON object",
+                        }
+                    )
+                    await self._client.close()
+                    return 2
+                if not await self.handle(command):
+                    await self._client.close()
+                    return 0
+            await self._client.close()
+            return 0
+        finally:
+            await self._close_forwarder()
 
     async def handle(self, command: dict[str, Any]) -> bool:
         name = field(command, "cmd")
@@ -404,6 +668,12 @@ class Driver:
             self.set_status(command, key)
         elif name == "rename":
             self.rename(command, key)
+        elif name == "report_session":
+            self.report_session(command, key)
+        elif name == "session_memory":
+            self.session_memory(command, key)
+        elif name == "cut_stream":
+            await self.cut_stream(command, key)
         elif name == "close":
             await self.close_agent(command, key)
         elif name == "client_close":
@@ -433,12 +703,16 @@ class Driver:
         handler_ms = command.get("handler_ms")
         store_kind = field(command, "store")
         store: peers.Store | None
+        load_failing: LoadFailingStore | None = None
         if store_kind == "":
             store = None
         elif store_kind == "file":
             store = FileStore(field(command, "store_path"))
         elif store_kind == "failing":
             store = FailingStore(field(command, "store_path"))
+        elif store_kind == "load_failing":
+            load_failing = LoadFailingStore(field(command, "store_path"))
+            store = load_failing
         else:
             self.result(command, ValueError(f'unknown store "{store_kind}"'))
             return
@@ -448,6 +722,34 @@ class Driver:
                 command, ValueError(f'unknown file handler "{file_handler_mode}"')
             )
             return
+        if load_failing is not None:
+            try:
+                await load_failing.write_initial()
+            except OSError as exc:
+                self.result(command, exc)
+                return
+        raw_memory = command.get("session_memory")
+        session_memory: peers.SessionValue | None = None
+        if isinstance(raw_memory, dict):
+            try:
+                session_memory = session_value_of(raw_memory)
+            except BaseException as exc:
+                self.result(command, exc)
+                return
+        raw_session = command.get("session")
+        previous_session = self._sessions.get(key)
+        if isinstance(raw_session, dict):
+            self._sessions[key] = dict(raw_session)
+            session_bound = True
+        else:
+            self._sessions.pop(key, None)
+            session_bound = False
+
+        def session_report() -> peers.SessionReport:
+            latest = self._sessions.get(key)
+            return session_report_of(latest if latest is not None else {})
+
+        session = session_report if session_bound else None
         file_handler = (
             self.file_handler(key, file_handler_mode == "accept")
             if file_handler_mode in ("record", "accept")
@@ -490,8 +792,17 @@ class Driver:
                         "error": error_text(err),
                     }
                 ),
+                session=session,
+                session_memory=session_memory,
+                on_session_value=lambda value: self._emit.write(
+                    session_value_event(key, value)
+                ),
             )
         except BaseException as exc:
+            if previous_session is None:
+                self._sessions.pop(key, None)
+            else:
+                self._sessions[key] = previous_session
             self.result(command, exc)
             return
         old = self._agents.get(key)
@@ -533,6 +844,7 @@ class Driver:
                 "unique_address": state.unique_address,
                 "sender_field": state.sender_field,
                 "auto_join": state.auto_join,
+                "session_scan_interval_ms": round(state.session_scan_interval * 1000),
             },
         )
 
@@ -720,6 +1032,52 @@ class Driver:
             return
         self.result(command, None)
 
+    def report_session(self, command: dict[str, Any], key: str) -> None:
+        agent = self.agent(key)
+        if agent is None:
+            self.result(command, ValueError(f'no agent "{key}"'))
+            return
+        raw = command.get("session")
+        value: dict[str, Any] = raw if isinstance(raw, dict) else {}
+        try:
+            agent.report_session(session_report_of(value))
+        except BaseException as exc:
+            self.result(command, exc)
+            return
+        if key in self._sessions:
+            self._sessions[key] = dict(value)
+        self.result(command, None)
+
+    def session_memory(self, command: dict[str, Any], key: str) -> None:
+        agent = self.agent(key)
+        if agent is None:
+            self.result(command, ValueError(f'no agent "{key}"'))
+            return
+        memory = agent.session_memory
+        self.result(
+            command,
+            None,
+            {"memory": session_value_json(memory) if memory is not None else None},
+        )
+
+    async def cut_stream(self, command: dict[str, Any], key: str) -> None:
+        if self._forward_target is None:
+            self.result(
+                command,
+                ValueError(
+                    "cut_stream is accepted only by a driver started with --forward"
+                ),
+            )
+            return
+        if self.agent(key) is None:
+            self.result(command, ValueError(f'no agent "{key}"'))
+            return
+        raw = command.get("session")
+        if isinstance(raw, dict) and key in self._sessions:
+            self._sessions[key] = dict(raw)
+        await self._cut_forward_connections()
+        self.result(command, None)
+
     async def close_agent(self, command: dict[str, Any], key: str) -> None:
         agent = self.agent(key)
         if agent is None:
@@ -846,9 +1204,16 @@ def topic_of(command: dict[str, Any]) -> peers.Topic:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="driver.py")
     parser.add_argument("--socket", default=None)
+    parser.add_argument("--forward", default=None)
     args = parser.parse_args(argv)
     socket: str | None = args.socket
-    return asyncio.run(Driver(socket).run())
+    forward: str | None = args.forward
+    if socket is not None and forward is not None:
+        Emitter(sys.stdout.buffer).write(
+            {"event": "fatal", "error": "--socket and --forward cannot be combined"}
+        )
+        return 2
+    return asyncio.run(Driver(socket, forward).run())
 
 
 if __name__ == "__main__":

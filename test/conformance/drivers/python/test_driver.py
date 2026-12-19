@@ -15,7 +15,9 @@ import importlib.util
 import io
 import json
 import os
+import stat
 import sys
+import tempfile
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
@@ -28,6 +30,7 @@ from peers.testing import (
     broker_refusal,
     default_file_policy,
     file_policy_answer,
+    socket_dir,
     transfer_splice,
 )
 
@@ -44,6 +47,7 @@ class Driver:
     def __init__(self, process: asyncio.subprocess.Process) -> None:
         self.process = process
         self.events: list[dict[str, Any]] = []
+        self.raw_events: list[str] = []
         self.seen_results: set[str] = set()
         self.stderr = ""
 
@@ -66,9 +70,11 @@ class Driver:
                 "the driver exited without writing another event; stderr: "
                 + self.stderr
             )
-        event = json.loads(line)
+        raw = line.decode("utf-8")
+        event = json.loads(raw)
         assert isinstance(event, dict)
         self.events.append(event)
+        self.raw_events.append(raw)
         return event
 
     async def command(self, command: dict[str, Any]) -> dict[str, Any]:
@@ -108,17 +114,28 @@ class Driver:
             await self.wait(5)
 
 
-async def start_driver(socket: str | None, *, cwd: str | bytes | None = None) -> Driver:
+async def start_driver(
+    socket: str | None,
+    *,
+    forward: str | None = None,
+    tmpdir: str | None = None,
+    cwd: str | bytes | None = None,
+) -> Driver:
     argv = [sys.executable, "-I", str(DRIVER)]
     if socket is not None:
         argv += ["--socket", socket]
+    elif forward is not None:
+        argv += ["--forward", forward]
+    env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1"}
+    if tmpdir is not None:
+        env["TMPDIR"] = tmpdir
     process = await asyncio.create_subprocess_exec(
         *argv,
         cwd=cwd,
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
-        env={"PATH": "/usr/local/bin:/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1"},
+        env=env,
     )
     return Driver(process)
 
@@ -1229,6 +1246,740 @@ async def file_commands(tmp_path: Path) -> None:
                 "automatic accept",
             )
             assert len(accept_auto.file.accept.token) == 32
+            await driver.command({"cmd": "exit", "id": "exit"})
+            assert await driver.wait() == 0
+        finally:
+            await driver.stop()
+
+
+def session_object(
+    *,
+    pid: int = 4242,
+    started_at_ms: int = 1_700_000_000_000,
+    session_id: str = "session-1",
+    continued_from: str = "",
+) -> dict[str, Any]:
+    """A line protocol session report object."""
+    return {
+        "pid": pid,
+        "started_at_ms": started_at_ms,
+        "session_id": session_id,
+        "continued_from": continued_from,
+    }
+
+
+def forward_tmpdir() -> str:
+    """A temporary directory short enough for a forwarder's fwd.sock path."""
+    return socket_dir()
+
+
+def remove_forward_dir(path: str) -> None:
+    """Remove the socket files and then the directory one forwarder test used."""
+    for name in os.listdir(path):
+        os.unlink(os.path.join(path, name))
+    os.rmdir(path)
+
+
+def test_forward_and_cut_stream() -> None:
+    asyncio.run(forward_and_cut_stream())
+
+
+async def forward_and_cut_stream() -> None:
+    tmpdir = forward_tmpdir()
+    try:
+        async with FakeBroker(handlers()) as broker:
+            driver = await start_driver(None, forward=broker.socket_path, tmpdir=tmpdir)
+            try:
+                forward_path = os.path.join(tmpdir, "fwd.sock")
+                assert len(os.fsencode(forward_path)) <= 103
+                registered = await driver.command(
+                    {
+                        "cmd": "register",
+                        "id": "register",
+                        "name": "worker",
+                        "stable_id": "worker-1",
+                        "handler": "accept",
+                        "session": session_object(session_id="S1", continued_from="S0"),
+                    }
+                )
+                assert registered["ok"] is True
+                conn = await broker.next_agent(timeout=5)
+                report = conn.session_reports[0]
+                assert report.pid == 4242
+                assert report.started_at_ms == 1_700_000_000_000
+                assert report.session_id == "S1"
+                assert report.continued_from == "S0"
+                assert list(report.default_topics) == []
+                await conn.complete("agent-1", "worker@hostB#fp")
+                waited = await driver.command(
+                    {"cmd": "wait_registered", "id": "wait", "timeout_ms": 5000}
+                )
+                assert waited["ok"] is True
+                assert stat.S_ISSOCK(os.stat(forward_path).st_mode)
+                assert os.listdir(tmpdir) == ["fwd.sock"]
+
+                cut = await driver.command(
+                    {
+                        "cmd": "cut_stream",
+                        "id": "cut",
+                        "session": session_object(session_id="S2"),
+                    }
+                )
+                assert cut["ok"] is True
+                while True:
+                    frame = await conn.recv(timeout=5)
+                    if frame is None:
+                        break
+                reconnected = await broker.next_agent(timeout=5)
+                report = reconnected.session_reports[0]
+                assert report.pid == 4242
+                assert report.started_at_ms == 1_700_000_000_000
+                assert report.session_id == "S2"
+                assert report.continued_from == ""
+                assert list(report.default_topics) == []
+                await reconnected.complete("agent-1", "worker@hostB#fp")
+                awaited = await driver.command(
+                    {
+                        "cmd": "wait_registered",
+                        "id": "wait-again",
+                        "timeout_ms": 5000,
+                    }
+                )
+                assert awaited["ok"] is True
+                await driver.command({"cmd": "exit", "id": "exit"})
+                assert await driver.wait() == 0
+            finally:
+                await driver.stop()
+    finally:
+        remove_forward_dir(tmpdir)
+
+
+def test_forward_socket_path_longer_than_103_bytes_fails() -> None:
+    asyncio.run(forward_socket_path_too_long())
+
+
+async def forward_socket_path_too_long() -> None:
+    tmpdir = tempfile.gettempdir()
+    while len(os.fsencode(os.path.join(tmpdir, "fwd.sock"))) <= 103:
+        tmpdir = os.path.join(tmpdir, "a" * 32)
+    driver = await start_driver(None, forward="/not/used.sock", tmpdir=tmpdir)
+    try:
+        fatal = await event_with(driver, lambda event: event.get("event") == "fatal")
+        assert fatal["error"]
+        assert await driver.wait() == 2
+    finally:
+        await driver.stop()
+
+
+def test_cut_stream_without_forward_answers_an_error() -> None:
+    asyncio.run(cut_stream_without_forward())
+
+
+async def cut_stream_without_forward() -> None:
+    async with FakeBroker(handlers()) as broker:
+        driver = await start_driver(broker.socket_path)
+        try:
+            await register_and_wait(driver, broker)
+            cut = await driver.command(
+                {
+                    "cmd": "cut_stream",
+                    "id": "cut",
+                    "session": session_object(session_id="S2"),
+                }
+            )
+            assert cut["ok"] is False
+            assert cut["sentinel"] == ""
+            assert cut["error"]
+            await driver.command({"cmd": "exit", "id": "exit"})
+            assert await driver.wait() == 0
+        finally:
+            await driver.stop()
+
+
+def test_cut_stream_for_unknown_agent_answers_no_agent() -> None:
+    asyncio.run(cut_stream_for_unknown_agent())
+
+
+async def cut_stream_for_unknown_agent() -> None:
+    tmpdir = forward_tmpdir()
+    try:
+        async with FakeBroker(handlers()) as broker:
+            driver = await start_driver(None, forward=broker.socket_path, tmpdir=tmpdir)
+            try:
+                await register_and_wait(driver, broker)
+                cut = await driver.command(
+                    {"cmd": "cut_stream", "id": "cut-missing", "agent": "missing"}
+                )
+                assert cut["ok"] is False
+                assert cut["sentinel"] == ""
+                assert cut["error"] == 'no agent "missing"'
+                await driver.command({"cmd": "exit", "id": "exit"})
+                assert await driver.wait() == 0
+            finally:
+                await driver.stop()
+    finally:
+        remove_forward_dir(tmpdir)
+
+
+def test_report_session_replaces_and_refused_keeps() -> None:
+    asyncio.run(report_session_replaces_and_refused_keeps())
+
+
+async def report_session_replaces_and_refused_keeps() -> None:
+    tmpdir = forward_tmpdir()
+    try:
+        async with FakeBroker(handlers()) as broker:
+            driver = await start_driver(None, forward=broker.socket_path, tmpdir=tmpdir)
+            try:
+                registered = await driver.command(
+                    {
+                        "cmd": "register",
+                        "id": "register",
+                        "agent": "a",
+                        "name": "worker",
+                        "stable_id": "worker-1",
+                        "handler": "accept",
+                        "session": session_object(session_id="S1"),
+                    }
+                )
+                assert registered["ok"] is True
+                conn = await broker.next_agent(timeout=5)
+                await conn.complete("agent-1", "worker@hostB#fp")
+                waited = await driver.command(
+                    {"cmd": "wait_registered", "id": "wait", "timeout_ms": 5000}
+                )
+                assert waited["ok"] is True
+
+                reported = await driver.command(
+                    {
+                        "cmd": "report_session",
+                        "id": "report",
+                        "agent": "a",
+                        "session": session_object(session_id="S2"),
+                    }
+                )
+                assert reported["ok"] is True
+                frame = await conn.recv(timeout=5)
+                assert frame is not None
+                assert frame.WhichOneof("event") == "session_report"
+                assert frame.session_report.session_id == "S2"
+
+                refused = await driver.command(
+                    {
+                        "cmd": "report_session",
+                        "id": "report-refused",
+                        "agent": "a",
+                        "session": session_object(pid=4243, session_id="S3"),
+                    }
+                )
+                assert refused["ok"] is False
+                assert refused["sentinel"] == "invalid_argument"
+                assert (
+                    "every registration of this agent must report the same process"
+                    in refused["error"]
+                )
+
+                cut = await driver.command({"cmd": "cut_stream", "id": "cut"})
+                assert cut["ok"] is True
+                while await conn.recv(timeout=5) is not None:
+                    pass
+                reconnected = await broker.next_agent(timeout=5)
+                report = reconnected.session_reports[0]
+                assert report.session_id == "S2"
+                await reconnected.complete("agent-1", "worker@hostB#fp")
+                awaited = await driver.command(
+                    {"cmd": "wait_registered", "id": "wait-2", "timeout_ms": 5000}
+                )
+                assert awaited["ok"] is True
+                await driver.command({"cmd": "exit", "id": "exit"})
+                assert await driver.wait() == 0
+            finally:
+                await driver.stop()
+    finally:
+        remove_forward_dir(tmpdir)
+
+
+def test_failed_register_keeps_registered_agent_session() -> None:
+    asyncio.run(failed_register_keeps_registered_agent_session())
+
+
+async def failed_register_keeps_registered_agent_session() -> None:
+    tmpdir = forward_tmpdir()
+    try:
+        async with FakeBroker(handlers()) as broker:
+            driver = await start_driver(None, forward=broker.socket_path, tmpdir=tmpdir)
+            try:
+                registered = await driver.command(
+                    {
+                        "cmd": "register",
+                        "id": "register",
+                        "agent": "a",
+                        "name": "worker",
+                        "stable_id": "worker-1",
+                        "handler": "accept",
+                        "session": session_object(session_id="S1"),
+                    }
+                )
+                assert registered["ok"] is True
+                conn = await broker.next_agent(timeout=5)
+                await conn.complete("agent-1", "worker@hostB#fp")
+                waited = await driver.command(
+                    {"cmd": "wait_registered", "id": "wait", "timeout_ms": 5000}
+                )
+                assert waited["ok"] is True
+
+                refused = await driver.command(
+                    {
+                        "cmd": "register",
+                        "id": "register-refused",
+                        "agent": "a",
+                        "name": "worker",
+                        "stable_id": "worker-2",
+                        "handler": "accept",
+                        "topics": ["t1"],
+                        "session": session_object(session_id="S2"),
+                    }
+                )
+                assert refused["ok"] is False
+                assert refused["sentinel"] == "invalid_argument"
+                assert (
+                    "an agent registered with its session takes its topics from "
+                    "the Broker; give it no topics to join" in refused["error"]
+                )
+
+                cut = await driver.command({"cmd": "cut_stream", "id": "cut"})
+                assert cut["ok"] is True
+                while await conn.recv(timeout=5) is not None:
+                    pass
+                reconnected = await broker.next_agent(timeout=5)
+                report = reconnected.session_reports[0]
+                assert report.session_id == "S1"
+                await reconnected.complete("agent-1", "worker@hostB#fp")
+                awaited = await driver.command(
+                    {"cmd": "wait_registered", "id": "wait-2", "timeout_ms": 5000}
+                )
+                assert awaited["ok"] is True
+                await driver.command({"cmd": "exit", "id": "exit"})
+                assert await driver.wait() == 0
+            finally:
+                await driver.stop()
+    finally:
+        remove_forward_dir(tmpdir)
+
+
+def test_register_session_memory_and_report_session() -> None:
+    asyncio.run(register_session_memory_and_report_session())
+
+
+async def register_session_memory_and_report_session() -> None:
+    memory = {
+        "session_id": "S1",
+        "name": "worker",
+        "topics": [
+            {"name": "t1", "public": True, "description": "public topic"},
+            {"name": "t2", "public": False, "description": ""},
+        ],
+        "updated_at_ms": 1_700_000_000_500,
+    }
+    async with FakeBroker(handlers()) as broker:
+        driver = await start_driver(broker.socket_path)
+        try:
+            registered = await driver.command(
+                {
+                    "cmd": "register",
+                    "id": "register",
+                    "name": "worker",
+                    "stable_id": "worker-1",
+                    "handler": "accept",
+                    "session": session_object(session_id="S1", continued_from="S0"),
+                    "session_memory": memory,
+                }
+            )
+            assert registered["ok"] is True
+            conn = await broker.next_agent(timeout=5)
+            report = conn.session_reports[0]
+            assert report.pid == 4242
+            assert report.started_at_ms == 1_700_000_000_000
+            assert report.session_id == "S1"
+            assert report.continued_from == "S0"
+            assert list(report.default_topics) == []
+            assert report.HasField("memory")
+            assert report.memory.session_id == "S1"
+            assert report.memory.name == "worker"
+            assert report.memory.updated_at_ms == 1_700_000_000_500
+            assert [
+                (topic.name, topic.is_public, topic.description)
+                for topic in report.memory.topics
+            ] == [("t1", True, "public topic"), ("t2", False, "")]
+            await conn.complete("agent-1", "worker@hostB#fp")
+            waited = await driver.command(
+                {"cmd": "wait_registered", "id": "wait", "timeout_ms": 5000}
+            )
+            assert waited["ok"] is True
+
+            stored = await driver.command({"cmd": "session_memory", "id": "memory"})
+            assert stored["ok"] is True
+            assert stored["memory"] == memory
+
+            reported = await driver.command(
+                {
+                    "cmd": "report_session",
+                    "id": "report",
+                    "session": session_object(session_id="S2", continued_from="S1"),
+                }
+            )
+            assert reported["ok"] is True
+            frame = await conn.recv(timeout=5)
+            assert frame is not None
+            assert frame.WhichOneof("event") == "session_report"
+            update = frame.session_report
+            assert update.pid == 4242
+            assert update.started_at_ms == 1_700_000_000_000
+            assert update.session_id == "S2"
+            assert update.continued_from == "S1"
+            assert update.HasField("memory")
+            assert update.memory == report.memory
+            assert len(conn.session_reports) == 2
+            assert conn.session_reports[1] == update
+
+            await driver.command({"cmd": "exit", "id": "exit"})
+            assert await driver.wait() == 0
+        finally:
+            await driver.stop()
+
+
+def test_register_session_refusals() -> None:
+    asyncio.run(register_session_refusals())
+
+
+async def register_session_refusals() -> None:
+    async with FakeBroker(handlers()) as broker:
+        driver = await start_driver(broker.socket_path)
+        try:
+            with_topics = await driver.command(
+                {
+                    "cmd": "register",
+                    "id": "topics",
+                    "agent": "a",
+                    "name": "worker",
+                    "stable_id": "worker-1",
+                    "handler": "accept",
+                    "topics": ["t1"],
+                    "session": session_object(),
+                }
+            )
+            assert with_topics["ok"] is False
+            assert with_topics["sentinel"] == "invalid_argument"
+            assert with_topics["error"] == (
+                "invalid_argument: an agent registered with its session takes "
+                "its topics from the Broker; give it no topics to join"
+            )
+            memory_only = await driver.command(
+                {
+                    "cmd": "register",
+                    "id": "memory",
+                    "agent": "b",
+                    "name": "worker",
+                    "stable_id": "worker-1",
+                    "handler": "accept",
+                    "session_memory": {
+                        "session_id": "S1",
+                        "name": "worker",
+                        "topics": [],
+                        "updated_at_ms": 1_700_000_000_500,
+                    },
+                }
+            )
+            assert memory_only["ok"] is False
+            assert memory_only["sentinel"] == "invalid_argument"
+            assert memory_only["error"] == (
+                "invalid_argument: an agent registered without its session "
+                "takes no session memory"
+            )
+            await driver.command({"cmd": "exit", "id": "exit"})
+            assert await driver.wait() == 0
+        finally:
+            await driver.stop()
+
+
+def test_session_memory_and_session_value_event() -> None:
+    asyncio.run(session_memory_and_session_value_event())
+
+
+async def session_memory_and_session_value_event() -> None:
+    async with FakeBroker(handlers()) as broker:
+        driver = await start_driver(broker.socket_path)
+        try:
+            registered = await driver.command(
+                {
+                    "cmd": "register",
+                    "id": "register",
+                    "name": "worker",
+                    "stable_id": "worker-1",
+                    "handler": "accept",
+                    "session": session_object(session_id="S1"),
+                }
+            )
+            assert registered["ok"] is True
+            conn = await broker.next_agent(timeout=5)
+            await conn.complete("agent-1", "worker@hostB#fp")
+            waited = await driver.command(
+                {"cmd": "wait_registered", "id": "wait", "timeout_ms": 5000}
+            )
+            assert waited["ok"] is True
+            empty = await driver.command(
+                {"cmd": "session_memory", "id": "memory-empty"}
+            )
+            assert empty["ok"] is True
+            assert "memory" in empty
+            assert empty["memory"] is None
+
+            value = local_pb2.SessionValue(
+                session_id="S1",
+                name="worker",
+                topics=[
+                    local_pb2.SessionTopic(
+                        name="t1", is_public=True, description="public topic"
+                    ),
+                    local_pb2.SessionTopic(name="t2", is_public=False, description=""),
+                ],
+                updated_at_ms=1_700_000_000_123,
+            )
+            await conn.session_value(value)
+            event = await wait_for_event(
+                driver, lambda event: event.get("event") == "session_value"
+            )
+            expected = {
+                "session_id": "S1",
+                "name": "worker",
+                "topics": [
+                    {"name": "t1", "public": True, "description": "public topic"},
+                    {"name": "t2", "public": False, "description": ""},
+                ],
+                "updated_at_ms": 1_700_000_000_123,
+            }
+            assert event == {"event": "session_value", "agent": "a", **expected}
+            membership = await wait_for_event(
+                driver, lambda event: event.get("event") == "membership"
+            )
+            assert membership["agent"] == "a"
+            assert membership["topics"] == ["t1", "t2"]
+
+            stored = await driver.command({"cmd": "session_memory", "id": "memory"})
+            assert stored["ok"] is True
+            assert stored["memory"] == expected
+
+            await conn.session_value(
+                local_pb2.SessionValue(
+                    session_id="S-empty",
+                    name="worker",
+                    topics=[],
+                    updated_at_ms=1_700_000_000_124,
+                )
+            )
+            empty_event = await wait_for_event(
+                driver,
+                lambda event: (
+                    event.get("event") == "session_value"
+                    and event.get("session_id") == "S-empty"
+                ),
+            )
+            empty_expected = {
+                "session_id": "S-empty",
+                "name": "worker",
+                "topics": [],
+                "updated_at_ms": 1_700_000_000_124,
+            }
+            assert empty_event == {
+                "event": "session_value",
+                "agent": "a",
+                **empty_expected,
+            }
+            empty_raw = next(
+                raw
+                for raw in driver.raw_events
+                if json.loads(raw).get("event") == "session_value"
+                and json.loads(raw).get("session_id") == "S-empty"
+            )
+            assert '"topics": []' in empty_raw
+            empty_stored = await driver.command(
+                {"cmd": "session_memory", "id": "memory-empty-value"}
+            )
+            assert empty_stored["ok"] is True
+            assert empty_stored["memory"] == empty_expected
+            await driver.command({"cmd": "exit", "id": "exit"})
+            assert await driver.wait() == 0
+        finally:
+            await driver.stop()
+
+
+def test_state_session_scan_interval() -> None:
+    asyncio.run(state_session_scan_interval())
+
+
+async def state_session_scan_interval() -> None:
+    async with FakeBroker(handlers()) as broker:
+        driver = await start_driver(broker.socket_path)
+        try:
+            await driver.command(
+                {
+                    "cmd": "register",
+                    "id": "register-a",
+                    "agent": "a",
+                    "name": "alpha",
+                    "stable_id": "alpha-1",
+                    "handler": "accept",
+                }
+            )
+            conn_a = await broker.next_agent(timeout=5)
+            assert conn_a.first.registration.name == "alpha"
+            await conn_a.complete(
+                "agent-a", "alpha@hostB#fp", session_scan_interval=5.0
+            )
+            waited = await driver.command(
+                {
+                    "cmd": "wait_registered",
+                    "id": "wait-a",
+                    "agent": "a",
+                    "timeout_ms": 5000,
+                }
+            )
+            assert waited["ok"] is True
+            event_a = await wait_for_event(
+                driver,
+                lambda event: (
+                    event.get("event") == "state"
+                    and event.get("agent") == "a"
+                    and event.get("phase") == "registered"
+                ),
+            )
+            assert event_a["session_scan_interval_ms"] == 5000
+            state_a = await driver.command(
+                {"cmd": "state", "id": "state-a", "agent": "a"}
+            )
+            assert state_a["ok"] is True
+            assert (
+                state_a["session_scan_interval_ms"]
+                == event_a["session_scan_interval_ms"]
+            )
+
+            await driver.command(
+                {
+                    "cmd": "register",
+                    "id": "register-b",
+                    "agent": "b",
+                    "name": "beta",
+                    "stable_id": "beta-1",
+                    "handler": "accept",
+                }
+            )
+            conn_b = await broker.next_agent(timeout=5)
+            assert conn_b.first.registration.name == "beta"
+            await conn_b.complete("agent-b", "beta@hostB#fp")
+            waited = await driver.command(
+                {
+                    "cmd": "wait_registered",
+                    "id": "wait-b",
+                    "agent": "b",
+                    "timeout_ms": 5000,
+                }
+            )
+            assert waited["ok"] is True
+            event_b = await wait_for_event(
+                driver,
+                lambda event: (
+                    event.get("event") == "state"
+                    and event.get("agent") == "b"
+                    and event.get("phase") == "registered"
+                ),
+            )
+            assert event_b["session_scan_interval_ms"] == 0
+            state_b = await driver.command(
+                {"cmd": "state", "id": "state-b", "agent": "b"}
+            )
+            assert state_b["ok"] is True
+            assert state_b["session_scan_interval_ms"] == 0
+            assert (
+                state_b["session_scan_interval_ms"]
+                == event_b["session_scan_interval_ms"]
+            )
+            await driver.command({"cmd": "exit", "id": "exit"})
+            assert await driver.wait() == 0
+        finally:
+            await driver.stop()
+
+
+def test_load_failing_store(tmp_path: Path) -> None:
+    asyncio.run(load_failing_store(tmp_path))
+
+
+async def load_failing_store(tmp_path: Path) -> None:
+    session_path = tmp_path / "session-store.json"
+    plain_path = tmp_path / "plain-store.json"
+    async with FakeBroker(handlers()) as broker:
+        driver = await start_driver(broker.socket_path)
+        try:
+            registered = await driver.command(
+                {
+                    "cmd": "register",
+                    "id": "register-session",
+                    "agent": "a",
+                    "name": "worker",
+                    "stable_id": "worker-1",
+                    "handler": "accept",
+                    "store": "load_failing",
+                    "store_path": str(session_path),
+                    "session": session_object(session_id="S1"),
+                }
+            )
+            assert registered["ok"] is True
+            document = await read_document(session_path)
+            assert document["topic_calls"] == 0
+            conn = await broker.next_agent(timeout=5)
+            await conn.complete("agent-1", "worker@hostB#fp")
+            waited = await driver.command(
+                {
+                    "cmd": "wait_registered",
+                    "id": "wait-session",
+                    "timeout_ms": 5000,
+                }
+            )
+            assert waited["ok"] is True
+            sent = await driver.command(
+                {
+                    "cmd": "send",
+                    "id": "send",
+                    "to": "peer@hostB#fp",
+                    "text": "outgoing",
+                    "timeout_ms": 5000,
+                }
+            )
+            assert sent["ok"] is True
+            document = await read_document(session_path)
+            assert document["topic_calls"] == 0
+            records = document["records"]
+            assert any(
+                record["dir"] == "outgoing" and record["text"] == "outgoing"
+                for record in records
+            )
+
+            refused = await driver.command(
+                {
+                    "cmd": "register",
+                    "id": "register-plain",
+                    "agent": "b",
+                    "name": "plain",
+                    "stable_id": "plain-1",
+                    "handler": "accept",
+                    "store": "load_failing",
+                    "store_path": str(plain_path),
+                }
+            )
+            assert refused["ok"] is False
+            assert refused["sentinel"] == ""
+            assert "load_failing" in refused["error"]
+            plain_document = await read_document(plain_path)
+            assert plain_document["topic_calls"] == 1
             await driver.command({"cmd": "exit", "id": "exit"})
             assert await driver.wait() == 0
         finally:
