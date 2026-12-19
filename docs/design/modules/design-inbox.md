@@ -117,8 +117,8 @@ The watch is placed on the deepest directory in which registry changes can be ob
 Claude Code keeps each conversation's transcript as a file of one JSON object per line, named by the session id, under `projects/<project>/` in the configuration directory. On a move to a background session it appends `{"type":"continued-in","sessionId":<original>,"continuedInSessionId":<new>,...}` to the original's transcript, 0.1 to 0.6 seconds before the background session's record appears. `ContinuedFrom(configDir, sessionID)` finds that line for the new session id. It reads the clock once and calls the unexported `continuedFrom(configDir, sessionID string, now time.Time)` with `time.Now()`, which takes these steps against `now`:
 
 1. It lists the files `<configuration directory>/projects/*/*.jsonl`, an empty configuration directory meaning `.claude` in this account's home directory as for `Lookup`, and skips every entry that is not a regular file, a symbolic link included.
-2. It keeps the files last modified at most 60 seconds before `now`, a file modified exactly 60 seconds before `now` included, and, of those, the 32 most recently modified: a transcript with 31 newer ones in the window is read, and one with 32 newer ones is not.
-3. From each it reads the last 4 KiB and takes the complete lines in it: a line that starts before that range, or has no terminating newline yet, is not taken.
+2. It keeps the files last modified at most 60 seconds before `now`, a file modified exactly 60 seconds before `now` or after it included, and, of those, the 32 most recently modified: a transcript with 31 newer ones in the window is read, and one with 32 newer ones is not.
+3. From each it reads the last 4 KiB and takes the complete lines in it: if the read starts inside the file, it drops the first line of that range, also when the line starts exactly at the range's start, so that the reader never reads more than 4 KiB; a line that starts before that range, or has no terminating newline yet, is not taken.
 4. A line matches when it parses as a JSON object whose `type` is `continued-in`, whose `continuedInSessionId` equals `sessionID`, and whose `sessionId` is a non-empty string other than `sessionID`.
 5. With exactly one matching line it returns that line's `sessionId`; with none or more than one it returns the empty string.
 
@@ -162,9 +162,9 @@ When a Claude Code version makes the frame or registry format incompatible, it s
 | Capability | Status | Code |
 |---|---|---|
 | Looking up and leniently parsing a session record | Implemented | `internal/inbox/session.go` `Lookup`, `Reread`, `parseRecord`, `protocolField` |
-| Reading `sessionId`, `startedAt` and `jobId` | Not implemented | — |
-| Finding the session a background session continues (`ContinuedFrom`) | Not implemented | — |
-| Recording the files the reader opens in a `peers_testenv` build | Not implemented | — |
+| Reading `sessionId`, `startedAt` and `jobId` | Implemented | `internal/inbox/inbox.go` `Session`; `internal/inbox/session.go` `parseRecord`, `startedAtField` |
+| Finding the session a background session continues (`ContinuedFrom`) | Implemented | `internal/inbox/continuedfrom.go` `ContinuedFrom`, `continuedFrom` |
+| Recording the files the reader opens in a `peers_testenv` build | Implemented | `internal/inbox/openrecord_testenv.go` `recordOpen`; `internal/inbox/session.go` `readRecordData`; `internal/inbox/continuedfrom.go` `continuedInMatches` |
 | Watching the registry directory and rereading | Implemented | `internal/inbox/watch.go` `Watch`, `watcher`, `scanAndNotify` |
 | Writing a message and classifying the result | Implemented | `internal/inbox/deliver.go` `Deliver`, `classifySendError` |
 | Presenting the child token when the caller gives one | Implemented | `internal/inbox/deliver.go` `Deliver` |

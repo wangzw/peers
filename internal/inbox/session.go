@@ -9,9 +9,14 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
+
+// testRecordAfterLstat, when set by a test, runs after readRecordData's Lstat
+// accepts a regular record and before it opens the path.
+var testRecordAfterLstat atomic.Pointer[func()]
 
 // Lookup finds the session record whose messagingSocketPath equals socketPath
 // under the given configuration directory, and returns ErrNoRecord when none
@@ -115,6 +120,9 @@ func parseRecord(data []byte, pid int) (Session, error) {
 		SocketPath:   stringField(fields, "messagingSocketPath"),
 		PeerProtocol: protocolField(fields, "peerProtocol"),
 		Parked:       stringField(fields, "parkedJobId") != "",
+		SessionID:    stringField(fields, "sessionId"),
+		StartedAt:    startedAtField(fields, "startedAt"),
+		JobID:        stringField(fields, "jobId"),
 	}, nil
 }
 
@@ -132,6 +140,14 @@ func protocolField(fields map[string]any, key string) int {
 		return 0
 	}
 	return int(value)
+}
+
+func startedAtField(fields map[string]any, key string) time.Time {
+	value, ok := fields[key].(float64)
+	if !ok || value != math.Trunc(value) || value <= 0 || value >= 1<<63 {
+		return time.Time{}
+	}
+	return time.UnixMilli(int64(value))
 }
 
 func readRecord(path string, pid int) (Session, error) {
@@ -159,6 +175,9 @@ func readRecordData(path string) ([]byte, error) {
 	if !info.Mode().IsRegular() || info.Size() > maxRecordSize {
 		return nil, ErrNoRecord
 	}
+	if hook := testRecordAfterLstat.Load(); hook != nil {
+		(*hook)()
+	}
 
 	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
@@ -175,14 +194,17 @@ func readRecordData(path string) ([]byte, error) {
 
 	info, err = file.Stat()
 	if err != nil {
+		recordOpen(path, 0, 0)
 		return nil, fmt.Errorf("cannot inspect session record %q: %w", path, err)
 	}
 	if !info.Mode().IsRegular() || info.Size() > maxRecordSize {
+		recordOpen(path, 0, 0)
 		return nil, ErrNoRecord
 	}
-	data, err := io.ReadAll(io.LimitReader(file, maxRecordSize+1))
-	if err != nil {
-		return nil, fmt.Errorf("cannot read session record %q: %w", path, err)
+	data, readErr := io.ReadAll(io.LimitReader(file, maxRecordSize+1))
+	recordOpen(path, 0, int64(len(data)))
+	if readErr != nil {
+		return nil, fmt.Errorf("cannot read session record %q: %w", path, readErr)
 	}
 	if len(data) > maxRecordSize {
 		return nil, ErrNoRecord
