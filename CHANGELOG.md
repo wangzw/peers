@@ -2,6 +2,20 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.16.1] - 2026-12-20
+
+### Added
+
+- A missing page under a served release takes a browser to that release's home page in the same language.
+
+### Changed
+
+- The website builds each published release entirely from that release's own tag (its content, media, templates, stylesheets, translations and configuration), so an older release keeps its own look. Releases 0.9.0 and earlier are no longer served, and their paths answer with the 404 page. Pages of different releases link to each other only through the version selector, the older-release banner, the 404 page's version list and latest link, and the `Version:` lines, and such a link may name a page the other release lacks.
+
+### Fixed
+
+- The English home page headline takes two lines on screens 1280 pixels and wider instead of three.
+
 ## [0.16.0] - 2026-12-20
 
 ### Added
