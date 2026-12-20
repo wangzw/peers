@@ -46,6 +46,23 @@
   min-width: 0;
 }
 
+/* The home hero headline balances across widths. The English headline carries
+   two forced breaks for narrow screens. From 1280 px, where the hero column
+   reaches its 720 px cap, they are hidden so it balances into two lines of
+   similar length; narrower, the breaks give three even lines, while balancing
+   without them would split the English headline at "each / other" on a
+   1024 px screen or into four lines at 768 px. The Chinese headline keeps its
+   break after "agent", and balancing improves it on phones. */
+.home-hero-copy h1 {
+  text-wrap: balance;
+}
+
+@media (min-width: 1280px) {
+  .home-hero-copy h1:lang(en) br {
+    display: none;
+  }
+}
+
 .home-demo {
   width: 100%;
   max-width: 100%;
