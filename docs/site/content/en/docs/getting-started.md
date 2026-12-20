@@ -23,7 +23,7 @@ Reopen any Claude Code, Codex or opencode session that is already open, then che
 
 **Two agents can see each other and exchange messages only when they share at least one topic.** This holds on one host and between two paired hosts: being on the same host, or on two connected Brokers, is not enough on its own. With no shared topic, the other session does not appear in `list_agents`, and a message to it fails.
 
-By default, a session joins a default topic when it registers, so sessions working in one project usually need no extra step. The default topic comes from the topic list declared in the project configuration file `.peers.yaml`, found in the working directory or an ancestor. When there is no such file, or it declares no list, the default topic is the workspace's git `origin` address, normalized to a name such as `github.com/org/repo`; every clone of the same repository therefore gets the same topic, on any host.
+By default, a session that starts new joins a default topic when it registers, while a Claude Code session that continues another keeps that session's topics, so sessions working in one project usually need no extra step. The default topic comes from the topic list declared in the project configuration file `.peers.yaml`, found in the working directory or an ancestor. When there is no such file, or it declares no list, the default topic is the workspace's git `origin` address, normalized to a name such as `github.com/org/repo`; every clone of the same repository therefore gets the same topic, on any host.
 
 A session joins no topic when the directory is not in a git repository, the repository has no `origin` remote, or `origin` is a local path. Such a session sees no other agent and is invisible to all of them.
 

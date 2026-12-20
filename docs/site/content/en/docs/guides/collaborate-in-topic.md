@@ -31,7 +31,7 @@ topics:
   - release
 ```
 
-Every session started in that directory or one of its descendants joins these topics instead of the topic from the git origin. Adding `auto_join: false` turns automatic joining off for the project. The Broker can also turn automatic joining off for all projects with `topics.auto_join: false`.
+Every session that starts new in that directory or one of its descendants joins these topics instead of the topic from the git origin; a session that is resumed, continued or cleared keeps the topics of the session it continues, as [Topics]({{< relref "/docs/concepts/topics" >}}#topic-membership-across-sessions) describes. Adding `auto_join: false` turns automatic joining off for the project. The Broker can also turn automatic joining off for all projects with `topics.auto_join: false`.
 
 ## Send and reply
 

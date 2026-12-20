@@ -4,7 +4,7 @@ weight: 5
 description: "peers 的 Broker 读取它所在部署级别的配置文件，这是一个 YAML 文件，每个键都可省略，每个键的类型、默认值和含义都有说明。"
 ---
 
-Broker 读取它所在部署级别的配置文件：用户级 Broker 读 `~/.peers/config.yaml`，系统级 Broker 读 `/etc/peers/config.yaml`。没有文件时 Broker 照常运行，每个键都可选，未出现的键取默认值。`peers-broker install` 如何生成这个文件，见下文[生成的配置文件](#生成的配置文件)一节。Broker 会监视该文件，所以无论是手工修改、经 `set_config` 修改，还是经 `peers-broker config set` 修改，合法的改动都会在运行期间生效。两个保活键是例外：它们在建立监听或链路时读取，改动只对之后建立的监听或链路生效。
+Broker 读取它所在部署级别的配置文件：用户级 Broker 读 `~/.peers/config.yaml`，系统级 Broker 读 `/etc/peers/config.yaml`。没有文件时 Broker 照常运行，每个键都可选，未出现的键取默认值。`peers-broker install` 如何生成这个文件，见下文[生成的配置文件](#生成的配置文件)一节。Broker 会监视该文件，所以无论是手工修改、经 `set_config` 修改，还是经 `peers-broker config set` 修改，合法的改动都会在运行期间生效。两个保活键和 `broker.session_scan_interval` 是例外：保活键在建立监听或链路时读取，改动只对之后建立的监听或链路生效；`broker.session_scan_interval` 在登记完成时读取，改动只对之后完成的登记生效。
 
 用户级 Broker 的配置目录 `~/.peers` 必须是 0700 权限，组和其他账户都不能访问。目录不存在时 Broker 按此权限创建，`peers-broker install` 在该目录里写入权限为 0600 的配置文件。在前台启动的 Broker 遇到组或其他账户可访问的目录时会停下，报 `cannot use <path>: must not be accessible by group or other`；以 `--allow-degraded` 启动的服务则进入只做诊断的降级运行。`chmod 700 ~/.peers` 可以修正这样的目录。系统级 Broker 的文件与目录见[文件与路径]({{< relref "/docs/reference/files" >}})。
 
@@ -87,7 +87,7 @@ Broker 监视 `relays.yaml` 的方式与监视配置文件相同。手工修改�
 | `relays.<name>.api_key` | 字符串（密钥） | 必填 | 本 Broker 每次连接中继时向它出示的中继 API 密钥：`prk_` 后跟 52 个字符。缺少这个键或密钥形式不对的条目不合法。 | 不可以，用 `peers relay`，改 `relays.yaml` |
 | `relays.<name>.register` | 布尔 | `true` | 本 Broker 是否在中继上保留中继注册并对外发布其中继地址；最多 4 个条目可以为 `true`。经中继拨号不依赖此项。 | 不可以，用 `peers relay`，改 `relays.yaml` |
 | `relays.<name>.trust_self_signed` | 布尔 | `false` | 中继的自签名证书写明中继的主机且在有效期内时，本 Broker 是否接受它。为 `false` 时，证书无法按公共证书颁发机构验证的中继会被拒绝。配置文件里遗留的 `relays.<name>.fingerprint` 已不再使用，会被忽略并给出警告。 | 不可以，用 `peers relay`，改 `relays.yaml` |
-| `topics.auto_join` | 布尔 | `true` | 会话是否自动加入默认 topic。 | 可以 |
+| `topics.auto_join` | 布尔 | `true` | 会话是否自动加入默认 topic。该键在会话按新会话开始时生效；经 `claude --resume`、`claude --continue` 或移到后台会话延续的 Claude Code 会话沿用原来的 topic，不重新加入默认 topic，退出过的默认 topic 也保持退出状态。 | 可以 |
 | `directory.reconcile_interval` | 时长 | `10m` | 对端之间对账名录的间隔。 | 可以 |
 | `directory.max_records` | 整数 | `1000` | 名录记录总数的上限。 | 可以 |
 | `directory.max_records_per_link` | 整数 | `250` | 经一条链路接受的记录数上限。 | 可以 |

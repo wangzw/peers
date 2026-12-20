@@ -68,7 +68,7 @@ peers-broker config list [flags]
 - `--json` 把结果打印成一个 JSON 文档，不再逐行打印：`{"format":1,"entries":[...]}`，`format` 在最前，`entries` 按 `key` 排序。每项有 `key`、`type`（`string`、`bool`、`int`、`duration`、`string_list` 或 `secret`），除密钥项外还有 `value`；密钥项只有 `set`（true 或 false）而没有 `value`，密钥的值永不打印。时长用 Go 的形式（`10m0s`），空字符串列表写成 `[]`。例如：
 
 ```json
-{"format":1,"entries":[{"key":"broker.alias","type":"string","value":"hostA"},{"key":"pairing.static_key","type":"secret","set":true},{"key":"probe.interval","type":"duration","value":"10m0s"}]}
+{"format":1,"entries":[{"key":"broker.alias","type":"string","value":"hostA"},{"key":"directory.reconcile_interval","type":"duration","value":"10m0s"},{"key":"pairing.static_key","type":"secret","set":true}]}
 ```
 
 文档的成员如下：

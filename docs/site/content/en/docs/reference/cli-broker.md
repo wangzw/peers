@@ -68,7 +68,7 @@ Prints every configuration item of a running Broker, sorted by `key`. Each item 
 - `--json` prints the result as one JSON document instead of the lines: `{"format":1,"entries":[...]}`, `format` first and `entries` sorted by `key`. Each entry has a `key`, a `type` (`string`, `bool`, `int`, `duration`, `string_list` or `secret`) and, except for a secret, a `value`; a secret has `set` (true or false) and no `value`, and no secret value is ever printed. A duration is in Go's form (`10m0s`) and an empty string list is `[]`. For example:
 
 ```json
-{"format":1,"entries":[{"key":"broker.alias","type":"string","value":"hostA"},{"key":"pairing.static_key","type":"secret","set":true},{"key":"probe.interval","type":"duration","value":"10m0s"}]}
+{"format":1,"entries":[{"key":"broker.alias","type":"string","value":"hostA"},{"key":"directory.reconcile_interval","type":"duration","value":"10m0s"},{"key":"pairing.static_key","type":"secret","set":true}]}
 ```
 
 The document's members are:

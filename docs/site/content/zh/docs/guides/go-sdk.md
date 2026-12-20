@@ -50,7 +50,7 @@ if err := agent.WaitRegistered(ctx); err != nil {
 
 同一个登记的投递由 SDK 一次一个、按到达顺序交给 `Handler`。`Handler` 用 `Outcome` 回答每一条，这个回答决定发送方的结果。`Accepted` 表示你的程序接手了这条消息并对它负责，发送方的发送成功。`NotAccepted` 表示消息肯定没有送去任何地方，发送方的发送返回未送达，Broker 可以再次投递。`Uncertain` 让发送方的结果成为送达情况未知。传给 `Deliver` 的 context 在投递的时限处结束：到那时还没返回的处理函数按 `Uncertain` 上报，发生 panic 的也是如此。轮到时已经等过时限的投递按 `NotAccepted` 上报，不调用处理函数。
 
-`Register` 只在本地检查失败时返回错误：Broker 会拒绝的名字、形式不合规的 `StableID`，或者 `Store.LoadTopics` 失败。
+`Register` 只在本地检查失败时返回错误：Broker 会拒绝的名字、形式不合规的 `StableID`、绑定会话的 Agent 传入了非空 `Topics`、没有 `Session` 却给出了 `SessionMemory`、会话 id 不合规的 `SessionMemory`，或者普通 Agent 的 `Store.LoadTopics` 失败。
 
 ## 身份
 
@@ -162,13 +162,15 @@ SDK 不假定任何文件布局。`peers chat` 保存自己的文件，它的布
 
 ## 随会话登记
 
-名字和 topic 跟随 Claude Code 会话的 Agent 设置 `AgentOptions.Session` 后，在整个 `Agent` 生命周期内都是绑定会话的 Agent（session-bound agent）。SDK 在每次登记前调用 `Session`，传入一个在 Agent 关闭时结束的 context，并发送它返回的会话报告（session report）：进程的 `PID` 与 `StartedAt`、`SessionID`，以及会话延续自更早会话时的 `ContinuedFrom`。`Session` 可以阻塞，也是唯一允许阻塞的回调；它运行期间不会发送 `Registration` 帧。`Session` 不得对自己的 Agent 调用 `Close`，因为 `Close` 会等待正在运行的 `Session` 调用返回。`Topics` 要留空，因为 Broker 按会话键（session key）为绑定会话的 Agent 提供 topic。`Register` 会拒绝同时设置 topic 的 `Session`、没有 `Session` 的 `SessionMemory`，以及会话 id 不合规的 `SessionMemory`；会话 id 必须是 1 到 256 字节的 UTF-8，不含控制字符与格式字符。程序要把 `DefaultTopics` 留空。SDK 不保存会话条目（session entry）；会话键采用哪个会话值（session value），由 Broker 决定。
+topic 跟随会话的 Agent 设置 `AgentOptions.Session` 后，在整个 `Agent` 生命周期内都是绑定会话的 Agent（session-bound agent）。SDK 在每次登记前调用 `Session`，传入一个在 Agent 关闭时结束的 context，并发送它返回的会话报告（session report）：进程的 `PID` 与 `StartedAt`、`SessionID`，以及会话延续自更早会话时的 `ContinuedFrom`。`Session` 可以阻塞，也是唯一允许阻塞的回调；它运行期间不会发送 `Registration` 帧。`Session` 不得对自己的 Agent 调用 `Close`，因为 `Close` 会等待正在运行的 `Session` 调用返回。`Topics` 要留空，因为 Broker 按会话键（session key）为绑定会话的 Agent 提供 topic。`Register` 会拒绝同时设置 topic 的 `Session`、没有 `Session` 的 `SessionMemory`，以及会话 id 不合规的 `SessionMemory`；会话 id 必须是 1 到 256 字节的 UTF-8，不含控制字符与格式字符。程序要把 `DefaultTopics` 留空。SDK 不保存会话条目（session entry）；会话键采用哪个会话值（session value），由 Broker 决定。
 
-`SessionMemory` 是程序为这个会话键保留的会话值，例如上一个 `Agent` 留下的那个。`Register` 会深拷贝它，并把它加入 SDK 发送的每个会话报告；Broker 每发来一个会话值，都会替换它。`OnSessionValue` 接收每个会话值，且不得阻塞；`OnMembership` 接收这个会话值的 topic。对绑定会话的 Agent，`OnMembership` 只在收到会话值时调用，你自己的 `Join`、`JoinIf`、`Leave` 或 `LeaveJoined` 调用不会触发它。`Agent.SessionMemory` 返回当前会话值的深拷贝；Agent 还没有会话值时返回 false；它在 `Close` 之后仍然可以调用。要把状态交给同一会话键的新 `Agent`，把返回的会话值作为 `SessionMemory` 传入。
+`SessionMemory` 是程序为这个会话键保留的会话值，例如上一个 `Agent` 留下的那个。`Register` 会深拷贝它，并把它加入 SDK 发送的每个会话报告；Broker 每发来一个会话值，都会替换它。`OnSessionValue` 接收每个会话值，且不得阻塞；`OnMembership` 接收这个会话值的 topic。对绑定会话的 Agent，`OnMembership` 只在收到会话值时调用，你自己的 `Join`、`JoinIf`、`Leave` 或 `LeaveJoined` 调用不会触发它。`Agent.SessionMemory` 返回当前会话值的深拷贝；Agent 还没有会话值时返回 false；它在 `Close` 之后仍然可以调用。要把状态交给同一会话键的新 `Agent`，把返回的会话值作为 `SessionMemory` 传入，并且新 Agent 的 `Session` 必须报告收到该值时的同一个进程。
 
 `ReportSession` 在 Agent 已登记时报告会话变化。只有当 `SessionID` 或 `ContinuedFrom` 与当前流上次携带的值不同，它才发送携带会话值的 `session_report`；检查失败、报告指向的进程与该 Agent 的进程不同，或者 Agent 没有绑定会话时，它返回 `invalid_argument` 错误，不发送任何内容。Agent 尚未登记时，它丢弃传给它的变化，不发送也不保存任何内容，只返回检查结果；请在下一次完成后用 `ReportSession` 再次报告该变化。
 
 绑定会话的 Agent 既不调用 `Store.LoadTopics`，也不调用 `Store.SaveTopics`；Store 仍会为每条发送和接受的消息收到 `AppendRecord`。`State.SessionScanInterval` 在 Agent 处于 `Registered` 时携带 Broker 的扫描间隔，其他阶段为 0；SDK 不对它做任何处理。
+
+登记前，报告未通过检查（包括 Agent 已有进程后的进程检查）或者 `Session` 发生 panic 时，SDK 不发送任何帧，Agent 停在 `Connecting`，`State.Err` 设为该错误；panic 给出 `invalid_argument` 错误，文字为 `the session report could not be made: <cause>`，`WaitRegistered` 继续等待，SDK 在登记退避之后重试，每次重新调用 `Session`。Broker 以 `invalid_argument` 拒绝时，Agent 进入 `Refused`，`State.Err` 是 Broker 给出的错误，`WaitRegistered` 返回它，SDK 不等改名，按同样的退避重试。面对忽略会话字段的较早版本 Broker，Agent 不带 topic、也不报错地完成登记，SDK 既不拒绝这次登记，也不自己加入 topic。
 
 ```go
 agent, err := client.Register(peers.AgentOptions{

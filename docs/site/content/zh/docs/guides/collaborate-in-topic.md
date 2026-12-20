@@ -31,7 +31,7 @@ topics:
   - release
 ```
 
-在该文件覆盖的项目里启动的会话会加入这些 topic，而不再使用 git origin 得出的 topic。加上 `auto_join: false` 可以关闭这个项目的自动加入；Broker 也可以用 `topics.auto_join: false` 对所有项目关闭自动加入。
+在该文件所在目录或其子目录里新开始的会话会加入这些 topic，而不再使用 git origin 得出的 topic；恢复、继续或清空的会话沿用它所延续会话的 topic，见 [topic]({{< relref "/docs/concepts/topics" >}}#跨会话的-topic-成员关系)。加上 `auto_join: false` 可以关闭这个项目的自动加入；Broker 也可以用 `topics.auto_join: false` 对所有项目关闭自动加入。
 
 ## 发送与回复
 

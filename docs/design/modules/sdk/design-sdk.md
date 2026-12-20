@@ -226,7 +226,7 @@ The SDK checks each report before it sends a frame, with every refusal the Broke
 
 1. `SessionID` is empty, longer than 256 bytes, not valid UTF-8, or holds a control or format character;
 2. `ContinuedFrom` is set and longer than 256 bytes, not valid UTF-8, or holds a control or format character;
-3. `PID` is not positive;
+3. `PID` is not positive or exceeds 4294967295, the largest `pid` the report carries;
 4. `StartedAt` is the zero time or its Unix milliseconds are not positive, so that a start time less than 1 ms after the epoch fails as the Broker refuses it;
 5. the memory the SDK adds has an empty session id, or one that fails check 1.
 
@@ -245,7 +245,7 @@ The texts below are produced by the SDK, not by the Broker, and are the same in 
 | `Register` with a `Session` and a non-empty `Topics` | `invalid_argument` | `an agent registered with its session takes its topics from the Broker; give it no topics to join` |
 | `Register` with a `SessionMemory` and no `Session` | `invalid_argument` | `an agent registered without its session takes no session memory` |
 | A session report whose session id, earlier session id or memory's session id fails its check, or a `SessionMemory` whose session id fails it at `Register` | `invalid_argument` | `the <field> must be 1 to 256 bytes of UTF-8 without control or format characters`, with `<field>` one of `session id`, `earlier session id` and `remembered session id`, as the Broker words it |
-| A session report whose process id is not positive or whose start time's Unix milliseconds are not positive | `invalid_argument` | `the session report must give a positive process id and start time`, as the Broker words it |
+| A session report whose process id is not positive or exceeds 4294967295, the largest `pid` the report carries, or whose start time's Unix milliseconds are not positive | `invalid_argument` | `the session report must give a positive process id and start time`, as the Broker words it |
 | A report from `Session` or `ReportSession` naming another process than the agent's | `invalid_argument` | `every registration of this agent must report the same process`, as the Broker words it |
 | `Session` failed: a panic in Go, an exception or a rejected promise in Python and TypeScript | `invalid_argument` | `the session report could not be made: <cause>` |
 | `ReportSession` on a plain agent | `invalid_argument` | `this agent was registered without its session` |

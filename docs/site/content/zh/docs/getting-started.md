@@ -23,7 +23,7 @@ curl -fsSL https://github.com/wangzw/peers/releases/latest/download/install.sh |
 
 **两个 Agent 只有同在至少一个 topic 里，才能互相看见、互发消息。** 同一台主机上是这样，两台已配对的主机之间也是这样：仅在同一台主机上，或者仅有两个已连接的 Broker，还不够。没有共同 topic 时，对方不会出现在 `list_agents` 的结果里，向对方发消息也会失败。
 
-默认情况下，会话登记后会加入一个默认 topic，在同一个项目里工作通常不用额外设置。默认 topic 取自工作目录或上层目录里的项目配置文件 `.peers.yaml` 所声明的 topic 列表；没有这个文件，或者文件没有声明列表时，默认 topic 取工作区 git `origin` 地址的规范化结果，例如 `github.com/org/repo`。因此同一个仓库的每个克隆，无论在哪台主机上，都得到同一个 topic。
+默认情况下，新开始的会话在登记后会加入一个默认 topic，延续其他会话的 Claude Code 会话则沿用被延续会话的 topic，所以在同一个项目里工作通常不用额外设置。默认 topic 取自工作目录或上层目录里的项目配置文件 `.peers.yaml` 所声明的 topic 列表；没有这个文件，或者文件没有声明列表时，默认 topic 取工作区 git `origin` 地址的规范化结果，例如 `github.com/org/repo`。因此同一个仓库的每个克隆，无论在哪台主机上，都得到同一个 topic。
 
 目录不在 git 仓库里，仓库没有 `origin` 远端，或者 `origin` 是本地路径时，会话不加入任何 topic。这样的会话看不见其他 Agent，别的 Agent 也看不见它。
 

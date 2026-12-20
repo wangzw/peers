@@ -43,7 +43,7 @@ async def start(program_name: str) -> None:
         await agent.wait_registered(timeout=30)
 ```
 
-`register` 只在本地检查失败时返回错误：Broker 会拒绝的名字、形式不合规的稳定标识字符串，或者 `Store.load_topics` 失败。`wait_registered` 在 Agent 登记完成后返回；Broker 拒绝这次登记时抛出拒绝原因，版本不匹配时抛出相应错误，`close` 之后抛出 `NotRegisteredError`，自己的 `timeout` 先到时抛出 `TimeoutError`。没有 Broker 应答时它会一直等下去，所以要读取 `agent.state.err` 才能看到原因和补救办法。
+`register` 只在本地检查失败时抛出错误：Broker 会拒绝的名字、形式不合规的稳定标识字符串、绑定会话的 Agent 传入了非空 `topics`、没有 `session` 却给出了 `session_memory`、会话 id 不合规的 `session_memory`、字段类型不对的 `session_memory`（`TypeError`），或者普通 Agent 的 `Store.load_topics` 失败。`wait_registered` 在 Agent 登记完成后返回；Broker 拒绝这次登记时抛出拒绝原因，版本不匹配时抛出相应错误，`close` 之后抛出 `NotRegisteredError`，自己的 `timeout` 先到时抛出 `TimeoutError`。没有 Broker 应答时它会一直等下去，所以要读取 `agent.state.err` 才能看到原因和补救办法。
 
 同一个登记的投递由 SDK 一次一个、按到达顺序交给你的处理函数。处理函数可以是普通函数，也可以是协程函数；普通函数在事件循环上运行，不得阻塞事件循环。处理函数返回一个 `Outcome`，这个回答决定发送方的结果。`Outcome.ACCEPTED` 表示你的程序接手了这条消息并对它负责，发送方的发送成功。`Outcome.NOT_ACCEPTED` 表示消息肯定没有送去任何地方，发送方的发送返回未送达，Broker 可以再次投递。`Outcome.UNCERTAIN` 让发送方的结果成为送达情况未知。`Message.deadline` 是投递在事件循环时钟上的时限：到那时还没返回的处理函数按 `UNCERTAIN` 上报并取消，抛异常的处理函数也按 `UNCERTAIN` 上报。轮到时已经等过时限的投递按 `NOT_ACCEPTED` 上报，不调用处理函数。
 
@@ -167,7 +167,7 @@ SDK 不假定任何文件布局。`peers chat` 保存自己的文件，它的布
 
 ## 随会话登记
 
-Agent 可以随自己运行的会话一起登记。给 `register` 传入 `session`（一个不带参数的可调用对象），这个 Agent 就成为绑定会话的 Agent（session-bound agent）。SDK 在每次登记前调用 `session`，并把它返回的会话报告（session report）随登记一起发给 Broker，所以 Agent 的名字和 topic 会跨进程跟随会话。`SessionReport` 包含 `pid`（Agent 所运行的进程）、`started_at`（该进程的启动时间，一个 aware `datetime`）、`session_id`，以及可选的 `continued_from`（本次会话接续的较早会话的 ID；等于 `session_id` 时按空串发送）。发送任何内容之前，SDK 按 Broker 的规则和文本检查报告：检查失败、回调抛出 `Exception`，或者返回值不是 `SessionReport` 或无法转换时，SDK 不发送登记帧，让 Agent 停在 `CONNECTING`，把 `state.err` 设为带检查文本的 `InvalidArgumentError`（回调抛异常时以该异常为 `__cause__`），并在登记退避之后重试。第一次登记所报告的进程就是 Agent 整个生命周期的进程；之后报告另一个进程时按同样方式失败。`session` 可以返回 awaitable：SDK 把它作为任务运行，在 Agent 关闭时取消该任务并等待它结束，并丢弃关闭之后才到达的结果或异常。`session` 运行期间，这个 Agent 不发送登记帧，投递、topic 调用和其他回调照常进行。不要在 `session` 里关闭这个 Agent：在 Python 中，`close` 会取消运行回调的任务并等待它结束，所以在自己所属 Agent 上等待 `close` 的回调会收到 `CancelledError`，而关闭照常完成。只有 `Exception`（或者不是关闭引起的 `CancelledError`）才会被当作失败报告；`SystemExit`、`KeyboardInterrupt` 和其他 `BaseException` 会向外抛出。
+Agent 可以随自己运行的会话一起登记。给 `register` 传入 `session`（一个不带参数的可调用对象），这个 Agent 就成为绑定会话的 Agent（session-bound agent）。SDK 在每次登记前调用 `session`，并把它返回的会话报告（session report）随登记一起发给 Broker，所以 Agent 的 topic 会跨进程跟随会话。`SessionReport` 包含 `pid`（Agent 所运行的进程）、`started_at`（该进程的启动时间，一个 aware `datetime`）、`session_id`，以及可选的 `continued_from`（本次会话接续的较早会话的 ID；等于 `session_id` 时按空串发送）。发送任何内容之前，SDK 按 Broker 的规则和文本检查报告：检查失败、回调抛出 `Exception`，或者返回值不是 `SessionReport` 或无法转换时，SDK 不发送登记帧，让 Agent 停在 `CONNECTING`，把 `state.err` 设为带检查文本的 `InvalidArgumentError`（回调抛异常时以该异常为 `__cause__`），并在登记退避之后重试。第一次登记所报告的进程就是 Agent 整个生命周期的进程；之后报告另一个进程时按同样方式失败。`session` 可以返回 awaitable：SDK 把它作为任务运行，在 Agent 关闭时取消该任务并等待它结束，并丢弃关闭之后才到达的结果或异常。`session` 运行期间，这个 Agent 不发送登记帧，投递、topic 调用和其他回调照常进行。不要在 `session` 里关闭这个 Agent：在 Python 中，`close` 会取消运行回调的任务并等待它结束，所以在自己所属 Agent 上等待 `close` 的回调会收到 `CancelledError`，而关闭照常完成。只有 `Exception`（或者不是关闭引起的 `CancelledError`）才会被当作失败报告；`SystemExit`、`KeyboardInterrupt` 和其他 `BaseException` 会向外抛出。
 
 程序的会话报告不带默认 topic，所以开启新会话的 Agent 不从任何 topic 开始。传入 `session` 时，`register` 以 `InvalidArgumentError` 拒绝非空的 `topics`；绑定会话的 Agent 此后既不调用 Store 的 `load_topics`，也不调用 `save_topics`，所以 Store 的 topic 方法失败不会让它登记失败，而 `append_record` 仍会收到它的消息。`session_memory` 是程序为这个 Agent 的会话键（session key）记住的会话值（session value），只能与 `session` 一起使用。它的 `name` 必须是 `str`，`topics` 必须是 `Topic` 值，`updated_at` 必须是 `datetime`；否则 `register` 抛出 `TypeError` 并指明字段。SDK 在 `register` 时复制它，把它加进每份报告，并用 Broker 发来的每个会话值替换它。`agent.session_memory` 返回 Agent 当前持有的值的副本，没有时返回 `None`，在 `close` 之后仍可读取。要把会话交给新的 Agent，先关闭原 Agent，再把取回的值作为新 Agent 的 `session_memory` 传入，并且新 Agent 的 `session` 要报告收到该值时的同一个进程。
 
@@ -221,7 +221,7 @@ async def main() -> None:
 
 要测试程序的文件传输，`Handlers` 应答 `get_file_policy` 和 `report_file_event`；`default_file_policy()` 返回 Broker 的默认值，`file_policy_answer(policy)` 构造一个策略应答，`route_file_messages(broker, sender_allowed=True)` 返回一个 `send` 处理函数，把文件消息投递给它的地址所命名的已登记 Agent。
 
-对绑定会话的 Agent，`complete` 接受以秒计的 `session_scan_interval` 关键字：`0.0` 让完成事件不带这个间隔，其他任何值（负数也一样）都原样发送。`session_reports` 按到达顺序记录每个 `Registration` 或 `session_report` 帧携带的会话报告，包括报告携带的会话值；`session_value(value)` 发送测试给出的 `SessionValue`。假实现不保存会话条目（session entry）。
+对绑定会话的 Agent，`complete` 接受以秒计的 `session_scan_interval` 关键字：`0.0` 让完成事件不带这个间隔，其他任何值（负数也一样）都原样发送。`session_reports` 按到达顺序记录每个 `Registration` 或 `session_report` 帧携带的会话报告，包括报告携带的会话值；`session_value(value)` 发送测试提供的线格式会话值 `peers.testing.local_pb2.SessionValue`（本地接口生成的消息类型，来自 `peers.testing` 导入的 `peers._localpb.local_pb2`），不是 `peers.SessionValue`。假实现不保存会话条目（session entry）。
 
 ```python
 from peers import Client, Message, Outcome, Phase
