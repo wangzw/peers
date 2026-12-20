@@ -198,7 +198,7 @@ SITE_RELEASES ?=
 
 # Version whose released section in CHANGELOG.md the release notes check
 # extracts.
-RELEASE_NOTES_VERSION ?= v0.15.0
+RELEASE_NOTES_VERSION ?= v0.16.0
 
 # Whether the Release workflow publishes the TypeScript SDK. It is on, so a
 # release tag builds and publishes the TypeScript SDK together with the Python

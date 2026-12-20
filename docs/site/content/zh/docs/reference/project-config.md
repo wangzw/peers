@@ -1,10 +1,10 @@
 ---
 title: .peers.yaml 项目配置
 weight: 8
-description: "项目里的 .peers.yaml 文件声明在该项目中启动的会话自动加入的 topic，仓库的每个检出都会得到相同的默认值。"
+description: "项目里的 .peers.yaml 文件声明在该项目中新启动的会话自动加入的 topic，仓库的每个检出都会得到相同的默认值。"
 ---
 
-项目里的 `.peers.yaml` 声明在该项目中启动的会话自动加入哪些 topic。把它提交到仓库，这样每个克隆都得到相同的默认 topic。
+项目里的 `.peers.yaml` 声明在该项目中新启动的会话自动加入哪些 topic。把它提交到仓库，这样每个克隆都得到相同的默认 topic。
 
 ## 文件的查找位置
 
@@ -34,7 +34,7 @@ auto_join: true
 
 ## 会话加入哪些默认 topic
 
-会话登记完成后，按下面的顺序确定默认 topic，第一条命中的规则决定结果：
+会话按新会话开始时，在登记完成后按下面的顺序确定默认 topic，第一条命中的规则决定结果：
 
 1. Broker 的 `topics.auto_join` 为 `false`：不加入任何 topic。
 2. 找到项目配置文件且其 `auto_join` 为 `false`：不加入任何 topic。
@@ -43,6 +43,8 @@ auto_join: true
 5. 其余情况不加入任何 topic。
 
 `topics: []` 视同未声明，会走到第 4 条。自动加入从不把 topic 声明为公开。会话之后可以用 `join_topic` 加入更多 topic。不带名字的 `join_topic` 或 `leave_topic` 即使自动加入已关闭，也作用于这些默认 topic，只按第 3 至第 5 条确定；见 [topic]({{< relref "/docs/concepts/topics" >}})。
+
+延续更早会话的会话，例如用 `claude --resume` 或 `claude --continue` 恢复、或移到后台会话的 Claude Code 会话，沿用被延续会话的 topic，不再加入默认 topic；普通 Agent 重新登记时会恢复它记住的 topic。会话的 topic 如何跨进程跟随它，见 [topic]({{< relref "/docs/concepts/topics" >}})。
 
 Broker 侧的开关是[配置键]({{< relref "docs/reference/configuration" >}})里的 `topics.auto_join`。topic 与可见范围见[概念]({{< relref "docs/concepts" >}})。
 

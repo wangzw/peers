@@ -1,10 +1,10 @@
 ---
 title: .peers.yaml project configuration
 weight: 8
-description: "A .peers.yaml file in a project names the topics that sessions started there join automatically, so every checkout of the repository gets them."
+description: "A .peers.yaml file in a project names the topics that a new session started there joins automatically, so every checkout of the repository gets them."
 ---
 
-A `.peers.yaml` file in a project declares the topics that sessions started in that project join automatically. Commit it to the repository so every checkout gets the same default topics.
+A `.peers.yaml` file in a project declares the topics that a new session started in that project joins automatically. Commit it to the repository so every checkout gets the same default topics.
 
 ## Where the file is read from
 
@@ -34,7 +34,7 @@ auto_join: true
 
 ## Default topics a session joins
 
-After the session registers, it joins default topics in this order, and the first rule that applies decides:
+When a session starts new, after it registers it joins default topics in this order, and the first rule that applies decides:
 
 1. If the Broker's `topics.auto_join` is `false`, no topic is joined.
 2. If a project configuration file is found and its `auto_join` is `false`, no topic is joined.
@@ -43,6 +43,8 @@ After the session registers, it joins default topics in this order, and the firs
 5. Otherwise no topic is joined.
 
 `topics: []` counts as no declaration and reaches rule 4. Automatic joining never declares a topic public. A session can join more topics later with `join_topic`. A nameless `join_topic` or `leave_topic` acts on these default topics even when automatic joining is off, using rules 3 to 5 alone; see [Topics]({{< relref "/docs/concepts/topics" >}}).
+
+A session that continues an earlier one, such as a Claude Code session resumed with `claude --resume` or `claude --continue` or moved to a background session, keeps the topics of the session it continues and does not join default topics again; a plain agent that registers again restores the topics it remembered. [Topics]({{< relref "/docs/concepts/topics" >}}) describes how a session's topics follow it across processes.
 
 The Broker's own switch is `topics.auto_join` in [Configuration keys]({{< relref "docs/reference/configuration" >}}). Topics and visibility are explained in [Concepts]({{< relref "docs/concepts" >}}).
 
