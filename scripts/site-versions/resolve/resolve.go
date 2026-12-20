@@ -55,23 +55,20 @@ type Build struct {
 	// OutputPath is the build's directory under the assembled root, empty for
 	// the latest build.
 	OutputPath string
-	// Config is the per-build Hugo configuration document.
+	// Config is the overlay Hugo configuration document carrying only the
+	// shared version data.
 	Config Config
 	// CanonicalBase is the value for site-meta's -canonical-base flag; it is
 	// set for latest-copy only.
 	CanonicalBase string
 }
 
-// Config is the Hugo configuration document for one build. It replaces the
-// site's hugo.yaml for that build.
+// Config is the overlay Hugo configuration document for one build. It carries
+// only the shared version data every version's own templates read; the rest
+// of the configuration comes from the build's own ref.
 type Config struct {
-	// BaseURL is the build's site base URL, with a trailing slash.
-	BaseURL string `yaml:"baseURL" json:"baseURL"`
-	// Params holds the params.* entries.
+	// Params holds params.release, params.version and params.versions.
 	Params Params `yaml:"params" json:"params"`
-	// DisableKinds is the build's full disableKinds list, or nil to keep the
-	// site's own; a non-nil list replaces that list.
-	DisableKinds []string `yaml:"disableKinds,omitempty" json:"disableKinds,omitempty"`
 }
 
 // Params holds the params.* entries a build provides.
@@ -127,14 +124,12 @@ type Options struct {
 
 // versionsFile is docs/site/versions.yaml.
 type versionsFile struct {
-	Oldest string            `yaml:"oldest"`
-	Refs   map[string]string `yaml:"refs"`
+	Oldest string `yaml:"oldest"`
 }
 
-// hugoFile holds the hugo.yaml entries a build needs.
+// hugoFile holds the hugo.yaml entries the resolver needs.
 type hugoFile struct {
-	BaseURL      string   `yaml:"baseURL"`
-	DisableKinds []string `yaml:"disableKinds"`
+	BaseURL string `yaml:"baseURL"`
 }
 
 // Resolve builds the list of website builds from the version set and the
@@ -147,11 +142,7 @@ func Resolve(opts Options) ([]Build, error) {
 		return nil, errors.New("no site directory")
 	}
 
-	hugo, err := readHugoConfig(filepath.Join(opts.Site, "hugo.yaml"))
-	if err != nil {
-		return nil, err
-	}
-	versions, err := readVersionsFile(filepath.Join(opts.Site, "versions.yaml"), opts.Repo)
+	versions, err := readVersionsFile(filepath.Join(opts.Site, "versions.yaml"))
 	if err != nil {
 		return nil, err
 	}
@@ -165,15 +156,36 @@ func Resolve(opts Options) ([]Build, error) {
 		return nil, err
 	}
 
+	hugo, err := readLatestHugoConfig(opts, set[len(set)-1])
+	if err != nil {
+		return nil, err
+	}
 	root := strings.TrimRight(hugo.BaseURL, "/") + "/"
-	return buildsFor(set, root, hugo.DisableKinds), nil
+	return buildsFor(set, root), nil
 }
 
-// readHugoConfig reads the base URL and the disabled kinds of the site.
-func readHugoConfig(path string) (hugoFile, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return hugoFile{}, fmt.Errorf("read %s: %w", path, err)
+// readLatestHugoConfig reads the base URL from the latest release's own
+// hugo.yaml: the release's tag when it comes from a ref, or the working tree
+// when -as-release builds the working tree as the latest release. The base URL
+// of the latest release is the deployed root every version's URLs are built
+// from.
+func readLatestHugoConfig(opts Options, latest release) (hugoFile, error) {
+	var data []byte
+	var path string
+	if latest.workingTree {
+		path = filepath.Join(opts.Site, "hugo.yaml")
+		read, err := os.ReadFile(path)
+		if err != nil {
+			return hugoFile{}, fmt.Errorf("read %s: %w", path, err)
+		}
+		data = read
+	} else {
+		path = latest.commit + ":docs/site/hugo.yaml"
+		out, err := git(opts.Repo, "show", path)
+		if err != nil {
+			return hugoFile{}, fmt.Errorf("read %s: %w", path, err)
+		}
+		data = []byte(out)
 	}
 	var config hugoFile
 	if err := yaml.Unmarshal(data, &config); err != nil {
@@ -186,7 +198,7 @@ func readHugoConfig(path string) (hugoFile, error) {
 }
 
 // readVersionsFile reads and checks versions.yaml.
-func readVersionsFile(path, repo string) (versionsFile, error) {
+func readVersionsFile(path string) (versionsFile, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return versionsFile{}, fmt.Errorf("read %s: %w", path, err)
@@ -198,43 +210,10 @@ func readVersionsFile(path, repo string) (versionsFile, error) {
 		return versionsFile{}, fmt.Errorf("read %s: %w", path, err)
 	}
 
-	oldest, ok := parseVersion(file.Oldest)
-	if !ok {
+	if _, ok := parseVersion(file.Oldest); !ok {
 		return versionsFile{}, fmt.Errorf("%s: oldest %q is not a vX.Y.Z version", path, file.Oldest)
 	}
-	for name, commit := range file.Refs {
-		v, ok := parseVersion(name)
-		if !ok {
-			return versionsFile{}, fmt.Errorf("%s: ref %q is not a vX.Y.Z version", path, name)
-		}
-		if v.compare(oldest) < 0 {
-			return versionsFile{}, fmt.Errorf("%s: ref %s is below oldest %s", path, name, file.Oldest)
-		}
-		if !isCommit(commit) {
-			return versionsFile{}, fmt.Errorf("%s: ref %s is not a 40-hex commit", path, name)
-		}
-		if _, err := git(repo, "cat-file", "-e", commit+"^{commit}"); err != nil {
-			return versionsFile{}, fmt.Errorf("%s: ref %s: commit %s is not in the repository", path, name, commit)
-		}
-	}
 	return file, nil
-}
-
-// isCommit reports whether s has the form of a full SHA-1 object name.
-func isCommit(s string) bool {
-	if len(s) != 40 {
-		return false
-	}
-	for _, r := range s {
-		switch {
-		case r >= '0' && r <= '9':
-		case r >= 'a' && r <= 'f':
-		case r >= 'A' && r <= 'F':
-		default:
-			return false
-		}
-	}
-	return true
 }
 
 // resolveSet returns the releases to build, lowest first.
@@ -248,8 +227,7 @@ func resolveSet(opts Options, file versionsFile) ([]release, error) {
 	return setFromTags(opts.Repo, file)
 }
 
-// setFromTags returns every vX.Y.Z tag at or after the oldest, with the refs
-// override of versions.yaml applied.
+// setFromTags returns every vX.Y.Z tag at or after the oldest.
 func setFromTags(repo string, file versionsFile) ([]release, error) {
 	out, err := git(repo, "tag", "--list")
 	if err != nil {
@@ -265,9 +243,6 @@ func setFromTags(repo string, file versionsFile) ([]release, error) {
 		commit, err := tagCommit(repo, name)
 		if err != nil {
 			return nil, err
-		}
-		if ref, ok := file.Refs[name]; ok {
-			commit = ref
 		}
 		set = append(set, release{name: name, ver: v, commit: commit})
 	}
@@ -287,7 +262,7 @@ type ghRelease struct {
 }
 
 // setFromReleases returns every published release whose vX.Y.Z tag exists at or
-// after the oldest, with the refs override of versions.yaml applied.
+// after the oldest.
 func setFromReleases(repo, path string, file versionsFile) ([]release, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -322,9 +297,6 @@ func setFromReleases(repo, path string, file versionsFile) ([]release, error) {
 		commit, err := tagCommit(repo, tag)
 		if err != nil {
 			return nil, fmt.Errorf("published release %s has no tag in the repository", tag)
-		}
-		if ref, ok := file.Refs[tag]; ok {
-			commit = ref
 		}
 		set = append(set, release{name: tag, ver: v, commit: commit})
 	}
@@ -368,7 +340,7 @@ func applyAsRelease(set []release, name string) ([]release, error) {
 // buildsFor lays out the builds: the latest release at the root and as
 // latest-copy, every other release under its version, and the working tree
 // under /dev/.
-func buildsFor(set []release, root string, hugoKinds []string) []Build {
+func buildsFor(set []release, root string) []Build {
 	latest := set[len(set)-1]
 	latestName := latest.name
 	latestRelease := strings.TrimPrefix(latestName, "v")
@@ -397,7 +369,6 @@ func buildsFor(set []release, root string, hugoKinds []string) []Build {
 			BaseURL:    baseURL,
 			OutputPath: outputPath,
 			Config: Config{
-				BaseURL: baseURL,
 				Params: Params{
 					Release: releaseNumber,
 					Version: VersionParam{
@@ -409,7 +380,6 @@ func buildsFor(set []release, root string, hugoKinds []string) []Build {
 					},
 					Versions: entries,
 				},
-				DisableKinds: disabledKinds(class, hugoKinds),
 			},
 			CanonicalBase: canonical,
 		})
@@ -428,7 +398,6 @@ func buildsFor(set []release, root string, hugoKinds []string) []Build {
 		BaseURL:    root + "dev/",
 		OutputPath: "dev/",
 		Config: Config{
-			BaseURL: root + "dev/",
 			Params: Params{
 				Release: latestRelease,
 				Version: VersionParam{
@@ -439,26 +408,9 @@ func buildsFor(set []release, root string, hugoKinds []string) []Build {
 				},
 				Versions: entries,
 			},
-			DisableKinds: disabledKinds(ClassDev, hugoKinds),
 		},
 	})
 	return builds
-}
-
-// disabledKinds returns the kinds a build disables. A configuration file's
-// list replaces the earlier one, so the site's own kinds are restated. The
-// latest build keeps Hugo's sitemap and robots.txt outputs.
-func disabledKinds(class Class, hugoKinds []string) []string {
-	if class == ClassLatest {
-		return nil
-	}
-	kinds := append([]string(nil), hugoKinds...)
-	for _, kind := range []string{"sitemap", "robotstxt"} {
-		if !contains(kinds, kind) {
-			kinds = append(kinds, kind)
-		}
-	}
-	return kinds
 }
 
 func sourceOf(r release) Source {
@@ -475,15 +427,6 @@ func versionBase(root, name string) string {
 func hasRelease(set []release, name string) bool {
 	for _, r := range set {
 		if r.name == name {
-			return true
-		}
-	}
-	return false
-}
-
-func contains(list []string, want string) bool {
-	for _, item := range list {
-		if item == want {
 			return true
 		}
 	}

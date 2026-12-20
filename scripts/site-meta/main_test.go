@@ -1080,3 +1080,112 @@ func TestBadFlagsExitTwo(t *testing.T) {
 		})
 	}
 }
+
+// withVersionMarkup fills each page's version selector with one link per
+// version and its version banner with a link naming the latest release.
+func withVersionMarkup(files map[string]string, versions []string, latest string) {
+	var selector strings.Builder
+	selector.WriteString(`<nav data-version-selector>`)
+	for _, version := range versions {
+		fmt.Fprintf(&selector, `<a href="/%s/">%s</a>`, version, version)
+	}
+	selector.WriteString(`</nav>`)
+	banner := fmt.Sprintf(`<div data-version-banner><a class="hextra-version-banner-link" href="/">%s</a></div>`, latest)
+	for rel, content := range files {
+		if !strings.HasSuffix(rel, ".html") {
+			continue
+		}
+		content = strings.ReplaceAll(content, `<nav data-version-selector></nav>`, selector.String())
+		content = strings.ReplaceAll(content, `<div data-version-banner></div>`, banner)
+		files[rel] = content
+	}
+}
+
+// TestVersionSelectorListsEveryPublishedVersion checks that a selector missing
+// one of the versions it must list is reported.
+func TestVersionSelectorListsEveryPublishedVersion(t *testing.T) {
+	files := validFiles(classLatest)
+	versions := []string{"dev", "v0.6.2"}
+	withVersionMarkup(files, versions, "v0.6.2")
+	root := writeTree(t, files)
+	problems, err := checkWithVersionData(root, classLatest, "", nil, versionData{latest: "v0.6.2", versions: versions})
+	if err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	wantProblems(t, problems)
+
+	files["docs/quickstart/index.html"] = strings.Replace(
+		files["docs/quickstart/index.html"], `>v0.6.2</a>`, `>v0.6.2-old</a>`, 1)
+	root = writeTree(t, files)
+	problems, err = checkWithVersionData(root, classLatest, "", nil, versionData{latest: "v0.6.2", versions: versions})
+	if err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	wantProblems(t, problems, `docs/quickstart/index.html: version selector does not list v0.6.2`)
+}
+
+// TestVersionBannerNamesLatest checks that an older page's banner naming
+// another version instead of the latest release is reported.
+func TestVersionBannerNamesLatest(t *testing.T) {
+	files := validFiles(classOlder)
+	versions := []string{"dev", "v0.6.2"}
+	withVersionMarkup(files, versions, "v0.6.2")
+	root := writeTree(t, files)
+	problems, err := checkWithVersionData(root, classOlder, "", nil, versionData{latest: "v0.6.2", versions: versions})
+	if err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	wantProblems(t, problems)
+
+	files["docs/quickstart/index.html"] = strings.Replace(
+		files["docs/quickstart/index.html"],
+		`class="hextra-version-banner-link" href="/">v0.6.2</a>`,
+		`class="hextra-version-banner-link" href="/">v0.6.1</a>`, 1)
+	root = writeTree(t, files)
+	problems, err = checkWithVersionData(root, classOlder, "", nil, versionData{latest: "v0.6.2", versions: versions})
+	if err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	wantProblems(t, problems, `docs/quickstart/index.html: version banner does not name the latest release v0.6.2`)
+}
+
+// TestRunVersionDataFlags checks that run wires -latest and -versions into
+// the selector and banner checks of an older version's output.
+func TestRunVersionDataFlags(t *testing.T) {
+	t.Run("matching flags pass", func(t *testing.T) {
+		files := validFiles(classOlder)
+		withVersionMarkup(files, []string{"dev", "v0.6.1", "v0.6.2"}, "v0.6.2")
+		root := writeTree(t, files)
+		var stderr bytes.Buffer
+		args := []string{"-public", root, "-class", "older", "-latest", "v0.6.2", "-versions", "dev,v0.6.1,v0.6.2"}
+		if code := run(args, &stderr); code != 0 {
+			t.Fatalf("run() = %d, want 0; stderr:\n%s", code, stderr.String())
+		}
+	})
+	t.Run("selector omits a published version", func(t *testing.T) {
+		files := validFiles(classOlder)
+		withVersionMarkup(files, []string{"dev", "v0.6.2"}, "v0.6.2")
+		root := writeTree(t, files)
+		var stderr bytes.Buffer
+		args := []string{"-public", root, "-class", "older", "-latest", "v0.6.2", "-versions", "dev,v0.6.1,v0.6.2"}
+		if code := run(args, &stderr); code != 1 {
+			t.Fatalf("run() = %d, want 1; stderr:\n%s", code, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "version selector does not list v0.6.1") {
+			t.Errorf("stderr does not report the omitted version:\n%s", stderr.String())
+		}
+	})
+	t.Run("banner names another latest", func(t *testing.T) {
+		files := validFiles(classOlder)
+		withVersionMarkup(files, []string{"dev", "v0.6.1", "v0.6.2"}, "v0.6.1")
+		root := writeTree(t, files)
+		var stderr bytes.Buffer
+		args := []string{"-public", root, "-class", "older", "-latest", "v0.6.2", "-versions", "dev,v0.6.1,v0.6.2"}
+		if code := run(args, &stderr); code != 1 {
+			t.Fatalf("run() = %d, want 1; stderr:\n%s", code, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "version banner does not name the latest release v0.6.2") {
+			t.Errorf("stderr does not report the banner:\n%s", stderr.String())
+		}
+	})
+}

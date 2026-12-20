@@ -1,12 +1,10 @@
 package resolve
 
 import (
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"sort"
 	"strings"
 	"testing"
 )
@@ -66,7 +64,7 @@ func (f *fixture) git(args ...string) string {
 func (f *fixture) commit(label string) string {
 	f.t.Helper()
 	f.write("file-"+label, label)
-	f.git("add", "file-"+label)
+	f.git("add", "-A")
 	f.git("commit", "-q", "--no-gpg-sign", "-m", label)
 	sha := f.git("rev-parse", "HEAD")
 	f.shas[label] = sha
@@ -83,8 +81,8 @@ func (f *fixture) tag(name, label string) {
 	f.git("tag", name, sha)
 }
 
-// standardVersions creates tags below, at and above the oldest, a prerelease
-// tag, and an untagged commit for a refs override.
+// standardVersions creates tags below, at and above the oldest and a prerelease
+// tag.
 func (f *fixture) standardVersions() {
 	f.t.Helper()
 	f.commit("v050")
@@ -99,26 +97,12 @@ func (f *fixture) standardVersions() {
 	f.tag("v0.9.0", "v090")
 	f.commit("v100")
 	f.tag("v0.10.0", "v100")
-	f.commit("ref061")
 }
 
 // versions writes docs/site/versions.yaml.
-func (f *fixture) versions(oldest string, refs map[string]string) {
+func (f *fixture) versions(oldest string) {
 	f.t.Helper()
-	var b strings.Builder
-	fmt.Fprintf(&b, "oldest: %s\n", oldest)
-	if len(refs) > 0 {
-		b.WriteString("refs:\n")
-		keys := make([]string, 0, len(refs))
-		for key := range refs {
-			keys = append(keys, key)
-		}
-		sort.Strings(keys)
-		for _, key := range keys {
-			fmt.Fprintf(&b, "  %s: %s\n", key, refs[key])
-		}
-	}
-	f.write("docs/site/versions.yaml", b.String())
+	f.write("docs/site/versions.yaml", "oldest: "+oldest+"\n")
 }
 
 func (f *fixture) resolve(opts Options) ([]Build, error) {
@@ -180,11 +164,12 @@ func buildFor(t *testing.T, builds []Build, name string, class Class) Build {
 	return found[0]
 }
 
-// TestResolveTags checks the tag version set, its semantic order, the exclusions and the refs override.
+// TestResolveTags checks the tag version set, its semantic order and the
+// exclusions.
 func TestResolveTags(t *testing.T) {
 	f := newFixture(t)
 	f.standardVersions()
-	f.versions("v0.6.1", map[string]string{"v0.6.1": f.shas["ref061"]})
+	f.versions("v0.6.1")
 
 	builds := f.mustResolve(Options{})
 
@@ -213,12 +198,8 @@ func TestResolveTags(t *testing.T) {
 		t.Errorf("v0.6.2 source = %s, want its tag commit %s", got, f.shas["v062"])
 	}
 
-	overridden := buildFor(t, builds, "v0.6.1", ClassOlder)
-	if overridden.Source.Commit == f.shas["v061"] {
-		t.Errorf("v0.6.1 was built from its tag %s, want the refs override", f.shas["v061"])
-	}
-	if overridden.Source.Commit != f.shas["ref061"] {
-		t.Errorf("v0.6.1 source = %s, want %s", overridden.Source.Commit, f.shas["ref061"])
+	if got := buildFor(t, builds, "v0.6.1", ClassOlder).Source.Commit; got != f.shas["v061"] {
+		t.Errorf("v0.6.1 source = %s, want its tag commit %s", got, f.shas["v061"])
 	}
 
 	if !buildFor(t, builds, "dev", ClassDev).Source.WorkingTree {
@@ -233,7 +214,7 @@ func TestGitEnvironmentIsFiltered(t *testing.T) {
 	f := newFixture(t)
 	f.commit("v061")
 	f.tag("v0.6.1", "v061")
-	f.versions("v0.6.1", nil)
+	f.versions("v0.6.1")
 
 	elsewhere := t.TempDir()
 	t.Setenv("GIT_DIR", filepath.Join(elsewhere, ".git"))
@@ -256,20 +237,17 @@ func TestVersionsFileErrors(t *testing.T) {
 		want    []string
 	}{
 		{"unknown key", "oldest: v0.6.1\nunknown: x\n", []string{"field unknown not found"}},
-		{"missing oldest", "refs: {}\n", []string{"oldest"}},
-		{"malformed oldest", "oldest: 0.6.1\n", []string{"oldest"}},
-		{"prerelease oldest", "oldest: v0.6.1-rc1\n", []string{"oldest"}},
-		{"malformed ref key", "oldest: v0.6.1\nrefs:\n  v0.6: SHA\n", []string{"ref", "vX.Y.Z"}},
-		{"ref below oldest", "oldest: v0.6.2\nrefs:\n  v0.6.1: SHA\n", []string{"below oldest"}},
-		{"ref not 40-hex", "oldest: v0.6.1\nrefs:\n  v0.6.1: abc123\n", []string{"40-hex"}},
-		{"ref not a commit", "oldest: v0.6.1\nrefs:\n  v0.6.1: " + strings.Repeat("a", 40) + "\n", []string{"not in the repository"}},
+		{"refs removed", "oldest: v0.7.0\nrefs: {}\n", []string{"field refs not found"}},
+		{"missing oldest", "oldest: \n", []string{"oldest"}},
+		{"malformed oldest", "oldest: 0.7.0\n", []string{"oldest"}},
+		{"prerelease oldest", "oldest: v0.7.0-rc1\n", []string{"oldest"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
 			f.commit("v061")
 			f.tag("v0.6.1", "v061")
-			f.write("docs/site/versions.yaml", strings.ReplaceAll(tc.content, "SHA", f.shas["v061"]))
+			f.write("docs/site/versions.yaml", tc.content)
 			_, err := f.resolve(Options{})
 			wantErrorContains(t, err, tc.want...)
 		})
@@ -281,7 +259,7 @@ func TestMissingOldestTag(t *testing.T) {
 	f := newFixture(t)
 	f.commit("v090")
 	f.tag("v0.9.0", "v090")
-	f.versions("v0.6.1", nil)
+	f.versions("v0.6.1")
 
 	_, err := f.resolve(Options{})
 	wantErrorContains(t, err, "oldest tag v0.6.1")
@@ -291,7 +269,7 @@ func TestMissingOldestTag(t *testing.T) {
 func TestResolveReleases(t *testing.T) {
 	f := newFixture(t)
 	f.standardVersions()
-	f.versions("v0.6.1", nil)
+	f.versions("v0.6.1")
 	path := filepath.Join(t.TempDir(), "releases.json")
 	if err := os.WriteFile(path, []byte(`[
 		{"tagName": "v0.6.1", "isDraft": false, "isPrerelease": false},
@@ -323,12 +301,12 @@ func TestResolveReleases(t *testing.T) {
 	}
 }
 
-// TestResolveReleasesOrderAndRefs checks the order gh release list prints
-// (newest first), the latest build, and a refs override on an untagged commit.
-func TestResolveReleasesOrderAndRefs(t *testing.T) {
+// TestResolveReleasesOrder checks the order gh release list prints (newest
+// first) and the latest build.
+func TestResolveReleasesOrder(t *testing.T) {
 	f := newFixture(t)
 	f.standardVersions()
-	f.versions("v0.6.1", map[string]string{"v0.6.1": f.shas["ref061"]})
+	f.versions("v0.6.1")
 	path := filepath.Join(t.TempDir(), "releases.json")
 	if err := os.WriteFile(path, []byte(`[
 		{"tagName": "v0.10.0", "isDraft": false, "isPrerelease": false},
@@ -354,8 +332,8 @@ func TestResolveReleasesOrderAndRefs(t *testing.T) {
 	if got := buildFor(t, builds, "v0.10.0", ClassLatest).Source.Commit; got != f.shas["v100"] {
 		t.Errorf("latest source = %s, want the v0.10.0 tag commit %s", got, f.shas["v100"])
 	}
-	if got := buildFor(t, builds, "v0.6.1", ClassOlder).Source.Commit; got != f.shas["ref061"] {
-		t.Errorf("v0.6.1 source = %s, want the refs commit %s", got, f.shas["ref061"])
+	if got := buildFor(t, builds, "v0.6.1", ClassOlder).Source.Commit; got != f.shas["v061"] {
+		t.Errorf("v0.6.1 source = %s, want its tag commit %s", got, f.shas["v061"])
 	}
 }
 
@@ -377,7 +355,7 @@ func TestReleasesMissingFields(t *testing.T) {
 			f := newFixture(t)
 			f.commit("v061")
 			f.tag("v0.6.1", "v061")
-			f.versions("v0.6.1", nil)
+			f.versions("v0.6.1")
 			path := filepath.Join(t.TempDir(), "releases.json")
 			if err := os.WriteFile(path, []byte(tc.content), 0o644); err != nil {
 				t.Fatalf("write releases file: %v", err)
@@ -393,7 +371,7 @@ func TestReleasesTagMissing(t *testing.T) {
 	f := newFixture(t)
 	f.commit("v061")
 	f.tag("v0.6.1", "v061")
-	f.versions("v0.6.1", nil)
+	f.versions("v0.6.1")
 	path := filepath.Join(t.TempDir(), "releases.json")
 	if err := os.WriteFile(path, []byte(`[
 		{"tagName": "v0.6.1", "isDraft": false, "isPrerelease": false},
@@ -411,7 +389,7 @@ func TestReleasesWithAsRelease(t *testing.T) {
 	f := newFixture(t)
 	f.commit("v061")
 	f.tag("v0.6.1", "v061")
-	f.versions("v0.6.1", nil)
+	f.versions("v0.6.1")
 	path := filepath.Join(t.TempDir(), "releases.json")
 	if err := os.WriteFile(path, []byte(`[
 		{"tagName": "v0.6.1", "isDraft": false, "isPrerelease": false}
@@ -428,7 +406,7 @@ func TestAsRelease(t *testing.T) {
 	t.Run("new release", func(t *testing.T) {
 		f := newFixture(t)
 		f.standardVersions()
-		f.versions("v0.6.1", nil)
+		f.versions("v0.6.1")
 
 		builds := f.mustResolve(Options{AsRelease: "v0.11.0"})
 		want := []buildKey{
@@ -462,7 +440,7 @@ func TestAsRelease(t *testing.T) {
 	t.Run("replaces a tag", func(t *testing.T) {
 		f := newFixture(t)
 		f.standardVersions()
-		f.versions("v0.6.1", nil)
+		f.versions("v0.6.1")
 
 		builds := f.mustResolve(Options{AsRelease: "v0.10.0"})
 		want := []buildKey{
@@ -505,7 +483,7 @@ func TestAsRelease(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				f := newFixture(t)
 				f.standardVersions()
-				f.versions("v0.6.1", nil)
+				f.versions("v0.6.1")
 				_, err := f.resolve(Options{AsRelease: tc.as})
 				wantErrorContains(t, err, tc.want...)
 			})
@@ -513,7 +491,8 @@ func TestAsRelease(t *testing.T) {
 	})
 }
 
-// TestBuildConfigs checks every params.* entry of every class and its base URL and output path.
+// TestBuildConfigs checks every params.* entry of every class and its base URL
+// and output path.
 func TestBuildConfigs(t *testing.T) {
 	f := newFixture(t)
 	f.commit("v061")
@@ -522,7 +501,7 @@ func TestBuildConfigs(t *testing.T) {
 	f.tag("v0.9.0", "v090")
 	f.commit("v100")
 	f.tag("v0.10.0", "v100")
-	f.versions("v0.6.1", nil)
+	f.versions("v0.6.1")
 
 	builds := f.mustResolve(Options{})
 	root := testBaseURL
@@ -534,9 +513,9 @@ func TestBuildConfigs(t *testing.T) {
 	}
 
 	latest := buildFor(t, builds, "v0.10.0", ClassLatest)
-	if latest.Config.BaseURL != root || latest.OutputPath != "" || latest.CanonicalBase != "" {
+	if latest.BaseURL != root || latest.OutputPath != "" || latest.CanonicalBase != "" {
 		t.Errorf("latest base URL/output/canonical = %q/%q/%q, want %q/\"\"/\"\"",
-			latest.Config.BaseURL, latest.OutputPath, latest.CanonicalBase, root)
+			latest.BaseURL, latest.OutputPath, latest.CanonicalBase, root)
 	}
 	if got := latest.Config.Params.Release; got != "0.10.0" {
 		t.Errorf("latest params.release = %q, want 0.10.0", got)
@@ -555,9 +534,9 @@ func TestBuildConfigs(t *testing.T) {
 	}
 
 	latestCopy := buildFor(t, builds, "v0.10.0", ClassLatestCopy)
-	if latestCopy.Config.BaseURL != root+"v0.10.0/" || latestCopy.OutputPath != "v0.10.0/" {
+	if latestCopy.BaseURL != root+"v0.10.0/" || latestCopy.OutputPath != "v0.10.0/" {
 		t.Errorf("latest-copy base URL/output = %q/%q, want %q/v0.10.0/",
-			latestCopy.Config.BaseURL, latestCopy.OutputPath, root+"v0.10.0/")
+			latestCopy.BaseURL, latestCopy.OutputPath, root+"v0.10.0/")
 	}
 	if latestCopy.CanonicalBase != root || latestCopy.Config.Params.Version.CanonicalBaseURL != root {
 		t.Errorf("latest-copy canonical base = %q/%q, want %q",
@@ -575,9 +554,9 @@ func TestBuildConfigs(t *testing.T) {
 	}
 
 	older := buildFor(t, builds, "v0.9.0", ClassOlder)
-	if older.Config.BaseURL != root+"v0.9.0/" || older.OutputPath != "v0.9.0/" || older.CanonicalBase != "" {
+	if older.BaseURL != root+"v0.9.0/" || older.OutputPath != "v0.9.0/" || older.CanonicalBase != "" {
 		t.Errorf("older base URL/output/canonical = %q/%q/%q, want %q/v0.9.0/\"\"",
-			older.Config.BaseURL, older.OutputPath, older.CanonicalBase, root+"v0.9.0/")
+			older.BaseURL, older.OutputPath, older.CanonicalBase, root+"v0.9.0/")
 	}
 	if got := older.Config.Params.Release; got != "0.9.0" {
 		t.Errorf("older params.release = %q, want 0.9.0", got)
@@ -593,9 +572,9 @@ func TestBuildConfigs(t *testing.T) {
 	}
 
 	dev := buildFor(t, builds, "dev", ClassDev)
-	if dev.Config.BaseURL != root+"dev/" || dev.OutputPath != "dev/" || dev.CanonicalBase != "" {
+	if dev.BaseURL != root+"dev/" || dev.OutputPath != "dev/" || dev.CanonicalBase != "" {
 		t.Errorf("dev base URL/output/canonical = %q/%q/%q, want %q/dev/\"\"",
-			dev.Config.BaseURL, dev.OutputPath, dev.CanonicalBase, root+"dev/")
+			dev.BaseURL, dev.OutputPath, dev.CanonicalBase, root+"dev/")
 	}
 	if got := dev.Config.Params.Release; got != "0.10.0" {
 		t.Errorf("dev params.release = %q, want the latest release 0.10.0", got)
@@ -620,45 +599,20 @@ func TestBuildConfigs(t *testing.T) {
 	}
 }
 
-// TestDisableKinds checks the kinds each class disables and that the latest keeps the sitemap and robots.txt.
-func TestDisableKinds(t *testing.T) {
-	f := newFixture(t)
-	f.commit("v061")
-	f.tag("v0.6.1", "v061")
-	f.commit("v090")
-	f.tag("v0.9.0", "v090")
-	f.versions("v0.6.1", nil)
-
-	builds := f.mustResolve(Options{})
-	want := []string{"taxonomy", "term", "sitemap", "robotstxt"}
-	for _, b := range builds {
-		if b.Class == ClassLatest {
-			if b.Config.DisableKinds != nil {
-				t.Errorf("latest disables %v, want none beyond hugo.yaml's own", b.Config.DisableKinds)
-			}
-			if contains(b.Config.DisableKinds, "sitemap") || contains(b.Config.DisableKinds, "robotstxt") {
-				t.Errorf("latest disables %v, want sitemap and robots.txt kept", b.Config.DisableKinds)
-			}
-			continue
-		}
-		if !reflect.DeepEqual(b.Config.DisableKinds, want) {
-			t.Errorf("%s/%s disableKinds = %v, want %v", b.Name, b.Class, b.Config.DisableKinds, want)
-		}
-	}
-}
-
-// TestBaseURLWithoutTrailingSlash checks that a base URL without a trailing slash gains one.
+// TestBaseURLWithoutTrailingSlash checks that a base URL without a trailing
+// slash gains one.
 func TestBaseURLWithoutTrailingSlash(t *testing.T) {
 	f := newFixture(t)
+	f.write("docs/site/hugo.yaml", "baseURL: https://example.test\ndisableKinds:\n  - taxonomy\n  - term\n")
 	f.commit("v061")
 	f.tag("v0.6.1", "v061")
-	f.versions("v0.6.1", nil)
-	f.write("docs/site/hugo.yaml", "baseURL: https://example.test\ndisableKinds:\n  - taxonomy\n  - term\n")
+	f.versions("v0.6.1")
+	f.write("docs/site/hugo.yaml", "baseURL: https://working.test/\n")
 
 	builds := f.mustResolve(Options{})
 	root := testBaseURL
 	latest := buildFor(t, builds, "v0.6.1", ClassLatest)
-	if latest.BaseURL != root || latest.Config.BaseURL != root {
+	if latest.BaseURL != root {
 		t.Errorf("base URL = %q, want %q", latest.BaseURL, root)
 	}
 	if latest.Config.Params.Version.LatestBaseURL != root {

@@ -145,7 +145,7 @@ This directory records the architecture decisions in force in peers whose reason
 |---|
 | [Index only the website's latest release at the root](adr-versioned-website-indexing.md) |
 | [Check the reference pages against the code with package tests](adr-reference-pages-checked-by-tests.md) |
-| [Rebuild every published release of the website from git on each deploy](adr-versioned-website-build.md) |
+| [Build every published release of the website from its own tag](adr-versioned-website-build.md) |
 
 ## Testing
 

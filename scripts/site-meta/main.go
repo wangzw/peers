@@ -3,8 +3,10 @@
 // Twitter card and schema.org summary, every sitemap URL a lastmod, and a
 // redirect page is skipped. Given the build's version class, it also checks
 // the robots, canonical, og:url and hreflang signals, that the html lang
-// attribute equals the page's own hreflang, the version selector and banner,
-// the Markdown and llms Version lines, and the presence of a sitemap.
+// attribute equals the page's own hreflang, the version selector and banner
+// (and, given -versions and -latest, that the selector lists every version and
+// the banner names the latest release), the Markdown and llms Version lines,
+// and the presence of a sitemap.
 // Every home page carries a JSON-LD @graph with a WebSite, a
 // SoftwareApplication and the author Person; the application references the
 // author and the site by @id, and a dev build omits its softwareVersion. The
@@ -81,6 +83,8 @@ func run(args []string, stderr io.Writer) int {
 	canonicalBase := flags.String("canonical-base", "", "root base URL with a trailing slash; required for latest-copy and rejected otherwise")
 	links := flags.Bool("links", false, "check that every internal page link carries its page URL's trailing slash")
 	base := flags.String("base", "", "the build's base URL or path with a trailing slash; used by -links")
+	latest := flags.String("latest", "", "latest release name that the version banner and selector must name")
+	versionsFlag := flags.String("versions", "", "comma-separated version names that the version selector must list")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -112,7 +116,13 @@ func run(args []string, stderr io.Writer) int {
 		return 2
 	}
 
-	problems, err := check(*publicDir, cls, *canonicalBase, linkBase)
+	expected := versionData{latest: strings.TrimSpace(*latest)}
+	for _, name := range strings.Split(*versionsFlag, ",") {
+		if name = strings.TrimSpace(name); name != "" {
+			expected.versions = append(expected.versions, name)
+		}
+	}
+	problems, err := checkWithVersionData(*publicDir, cls, *canonicalBase, linkBase, expected)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "site-meta: %v\n", err)
 		return 2
@@ -126,10 +136,23 @@ func run(args []string, stderr io.Writer) int {
 	return 0
 }
 
+// versionData is the version list and latest release a build's pages are
+// expected to name. Empty values leave the corresponding check off.
+type versionData struct {
+	latest   string
+	versions []string
+}
+
 // check walks the generated tree and returns one message per problem. When
 // links is non-nil, it also checks every internal page link for the trailing
 // slash its page URL carries.
 func check(publicDir string, cls class, canonicalBase string, links *linkBase) ([]string, error) {
+	return checkWithVersionData(publicDir, cls, canonicalBase, links, versionData{})
+}
+
+// checkWithVersionData is check with the version selector and banner content
+// expected on every page.
+func checkWithVersionData(publicDir string, cls class, canonicalBase string, links *linkBase, expected versionData) ([]string, error) {
 	var pages, sitemaps, markdowns, llms []string
 	err := filepath.WalkDir(publicDir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -180,7 +203,7 @@ func check(publicDir string, cls class, canonicalBase string, links *linkBase) (
 		if err != nil {
 			return nil, err
 		}
-		found, app := checkPage(pp, cls, canonicalBase, rel, englishName)
+		found, app := checkPage(pp, cls, canonicalBase, rel, englishName, expected)
 		for _, problem := range found {
 			problems = append(problems, rel+": "+problem)
 		}
@@ -440,9 +463,16 @@ type parsedPage struct {
 	hreflangs          []hreflangLink
 	selector           bool
 	banner             bool
+	selectorLinks      []versionLink
+	bannerLinks        []versionLink
 	redirect           bool
 	jsonLD             []string
 	links              []string
+}
+
+// versionLink is one anchor inside a version selector or banner.
+type versionLink struct {
+	text, href string
 }
 
 // parsePage reads one generated page into its metadata and version markup.
@@ -456,15 +486,17 @@ func parsePage(p string) (*parsedPage, error) {
 		return nil, fmt.Errorf("parse %s: %w", p, err)
 	}
 	pp := &parsedPage{metas: map[metaTag]string{}, metaCounts: map[metaTag]int{}}
-	var walk func(*html.Node, bool)
-	walk = func(n *html.Node, inHead bool) {
+	var walk func(*html.Node, bool, bool, bool)
+	walk = func(n *html.Node, inHead, inSelector, inBanner bool) {
 		if n.Type == html.ElementNode {
 			for _, a := range n.Attr {
 				switch a.Key {
 				case "data-version-selector":
 					pp.selector = true
+					inSelector = true
 				case "data-version-banner":
 					pp.banner = true
+					inBanner = true
 				}
 			}
 			switch n.Data {
@@ -489,15 +521,40 @@ func parsePage(p string) (*parsedPage, error) {
 			case "a":
 				if href := attr(n, "href"); href != "" {
 					pp.links = append(pp.links, href)
+					if inSelector || inBanner {
+						link := versionLink{text: strings.TrimSpace(nodeText(n)), href: href}
+						if inSelector {
+							pp.selectorLinks = append(pp.selectorLinks, link)
+						}
+						if inBanner {
+							pp.bannerLinks = append(pp.bannerLinks, link)
+						}
+					}
 				}
 			}
 		}
 		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			walk(c, inHead)
+			walk(c, inHead, inSelector, inBanner)
 		}
 	}
-	walk(doc, false)
+	walk(doc, false, false, false)
 	return pp, nil
+}
+
+// nodeText returns the concatenated text of n and its descendants.
+func nodeText(n *html.Node) string {
+	var b strings.Builder
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		if n.Type == html.TextNode {
+			b.WriteString(n.Data)
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(n)
+	return b.String()
 }
 
 func (pp *parsedPage) addMeta(n *html.Node) {
@@ -596,7 +653,7 @@ func textContent(n *html.Node) string {
 
 // checkPage returns the problems of one page and whether it carries a
 // SoftwareApplication JSON-LD object.
-func checkPage(pp *parsedPage, cls class, canonicalBase, rel, englishName string) ([]string, bool) {
+func checkPage(pp *parsedPage, cls class, canonicalBase, rel, englishName string, expected versionData) ([]string, bool) {
 	if pp.redirect {
 		return nil, false
 	}
@@ -681,6 +738,29 @@ func checkPage(pp *parsedPage, cls class, canonicalBase, rel, englishName string
 	}
 	if !cls.banner() && pp.banner {
 		problems = append(problems, fmt.Sprintf("element with data-version-banner is not allowed for class %s", cls))
+	}
+	if len(expected.versions) > 0 {
+		listed := make(map[string]bool, len(pp.selectorLinks))
+		for _, link := range pp.selectorLinks {
+			listed[strings.TrimSpace(link.text)] = true
+		}
+		for _, name := range expected.versions {
+			if !listed[name] {
+				problems = append(problems, fmt.Sprintf("version selector does not list %s", name))
+			}
+		}
+	}
+	if cls.banner() && expected.latest != "" {
+		named := false
+		for _, link := range pp.bannerLinks {
+			if strings.TrimSpace(link.text) == expected.latest {
+				named = true
+				break
+			}
+		}
+		if !named {
+			problems = append(problems, fmt.Sprintf("version banner does not name the latest release %s", expected.latest))
+		}
 	}
 
 	appFound := false

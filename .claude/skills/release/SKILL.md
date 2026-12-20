@@ -19,7 +19,7 @@ Whether a release tag publishes the TypeScript SDK is committed in the Makefile 
 
 A release is an annotated tag `vX.Y.Z` on a commit of main. It is made in this order:
 
-1. Prepare one change on main that adds a dated `## [X.Y.Z] - YYYY-MM-DD` section to `CHANGELOG.md`, sets `RELEASE_NOTES_VERSION` in the `Makefile` to `vX.Y.Z`, and brings `docs/site/content/` in line with that section: review every page, in English and Chinese, that the section's entries affect, because the website publishes this content as the release's documentation. The SDK version is never edited by hand: the source tree keeps the placeholder, and the Release workflow writes the tag's version through `make sdk-version`.
+1. Prepare one change on main that adds a dated `## [X.Y.Z] - YYYY-MM-DD` section to `CHANGELOG.md`, sets `RELEASE_NOTES_VERSION` in the `Makefile` to `vX.Y.Z`, and brings `docs/site/content/` in line with that section: review every page, in English and Chinese, that the section's entries affect, because the website publishes this content as the release's documentation. The tag fixes the release's whole website (its `docs/site/`, `docs/assets/` and `HUGO_VERSION`), so a site or style fix made after the tag reaches only the next release. The SDK version is never edited by hand: the source tree keeps the placeholder, and the Release workflow writes the tag's version through `make sdk-version`.
 2. Merge that change into main and push it.
 3. Fetch `origin`, check out the commit to tag with a clean working tree, and run `make release-check VERSION=vX.Y.Z`. It needs Hugo at `HUGO_VERSION`, lychee, and the full history with every tag.
 4. Create the annotated tag `vX.Y.Z` on that commit and push the tag.
