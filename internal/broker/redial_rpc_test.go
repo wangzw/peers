@@ -284,10 +284,12 @@ func TestRedialWaitsForLink(t *testing.T) {
 	}
 }
 
-// TestRedialFailedImmediately checks that rejected, role mismatch and version
-// incompatible links answer failed at once, without waiting.
+// TestRedialFailedImmediately checks that rejected and stopped links answer
+// failed at once, while a stale role-mismatch, both-acceptors or
+// version-incompatible failure from a backoff before the call is not read as
+// failed until the new round fails with it.
 func TestRedialFailedImmediately(t *testing.T) {
-	cases := []struct {
+	immediate := []struct {
 		name       string
 		status     PeerLinkStatus
 		wantDetail string
@@ -302,23 +304,8 @@ func TestRedialFailedImmediately(t *testing.T) {
 			status:     PeerLinkStatus{Phase: LinkStopped, Failure: FailureUnreachable},
 			wantDetail: "this Broker stopped redialing after link.redial_for (10m0s) without a link; it reconnects when the peer connects, or run peers broker connect hostA",
 		},
-		{
-			name:       "both acceptors",
-			status:     PeerLinkStatus{Phase: LinkBackoff, Failure: FailureBothAcceptors},
-			wantDetail: "both Brokers consider themselves the acceptor for this pair; pair again to fix the roles",
-		},
-		{
-			name:       "role mismatch",
-			status:     PeerLinkStatus{Phase: LinkBackoff, Failure: FailureRoleMismatch},
-			wantDetail: "both Brokers consider themselves the dialer for this pair; pair again to fix the roles",
-		},
-		{
-			name:       "version incompatible",
-			status:     PeerLinkStatus{Phase: LinkBackoff, Failure: FailureVersionIncompatible},
-			wantDetail: "link protocol version incompatible with this peer; upgrade the older Broker",
-		},
 	}
-	for _, tc := range cases {
+	for _, tc := range immediate {
 		t.Run(tc.name, func(t *testing.T) {
 			peer := redialTestPeer(pairing.RoleDialer, "hostA")
 			links := &fakePeerLinks{redialStart: RedialStarted, statusFn: fixedStatus(tc.status)}
@@ -338,6 +325,88 @@ func TestRedialFailedImmediately(t *testing.T) {
 			}
 			if got := tb.clock.createdTimers(); got != baseCreated {
 				t.Fatalf("timers created = %d, want %d for a failed link", got, baseCreated)
+			}
+			if got := fakeRedialFPs(links); len(got) != 1 || got[0] != peer.Fingerprint {
+				t.Fatalf("redial fingerprints = %v, want [%v]", got, peer.Fingerprint)
+			}
+			assertNoAuditRecords(t, tb)
+			assertOneRedialLog(t, tb, peer, "failed")
+		})
+	}
+
+	stale := []struct {
+		name       string
+		failure    LinkFailure
+		wantDetail string
+	}{
+		{
+			name:       "both acceptors",
+			failure:    FailureBothAcceptors,
+			wantDetail: "both Brokers consider themselves the acceptor for this pair; pair again to fix the roles",
+		},
+		{
+			name:       "role mismatch",
+			failure:    FailureRoleMismatch,
+			wantDetail: "both Brokers consider themselves the dialer for this pair; pair again to fix the roles",
+		},
+		{
+			name:       "version incompatible",
+			failure:    FailureVersionIncompatible,
+			wantDetail: "link protocol version incompatible with this peer; upgrade the older Broker",
+		},
+	}
+	for _, tc := range stale {
+		t.Run("stale backoff "+tc.name, func(t *testing.T) {
+			peer := redialTestPeer(pairing.RoleDialer, "hostA")
+			var mu sync.Mutex
+			reads := 0
+			links := &fakePeerLinks{
+				redialStart: RedialStarted,
+				statusFn: func(pairing.Fingerprint) PeerLinkStatus {
+					mu.Lock()
+					defer mu.Unlock()
+					reads++
+					if reads == 1 {
+						// The link left the pre-call backoff for dialing and
+						// still carries the old failure while the new round runs.
+						return PeerLinkStatus{Phase: LinkDialing, Failure: tc.failure}
+					}
+					// The new round failed with the same reason.
+					return PeerLinkStatus{Phase: LinkBackoff, Failure: tc.failure}
+				},
+			}
+			p := &fakePairing{peers: []pairing.Peer{peer}}
+			tb := newTestBroker(t, withPeers(p, links))
+			base := tb.clock.createdTimers()
+			basePending := tb.clock.pendingTimers()
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := startRedial(tb, ctx, "hostA")
+			waitForTimers(t, tb.clock, base+2)
+			select {
+			case r := <-done:
+				t.Fatalf("Redial returned early with %+v, want it to wait for the new round's outcome", r.resp)
+			default:
+			}
+			tb.clock.Advance(connectLinkPollInterval)
+
+			select {
+			case r := <-done:
+				if r.err != nil {
+					t.Fatalf("Redial: %v", r.err)
+				}
+				if got := r.resp.GetLinkOutcome(); got != localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_FAILED {
+					t.Fatalf("LinkOutcome = %v, want FAILED", got)
+				}
+				if got := r.resp.GetStatusDetail(); got != tc.wantDetail {
+					t.Fatalf("StatusDetail = %q, want %q", got, tc.wantDetail)
+				}
+			case <-time.After(eventTimeout):
+				t.Fatal("Redial did not return after the new round failed")
+			}
+			if got := tb.clock.pendingTimers(); got != basePending {
+				t.Fatalf("pending timers = %d, want %d after the wait", got, basePending)
 			}
 			if got := fakeRedialFPs(links); len(got) != 1 || got[0] != peer.Fingerprint {
 				t.Fatalf("redial fingerprints = %v, want [%v]", got, peer.Fingerprint)

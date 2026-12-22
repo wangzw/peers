@@ -205,7 +205,11 @@ func (l *Link) restoreInboundHandshake(fp Fingerprint, mark inboundHandshakeMark
 			rec.inboundAnswers--
 		}
 		if rec.conn == nil && rec.phase == PhaseHandshaking {
-			rec.phase = mark.prev
+			prev := mark.prev
+			if rec.roundInProgress && prev != PhaseDialing && prev != PhaseHandshaking {
+				prev = PhaseDialing
+			}
+			rec.phase = prev
 		}
 		if rec.phase == PhaseStopped {
 			select {

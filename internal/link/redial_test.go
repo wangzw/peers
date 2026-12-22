@@ -442,6 +442,62 @@ func TestRedialWhileAcceptorRoundInFlightDoesNotDouble(t *testing.T) {
 	})
 }
 
+// TestRedialDialerInBackoffEntersDialingWithStaleFailure checks that Redial on
+// a dialer in backoff with a failure recorded before the call leaves backoff
+// for dialing before it returns, so the stale failure is not read with backoff
+// as the outcome of the new round.
+func TestRedialDialerInBackoffEntersDialingWithStaleFailure(t *testing.T) {
+	h := refusingHarness(t)
+	var block atomic.Bool
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseLoop := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(releaseLoop)
+	SetTestKnobs(h.l, TestKnobs{
+		Offset:    zeroOffset,
+		LocalNets: emptyLocalNets,
+		BeforeDialLoop: func() {
+			if block.Load() {
+				<-release
+			}
+		},
+	})
+	h.settings.SetReconnect(time.Second, 10*time.Second)
+	h.settings.SetRedialFor(30 * time.Second)
+	fp := linktest.NewIdentity(t).Fingerprint
+	h.peers.Add(fp, pairing.RoleDialer, "peer", unreachableAddr)
+	h.start()
+	h.waitDialCount(t, 1)
+	h.waitState(t, fp, "backoff after the startup round", func(st LinkState) bool {
+		return st.Phase == PhaseBackoff && st.LastFailure == FailUnreachable
+	})
+
+	h.l.mu.Lock()
+	rec := h.l.records[fp]
+	rec.lastFailure = FailVersionIncompatible
+	h.l.mu.Unlock()
+	block.Store(true)
+
+	now := h.clock.Now()
+	if err := h.l.Redial(fp); err != nil {
+		t.Fatalf("Redial(backoff) = %v, want nil", err)
+	}
+	st := h.state(fp)
+	if st.Phase != PhaseDialing {
+		t.Fatalf("phase before Redial returned = %v, want dialing", st.Phase)
+	}
+	if !st.NextDial.IsZero() {
+		t.Fatalf("NextDial before Redial returned = %v, want zero", st.NextDial)
+	}
+	if st.LastFailure != FailVersionIncompatible {
+		t.Fatalf("LastFailure = %v, want the stale version failure", st.LastFailure)
+	}
+	if !st.RedialUntil.Equal(now.Add(30 * time.Second)) {
+		t.Fatalf("RedialUntil = %v, want %v", st.RedialUntil, now.Add(30*time.Second))
+	}
+	releaseLoop()
+}
+
 // TestRedialDialerInStartupBackoffDialsAllCandidatesAtOnce checks that Redial
 // while a dialer's startup window is in backoff cancels the wait, dials every
 // candidate without the startup test at once, and ends its window redial_for
@@ -803,10 +859,71 @@ func TestRedialWhileAcceptorRoundInFlightIgnoresPhaseBackoff(t *testing.T) {
 	acceptorBackoffAt(t, h, fp, callTime.Add(30*time.Second))
 }
 
+// TestRestoreInboundHandshakeDuringRoundKeepsDialingFromPreCallPhase checks
+// that an inbound restore during a round keeps dialing when the phase
+// remembered before the call was stopped, rejected or waiting.
+func TestRestoreInboundHandshakeDuringRoundKeepsDialingFromPreCallPhase(t *testing.T) {
+	cases := []struct {
+		name string
+		prev Phase
+	}{
+		{"stopped", PhaseStopped},
+		{"rejected", PhaseRejected},
+		{"waiting", PhaseWaiting},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newDialHarness(t)
+			SetTestKnobs(h.l, TestKnobs{Offset: zeroOffset, LocalNets: emptyLocalNets})
+			h.settings.SetDialTimeout(30 * time.Second)
+			entered := make(chan string, 4)
+			release := make(chan struct{})
+			h.l.dialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+				select {
+				case entered <- address:
+				default:
+				}
+				if address == unreachableAddr {
+					select {
+					case <-release:
+					case <-ctx.Done():
+					}
+				}
+				return nil, &net.OpError{Op: "dial", Net: network, Err: errors.New("connection refused")}
+			}
+			fp := linktest.NewIdentity(t).Fingerprint
+			h.peers.Add(fp, pairing.RoleDialer, "peer", unreachableAddr)
+			h.start()
+			select {
+			case address := <-entered:
+				if address != unreachableAddr {
+					t.Fatalf("first attempt dialed %q, want %q", address, unreachableAddr)
+				}
+			case <-time.After(eventTimeout):
+				t.Fatal("the startup round did not start its attempt")
+			}
+			restoreInboundPhaseDuringRound(t, h.l, fp, tc.prev)
+			close(release)
+			h.waitState(t, fp, "backoff after the released attempt", func(st LinkState) bool {
+				return st.Phase == PhaseBackoff
+			})
+		})
+	}
+}
+
 // restorePhaseBackoffDuringRound drives the inbound answer mark and restore on
 // rec while its dial round is in flight, as when the mark remembered backoff
-// and the restore runs during the round's handshaking phase.
+// and the restore runs during the round's handshaking phase. A round in
+// progress keeps dialing, never backoff, after the restore.
 func restorePhaseBackoffDuringRound(t *testing.T, l *Link, fp Fingerprint) {
+	t.Helper()
+	restoreInboundPhaseDuringRound(t, l, fp, PhaseBackoff)
+}
+
+// restoreInboundPhaseDuringRound marks rec in handshaking with prev remembered
+// as the pre-call phase while its dial round is in flight, restores the mark,
+// and asserts the record is still dialing in its round.
+func restoreInboundPhaseDuringRound(t *testing.T, l *Link, fp Fingerprint, prev Phase) {
 	t.Helper()
 	l.mu.Lock()
 	rec := l.records[fp]
@@ -814,18 +931,21 @@ func restorePhaseBackoffDuringRound(t *testing.T, l *Link, fp Fingerprint) {
 		l.mu.Unlock()
 		t.Fatalf("record for %s is not in a round: %+v", fp, rec)
 	}
-	rec.phase = PhaseBackoff
+	rec.phase = prev
 	l.mu.Unlock()
 	duplicate, mark := l.checkInboundOneLink(fp, false)
 	if duplicate || !mark.set {
 		t.Fatalf("checkInboundOneLink = duplicate %v, mark set %v; want false, true", duplicate, mark.set)
 	}
+	if mark.prev != prev {
+		t.Fatalf("mark remembered phase %v, want %v", mark.prev, prev)
+	}
 	l.restoreInboundHandshake(fp, mark)
 	l.mu.Lock()
 	phase, inProgress := rec.phase, rec.roundInProgress
 	l.mu.Unlock()
-	if phase != PhaseBackoff || !inProgress {
-		t.Fatalf("after inbound restore = phase %v, roundInProgress %v; want backoff, true", phase, inProgress)
+	if phase != PhaseDialing || !inProgress {
+		t.Fatalf("after inbound restore from %v = phase %v, roundInProgress %v; want dialing, true", prev, phase, inProgress)
 	}
 }
 

@@ -89,9 +89,8 @@ func (l *Link) Redial(peer Fingerprint) error {
 				rec.cancelLoop = nil
 			}
 			l.beginWindowLocked(rec, now, windowRedial, cfg)
-			if rec.phase != PhaseDialing && rec.phase != PhaseHandshaking && rec.phase != PhaseBackoff {
-				rec.phase = PhaseDialing
-			}
+			rec.phase = PhaseDialing
+			rec.nextDial = time.Time{}
 			l.mu.Unlock()
 			return nil
 		case pairing.RoleAcceptor:
