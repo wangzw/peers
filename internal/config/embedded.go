@@ -68,12 +68,13 @@ func embeddedPaths(persistDir string) (PathSet, error) {
 	if !filepath.IsAbs(persistDir) {
 		return PathSet{}, fmt.Errorf("%w: --persist-dir: must be an absolute path", ErrInvalidValue)
 	}
+	stateDir := filepath.Join(persistDir, "state")
 	return PathSet{
 		DataDir:    persistDir,
-		StateDir:   filepath.Join(persistDir, "state"),
+		StateDir:   stateDir,
 		ConfigFile: filepath.Join(persistDir, "config.yaml"),
 		RelaysFile: filepath.Join(persistDir, "relays.yaml"),
-		AuditLog:   filepath.Join(persistDir, "audit.log"),
+		AuditLog:   filepath.Join(stateDir, "audit.log"),
 	}, nil
 }
 

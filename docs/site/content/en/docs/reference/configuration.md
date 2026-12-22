@@ -6,7 +6,7 @@ description: "The peers Broker reads the configuration file of its deployment le
 
 A Broker reads the configuration file of its deployment level: `~/.peers/config.yaml` for a user Broker and `/etc/peers/config.yaml` for a system Broker. A Broker runs normally without a file, and every key is optional: an absent key takes its default. See [The generated file](#the-generated-file) below for how `peers-broker install` creates it. The Broker watches the file, so a valid change takes effect while it runs, whether the change is written by hand, by `set_config` or by `peers-broker config set`. The two keepalive keys and `broker.session_scan_interval` are the exceptions: the keepalive keys are read when a listener or a link is created, so a change applies only to listeners or links established afterwards, and `broker.session_scan_interval` is read when a registration completes, so a change applies only to registrations completed after the change.
 
-A user Broker's configuration directory `~/.peers` must have mode 0700, so that group and other have no access. The Broker creates it so when it does not exist, and `peers-broker install` writes the file with mode 0600 inside it. A Broker started in the foreground with a directory that group or other can access stops with `cannot use <path>: must not be accessible by group or other`; a service started with `--allow-degraded` enters the diagnostics-only degraded run instead. `chmod 700 ~/.peers` repairs such a directory. The system Broker's file and directory follow [Files and paths]({{< relref "/docs/reference/files" >}}).
+A user Broker keeps its configuration directory `~/.peers` and its state directory `~/.peers/state` at mode 0700, and the files it keeps in them at mode 0600, so that group and other have no access. The Broker creates each directory with that mode when it is missing, and `peers-broker install` writes the configuration file with mode 0600 inside it. At start the Broker tightens `~/.peers`, `~/.peers/state` and the files it keeps there to `0700` and `0600` when they belong to the running account and grant the group or others any permission, writing one warning per path it changes, instead of refusing them. A directory or file that is a symbolic link, is of the wrong type or belongs to another account is still refused, and the Broker does not start with it. The system Broker's file and directory follow [Files and paths]({{< relref "/docs/reference/files" >}}).
 
 ## The generated file
 
@@ -152,7 +152,7 @@ An embedded Broker, the Broker inside a `peers mcp --embedded-broker` process (s
 - `pairing.static_key` accepts 16 to 128 characters; an empty value means no static key.
 - `update.check_interval` must be at least `1h`.
 
-A value that fails a check is rejected, and the configuration remains as it was. At startup, a file that cannot be read or parsed, or a value that fails a check, stops the Broker, in the foreground and as a service alike. Only an unavailable data directory or audit log leads to the diagnostics-only degraded run.
+A value that fails a check is rejected, and the configuration remains as it was. At startup, a file that cannot be read or parsed, or a value that fails a check, stops the Broker, in the foreground and as a service alike. Only an unavailable data directory, its state directory included, or audit log leads to the diagnostics-only degraded run; a state directory that is a symbolic link, is not a directory or belongs to another account counts as unavailable.
 
 ## File format and limits
 

@@ -178,7 +178,7 @@ pairing:
 		StateDir:   filepath.Join(p, "state"),
 		ConfigFile: filepath.Join(p, "config.yaml"),
 		RelaysFile: filepath.Join(p, "relays.yaml"),
-		AuditLog:   filepath.Join(p, "audit.log"),
+		AuditLog:   filepath.Join(p, "state", "audit.log"),
 	}
 	if got := Paths(); got != want {
 		t.Errorf("Paths() = %+v, want %+v", got, want)
@@ -900,11 +900,11 @@ func TestLoadEmbeddedAdoptsAuditKeys(t *testing.T) {
 		})
 	}
 
-	if _, err := os.Stat(filepath.Join(p, "audit.log.1")); err != nil {
-		t.Fatalf("the adopted keys did not rotate P/audit.log: %v", err)
+	if _, err := os.Stat(filepath.Join(p, "state", "audit.log.1")); err != nil {
+		t.Fatalf("the adopted keys did not rotate P/state/audit.log: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(p, "audit.log.2")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("keep 1 left audit.log.2 in the persistence directory")
+	if _, err := os.Stat(filepath.Join(p, "state", "audit.log.2")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("keep 1 left audit.log.2 in the persistence directory's state directory")
 	}
 }
 

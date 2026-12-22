@@ -45,7 +45,7 @@ func TestResolvePaths(t *testing.T) {
 				RelaysFile: filepath.Join(base, ".peers", "relays.yaml"),
 				DataDir:    filepath.Join(base, ".peers"),
 				StateDir:   filepath.Join(base, ".peers", "state"),
-				AuditLog:   filepath.Join(base, ".peers", "audit.log"),
+				AuditLog:   filepath.Join(base, ".peers", "state", "audit.log"),
 			},
 		},
 		{
@@ -774,9 +774,11 @@ func TestEnsureDirDoesNotFollowASwappedSymlink(t *testing.T) {
 // the mode it had.
 func TestPrepareDataDirsModesUnderUmask(t *testing.T) {
 	systemPaths := func(base string) PathSet {
+		dataDir := filepath.Join(base, "var", "lib", "peers")
 		return PathSet{
 			ConfigFile: filepath.Join(base, "etc", "peers", "config.yaml"),
-			DataDir:    filepath.Join(base, "var", "lib", "peers"),
+			DataDir:    dataDir,
+			StateDir:   filepath.Join(dataDir, "state"),
 			AuditLog:   filepath.Join(base, "var", "log", "peers", "audit.log"),
 		}
 	}
@@ -797,6 +799,7 @@ func TestPrepareDataDirsModesUnderUmask(t *testing.T) {
 				}
 				assertDirMode(t, filepath.Dir(paths.ConfigFile), 0o755)
 				assertDirMode(t, paths.DataDir, 0o700)
+				assertDirMode(t, paths.StateDir, 0o700)
 				assertDirMode(t, filepath.Dir(paths.AuditLog), 0o755)
 			})
 
@@ -809,6 +812,7 @@ func TestPrepareDataDirsModesUnderUmask(t *testing.T) {
 					t.Fatalf("prepareDataDirs: %v", err)
 				}
 				assertDirMode(t, dataDir, 0o700)
+				assertDirMode(t, filepath.Join(dataDir, "state"), 0o700)
 			})
 		})
 	}
@@ -827,6 +831,7 @@ func TestPrepareDataDirsModesUnderUmask(t *testing.T) {
 		}
 		assertDirMode(t, filepath.Dir(paths.ConfigFile), 0o750)
 		assertDirMode(t, paths.DataDir, 0o700)
+		assertDirMode(t, paths.StateDir, 0o700)
 		assertDirMode(t, filepath.Dir(paths.AuditLog), 0o755)
 	})
 }
@@ -841,9 +846,11 @@ func TestPrepareDataDirsSystemPaths(t *testing.T) {
 	euid := func() int { return 0 }
 
 	systemPaths := func(base string) PathSet {
+		dataDir := filepath.Join(base, "var", "lib", "peers")
 		return PathSet{
 			ConfigFile: filepath.Join(base, "etc", "peers", "config.yaml"),
-			DataDir:    filepath.Join(base, "var", "lib", "peers"),
+			DataDir:    dataDir,
+			StateDir:   filepath.Join(dataDir, "state"),
 			AuditLog:   filepath.Join(base, "var", "log", "peers", "audit.log"),
 		}
 	}
@@ -858,6 +865,7 @@ func TestPrepareDataDirsSystemPaths(t *testing.T) {
 		}
 		assertDirMode(t, filepath.Dir(paths.ConfigFile), 0o755)
 		assertDirMode(t, paths.DataDir, 0o700)
+		assertDirMode(t, paths.StateDir, 0o700)
 		assertDirMode(t, filepath.Dir(paths.AuditLog), 0o755)
 	})
 
@@ -881,22 +889,26 @@ func TestPrepareDataDirsSystemPaths(t *testing.T) {
 		}
 	})
 
-	t.Run("stops when the data directory is accessible by group", func(t *testing.T) {
+	t.Run("tightens a data directory accessible by group", func(t *testing.T) {
 		base := t.TempDir()
 		paths := systemPaths(base)
 		mkdir(t, paths.DataDir, 0o755)
-		c := &core{mode: ModeSystem, euid: euid}
+		rec := &recordHandler{}
+		c := &core{mode: ModeSystem, euid: euid, logger: slog.New(rec)}
 
-		err := c.prepareDataDirs(paths)
-		if err == nil {
-			t.Fatal("prepareDataDirs accepted a data directory accessible by group")
+		if err := c.prepareDataDirs(paths); err != nil {
+			t.Fatalf("prepareDataDirs: %v", err)
 		}
-		if !strings.Contains(err.Error(), "group or other") {
-			t.Fatalf("error = %v, want it to name the group or other access", err)
+		assertDirMode(t, paths.DataDir, 0o700)
+		assertDirMode(t, paths.StateDir, 0o700)
+		assertDirMode(t, filepath.Dir(paths.AuditLog), 0o755)
+		repairs := ownedModeRepairedRecords(rec.snapshot())
+		if len(repairs) != 1 {
+			t.Fatalf("mode_repaired records = %d, want 1 for the data directory", len(repairs))
 		}
-		assertDirMode(t, filepath.Dir(paths.ConfigFile), 0o755)
-		if _, statErr := os.Lstat(filepath.Dir(paths.AuditLog)); statErr == nil {
-			t.Error("the audit directory was created after the data directory failed")
+		attrs := ownedRecordAttrs(repairs[0])
+		if attrs["path"] != paths.DataDir || attrs["old_mode"] != "0755" || attrs["new_mode"] != "0700" {
+			t.Errorf("mode_repaired attrs = %v, want the data directory tightened from 0755 to 0700", attrs)
 		}
 	})
 
@@ -1425,7 +1437,7 @@ func TestREQBrokerConfig022_PathRulesBothModes(t *testing.T) {
 		RelaysFile: filepath.Join(userData, "relays.yaml"),
 		DataDir:    userData,
 		StateDir:   filepath.Join(userData, "state"),
-		AuditLog:   filepath.Join(userData, "audit.log"),
+		AuditLog:   filepath.Join(userData, "state", "audit.log"),
 	}
 	if user != wantUser {
 		t.Errorf("user paths = %+v, want %+v", user, wantUser)
