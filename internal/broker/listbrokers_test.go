@@ -259,23 +259,28 @@ func TestListBrokersLinkPaths(t *testing.T) {
 }
 
 // TestListBrokersRefusedAddressListDetail checks that a peer whose advertised
-// address list was refused carries the refused-list text in status_detail.
+// address list was refused carries the refused-list text in status_detail,
+// whichever this side's role.
 func TestListBrokersRefusedAddressListDetail(t *testing.T) {
-	p := &fakePairing{peers: []pairing.Peer{
-		{Fingerprint: fp(2), Alias: "hostB", Role: pairing.RoleDialer, AddressListRefused: true},
-	}}
-	tb := newTestBroker(t, withPeers(p, &fakePeerLinks{}))
-
-	resp, err := tb.client.ListBrokers(context.Background(), &localpb.ListBrokersRequest{})
-	if err != nil {
-		t.Fatalf("ListBrokers: %v", err)
-	}
-	if len(resp.GetBrokers()) != 1 {
-		t.Fatalf("brokers = %v, want the one peer", resp.GetBrokers())
-	}
 	want := "the peer's advertised address list exceeded the limit (more than 8 direct or more than 4 relay items) and was not adopted"
-	if got := resp.GetBrokers()[0].GetStatusDetail(); got != want {
-		t.Fatalf("status_detail = %q, want %q", got, want)
+	for _, role := range []pairing.Role{pairing.RoleDialer, pairing.RoleAcceptor} {
+		t.Run(role.String(), func(t *testing.T) {
+			p := &fakePairing{peers: []pairing.Peer{
+				{Fingerprint: fp(2), Alias: "hostB", Role: role, AddressListRefused: true},
+			}}
+			tb := newTestBroker(t, withPeers(p, &fakePeerLinks{}))
+
+			resp, err := tb.client.ListBrokers(context.Background(), &localpb.ListBrokersRequest{})
+			if err != nil {
+				t.Fatalf("ListBrokers: %v", err)
+			}
+			if len(resp.GetBrokers()) != 1 {
+				t.Fatalf("brokers = %v, want the one peer", resp.GetBrokers())
+			}
+			if got := resp.GetBrokers()[0].GetStatusDetail(); got != want {
+				t.Fatalf("status_detail = %q, want %q", got, want)
+			}
+		})
 	}
 }
 

@@ -1361,9 +1361,9 @@ func TestPeerStatusDetailQuotaReasonWithTimeUnchanged(t *testing.T) {
 }
 
 // TestPeerInfoFallbackLists checks the advertised address list fallback when
-// the directory does not list the peer: a dialer's observed peer list when it
-// holds one, otherwise its recorded list; an acceptor's recorded list; and none
-// for an acceptor accepted at pairing.
+// the directory does not list the peer: the observed peer list when this side
+// holds one, whichever its role, otherwise the recorded list; the card and
+// pairing sources are excluded; and none without either list.
 func TestPeerInfoFallbackLists(t *testing.T) {
 	t.Run("dialer observed peer list wins", func(t *testing.T) {
 		p := pairing.Peer{
@@ -1424,7 +1424,57 @@ func TestPeerInfoFallbackLists(t *testing.T) {
 		}
 	})
 
-	t.Run("acceptor accepted at pairing has none", func(t *testing.T) {
+	t.Run("acceptor observed peer list wins over card and recorded", func(t *testing.T) {
+		p := pairing.Peer{
+			Fingerprint: fp(24),
+			Alias:       "hostX",
+			Role:        pairing.RoleAcceptor,
+			Candidates: []pairing.Candidate{
+				{Source: pairing.SourcePeer, Addr: "203.0.113.6:17443"},
+				{Source: pairing.SourcePeer, Addr: strings.ToUpper(testRelayAddr)},
+				{Source: pairing.SourceCard, Addr: "198.51.100.6:17443"},
+				{Source: pairing.SourceRecorded, Addr: "198.51.100.7:17443"},
+			},
+			Recorded: []string{"198.51.100.7:17443"},
+		}
+		got := peerBrokerInfo(p, PeerLinkStatus{Phase: LinkWaiting}, nil, nil, Reachability{}, false, time.Time{})
+		want := []*localpb.AdvertisedAddress{
+			{Kind: config.AdvertisedKindDirect, Addr: "203.0.113.6:17443"},
+			{Kind: config.AdvertisedKindRelay, Addr: testRelayAddr},
+		}
+		if !proto.Equal(&localpb.BrokerInfo{AdvertisedAddresses: got.AdvertisedAddresses},
+			&localpb.BrokerInfo{AdvertisedAddresses: want}) {
+			t.Fatalf("advertised addresses = %v, want %v", got.AdvertisedAddresses, want)
+		}
+	})
+
+	t.Run("recorded list for both roles when no peer list", func(t *testing.T) {
+		for _, role := range []pairing.Role{pairing.RoleDialer, pairing.RoleAcceptor} {
+			t.Run(role.String(), func(t *testing.T) {
+				p := pairing.Peer{
+					Fingerprint: fp(25),
+					Alias:       "hostY",
+					Role:        role,
+					Candidates: []pairing.Candidate{
+						{Source: pairing.SourceCard, Addr: "198.51.100.6:17443"},
+						{Source: pairing.SourcePairing, Addr: "198.0.0.1:17443"},
+					},
+					Recorded: []string{"198.51.100.11:17443", strings.ToUpper(testRelayAddr)},
+				}
+				got := peerBrokerInfo(p, PeerLinkStatus{Phase: LinkWaiting}, nil, nil, Reachability{}, false, time.Time{})
+				want := []*localpb.AdvertisedAddress{
+					{Kind: config.AdvertisedKindDirect, Addr: "198.51.100.11:17443"},
+					{Kind: config.AdvertisedKindRelay, Addr: testRelayAddr},
+				}
+				if !proto.Equal(&localpb.BrokerInfo{AdvertisedAddresses: got.AdvertisedAddresses},
+					&localpb.BrokerInfo{AdvertisedAddresses: want}) {
+					t.Fatalf("advertised addresses = %v, want %v", got.AdvertisedAddresses, want)
+				}
+			})
+		}
+	})
+
+	t.Run("acceptor without address lists has none", func(t *testing.T) {
 		p := pairing.Peer{
 			Fingerprint: fp(23),
 			Alias:       "hostW",

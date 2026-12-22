@@ -235,9 +235,9 @@ func TestPublicChangedRetiresTopicsLeftMeanwhile(t *testing.T) {
 	}
 }
 
-// TestRelayCardOnlyDialerPeers checks that only a dialer peer's card addresses
-// are recorded.
-func TestRelayCardOnlyDialerPeers(t *testing.T) {
+// TestRelayCardForEveryPeer checks that a dialer's and an acceptor's card
+// addresses are recorded and a non-peer's are not.
+func TestRelayCardForEveryPeer(t *testing.T) {
 	dialer := relayTestFP(1)
 	acceptor := relayTestFP(2)
 	unknown := relayTestFP(3)
@@ -249,18 +249,19 @@ func TestRelayCardOnlyDialerPeers(t *testing.T) {
 		{Kind: config.AdvertisedKindDirect, Addr: "10.0.0.1:17443"},
 		{Kind: config.AdvertisedKindDirect, Addr: "10.0.0.2:17443"},
 	}
+	acceptorAddrs := []config.AdvertisedAddr{{Kind: config.AdvertisedKindDirect, Addr: "10.0.0.3:17443"}}
 
 	relayCard(p, dialer, addrs)
-	relayCard(p, acceptor, []config.AdvertisedAddr{{Kind: config.AdvertisedKindDirect, Addr: "10.0.0.3:17443"}})
+	relayCard(p, acceptor, acceptorAddrs)
 	relayCard(p, unknown, []config.AdvertisedAddr{{Kind: config.AdvertisedKindDirect, Addr: "10.0.0.4:17443"}})
 
-	if len(p.updates) != 1 {
-		t.Fatalf("updates = %v, want exactly the dialer peer's card", p.updates)
+	if len(p.updates) != 2 {
+		t.Fatalf("updates = %v, want the dialer's and the acceptor's cards", p.updates)
 	}
-	if p.updates[0].FP != dialer {
-		t.Errorf("updated fingerprint = %v, want the dialer %v", p.updates[0].FP, dialer)
+	if p.updates[0].FP != dialer || !slices.Equal(p.updates[0].Addrs, addrs) {
+		t.Errorf("first update = %v, want dialer %v with %v", p.updates[0], dialer, addrs)
 	}
-	if !slices.Equal(p.updates[0].Addrs, addrs) {
-		t.Errorf("updated addresses = %v, want %v", p.updates[0].Addrs, addrs)
+	if p.updates[1].FP != acceptor || !slices.Equal(p.updates[1].Addrs, acceptorAddrs) {
+		t.Errorf("second update = %v, want acceptor %v with %v", p.updates[1], acceptor, acceptorAddrs)
 	}
 }

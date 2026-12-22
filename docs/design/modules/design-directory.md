@@ -330,6 +330,7 @@ The directory is protected by one read-write lock. The checks and writes of issu
 | Sweeping the directory's stale atomic-write temporary files | Implemented | `internal/directory/persist.go` (`RemoveStaleTemps`) |
 | Startup check | Implemented | `internal/directory/publish.go` (`startupCheck`), `internal/directory/start.go` (`Start`) |
 | Computing the status of a known Broker | Implemented | `internal/directory/views.go` (`Brokers`, `viewStatus`), `internal/directory/usable.go` (`UsableAddress`) |
+| KnownBroker advertised address list for peers of either role and card holders | Implemented | `internal/directory/views.go` (`Brokers`, `viewPeerAddresses`) |
 | Relay items in cards and their usability by relay API key | Implemented | `internal/directory/record.go` (`knownAddrs`), `internal/directory/views.go` (`Brokers`, `viewPeerAddresses`, `CardsByAddress`), `internal/directory/publish.go` (`issueCardLocked`, `cardAddrsWithinCaps`), `internal/directory/usable.go` (`UsableAddress`, `RecognizeRelay`) |
 | Invalid cards over the direct cap and their audit | Implemented | `internal/directory/record.go` (`parseRecord`, `countDirectAddrs`), `internal/directory/reconcile.go` (`acceptBatch`, `auditInvalidCards`) |
 | Invalid cards over the relay cap | Implemented | `internal/directory/record.go` (`parseRecord`, `countRelayAddrs`), `internal/directory/errors.go` (`cardOverCapError`), `internal/directory/publish.go` (`issueCardLocked`, `cardAddrsWithinCaps`) |

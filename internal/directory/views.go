@@ -272,10 +272,9 @@ func directFirst(addrs []config.AdvertisedAddr) []config.AdvertisedAddr {
 }
 
 // viewPeerAddresses builds a peer's address list: the observed peer candidates
-// first when this side is the dialer, then the live card's items;
-// every direct item comes before every relay item. Direct items are
-// deduplicated by address and relay items by canonical relay address; an
-// acceptor side takes only the card's items.
+// first, whichever this side's role, then the live card's items; every direct
+// item comes before every relay item. Direct items are deduplicated by address
+// and relay items by canonical relay address.
 func viewPeerAddresses(p pairing.Peer, card viewCardRecord, hasCard bool) []config.AdvertisedAddr {
 	direct := make([]config.AdvertisedAddr, 0, len(p.Candidates))
 	var relay []config.AdvertisedAddr
@@ -307,17 +306,15 @@ func viewPeerAddresses(p pairing.Peer, card viewCardRecord, hasCard bool) []conf
 		}
 	}
 
-	if p.Role == pairing.RoleDialer {
-		for _, c := range p.Candidates {
-			if c.Source != pairing.SourcePeer {
-				continue
-			}
-			if canonical, _, ok := recognizeRelay(c.Addr); ok {
-				addRelay(canonical)
-				continue
-			}
-			addDirect(c.Addr)
+	for _, c := range p.Candidates {
+		if c.Source != pairing.SourcePeer {
+			continue
 		}
+		if canonical, _, ok := recognizeRelay(c.Addr); ok {
+			addRelay(canonical)
+			continue
+		}
+		addDirect(c.Addr)
 	}
 	if hasCard {
 		for _, a := range card.addresses {

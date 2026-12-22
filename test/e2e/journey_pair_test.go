@@ -171,8 +171,10 @@ func TestJourneyPairBrokers(t *testing.T) {
 		if peerOfAlice.LocalRole != "acceptor" {
 			return false, "alice's role is " + peerOfAlice.LocalRole
 		}
+		// Alice holds the list Bob told at pairing and in Hello; behind NAT,
+		// Bob advertises no address, so the list is empty.
 		if len(peerOfAlice.Addresses) != 0 {
-			return false, fmt.Sprintf("alice sees advertised addresses %v for hostB, want none", peerOfAlice.Addresses)
+			return false, fmt.Sprintf("alice sees advertised addresses %v for the NAT dialer hostB, want none", peerOfAlice.Addresses)
 		}
 		return true, ""
 	})

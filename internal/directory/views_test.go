@@ -149,8 +149,9 @@ func TestBrokersListsPeersAndCardHolders(t *testing.T) {
 	if !eEntry.IsPeer || eEntry.Role != pairing.RoleAcceptor {
 		t.Errorf("acceptor peer = peer:%v role:%v, want an acceptor peer", eEntry.IsPeer, eEntry.Role)
 	}
-	if eEntry.Addresses == nil || len(eEntry.Addresses) != 0 {
-		t.Errorf("acceptor peer addresses = %v, want a non-nil empty slice", eEntry.Addresses)
+	wantE := []config.AdvertisedAddr{{Kind: "direct", Addr: "203.0.113.6:17443"}}
+	if !reflect.DeepEqual(eEntry.Addresses, wantE) {
+		t.Errorf("acceptor peer addresses = %v, want the peer-told one %v", eEntry.Addresses, wantE)
 	}
 
 	xEntry := viewFind(t, got, fpX)
@@ -184,6 +185,17 @@ func TestBrokersListsPeersAndCardHolders(t *testing.T) {
 	}
 	if !reflect.DeepEqual(dEntry.Addresses, wantD) {
 		t.Errorf("dialer peer addresses with a repeated card address = %v, want %v", dEntry.Addresses, wantD)
+	}
+
+	viewCard(t, d, 3, "beta", 1, now.Add(recordTTL),
+		advAddr("direct", "203.0.113.6:17443"), advAddr("direct", "198.51.100.15:17443"))
+	eEntry = viewFind(t, d.Brokers(), fpE)
+	wantE = []config.AdvertisedAddr{
+		{Kind: "direct", Addr: "203.0.113.6:17443"},
+		{Kind: "direct", Addr: "198.51.100.15:17443"},
+	}
+	if !reflect.DeepEqual(eEntry.Addresses, wantE) {
+		t.Errorf("acceptor peer addresses with a valid card = %v, want %v", eEntry.Addresses, wantE)
 	}
 }
 

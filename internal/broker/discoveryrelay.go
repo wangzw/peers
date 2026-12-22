@@ -72,7 +72,8 @@ func logSetPublicFailure(log *slog.Logger, public bool, err error) {
 }
 
 func relayCard(p cardPairing, fp pairing.Fingerprint, addrs []config.AdvertisedAddr) {
-	if p.Role(fp) != pairing.RoleDialer {
+	role := p.Role(fp)
+	if role != pairing.RoleDialer && role != pairing.RoleAcceptor {
 		return
 	}
 	p.UpdateCardAddresses(fp, addrs)

@@ -193,8 +193,10 @@ func TestLinks(t *testing.T) {
 		if peerB.GetRole() != localpb.PeerRole_PEER_ROLE_ACCEPTOR {
 			t.Fatalf("A's role is %s, want ACCEPTOR", peerB.GetRole())
 		}
-		if len(peerB.GetAdvertisedAddresses()) != 0 {
-			t.Fatalf("A invents addresses for the dialer: %v", lkAddressStrings(peerB.GetAdvertisedAddresses()))
+		// A now holds the list B told at pairing and in Hello; behind NAT, B
+		// advertises no address, so the list is empty.
+		if bAddrs := peerB.GetAdvertisedAddresses(); len(bAddrs) != 0 {
+			t.Fatalf("A sees the NAT dialer's addresses as %v, want none", lkAddressStrings(bAddrs))
 		}
 	})
 
@@ -205,7 +207,7 @@ func TestLinks(t *testing.T) {
 				return false, fmt.Sprintf("B sees A as %s, want CONNECTABLE", got)
 			}
 			if got := lkStatus(t, aNode, "hostB.peer"); got != localpb.BrokerStatus_BROKER_STATUS_NOT_DIRECTLY_REACHABLE {
-				return false, fmt.Sprintf("A sees B as %s, want NOT_DIRECTLY_REACHABLE", got)
+				return false, fmt.Sprintf("A sees B as %s, want NOT_DIRECTLY_REACHABLE while NAT hides B's addresses", got)
 			}
 			return true, ""
 		})
