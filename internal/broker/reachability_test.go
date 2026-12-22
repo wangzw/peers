@@ -1245,7 +1245,7 @@ func TestReachabilityNotHeldReasonAndSendText(t *testing.T) {
 	link.Report(cardPeer.Fingerprint, PeerFailureReport{Failure: FailureNotAPeer})
 	link.Report(pairedPeer.Fingerprint, PeerFailureReport{Failure: FailureNotAPeer})
 
-	cardWant := notHeldDetail("hostB")
+	cardWant := notHeldDetail(cardPeer, nil)
 	requireReach(t, tr, cardPeer.Fingerprint, Reachability{
 		State:   ReachUnreachable,
 		Since:   since,
@@ -1297,7 +1297,7 @@ func TestReachabilityPairingCommittedNotHeldReason(t *testing.T) {
 	requireReach(t, tr, cardPeer.Fingerprint, Reachability{
 		State:  ReachReconnecting,
 		Since:  since,
-		Reason: notHeldDetail("hostB"),
+		Reason: notHeldDetail(cardPeer, []pairing.Peer{cardPeer, pairedPeer}),
 	})
 	requireReach(t, tr, pairedPeer.Fingerprint, Reachability{
 		State:  ReachReconnecting,
@@ -1322,7 +1322,7 @@ func TestReachabilityNotHeldReasonFromDownAndStartup(t *testing.T) {
 	requireReach(t, tr, cardPeer.Fingerprint, Reachability{
 		State:   ReachReconnecting,
 		Since:   since,
-		Reason:  notHeldDetail("hostB"),
+		Reason:  notHeldDetail(cardPeer, nil),
 		Refused: false,
 	})
 }

@@ -3,12 +3,16 @@ package broker
 import (
 	"context"
 	"errors"
+	"io"
+	"log/slog"
+	"net"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/wangzw/peers/internal/link"
 	"github.com/wangzw/peers/internal/pairing"
+	"github.com/wangzw/peers/internal/testkit/linktest"
 )
 
 // TestMapLinkPhase checks the mapping from every link phase, including an
@@ -334,4 +338,98 @@ func TestPeerLinkAdapterForwardsTrack(t *testing.T) {
 	if !slices.Equal(rec.tracked, []pairing.Fingerprint{peer}) {
 		t.Fatalf("link Track got %v, want [%v]", rec.tracked, peer)
 	}
+}
+
+// TestPeerLinkAdapterRedialMapsErrors checks that the adapter forwards the peer
+// to link.Redial and maps link's errors to the broker's RedialStart values.
+func TestPeerLinkAdapterRedialMapsErrors(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want RedialStart
+	}{
+		{"nil", nil, RedialStarted},
+		{"established", link.ErrEstablished, RedialEstablished},
+		{"no candidates", link.ErrNoCandidates, RedialNoCandidates},
+		{"no record", link.ErrNoRecord, RedialNoRecord},
+		{"other error", errors.New("link closed"), RedialNoRecord},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := &peerLinkRecorder{redialErr: tc.err}
+			a := peerLinkAdapter{l: rec}
+			peer := fp(8)
+			if got := a.Redial(peer); got != tc.want {
+				t.Fatalf("Redial = %v, want %v", got, tc.want)
+			}
+			if !slices.Equal(rec.redialPeer, []pairing.Fingerprint{peer}) {
+				t.Fatalf("link Redial got %v, want [%v]", rec.redialPeer, peer)
+			}
+		})
+	}
+}
+
+// TestPeerLinkAdapterRedialRealLink checks the adapter's mapping against a real
+// link.Link for no record, no candidates, an established link and a started
+// redial.
+func TestPeerLinkAdapterRedialRealLink(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	peers := linktest.NewFakePeers(t)
+	lk, err := link.New(link.Options{
+		Peers:    peers,
+		Settings: linktest.NewFakeSettings(""),
+		Clock:    link.RealClock(),
+		Logger:   logger,
+	})
+	if err != nil {
+		t.Fatalf("link.New: %v", err)
+	}
+	t.Cleanup(lk.Close)
+	lk.Start()
+	a := peerLinkAdapter{l: lk}
+
+	t.Run("no record", func(t *testing.T) {
+		unknown := linktest.NewIdentity(t).Fingerprint
+		if got := a.Redial(unknown); got != RedialNoRecord {
+			t.Fatalf("Redial(unknown) = %v, want RedialNoRecord", got)
+		}
+	})
+
+	t.Run("no candidates", func(t *testing.T) {
+		peer := linktest.NewIdentity(t).Fingerprint
+		peers.Add(peer, pairing.RoleAcceptor, "dialer")
+		lk.Track(peer)
+		if got := a.Redial(peer); got != RedialNoCandidates {
+			t.Fatalf("Redial(no candidates) = %v, want RedialNoCandidates", got)
+		}
+	})
+
+	t.Run("started", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("Listen: %v", err)
+		}
+		addr := ln.Addr().String()
+		if err := ln.Close(); err != nil {
+			t.Fatalf("Close listener: %v", err)
+		}
+		peer := linktest.NewIdentity(t).Fingerprint
+		peers.Add(peer, pairing.RoleDialer, "peer", addr)
+		lk.Track(peer)
+		if got := a.Redial(peer); got != RedialStarted {
+			t.Fatalf("Redial(started) = %v, want RedialStarted", got)
+		}
+	})
+
+	t.Run("established", func(t *testing.T) {
+		dialer, acceptor, dialerPeers, acceptorPeers := newLinkedPair(t)
+		t.Cleanup(dialer.Close)
+		t.Cleanup(acceptor.Close)
+		if got := (peerLinkAdapter{l: dialer}).Redial(acceptorPeers.Fingerprint()); got != RedialEstablished {
+			t.Fatalf("dialer Redial(established) = %v, want RedialEstablished", got)
+		}
+		if got := (peerLinkAdapter{l: acceptor}).Redial(dialerPeers.Fingerprint()); got != RedialEstablished {
+			t.Fatalf("acceptor Redial(established) = %v, want RedialEstablished", got)
+		}
+	})
 }

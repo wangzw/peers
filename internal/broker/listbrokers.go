@@ -95,7 +95,7 @@ func directoryListBrokers(p PairingOps, cfg ConfigSource, now time.Time) []*loca
 	peers := p.Peers()
 	out := make([]*localpb.BrokerInfo, 0, len(peers))
 	for _, peer := range peers {
-		out = append(out, peerBrokerInfo(peer, PeerLinkStatus{}, nil, usable, Reachability{}, false, now))
+		out = append(out, peerBrokerInfoWithPeers(peer, peers, PeerLinkStatus{}, nil, usable, Reachability{}, false, now))
 	}
 	sortBrokerInfos(out)
 	return out

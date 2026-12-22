@@ -29,6 +29,12 @@ func fingerprintBytes(b byte) []byte {
 	return f[:]
 }
 
+// peerBrokerInfo builds a peer entry without a peer list, for the tests that
+// do not exercise a shared-alias command remedy.
+func peerBrokerInfo(p pairing.Peer, st PeerLinkStatus, dirAddrs []config.AdvertisedAddr, usable func(config.AdvertisedAddr) bool, rec Reachability, reachOK bool, now time.Time, stopped ...stoppedDetail) *localpb.BrokerInfo {
+	return peerBrokerInfoWithPeers(p, nil, st, dirAddrs, usable, rec, reachOK, now, stopped...)
+}
+
 // TestPeerInfoDialerConnected checks a dialer's addresses from the acceptor and
 // the card, its connected status and its role.
 func TestPeerInfoDialerConnected(t *testing.T) {
@@ -1595,7 +1601,7 @@ func TestPeerInfoFallbackRecordedHiddenByObservedCard(t *testing.T) {
 // the unpaired text for a card-added peer rejected as not a peer, joins other
 // detail texts with "; ", and that the reason is not repeated.
 func TestPeerStatusDetailNotHeldForCardPeer(t *testing.T) {
-	notHeld := notHeldDetail("hostB")
+	notHeld := notHeldDetail(pairing.Peer{Alias: "hostB"}, nil)
 	st := PeerLinkStatus{Phase: LinkRejected, Failure: FailureNotAPeer}
 
 	t.Run("not-held text", func(t *testing.T) {
@@ -1673,7 +1679,7 @@ func TestListBrokersNotHeldDetail(t *testing.T) {
 	if card == nil {
 		t.Fatal("ListBrokers returned no entry for the card-added peer")
 	}
-	if got, want := card.GetStatusDetail(), notHeldDetail("hostB"); got != want {
+	if got, want := card.GetStatusDetail(), notHeldDetail(cardPeer, []pairing.Peer{cardPeer, pairedPeer, noAlias}); got != want {
 		t.Errorf("card peer status_detail = %q, want %q", got, want)
 	}
 	if strings.Contains(card.GetStatusDetail(), "unpaired") {
@@ -1696,8 +1702,20 @@ func TestListBrokersNotHeldDetail(t *testing.T) {
 	if alias != FingerprintPrefix(noAlias.Fingerprint) {
 		t.Fatalf("alias = %q, want fingerprint prefix %q", alias, FingerprintPrefix(noAlias.Fingerprint))
 	}
-	if got, want := nameless.GetStatusDetail(), notHeldDetail(alias); got != want {
+	if got, want := nameless.GetStatusDetail(), notHeldDetail(noAlias, []pairing.Peer{cardPeer, pairedPeer, noAlias}); got != want {
 		t.Errorf("aliasless card peer status_detail = %q, want %q", got, want)
+	}
+}
+
+// TestNotHeldDetailSharedAliasUsesPrefix checks that the command remedy names
+// the 12-digit fingerprint prefix when another peer reports the same alias.
+func TestNotHeldDetailSharedAliasUsesPrefix(t *testing.T) {
+	p := pairing.Peer{Fingerprint: fp(9), Alias: "hostB", Role: pairing.RoleDialer, FromCard: true}
+	other := pairing.Peer{Fingerprint: fp(10), Alias: "hostB", Role: pairing.RoleAcceptor}
+	got := notHeldDetail(p, []pairing.Peer{p, other})
+	want := "hostB does not hold this Broker as its peer: it has not added this Broker's card, or it removed it; redialing has stopped; after it adds this Broker's card with --role acceptor, add its card here again or run peers broker connect " + FingerprintPrefix(p.Fingerprint)
+	if got != want {
+		t.Fatalf("notHeldDetail = %q, want %q", got, want)
 	}
 }
 
@@ -1722,7 +1740,7 @@ func TestListBrokersNotHeldJoinsAddressListRefusal(t *testing.T) {
 	if len(resp.GetBrokers()) != 1 {
 		t.Fatalf("brokers = %v, want one", resp.GetBrokers())
 	}
-	want := notHeldDetail("hostE") + "; " + addressListRefusedDetail
+	want := notHeldDetail(peer, []pairing.Peer{peer}) + "; " + addressListRefusedDetail
 	if got := resp.GetBrokers()[0].GetStatusDetail(); got != want {
 		t.Errorf("status_detail = %q, want %q", got, want)
 	}

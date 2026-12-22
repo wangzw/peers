@@ -211,6 +211,23 @@ type fileDataLinks interface {
 	OpenData(ctx context.Context, peer pairing.Fingerprint, offerID string) (link.DataConn, error)
 }
 
+// peerRedialer is the part of link the Redial call uses. peerLinkAdapter
+// implements it; a PeerLinks that does not makes Redial answer unimplemented.
+type peerRedialer interface {
+	// Redial makes link dial fp at once, whichever this side's role.
+	Redial(fp pairing.Fingerprint) RedialStart
+}
+
+// RedialStart is link.Redial's result in the broker's vocabulary.
+type RedialStart uint8
+
+const (
+	RedialStarted      RedialStart = iota // link.Redial returned nil
+	RedialEstablished                     // link.ErrEstablished
+	RedialNoCandidates                    // link.ErrNoCandidates
+	RedialNoRecord                        // link.ErrNoRecord, and any other error
+)
+
 // BrokerCatalog supplies directory knowledge to ListBrokers. nil means no directory.
 type BrokerCatalog interface {
 	// CardAddresses returns the advertised address list the directory holds for

@@ -219,9 +219,10 @@ const unpairedNotAPeerDetail = "the peer no longer recognizes this Broker as its
 
 // notHeldDetail returns the status detail and failure text of a peer added from
 // its card, on which this side is the dialer, that does not hold this Broker as
-// its peer. alias is the peer's alias as ListBrokers gives it.
-func notHeldDetail(alias string) string {
-	return alias + " does not hold this Broker as its peer: it has not added this Broker's card, or it removed it; redialing has stopped; after it adds this Broker's card with --role acceptor, add its card here again"
+// its peer. The text starts with p's display alias and names p in the command
+// remedy as peerNameForCommand renders it from p and the other peers.
+func notHeldDetail(p pairing.Peer, peers []pairing.Peer) string {
+	return displayPeerAlias(p) + " does not hold this Broker as its peer: it has not added this Broker's card, or it removed it; redialing has stopped; after it adds this Broker's card with --role acceptor, add its card here again or run peers broker connect " + peerNameForCommand(p, peers)
 }
 
 // peerStatusTexts returns the detail texts of a peer's link status, in the order
@@ -375,12 +376,13 @@ func peerNameForCommand(p pairing.Peer, peers []pairing.Peer) string {
 	return name
 }
 
-// peerBrokerInfo builds a peer's entry. dirAddrs is the directory's list for
-// the peer, or nil when it does not list the peer; usable is nil without a
-// directory. rec is the peer's reachability record, and reachOK is false when
-// there is none. now is the Broker's clock reading that decides whether a relay
-// dial wait is shown.
-func peerBrokerInfo(p pairing.Peer, st PeerLinkStatus, dirAddrs []config.AdvertisedAddr, usable func(config.AdvertisedAddr) bool, rec Reachability, reachOK bool, now time.Time, stopped ...stoppedDetail) *localpb.BrokerInfo {
+// peerBrokerInfoWithPeers builds a peer's entry. peers is the peer-table list
+// that names the command remedy in a card-added peer's not-held text. dirAddrs
+// is the directory's list for the peer, or nil when it does not list the peer;
+// usable is nil without a directory. rec is the peer's reachability record,
+// and reachOK is false when there is none. now is the Broker's clock reading
+// that decides whether a relay dial wait is shown.
+func peerBrokerInfoWithPeers(p pairing.Peer, peers []pairing.Peer, st PeerLinkStatus, dirAddrs []config.AdvertisedAddr, usable func(config.AdvertisedAddr) bool, rec Reachability, reachOK bool, now time.Time, stopped ...stoppedDetail) *localpb.BrokerInfo {
 	alias := displayPeerAlias(p)
 	var addrs []*localpb.AdvertisedAddress
 	var reachable bool
@@ -400,13 +402,7 @@ func peerBrokerInfo(p pairing.Peer, st PeerLinkStatus, dirAddrs []config.Adverti
 		status = localpb.BrokerStatus_BROKER_STATUS_CONNECTABLE
 	}
 
-	var role localpb.PeerRole
-	switch p.Role {
-	case pairing.RoleDialer:
-		role = localpb.PeerRole_PEER_ROLE_DIALER
-	case pairing.RoleAcceptor:
-		role = localpb.PeerRole_PEER_ROLE_ACCEPTOR
-	}
+	role := peerRoleProto(p.Role)
 
 	fp := make([]byte, len(p.Fingerprint))
 	copy(fp, p.Fingerprint[:])
@@ -424,7 +420,7 @@ func peerBrokerInfo(p pairing.Peer, st PeerLinkStatus, dirAddrs []config.Adverti
 
 	notHeld := ""
 	if p.FromCard {
-		notHeld = notHeldDetail(alias)
+		notHeld = notHeldDetail(p, peers)
 	}
 	info := &localpb.BrokerInfo{
 		Alias:               alias,
@@ -510,7 +506,7 @@ func (v peerView) infos() []*localpb.BrokerInfo {
 			rec, reachOK = v.reach.Reachability(peer.Fingerprint)
 		}
 		stopped := stoppedDetail{broker: peerNameForCommand(peer, peers), redialFor: redialFor}
-		out = append(out, peerBrokerInfo(peer, st, dirAddrs, usable, rec, reachOK, now, stopped))
+		out = append(out, peerBrokerInfoWithPeers(peer, peers, st, dirAddrs, usable, rec, reachOK, now, stopped))
 	}
 	sortBrokerInfos(out)
 	return out

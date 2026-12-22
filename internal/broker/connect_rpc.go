@@ -12,6 +12,7 @@ import (
 const (
 	EvPeerPaired           = "peer_paired"
 	EvPairingFailed        = "pairing_failed"
+	EvPeerRedial           = "peer_redial"
 	EvPeerUnpaired         = "peer_unpaired"
 	EvPeerEphemeralRemoved = "peer_ephemeral_removed"
 )
@@ -48,12 +49,34 @@ func connectLinkOutcome(st PeerLinkStatus) localpb.ConnectLinkOutcome {
 	}
 }
 
-// waitForConnectLink waits after the pairing returned until the link is
-// established or has failed, the limit passes, or the call's own deadline comes
-// within its margin, and returns the last status it read. It holds no lock.
-func (b *Broker) waitForConnectLink(ctx context.Context, fp pairing.Fingerprint) PeerLinkStatus {
+// redialLinkOutcome classifies st as the Redial reply reports it. It differs
+// from connectLinkOutcome in treating an acceptor refused as not a peer as
+// failed, because the refusal ends the acceptor's rounds, and in counting role
+// mismatch and version incompatible as failed only outside a round of this
+// call, while the link is neither dialing nor handshaking, so a failure left
+// from before the call is not read as its result.
+func redialLinkOutcome(st PeerLinkStatus) localpb.ConnectLinkOutcome {
+	switch {
+	case st.Phase == LinkEstablished:
+		return localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_ESTABLISHED
+	case st.Phase == LinkRejected || st.Phase == LinkStopped:
+		return localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_FAILED
+	case st.Phase != LinkDialing && st.Phase != LinkHandshaking &&
+		(st.Failure == FailureRoleMismatch || st.Failure == FailureBothAcceptors || st.Failure == FailureVersionIncompatible):
+		return localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_FAILED
+	case st.Phase == LinkWaiting && st.Failure == FailureNotAPeer:
+		return localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_FAILED
+	default:
+		return localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_NOT_ESTABLISHED
+	}
+}
+
+// waitForLink waits until classify reports the link established or failed, the
+// limit passes, or the call's own deadline comes within its margin, and returns
+// the last status it read. It holds no lock.
+func (b *Broker) waitForLink(ctx context.Context, fp pairing.Fingerprint, classify func(PeerLinkStatus) localpb.ConnectLinkOutcome) PeerLinkStatus {
 	st := b.deps.PeerLinks.Status(fp)
-	if connectLinkOutcome(st) != localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_NOT_ESTABLISHED {
+	if classify(st) != localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_NOT_ESTABLISHED {
 		return st
 	}
 
@@ -82,11 +105,58 @@ func (b *Broker) waitForConnectLink(ctx context.Context, fp pairing.Fingerprint)
 			return b.deps.PeerLinks.Status(fp)
 		case <-poll:
 			st = b.deps.PeerLinks.Status(fp)
-			if connectLinkOutcome(st) != localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_NOT_ESTABLISHED {
+			if classify(st) != localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_NOT_ESTABLISHED {
 				return st
 			}
 		}
 	}
+}
+
+// waitForConnectLink waits after the pairing returned until the link is
+// established or has failed, the limit passes, or the call's own deadline comes
+// within its margin, and returns the last status it read. It holds no lock.
+func (b *Broker) waitForConnectLink(ctx context.Context, fp pairing.Fingerprint) PeerLinkStatus {
+	return b.waitForLink(ctx, fp, connectLinkOutcome)
+}
+
+// connectLinkReport builds the link path, relay address and status detail of a
+// Connect or Redial reply from the peer's last status. The status detail comes
+// from the function ListBrokers uses.
+func (b *Broker) connectLinkReport(peer pairing.Peer, st PeerLinkStatus, outcome localpb.ConnectLinkOutcome) (localpb.LinkPath, string, string) {
+	fp := peer.Fingerprint
+	var linkPath localpb.LinkPath
+	var relayAddress string
+	if outcome == localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_ESTABLISHED {
+		if st.Via == "" {
+			linkPath = localpb.LinkPath_LINK_PATH_DIRECT
+		} else {
+			linkPath = localpb.LinkPath_LINK_PATH_RELAYED
+			relayAddress = st.Via
+		}
+	}
+	statusDetail := noLinkRecordDetail
+	if st.Phase != LinkNone {
+		st.RelayFailure = relayFailureWithFacts(st.RelayFailure, b.deps.Relays)
+		var rec Reachability
+		var reachOK bool
+		if b.deps.Reachability != nil {
+			rec, reachOK = b.deps.Reachability.Reachability(fp)
+		}
+		peers := b.deps.Pairing.Peers()
+		named := peer
+		for _, p := range peers {
+			if p.Fingerprint == fp {
+				named = p
+				break
+			}
+		}
+		stopped := stoppedDetail{
+			broker:    peerNameForCommand(named, peers),
+			redialFor: configSettings{cfg: b.deps.Config, log: b.deps.Logger}.RedialFor(),
+		}
+		statusDetail = peerStatusDetailWithReachability(st, b.peerAddressListRefused(fp), rec, reachOK, b.deps.Clock.Now(), stopped)
+	}
+	return linkPath, relayAddress, statusDetail
 }
 
 // peerAddressListRefused reports whether the peer's latest advertised address
@@ -146,38 +216,7 @@ func (b *Broker) Connect(ctx context.Context, req *localpb.ConnectRequest) (*loc
 
 	st := b.waitForConnectLink(ctx, peer.Fingerprint)
 	outcome := connectLinkOutcome(st)
-	var linkPath localpb.LinkPath
-	var relayAddress string
-	if outcome == localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_ESTABLISHED {
-		if st.Via == "" {
-			linkPath = localpb.LinkPath_LINK_PATH_DIRECT
-		} else {
-			linkPath = localpb.LinkPath_LINK_PATH_RELAYED
-			relayAddress = st.Via
-		}
-	}
-	statusDetail := noLinkRecordDetail
-	if st.Phase != LinkNone {
-		st.RelayFailure = relayFailureWithFacts(st.RelayFailure, b.deps.Relays)
-		var rec Reachability
-		var reachOK bool
-		if b.deps.Reachability != nil {
-			rec, reachOK = b.deps.Reachability.Reachability(peer.Fingerprint)
-		}
-		peers := b.deps.Pairing.Peers()
-		named := peer
-		for _, p := range peers {
-			if p.Fingerprint == peer.Fingerprint {
-				named = p
-				break
-			}
-		}
-		stopped := stoppedDetail{
-			broker:    peerNameForCommand(named, peers),
-			redialFor: configSettings{cfg: b.deps.Config, log: b.deps.Logger}.RedialFor(),
-		}
-		statusDetail = peerStatusDetailWithReachability(st, b.peerAddressListRefused(peer.Fingerprint), rec, reachOK, b.deps.Clock.Now(), stopped)
-	}
+	linkPath, relayAddress, statusDetail := b.connectLinkReport(peer, st, outcome)
 
 	return &localpb.ConnectResponse{
 		Alias:        alias,

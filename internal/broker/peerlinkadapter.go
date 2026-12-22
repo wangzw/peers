@@ -2,6 +2,7 @@ package broker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/wangzw/peers/internal/link"
@@ -15,6 +16,7 @@ type peerLink interface {
 	Drop(fp pairing.Fingerprint)
 	Track(fp pairing.Fingerprint)
 	Kick(fp pairing.Fingerprint)
+	Redial(fp pairing.Fingerprint) error
 	State(fp pairing.Fingerprint) link.LinkState
 	Subscribe(onUp func(peer pairing.Fingerprint, salt []byte), onDown func(peer pairing.Fingerprint))
 	OnFailure(f func(peer pairing.Fingerprint, r link.FailureReport))
@@ -37,6 +39,22 @@ func (a peerLinkAdapter) Track(fp pairing.Fingerprint) {
 
 func (a peerLinkAdapter) Kick(fp pairing.Fingerprint) {
 	a.l.Kick(fp)
+}
+
+// Redial makes link dial fp at once, whichever this side's role, and maps the
+// link's errors to the broker's RedialStart.
+func (a peerLinkAdapter) Redial(fp pairing.Fingerprint) RedialStart {
+	err := a.l.Redial(fp)
+	switch {
+	case err == nil:
+		return RedialStarted
+	case errors.Is(err, link.ErrEstablished):
+		return RedialEstablished
+	case errors.Is(err, link.ErrNoCandidates):
+		return RedialNoCandidates
+	default:
+		return RedialNoRecord
+	}
 }
 
 func (a peerLinkAdapter) OpenData(ctx context.Context, peer pairing.Fingerprint, offerID string) (link.DataConn, error) {
@@ -150,6 +168,7 @@ func peerLinkStatus(st link.LinkState) PeerLinkStatus {
 
 var (
 	_ PeerLinks         = peerLinkAdapter{}
+	_ peerRedialer      = peerLinkAdapter{}
 	_ cardLinks         = peerLinkAdapter{}
 	_ fileDataLinks     = peerLinkAdapter{}
 	_ reachabilityLink  = peerLinkAdapter{}

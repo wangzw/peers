@@ -152,11 +152,13 @@ func TestPeerAssemblerIdentityErrorFailsAssembly(t *testing.T) {
 
 // peerLinkRecorder records what peerLinkAdapter forwards to its link.
 type peerLinkRecorder struct {
-	address  string
-	expect   []pairing.Fingerprint
-	openPeer pairing.Fingerprint
-	openID   string
-	tracked  []pairing.Fingerprint
+	address    string
+	expect     []pairing.Fingerprint
+	openPeer   pairing.Fingerprint
+	openID     string
+	tracked    []pairing.Fingerprint
+	redialPeer []pairing.Fingerprint
+	redialErr  error
 }
 
 func (r *peerLinkRecorder) PairDial(_ context.Context, address string, expect []pairing.Fingerprint, run func(pairing.PairConn) error) error {
@@ -176,6 +178,10 @@ func (r *peerLinkRecorder) Track(fp pairing.Fingerprint) {
 	r.tracked = append(r.tracked, fp)
 }
 func (r *peerLinkRecorder) Kick(pairing.Fingerprint) {}
+func (r *peerLinkRecorder) Redial(fp pairing.Fingerprint) error {
+	r.redialPeer = append(r.redialPeer, fp)
+	return r.redialErr
+}
 func (r *peerLinkRecorder) State(pairing.Fingerprint) link.LinkState {
 	return link.LinkState{}
 }

@@ -273,8 +273,9 @@ func (t *reachabilityTracker) PairingCommitted(peer pairing.Peer) {
 	now := t.clock.Now()
 	grace := t.grace()
 	notHeld := ""
-	if st.Failure == FailureNotAPeer && peer.FromCard {
-		notHeld = notHeldDetail(displayPeerAlias(peer))
+	if st.Failure == FailureNotAPeer && peer.FromCard && t.pairing != nil {
+		peers := t.pairing.Peers()
+		notHeld = notHeldDetail(peer, peers)
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -657,7 +658,7 @@ func (t *reachabilityTracker) notHeldTextFor(st PeerLinkStatus, peer peerID) str
 	if !ok || !p.FromCard {
 		return ""
 	}
-	return notHeldDetail(displayPeerAlias(p))
+	return notHeldDetail(p, t.pairing.Peers())
 }
 
 // commitReason is the reason a just-committed pairing carries when its link is

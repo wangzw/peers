@@ -1631,11 +1631,13 @@ func (f *fakePairing) AddFromCard(c pairing.CardInfo, role pairing.Role) (bool, 
 }
 
 type fakePeerLinks struct {
-	mu         sync.Mutex
-	status     map[pairing.Fingerprint]PeerLinkStatus
-	statusFn   func(fp pairing.Fingerprint) PeerLinkStatus
-	pairDialFn func(ctx context.Context, address string, expect []pairing.Fingerprint, run func(pairing.PairConn) error) error
-	calls      []string
+	mu          sync.Mutex
+	status      map[pairing.Fingerprint]PeerLinkStatus
+	statusFn    func(fp pairing.Fingerprint) PeerLinkStatus
+	pairDialFn  func(ctx context.Context, address string, expect []pairing.Fingerprint, run func(pairing.PairConn) error) error
+	redialStart RedialStart
+	redialFPs   []pairing.Fingerprint
+	calls       []string
 }
 
 func (f *fakePeerLinks) PairDial(ctx context.Context, address string, expect []pairing.Fingerprint, run func(pairing.PairConn) error) error {
@@ -1664,6 +1666,13 @@ func (f *fakePeerLinks) Kick(fp pairing.Fingerprint) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, "Kick "+fp.String()[:8])
+}
+
+func (f *fakePeerLinks) Redial(fp pairing.Fingerprint) RedialStart {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.redialFPs = append(f.redialFPs, fp)
+	return f.redialStart
 }
 
 func (f *fakePeerLinks) Status(fp pairing.Fingerprint) PeerLinkStatus {
