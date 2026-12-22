@@ -1,12 +1,14 @@
 package broker
 
 import (
+	"context"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/wangzw/peers/internal/pairing"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 const (
@@ -340,6 +342,57 @@ func TestReachabilityRelayFailureReason(t *testing.T) {
 	})
 	if n := clock.pendingTimers(); n != 1 {
 		t.Fatalf("pending timers = %d, want the grace timer still armed", n)
+	}
+}
+
+// TestReachabilityAcceptorFailureReportInListBrokers checks that an acceptor's
+// failure report gives the peer its reason in ListBrokers, for the both
+// acceptors refusal and for a relay failure.
+func TestReachabilityAcceptorFailureReportInListBrokers(t *testing.T) {
+	relay := RelayFailure{Reason: RelayFailureUserLimit, Relay: "r.example:17444"}
+	tests := []struct {
+		name   string
+		status PeerLinkStatus
+		report PeerFailureReport
+		want   string
+	}{
+		{
+			name:   "both acceptors",
+			status: PeerLinkStatus{Phase: LinkBackoff, Failure: FailureBothAcceptors},
+			report: PeerFailureReport{Failure: FailureBothAcceptors},
+			want:   reachBothAcceptorsText,
+		},
+		{
+			name:   "relay failure",
+			status: PeerLinkStatus{Phase: LinkBackoff, Failure: FailureUnreachable, RelayFailure: relay},
+			report: PeerFailureReport{Failure: FailureUnreachable, RelayFailure: relay},
+			want:   "relay r.example:17444 refused: this relay user exceeded a limit",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			peer := reachabilityTestPeer(pairing.RoleAcceptor)
+			tr, p, link, _, clock := newReachabilityRig(t, peer)
+			link.SetStatus(peer.Fingerprint, tc.status)
+			links := &fakePeerLinks{status: map[pairing.Fingerprint]PeerLinkStatus{
+				peer.Fingerprint: tc.status,
+			}}
+			tb := newTestBroker(t, withPeers(p, links), func(d *Deps) { d.Reachability = tr })
+			clock.Advance(3 * time.Second)
+			link.Report(peer.Fingerprint, tc.report)
+
+			resp, err := tb.client.ListBrokers(context.Background(), &localpb.ListBrokersRequest{})
+			if err != nil {
+				t.Fatalf("ListBrokers: %v", err)
+			}
+			info := brokerInfosByAlias(t, resp.GetBrokers())[peer.Alias]
+			if info == nil {
+				t.Fatalf("%s is missing from ListBrokers", peer.Alias)
+			}
+			if got := info.GetStatusDetail(); got != tc.want {
+				t.Fatalf("status_detail = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

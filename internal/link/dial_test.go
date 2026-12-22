@@ -582,12 +582,13 @@ func TestOpenerClosesLosingConnectionAnsweredAfterWinnerInstalled(t *testing.T) 
 }
 
 // TestREQBrokerPairing019_StartDialsDialerPeersImmediately checks that Start
-// dials every peer this side is the dialer of and never dials an
-// acceptor-side peer.
+// dials every peer by its role: a dialer peer immediately, and an acceptor-side
+// peer in its startup rounds, which make no attempt without a passing address.
 func TestREQBrokerPairing019_StartDialsDialerPeersImmediately(t *testing.T) {
 	dialer := newDialHarness(t)
 	acceptor := newDialHarness(t)
 	addr := serveAcceptor(t, acceptor)
+	SetTestKnobs(dialer.l, TestKnobs{Offset: zeroOffset})
 
 	dialerFP := dialer.peers.Fingerprint()
 	acceptorFP := acceptor.peers.Fingerprint()
@@ -597,14 +598,15 @@ func TestREQBrokerPairing019_StartDialsDialerPeersImmediately(t *testing.T) {
 	otherFP := linktest.NewIdentity(t).Fingerprint
 	dialer.peers.Add(otherFP, pairing.RoleAcceptor, "other")
 
+	start := dialer.clock.Now()
 	dialer.start()
 
 	dialer.waitUp(t, acceptorFP)
 	acceptor.waitUp(t, dialerFP)
 
-	if st := dialer.state(otherFP); st.Phase != PhaseWaiting {
-		t.Fatalf("acceptor-side peer phase = %v, want waiting", st.Phase)
-	}
+	dialer.waitState(t, otherFP, "acceptor-side peer startup round", func(st LinkState) bool {
+		return st.Phase == PhaseBackoff && st.NextDial.Equal(start.Add(30*time.Second))
+	})
 	addrs := dialer.dialedAddrs()
 	if len(addrs) != 1 || addrs[0] != addr {
 		t.Fatalf("dialed %v, want only %s", addrs, addr)
@@ -2339,11 +2341,14 @@ func TestDialRoundRechecksRelayUsableAfterSlotWait(t *testing.T) {
 	relays.SetUsable(roundRelayTwo, false)
 	relays.SetDialError(roundRelayOne, &relayclient.Error{Reason: relayclient.TargetNotRegistered, Relay: roundRelayOne})
 	relays.SetDialError(roundRelayTwo, &relayclient.Error{Reason: relayclient.TargetNotRegistered, Relay: roundRelayTwo})
+	dialer.Start()
 	fp := linktest.NewFakePeers(t).Fingerprint()
 	dialer.peers.Add(fp, pairing.RoleDialer, "peer",
 		relayCandidateFor(t, roundRelayOne, fp),
 		relayCandidateFor(t, roundRelayTwo, fp))
-	dialer.Start()
+	// Track starts a round without the startup test, so both relays reach the
+	// slot wait and only the recheck after it decides which one is dialed.
+	dialer.Track(fp)
 	waitFor(t, func() bool {
 		_, waiters := slotCounts(dialer.Link)
 		return waiters == 1
@@ -2863,5 +2868,81 @@ func TestDialRoundClosesStaleConnectionBeforeHello(t *testing.T) {
 	case f := <-gotFrame:
 		t.Fatalf("the responder received frame kind %d, want no frame before Hello", f.GetKind())
 	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+// TestStartupDialDialerDialsOnlyPassingCandidatesAndStops checks that every
+// round of the redial window that began at Start applies the startup test and
+// that the record stops when the window ends.
+func TestStartupDialDialerDialsOnlyPassingCandidatesAndStops(t *testing.T) {
+	h := refusingHarness(t)
+	SetTestKnobs(h.l, TestKnobs{Offset: zeroOffset, LocalNets: emptyLocalNets})
+	h.settings.SetReconnect(time.Second, 4*time.Second)
+	h.settings.SetRedialFor(10 * time.Second)
+	fp := linktest.NewIdentity(t).Fingerprint
+	h.peers.Add(fp, pairing.RoleDialer, "peer", "10.0.0.5:17443", unreachableAddr)
+
+	start := h.clock.Now()
+	h.start()
+	h.waitDialCount(t, 1)
+	st := h.waitState(t, fp, "backoff after round 1", func(st LinkState) bool {
+		return st.Phase == PhaseBackoff && st.NextDial.Equal(start.Add(time.Second))
+	})
+	if !st.RedialUntil.Equal(start.Add(10 * time.Second)) {
+		t.Fatalf("RedialUntil = %v, want %v", st.RedialUntil, start.Add(10*time.Second))
+	}
+
+	steps := []struct {
+		advance time.Duration
+		dials   int
+		next    time.Time
+	}{
+		{time.Second, 2, start.Add(3 * time.Second)},
+		{2 * time.Second, 3, start.Add(7 * time.Second)},
+		{4 * time.Second, 4, start.Add(10 * time.Second)},
+	}
+	for _, step := range steps {
+		h.clock.Advance(step.advance)
+		h.waitDialCount(t, step.dials)
+		h.waitState(t, fp, "backoff after the next round", func(st LinkState) bool {
+			return st.Phase == PhaseBackoff && st.NextDial.Equal(step.next)
+		})
+	}
+	// The wait after the fourth round would end at start+11s, but the window
+	// ends at start+10s.
+	h.clock.Advance(3 * time.Second)
+	st = h.waitState(t, fp, "stopped at the window end", func(st LinkState) bool {
+		return st.Phase == PhaseStopped
+	})
+	if !st.StoppedSince.Equal(start.Add(10 * time.Second)) {
+		t.Fatalf("StoppedSince = %v, want %v", st.StoppedSince, start.Add(10*time.Second))
+	}
+	for _, addr := range h.dialedAddrs() {
+		if addr != unreachableAddr {
+			t.Fatalf("dialed %q, want only the address passing the startup test", addr)
+		}
+	}
+	h.clock.Advance(time.Minute)
+	time.Sleep(20 * time.Millisecond)
+	if got := h.dialCount(); got != 4 {
+		t.Fatalf("dial attempts after the window ended = %d, want 4", got)
+	}
+}
+
+// TestStartupDialDialerTriesRelationshipAddress checks that an address recorded
+// with the relationship passes the startup test and is dialed.
+func TestStartupDialDialerTriesRelationshipAddress(t *testing.T) {
+	h := refusingHarness(t)
+	SetTestKnobs(h.l, TestKnobs{Offset: zeroOffset, LocalNets: emptyLocalNets})
+	h.settings.SetRedialFor(time.Second)
+	fp := linktest.NewIdentity(t).Fingerprint
+	const privateAddr = "10.9.8.7:17443"
+	h.peers.Add(fp, pairing.RoleDialer, "peer")
+	h.peers.SetCandidates(fp, []string{privateAddr}, []string{privateAddr}, "")
+
+	h.start()
+	h.waitDialCount(t, 1)
+	if got := h.dialedAddrs(); len(got) != 1 || got[0] != privateAddr {
+		t.Fatalf("dialed %v, want the relationship address %s", got, privateAddr)
 	}
 }

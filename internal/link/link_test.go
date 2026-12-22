@@ -1323,10 +1323,11 @@ func TestLinkVersionAcceptorNewer(t *testing.T) {
 	dialer := newNode(t, "a")
 	addr := listenAt(t, acceptor)
 	linktest.Introduce(dialer.Peers, acceptor.Peers, "a", "b", addr)
-	startAcceptorThenDialer(acceptor, dialer)
-
 	fpAcceptor := acceptor.Peers.Fingerprint()
 	fpDialer := dialer.Peers.Fingerprint()
+	acceptor.Start()
+	acceptor.Track(fpDialer)
+	dialer.Start()
 
 	waitState(t, dialer.Link, fpAcceptor, "dialer to back off with version_incompatible", func(st link.LinkState) bool {
 		return st.Phase == link.PhaseBackoff && st.LastFailure == link.FailVersionIncompatible
@@ -1351,10 +1352,11 @@ func TestLinkVersionDialerNewer(t *testing.T) {
 	acceptor := newNode(t, "a")
 	addr := listenAt(t, acceptor)
 	linktest.Introduce(dialer.Peers, acceptor.Peers, "b", "a", addr)
-	startAcceptorThenDialer(acceptor, dialer)
-
 	fpAcceptor := acceptor.Peers.Fingerprint()
 	fpDialer := dialer.Peers.Fingerprint()
+	acceptor.Start()
+	acceptor.Track(fpDialer)
+	dialer.Start()
 
 	waitState(t, acceptor.Link, fpDialer, "acceptor to record the dialer's version", func(st link.LinkState) bool {
 		return st.Phase == link.PhaseWaiting && st.LastFailure == link.FailVersionIncompatible && st.PeerVersion == linkpb.ProtocolVersion+1

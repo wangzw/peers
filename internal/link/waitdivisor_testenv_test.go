@@ -4,10 +4,13 @@ package link
 
 import (
 	"bytes"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/internal/pairing"
+	"github.com/wangzw/peers/internal/testkit/linktest"
 )
 
 // TestLinkWaitDivisorReadsEnvironment checks the divisor a peers_testenv build
@@ -90,6 +93,53 @@ func TestConfigSettingsReconnectMaxFloor(t *testing.T) {
 	if got, want := s.ReconnectMax(), 2*time.Second; got != want {
 		t.Fatalf("ReconnectMax() = %v, want the reconnect_min floor %v", got, want)
 	}
+}
+
+// TestAcceptorRoundsUseDividedTimes checks that the divisor divides an
+// acceptor's second and third round times and their offset bound, but not the
+// first round's offset bound.
+func TestAcceptorRoundsUseDividedTimes(t *testing.T) {
+	t.Setenv(testLinkWaitDivisorEnv, "10")
+	h := refusingHarness(t)
+	var mu sync.Mutex
+	var bounds []time.Duration
+	SetTestKnobs(h.l, TestKnobs{Offset: func(bound time.Duration) time.Duration {
+		mu.Lock()
+		bounds = append(bounds, bound)
+		mu.Unlock()
+		return 0
+	}})
+	fp := linktest.NewIdentity(t).Fingerprint
+	h.peers.Add(fp, pairing.RoleAcceptor, "dialer", unreachableAddr)
+
+	start := h.clock.Now()
+	h.start()
+	h.waitDialCount(t, 1)
+	mu.Lock()
+	gotBounds := append([]time.Duration(nil), bounds...)
+	mu.Unlock()
+	counts := map[time.Duration]int{}
+	for _, b := range gotBounds {
+		counts[b]++
+	}
+	if counts[500*time.Millisecond] != 1 || counts[1500*time.Millisecond] != 2 || len(gotBounds) != 3 {
+		t.Fatalf("offset bounds = %v, want one 500ms and two 1500ms", gotBounds)
+	}
+	h.waitState(t, fp, "backoff after round 1", func(st LinkState) bool {
+		return st.Phase == PhaseBackoff && st.NextDial.Equal(start.Add(3*time.Second))
+	})
+
+	h.clock.Advance(3 * time.Second)
+	h.waitDialCount(t, 2)
+	h.waitState(t, fp, "backoff after round 2", func(st LinkState) bool {
+		return st.Phase == PhaseBackoff && st.NextDial.Equal(start.Add(12*time.Second))
+	})
+
+	h.clock.Advance(9 * time.Second)
+	h.waitDialCount(t, 3)
+	h.waitState(t, fp, "waiting after round 3", func(st LinkState) bool {
+		return st.Phase == PhaseWaiting && st.NextDial.IsZero()
+	})
 }
 
 // TestConfigSettingsKeepsConfiguredWaitsWithoutDivisor checks that an unset or

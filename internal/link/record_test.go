@@ -1298,10 +1298,11 @@ func TestOnFailureReportsHelloFailure(t *testing.T) {
 		acceptorRec := newFailureRecorder()
 		dialer.OnFailure(dialerRec.onFailure)
 		acceptor.OnFailure(acceptorRec.onFailure)
-		// The acceptor holds the dialer as an acceptor-side peer before Start, so
-		// the refused Hello finds a link record and posts a report.
-		acceptor.peers.Add(dialer.peers.Fingerprint(), pairing.RoleAcceptor, "b")
+		// The acceptor holds the dialer as an acceptor-side peer without startup
+		// rounds, so the refused Hello finds a link record and posts a report.
 		acceptor.Start()
+		acceptor.peers.Add(dialer.peers.Fingerprint(), pairing.RoleAcceptor, "b")
+		acceptor.Track(dialer.peers.Fingerprint())
 		if err := acceptor.Listen("127.0.0.1:0"); err != nil {
 			t.Fatalf("Listen: %v", err)
 		}
@@ -1935,8 +1936,9 @@ func TestKickRelayEndsMatchingBackoff(t *testing.T) {
 	dialer := newAcceptTestLink(t, "b", nil)
 	dialer.peers.Add(fpKick, pairing.RoleDialer, "kick", unreachableAddr, relayCandidateFor(t, roundRelayOne, fpKick))
 	dialer.peers.Add(fpOther, pairing.RoleDialer, "other", unreachableAddr, relayCandidateFor(t, roundRelayTwo, fpOther))
-	dialer.peers.Add(fpAcceptor, pairing.RoleAcceptor, "acceptor")
 	dialer.Start()
+	dialer.peers.Add(fpAcceptor, pairing.RoleAcceptor, "acceptor")
+	dialer.Track(fpAcceptor)
 
 	kickState := waitBackoff(t, dialer.Link, fpKick, dialer.clock, time.Second)
 	otherState := waitBackoff(t, dialer.Link, fpOther, dialer.clock, time.Second)

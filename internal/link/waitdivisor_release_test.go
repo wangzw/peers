@@ -26,4 +26,7 @@ func TestLinkWaitDivisorIgnoredInReleaseBuild(t *testing.T) {
 	if got, want := s.DirectProbeInterval(), 5*time.Minute; got != want {
 		t.Fatalf("DirectProbeInterval() = %v in a release build, want the configured %v", got, want)
 	}
+	if got := acceptorRoundScale(15 * time.Second); got != 15*time.Second {
+		t.Fatalf("acceptorRoundScale(15s) = %v in a release build, want 15s", got)
+	}
 }

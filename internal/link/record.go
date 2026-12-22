@@ -40,6 +40,19 @@ type record struct {
 	// windowFor is the link.redial_for value read when the current redial window
 	// began, carried so the run log names the window that ended.
 	windowFor time.Duration
+	// startupTest reports that the rounds of the current dialer window or of
+	// the acceptor's startup dial apply the startup test.
+	startupTest bool
+	// roundInProgress reports that a round is running for rec; roundSeq
+	// identifies that round so a cleared flag does not clear a later round.
+	roundInProgress bool
+	roundSeq        uint64
+	// acceptorActive reports that the acceptor's rounds are scheduled;
+	// acceptorNext is the index of the next round to run and acceptorDue holds
+	// their due times.
+	acceptorActive bool
+	acceptorNext   int
+	acceptorDue    [3]time.Time
 
 	conn *conn
 	salt []byte
@@ -448,10 +461,16 @@ func (l *Link) install(peer Fingerprint, role pairing.Role, c *conn, salt []byte
 		rec.redialUntil = time.Time{}
 		rec.stoppedSince = time.Time{}
 		rec.windowFor = 0
+		rec.startupTest = false
 		// A next dial left over from an earlier backoff would outlive the timer
 		// that was armed for it. Only waitBackoff publishes a non-zero NextDial,
 		// and it does so together with the timer.
 		rec.nextDial = time.Time{}
+		if rec.role == pairing.RoleAcceptor {
+			// An installed connection ends the acceptor's remaining startup or
+			// Redial rounds, whichever side opened it.
+			l.clearAcceptorRoundsLocked(rec)
+		}
 		if rec.probeStop != nil {
 			rec.probeStop()
 			rec.probeStop = nil
@@ -542,6 +561,7 @@ func (l *Link) teardown(c *conn) {
 		rec.phase = PhaseBackoff
 		l.beginWindowLocked(rec, now, windowLinkLoss, cfg)
 	} else {
+		l.clearAcceptorRoundsLocked(rec)
 		rec.phase = PhaseWaiting
 	}
 	l.notifier.post(event{peer: c.id.fp, reason: c.reason()})

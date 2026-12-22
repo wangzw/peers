@@ -35,7 +35,9 @@ func (l *Link) beginWindowLocked(rec *record, now time.Time, kind windowKind, cf
 	rec.redialUntil = now.Add(cfg.redialFor)
 	rec.windowFor = cfg.redialFor
 	rec.stoppedSince = time.Time{}
-	inactive := rec.phase == PhaseStopped || rec.phase == PhaseRejected
+	rec.startupTest = kind == windowStart
+	rec.nextDial = time.Time{}
+	inactive := rec.phase == PhaseStopped || rec.phase == PhaseRejected || rec.phase == PhaseWaiting
 	if inactive {
 		rec.phase = PhaseDialing
 	}
@@ -91,6 +93,7 @@ func (l *Link) stopLocked(rec *record, since time.Time) (stoppedLog, bool) {
 	rec.interrupted = false
 	rec.redialUntil = time.Time{}
 	rec.windowFor = 0
+	rec.startupTest = false
 	if rec.cancelLoop != nil {
 		rec.cancelLoop()
 		rec.cancelLoop = nil

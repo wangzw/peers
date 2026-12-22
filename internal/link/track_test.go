@@ -1,10 +1,12 @@
 package link
 
 import (
+	"context"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/wangzw/peers/internal/link/linkpb"
 	"github.com/wangzw/peers/internal/pairing"
 	"github.com/wangzw/peers/internal/testkit/linktest"
 )
@@ -186,6 +188,7 @@ func TestTrackRemovedPeerLeavesNoRecord(t *testing.T) {
 
 func TestTrackBeforeStartCreatesNoRecord(t *testing.T) {
 	h := newDialHarness(t)
+	SetTestKnobs(h.l, TestKnobs{Offset: zeroOffset})
 	dialerFP := linktest.NewIdentity(t).Fingerprint
 	acceptorFP := linktest.NewIdentity(t).Fingerprint
 	h.peers.Add(dialerFP, pairing.RoleDialer, "dialer", unreachableAddr)
@@ -203,13 +206,14 @@ func TestTrackBeforeStartCreatesNoRecord(t *testing.T) {
 		t.Fatalf("dial attempts before Start = %d, want 0", n)
 	}
 
+	start := h.clock.Now()
 	h.start()
 	h.waitDialCount(t, 1)
 	h.waitState(t, dialerFP, "backoff after Start", func(st LinkState) bool {
 		return st.Phase == PhaseBackoff
 	})
-	h.waitState(t, acceptorFP, "waiting after Start", func(st LinkState) bool {
-		return st.Phase == PhaseWaiting
+	h.waitState(t, acceptorFP, "startup backoff after Start", func(st LinkState) bool {
+		return st.Phase == PhaseBackoff && st.NextDial.Equal(start.Add(30*time.Second))
 	})
 }
 
@@ -490,4 +494,133 @@ func TestTrackRacesClose(t *testing.T) {
 		t.Fatalf("state after Close = %+v, want none or a dialer record", st)
 	}
 	h.waitWorkers(t)
+}
+
+// TestTrackStoppedDialerStartsWindowWithUnchangedWaits checks that Track on a
+// stopped dialer begins a new no-grace window whose first round is immediate
+// and whose wait starts at link.reconnect_min.
+func TestTrackStoppedDialerStartsWindowWithUnchangedWaits(t *testing.T) {
+	h := refusingHarness(t)
+	SetTestKnobs(h.l, TestKnobs{Offset: zeroOffset})
+	h.settings.SetReconnect(time.Second, 10*time.Second)
+	h.settings.SetRedialFor(2 * time.Second)
+	fp := linktest.NewIdentity(t).Fingerprint
+	h.peers.Add(fp, pairing.RoleDialer, "peer", unreachableAddr)
+	h.start()
+	h.waitDialCount(t, 1)
+	h.clock.Advance(time.Second)
+	h.waitDialCount(t, 2)
+	h.clock.Advance(time.Second)
+	st := h.waitState(t, fp, "stopped after Start", func(st LinkState) bool {
+		return st.Phase == PhaseStopped
+	})
+	if !st.StoppedSince.Equal(h.clock.Now()) {
+		t.Fatalf("StoppedSince = %v, want now %v", st.StoppedSince, h.clock.Now())
+	}
+	before := h.dialCount()
+
+	now := h.clock.Now()
+	h.l.Track(fp)
+	h.waitDialCount(t, before+1)
+	st = h.waitState(t, fp, "backoff after Track", func(st LinkState) bool {
+		return st.Phase == PhaseBackoff && st.NextDial.Equal(now.Add(time.Second))
+	})
+	if !st.RedialUntil.Equal(now.Add(2 * time.Second)) {
+		t.Fatalf("RedialUntil after Track = %v, want %v", st.RedialUntil, now.Add(2*time.Second))
+	}
+	h.l.mu.Lock()
+	rec := h.l.records[fp]
+	if rec == nil || rec.startupTest || !rec.graceUntil.IsZero() || rec.interrupted {
+		h.l.mu.Unlock()
+		t.Fatalf("new Track record has startup test or grace state")
+	}
+	h.l.mu.Unlock()
+	h.clock.Advance(time.Second)
+	h.waitDialCount(t, before+2)
+	h.clock.Advance(time.Second)
+	st = h.waitState(t, fp, "stopped after the Track window", func(st LinkState) bool {
+		return st.Phase == PhaseStopped
+	})
+	if !st.StoppedSince.Equal(now.Add(2 * time.Second)) {
+		t.Fatalf("StoppedSince after Track = %v, want %v", st.StoppedSince, now.Add(2*time.Second))
+	}
+}
+
+// TestTrackRejectedDialerStartsWindowWithUnchangedWaits checks that Track on a
+// rejected dialer clears the rejected state and dials at once with waits from
+// link.reconnect_min.
+func TestTrackRejectedDialerStartsWindowWithUnchangedWaits(t *testing.T) {
+	server := newDialHarness(t)
+	addr := serveAcceptorWith(t, server, func(c *conn, _ *trackedConn) {
+		if _, err := c.recv(context.Background()); err != nil {
+			return
+		}
+		if err := c.sendDirect(context.Background(), encodeReject(linkpb.RejectReason_REJECT_REASON_NOT_A_PEER)); err != nil {
+			return
+		}
+		<-c.done()
+	})
+	h := newDialHarness(t)
+	SetTestKnobs(h.l, TestKnobs{Offset: zeroOffset})
+	h.settings.SetReconnect(time.Second, 10*time.Second)
+	h.settings.SetRedialFor(2 * time.Second)
+	server.peers.Add(h.peers.Fingerprint(), pairing.RoleAcceptor, "dialer")
+	fp := server.peers.Fingerprint()
+	h.peers.Add(fp, pairing.RoleDialer, "peer", addr)
+	h.start()
+	h.waitState(t, fp, "rejected after Start", func(st LinkState) bool {
+		return st.Phase == PhaseRejected && st.LastFailure == FailNotAPeer
+	})
+	h.waitWorkers(t)
+	h.peers.SetCandidates(fp, []string{unreachableAddr}, nil, "")
+	before := h.dialCount()
+
+	now := h.clock.Now()
+	h.l.Track(fp)
+	h.waitDialCount(t, before+1)
+	st := h.waitState(t, fp, "backoff after Track", func(st LinkState) bool {
+		return st.Phase == PhaseBackoff && st.NextDial.Equal(now.Add(time.Second))
+	})
+	if st.LastFailure == FailNotAPeer {
+		t.Fatalf("LastFailure after Track = %v, want the rejected failure cleared", st.LastFailure)
+	}
+	h.clock.Advance(time.Second)
+	h.waitDialCount(t, before+2)
+	h.clock.Advance(time.Second)
+	st = h.waitState(t, fp, "stopped after the Track window", func(st LinkState) bool {
+		return st.Phase == PhaseStopped
+	})
+	if !st.StoppedSince.Equal(now.Add(2 * time.Second)) {
+		t.Fatalf("StoppedSince after Track = %v, want %v", st.StoppedSince, now.Add(2*time.Second))
+	}
+}
+
+// TestTrackAcceptorDuringStartupRoundsMakesNoFurtherAttempt checks that Track
+// on an acceptor record during its startup rounds dials nothing and ends the
+// rounds.
+func TestTrackAcceptorDuringStartupRoundsMakesNoFurtherAttempt(t *testing.T) {
+	h := refusingHarness(t)
+	SetTestKnobs(h.l, TestKnobs{Offset: zeroOffset})
+	fp := linktest.NewIdentity(t).Fingerprint
+	h.peers.Add(fp, pairing.RoleAcceptor, "dialer", unreachableAddr)
+	h.start()
+	h.waitDialCount(t, 1)
+	start := h.clock.Now()
+	h.waitState(t, fp, "backoff after round 1", func(st LinkState) bool {
+		return st.Phase == PhaseBackoff && st.NextDial.Equal(start.Add(30*time.Second))
+	})
+
+	h.l.Track(fp)
+	st := h.waitState(t, fp, "waiting after Track", func(st LinkState) bool {
+		return st.Phase == PhaseWaiting && st.NextDial.IsZero()
+	})
+	if st.Role != pairing.RoleAcceptor {
+		t.Fatalf("role after Track = %v, want acceptor", st.Role)
+	}
+	h.clock.Advance(2 * time.Minute)
+	h.clock.Advance(10 * time.Minute)
+	time.Sleep(20 * time.Millisecond)
+	if got := h.dialCount(); got != 1 {
+		t.Fatalf("dial attempts after Track = %d, want 1", got)
+	}
 }
