@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/pkg/relay/relayaddr"
 )
 
@@ -65,6 +66,14 @@ func (s AddressSource) String() string {
 type Candidate struct {
 	Source AddressSource // where the address came from
 	Addr   string        // a dialable host:port
+}
+
+// CardInfo is a verified broker card, from directory.ParseCard.
+type CardInfo struct {
+	Fingerprint Fingerprint
+	PublicKey   []byte // 32-byte raw Ed25519 public key
+	Alias       string
+	Addresses   []config.AdvertisedAddr // recognized items only, card order
 }
 
 // Peer is the exported view of one peer-table entry. Peers returns copies:
