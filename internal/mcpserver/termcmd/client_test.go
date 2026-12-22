@@ -2160,15 +2160,34 @@ func TestRunCommandsReturnBrokerErrorsWithoutOutput(t *testing.T) {
 // client makes an unexpected call panic instead of returning a zero answer.
 type stubLocalClient struct {
 	localpb.LocalClient
-	status    *localpb.StatusResponse
-	statusErr error
-	auditErr  error
-	list      *localpb.ListBrokersResponse
-	listErr   error
+	level      localpb.ServiceLevel
+	status     *localpb.StatusResponse
+	statusErr  error
+	auditErr   error
+	list       *localpb.ListBrokersResponse
+	listErr    error
+	export     *localpb.ExportCardResponse
+	exportErr  error
+	add        *localpb.AddPeerResponse
+	addErr     error
+	exportCall int
+	addCalls   int
+	addReqs    []*localpb.AddPeerRequest
 }
 
 func (c *stubLocalClient) Hello(context.Context, *localpb.HelloRequest, ...grpc.CallOption) (*localpb.HelloResponse, error) {
-	return &localpb.HelloResponse{ProtocolVersion: localpb.ProtocolVersion}, nil
+	return &localpb.HelloResponse{ProtocolVersion: localpb.ProtocolVersion, Level: c.level}, nil
+}
+
+func (c *stubLocalClient) ExportCard(context.Context, *localpb.ExportCardRequest, ...grpc.CallOption) (*localpb.ExportCardResponse, error) {
+	c.exportCall++
+	return c.export, c.exportErr
+}
+
+func (c *stubLocalClient) AddPeer(_ context.Context, req *localpb.AddPeerRequest, _ ...grpc.CallOption) (*localpb.AddPeerResponse, error) {
+	c.addCalls++
+	c.addReqs = append(c.addReqs, req)
+	return c.add, c.addErr
 }
 
 func (c *stubLocalClient) Status(context.Context, *localpb.StatusRequest, ...grpc.CallOption) (*localpb.StatusResponse, error) {
@@ -2374,3 +2393,213 @@ func TestRunStatusJSONWithoutDiagnosticsOnly(t *testing.T) {
 // eventTimeout bounds a test's wait for an event that should arrive, so a wait
 // that never completes fails instead of hanging.
 const eventTimeout = 30 * time.Second
+
+const cardTestFingerprint = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+
+// TestRunCardExportTextAndJSON checks that RunCardExport prints the card on one
+// line by default and writes the card JSON document with asJSON.
+func TestRunCardExportTextAndJSON(t *testing.T) {
+	client := &stubLocalClient{
+		level: localpb.ServiceLevel_SERVICE_LEVEL_USER,
+		export: &localpb.ExportCardResponse{
+			Card:        "pcard1.raw.sig",
+			Fingerprint: cardTestFingerprint,
+			Alias:       "hostA",
+			Addresses: []*localpb.AdvertisedAddress{
+				{Kind: "direct", Addr: "198.51.100.4:17443"},
+			},
+		},
+	}
+	sel := stubSelector(t, client)
+
+	var got bytes.Buffer
+	if err := RunCardExport(t.Context(), sel, &got, false); err != nil {
+		t.Fatalf("RunCardExport: %v", err)
+	}
+	if want := "pcard1.raw.sig\n"; got.String() != want {
+		t.Errorf("text output = %q, want %q", got.String(), want)
+	}
+
+	got.Reset()
+	if err := RunCardExport(t.Context(), sel, &got, true); err != nil {
+		t.Fatalf("RunCardExport --json: %v", err)
+	}
+	wantJSON := `{"format":1,"card":"pcard1.raw.sig","fingerprint":"` + cardTestFingerprint + `","alias":"hostA","addresses":[{"kind":"direct","addr":"198.51.100.4:17443"}]}` + "\n"
+	if got.String() != wantJSON {
+		t.Errorf("JSON output = %q, want %q", got.String(), wantJSON)
+	}
+	if client.exportCall != 2 {
+		t.Errorf("ExportCard calls = %d, want 2", client.exportCall)
+	}
+}
+
+// TestRunCardExportErrors checks the earlier-release text for Unimplemented and
+// the described Broker error for any other failure, with nothing written.
+func TestRunCardExportErrors(t *testing.T) {
+	t.Run("unimplemented", func(t *testing.T) {
+		client := &stubLocalClient{exportErr: status.Error(codes.Unimplemented, "method ExportCard not implemented")}
+		var got bytes.Buffer
+		err := RunCardExport(t.Context(), stubSelector(t, client), &got, false)
+		if err == nil || err.Error() != earlierReleaseExportCard {
+			t.Fatalf("RunCardExport error = %v, want %q", err, earlierReleaseExportCard)
+		}
+		if got.Len() != 0 {
+			t.Errorf("RunCardExport wrote %q, want nothing", got.String())
+		}
+	})
+	t.Run("refused", func(t *testing.T) {
+		client := &stubLocalClient{exportErr: peerstest.ErrorStatus(codes.PermissionDenied, &localpb.ErrorDetail{
+			Code:    localpb.ErrorCode_ERROR_CODE_PERMISSION_DENIED,
+			Message: "permission denied: account alice cannot read the Broker configuration file /etc/peers/config.yaml",
+		})}
+		var got bytes.Buffer
+		err := RunCardExport(t.Context(), stubSelector(t, client), &got, false)
+		if err == nil || !strings.HasPrefix(err.Error(), "permission_denied: ") {
+			t.Fatalf("RunCardExport error = %v, want a permission_denied error", err)
+		}
+		if got.Len() != 0 {
+			t.Errorf("RunCardExport wrote %q, want nothing", got.String())
+		}
+	})
+}
+
+// TestRunPeerAddRequestAndText checks that RunPeerAdd sends the card and maps
+// the role word to the local interface role, and prints the result lines.
+func TestRunPeerAddRequestAndText(t *testing.T) {
+	cases := []struct {
+		role       string
+		protoRole  localpb.PeerRole
+		level      localpb.ServiceLevel
+		wantHeader string
+	}{
+		{"dialer", localpb.PeerRole_PEER_ROLE_DIALER, localpb.ServiceLevel_SERVICE_LEVEL_USER, "Added hostB (" + cardTestFingerprint + ") as a peer of the user-level Broker; this side is the dialer.\n"},
+		{"acceptor", localpb.PeerRole_PEER_ROLE_ACCEPTOR, localpb.ServiceLevel_SERVICE_LEVEL_SYSTEM, "Added hostB (" + cardTestFingerprint + ") as a peer of the system-level Broker; this side is the acceptor.\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.role, func(t *testing.T) {
+			client := &stubLocalClient{
+				level: tc.level,
+				add: &localpb.AddPeerResponse{
+					Fingerprint: cardTestFingerprint,
+					Alias:       "hostB",
+					Role:        tc.protoRole,
+					Usable:      true,
+				},
+			}
+			var got bytes.Buffer
+			if err := RunPeerAdd(t.Context(), stubSelector(t, client), "pcard1.card.sig", tc.role, &got, false); err != nil {
+				t.Fatalf("RunPeerAdd: %v", err)
+			}
+			if !strings.HasPrefix(got.String(), tc.wantHeader) {
+				t.Errorf("output = %q, want it to start with %q", got.String(), tc.wantHeader)
+			}
+			if len(client.addReqs) != 1 {
+				t.Fatalf("AddPeer requests = %d, want 1", len(client.addReqs))
+			}
+			if client.addReqs[0].GetCard() != "pcard1.card.sig" {
+				t.Errorf("Card = %q, want pcard1.card.sig", client.addReqs[0].GetCard())
+			}
+			if client.addReqs[0].GetRole() != tc.protoRole {
+				t.Errorf("Role = %v, want %v", client.addReqs[0].GetRole(), tc.protoRole)
+			}
+			if client.addReqs[0].GetAgentId() != "" {
+				t.Errorf("AgentId = %q, want empty", client.addReqs[0].GetAgentId())
+			}
+		})
+	}
+}
+
+// TestRunPeerAddJSON checks that RunPeerAdd with asJSON writes the document with
+// the derived other_role.
+func TestRunPeerAddJSON(t *testing.T) {
+	client := &stubLocalClient{
+		level: localpb.ServiceLevel_SERVICE_LEVEL_USER,
+		add: &localpb.AddPeerResponse{
+			Fingerprint: cardTestFingerprint,
+			Alias:       "hostB",
+			Role:        localpb.PeerRole_PEER_ROLE_DIALER,
+			Replaced:    true,
+			Usable:      false,
+		},
+	}
+	var got bytes.Buffer
+	if err := RunPeerAdd(t.Context(), stubSelector(t, client), "pcard1.card.sig", "dialer", &got, true); err != nil {
+		t.Fatalf("RunPeerAdd --json: %v", err)
+	}
+	want := `{"format":1,"fingerprint":"` + cardTestFingerprint + `","alias":"hostB","role":"dialer","other_role":"acceptor","replaced":true,"usable":false}` + "\n"
+	if got.String() != want {
+		t.Errorf("JSON output = %q, want %q", got.String(), want)
+	}
+	if client.addCalls != 1 {
+		t.Errorf("AddPeer calls = %d, want 1", client.addCalls)
+	}
+}
+
+// TestRunPeerAddInvalidRole checks that a role word other than dialer or
+// acceptor is an error naming it and reaches no Broker.
+func TestRunPeerAddInvalidRole(t *testing.T) {
+	client := &stubLocalClient{}
+	selects := 0
+	sel := func(context.Context) (string, Dialer, error) {
+		selects++
+		return "", nil, errors.New("the selector must not run")
+	}
+	var got bytes.Buffer
+	err := RunPeerAdd(t.Context(), sel, "pcard1.card.sig", "bypass", &got, false)
+	if err == nil || !strings.Contains(err.Error(), `"bypass"`) {
+		t.Fatalf("RunPeerAdd error = %v, want it to name the role word", err)
+	}
+	if selects != 0 {
+		t.Errorf("selector ran %d times, want 0", selects)
+	}
+	if client.addCalls != 0 {
+		t.Errorf("AddPeer calls = %d, want 0", client.addCalls)
+	}
+	if got.Len() != 0 {
+		t.Errorf("RunPeerAdd wrote %q, want nothing", got.String())
+	}
+}
+
+// TestRunPeerAddErrors checks the Unimplemented, refused-card and permission
+// errors: each leaves the standard output empty and names the reason.
+func TestRunPeerAddErrors(t *testing.T) {
+	t.Run("unimplemented", func(t *testing.T) {
+		client := &stubLocalClient{addErr: status.Error(codes.Unimplemented, "method AddPeer not implemented")}
+		var got bytes.Buffer
+		err := RunPeerAdd(t.Context(), stubSelector(t, client), "pcard1.card.sig", "dialer", &got, false)
+		if err == nil || err.Error() != earlierReleaseAddPeer {
+			t.Fatalf("RunPeerAdd error = %v, want %q", err, earlierReleaseAddPeer)
+		}
+		if got.Len() != 0 {
+			t.Errorf("RunPeerAdd wrote %q, want nothing", got.String())
+		}
+	})
+	t.Run("refused card", func(t *testing.T) {
+		client := &stubLocalClient{addErr: peerstest.ErrorStatus(codes.InvalidArgument, &localpb.ErrorDetail{
+			Code:    localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT,
+			Message: "invalid card: signature does not verify",
+		})}
+		var got bytes.Buffer
+		err := RunPeerAdd(t.Context(), stubSelector(t, client), "pcard1.bad.sig", "acceptor", &got, false)
+		if err == nil || err.Error() != "invalid_argument: invalid card: signature does not verify" {
+			t.Fatalf("RunPeerAdd error = %v, want the Broker's reason", err)
+		}
+		if got.Len() != 0 {
+			t.Errorf("RunPeerAdd wrote %q, want nothing", got.String())
+		}
+	})
+	t.Run("permission denied", func(t *testing.T) {
+		client := &stubLocalClient{addErr: peerstest.ErrorStatus(codes.PermissionDenied, &localpb.ErrorDetail{
+			Code:    localpb.ErrorCode_ERROR_CODE_PERMISSION_DENIED,
+			Message: "permission denied: account alice cannot write the Broker configuration file /etc/peers/config.yaml",
+		})}
+		var got bytes.Buffer
+		err := RunPeerAdd(t.Context(), stubSelector(t, client), "pcard1.card.sig", "dialer", &got, false)
+		if err == nil || !strings.HasPrefix(err.Error(), "permission_denied: ") {
+			t.Fatalf("RunPeerAdd error = %v, want a permission_denied error", err)
+		}
+		if got.Len() != 0 {
+			t.Errorf("RunPeerAdd wrote %q, want nothing", got.String())
+		}
+	})
+}

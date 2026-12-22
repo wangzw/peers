@@ -514,6 +514,69 @@ func brokerPath(b *localpb.BrokerInfo) string {
 	}
 }
 
+// WriteCardText writes a broker card as one line.
+func WriteCardText(w io.Writer, card string) error {
+	_, err := fmt.Fprintln(w, sanitizeText(card))
+	return err
+}
+
+// The lines `peers broker add` prints after the first, built in one place so
+// each is extended in one spot.
+const (
+	peerAddDialerLine   = "On the other side, add this side's card with --role acceptor before this side first dials it; a dial it refuses stops this side's dialing, and adding its card here again dials it again."
+	peerAddAcceptorLine = "On the other side, add this side's card with --role dialer."
+	// peerAddNoUsableRelayReason names why no relay address is usable.
+	peerAddNoUsableRelayReason = "its relay addresses are at relays this side has no relay entry for"
+	// peerAddNoUsableNoneLine is the line for a dialer's card that holds no address.
+	peerAddNoUsableNoneLine = "No address in the card is usable from this side: the card holds none; the link cannot be dialed until a card of that Broker with an address is added."
+)
+
+// WritePeerAdd writes the lines shown after `peers broker add`: the first line
+// names the peer, this side's role and whether an earlier entry was replaced;
+// the second names the role the other side takes; and for a dialer whose reply
+// reports no usable address, a line stating so and naming the relays of the
+// card's relay addresses without a relay entry, or the card holding none.
+func WritePeerAdd(w io.Writer, level localpb.ServiceLevel, resp *localpb.AddPeerResponse, role string) error {
+	if resp == nil {
+		resp = &localpb.AddPeerResponse{}
+	}
+	alias := cell(resp.GetAlias())
+	fingerprint := cell(resp.GetFingerprint())
+	roleText := sanitizeText(role)
+	if resp.GetReplaced() {
+		if _, err := fmt.Fprintf(w, "Replaced the peer %s (%s) as a peer of the %s; this side is the %s.\n",
+			alias, fingerprint, levelBroker(level), roleText); err != nil {
+			return err
+		}
+	} else {
+		if _, err := fmt.Fprintf(w, "Added %s (%s) as a peer of the %s; this side is the %s.\n",
+			alias, fingerprint, levelBroker(level), roleText); err != nil {
+			return err
+		}
+	}
+	next := peerAddDialerLine
+	if role == peerRoleAcceptor {
+		next = peerAddAcceptorLine
+	}
+	if _, err := fmt.Fprintln(w, next); err != nil {
+		return err
+	}
+	if role != peerRoleDialer || resp.GetUsable() {
+		return nil
+	}
+	line := peerAddNoUsableNoneLine
+	if relays := resp.GetRelaysWithoutEntry(); len(relays) > 0 {
+		shown := make([]string, len(relays))
+		for i, r := range relays {
+			shown[i] = sanitizeText(r)
+		}
+		line = fmt.Sprintf("No address in the card is usable from this side: %s; add a relay entry for %s or the link cannot be dialed.",
+			peerAddNoUsableRelayReason, strings.Join(shown, ", "))
+	}
+	_, err := fmt.Fprintln(w, line)
+	return err
+}
+
 // WritePairingResult writes the lines shown after a successful pairing:
 // "Paired the <level>-level Broker with <alias> (<fingerprint>)." and, when the
 // reply reports a link outcome, one line stating it.

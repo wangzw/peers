@@ -1983,3 +1983,100 @@ func TestWriteConfigChangeRendersDuration(t *testing.T) {
 		t.Fatalf("WriteConfigChange = %q, want %q", got, want)
 	}
 }
+
+// TestWriteCardTextWritesOneLine checks that a card is written on one line.
+func TestWriteCardTextWritesOneLine(t *testing.T) {
+	var buf bytes.Buffer
+	if err := WriteCardText(&buf, "pcard1.raw.sig"); err != nil {
+		t.Fatalf("WriteCardText: %v", err)
+	}
+	if want := "pcard1.raw.sig\n"; buf.String() != want {
+		t.Errorf("WriteCardText = %q, want %q", buf.String(), want)
+	}
+}
+
+// TestWritePeerAddLines checks the lines `peers broker add` prints for an added
+// or replaced peer, both roles, each level word, and a dialer without a usable
+// address with and without relay addresses.
+func TestWritePeerAddLines(t *testing.T) {
+	head := "Added hostB (" + cardTestFingerprint + ") as a peer of the user-level Broker; this side is the "
+	replacedHead := "Replaced the peer hostB (" + cardTestFingerprint + ") as a peer of the user-level Broker; this side is the "
+	dialerNext := "On the other side, add this side's card with --role acceptor before this side first dials it; a dial it refuses stops this side's dialing, and adding its card here again dials it again.\n"
+	acceptorNext := "On the other side, add this side's card with --role dialer.\n"
+	noRelaysLine := "No address in the card is usable from this side: the card holds none; the link cannot be dialed until a card of that Broker with an address is added.\n"
+
+	cases := []struct {
+		name  string
+		level localpb.ServiceLevel
+		resp  *localpb.AddPeerResponse
+		role  string
+		want  string
+	}{
+		{
+			name:  "acceptor added",
+			level: localpb.ServiceLevel_SERVICE_LEVEL_USER,
+			resp:  &localpb.AddPeerResponse{Fingerprint: cardTestFingerprint, Alias: "hostB", Usable: true},
+			role:  "acceptor",
+			want:  head + "acceptor.\n" + acceptorNext,
+		},
+		{
+			name:  "dialer added at system level",
+			level: localpb.ServiceLevel_SERVICE_LEVEL_SYSTEM,
+			resp:  &localpb.AddPeerResponse{Fingerprint: cardTestFingerprint, Alias: "hostB", Usable: true},
+			role:  "dialer",
+			want:  "Added hostB (" + cardTestFingerprint + ") as a peer of the system-level Broker; this side is the dialer.\n" + dialerNext,
+		},
+		{
+			name:  "replaced dialer with no level reported",
+			level: localpb.ServiceLevel_SERVICE_LEVEL_UNSPECIFIED,
+			resp:  &localpb.AddPeerResponse{Fingerprint: cardTestFingerprint, Alias: "hostB", Replaced: true, Usable: true},
+			role:  "dialer",
+			want:  "Replaced the peer hostB (" + cardTestFingerprint + ") as a peer of the Broker; this side is the dialer.\n" + dialerNext,
+		},
+		{
+			name:  "replaced acceptor",
+			level: localpb.ServiceLevel_SERVICE_LEVEL_USER,
+			resp:  &localpb.AddPeerResponse{Fingerprint: cardTestFingerprint, Alias: "hostB", Replaced: true, Usable: false},
+			role:  "acceptor",
+			want:  replacedHead + "acceptor.\n" + acceptorNext,
+		},
+		{
+			name:  "dialer with relays without entry",
+			level: localpb.ServiceLevel_SERVICE_LEVEL_USER,
+			resp: &localpb.AddPeerResponse{
+				Fingerprint:        cardTestFingerprint,
+				Alias:              "hostB",
+				Usable:             false,
+				RelaysWithoutEntry: []string{"relay.example:17443", "other.example:17444"},
+			},
+			role: "dialer",
+			want: head + "dialer.\n" + dialerNext +
+				"No address in the card is usable from this side: its relay addresses are at relays this side has no relay entry for; add a relay entry for relay.example:17443, other.example:17444 or the link cannot be dialed.\n",
+		},
+		{
+			name:  "dialer with no address",
+			level: localpb.ServiceLevel_SERVICE_LEVEL_USER,
+			resp:  &localpb.AddPeerResponse{Fingerprint: cardTestFingerprint, Alias: "hostB", Usable: false},
+			role:  "dialer",
+			want:  head + "dialer.\n" + dialerNext + noRelaysLine,
+		},
+		{
+			name:  "acceptor with no address prints no usable-address line",
+			level: localpb.ServiceLevel_SERVICE_LEVEL_USER,
+			resp:  &localpb.AddPeerResponse{Fingerprint: cardTestFingerprint, Alias: "hostB", Usable: false},
+			role:  "acceptor",
+			want:  head + "acceptor.\n" + acceptorNext,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			if err := WritePeerAdd(&buf, tc.level, tc.resp, tc.role); err != nil {
+				t.Fatalf("WritePeerAdd: %v", err)
+			}
+			if buf.String() != tc.want {
+				t.Errorf("WritePeerAdd output =\n%q\nwant\n%q", buf.String(), tc.want)
+			}
+		})
+	}
+}
