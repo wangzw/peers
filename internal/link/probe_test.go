@@ -1270,6 +1270,61 @@ func TestClearReplacingPostsDownUnderLock(t *testing.T) {
 	}
 }
 
+// TestDirectProbeHeldDownPostedWhenDroppedBeforeSetProbeConn checks that when
+// the relayed connection ends during a probe replacement and the record is
+// dropped before the probe sets its connection, the held down is posted once.
+func TestDirectProbeHeldDownPostedWhenDroppedBeforeSetProbeConn(t *testing.T) {
+	relays := relaylinktest.NewFakeRelays()
+	dialer := newProbeNode(t, "dialer", relays)
+	acceptor := newProbeNode(t, "acceptor", relays)
+	dialer.settings.SetDirectProbeInterval(time.Minute)
+	directAddr := acceptor.listen(t)
+	establishRelayed(t, dialer, acceptor, relays)
+	acceptorFP := dialer.scanPeer()
+	dialer.peers.SetCandidates(acceptorFP, []string{directAddr}, nil, "")
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	releaseProbe := func() { once.Do(func() { close(release) }) }
+	defer releaseProbe()
+	SetTestKnobs(dialer.Link, TestKnobs{BeforeProbeConn: func() {
+		close(entered)
+		<-release
+	}})
+
+	dialer.clock.Advance(time.Minute)
+	select {
+	case <-entered:
+	case <-time.After(eventTimeout):
+		t.Fatal("the probe never reached setProbeConn")
+	}
+	closeRelayedConn(t, dialer, acceptorFP)
+	dialer.Drop(acceptorFP)
+	releaseProbe()
+
+	dialer.waitEvents(t, 2)
+	time.Sleep(50 * time.Millisecond)
+	events := dialer.eventSnapshot()
+	ups, downs := 0, 0
+	for _, ev := range events {
+		if ev.up {
+			ups++
+		} else {
+			downs++
+		}
+	}
+	if ups != 1 {
+		t.Fatalf("%d up events, want only the relayed establishment", ups)
+	}
+	if downs != 1 {
+		t.Fatalf("%d down events, want exactly the held down", downs)
+	}
+	if st := dialer.State(acceptorFP); st.Phase != PhaseNone {
+		t.Fatalf("state after drop = %+v, want PhaseNone", st)
+	}
+}
+
 // TestDirectProbeStartsNoSecondDial checks that a successful probe replacement
 // starts no second dial round and no backoff timer, sampling the state across
 // the whole replacement.

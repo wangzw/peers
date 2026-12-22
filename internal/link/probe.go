@@ -84,8 +84,12 @@ func (l *Link) directProbe(ctx context.Context, rec *record, relayed *conn) {
 		}
 		c.role = rec.role
 		c.probe = true
+		if l.beforeProbeConn != nil {
+			l.beforeProbeConn()
+		}
 		if !l.setProbeConn(rec, c) {
 			c.closeAsync(FailConnectionLost)
+			l.clearReplacing(rec)
 			return
 		}
 		salt, failure, _, handshakeErr := l.openerHandshake(c)

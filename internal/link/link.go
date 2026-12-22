@@ -108,6 +108,10 @@ type Link struct {
 	// onRejectLingerExit, when non-nil, runs when the goroutine rejectAndLinger
 	// started exits; tests use it to observe that exit.
 	onRejectLingerExit func()
+	// beforeProbeConn, when non-nil, runs on a probe's goroutine after it opens
+	// the direct connection and before it records that connection on the
+	// record; tests use it to hold that window.
+	beforeProbeConn func()
 	// beforeProbeInstall, when non-nil, runs on a probe's goroutine after its
 	// Hello exchange passed and before it installs the direct connection; tests
 	// use it to hold that window.

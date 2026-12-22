@@ -26,6 +26,7 @@ type TestKnobs struct {
 	OnRejectLingerExit    func()
 	AfterHelloSent        func()
 	OnUnauthenticatedRead func(total int64)
+	BeforeProbeConn       func()
 	BeforeProbeInstall    func()
 	AfterDataAccept       func(*dataConn)
 	AfterRoundSlotWait    func()
@@ -83,6 +84,9 @@ func SetTestKnobs(l *Link, k TestKnobs) {
 	}
 	if k.OnUnauthenticatedRead != nil {
 		l.unauth.onRead = k.OnUnauthenticatedRead
+	}
+	if k.BeforeProbeConn != nil {
+		l.beforeProbeConn = k.BeforeProbeConn
 	}
 	if k.BeforeProbeInstall != nil {
 		l.beforeProbeInstall = k.BeforeProbeInstall
