@@ -89,10 +89,9 @@ type Peer struct {
 	Alias       string      // self-reported alias
 	Role        Role        // this Broker's role in the pair
 	PairedAt    time.Time   // when this side's handshake succeeded
-	// Candidates holds a dialer's candidates and, for an acceptor added from a
-	// card, its recorded list.
+	// Candidates holds the candidate addresses of every peer in dial order.
 	Candidates    []Candidate
-	LastConnected string // dialer peers only
+	LastConnected string // last address this side opened a link over, for every peer
 	// Recorded holds the relationship's recorded candidate addresses, as stored
 	// in peers.json, in stored order.
 	Recorded []string

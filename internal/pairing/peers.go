@@ -116,9 +116,7 @@ func (e *peerEntry) toPeer() Peer {
 	for _, a := range e.rel.recorded {
 		p.Recorded = append(p.Recorded, a.Addr)
 	}
-	if e.rel.role == RoleDialer {
-		p.LastConnected = e.obs.lastConnected
-	}
+	p.LastConnected = e.obs.lastConnected
 	return p
 }
 
@@ -272,7 +270,7 @@ func (t *peerTable) putLocked(e peerEntry, obsErr error) (committed peerEntry, r
 	case RoleAcceptor:
 		e.rel.recorded = adoptKnown(e.rel.recorded)
 		e.rel.pairingAddr = ""
-		e.obs.peer = nil
+		e.obs.peer = adoptKnown(e.obs.peer)
 		e.obs.card = nil
 		e.obs.lastConnected = ""
 	}
@@ -555,9 +553,9 @@ func (p *Pairing) ObserveAlias(fp Fingerprint, alias string) {
 	p.peers.observeAliasWith(fp, alias, obsErr)
 }
 
-// ObserveConnected records the address on which a link to a dialer peer was
-// established; acceptor peers store no address. A persistence failure keeps the
-// new value in memory and is logged as observations_write_failed.
+// ObserveConnected records the address on which a link to a peer was opened,
+// whichever this side's role. A persistence failure keeps the new value in
+// memory and is logged as observations_write_failed.
 func (p *Pairing) ObserveConnected(fp Fingerprint, address string) {
 	if p == nil || p.peers == nil {
 		slog.Error("pairing: ObserveConnected on an unopened instance", "fingerprint", fingerprintHex(fp))
@@ -601,7 +599,7 @@ func (t *peerTable) observeConnected(fp Fingerprint, address string) {
 func (t *peerTable) observeConnectedWith(fp Fingerprint, address string, obsErr error) {
 	t.mu.Lock()
 	old, ok := t.peers[fp]
-	if !ok || old.rel.role != RoleDialer {
+	if !ok {
 		t.mu.Unlock()
 		return
 	}
@@ -619,17 +617,17 @@ func (t *peerTable) observeConnectedWith(fp Fingerprint, address string, obsErr 
 	logObservationsWriteFailed(t.statePath, warn)
 }
 
-// updateSourceWith replaces one candidate source of a dialer peer. A peer list
-// over a cap is refused whole: the previous list stays, the refusal mark is
-// set, and refused is returned with the peer's display alias. An adopted list
-// clears the mark even when its content equals the stored list. Unknown and
-// acceptor peers are ignored. Observations are written only to
+// updateSourceWith replaces one candidate source of a peer, whichever this
+// side's role. A peer list over a cap is refused whole: the previous list stays,
+// the refusal mark is set, and refused is returned with the peer's display
+// alias. An adopted list clears the mark even when its content equals the
+// stored list. Unknown peers are ignored. Observations are written only to
 // peers-observed.json, and a failed write keeps the new value in memory and is
 // logged.
 func (t *peerTable) updateSourceWith(fp Fingerprint, source AddressSource, addrs []config.AdvertisedAddr, obsErr error) (refused bool, alias string, err error) {
 	t.mu.Lock()
 	old, ok := t.peers[fp]
-	if !ok || old.rel.role != RoleDialer {
+	if !ok {
 		t.mu.Unlock()
 		return false, "", nil
 	}

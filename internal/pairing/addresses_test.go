@@ -272,19 +272,49 @@ func TestCandidatesSkipInvalidRelay(t *testing.T) {
 	}
 }
 
-// TestCandidatesForAcceptorAreEmpty checks that an acceptor peer has no
-// candidates and no last connected address.
-func TestCandidatesForAcceptorAreEmpty(t *testing.T) {
+// TestCandidatesForAcceptorMergeEverySource checks that an acceptor peer merges
+// observed peer, observed card and recorded in source order, direct before
+// relay, has no pairing source, and returns its last connected address.
+func TestCandidatesForAcceptorMergeEverySource(t *testing.T) {
 	t.Parallel()
+	rPeer := relay("r-peer.example:17444", testRelayID)
+	rRecorded := relay("r-recorded.example:17444", testRelayID)
 	e := &peerEntry{
-		rel: peerRelationship{role: RoleAcceptor, pairingAddr: "b:2"},
-		obs: peerObservation{peer: []config.AdvertisedAddr{direct("a:1")}, lastConnected: "b:2"},
+		rel: peerRelationship{
+			role:        RoleAcceptor,
+			pairingAddr: "pairing.example:17443",
+			recorded:    []config.AdvertisedAddr{direct("recorded.example:17443"), rRecorded},
+		},
+		obs: peerObservation{
+			peer:          []config.AdvertisedAddr{direct("peer.example:17443"), rPeer},
+			card:          []config.AdvertisedAddr{direct("card.example:17443")},
+			lastConnected: "last.example:17443",
+		},
 	}
-	if got := mergeCandidateList(e); got != nil {
-		t.Fatalf("acceptor candidates = %v, want none", got)
+	want := []Candidate{
+		{Source: SourcePeer, Addr: "peer.example:17443"},
+		{Source: SourceCard, Addr: "card.example:17443"},
+		{Source: SourceRecorded, Addr: "recorded.example:17443"},
+		{Source: SourcePeer, Addr: rPeer.Addr},
+		{Source: SourceRecorded, Addr: rRecorded.Addr},
 	}
-	if addrs, last := mergeCandidates(e); addrs != nil || last != "" {
-		t.Fatalf("acceptor candidates = %v, %q", addrs, last)
+	if got := mergeCandidateList(e); !slices.Equal(got, want) {
+		t.Fatalf("acceptor candidates = %v, want %v", got, want)
+	}
+	wantAddrs := make([]string, len(want))
+	for i := range want {
+		wantAddrs[i] = want[i].Addr
+	}
+	addrs, last := mergeCandidates(e)
+	if !slices.Equal(addrs, wantAddrs) || last != "last.example:17443" {
+		t.Fatalf("acceptor Candidates = %v, %q, want %v, last.example:17443", addrs, last, wantAddrs)
+	}
+	peer := e.toPeer()
+	if !slices.Equal(peer.Candidates, want) {
+		t.Fatalf("Peer.Candidates = %v, want %v", peer.Candidates, want)
+	}
+	if peer.LastConnected != "last.example:17443" {
+		t.Fatalf("Peer.LastConnected = %q, want last.example:17443", peer.LastConnected)
 	}
 }
 
@@ -331,9 +361,9 @@ func TestREQBrokerPairing034_CandidatesUseUpdatedSource(t *testing.T) {
 	}
 }
 
-// TestUpdateCardAddressesOnlyForDialerPeers checks that card addresses are
-// stored for a dialer peer and ignored for an acceptor peer.
-func TestUpdateCardAddressesOnlyForDialerPeers(t *testing.T) {
+// TestUpdateCardAddressesForEveryPeer checks that card addresses are stored for
+// a dialer peer and for an acceptor peer.
+func TestUpdateCardAddressesForEveryPeer(t *testing.T) {
 	t.Parallel()
 	table, _, _ := newPeerTestTable(t)
 	fpDialer, pubDialer := peerTestKey(t)
@@ -343,21 +373,21 @@ func TestUpdateCardAddressesOnlyForDialerPeers(t *testing.T) {
 
 	p := &Pairing{peers: table}
 	p.UpdateCardAddresses(fpDialer, []config.AdvertisedAddr{direct("card:1")})
-	p.UpdateCardAddresses(fpAcceptor, []config.AdvertisedAddr{direct("nope:1")})
+	p.UpdateCardAddresses(fpAcceptor, []config.AdvertisedAddr{direct("card:2")})
 
 	dialer, _ := table.get(fpDialer)
 	if len(dialer.obs.card) != 1 || dialer.obs.card[0].Addr != "card:1" {
 		t.Fatalf("dialer card = %v", dialer.obs.card)
 	}
 	acceptor, _ := table.get(fpAcceptor)
-	if len(acceptor.obs.card) != 0 {
-		t.Fatalf("acceptor card = %v, want none", acceptor.obs.card)
+	if len(acceptor.obs.card) != 1 || acceptor.obs.card[0].Addr != "card:2" {
+		t.Fatalf("acceptor card = %v, want [card:2]", acceptor.obs.card)
 	}
 }
 
-// TestObserveConnectedOnlyForDialerPeers checks that the last connected address
-// is recorded only for a dialer peer.
-func TestObserveConnectedOnlyForDialerPeers(t *testing.T) {
+// TestObserveConnectedForEveryPeer checks that the last connected address is
+// recorded for every peer, whichever this side's role.
+func TestObserveConnectedForEveryPeer(t *testing.T) {
 	t.Parallel()
 	table, _, _ := newPeerTestTable(t)
 	fpDialer, pubDialer := peerTestKey(t)
@@ -374,11 +404,17 @@ func TestObserveConnectedOnlyForDialerPeers(t *testing.T) {
 		t.Fatalf("dialer last connected = %q", dialer.obs.lastConnected)
 	}
 	acceptor, _ := table.get(fpAcceptor)
-	if acceptor.obs.lastConnected != "" {
-		t.Fatalf("acceptor last connected = %q, want empty", acceptor.obs.lastConnected)
+	if acceptor.obs.lastConnected != "203.0.113.5:17443" {
+		t.Fatalf("acceptor last connected = %q, want 203.0.113.5:17443", acceptor.obs.lastConnected)
 	}
 	if _, last := p.Candidates(fpDialer); last != "192.0.2.10:17443" {
-		t.Fatalf("Candidates last = %q", last)
+		t.Fatalf("dialer Candidates last = %q", last)
+	}
+	if _, last := p.Candidates(fpAcceptor); last != "203.0.113.5:17443" {
+		t.Fatalf("acceptor Candidates last = %q", last)
+	}
+	if peer, ok := p.Peer(fpAcceptor); !ok || peer.LastConnected != "203.0.113.5:17443" {
+		t.Fatalf("acceptor Peer.LastConnected = %q, %v", peer.LastConnected, ok)
 	}
 }
 
@@ -1000,31 +1036,94 @@ func TestCardAddressesAndStoredListsAreNotCapped(t *testing.T) {
 	}
 }
 
-// TestOverLimitListIgnoredForAcceptorAndUnknownPeer checks that the calls change
-// nothing and write no event when the fingerprint is an acceptor peer or not a
-// peer at all.
-func TestOverLimitListIgnoredForAcceptorAndUnknownPeer(t *testing.T) {
+// TestOverLimitListIgnoredForUnknownPeer checks that the calls change nothing
+// and write no event when the fingerprint is not a peer at all.
+func TestOverLimitListIgnoredForUnknownPeer(t *testing.T) {
 	table, _, _ := newPeerTestTable(t)
-	acceptorFP, acceptorPub := peerTestKey(t)
-	mustPut(t, table, peerTestEntry(acceptorFP, acceptorPub, "hostB", RoleAcceptor))
 	unknownFP, _ := peerTestKey(t)
 	s := &peerTestSettings{}
 	p := &Pairing{peers: table, settings: s}
 
-	p.ObserveAcceptorAddresses(acceptorFP, directItems(9, "x"))
-	p.UpdateCardAddresses(acceptorFP, directItems(9, "x"))
 	p.ObserveAcceptorAddresses(unknownFP, directItems(9, "x"))
 	p.UpdateCardAddresses(unknownFP, directItems(9, "x"))
+	p.ObserveConnected(unknownFP, "192.0.2.1:1")
 
-	got, _ := table.get(acceptorFP)
-	if got.refused || len(got.obs.peer) != 0 || len(got.obs.card) != 0 {
-		t.Fatalf("the acceptor peer changed: %+v", got)
-	}
 	if _, ok := table.get(unknownFP); ok {
 		t.Fatal("an unknown fingerprint gained an entry")
 	}
 	if len(addressListRefusedEvents(s.recordedEvents())) != 0 {
 		t.Fatal("an ignored call wrote an event")
+	}
+}
+
+// TestAcceptorOverLimitListRefusedWhole checks that an over-limit list for an
+// acceptor peer leaves the previous list in place, sets the refusal mark and
+// writes one address_list_refused event naming the peer; a later adopted list
+// clears the mark.
+func TestAcceptorOverLimitListRefusedWhole(t *testing.T) {
+	cases := []struct {
+		name string
+		list []config.AdvertisedAddr
+	}{
+		{"nine direct", directItems(9, "bad")},
+		{"five relay", relayItems(5, "relay.example")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			table, path, _ := newPeerTestTable(t)
+			fp, pub := peerTestKey(t)
+			entry := peerTestEntry(fp, pub, "hostA", RoleAcceptor)
+			entry.obs.peer = directItems(2, "keep")
+			mustPut(t, table, entry)
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("read peers.json: %v", err)
+			}
+
+			s := &peerTestSettings{alias: "hostA"}
+			p := &Pairing{peers: table, settings: s}
+			p.UpdateCardAddresses(fp, []config.AdvertisedAddr{direct("card:1")})
+			p.ObserveAcceptorAddresses(fp, tc.list)
+
+			got, _ := table.get(fp)
+			if want := directItems(2, "keep"); !slices.Equal(got.obs.peer, want) {
+				t.Fatalf("observed peer list = %v, want the previous %v", got.obs.peer, want)
+			}
+			if !got.refused {
+				t.Fatal("the peer does not carry the refusal mark")
+			}
+			events := addressListRefusedEvents(s.recordedEvents())
+			if len(events) != 1 {
+				t.Fatalf("recorded %d address_list_refused events, want 1", len(events))
+			}
+			e := events[0]
+			if e.Peer == nil || e.Peer.Fingerprint != [32]byte(fp) || e.Peer.Alias != "hostA" {
+				t.Fatalf("Peer = %+v, want %s as hostA", e.Peer, fp)
+			}
+			if e.Detail != refusedDetail || e.MergeKey != "peer:"+fp.String() {
+				t.Fatalf("Detail/MergeKey = %q/%q", e.Detail, e.MergeKey)
+			}
+			addrs, _ := p.Candidates(fp)
+			if strings.Join(addrs, ",") != "keep0:1,keep1:1,card:1" {
+				t.Fatalf("Candidates = %v, want the previous observed list and the card", addrs)
+			}
+			after, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("read peers.json: %v", err)
+			}
+			if !bytes.Equal(before, after) {
+				t.Fatal("a refused list rewrote peers.json")
+			}
+
+			p.ObserveAcceptorAddresses(fp, []config.AdvertisedAddr{direct("new:9")})
+			got, _ = table.get(fp)
+			if got.refused {
+				t.Fatal("an adopted list did not clear the refusal mark")
+			}
+			if want := []config.AdvertisedAddr{direct("new:9")}; !slices.Equal(got.obs.peer, want) {
+				t.Fatalf("observed peer list after adoption = %v, want %v", got.obs.peer, want)
+			}
+		})
 	}
 }
 
@@ -1513,35 +1612,55 @@ func TestCandidateMergeRecordedAndCanonicalDedup(t *testing.T) {
 	}
 }
 
-// TestCandidatesForAcceptorRecordedList checks that an acceptor added from a
-// card returns its recorded list with no last connected address, and an
-// acceptor accepted at pairing returns none.
-func TestCandidatesForAcceptorRecordedList(t *testing.T) {
+// TestAcceptorObservationCandidatesSourceOrder checks that an acceptor peer
+// adopts a list through the observation method and returns its observed peer,
+// card and recorded sources from Candidates and Peer.Candidates in source order,
+// direct before relay, with its last connected address.
+func TestAcceptorObservationCandidatesSourceOrder(t *testing.T) {
 	t.Parallel()
-	r := relay("relay.example:17444", testRelayID)
-	fromCard := &peerEntry{
-		rel: peerRelationship{
-			role:     RoleAcceptor,
-			recorded: []config.AdvertisedAddr{direct("acc.example:17443"), r},
-		},
-		obs: peerObservation{peer: []config.AdvertisedAddr{direct("ignored:1")}, lastConnected: "ignored:1"},
-	}
+	table, _, _ := newPeerTestTable(t)
+	fp, pub := peerTestKey(t)
+	rPeer := relay("r-peer.example:17444", testRelayID)
+	rCard := relay("r-card.example:17444", testRelayID)
+	entry := peerTestEntry(fp, pub, "hostA", RoleAcceptor)
+	entry.rel.recorded = []config.AdvertisedAddr{direct("recorded.example:17443")}
+	mustPut(t, table, entry)
+
+	p := &Pairing{peers: table}
+	p.UpdateCardAddresses(fp, []config.AdvertisedAddr{direct("card.example:17443"), rCard})
+	p.ObserveAcceptorAddresses(fp, []config.AdvertisedAddr{direct("peer.example:17443"), rPeer})
+	p.ObserveConnected(fp, "192.0.2.9:17443")
+
 	want := []Candidate{
-		{Source: SourceRecorded, Addr: "acc.example:17443"},
-		{Source: SourceRecorded, Addr: r.Addr},
+		{Source: SourcePeer, Addr: "peer.example:17443"},
+		{Source: SourceCard, Addr: "card.example:17443"},
+		{Source: SourceRecorded, Addr: "recorded.example:17443"},
+		{Source: SourcePeer, Addr: rPeer.Addr},
+		{Source: SourceCard, Addr: rCard.Addr},
 	}
-	if got := mergeCandidateList(fromCard); !slices.Equal(got, want) {
-		t.Fatalf("acceptor candidates = %v, want %v", got, want)
+	addrs, last := p.Candidates(fp)
+	wantAddrs := make([]string, len(want))
+	for i := range want {
+		wantAddrs[i] = want[i].Addr
 	}
-	addrs, last := mergeCandidates(fromCard)
-	if len(addrs) != 2 || addrs[0] != "acc.example:17443" || addrs[1] != r.Addr || last != "" {
-		t.Fatalf("acceptor Candidates = %v, %q, want recorded list and empty last", addrs, last)
+	if !slices.Equal(addrs, wantAddrs) || last != "192.0.2.9:17443" {
+		t.Fatalf("Candidates = %v, %q, want %v, 192.0.2.9:17443", addrs, last, wantAddrs)
+	}
+	peer, ok := p.Peer(fp)
+	if !ok {
+		t.Fatal("the acceptor peer is missing")
+	}
+	if !slices.Equal(peer.Candidates, want) {
+		t.Fatalf("Peer.Candidates = %v, want %v", peer.Candidates, want)
+	}
+	if peer.LastConnected != "192.0.2.9:17443" {
+		t.Fatalf("Peer.LastConnected = %q, want 192.0.2.9:17443", peer.LastConnected)
 	}
 	paired := &peerEntry{rel: peerRelationship{role: RoleAcceptor}}
 	if got := mergeCandidateList(paired); got != nil {
-		t.Fatalf("paired acceptor candidates = %v, want none", got)
+		t.Fatalf("paired acceptor without lists candidates = %v, want none", got)
 	}
 	if addrs, last := mergeCandidates(paired); addrs != nil || last != "" {
-		t.Fatalf("paired acceptor Candidates = %v, %q, want none", addrs, last)
+		t.Fatalf("paired acceptor without lists Candidates = %v, %q, want none", addrs, last)
 	}
 }

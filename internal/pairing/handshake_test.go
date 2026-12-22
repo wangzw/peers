@@ -5408,8 +5408,11 @@ func TestStoredFormatsOfPairingCommits(t *testing.T) {
 	if accFormat != 1 {
 		t.Fatalf("acceptor observations format = %d, want 1", accFormat)
 	}
-	requireKeys(t, accObs, "fingerprint", "alias")
+	requireKeys(t, accObs, "fingerprint", "alias", "peer", "card", "last_connected")
 	if string(accObs["alias"]) != `"alpha"` {
 		t.Fatalf("acceptor observed alias = %s, want alpha", accObs["alias"])
+	}
+	if string(accObs["peer"]) != `[]` || string(accObs["card"]) != `[]` || string(accObs["last_connected"]) != `""` {
+		t.Fatalf("acceptor observations = peer %s card %s last %s, want empty lists and empty last", accObs["peer"], accObs["card"], accObs["last_connected"])
 	}
 }

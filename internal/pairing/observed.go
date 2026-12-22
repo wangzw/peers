@@ -27,9 +27,8 @@ type observedFile struct {
 	Peers  []observedRecord `json:"peers"`
 }
 
-// observedRecord is one peer's observations. Peer, Card and LastConnected are
-// written for a dialer only; for an acceptor they are absent and ignored when
-// read.
+// observedRecord is one peer's observations, written for every peer whichever
+// this side's role.
 type observedRecord struct {
 	Fingerprint   string     `json:"fingerprint"`
 	Alias         string     `json:"alias"`
@@ -83,22 +82,18 @@ func marshalObserved(peers map[Fingerprint]*peerEntry) ([]byte, error) {
 	return json.MarshalIndent(file, "", "  ")
 }
 
-// toObservedRecord maps an observation to its on-disk form. An acceptor record
-// carries only its alias.
+// toObservedRecord maps an observation to its on-disk form.
 func (e *peerEntry) toObservedRecord() observedRecord {
-	r := observedRecord{
-		Fingerprint: fingerprintHex(e.rel.fingerprint),
-		Alias:       e.obs.alias,
+	peerDocs := addrDocs(e.obs.peer)
+	cardDocs := addrDocs(e.obs.card)
+	last := e.obs.lastConnected
+	return observedRecord{
+		Fingerprint:   fingerprintHex(e.rel.fingerprint),
+		Alias:         e.obs.alias,
+		Peer:          &peerDocs,
+		Card:          &cardDocs,
+		LastConnected: &last,
 	}
-	if e.rel.role == RoleDialer {
-		peerDocs := addrDocs(e.obs.peer)
-		cardDocs := addrDocs(e.obs.card)
-		last := e.obs.lastConnected
-		r.Peer = &peerDocs
-		r.Card = &cardDocs
-		r.LastConnected = &last
-	}
-	return r
 }
 
 // loadObserved applies data, the content of peers-observed.json, to the peer
@@ -127,9 +122,6 @@ func (t *peerTable) loadObserved(data []byte) {
 			continue
 		}
 		e.obs.alias = normalizeAlias(rec.Alias)
-		if e.rel.role != RoleDialer {
-			continue
-		}
 		e.obs.peer = adoptKnown(addrConfigs(rec.peerDocs()))
 		e.obs.card = adoptKnown(addrConfigs(rec.cardDocs()))
 		e.obs.lastConnected = rec.lastConnected()

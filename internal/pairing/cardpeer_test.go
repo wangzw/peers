@@ -224,13 +224,9 @@ func TestAddFromCardWritesRecordedForBothRoles(t *testing.T) {
 			}
 
 			obsRec := readObservedRecord(t, env.statePath, card.Fingerprint)
-			if role == RoleDialer {
-				requireKeys(t, obsRec, "fingerprint", "alias", "peer", "card", "last_connected")
-				if string(obsRec["peer"]) != `[]` || string(obsRec["card"]) != `[]` || string(obsRec["last_connected"]) != `""` {
-					t.Fatalf("dialer observed record = %v, want empty lists and last connected", obsRec)
-				}
-			} else {
-				requireKeys(t, obsRec, "fingerprint", "alias")
+			requireKeys(t, obsRec, "fingerprint", "alias", "peer", "card", "last_connected")
+			if string(obsRec["peer"]) != `[]` || string(obsRec["card"]) != `[]` || string(obsRec["last_connected"]) != `""` {
+				t.Fatalf("observed record = %v, want empty lists and last connected", obsRec)
 			}
 
 			peer, ok := env.p.Peer(card.Fingerprint)

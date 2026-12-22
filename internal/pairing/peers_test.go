@@ -324,6 +324,48 @@ func TestEphemeralObservationsWriteNoFile(t *testing.T) {
 	}
 }
 
+// TestEphemeralAcceptorObservationsWriteNoFile checks that an ephemeral
+// acceptor peer keeps its recorded list, observations and last connected
+// address in memory without any file operation.
+func TestEphemeralAcceptorObservationsWriteNoFile(t *testing.T) {
+	t.Parallel()
+	table, _, ops := newCountingPeerTable(t)
+	fpPersisted, pubPersisted := peerTestKey(t)
+	fpEphemeral, pubEphemeral := peerTestKey(t)
+	mustPut(t, table, peerTestEntry(fpPersisted, pubPersisted, "hostP", RoleAcceptor))
+	ephemeral := peerTestEntry(fpEphemeral, pubEphemeral, "hostE", RoleAcceptor)
+	ephemeral.ephemeral = true
+	ephemeral.rel.recorded = []config.AdvertisedAddr{direct("recorded.example:17443")}
+	mustPut(t, table, ephemeral)
+
+	p := &Pairing{peers: table, settings: &peerTestSettings{}}
+	base := ops.count()
+	p.ObserveAcceptorAddresses(fpEphemeral, []config.AdvertisedAddr{direct("198.51.100.7:17443")})
+	p.UpdateCardAddresses(fpEphemeral, []config.AdvertisedAddr{direct("card.example:17443")})
+	p.ObserveConnected(fpEphemeral, "203.0.113.5:17443")
+	if got := ops.count(); got != base {
+		t.Fatalf("ephemeral acceptor observations performed %d file operations, want none", got-base)
+	}
+	addrs, last := p.Candidates(fpEphemeral)
+	want := []string{"198.51.100.7:17443", "card.example:17443", "recorded.example:17443"}
+	if strings.Join(addrs, ",") != strings.Join(want, ",") {
+		t.Fatalf("candidates = %v, want %v", addrs, want)
+	}
+	if last != "203.0.113.5:17443" {
+		t.Fatalf("last connected = %q, want 203.0.113.5:17443", last)
+	}
+	peer, ok := p.Peer(fpEphemeral)
+	if !ok || !peer.Ephemeral {
+		t.Fatalf("ephemeral acceptor peer = %+v, %v", peer, ok)
+	}
+	if len(peer.Candidates) != 3 || peer.LastConnected != "203.0.113.5:17443" {
+		t.Fatalf("Peer = Candidates %v, LastConnected %q", peer.Candidates, peer.LastConnected)
+	}
+	if len(peer.Recorded) != 1 || peer.Recorded[0] != "recorded.example:17443" {
+		t.Fatalf("Peer.Recorded = %v, want [recorded.example:17443]", peer.Recorded)
+	}
+}
+
 // TestEphemeralReplacementRewritesFile checks that replacing a persisted entry
 // with an ephemeral one rewrites peers.json without it, and replacing it back
 // writes it again.
