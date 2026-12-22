@@ -735,6 +735,29 @@ func TestRunConfigSet(t *testing.T) {
 	}
 }
 
+// TestRunConfigSetEmbeddedBrokerPhrase checks that the change line names the
+// persistence directory of an embedded Broker by the socket path that reached it.
+func TestRunConfigSetEmbeddedBrokerPhrase(t *testing.T) {
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, withLevel(localpb.ServiceLevel_SERVICE_LEVEL_EMBEDDED, peerstest.Handlers{
+		SetConfig: func(context.Context, *localpb.SetConfigRequest) (*localpb.SetConfigResponse, error) {
+			return &localpb.SetConfigResponse{
+				OldValue: boolValue(false),
+				NewValue: boolValue(true),
+			}, nil
+		},
+	}))
+
+	var got bytes.Buffer
+	if err := RunConfigSet(t.Context(), fixedSelector(path), "topics.auto_join", "true", &got); err != nil {
+		t.Fatalf("RunConfigSet: %v", err)
+	}
+	want := fmt.Sprintf("Changed topics.auto_join on the Broker of persistence directory %s: false -> true\n", path)
+	if got.String() != want {
+		t.Errorf("RunConfigSet output = %q, want %q", got.String(), want)
+	}
+}
+
 // TestRunConfigSetPermissionDeniedIncludesPath checks that a denied write keeps
 // the described text, including the configuration file path, and writes nothing.
 func TestRunConfigSetPermissionDeniedIncludesPath(t *testing.T) {
@@ -832,6 +855,29 @@ func TestRunSetOnline(t *testing.T) {
 	}
 }
 
+// TestRunSetOnlineEmbeddedBrokerPhrase checks that the broker state line names
+// the persistence directory of an embedded Broker by the socket path.
+func TestRunSetOnlineEmbeddedBrokerPhrase(t *testing.T) {
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, withLevel(localpb.ServiceLevel_SERVICE_LEVEL_EMBEDDED, peerstest.Handlers{
+		SetConfig: func(context.Context, *localpb.SetConfigRequest) (*localpb.SetConfigResponse, error) {
+			return &localpb.SetConfigResponse{
+				OldValue: boolValue(false),
+				NewValue: boolValue(true),
+			}, nil
+		},
+	}))
+
+	var got bytes.Buffer
+	if err := RunSetOnline(t.Context(), fixedSelector(path), false, &got); err != nil {
+		t.Fatalf("RunSetOnline: %v", err)
+	}
+	want := fmt.Sprintf("The Broker of persistence directory %s is now offline.\n", path)
+	if got.String() != want {
+		t.Errorf("RunSetOnline output = %q, want %q", got.String(), want)
+	}
+}
+
 // TestRunSetOnlinePermissionDenied checks that a denied write is returned as a
 // permission error and nothing is printed.
 func TestRunSetOnlinePermissionDenied(t *testing.T) {
@@ -890,7 +936,7 @@ func TestRunPairingKeyCreate(t *testing.T) {
 				t.Errorf("RunPairingKeyCreate output = %q, want it to start with %q", got.String(), tc.first)
 			}
 			var want bytes.Buffer
-			if err := WritePairingKey(&want, tc.level, resp); err != nil {
+			if err := writePairingKey(&want, brokerLabel{level: tc.level}, resp); err != nil {
 				t.Fatalf("WritePairingKey: %v", err)
 			}
 			if got.String() != want.String() {
@@ -900,6 +946,44 @@ func TestRunPairingKeyCreate(t *testing.T) {
 				t.Errorf("CreatePairingKey calls = %d, want 1", n)
 			}
 		})
+	}
+}
+
+// TestRunPairingKeyCreateEmbeddedBrokerPhrase checks that the pairing key
+// output names the persistence directory of an embedded Broker by the socket
+// path, while its JSON document leaves the level member out.
+func TestRunPairingKeyCreateEmbeddedBrokerPhrase(t *testing.T) {
+	path := peerstest.SocketPath(t)
+	resp := &localpb.CreatePairingKeyResponse{
+		Key:            "one-time-key",
+		ExpiresAt:      timestamppb.New(time.Date(2026, 11, 18, 10, 15, 0, 0, time.UTC)),
+		ShownAddresses: []string{"hostA:17443"},
+	}
+	peerstest.Start(t, path, withLevel(localpb.ServiceLevel_SERVICE_LEVEL_EMBEDDED, peerstest.Handlers{
+		CreatePairingKey: func(context.Context, *localpb.CreatePairingKeyRequest) (*localpb.CreatePairingKeyResponse, error) {
+			return resp, nil
+		},
+	}))
+
+	var got bytes.Buffer
+	if err := RunPairingKeyCreate(t.Context(), fixedSelector(path), 0, &got, false); err != nil {
+		t.Fatalf("RunPairingKeyCreate: %v", err)
+	}
+	first := "One-time pairing key of the Broker of persistence directory " + path + ":\n"
+	if !strings.HasPrefix(got.String(), first) {
+		t.Errorf("RunPairingKeyCreate output = %q, want it to start with %q", got.String(), first)
+	}
+
+	var jsonOut bytes.Buffer
+	if err := RunPairingKeyCreate(t.Context(), fixedSelector(path), 0, &jsonOut, true); err != nil {
+		t.Fatalf("RunPairingKeyCreate --json: %v", err)
+	}
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(jsonOut.Bytes(), &doc); err != nil {
+		t.Fatalf("RunPairingKeyCreate --json output is not JSON: %v", err)
+	}
+	if _, ok := doc["level"]; ok {
+		t.Errorf("RunPairingKeyCreate --json has level %s, want it left out for an embedded Broker", doc["level"])
 	}
 }
 
@@ -1597,6 +1681,30 @@ func TestRunPeerConnect(t *testing.T) {
 	}
 }
 
+// TestRunPeerConnectEmbeddedBrokerPhrase checks that the pairing result line
+// names the persistence directory of an embedded Broker by the socket path.
+func TestRunPeerConnectEmbeddedBrokerPhrase(t *testing.T) {
+	path := peerstest.SocketPath(t)
+	fingerprint := bytes.Repeat([]byte{0xcd}, 32)
+	peerstest.Start(t, path, withLevel(localpb.ServiceLevel_SERVICE_LEVEL_EMBEDDED, peerstest.Handlers{
+		Connect: func(context.Context, *localpb.ConnectRequest) (*localpb.ConnectResponse, error) {
+			return &localpb.ConnectResponse{
+				Alias:       "hostB",
+				Fingerprint: fingerprint,
+			}, nil
+		},
+	}))
+
+	var got bytes.Buffer
+	if err := RunPeerConnect(t.Context(), fixedSelector(path), "hostb.example:17443", "one-time-key", &got, false); err != nil {
+		t.Fatalf("RunPeerConnect: %v", err)
+	}
+	want := "Paired the Broker of persistence directory " + path + " with hostB (" + strings.Repeat("cd", 32) + ").\n"
+	if got.String() != want {
+		t.Errorf("RunPeerConnect output = %q, want %q", got.String(), want)
+	}
+}
+
 // TestRunPeerConnectLinkOutcome checks that RunPeerConnect reports a link that
 // failed or is not up yet as ErrLinkNotEstablished after writing both lines,
 // and leaves an established or unspecified link successful.
@@ -1919,6 +2027,26 @@ func TestRunPeerDisconnect(t *testing.T) {
 				t.Errorf("Disconnect broker = %q, want %q", req.GetBroker(), "hostB")
 			}
 		})
+	}
+}
+
+// TestRunPeerDisconnectEmbeddedBrokerPhrase checks that the disconnect line
+// names the persistence directory of an embedded Broker by the socket path.
+func TestRunPeerDisconnectEmbeddedBrokerPhrase(t *testing.T) {
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, withLevel(localpb.ServiceLevel_SERVICE_LEVEL_EMBEDDED, peerstest.Handlers{
+		Disconnect: func(context.Context, *localpb.DisconnectRequest) (*localpb.DisconnectResponse, error) {
+			return &localpb.DisconnectResponse{}, nil
+		},
+	}))
+
+	var got bytes.Buffer
+	if err := RunPeerDisconnect(t.Context(), fixedSelector(path), "hostB", &got); err != nil {
+		t.Fatalf("RunPeerDisconnect: %v", err)
+	}
+	want := fmt.Sprintf("Unpaired the Broker of persistence directory %s from hostB.\n", path)
+	if got.String() != want {
+		t.Errorf("RunPeerDisconnect output = %q, want %q", got.String(), want)
 	}
 }
 

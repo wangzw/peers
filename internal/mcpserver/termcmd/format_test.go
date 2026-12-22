@@ -992,7 +992,7 @@ func TestWriteConfigChange(t *testing.T) {
 		for _, tt := range cases {
 			t.Run(lv.name+"/"+tt.name, func(t *testing.T) {
 				var buf bytes.Buffer
-				if err := WriteConfigChange(&buf, lv.level, tt.key, tt.oldValue, tt.newValue); err != nil {
+				if err := writeConfigChange(&buf, brokerLabel{level: lv.level}, tt.key, tt.oldValue, tt.newValue); err != nil {
 					t.Fatalf("WriteConfigChange: %v", err)
 				}
 				want := fmt.Sprintf("Changed %s on the %s: %s -> %s\n", tt.key, lv.broker, tt.oldText, tt.newText)
@@ -1001,6 +1001,31 @@ func TestWriteConfigChange(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestBrokerLabelPhrase checks the phrase naming the Broker a command acted on,
+// including the socket path of an embedded Broker's persistence directory.
+func TestBrokerLabelPhrase(t *testing.T) {
+	cases := []struct {
+		name  string
+		label brokerLabel
+		want  string
+	}{
+		{"user", brokerLabel{level: localpb.ServiceLevel_SERVICE_LEVEL_USER}, "user-level Broker"},
+		{"system", brokerLabel{level: localpb.ServiceLevel_SERVICE_LEVEL_SYSTEM}, "system-level Broker"},
+		{"no level", brokerLabel{}, "Broker"},
+		{"embedded", brokerLabel{
+			level:      localpb.ServiceLevel_SERVICE_LEVEL_EMBEDDED,
+			socketPath: "/srv/peers-dir",
+		}, "Broker of persistence directory /srv/peers-dir"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.label.phrase(); got != tc.want {
+				t.Errorf("phrase() = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -1014,7 +1039,7 @@ func TestWritePairingKey(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	if err := WritePairingKey(&buf, localpb.ServiceLevel_SERVICE_LEVEL_USER, resp); err != nil {
+	if err := writePairingKey(&buf, brokerLabel{level: localpb.ServiceLevel_SERVICE_LEVEL_USER}, resp); err != nil {
 		t.Fatalf("WritePairingKey: %v", err)
 	}
 
@@ -1045,7 +1070,7 @@ func TestWritePairingKeySingleAddress(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	if err := WritePairingKey(&buf, localpb.ServiceLevel_SERVICE_LEVEL_USER, resp); err != nil {
+	if err := writePairingKey(&buf, brokerLabel{level: localpb.ServiceLevel_SERVICE_LEVEL_USER}, resp); err != nil {
 		t.Fatalf("WritePairingKey: %v", err)
 	}
 
@@ -1073,7 +1098,7 @@ func TestWritePairingKeyUsesSharedConnectPrompt(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	if err := WritePairingKey(&buf, localpb.ServiceLevel_SERVICE_LEVEL_USER, resp); err != nil {
+	if err := writePairingKey(&buf, brokerLabel{level: localpb.ServiceLevel_SERVICE_LEVEL_USER}, resp); err != nil {
 		t.Fatalf("WritePairingKey: %v", err)
 	}
 
@@ -1089,7 +1114,7 @@ func TestWritePairingKeyUsesSharedConnectPrompt(t *testing.T) {
 // TestWritePairingKeyEmpty checks the output for a nil response.
 func TestWritePairingKeyEmpty(t *testing.T) {
 	var buf bytes.Buffer
-	if err := WritePairingKey(&buf, localpb.ServiceLevel_SERVICE_LEVEL_UNSPECIFIED, nil); err != nil {
+	if err := writePairingKey(&buf, brokerLabel{level: localpb.ServiceLevel_SERVICE_LEVEL_UNSPECIFIED}, nil); err != nil {
 		t.Fatalf("WritePairingKey: %v", err)
 	}
 	want := "One-time pairing key of the Broker:\nKey: -\nExpires: -\nAddresses:\n"
@@ -1104,7 +1129,7 @@ func TestWritePairingKeyNoAddressNoPrompt(t *testing.T) {
 	resp := &localpb.CreatePairingKeyResponse{Key: "one-time-key"}
 
 	var buf bytes.Buffer
-	if err := WritePairingKey(&buf, localpb.ServiceLevel_SERVICE_LEVEL_USER, resp); err != nil {
+	if err := writePairingKey(&buf, brokerLabel{level: localpb.ServiceLevel_SERVICE_LEVEL_USER}, resp); err != nil {
 		t.Fatalf("WritePairingKey: %v", err)
 	}
 
@@ -1337,7 +1362,7 @@ func TestWritePairingResult(t *testing.T) {
 	for _, tc := range levels {
 		t.Run(tc.name, func(t *testing.T) {
 			var buf bytes.Buffer
-			if err := WritePairingResult(&buf, tc.level, resp); err != nil {
+			if err := writePairingResult(&buf, brokerLabel{level: tc.level}, resp); err != nil {
 				t.Fatalf("WritePairingResult: %v", err)
 			}
 			want := "Paired the " + tc.broker + " with hostB (" + strings.Repeat("cd", 32) + ").\n"
@@ -1457,7 +1482,7 @@ func TestWritePairingResultLink(t *testing.T) {
 					StatusDetail: tc.resp.GetStatusDetail(),
 				}
 				var buf bytes.Buffer
-				if err := WritePairingResult(&buf, level.level, resp); err != nil {
+				if err := writePairingResult(&buf, brokerLabel{level: level.level}, resp); err != nil {
 					t.Fatalf("WritePairingResult: %v", err)
 				}
 				want := "Paired the " + level.broker + " with hostB (" + strings.Repeat("cd", 32) + ").\n" + tc.want
@@ -1487,17 +1512,17 @@ func TestUnknownLevelNamesNoLevel(t *testing.T) {
 	}{
 		{"WriteConfigChange", func(level localpb.ServiceLevel) (string, error) {
 			var buf bytes.Buffer
-			err := WriteConfigChange(&buf, level, "topics.auto_join", oldValue, newValue)
+			err := writeConfigChange(&buf, brokerLabel{level: level}, "topics.auto_join", oldValue, newValue)
 			return buf.String(), err
 		}},
 		{"WritePairingKey", func(level localpb.ServiceLevel) (string, error) {
 			var buf bytes.Buffer
-			err := WritePairingKey(&buf, level, keyResp)
+			err := writePairingKey(&buf, brokerLabel{level: level}, keyResp)
 			return buf.String(), err
 		}},
 		{"WritePairingResult", func(level localpb.ServiceLevel) (string, error) {
 			var buf bytes.Buffer
-			err := WritePairingResult(&buf, level, pairResp)
+			err := writePairingResult(&buf, brokerLabel{level: level}, pairResp)
 			return buf.String(), err
 		}},
 	}
@@ -1520,8 +1545,8 @@ func TestUnknownLevelNamesNoLevel(t *testing.T) {
 	t.Run("brokerStateLine", func(t *testing.T) {
 		for _, online := range []bool{false, true} {
 			for _, changed := range []bool{false, true} {
-				got := brokerStateLine(unknown, online, changed)
-				want := brokerStateLine(localpb.ServiceLevel_SERVICE_LEVEL_UNSPECIFIED, online, changed)
+				got := brokerStateLine(brokerLabel{level: unknown}, online, changed)
+				want := brokerStateLine(brokerLabel{level: localpb.ServiceLevel_SERVICE_LEVEL_UNSPECIFIED}, online, changed)
 				if got != want {
 					t.Errorf("brokerStateLine(unknown, %t, %t) = %q, want %q", online, changed, got, want)
 				}
@@ -1734,7 +1759,7 @@ func TestTerminalOutputNeutralizesControlCharacters(t *testing.T) {
 	t.Run("WritePairingKey address line", func(t *testing.T) {
 		resp := &localpb.CreatePairingKeyResponse{Key: "k", ShownAddresses: []string{"host(10.0.0.1:1)" + string(esc)}}
 		var buf bytes.Buffer
-		if err := WritePairingKey(&buf, localpb.ServiceLevel_SERVICE_LEVEL_UNSPECIFIED, resp); err != nil {
+		if err := writePairingKey(&buf, brokerLabel{level: localpb.ServiceLevel_SERVICE_LEVEL_UNSPECIFIED}, resp); err != nil {
 			t.Fatalf("WritePairingKey: %v", err)
 		}
 		for _, line := range strings.Split(buf.String(), "\n") {
@@ -1859,14 +1884,14 @@ func TestWriteErrorsArePropagated(t *testing.T) {
 			return WriteConfigEntries(w, configEntries, func(string) string { return "description" })
 		}},
 		{"WriteConfigChange", func(w io.Writer) error {
-			return WriteConfigChange(w, localpb.ServiceLevel_SERVICE_LEVEL_USER, "k", configEntries[0].GetValue(), configEntries[1].GetValue())
+			return writeConfigChange(w, brokerLabel{level: localpb.ServiceLevel_SERVICE_LEVEL_USER}, "k", configEntries[0].GetValue(), configEntries[1].GetValue())
 		}},
 		{"WritePairingKey", func(w io.Writer) error {
-			return WritePairingKey(w, localpb.ServiceLevel_SERVICE_LEVEL_USER, pairingKey)
+			return writePairingKey(w, brokerLabel{level: localpb.ServiceLevel_SERVICE_LEVEL_USER}, pairingKey)
 		}},
 		{"WriteBrokerList", func(w io.Writer) error { return WriteBrokerList(w, brokers) }},
 		{"WritePairingResult", func(w io.Writer) error {
-			return WritePairingResult(w, localpb.ServiceLevel_SERVICE_LEVEL_USER, &localpb.ConnectResponse{Alias: "peer1"})
+			return writePairingResult(w, brokerLabel{level: localpb.ServiceLevel_SERVICE_LEVEL_USER}, &localpb.ConnectResponse{Alias: "peer1"})
 		}},
 	}
 
@@ -1976,7 +2001,7 @@ func TestWriteConfigChangeRendersDuration(t *testing.T) {
 	var buf bytes.Buffer
 	old := &localpb.ConfigValue{Value: &localpb.ConfigValue_DurationValue{DurationValue: durationpb.New(90 * time.Minute)}}
 	newValue := &localpb.ConfigValue{Value: &localpb.ConfigValue_StringValue{StringValue: "x"}}
-	if err := WriteConfigChange(&buf, localpb.ServiceLevel_SERVICE_LEVEL_USER, "k", old, newValue); err != nil {
+	if err := writeConfigChange(&buf, brokerLabel{level: localpb.ServiceLevel_SERVICE_LEVEL_USER}, "k", old, newValue); err != nil {
 		t.Fatalf("WriteConfigChange: %v", err)
 	}
 	if got, want := buf.String(), "Changed k on the user-level Broker: 1h30m0s -> x\n"; got != want {
@@ -2071,12 +2096,28 @@ func TestWritePeerAddLines(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var buf bytes.Buffer
-			if err := WritePeerAdd(&buf, tc.level, tc.resp, tc.role); err != nil {
-				t.Fatalf("WritePeerAdd: %v", err)
+			if err := writePeerAdd(&buf, brokerLabel{level: tc.level}, tc.resp, tc.role); err != nil {
+				t.Fatalf("writePeerAdd: %v", err)
 			}
 			if buf.String() != tc.want {
 				t.Errorf("WritePeerAdd output =\n%q\nwant\n%q", buf.String(), tc.want)
 			}
 		})
+	}
+}
+
+// TestWritePeerAddEmbeddedPhrase checks that the first line of a card-added
+// peer names the persistence directory Broker when Hello reports the embedded
+// level.
+func TestWritePeerAddEmbeddedPhrase(t *testing.T) {
+	var buf bytes.Buffer
+	label := brokerLabel{level: localpb.ServiceLevel_SERVICE_LEVEL_EMBEDDED, socketPath: "/srv/peers-dir"}
+	resp := &localpb.AddPeerResponse{Fingerprint: cardTestFingerprint, Alias: "hostB", Usable: true}
+	if err := writePeerAdd(&buf, label, resp, "acceptor"); err != nil {
+		t.Fatalf("writePeerAdd: %v", err)
+	}
+	first := "Added hostB (" + cardTestFingerprint + ") as a peer of the Broker of persistence directory /srv/peers-dir; this side is the acceptor.\n"
+	if got := buf.String(); !strings.HasPrefix(got, first) {
+		t.Errorf("writePeerAdd output = %q, want it to start with %q", got, first)
 	}
 }
