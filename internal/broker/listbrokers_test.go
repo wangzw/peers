@@ -747,3 +747,126 @@ func TestOtherCallsNeverDial(t *testing.T) {
 		t.Errorf("Connect calls = %d, want 0", got)
 	}
 }
+
+// TestDirectoryListBrokers checks the persistence directory's ListBrokers
+// helper: the observed peer list wins for a dialer that holds one, the recorded
+// list supplies the addresses otherwise, a peer accepted at pairing has none,
+// roles and statuses follow the fallback rule, and link state and reachability
+// stay unspecified.
+func TestDirectoryListBrokers(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	cfg := &fakeConfig{}
+	p := &fakePairing{peers: []pairing.Peer{
+		{
+			Fingerprint: fp(1), Alias: "dialer", Role: pairing.RoleDialer,
+			Candidates: []pairing.Candidate{
+				{Source: pairing.SourcePeer, Addr: "observed.example:17443"},
+				{Source: pairing.SourceRecorded, Addr: "recorded.example:17443"},
+				{Source: pairing.SourcePairing, Addr: "paired.example:17443"},
+			},
+			Recorded: []string{"recorded.example:17443"},
+		},
+		{
+			Fingerprint: fp(2), Alias: "card", Role: pairing.RoleAcceptor,
+			Candidates: []pairing.Candidate{{Source: pairing.SourceRecorded, Addr: "card.example:17443"}},
+			Recorded:   []string{"card.example:17443"},
+		},
+		{
+			Fingerprint: fp(3), Alias: "accepted", Role: pairing.RoleAcceptor,
+			Candidates: []pairing.Candidate{{Source: pairing.SourcePairing, Addr: "accepted.example:17443"}},
+		},
+	}}
+	infos := directoryListBrokers(p, cfg, now)
+	if len(infos) != 3 {
+		t.Fatalf("entries = %d, want 3", len(infos))
+	}
+	for i, want := range []string{"accepted", "card", "dialer"} {
+		if infos[i].GetAlias() != want {
+			t.Errorf("entry %d alias = %q, want %q", i, infos[i].GetAlias(), want)
+		}
+		if !infos[i].GetIsPeer() {
+			t.Errorf("%s is_peer = false, want true", want)
+		}
+		if infos[i].GetLinkState() != localpb.LinkState_LINK_STATE_UNSPECIFIED {
+			t.Errorf("%s link_state = %v, want unspecified", want, infos[i].GetLinkState())
+		}
+		if infos[i].GetReachability() != localpb.PeerReachability_PEER_REACHABILITY_UNSPECIFIED {
+			t.Errorf("%s reachability = %v, want unspecified", want, infos[i].GetReachability())
+		}
+		if infos[i].GetLinkPath() != localpb.LinkPath_LINK_PATH_UNSPECIFIED {
+			t.Errorf("%s link_path = %v, want unspecified", want, infos[i].GetLinkPath())
+		}
+	}
+	wantAddrs := map[string][]string{
+		"dialer":   {"direct observed.example:17443"},
+		"card":     {"direct card.example:17443"},
+		"accepted": {},
+	}
+	wantRoles := map[string]localpb.PeerRole{
+		"dialer":   localpb.PeerRole_PEER_ROLE_DIALER,
+		"card":     localpb.PeerRole_PEER_ROLE_ACCEPTOR,
+		"accepted": localpb.PeerRole_PEER_ROLE_ACCEPTOR,
+	}
+	wantStatus := map[string]localpb.BrokerStatus{
+		"dialer":   localpb.BrokerStatus_BROKER_STATUS_CONNECTABLE,
+		"card":     localpb.BrokerStatus_BROKER_STATUS_CONNECTABLE,
+		"accepted": localpb.BrokerStatus_BROKER_STATUS_NOT_DIRECTLY_REACHABLE,
+	}
+	for _, info := range infos {
+		alias := info.GetAlias()
+		var gotAddrs []string
+		for _, a := range info.GetAdvertisedAddresses() {
+			gotAddrs = append(gotAddrs, a.GetKind()+" "+a.GetAddr())
+		}
+		if len(gotAddrs) != len(wantAddrs[alias]) {
+			t.Errorf("%s addresses = %v, want %v", alias, gotAddrs, wantAddrs[alias])
+		} else {
+			for i := range gotAddrs {
+				if gotAddrs[i] != wantAddrs[alias][i] {
+					t.Errorf("%s addresses = %v, want %v", alias, gotAddrs, wantAddrs[alias])
+				}
+			}
+		}
+		if info.GetRole() != wantRoles[alias] {
+			t.Errorf("%s role = %v, want %v", alias, info.GetRole(), wantRoles[alias])
+		}
+		if info.GetStatus() != wantStatus[alias] {
+			t.Errorf("%s status = %v, want %v", alias, info.GetStatus(), wantStatus[alias])
+		}
+	}
+}
+
+// TestDirectoryListBrokersRelayAddresses checks that a peer's relay address is
+// connectable only when the directory's configuration holds an entry for that
+// relay.
+func TestDirectoryListBrokersRelayAddresses(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	cfg := &fakeConfig{}
+	cfg.setRelays([]config.RelayEntry{{Name: "home", Address: "relay.example:443"}})
+	otherRelay := "relay://other.example:443/0123456789abcdefghjkmnpqrstvwxyz"
+	p := &fakePairing{peers: []pairing.Peer{
+		{
+			Fingerprint: fp(1), Alias: "listed", Role: pairing.RoleDialer,
+			Candidates: []pairing.Candidate{{Source: pairing.SourceRecorded, Addr: testRelayAddr}},
+			Recorded:   []string{testRelayAddr},
+		},
+		{
+			Fingerprint: fp(2), Alias: "unlisted", Role: pairing.RoleDialer,
+			Candidates: []pairing.Candidate{{Source: pairing.SourceRecorded, Addr: otherRelay}},
+			Recorded:   []string{otherRelay},
+		},
+	}}
+	infos := directoryListBrokers(p, cfg, now)
+	if len(infos) != 2 {
+		t.Fatalf("entries = %d, want 2", len(infos))
+	}
+	want := map[string]localpb.BrokerStatus{
+		"listed":   localpb.BrokerStatus_BROKER_STATUS_CONNECTABLE,
+		"unlisted": localpb.BrokerStatus_BROKER_STATUS_NOT_DIRECTLY_REACHABLE,
+	}
+	for _, info := range infos {
+		if info.GetStatus() != want[info.GetAlias()] {
+			t.Errorf("%s status = %v, want %v", info.GetAlias(), info.GetStatus(), want[info.GetAlias()])
+		}
+	}
+}

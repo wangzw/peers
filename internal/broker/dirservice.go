@@ -34,10 +34,11 @@ var errDirClosed = errors.New("the persistence directory service is closed")
 // service serves. Every other call returns invalid_argument with the no-Broker
 // text.
 var dirServedMethods = map[string]bool{
-	localpb.Local_Hello_FullMethodName:      true,
-	localpb.Local_GetConfig_FullMethodName:  true,
-	localpb.Local_SetConfig_FullMethodName:  true,
-	localpb.Local_Disconnect_FullMethodName: true,
+	localpb.Local_Hello_FullMethodName:       true,
+	localpb.Local_GetConfig_FullMethodName:   true,
+	localpb.Local_SetConfig_FullMethodName:   true,
+	localpb.Local_ListBrokers_FullMethodName: true,
+	localpb.Local_Disconnect_FullMethodName:  true,
 }
 
 // dirPairingOpen opens pairing for the directory service; a test replaces it
@@ -366,6 +367,20 @@ func (s *dirService) GetConfig(ctx context.Context, req *localpb.GetConfigReques
 
 func (s *dirService) SetConfig(ctx context.Context, req *localpb.SetConfigRequest) (*localpb.SetConfigResponse, error) {
 	return s.b.SetConfig(ctx, req)
+}
+
+func (s *dirService) ListBrokers(_ context.Context, _ *localpb.ListBrokersRequest) (*localpb.ListBrokersResponse, error) {
+	clock := s.b.deps.Clock
+	if clock == nil {
+		clock = SystemClock()
+	}
+	return &localpb.ListBrokersResponse{
+		Brokers: directoryListBrokers(s.b.deps.Pairing, s.b.deps.Config, clock.Now()),
+		Local: &localpb.LocalBrokerState{
+			Degraded: s.b.degradedState(),
+			Offline:  s.b.offline(),
+		},
+	}, nil
 }
 
 func (s *dirService) Disconnect(ctx context.Context, req *localpb.DisconnectRequest) (*localpb.DisconnectResponse, error) {
