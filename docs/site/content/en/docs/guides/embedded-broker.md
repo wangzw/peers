@@ -114,6 +114,7 @@ The lock holds on one host only. A directory copied to another host, for example
 A persistence directory can live in a private git repository and travel with a CI job. Prepare it once on any host, with no Broker installed or running and no network access needed:
 
 ```sh
+mkdir -p /abs/repo/ci
 peers-broker init --dir /abs/repo/ci/peers --alias ci-runner
 peers relay add r --address relay.example.com:7443 --register=false --dir /abs/repo/ci/peers
 peers broker add '<card printed by peers broker card on B>' --role dialer --dir /abs/repo/ci/peers
@@ -122,7 +123,7 @@ peers broker card --dir /abs/repo/ci/peers    # carry this line to B
 git -C /abs/repo add ci/peers && git -C /abs/repo commit -m "Add the CI session's peers directory"
 ```
 
-Here B is the Broker that keeps running and R is its relay. `peers-broker init` creates the directory with mode `0700` when it is missing, generates its identity key and certificate, writes `broker.alias` to `config.yaml` and creates `state/`. `peers relay add` stores the entry for R with `api_key_env` naming `PEERS_RELAY_API_KEY_R` and no key. The `peers broker add` commands make the directory and B peers. Before the commit, add `state/` to the repository's own ignore rules, for example `/state/` in a `.gitignore` in the directory; `peers` writes no `.gitignore`, and `state/` must stay out of the commit.
+Here B is the Broker that keeps running and R is its relay. `peers-broker init` creates only the last level of the directory: it creates the directory with mode `0700` when it is missing and its parent already exists, so the example runs `mkdir -p /abs/repo/ci` first; without the parent it fails with `the persistence directory /abs/repo/ci/peers cannot be created: mkdir /abs/repo/ci/peers: no such file or directory`. It generates the directory's identity key and certificate, writes `broker.alias` to `config.yaml` and creates `state/`. `peers relay add` stores the entry for R with `api_key_env` naming `PEERS_RELAY_API_KEY_R` and no key. The `peers broker add` commands make the directory and B peers. Before the commit, add `state/` to the repository's own ignore rules, for example `/state/` in a `.gitignore` in the directory; `peers` writes no `.gitignore`, and `state/` must stay out of the commit.
 
 For the directory's card, B's `peers broker add` prints a third line: `No address in the card is usable from this side: the card holds none; this side cannot dial ci-runner until it learns an address of ci-runner, from a card of it added here or when ci-runner dials this side.` This is expected: the directory's card carries no address, because its relay entry is set not to register and an embedded Broker listens nowhere; the directory is the dialer and dials B.
 
@@ -144,6 +145,8 @@ The job starts the session with this MCP server configuration, where `--persist-
 At each run the embedded Broker repairs the checkout's `0755` and `0644` modes with one warning per path, creates `state/`, and links to B at R without a pairing key; the checkout stays unchanged. A later run on a fresh checkout has the same fingerprint.
 
 The directory is the dialer and B the acceptor. A session runs only while a job runs, so as the dialer it opens the link when it starts, and B, which keeps running, does not dial a session that is mostly absent. The session reaches B through B's relay address at R, which B's card lists while B's entry for R is set to register; with an entry for R that does not register, the session needs no relay registration of its own.
+
+With this entry set not to register, a peer that comes online after the session's dialer has stopped redialing cannot reach the session: the session holds no relay registration at R, so the peer's dial to the session's relay address fails with `target not registered at the relay`, and the link returns only when the session calls `connect_broker` with `broker` naming B. A job that may run longer than `link.redial_for` (10 minutes by default) should therefore raise `link.redial_for` to the job's length before the commit, for example with `peers-broker config set link.redial_for <duration> --dir /abs/repo/ci/peers`, or register the entry, with `peers relay change r --register=true --dir /abs/repo/ci/peers`, so that B can reach the session at R.
 
 The order of the commands above does not matter for the directory, because no Broker runs on it. When both Brokers run, add on the acceptor's side first, as [Pair two hosts]({{< relref "pair-hosts.md" >}}#pair-by-exchanging-cards) describes.
 

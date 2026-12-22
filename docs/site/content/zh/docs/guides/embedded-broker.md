@@ -114,6 +114,7 @@ agent 程序依据会话的 MCP 服务配置启动 `peers mcp`。`--embedded-bro
 持久化目录可以放进私有 git 仓库，随 CI 作业一起检出。在任何一台主机上准备一次即可，不需要安装或运行 Broker，也不需要网络：
 
 ```sh
+mkdir -p /abs/repo/ci
 peers-broker init --dir /abs/repo/ci/peers --alias ci-runner
 peers relay add r --address relay.example.com:7443 --register=false --dir /abs/repo/ci/peers
 peers broker add '<card printed by peers broker card on B>' --role dialer --dir /abs/repo/ci/peers
@@ -122,7 +123,7 @@ peers broker card --dir /abs/repo/ci/peers    # carry this line to B
 git -C /abs/repo add ci/peers && git -C /abs/repo commit -m "Add the CI session's peers directory"
 ```
 
-这里 B 是一直运行的 Broker，R 是它的中继。`peers-broker init` 在目录缺失时以权限 `0700` 创建它，生成身份密钥与证书，把 `broker.alias` 写进 `config.yaml`，并创建 `state/`。`peers relay add` 把 R 的条目存成 `api_key_env` 写明 `PEERS_RELAY_API_KEY_R` 的形式，不存密钥。两条 `peers broker add` 通过名片交换（card exchange）让目录与 B 互为对端。提交之前，把 `state/` 加进仓库自己的忽略规则，例如在目录里的 `.gitignore` 写 `/state/`；`peers` 不写 `.gitignore`，`state/` 不能进入提交。
+这里 B 是一直运行的 Broker，R 是它的中继。`peers-broker init` 只创建目录的最后一级：目录缺失且父目录已经存在时，它以权限 `0700` 创建目录，所以示例先运行 `mkdir -p /abs/repo/ci`；父目录不存在时，命令报 `the persistence directory /abs/repo/ci/peers cannot be created: mkdir /abs/repo/ci/peers: no such file or directory`。这条命令生成目录的身份密钥与证书，把 `broker.alias` 写进 `config.yaml`，并创建 `state/`。`peers relay add` 把 R 的条目存成 `api_key_env` 写明 `PEERS_RELAY_API_KEY_R` 的形式，不存密钥。两条 `peers broker add` 通过名片交换（card exchange）让目录与 B 互为对端。提交之前，把 `state/` 加进仓库自己的忽略规则，例如在目录里的 `.gitignore` 写 `/state/`；`peers` 不写 `.gitignore`，`state/` 不能进入提交。
 
 对目录的名片，B 上的 `peers broker add` 会打印第三行：`No address in the card is usable from this side: the card holds none; this side cannot dial ci-runner until it learns an address of ci-runner, from a card of it added here or when ci-runner dials this side.` 这是预期结果：目录的名片不含任何地址，因为它的中继条目设为不注册，而嵌入式 Broker 不在任何地方监听；目录是拨号方，会主动拨号 B。
 
@@ -144,6 +145,8 @@ git -C /abs/repo add ci/peers && git -C /abs/repo commit -m "Add the CI session'
 每次运行时，嵌入式 Broker 修复检出带来的 `0755` 与 `0644` 权限，每个路径写一条警告，创建 `state/`，无需配对密钥就经 R 连到 B；检出不会出现任何改动。之后在全新检出的目录上运行，指纹不变。
 
 目录是拨号方，B 是接受方。会话只在作业运行时运行，作为拨号方，它启动时建立链路；B 一直运行，不去拨号一个大多数时候不在的会话。会话经 B 在 R 上的中继地址连到 B；只要 B 在 R 上的条目设为注册，B 的名片就列出这个地址。会话在 R 上的条目不设为注册即可，它自己不需要中继注册。
+
+这个条目不设为注册，所以会话停止重拨之后才上线的对端无法到达会话：会话在 R 上没有中继注册，对端拨号会话的中继地址时会以 `target not registered at the relay` 失败，链路要等会话调用 `connect_broker` 并把 `broker` 指定为 B 才恢复。因此，作业运行时间可能超过 `link.redial_for`（默认 10 分钟）时，应在提交前把 `link.redial_for` 提高到作业的时长，例如运行 `peers-broker config set link.redial_for <duration> --dir /abs/repo/ci/peers`，或者把条目 `r` 改为注册：`peers relay change r --register=true --dir /abs/repo/ci/peers`，这样 B 才能经 R 到达会话。
 
 上面命令的先后顺序对持久化目录没有影响，因为目录上没有运行的 Broker。两个 Broker 都在运行时，先在接受方一侧添加名片，见[两台主机配对]({{< relref "pair-hosts.md" >}}#名片交换)。
 
