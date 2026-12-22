@@ -432,6 +432,9 @@ func TestAddPeerRefusals(t *testing.T) {
 			if commits := reach.Commits(); len(commits) != 0 {
 				t.Errorf("reachability commits = %v, want none", commits)
 			}
+			if loaded := reach.Loaded(); len(loaded) != 0 {
+				t.Errorf("reachability loads = %v, want none", loaded)
+			}
 			if evs := auditsOf(tb.cfg, config.EventPeerAdded); len(evs) != 0 {
 				t.Errorf("peer_added events = %v, want none", evs)
 			}
@@ -449,8 +452,8 @@ func TestAddPeerRefusals(t *testing.T) {
 		if !strings.Contains(detail.GetMessage(), "peer management is not available") {
 			t.Errorf("message = %q, want the peer-management wording", detail.GetMessage())
 		}
-		if commits := reach.Commits(); len(commits) != 0 {
-			t.Errorf("reachability commits = %v, want none", commits)
+		if loaded := reach.Loaded(); len(loaded) != 0 {
+			t.Errorf("reachability loads = %v, want none", loaded)
 		}
 		if evs := auditsOf(tb.cfg, config.EventPeerAdded); len(evs) != 0 {
 			t.Errorf("peer_added events = %v, want none", evs)
@@ -536,14 +539,14 @@ func TestAddPeerSuccessAsDialerAndAcceptor(t *testing.T) {
 			if want := []string{"Track " + fp8}; !reflect.DeepEqual(links.calls, want) {
 				t.Errorf("link calls = %v, want %v", links.calls, want)
 			}
-			commits := reach.Commits()
-			if len(commits) != 1 {
-				t.Fatalf("reachability commits = %d, want 1", len(commits))
+			loaded := reach.Loaded()
+			if len(loaded) != 1 {
+				t.Fatalf("reachability loads = %d, want 1", len(loaded))
 			}
-			if commits[0].Fingerprint != peerID.Fingerprint() || commits[0].Alias != "hostB" ||
-				commits[0].Role != tc.wantRole || commits[0].FromCard != tc.fromCard {
-				t.Errorf("committed peer = %+v, want fingerprint, hostB, role %v, FromCard %v",
-					commits[0], tc.wantRole, tc.fromCard)
+			if loaded[0].Fingerprint != peerID.Fingerprint() || loaded[0].Alias != "hostB" ||
+				loaded[0].Role != tc.wantRole || loaded[0].FromCard != tc.fromCard {
+				t.Errorf("loaded peer = %+v, want fingerprint, hostB, role %v, FromCard %v",
+					loaded[0], tc.wantRole, tc.fromCard)
 			}
 
 			evs := auditsOf(tb.cfg, config.EventPeerAdded)
@@ -624,8 +627,8 @@ func TestAddPeerNilLinksSkipsLinkStep(t *testing.T) {
 	if got := len(addFromCardCallsOf(p)); got != 1 {
 		t.Errorf("AddFromCard calls = %d, want 1", got)
 	}
-	if commits := reach.Commits(); len(commits) != 1 {
-		t.Errorf("reachability commits = %d, want 1", len(commits))
+	if loaded := reach.Loaded(); len(loaded) != 1 {
+		t.Errorf("reachability loads = %d, want 1", len(loaded))
 	}
 	if evs := auditsOf(tb.cfg, config.EventPeerAdded); len(evs) != 1 {
 		t.Errorf("peer_added events = %d, want 1", len(evs))
@@ -731,8 +734,8 @@ func TestAddPeerUsabilityAndRelaysWithoutEntry(t *testing.T) {
 			if want := []string{"Track " + fp8}; !reflect.DeepEqual(links.calls, want) {
 				t.Errorf("link calls = %v, want %v", links.calls, want)
 			}
-			if commits := reach.Commits(); len(commits) != 1 {
-				t.Errorf("reachability commits = %d, want 1", len(commits))
+			if loaded := reach.Loaded(); len(loaded) != 1 {
+				t.Errorf("reachability loads = %d, want 1", len(loaded))
 			}
 			if evs := auditsOf(tb.cfg, config.EventPeerAdded); len(evs) != 1 {
 				t.Errorf("peer_added events = %d, want 1", len(evs))
@@ -762,5 +765,74 @@ func TestAddPeerRefusedLocallyOnly(t *testing.T) {
 		if !strings.Contains(detail.GetMessage(), want) {
 			t.Errorf("message %q does not contain %q", detail.GetMessage(), want)
 		}
+	}
+}
+
+// TestAddPeerNeverLinkedReachability checks that a peer added from its card to
+// a running Broker that never links is listed unreachable with the startup
+// reason, whichever this side's role, rather than reconnecting after a lost
+// connection.
+func TestAddPeerNeverLinkedReachability(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		role localpb.PeerRole
+	}{
+		{name: "dialer", role: localpb.PeerRole_PEER_ROLE_DIALER},
+		{name: "acceptor", role: localpb.PeerRole_PEER_ROLE_ACCEPTOR},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			peerID := newCardTestIdentity(t, 41)
+			cardText := cardTextFor(t, peerID, "hostB", []config.AdvertisedAddr{
+				{Kind: config.AdvertisedKindDirect, Addr: "198.51.100.4:17443"},
+			})
+			clock := newFakeClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+			p := &fakePairing{}
+			links := &fakePeerLinks{}
+			events := newFakeLinkEvents()
+			tr := newReachabilityTracker(reachabilityOptions{
+				Pairing:      p,
+				Link:         events,
+				Clock:        clock,
+				Grace:        func() time.Duration { return testReconnectGrace },
+				ReconnectMin: func() time.Duration { return testReconnectMin },
+			})
+			tb := newTestBroker(t, func(d *Deps) {
+				d.Clock = clock
+				d.Pairing = p
+				d.PeerLinks = links
+				d.Reachability = tr
+				d.Catalog = relayKeyCatalog(nil)
+			})
+			clock.Advance(7 * time.Second)
+			addedAt := clock.Now()
+			if _, err := callAddPeer(t, tb, &localpb.AddPeerRequest{Card: cardText, Role: tc.role}); err != nil {
+				t.Fatalf("AddPeer: %v", err)
+			}
+
+			resp, err := tb.client.ListBrokers(context.Background(), &localpb.ListBrokersRequest{})
+			if err != nil {
+				t.Fatalf("ListBrokers: %v", err)
+			}
+			var info *localpb.BrokerInfo
+			wantFP := peerID.Fingerprint()
+			for _, b := range resp.GetBrokers() {
+				if bytes.Equal(b.GetFingerprint(), wantFP[:]) {
+					info = b
+					break
+				}
+			}
+			if info == nil {
+				t.Fatalf("the peer is missing from ListBrokers: %v", resp.GetBrokers())
+			}
+			if got := info.GetReachability(); got != localpb.PeerReachability_PEER_REACHABILITY_UNREACHABLE {
+				t.Errorf("reachability = %v, want UNREACHABLE (detail %q)", got, info.GetStatusDetail())
+			}
+			if got := info.GetStatusDetail(); got != reachStartupText {
+				t.Errorf("status_detail = %q, want %q", got, reachStartupText)
+			}
+			if got := info.GetReachabilitySince(); got == nil || !got.AsTime().Equal(addedAt) {
+				t.Errorf("reachability_since = %v, want %v", got, addedAt)
+			}
+		})
 	}
 }

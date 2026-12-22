@@ -1627,7 +1627,25 @@ func (f *fakePairing) AddFromCard(c pairing.CardInfo, role pairing.Role) (bool, 
 	if f.addFromCardErr != nil {
 		return false, f.addFromCardErr
 	}
-	return f.addFromCardReplaced, nil
+	entry := pairing.Peer{
+		Fingerprint: c.Fingerprint,
+		PublicKey:   append([]byte(nil), c.PublicKey...),
+		Alias:       c.Alias,
+		Role:        role,
+		FromCard:    role == pairing.RoleDialer,
+	}
+	replaced := false
+	for i, p := range f.peers {
+		if p.Fingerprint == c.Fingerprint {
+			f.peers[i] = entry
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		f.peers = append(f.peers, entry)
+	}
+	return f.addFromCardReplaced || replaced, nil
 }
 
 type fakePeerLinks struct {
@@ -1833,6 +1851,7 @@ type fakeReachabilityOps struct {
 	mu       sync.Mutex
 	records  map[peerID]Reachability
 	commits  []pairing.Peer
+	loaded   []pairing.Peer
 	unpaired []peerID
 }
 
@@ -1853,6 +1872,12 @@ func (f *fakeReachabilityOps) PairingCommitted(peer pairing.Peer) {
 	f.commits = append(f.commits, peer)
 }
 
+func (f *fakeReachabilityOps) PeerLoaded(peer pairing.Peer) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.loaded = append(f.loaded, peer)
+}
+
 func (f *fakeReachabilityOps) PairingUnpaired(peer peerID) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -1864,6 +1889,13 @@ func (f *fakeReachabilityOps) Commits() []pairing.Peer {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]pairing.Peer(nil), f.commits...)
+}
+
+// Loaded returns the peers PeerLoaded received.
+func (f *fakeReachabilityOps) Loaded() []pairing.Peer {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]pairing.Peer(nil), f.loaded...)
 }
 
 // Unpaired returns the peers PairingUnpaired received.

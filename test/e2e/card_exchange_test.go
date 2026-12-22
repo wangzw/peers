@@ -16,6 +16,7 @@ import (
 
 	"github.com/wangzw/peers/internal/directory"
 	"github.com/wangzw/peers/internal/directory/directorypb"
+	"github.com/wangzw/peers/internal/mcpserver"
 	"github.com/wangzw/peers/internal/pairing"
 	"github.com/wangzw/peers/pkg/peers/localpb"
 	"github.com/wangzw/peers/test/e2e/harness"
@@ -220,6 +221,73 @@ func TestCardExchange(t *testing.T) {
 			discWaitConnected(t, b, infoA.Alias, localpb.PeerRole_PEER_ROLE_DIALER, time.Minute)
 			discWaitConnected(t, a, infoB.Alias, localpb.PeerRole_PEER_ROLE_ACCEPTOR, time.Minute)
 		})
+	})
+
+	t.Run("REQ-broker-pairing-062 card-added peer that never links", func(t *testing.T) {
+		a := discNewNode(t, "card-062-a", "", false)
+		b := discNewNode(t, "card-062-b", "", false)
+		cardA := ceExportCard(t, a)
+		infoA := ceParseCard(t, cardA)
+		s := srSession(t, b.Node, "b1")
+		defer s.End(t)
+
+		addedAt := time.Now()
+		ceMustAdd(t, b, cardA, "acceptor")
+
+		// list_brokers reports the never-linked state and detail.
+		r := s.Call(t, "list_brokers", nil)
+		r.MustOK(t)
+		out, err := harness.Decode[mcpserver.ListBrokersOut](string(r.Structured))
+		if err != nil {
+			t.Fatalf("decoding list_brokers: %v", err)
+		}
+		entry, ok := findBrokerOut(out.Brokers, infoA.Alias)
+		if !ok {
+			t.Fatalf("list_brokers does not list %s: %+v", infoA.Alias, out.Brokers)
+		}
+		if !entry.IsPeer || entry.LocalRole != "acceptor" || entry.LinkState != "waiting" {
+			t.Errorf("list_brokers entry = %+v, want peer with role acceptor and link_state waiting", entry)
+		}
+		if entry.Reachability != "unreachable" {
+			t.Errorf("list_brokers reachability = %q (detail %q), want unreachable", entry.Reachability, entry.StatusDetail)
+		}
+		if entry.StatusDetail != prStartupReason {
+			t.Errorf("list_brokers status_detail = %q, want %q", entry.StatusDetail, prStartupReason)
+		}
+		if entry.ReachabilitySince == "" {
+			t.Error("list_brokers reachability_since is empty")
+		} else if since, err := time.Parse(time.RFC3339, entry.ReachabilitySince); err != nil {
+			t.Errorf("list_brokers reachability_since is not RFC 3339: %q", entry.ReachabilitySince)
+		} else if since.Before(addedAt.Truncate(time.Second).Add(-time.Second)) {
+			t.Errorf("list_brokers reachability_since %s is earlier than the add at %s", entry.ReachabilitySince, addedAt)
+		}
+
+		// peers broker list shows the same reachability, since time and detail.
+		header, rows := sdBrokerList(t, b)
+		reachAt, sinceAt, detailAt := sdColumnIndex(header, "REACHABILITY"), sdColumnIndex(header, "SINCE"), sdColumnIndex(header, "DETAIL")
+		if reachAt < 0 || sinceAt < 0 || detailAt < 0 {
+			t.Fatalf("peers broker list has no REACHABILITY, SINCE or DETAIL column: %v", header)
+		}
+		row := sdRowByAlias(header, rows, infoA.Alias)
+		if row == nil {
+			t.Fatalf("peers broker list has no row for %s", infoA.Alias)
+		}
+		if row[reachAt] != "unreachable" {
+			t.Errorf("peers broker list REACHABILITY = %q (DETAIL %q), want unreachable", row[reachAt], row[detailAt])
+		}
+		if row[detailAt] != prStartupReason {
+			t.Errorf("peers broker list DETAIL = %q, want %q", row[detailAt], prStartupReason)
+		}
+		if row[sinceAt] != entry.ReachabilitySince {
+			t.Errorf("peers broker list SINCE = %q, want %q", row[sinceAt], entry.ReachabilitySince)
+		}
+
+		// A send to the peer states the same reason at once.
+		res, _ := srSendWithin(t, s, "a1@"+infoA.Alias, srMark("card-never-linked-"))
+		res.MustCode(t, "peer_unreachable")
+		if !strings.Contains(res.Text, "latest reason: "+prStartupReason) {
+			t.Errorf("send error %q does not state latest reason %q", res.Text, prStartupReason)
+		}
 	})
 
 	t.Run("REQ-broker-pairing-073", func(t *testing.T) {

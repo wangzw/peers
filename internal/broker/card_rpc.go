@@ -147,7 +147,7 @@ func (b *Broker) addPeer(ctx context.Context, req *localpb.AddPeerRequest, src c
 		committed = stored
 	}
 	if b.deps.Reachability != nil {
-		b.deps.Reachability.PairingCommitted(committed)
+		b.deps.Reachability.PeerLoaded(committed)
 	}
 	if src.Links != nil {
 		if replaced {

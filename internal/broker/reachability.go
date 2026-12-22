@@ -45,6 +45,9 @@ type reachabilityOps interface {
 	peerReachability
 	// PairingCommitted records a pairing this Broker just committed.
 	PairingCommitted(peer pairing.Peer)
+	// PeerLoaded records a peer this Broker loaded without a pairing handshake,
+	// as a peer added from its card.
+	PeerLoaded(peer pairing.Peer)
 	// PairingUnpaired deletes a peer's record and ends the waits on it.
 	PairingUnpaired(peer pairing.Fingerprint)
 }
@@ -293,6 +296,55 @@ func (t *reachabilityTracker) PairingCommitted(peer pairing.Peer) {
 	}
 	r := t.commitLocked(peer.Fingerprint, st.Phase == LinkEstablished, now, commitReason(st, notHeld), grace)
 	t.armRemovalForLocked(peer.Fingerprint, r, grace)
+}
+
+// PeerLoaded records a peer this Broker loaded without a pairing handshake, as a
+// peer added from its card. A peer with no record starts unreachable since now
+// with the reason that no link has been established since this Broker started,
+// as a peer loaded at Broker start does. An existing record keeps its state,
+// since time and reason, which are the latest truth, except that a connected
+// record becomes reconnecting because the replacement drops its link and arms
+// the grace timer. The removal timer of the record is cleared, so a card
+// replaces an ephemeral entry with a persistent one.
+func (t *reachabilityTracker) PeerLoaded(peer pairing.Peer) {
+	now := t.clock.Now()
+	grace := t.grace()
+	t.mu.Lock()
+	if t.stopped {
+		t.mu.Unlock()
+		return
+	}
+	old := t.records[peer.Fingerprint]
+	switch {
+	case old == nil:
+		t.loadedLocked(peer.Fingerprint, now)
+	case old.state == ReachConnected:
+		old.stopTimer()
+		old.stopRemoval()
+		old.gen++
+		old.state = ReachReconnecting
+		old.since = now
+		old.reason = reachConnectionLostReason
+		old.refused = false
+		old.arm(t, peer.Fingerprint, grace)
+	default:
+		old.stopRemoval()
+	}
+	t.armRemovalForLocked(peer.Fingerprint, t.records[peer.Fingerprint], grace)
+	t.mu.Unlock()
+}
+
+// loadedLocked creates the record of a peer with no prior record as unreachable
+// since now with the startup reason.
+func (t *reachabilityTracker) loadedLocked(peer peerID, now time.Time) *reachRecord {
+	r := &reachRecord{
+		gen:    1,
+		state:  ReachUnreachable,
+		since:  now,
+		reason: reachStartupReason,
+	}
+	t.records[peer] = r
+	return r
 }
 
 // recordGen returns peer's record generation and whether it has a record, for a

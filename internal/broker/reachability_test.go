@@ -1326,3 +1326,139 @@ func TestReachabilityNotHeldReasonFromDownAndStartup(t *testing.T) {
 		Refused: false,
 	})
 }
+
+// TestReachabilityPeerLoaded checks how a peer loaded without a pairing
+// handshake, such as one added from its card, gets or keeps its record.
+func TestReachabilityPeerLoaded(t *testing.T) {
+	t.Run("new peer starts unreachable with the startup reason", func(t *testing.T) {
+		tr, p, _, _, clock := newReachabilityRig(t)
+		peer := reachabilityTestPeer(pairing.RoleAcceptor)
+		clock.Advance(4 * time.Second)
+		now := clock.Now()
+		addPeer(p, peer)
+
+		tr.PeerLoaded(peer)
+
+		requireReach(t, tr, peer.Fingerprint, Reachability{
+			State:  ReachUnreachable,
+			Since:  now,
+			Reason: reachStartupText,
+		})
+		if n := clock.pendingTimers(); n != 0 {
+			t.Fatalf("pending timers = %d, want none", n)
+		}
+	})
+
+	t.Run("unreachable record keeps its reason and since", func(t *testing.T) {
+		peer := reachabilityTestPeer(pairing.RoleDialer)
+		tr, _, link, _, clock := newReachabilityRig(t, peer)
+		link.Up(peer.Fingerprint)
+		link.Down(peer.Fingerprint)
+		link.Report(peer.Fingerprint, PeerFailureReport{Failure: FailureUnreachable})
+		clock.Advance(testReconnectGrace)
+		graceEnd := clock.Now()
+		const wantReason = "none of its addresses could be reached"
+		requireReach(t, tr, peer.Fingerprint, Reachability{
+			State:  ReachUnreachable,
+			Since:  graceEnd,
+			Reason: wantReason,
+		})
+		clock.Advance(time.Minute)
+
+		tr.PeerLoaded(peer)
+
+		requireReach(t, tr, peer.Fingerprint, Reachability{
+			State:  ReachUnreachable,
+			Since:  graceEnd,
+			Reason: wantReason,
+		})
+		if n := clock.pendingTimers(); n != 0 {
+			t.Fatalf("pending timers = %d, want none", n)
+		}
+	})
+
+	t.Run("connected peer becomes reconnecting", func(t *testing.T) {
+		peer := reachabilityTestPeer(pairing.RoleDialer)
+		tr, _, link, roster, clock := newReachabilityRig(t, peer)
+		link.Up(peer.Fingerprint)
+		clock.Advance(3 * time.Second)
+		now := clock.Now()
+
+		tr.PeerLoaded(peer)
+
+		requireReach(t, tr, peer.Fingerprint, Reachability{
+			State:  ReachReconnecting,
+			Since:  now,
+			Reason: reachConnectionLostText,
+		})
+		// The link's down event after the card replacement changes nothing.
+		link.Down(peer.Fingerprint)
+		requireReach(t, tr, peer.Fingerprint, Reachability{
+			State:  ReachReconnecting,
+			Since:  now,
+			Reason: reachConnectionLostText,
+		})
+		if n := clock.pendingTimers(); n != 1 {
+			t.Fatalf("pending timers = %d, want the grace timer", n)
+		}
+		if got := roster.Discards(); len(got) != 0 {
+			t.Fatalf("discards = %v, want none while reconnecting", got)
+		}
+		clock.Advance(testReconnectGrace)
+		requireReach(t, tr, peer.Fingerprint, Reachability{
+			State:  ReachUnreachable,
+			Since:  now.Add(testReconnectGrace),
+			Reason: reachConnectionLostText,
+		})
+		if got := roster.Discards(); len(got) != 1 {
+			t.Fatalf("discards = %v, want one at the grace expiry", got)
+		}
+	})
+
+	t.Run("reconnecting peer keeps its timer and reason", func(t *testing.T) {
+		peer := reachabilityTestPeer(pairing.RoleDialer)
+		tr, _, link, _, clock := newReachabilityRig(t, peer)
+		link.Up(peer.Fingerprint)
+		link.Down(peer.Fingerprint)
+		link.Report(peer.Fingerprint, PeerFailureReport{Failure: FailureUnreachable})
+		down := clock.Now()
+		const wantReason = "none of its addresses could be reached"
+		clock.Advance(10 * time.Second)
+
+		tr.PeerLoaded(peer)
+
+		requireReach(t, tr, peer.Fingerprint, Reachability{
+			State:  ReachReconnecting,
+			Since:  down,
+			Reason: wantReason,
+		})
+		clock.Advance(testReconnectGrace - 10*time.Second)
+		requireReach(t, tr, peer.Fingerprint, Reachability{
+			State:  ReachUnreachable,
+			Since:  down.Add(testReconnectGrace),
+			Reason: wantReason,
+		})
+	})
+
+	t.Run("card replacement clears the removal timer", func(t *testing.T) {
+		pairedAt := time.Date(2025, 12, 31, 8, 0, 0, 0, time.UTC)
+		peer := ephemeralTestPeer(pairedAt)
+		rig := newEphemeralRig(t, func() time.Duration { return testReconnectGrace }, peer)
+		rig.link.Up(peer.Fingerprint)
+		rig.link.Down(peer.Fingerprint)
+		persistent := peer
+		persistent.Ephemeral = false
+		persistent.PairedAt = pairedAt.Add(time.Hour)
+		replacePeer(rig.pairing, persistent)
+
+		rig.tr.PeerLoaded(persistent)
+		rig.clock.Advance(testReconnectGrace)
+
+		if got := rig.removal.recorded(); len(got) != 0 {
+			t.Fatalf("removal calls = %v, want none after the card replacement", got)
+		}
+		if n := rig.clock.pendingTimers(); n != 0 {
+			t.Fatalf("pending timers = %d, want none after the grace", n)
+		}
+	})
+}
