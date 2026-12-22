@@ -373,15 +373,22 @@ func TestEmbeddedRealPackagesInMemory(t *testing.T) {
 	var releaseOnce sync.Once
 	defer releaseOnce.Do(func() { close(release) })
 	blocking := componentAssembler{comp: &blockingCloseComponent{order: order, release: release}}
+	homeKey := "prk_" + strings.Repeat("0", 52)
 	e := startEmbeddedReal(t, EmbeddedOptions{
 		Version:   "dev",
 		LogOutput: eventOrderWriter{w: logs, order: order},
 		Relays: []config.RelayEntry{{
-			Name:     "home",
-			Address:  relay.Addr(),
-			APIKey:   "prk_" + strings.Repeat("0", 52),
-			Register: true,
+			Name:      "home",
+			Address:   relay.Addr(),
+			APIKeyEnv: config.RelayKeyVariable("home"),
+			Register:  true,
 		}},
+		LookupEnv: func(name string) (string, bool) {
+			if name == config.RelayKeyVariable("home") {
+				return homeKey, true
+			}
+			return "", false
+		},
 	}, relay, blocking, relayProbeAssembler{order: order})
 
 	client := dialLocalClient(t, e)

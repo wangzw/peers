@@ -827,11 +827,12 @@ func TestMCPEmbeddedBrokerProtocolVersions(t *testing.T) {
 	}
 }
 
-// TestMCPEmbeddedBrokerInvalidReachesStart checks that a missing relay API key
-// variable becomes the embedded Broker's startup failure rather than a usage
-// error.
-func TestMCPEmbeddedBrokerInvalidReachesStart(t *testing.T) {
-	t.Setenv(config.RelayKeyVariable("ci"), "")
+// TestMCPEmbeddedBrokerPassesLookupEnv checks that an empty relay API key
+// variable reaches the embedded Broker through LookupEnv rather than failing
+// as a usage error, and that the entry names its variable with no key value.
+func TestMCPEmbeddedBrokerPassesLookupEnv(t *testing.T) {
+	variable := config.RelayKeyVariable("ci")
+	t.Setenv(variable, "")
 	stub := &stubDeps{}
 	a, _, stderr := newMCPApp(stub)
 
@@ -841,14 +842,15 @@ func TestMCPEmbeddedBrokerInvalidReachesStart(t *testing.T) {
 	if len(stub.startCalls) != 1 {
 		t.Fatalf("startEmbedded called %d times, want 1", len(stub.startCalls))
 	}
-	invalid := stub.startCalls[0].Invalid
-	if invalid == nil {
-		t.Fatal("EmbeddedOptions.Invalid = nil, want the missing key failure")
+	start := stub.startCalls[0]
+	if start.LookupEnv == nil {
+		t.Fatal("EmbeddedOptions.LookupEnv = nil, want the lookup over the read variables")
 	}
-	for _, want := range []string{"PEERS_RELAY_API_KEY_CI", "--relay ci"} {
-		if !strings.Contains(invalid.Error(), want) {
-			t.Errorf("Invalid = %q, want it to name %q", invalid, want)
-		}
+	if got, ok := start.LookupEnv(variable); got != "" || !ok {
+		t.Errorf("LookupEnv(%s) = %q, %v; want an empty value, true", variable, got, ok)
+	}
+	if len(start.Relays) != 1 || start.Relays[0].APIKeyEnv != variable || start.Relays[0].APIKey != "" {
+		t.Errorf("Relays = %+v, want one entry with APIKeyEnv %s and no key", start.Relays, variable)
 	}
 	if stub.mcpCalls != 1 {
 		t.Errorf("runMCP called %d times, want 1", stub.mcpCalls)
