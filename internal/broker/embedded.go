@@ -244,6 +244,7 @@ func (e *Embedded) startup(ctx, lifeCtx context.Context, o EmbeddedOptions, seam
 
 	// Only the persistence-directory lock holder reaches here, so it owns any
 	// temporary files an interrupted write of the previous process left behind.
+	lc.warnStateFiles()
 	lc.sweepStaleTemps()
 
 	if err := ctx.Err(); err != nil {

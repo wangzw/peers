@@ -196,8 +196,10 @@ func Run(ctx context.Context, opts RunOptions) error {
 		return err
 	}
 
-	// A degraded run retries Load, so the fallback notice is written once.
+	// A degraded run retries Load, so the fallback notice and the state file
+	// warnings are written once per process start.
 	fallbackLogged := false
+	stateFilesWarned := false
 	// failureAlias is the effective broker.alias of the latest start attempt,
 	// captured after Load. It is empty when that attempt failed to load.
 	var failureAlias string
@@ -305,6 +307,10 @@ func Run(ctx context.Context, opts RunOptions) error {
 
 		// Only the account lock holder reaches here, so it owns any temporary
 		// files an interrupted write of the previous process left behind.
+		if !stateFilesWarned {
+			lc.warnStateFiles()
+			stateFilesWarned = true
+		}
 		lc.sweepStaleTemps()
 
 		if step, err := lc.assemble(ctx, assemblersFor(opts, system)); err != nil {

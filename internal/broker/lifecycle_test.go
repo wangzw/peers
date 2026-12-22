@@ -292,12 +292,14 @@ func TestRunShutdownDoesNotFlushAudit(t *testing.T) {
 // directory, so a test can exercise the start-path sweep.
 type dataDirConfig struct {
 	*fakeConfig
-	dataDir string
+	dataDir  string
+	stateDir string
 }
 
 func (c *dataDirConfig) Paths() config.PathSet {
 	p := c.fakeConfig.Paths()
 	p.DataDir = c.dataDir
+	p.StateDir = c.stateDir
 	return p
 }
 
@@ -411,6 +413,174 @@ func TestSweepStaleTempsFailureIsLogged(t *testing.T) {
 	if got := countString(logEvents(t, logs.String()), EvStaleTempsSweepFailed); got != 3 {
 		t.Errorf("sweep failure events = %d, want 3 (one per module); log: %s", got, logs.String())
 	}
+}
+
+// TestSweepStaleTempsStateDirectory checks that the start sweep also removes
+// directory and name-owner temporaries from the state directory and leaves
+// their near-misses.
+func TestSweepStaleTempsStateDirectory(t *testing.T) {
+	dataDir := t.TempDir()
+	stateDir := filepath.Join(dataDir, "state")
+	if err := os.Mkdir(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pairingStale := []string{".peers.json.tmp-0123456789abcdef", ".identity.key-123456", ".identity.crt-123456"}
+	stateStale := []string{"directory.json.tmp-0123456789abcdef", ".name-owners.json.tmp-123456"}
+	plantTempFiles(t, dataDir, pairingStale)
+	plantTempFiles(t, stateDir, stateStale)
+	plantTempFiles(t, stateDir, keptTempNames)
+	logs, logger := captureLogger()
+	cfg := &dataDirConfig{fakeConfig: newFakeConfig(t.TempDir()), dataDir: dataDir, stateDir: stateDir}
+	lc := newBrokerLifecycle(cfg, Deps{Logger: logger}, &Assembly{})
+
+	lc.sweepStaleTemps()
+
+	assertTempFiles(t, dataDir, pairingStale, false)
+	assertTempFiles(t, stateDir, stateStale, false)
+	assertTempFiles(t, stateDir, keptTempNames, true)
+	if logsHaveEvent(t, logs.String(), EvStaleTempsSweepFailed) {
+		t.Errorf("the sweep logged a failure: %s", logs.String())
+	}
+}
+
+// TestSweepStaleTempsMissingStateDirSkips checks that a missing state directory
+// is skipped without calling the sweeps or logging a failure.
+func TestSweepStaleTempsMissingStateDirSkips(t *testing.T) {
+	dataDir := t.TempDir()
+	stateDir := filepath.Join(dataDir, "missing-state")
+	var dirs []string
+	logs, logger := captureLogger()
+	cfg := &dataDirConfig{fakeConfig: newFakeConfig(t.TempDir()), dataDir: dataDir, stateDir: stateDir}
+	lc := newBrokerLifecycle(cfg, Deps{Logger: logger}, &Assembly{})
+	lc.staleTempSweeps = []staleTempSweep{{
+		module: "probe",
+		remove: func(dir string) error {
+			dirs = append(dirs, dir)
+			return nil
+		},
+	}}
+
+	lc.sweepStaleTemps()
+
+	if len(dirs) != 1 || dirs[0] != dataDir {
+		t.Fatalf("sweep directories = %v, want only %s", dirs, dataDir)
+	}
+	if logsHaveEvent(t, logs.String(), EvStaleTempsSweepFailed) {
+		t.Errorf("the sweep logged a failure for a missing state directory: %s", logs.String())
+	}
+}
+
+// TestWarnStateFiles checks the state_file_ignored lines for harmless files an
+// earlier release left in the data directory, and that they are left untouched.
+func TestWarnStateFiles(t *testing.T) {
+	names := []string{
+		"audit.log", "audit.log.1", "audit.log.x", "audit.log.0", "audit.log.01",
+		"directory.json", "name-owners.json", "other",
+	}
+	t.Run("user level", func(t *testing.T) {
+		dataDir := t.TempDir()
+		stateDir := filepath.Join(dataDir, "state")
+		before := make(map[string][]byte, len(names))
+		for _, name := range names {
+			content := []byte("original-" + name)
+			if err := os.WriteFile(filepath.Join(dataDir, name), content, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			before[name] = content
+		}
+		logs, logger := captureLogger()
+		cfg := &pathsConfig{
+			fakeConfig: newFakeConfig(t.TempDir()),
+			paths: config.PathSet{
+				DataDir:  dataDir,
+				StateDir: stateDir,
+				AuditLog: filepath.Join(stateDir, "audit.log"),
+			},
+		}
+		lc := newBrokerLifecycle(cfg, Deps{Logger: logger}, &Assembly{})
+
+		lc.warnStateFiles()
+
+		var got []map[string]any
+		for _, rec := range decodeLogLines(t, logs.String()) {
+			if rec["event"] == EvStateFileIgnored {
+				got = append(got, rec)
+			}
+		}
+		want := []string{"audit.log", "audit.log.1", "directory.json", "name-owners.json"}
+		if len(got) != len(want) {
+			t.Fatalf("state_file_ignored lines = %d, want %d: %s", len(got), len(want), logs.String())
+		}
+		for i, name := range want {
+			if got[i]["level"] != "WARN" {
+				t.Errorf("line %d level = %v, want WARN", i, got[i]["level"])
+			}
+			if got[i]["file"] != filepath.Join(dataDir, name) {
+				t.Errorf("line %d file = %v, want %s", i, got[i]["file"], filepath.Join(dataDir, name))
+			}
+			if got[i]["state_dir"] != stateDir {
+				t.Errorf("line %d state_dir = %v, want %s", i, got[i]["state_dir"], stateDir)
+			}
+		}
+		for _, name := range names {
+			after, err := os.ReadFile(filepath.Join(dataDir, name))
+			if err != nil {
+				t.Fatalf("read %s after the warning: %v", name, err)
+			}
+			if string(after) != string(before[name]) {
+				t.Errorf("%s changed: %q -> %q", name, before[name], after)
+			}
+		}
+	})
+
+	t.Run("system level", func(t *testing.T) {
+		dataDir := t.TempDir()
+		stateDir := filepath.Join(dataDir, "state")
+		plant := []string{"audit.log", "audit.log.1", "directory.json", "name-owners.json"}
+		for _, name := range plant {
+			if err := os.WriteFile(filepath.Join(dataDir, name), []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		logs, logger := captureLogger()
+		cfg := &pathsConfig{
+			fakeConfig: newFakeConfig(t.TempDir()),
+			paths: config.PathSet{
+				DataDir:  dataDir,
+				StateDir: stateDir,
+				AuditLog: "/var/log/peers/audit.log",
+			},
+		}
+		lc := newBrokerLifecycle(cfg, Deps{Logger: logger}, &Assembly{})
+
+		lc.warnStateFiles()
+
+		var got []string
+		for _, rec := range decodeLogLines(t, logs.String()) {
+			if rec["event"] == EvStateFileIgnored {
+				got = append(got, rec["file"].(string))
+			}
+		}
+		want := []string{filepath.Join(dataDir, "directory.json"), filepath.Join(dataDir, "name-owners.json")}
+		if !equalStrings(got, want) {
+			t.Fatalf("state_file_ignored files = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("in-memory embedded Broker", func(t *testing.T) {
+		logs, logger := captureLogger()
+		cfg := &pathsConfig{
+			fakeConfig: newFakeConfig(t.TempDir()),
+			paths:      config.PathSet{InMemory: true},
+		}
+		lc := newBrokerLifecycle(cfg, Deps{Logger: logger}, &Assembly{})
+
+		lc.warnStateFiles()
+
+		if logs.String() != "" {
+			t.Fatalf("in-memory Broker logged: %s", logs.String())
+		}
+	})
 }
 
 // logEvents returns the event name of every run-log line in raw.

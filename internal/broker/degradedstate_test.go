@@ -2,6 +2,7 @@ package broker
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -17,8 +18,11 @@ func TestDegradedFixHints(t *testing.T) {
 		ConfigFile: "/etc/peers/config.yaml",
 		RelaysFile: "/etc/peers/relays.yaml",
 		DataDir:    "/var/lib/peers",
+		StateDir:   "/var/lib/peers/state",
 		AuditLog:   "/var/log/peers/audit.log",
 	}
+	stateFix := "Check /var/lib/peers/state's owner and permission; when it is a symbolic link, not a directory or another account's, move it aside or remove it, and the next start creates a new one; then peers-broker restart; without a restart it retries every minute"
+	stateFixSystem := "Check /var/lib/peers/state's owner and permission; when it is a symbolic link, not a directory or another account's, move it aside or remove it, and the next start creates a new one; then sudo peers-broker restart; without a restart it retries every minute"
 	listenErr := errors.New("address already in use")
 	lowPortErr := config.ErrLowPortDenied
 
@@ -117,6 +121,52 @@ func TestDegradedFixHints(t *testing.T) {
 			},
 			want: "check the owner and permissions of /var/log/peers/audit.log, then run sudo peers-broker restart; otherwise the Broker retries every minute",
 		},
+		{
+			name: "state directory refusal",
+			f: &startupFailure{
+				step: "config",
+				err: &config.DataUnavailableError{
+					Paths: paths,
+					Err:   fmt.Errorf("%w: /var/lib/peers/state: it is a symbolic link; move it aside or remove it", config.ErrNotOwned),
+				},
+			},
+			want: stateFix,
+		},
+		{
+			name: "state directory refusal system",
+			f: &startupFailure{
+				step: "config", system: true,
+				err: &config.DataUnavailableError{
+					Paths: paths,
+					Err:   fmt.Errorf("%w: /var/lib/peers/state: it is a symbolic link; move it aside or remove it", config.ErrNotOwned),
+				},
+			},
+			want: stateFixSystem,
+		},
+		{
+			name: "refused directory.json",
+			f: &startupFailure{
+				step: "directory", paths: paths,
+				err: wrapDataUnavailable(dataKindDirectory, fmt.Errorf("%w: /var/lib/peers/state/directory.json: it is a symbolic link; move it aside or remove it", config.ErrNotOwned)),
+			},
+			want: stateFix,
+		},
+		{
+			name: "refused name-owners.json",
+			f: &startupFailure{
+				step: "broker", paths: paths,
+				err: wrapDataUnavailable(dataKindDirectory, fmt.Errorf("%w: /var/lib/peers/state/name-owners.json: it is a symbolic link; move it aside or remove it", config.ErrNotOwned)),
+			},
+			want: stateFix,
+		},
+		{
+			name: "refused identity keeps the data directory text",
+			f: &startupFailure{
+				step: "pairing and link", paths: paths,
+				err: wrapDataUnavailable(dataKindIdentity, fmt.Errorf("%w: /var/lib/peers/identity.key: it is a symbolic link; move it aside or remove it", config.ErrNotOwned)),
+			},
+			want: "check the owner and permissions of /var/lib/peers, then run peers-broker restart; otherwise the Broker retries every minute",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -126,6 +176,43 @@ func TestDegradedFixHints(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("state directory step", func(t *testing.T) {
+		cases := []struct {
+			name string
+			f    *startupFailure
+		}{
+			{"state directory refusal", &startupFailure{
+				step: "config",
+				err: &config.DataUnavailableError{
+					Paths: paths,
+					Err:   fmt.Errorf("%w: /var/lib/peers/state: it is a symbolic link; move it aside or remove it", config.ErrNotOwned),
+				},
+			}},
+			{"refused directory.json", &startupFailure{
+				step: "directory", paths: paths,
+				err: wrapDataUnavailable(dataKindDirectory, fmt.Errorf("%w: /var/lib/peers/state/directory.json: it is a symbolic link; move it aside or remove it", config.ErrNotOwned)),
+			}},
+			{"refused name-owners.json", &startupFailure{
+				step: "broker", paths: paths,
+				err: wrapDataUnavailable(dataKindDirectory, fmt.Errorf("%w: /var/lib/peers/state/name-owners.json: it is a symbolic link; move it aside or remove it", config.ErrNotOwned)),
+			}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got := degradedStateFor(tc.f)
+				if got.GetStep() != "state directory" {
+					t.Errorf("step = %q, want state directory", got.GetStep())
+				}
+				if !strings.Contains(got.GetReason(), "/var/lib/peers/state") {
+					t.Errorf("reason = %q, want it to name the path", got.GetReason())
+				}
+				if got.GetFix() != stateFix {
+					t.Errorf("fix = %q, want %q", got.GetFix(), stateFix)
+				}
+			})
+		}
+	})
 }
 
 // TestDegradedConfigReasonNamesKeyOnly checks that a configuration failure's
