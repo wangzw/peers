@@ -295,8 +295,8 @@ An embedded Broker started with `--relay` options and a persistence directory MU
 An embedded Broker whose MCP server process has the environment variables `PEERS_PAIR_ADDRESS` and `PEERS_PAIR_KEY` MUST, after it starts and without a tool call, initiate pairing as the dialer with the Broker at that address using that pairing key.
 
 - **Acceptance**: Broker B, registered at relay R, generates a one-time pairing key with `peers key create`. Start a session with persistence directory P, relay R through a `--relay` option with its key in `PEERS_RELAY_API_KEY_R`, `PEERS_PAIR_ADDRESS` set to B's relay address at R and `PEERS_PAIR_KEY` to the key, and make no tool call: B's `peers broker list` comes to list the embedded Broker as a connected peer that is not ephemeral, with B as the acceptor. The same without a persistence directory: B lists it as ephemeral.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/embedded_headless_pair_test.go` `TestEmbeddedBrokerHeadlessPairing/REQ-embedded-broker-034 pairs headless after start`
 
 ### REQ-embedded-broker-035
 
@@ -311,32 +311,32 @@ An embedded Broker given `PEERS_PAIR_ADDRESS` and `PEERS_PAIR_KEY` MUST NOT init
 The MCP server process MUST remove `PEERS_PAIR_ADDRESS` and `PEERS_PAIR_KEY` from its environment once it has read them, so that no process it starts inherits them.
 
 - **Acceptance**: After `peers mcp --embedded-broker` started with both variables set has read them, its process environment holds neither, as a process it starts reads its environment; the same holds when only one is set. Covered by a unit test of `cmd/peers`, as `TestParseMCPEmbeddedRemovesVariables` in `cmd/peers/mcp_embedded_test.go` covers the relay API key variables.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `cmd/peers/mcp_embedded_test.go` `TestParseMCPEmbeddedPairVariablesRemoved` (a unit test of `cmd/peers` covering that the process environment holds neither variable)
 
 ### REQ-embedded-broker-037
 
 An embedded Broker given `PEERS_PAIR_ADDRESS` or `PEERS_PAIR_KEY` MUST report to the session the outcome of the pairing they ask for, in the result of the first tool call that ends after the outcome is known: paired, with the peer's alias and fingerprint and the link's outcome; not attempted, with the reason; or failed, with the reason; and the report MUST NOT contain the pairing key.
 
 - **Acceptance**: In the cases of `REQ-embedded-broker-034` and `REQ-embedded-broker-035`, the first tool result after the outcome carries one notice besides the tool's own result: for the pairing, B's alias and fingerprint and that the link is established; for the skip, that the Broker is already paired at that address with B's alias and fingerprint and that the key was not used; for a key B refuses, that the pairing failed with B's reason that the pairing key is invalid. No later tool result carries the notice again. Neither the notice, the MCP server process's standard error nor the audit log contains the key.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/embedded_headless_pair_test.go` `TestEmbeddedBrokerHeadlessPairing/REQ-embedded-broker-037 reports the pairing outcome once`
 
 ### REQ-embedded-broker-038
 
 A pairing from `PEERS_PAIR_ADDRESS` and `PEERS_PAIR_KEY` that fails or is not attempted MUST NOT end the embedded Broker or make a tool call fail.
 
 - **Acceptance**: Broker B is registered at relay R. Start a session with persistence directory P, which has an entry for R set to register, is the dialer of running peer C and holds C's relay address at R, with R's relay API key in `PEERS_RELAY_API_KEY_R`, `PEERS_PAIR_ADDRESS` set to B's relay address at R and `PEERS_PAIR_KEY` holding a key B refuses: after the notice that the pairing failed, `list_agents` and `get_config` succeed, `connect_broker` with a valid key B generates pairs with B, and the link with C, which P opens, is established. End the session and start another with P, R's relay API key still in `PEERS_RELAY_API_KEY_R`, `PEERS_PAIR_KEY` set and `PEERS_PAIR_ADDRESS` unset: after the notice that the pairing was not attempted, `list_agents` and `get_config` succeed and the links with B and C are established.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/embedded_headless_pair_test.go` `TestEmbeddedBrokerHeadlessPairing/REQ-embedded-broker-038 failed or unset pairing keeps Broker and links`
 
 ### REQ-embedded-broker-039
 
 An embedded Broker MUST make at most one pairing attempt from `PEERS_PAIR_ADDRESS` and `PEERS_PAIR_KEY` in a run, and MUST NOT retry a failed one.
 
 - **Acceptance**: Broker B, registered at relay R, generates a one-time pairing key with `peers key create` and stops. Start a session with relay R through a `--relay` option with its key in `PEERS_RELAY_API_KEY_R`, `PEERS_PAIR_ADDRESS` naming B's relay address at R and `PEERS_PAIR_KEY` holding that key: the notice states that the pairing failed; start B, and for longer than `link.reconnect_max` after that B receives no pairing attempt from the session, and its audit log gains no pairing record for it.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/embedded_headless_pair_test.go` `TestEmbeddedBrokerHeadlessPairing/REQ-embedded-broker-039 at most one attempt without retry`
 
 ### REQ-embedded-broker-040
 
@@ -359,8 +359,8 @@ An embedded Broker MUST take each relay API key only from the environment variab
 An embedded Broker whose MCP server process has only one of `PEERS_PAIR_ADDRESS` and `PEERS_PAIR_KEY` set, or one of them set to an empty string, MUST make no pairing attempt and MUST report, as `REQ-embedded-broker-037` specifies, that the pairing was not attempted, naming the variable that is missing or empty.
 
 - **Acceptance**: Broker B logs every pairing attempt in its audit log. A session started with only `PEERS_PAIR_ADDRESS` set to B's relay address, and one with both set and `PEERS_PAIR_KEY` empty: B's audit log gains no pairing record from either, and the first tool result of each carries the notice naming `PEERS_PAIR_KEY` as missing or empty. A session with only `PEERS_PAIR_KEY` set: its notice names `PEERS_PAIR_ADDRESS`, and the notice does not contain the key.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/embedded_headless_pair_test.go` `TestEmbeddedBrokerHeadlessPairing/REQ-embedded-broker-042 missing or empty variable is reported`
 
 ## Data Requirements
 

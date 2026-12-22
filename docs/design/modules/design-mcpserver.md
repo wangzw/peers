@@ -675,6 +675,6 @@ A new agent program served through MCP becomes a new value of `--agent-type`. An
 | `--agent-type opencode` | Implemented | `internal/mcpserver/agenttype.go` `agentTypeSpecs`; `cmd/peers/mcp_cmd.go` `mcpCmd` |
 | File-transfer tools, notices and the instruction point | Implemented | `internal/mcpserver/tools.go`, `handlers_files.go`, `instructions.go`, `registration.go`, `run.go` `Options.NeverSend`, `cmd/peers/mcp_cmd.go` |
 | Terminal reads of this Broker's identity and its paired Brokers | Implemented | `internal/mcpserver/termcmd/address.go` `AddressBroker`, `LocalAddressBroker`, `PairedAddressBrokers` |
-| Headless pairing variables and the startup notice | Not implemented | |
+| Headless pairing variables and the startup notice | Implemented | `cmd/peers/mcp_embedded.go` (`readPairingVariables`), `cmd/peers/mcp_cmd.go` (`mcpCmd`), `internal/mcpserver/startupnotice.go` (`startupNotice`), `internal/mcpserver/run.go` (`Options.StartupNotice`), `test/e2e/embedded_headless_pair_test.go` (`TestEmbeddedBrokerHeadlessPairing`) |
 | `termcmd` over a persistence directory, `broker card` and `broker add` | Not implemented | |
 | `connect_broker` with `broker` alone, and its dropped-connection text | Not implemented | |
