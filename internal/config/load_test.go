@@ -32,9 +32,17 @@ func oneRoute(t *testing.T, addr string) addressSource {
 }
 
 // newLoadTestCore builds a core confined to home with the runtime and data
-// directory checks replaced, so nothing touches the host.
+// directory checks replaced, so nothing touches the host. The data directory
+// exists when the caller has not created it, because the state directory's
+// parent must exist for the audit log the skipped data check leaves to Load.
 func newLoadTestCore(t *testing.T, home string, routes addressSource) *core {
 	t.Helper()
+	dataDir := filepath.Join(home, ".peers")
+	if _, err := os.Lstat(dataDir); errors.Is(err, os.ErrNotExist) {
+		if err := os.Mkdir(dataDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
 	c := newCore()
 	c.skipDataCheck = true
 	c.noBackground = true
@@ -679,7 +687,6 @@ func dataLoadCore(t *testing.T, home string) *core {
 // concrete cause.
 func TestLoadClassifiesDataDirectoryFailure(t *testing.T) {
 	home := t.TempDir()
-	c := dataLoadCore(t, home)
 	// A symbolic link at the data directory is refused for every account.
 	dataDir := filepath.Join(home, ".peers")
 	target := filepath.Join(home, "target")
@@ -689,6 +696,7 @@ func TestLoadClassifiesDataDirectoryFailure(t *testing.T) {
 	if err := os.Symlink(target, dataDir); err != nil {
 		t.Fatal(err)
 	}
+	c := dataLoadCore(t, home)
 
 	err := c.load(ModeUser, "")
 	if !errors.Is(err, ErrDataUnavailable) {
@@ -796,7 +804,6 @@ func TestLoadReportsParseErrorBeforeDataUnavailable(t *testing.T) {
 // successfully once the data directory becomes available.
 func TestLoadCanBeRetriedAfterDataUnavailable(t *testing.T) {
 	home := t.TempDir()
-	c := dataLoadCore(t, home)
 	// A symbolic link at the state directory is refused whatever account runs
 	// the load, so the first attempt fails for root as it does for an
 	// unprivileged account.
@@ -808,6 +815,7 @@ func TestLoadCanBeRetriedAfterDataUnavailable(t *testing.T) {
 	if err := os.Symlink(t.TempDir(), stateLink); err != nil {
 		t.Fatal(err)
 	}
+	c := dataLoadCore(t, home)
 	if err := c.load(ModeUser, ""); !errors.Is(err, ErrDataUnavailable) {
 		t.Fatalf("first load error = %v, want ErrDataUnavailable", err)
 	}

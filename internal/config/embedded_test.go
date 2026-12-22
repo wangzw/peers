@@ -869,7 +869,7 @@ func TestLoadEmbeddedPersistenceWriteFailuresAreDataUnavailable(t *testing.T) {
 		c := newEmbeddedTestCore(t, slog.New(rec))
 		previous := auditCreateFile
 		t.Cleanup(func() { auditCreateFile = previous })
-		auditCreateFile = func(string) (*os.File, error) { return nil, errors.New("disk full") }
+		auditCreateFile = func(string, *slog.Logger, bool) (*os.File, error) { return nil, errors.New("disk full") }
 
 		err := c.loadEmbedded(EmbeddedOptions{PersistDir: t.TempDir(), Logger: slog.New(rec)})
 		if !errors.Is(err, ErrDataUnavailable) {
