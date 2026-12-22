@@ -241,6 +241,7 @@ func (t *reachabilityTracker) Reachability(peer peerID) (Reachability, bool) {
 	st := t.status(peer)
 	now := t.clock.Now()
 	grace := t.grace()
+	notHeld := t.notHeldTextFor(st, peer)
 	t.mu.Lock()
 	// The peer may have been unpaired between the read above and this lock;
 	// recheck so a late read does not commit a record for it.
@@ -254,7 +255,7 @@ func (t *reachabilityTracker) Reachability(peer peerID) (Reachability, bool) {
 			t.mu.Unlock()
 			return Reachability{}, false
 		}
-		r = t.commitLocked(peer, st.Phase == LinkEstablished, now, commitReason(st), grace)
+		r = t.commitLocked(peer, st.Phase == LinkEstablished, now, commitReason(st, notHeld), grace)
 		t.armRemovalForLocked(peer, r, grace)
 	}
 	out := r.snapshot()
@@ -271,6 +272,10 @@ func (t *reachabilityTracker) PairingCommitted(peer pairing.Peer) {
 	st := t.status(peer.Fingerprint)
 	now := t.clock.Now()
 	grace := t.grace()
+	notHeld := ""
+	if st.Failure == FailureNotAPeer && peer.FromCard {
+		notHeld = notHeldDetail(displayPeerAlias(peer))
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.stopped {
@@ -285,7 +290,7 @@ func (t *reachabilityTracker) PairingCommitted(peer pairing.Peer) {
 		}
 		return
 	}
-	r := t.commitLocked(peer.Fingerprint, st.Phase == LinkEstablished, now, commitReason(st), grace)
+	r := t.commitLocked(peer.Fingerprint, st.Phase == LinkEstablished, now, commitReason(st, notHeld), grace)
 	t.armRemovalForLocked(peer.Fingerprint, r, grace)
 }
 
@@ -394,7 +399,7 @@ func (t *reachabilityTracker) onDown(peer peerID) {
 		return
 	}
 	st := t.status(peer)
-	reason := reasonText(st)
+	reason := reasonText(st, t.notHeldTextFor(st, peer))
 	if reason == "" {
 		reason = reachConnectionLostReason
 	}
@@ -430,11 +435,12 @@ func (t *reachabilityTracker) onFailure(peer peerID, report PeerFailureReport) {
 	if report.Failure == FailureVersionIncompatible {
 		detail = st.Detail
 	}
-	reason := reasonText(PeerLinkStatus{
+	linkStatus := PeerLinkStatus{
 		Failure:      report.Failure,
 		RelayFailure: report.RelayFailure,
 		Detail:       detail,
-	})
+	}
+	reason := reasonText(linkStatus, t.notHeldTextFor(linkStatus, peer))
 	createReason := reason
 	if createReason == "" {
 		createReason = reachConnectionLostReason
@@ -634,13 +640,27 @@ func (t *reachabilityTracker) status(peer peerID) PeerLinkStatus {
 	return t.link.Status(peer)
 }
 
+// notHeldText returns the not-held detail for peer when st is FailureNotAPeer
+// and peer was added from its card; otherwise it returns the empty string. It
+// reads the peer table, so callers run it without holding the tracker's lock.
+func (t *reachabilityTracker) notHeldTextFor(st PeerLinkStatus, peer peerID) string {
+	if st.Failure != FailureNotAPeer || t.pairing == nil {
+		return ""
+	}
+	p, ok := t.pairing.Peer(peer)
+	if !ok || !p.FromCard {
+		return ""
+	}
+	return notHeldDetail(displayPeerAlias(p))
+}
+
 // commitReason is the reason a just-committed pairing carries when its link is
 // not established.
-func commitReason(st PeerLinkStatus) string {
+func commitReason(st PeerLinkStatus, notHeld string) string {
 	if st.Phase == LinkEstablished {
 		return ""
 	}
-	if text := reasonText(st); text != "" {
+	if text := reasonText(st, notHeld); text != "" {
 		return text
 	}
 	return reachConnectionLostReason
@@ -648,10 +668,10 @@ func commitReason(st PeerLinkStatus) string {
 
 // reasonText returns the reason a link state reports, in the precedence the
 // reachability record uses: a refusal, then a relay failure, then the failure.
-func reasonText(st PeerLinkStatus) string {
+func reasonText(st PeerLinkStatus, notHeld string) string {
 	switch st.Failure {
 	case FailureNotAPeer, FailureRoleMismatch, FailureVersionIncompatible:
-		return peerStatusDetail(PeerLinkStatus{Failure: st.Failure, Detail: st.Detail}, false)
+		return peerStatusDetailFor(PeerLinkStatus{Failure: st.Failure, Detail: st.Detail}, false, notHeld)
 	}
 	if text := relayFailureText(st.RelayFailure); text != "" {
 		return text

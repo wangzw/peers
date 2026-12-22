@@ -1,6 +1,7 @@
 package broker
 
 import (
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -1160,4 +1161,99 @@ func TestReachabilityConcurrentEventsAndReads(t *testing.T) {
 	default:
 		t.Fatalf("state = %v, want one of the three states", got.State)
 	}
+}
+
+// TestReachabilityNotHeldReasonAndSendText checks that a card-added peer
+// rejected as not a peer records the not-held reason, a paired peer keeps the
+// unpaired reason, and the send failure description carries each.
+func TestReachabilityNotHeldReasonAndSendText(t *testing.T) {
+	cardPeer := pairing.Peer{Fingerprint: fp(2), Alias: "hostB", Role: pairing.RoleDialer, FromCard: true}
+	pairedPeer := pairing.Peer{Fingerprint: fp(3), Alias: "hostC", Role: pairing.RoleDialer}
+	tr, _, link, _, clock := newReachabilityRig(t, cardPeer, pairedPeer)
+	clock.Advance(3 * time.Second)
+	since := clock.Now()
+
+	link.Report(cardPeer.Fingerprint, PeerFailureReport{Failure: FailureNotAPeer})
+	link.Report(pairedPeer.Fingerprint, PeerFailureReport{Failure: FailureNotAPeer})
+
+	cardWant := notHeldDetail("hostB")
+	requireReach(t, tr, cardPeer.Fingerprint, Reachability{
+		State:   ReachUnreachable,
+		Since:   since,
+		Reason:  cardWant,
+		Refused: true,
+	})
+	requireReach(t, tr, pairedPeer.Fingerprint, Reachability{
+		State:   ReachUnreachable,
+		Since:   since,
+		Reason:  reachNotAPeerText,
+		Refused: true,
+	})
+
+	cardRec, _ := tr.Reachability(cardPeer.Fingerprint)
+	cardErr := (&delivery{}).unreachableError("hostB", cardRec, pairing.RoleDialer)
+	wantCard := "Not sent: Broker hostB has been unreachable since " +
+		since.UTC().Format(time.RFC3339) + "; latest reason: " + cardWant
+	if cardErr.Message != wantCard {
+		t.Fatalf("card peer send description = %q, want %q", cardErr.Message, wantCard)
+	}
+	if strings.Contains(cardErr.Message, "unpaired") {
+		t.Fatalf("card peer send description = %q, must not say unpaired", cardErr.Message)
+	}
+
+	pairedRec, _ := tr.Reachability(pairedPeer.Fingerprint)
+	pairedErr := (&delivery{}).unreachableError("hostC", pairedRec, pairing.RoleDialer)
+	wantPaired := "Not sent: Broker hostC has been unreachable since " +
+		since.UTC().Format(time.RFC3339) + "; latest reason: " + reachNotAPeerText
+	if pairedErr.Message != wantPaired {
+		t.Fatalf("paired peer send description = %q, want %q", pairedErr.Message, wantPaired)
+	}
+}
+
+// TestReachabilityPairingCommittedNotHeldReason checks that PairingCommitted
+// records the not-held reason for a card-added dialer whose status is
+// FailureNotAPeer, and keeps the unpaired reason for a paired peer.
+func TestReachabilityPairingCommittedNotHeldReason(t *testing.T) {
+	cardPeer := pairing.Peer{Fingerprint: fp(2), Alias: "hostB", Role: pairing.RoleDialer, FromCard: true}
+	pairedPeer := pairing.Peer{Fingerprint: fp(3), Alias: "hostC", Role: pairing.RoleDialer}
+	tr, _, link, _, clock := newReachabilityRig(t, cardPeer, pairedPeer)
+	clock.Advance(3 * time.Second)
+	since := clock.Now()
+	link.SetStatus(cardPeer.Fingerprint, PeerLinkStatus{Phase: LinkRejected, Failure: FailureNotAPeer})
+	link.SetStatus(pairedPeer.Fingerprint, PeerLinkStatus{Phase: LinkRejected, Failure: FailureNotAPeer})
+
+	tr.PairingCommitted(cardPeer)
+	tr.PairingCommitted(pairedPeer)
+
+	requireReach(t, tr, cardPeer.Fingerprint, Reachability{
+		State:  ReachReconnecting,
+		Since:  since,
+		Reason: notHeldDetail("hostB"),
+	})
+	requireReach(t, tr, pairedPeer.Fingerprint, Reachability{
+		State:  ReachReconnecting,
+		Since:  since,
+		Reason: reachNotAPeerText,
+	})
+}
+
+// TestReachabilityNotHeldReasonFromDownAndStartup checks the not-held reason
+// when a card-added peer is first seen through a down event and through a
+// status read, and that a paired peer keeps the unpaired text.
+func TestReachabilityNotHeldReasonFromDownAndStartup(t *testing.T) {
+	cardPeer := pairing.Peer{Fingerprint: fp(2), Alias: "hostB", Role: pairing.RoleDialer, FromCard: true}
+	tr, _, link, _, clock := newReachabilityRig(t, cardPeer)
+	link.Up(cardPeer.Fingerprint)
+	clock.Advance(2 * time.Second)
+	link.SetStatus(cardPeer.Fingerprint, PeerLinkStatus{Phase: LinkRejected, Failure: FailureNotAPeer})
+	clock.Advance(1 * time.Second)
+	since := clock.Now()
+	link.Down(cardPeer.Fingerprint)
+
+	requireReach(t, tr, cardPeer.Fingerprint, Reachability{
+		State:   ReachReconnecting,
+		Since:   since,
+		Reason:  notHeldDetail("hostB"),
+		Refused: false,
+	})
 }

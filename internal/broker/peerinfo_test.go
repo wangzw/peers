@@ -1335,7 +1335,7 @@ func TestPeerStatusDetailRelayWaitText(t *testing.T) {
 		}
 	})
 	t.Run("reason carries no wait text", func(t *testing.T) {
-		if got := reasonText(userLimit); strings.Contains(got, "dials through this relay wait") {
+		if got := reasonText(userLimit, ""); strings.Contains(got, "dials through this relay wait") {
 			t.Fatalf("reasonText = %q, want no wait text", got)
 		}
 	})
@@ -1582,5 +1582,142 @@ func TestPeerInfoFallbackRecordedHiddenByObservedCard(t *testing.T) {
 	if !proto.Equal(&localpb.BrokerInfo{AdvertisedAddresses: got},
 		&localpb.BrokerInfo{AdvertisedAddresses: want}) {
 		t.Fatalf("fallback addresses of a card-added acceptor = %v, want %v", got, want)
+	}
+}
+
+// TestPeerStatusDetailNotHeldForCardPeer checks that the not-held text replaces
+// the unpaired text for a card-added peer rejected as not a peer, joins other
+// detail texts with "; ", and that the reason is not repeated.
+func TestPeerStatusDetailNotHeldForCardPeer(t *testing.T) {
+	notHeld := notHeldDetail("hostB")
+	st := PeerLinkStatus{Phase: LinkRejected, Failure: FailureNotAPeer}
+
+	t.Run("not-held text", func(t *testing.T) {
+		got := peerStatusDetailFor(st, false, notHeld)
+		if got != notHeld {
+			t.Fatalf("status detail = %q, want %q", got, notHeld)
+		}
+		if strings.Contains(got, "unpaired") {
+			t.Fatalf("status detail = %q, must not say unpaired", got)
+		}
+	})
+	t.Run("paired peer keeps the old text", func(t *testing.T) {
+		if got := peerStatusDetailFor(st, false, ""); got != unpairedNotAPeerDetail {
+			t.Fatalf("status detail = %q, want %q", got, unpairedNotAPeerDetail)
+		}
+	})
+	t.Run("joins another detail text", func(t *testing.T) {
+		got := peerStatusDetailFor(st, true, notHeld)
+		if want := notHeld + "; " + addressListRefusedDetail; got != want {
+			t.Fatalf("status detail = %q, want %q", got, want)
+		}
+	})
+	t.Run("reason equal to the not-held text is not repeated", func(t *testing.T) {
+		got := peerStatusDetailWithReachabilityFor(st, false, notHeld,
+			Reachability{State: ReachUnreachable, Reason: notHeld}, true, time.Time{})
+		if got != notHeld {
+			t.Fatalf("status detail = %q, want %q once", got, notHeld)
+		}
+	})
+}
+
+// TestListBrokersNotHeldDetail checks ListBrokers status_detail for a card-added
+// peer rejected as not a peer, a paired peer rejected as not a peer, and the
+// alias a peer with none is shown under.
+func TestListBrokersNotHeldDetail(t *testing.T) {
+	cardPeer := pairing.Peer{
+		Fingerprint: fp(2),
+		Alias:       "hostB",
+		Role:        pairing.RoleDialer,
+		FromCard:    true,
+		Candidates:  []pairing.Candidate{{Source: pairing.SourceRecorded, Addr: "198.51.100.4:17443"}},
+	}
+	pairedPeer := pairing.Peer{
+		Fingerprint: fp(3),
+		Alias:       "hostC",
+		Role:        pairing.RoleDialer,
+		Candidates:  []pairing.Candidate{{Source: pairing.SourceRecorded, Addr: "198.51.100.5:17443"}},
+	}
+	noAlias := pairing.Peer{
+		Fingerprint: fp(4),
+		Role:        pairing.RoleDialer,
+		FromCard:    true,
+	}
+	links := &fakePeerLinks{status: map[pairing.Fingerprint]PeerLinkStatus{
+		cardPeer.Fingerprint:   {Phase: LinkRejected, Failure: FailureNotAPeer},
+		pairedPeer.Fingerprint: {Phase: LinkRejected, Failure: FailureNotAPeer},
+		noAlias.Fingerprint:    {Phase: LinkRejected, Failure: FailureNotAPeer},
+	}}
+	tb := newTestBroker(t, withPeers(&fakePairing{peers: []pairing.Peer{cardPeer, pairedPeer, noAlias}}, links))
+
+	resp, err := tb.b.ListBrokers(context.Background(), &localpb.ListBrokersRequest{})
+	if err != nil {
+		t.Fatalf("ListBrokers: %v", err)
+	}
+	byFP := make(map[pairing.Fingerprint]*localpb.BrokerInfo)
+	for _, info := range resp.GetBrokers() {
+		if len(info.GetFingerprint()) == 32 {
+			var fpVal pairing.Fingerprint
+			copy(fpVal[:], info.GetFingerprint())
+			byFP[fpVal] = info
+		}
+	}
+
+	card := byFP[cardPeer.Fingerprint]
+	if card == nil {
+		t.Fatal("ListBrokers returned no entry for the card-added peer")
+	}
+	if got, want := card.GetStatusDetail(), notHeldDetail("hostB"); got != want {
+		t.Errorf("card peer status_detail = %q, want %q", got, want)
+	}
+	if strings.Contains(card.GetStatusDetail(), "unpaired") {
+		t.Errorf("card peer status_detail = %q, must not say unpaired", card.GetStatusDetail())
+	}
+
+	paired := byFP[pairedPeer.Fingerprint]
+	if paired == nil {
+		t.Fatal("ListBrokers returned no entry for the paired peer")
+	}
+	if got := paired.GetStatusDetail(); got != unpairedNotAPeerDetail {
+		t.Errorf("paired peer status_detail = %q, want %q", got, unpairedNotAPeerDetail)
+	}
+
+	nameless := byFP[noAlias.Fingerprint]
+	if nameless == nil {
+		t.Fatal("ListBrokers returned no entry for the card-added peer without an alias")
+	}
+	alias := nameless.GetAlias()
+	if alias != FingerprintPrefix(noAlias.Fingerprint) {
+		t.Fatalf("alias = %q, want fingerprint prefix %q", alias, FingerprintPrefix(noAlias.Fingerprint))
+	}
+	if got, want := nameless.GetStatusDetail(), notHeldDetail(alias); got != want {
+		t.Errorf("aliasless card peer status_detail = %q, want %q", got, want)
+	}
+}
+
+// TestListBrokersNotHeldJoinsAddressListRefusal checks that the not-held text
+// joins another detail text with "; " in ListBrokers.
+func TestListBrokersNotHeldJoinsAddressListRefusal(t *testing.T) {
+	peer := pairing.Peer{
+		Fingerprint:        fp(5),
+		Alias:              "hostE",
+		Role:               pairing.RoleDialer,
+		FromCard:           true,
+		AddressListRefused: true,
+	}
+	links := &fakePeerLinks{status: map[pairing.Fingerprint]PeerLinkStatus{
+		peer.Fingerprint: {Phase: LinkRejected, Failure: FailureNotAPeer},
+	}}
+	tb := newTestBroker(t, withPeers(&fakePairing{peers: []pairing.Peer{peer}}, links))
+	resp, err := tb.b.ListBrokers(context.Background(), &localpb.ListBrokersRequest{})
+	if err != nil {
+		t.Fatalf("ListBrokers: %v", err)
+	}
+	if len(resp.GetBrokers()) != 1 {
+		t.Fatalf("brokers = %v, want one", resp.GetBrokers())
+	}
+	want := notHeldDetail("hostE") + "; " + addressListRefusedDetail
+	if got := resp.GetBrokers()[0].GetStatusDetail(); got != want {
+		t.Errorf("status_detail = %q, want %q", got, want)
 	}
 }
