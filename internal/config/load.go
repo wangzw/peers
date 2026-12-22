@@ -1,6 +1,7 @@
 package config
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -45,6 +46,12 @@ func (c *core) load(mode Mode, listenOverride string) error {
 	c.file = &doc
 	if doc.exists {
 		c.lastFileHash = doc.contentHash
+	} else {
+		// A missing file is the empty input, the same bytes reloadLocked hashes
+		// when it reads a missing file. Recording that hash here keeps the first
+		// reload (Set adopting a pending change) from reporting the startup state
+		// as an empty or missing file.
+		c.lastFileHash = sha256.Sum256(nil)
 	}
 
 	if err := c.adoptValues(&doc, listenOverride); err != nil {

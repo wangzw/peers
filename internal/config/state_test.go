@@ -583,6 +583,45 @@ func TestConfigDigestAfterLoad(t *testing.T) {
 	})
 }
 
+// TestSetOnMissingConfigFileLogsNoError checks that setting a key on a Broker
+// that started without a configuration file applies the value and writes the
+// file without logging an error that the missing file is empty.
+func TestSetOnMissingConfigFileLogsNoError(t *testing.T) {
+	home := t.TempDir()
+	c := newLoadTestCore(t, home, nil)
+	rec := &recordHandler{}
+	c.logger = slog.New(rec)
+	if err := c.load(ModeUser, ""); err != nil {
+		t.Fatalf("load() error = %v", err)
+	}
+	installCoreForTest(t, c)
+
+	path := filepath.Join(home, ".peers", "config.yaml")
+	if _, err := Set(Actor{Account: "ana"}, "broker.alias", stringValue("configured")); err != nil {
+		t.Fatalf("Set(broker.alias): %v", err)
+	}
+	if v, err := Get("broker.alias"); err != nil || v.String != "configured" {
+		t.Fatalf("Get(broker.alias) = %+v, %v, want configured", v, err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("the configuration file was not written: %v", err)
+	}
+	doc, err := parseConfigFile(data)
+	if err != nil {
+		t.Fatalf("written configuration file does not parse: %v", err)
+	}
+	if got := doc.values["broker.alias"].String; got != "configured" {
+		t.Fatalf("broker.alias in file = %q, want configured", got)
+	}
+	c.rescanOnce()
+	for _, r := range rec.snapshot() {
+		if r.Level >= slog.LevelError {
+			t.Errorf("Set logged %s: %s", r.Level, r.Message)
+		}
+	}
+}
+
 // TestConfigDigestAfterSet checks that a successful Set reports the digest of
 // the bytes it wrote.
 func TestConfigDigestAfterSet(t *testing.T) {
