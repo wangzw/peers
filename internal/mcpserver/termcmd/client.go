@@ -34,6 +34,19 @@ var ErrDiagnosticsOnly = errors.New("the Broker runs degraded with diagnostics o
 // reason on standard error.
 var ErrLinkNotEstablished = errors.New("the link to the new peer is not established")
 
+// Role words accepted by RunPeerAdd and `peers broker add`.
+const (
+	peerRoleDialer   = "dialer"
+	peerRoleAcceptor = "acceptor"
+)
+
+// Text for a Broker of an earlier release that answers Unimplemented to the
+// card calls.
+const (
+	earlierReleaseExportCard = "the running Broker is of an earlier release and cannot export a broker card; update it with peers update and run the command again"
+	earlierReleaseAddPeer    = "the running Broker is of an earlier release and cannot add a peer from a broker card; update it with peers update and run the command again"
+)
+
 // Dialer opens a client connection to the Broker on the selected socket. The
 // production value checks the peer before gRPC uses the connection.
 type Dialer = func() (*grpc.ClientConn, localpb.LocalClient, error)
@@ -409,6 +422,78 @@ func disconnectErrorText(err error) string {
 		text += "; `peers broker list` shows the paired Brokers"
 	}
 	return text
+}
+
+// RunCardExport connects to the selected Broker and writes this Broker's broker
+// card to w as one line, or with asJSON as one JSON document. A Broker of an
+// earlier release that does not implement ExportCard reports that it is of an
+// earlier release and cannot export a broker card.
+func RunCardExport(ctx context.Context, sel Selector, w io.Writer, asJSON bool) error {
+	client, _, closeConn, err := dial(ctx, sel)
+	if err != nil {
+		return err
+	}
+	defer closeConn()
+
+	callCtx, cancel := context.WithTimeout(ctx, UnaryTimeout)
+	defer cancel()
+
+	resp, err := client.ExportCard(callCtx, &localpb.ExportCardRequest{})
+	if err != nil {
+		if status.Code(err) == codes.Unimplemented {
+			return errors.New(earlierReleaseExportCard)
+		}
+		return describedError(err)
+	}
+	if asJSON {
+		return writeCardExportJSON(w, resp)
+	}
+	return WriteCardText(w, resp.GetCard())
+}
+
+// peerRole maps the role word dialer or acceptor to the local interface's
+// PeerRole. Another word is an error sent to no Broker.
+func peerRole(role string) (localpb.PeerRole, error) {
+	switch role {
+	case peerRoleDialer:
+		return localpb.PeerRole_PEER_ROLE_DIALER, nil
+	case peerRoleAcceptor:
+		return localpb.PeerRole_PEER_ROLE_ACCEPTOR, nil
+	default:
+		return localpb.PeerRole_PEER_ROLE_UNSPECIFIED, fmt.Errorf("invalid role %q: want dialer or acceptor", role)
+	}
+}
+
+// RunPeerAdd connects to the selected Broker, adds the Broker whose broker card
+// text is card as a peer with role this side's role (dialer or acceptor), and
+// writes the result lines to w, or with asJSON one JSON document. A role word
+// other than dialer or acceptor is an error sent to no Broker. A refused card
+// writes nothing to w and returns the Broker's reason.
+func RunPeerAdd(ctx context.Context, sel Selector, card, role string, w io.Writer, asJSON bool) error {
+	protoRole, err := peerRole(role)
+	if err != nil {
+		return err
+	}
+	client, level, closeConn, err := dial(ctx, sel)
+	if err != nil {
+		return err
+	}
+	defer closeConn()
+
+	callCtx, cancel := context.WithTimeout(ctx, UnaryTimeout)
+	defer cancel()
+
+	resp, err := client.AddPeer(callCtx, &localpb.AddPeerRequest{Card: card, Role: protoRole})
+	if err != nil {
+		if status.Code(err) == codes.Unimplemented {
+			return errors.New(earlierReleaseAddPeer)
+		}
+		return describedError(err)
+	}
+	if asJSON {
+		return writePeerAddJSON(w, resp, role)
+	}
+	return WritePeerAdd(w, level, resp, role)
 }
 
 // PeerNames returns the completion candidates of a broker argument: an alias

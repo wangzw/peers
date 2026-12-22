@@ -8,6 +8,8 @@ import (
 	"io"
 	"strings"
 	"testing"
+
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 // TestWriteJSONWritesOneCompactLine checks that WriteJSON writes one compact
@@ -224,4 +226,95 @@ func jsonEscapedForm(r rune) string {
 		return fmt.Sprintf(`\u%04x\u%04x`, 0xD800+(r>>10), 0xDC00+(r&0x3FF))
 	}
 	return fmt.Sprintf(`\u%04x`, r)
+}
+
+// TestWriteCardExportJSON checks the `peers broker card --json` document and
+// that an empty address list is written as [].
+func TestWriteCardExportJSON(t *testing.T) {
+	resp := &localpb.ExportCardResponse{
+		Card:        "pcard1.raw.sig",
+		Fingerprint: "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+		Alias:       "hostA",
+		Addresses: []*localpb.AdvertisedAddress{
+			{Kind: "direct", Addr: "198.51.100.4:17443"},
+			{Kind: "relay", Addr: "relay://relay.example:17443/abc"},
+		},
+	}
+	var buf bytes.Buffer
+	if err := writeCardExportJSON(&buf, resp); err != nil {
+		t.Fatalf("writeCardExportJSON: %v", err)
+	}
+	want := `{"format":1,"card":"pcard1.raw.sig","fingerprint":"` + resp.Fingerprint + `","alias":"hostA","addresses":[{"kind":"direct","addr":"198.51.100.4:17443"},{"kind":"relay","addr":"relay://relay.example:17443/abc"}]}` + "\n"
+	if buf.String() != want {
+		t.Errorf("document = %q, want %q", buf.String(), want)
+	}
+
+	buf.Reset()
+	resp.Addresses = nil
+	if err := writeCardExportJSON(&buf, resp); err != nil {
+		t.Fatalf("writeCardExportJSON(empty): %v", err)
+	}
+	if !strings.Contains(buf.String(), `"addresses":[]`) {
+		t.Errorf("document = %q, want an empty addresses array", buf.String())
+	}
+}
+
+// TestWritePeerAddJSON checks the `peers broker add --json` document and the
+// derived other_role for both roles.
+func TestWritePeerAddJSON(t *testing.T) {
+	cases := []struct {
+		name  string
+		role  string
+		other string
+		resp  *localpb.AddPeerResponse
+		want  string
+	}{
+		{
+			name:  "dialer",
+			role:  "dialer",
+			other: "acceptor",
+			resp: &localpb.AddPeerResponse{
+				Fingerprint: "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+				Alias:       "hostB",
+				Replaced:    true,
+				Usable:      false,
+			},
+			want: `{"format":1,"fingerprint":"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd","alias":"hostB","role":"dialer","other_role":"acceptor","replaced":true,"usable":false}` + "\n",
+		},
+		{
+			name:  "acceptor",
+			role:  "acceptor",
+			other: "dialer",
+			resp: &localpb.AddPeerResponse{
+				Fingerprint: "abababababababababababababababababababababababababababababababab",
+				Alias:       "hostC",
+				Usable:      true,
+			},
+			want: `{"format":1,"fingerprint":"abababababababababababababababababababababababababababababababab","alias":"hostC","role":"acceptor","other_role":"dialer","replaced":false,"usable":true}` + "\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			if err := writePeerAddJSON(&buf, tc.resp, tc.role); err != nil {
+				t.Fatalf("writePeerAddJSON: %v", err)
+			}
+			if buf.String() != tc.want {
+				t.Errorf("document = %q, want %q", buf.String(), tc.want)
+			}
+		})
+	}
+}
+
+// TestOtherRoleWord checks the derivation for known and unknown role words.
+func TestOtherRoleWord(t *testing.T) {
+	if got := otherRoleWord("dialer"); got != "acceptor" {
+		t.Errorf("otherRoleWord(dialer) = %q, want acceptor", got)
+	}
+	if got := otherRoleWord("acceptor"); got != "dialer" {
+		t.Errorf("otherRoleWord(acceptor) = %q, want dialer", got)
+	}
+	if got := otherRoleWord("bogus"); got != "" {
+		t.Errorf("otherRoleWord(bogus) = %q, want empty", got)
+	}
 }

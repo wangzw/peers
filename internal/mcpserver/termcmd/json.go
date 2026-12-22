@@ -6,6 +6,9 @@ import (
 	"io"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/wangzw/peers/internal/mcpserver"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 // WriteJSON writes doc as one compact JSON document followed by a single
@@ -30,6 +33,64 @@ func WriteJSON(w io.Writer, doc any) error {
 		return io.ErrShortWrite
 	}
 	return nil
+}
+
+// cardExportJSON is the `peers broker card --json` document.
+type cardExportJSON struct {
+	Format      int                    `json:"format"`
+	Card        string                 `json:"card"`
+	Fingerprint string                 `json:"fingerprint"`
+	Alias       string                 `json:"alias"`
+	Addresses   []mcpserver.AddressOut `json:"addresses"`
+}
+
+func writeCardExportJSON(w io.Writer, resp *localpb.ExportCardResponse) error {
+	doc := cardExportJSON{
+		Format:      1,
+		Card:        resp.GetCard(),
+		Fingerprint: resp.GetFingerprint(),
+		Alias:       resp.GetAlias(),
+		Addresses:   make([]mcpserver.AddressOut, 0, len(resp.GetAddresses())),
+	}
+	for _, a := range resp.GetAddresses() {
+		doc.Addresses = append(doc.Addresses, mcpserver.AddressOut{Kind: a.GetKind(), Addr: a.GetAddr()})
+	}
+	return WriteJSON(w, doc)
+}
+
+// peerAddJSON is the `peers broker add --json` document.
+type peerAddJSON struct {
+	Format      int    `json:"format"`
+	Fingerprint string `json:"fingerprint"`
+	Alias       string `json:"alias"`
+	Role        string `json:"role"`
+	OtherRole   string `json:"other_role"`
+	Replaced    bool   `json:"replaced"`
+	Usable      bool   `json:"usable"`
+}
+
+func writePeerAddJSON(w io.Writer, resp *localpb.AddPeerResponse, role string) error {
+	return WriteJSON(w, peerAddJSON{
+		Format:      1,
+		Fingerprint: resp.GetFingerprint(),
+		Alias:       resp.GetAlias(),
+		Role:        role,
+		OtherRole:   otherRoleWord(role),
+		Replaced:    resp.GetReplaced(),
+		Usable:      resp.GetUsable(),
+	})
+}
+
+// otherRoleWord returns the role word of the other side of a pair.
+func otherRoleWord(role string) string {
+	switch role {
+	case peerRoleDialer:
+		return peerRoleAcceptor
+	case peerRoleAcceptor:
+		return peerRoleDialer
+	default:
+		return ""
+	}
 }
 
 // EncodeJSONValue encodes v as one compact JSON value with the escaping WriteJSON
