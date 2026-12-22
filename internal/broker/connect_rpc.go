@@ -41,7 +41,7 @@ func connectLinkOutcome(st PeerLinkStatus) localpb.ConnectLinkOutcome {
 		return localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_ESTABLISHED
 	case st.Phase == LinkRejected || st.Phase == LinkStopped || st.Phase == LinkNone:
 		return localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_FAILED
-	case st.Failure == FailureRoleMismatch || st.Failure == FailureVersionIncompatible:
+	case st.Failure == FailureRoleMismatch || st.Failure == FailureBothAcceptors || st.Failure == FailureVersionIncompatible:
 		return localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_FAILED
 	default:
 		return localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_NOT_ESTABLISHED

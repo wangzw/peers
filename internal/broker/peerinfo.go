@@ -249,6 +249,12 @@ func peerStatusTexts(st PeerLinkStatus, refused bool, wait, notHeld string, stop
 			detail += ": " + st.Detail
 		}
 		texts = append(texts, detail)
+	case FailureBothAcceptors:
+		detail := "both Brokers consider themselves the acceptor for this pair; pair again to fix the roles"
+		if st.Detail != "" {
+			detail += ": " + st.Detail
+		}
+		texts = append(texts, detail)
 	}
 	if st.Phase == LinkStopped {
 		opt := stoppedDetail{}

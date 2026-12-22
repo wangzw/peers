@@ -807,6 +807,7 @@ func TestReachSendUnreachableReturnsAtOnce(t *testing.T) {
 		{"dialer", pairing.RoleDialer, unreachable, false, "; this Broker keeps trying to reconnect", 1},
 		{"acceptor", pairing.RoleAcceptor, unreachable, false, "; this Broker is waiting for it to connect", 0},
 		{"refusal", pairing.RoleDialer, reachNotAPeerText, true, "", 0},
+		{"both acceptors", pairing.RoleAcceptor, reachBothAcceptorsText, true, "", 0},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

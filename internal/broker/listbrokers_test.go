@@ -661,6 +661,50 @@ func TestListBrokersReasonFirstDetail(t *testing.T) {
 	}
 }
 
+// TestListBrokersBothAcceptorsDetail checks that a FailBothAcceptors report
+// leaves the peer unreachable at once with its reason text in status_detail.
+func TestListBrokersBothAcceptorsDetail(t *testing.T) {
+	const both = "both Brokers consider themselves the acceptor for this pair; pair again to fix the roles"
+	peerFP := fp(2)
+	p := &fakePairing{peers: []pairing.Peer{
+		{Fingerprint: peerFP, Alias: "hostA", Role: pairing.RoleAcceptor},
+	}}
+	linkEvents := newFakeLinkEvents()
+	linkEvents.SetStatus(peerFP, PeerLinkStatus{Phase: LinkBackoff, Failure: FailureBothAcceptors})
+	links := &fakePeerLinks{status: map[pairing.Fingerprint]PeerLinkStatus{
+		peerFP: {Phase: LinkBackoff, Failure: FailureBothAcceptors},
+	}}
+	clock := newFakeClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	tr := newReachabilityTracker(reachabilityOptions{
+		Pairing:      p,
+		Link:         linkEvents,
+		Clock:        clock,
+		Grace:        func() time.Duration { return testReconnectGrace },
+		ReconnectMin: func() time.Duration { return testReconnectMin },
+	})
+	tb := newTestBroker(t, withPeers(p, links), func(d *Deps) { d.Reachability = tr })
+	clock.Advance(3 * time.Second)
+	linkEvents.Report(peerFP, PeerFailureReport{Failure: FailureBothAcceptors})
+
+	resp, err := tb.client.ListBrokers(context.Background(), &localpb.ListBrokersRequest{})
+	if err != nil {
+		t.Fatalf("ListBrokers: %v", err)
+	}
+	info := brokerInfosByAlias(t, resp.GetBrokers())["hostA"]
+	if info == nil {
+		t.Fatal("hostA is missing from ListBrokers")
+	}
+	if got := info.GetReachability(); got != localpb.PeerReachability_PEER_REACHABILITY_UNREACHABLE {
+		t.Fatalf("hostA reachability = %v, want UNREACHABLE", got)
+	}
+	if got := info.GetStatusDetail(); got != both {
+		t.Fatalf("hostA status_detail = %q, want %q", got, both)
+	}
+	if info.GetReachabilitySince() == nil {
+		t.Fatal("hostA reachability_since is unset")
+	}
+}
+
 // TestOtherCallsNeverDial checks that only Connect reaches the network, while
 // list, disconnect and key creation never dial.
 func TestOtherCallsNeverDial(t *testing.T) {

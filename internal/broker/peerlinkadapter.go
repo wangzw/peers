@@ -101,6 +101,8 @@ func mapLinkFailure(r link.FailReason) LinkFailure {
 		return FailureQueueFull
 	case link.FailProtocol:
 		return FailureProtocol
+	case link.FailBothAcceptors:
+		return FailureBothAcceptors
 	default:
 		return FailureNone
 	}

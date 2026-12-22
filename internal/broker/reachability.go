@@ -676,7 +676,7 @@ func commitReason(st PeerLinkStatus, notHeld string) string {
 // reachability record uses: a refusal, then a relay failure, then the failure.
 func reasonText(st PeerLinkStatus, notHeld string) string {
 	switch st.Failure {
-	case FailureNotAPeer, FailureRoleMismatch, FailureVersionIncompatible:
+	case FailureNotAPeer, FailureRoleMismatch, FailureBothAcceptors, FailureVersionIncompatible:
 		return peerStatusDetailFor(PeerLinkStatus{Failure: st.Failure, Detail: st.Detail}, false, notHeld)
 	}
 	if text := relayFailureText(st.RelayFailure); text != "" {
@@ -700,7 +700,7 @@ func reasonText(st PeerLinkStatus, notHeld string) string {
 
 func isRefusal(failure LinkFailure) bool {
 	switch failure {
-	case FailureNotAPeer, FailureRoleMismatch, FailureVersionIncompatible:
+	case FailureNotAPeer, FailureRoleMismatch, FailureBothAcceptors, FailureVersionIncompatible:
 		return true
 	default:
 		return false

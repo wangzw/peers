@@ -235,6 +235,11 @@ func TestConnectReportsFailedLink(t *testing.T) {
 			wantDetail: "both Brokers consider themselves the dialer for this pair; pair again to fix the roles",
 		},
 		{
+			name:       "both acceptors",
+			status:     backoff(PeerLinkStatus{Phase: LinkBackoff, Failure: FailureBothAcceptors}),
+			wantDetail: "both Brokers consider themselves the acceptor for this pair; pair again to fix the roles",
+		},
+		{
 			name: "version incompatible",
 			status: backoff(PeerLinkStatus{
 				Phase:   LinkBackoff,

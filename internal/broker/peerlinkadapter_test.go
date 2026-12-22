@@ -55,6 +55,7 @@ func TestMapLinkFailure(t *testing.T) {
 		{"connection lost", link.FailConnectionLost, FailureConnectionLost},
 		{"protocol", link.FailProtocol, FailureProtocol},
 		{"inbound limit", link.FailInboundLimit, FailureInboundLimit},
+		{"both acceptors", link.FailBothAcceptors, FailureBothAcceptors},
 		{"unknown", link.FailReason(200), FailureNone},
 	}
 	for _, tt := range tests {

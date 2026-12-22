@@ -17,6 +17,7 @@ const (
 	reachConnectionLostText = "the connection was lost"
 	reachNotAPeerText       = "the peer no longer recognizes this Broker as its peer (it was unpaired on that side); redialing has stopped; pair again to reconnect"
 	reachRoleMismatchText   = "both Brokers consider themselves the dialer for this pair; pair again to fix the roles"
+	reachBothAcceptorsText  = "both Brokers consider themselves the acceptor for this pair; pair again to fix the roles"
 	reachVersionText        = "link protocol version incompatible with this peer; upgrade the older Broker"
 )
 
@@ -278,6 +279,11 @@ func TestReachabilityRefusals(t *testing.T) {
 			name:   "role mismatch",
 			report: PeerFailureReport{Failure: FailureRoleMismatch},
 			want:   reachRoleMismatchText,
+		},
+		{
+			name:   "both acceptors",
+			report: PeerFailureReport{Failure: FailureBothAcceptors},
+			want:   reachBothAcceptorsText,
 		},
 		{
 			name:   "version incompatible with a known version",

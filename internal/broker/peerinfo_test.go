@@ -379,6 +379,11 @@ func TestPeerStatusDetailTable(t *testing.T) {
 			want: "both Brokers consider themselves the dialer for this pair; pair again to fix the roles",
 		},
 		{
+			name: "both acceptors",
+			st:   PeerLinkStatus{Failure: FailureBothAcceptors},
+			want: "both Brokers consider themselves the acceptor for this pair; pair again to fix the roles",
+		},
+		{
 			name: "version incompatible",
 			st:   PeerLinkStatus{Failure: FailureVersionIncompatible},
 			want: "link protocol version incompatible with this peer; upgrade the older Broker",

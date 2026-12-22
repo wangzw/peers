@@ -96,6 +96,9 @@ const (
 	FailureQueueFull
 	// FailureProtocol means the peer broke the link protocol.
 	FailureProtocol
+	// FailureBothAcceptors means the peer refused this side's connection
+	// because both Brokers consider themselves the acceptor.
+	FailureBothAcceptors
 )
 
 // RelayFailureKind mirrors link.RelayFailReason without importing link.
