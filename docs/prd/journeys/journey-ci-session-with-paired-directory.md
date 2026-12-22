@@ -52,4 +52,4 @@ Every run of the CI session links with B without a pairing key, the repository h
 
 ## End-to-End Test
 
-Not implemented
+`test/e2e/journey_ci_directory_test.go` `TestJourneyCISessionWithPairedDirectory/steps and outcome`; `test/e2e/journey_ci_directory_test.go` `TestJourneyCISessionWithPairedDirectory/not pre-paired`

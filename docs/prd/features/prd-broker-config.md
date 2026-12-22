@@ -1184,8 +1184,8 @@ After setting aside an unreadable name-owner table as `name-owners.json.corrupt-
 After taking its account lock, or for an embedded Broker the lock of its persistence directory, and before loading its data, a Broker MUST remove the temporary files an interrupted write of `directory.json`, `peers.json`, `peers-observed.json`, `name-owners.json`, the identity key or the identity certificate leaves beside that file, in the data directory or the state directory. It MUST NOT remove any other file and MUST NOT remove recursively.
 
 - **Acceptance**: Plant, beside the file each belongs to, a temporary file of each kind an interrupted write leaves: in the data directory `.peers.json.tmp-<hex>`, `.identity.key-<digits>` and `.identity.crt-<digits>`, and in the state directory `directory.json.tmp-<hex>`, `.peers-observed.json.tmp-<hex>` and `.name-owners.json.tmp-<digits>`, plus files whose names differ by one character. After start the six temporary files are gone, the others remain, and the fingerprint and peers are unchanged.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/state_directory_levels_test.go` `TestStateDirectoryUserLevel/REQ-broker-config-141 stale temporaries swept`
 
 ### REQ-broker-config-142
 
@@ -1328,40 +1328,40 @@ A Broker MUST accept `broker.session_scan_interval`, the interval at which the M
 A Broker MUST keep what it records while it runs, other than its configuration file, its relay entries file, its identity key and certificate and its peer relationships, in the `state` subdirectory of its data directory: `<dir>/state` for an embedded Broker with persistence directory `<dir>`, `~/.peers/state` for a user Broker and `/var/lib/peers/state` for a system Broker, which runs as root, except that a system Broker keeps its audit log in `/var/log/peers`.
 
 - **Acceptance**: Run a user Broker, an embedded Broker with persistence directory P and, in a container, a system Broker; on each, pair with a peer, register an agent, change the alias, exchange messages and stop. Of the files each Broker created or changed during the run, those outside the state directory are only `config.yaml`, `relays.yaml`, `identity.key`, `identity.crt` and `peers.json`, the system Broker's audit log excepted; the audit records are in `~/.peers/state/audit.log`, `P/state/audit.log` and `/var/log/peers/audit.log`; the embedded Broker's holder record is `P/state/lock`, and the user and system Brokers write no lock in their data directories.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/persist_dir_state_test.go` `TestPersistDirStateDirectory/REQ-broker-config-165 embedded Broker keeps state in P/state`; `test/e2e/state_directory_levels_test.go` `TestStateDirectoryUserLevel/REQ-broker-config-165 user Broker keeps state in ~/.peers/state`; `test/e2e/system/state_directory_test.go` `TestStateDirectorySystemLevel/REQ-broker-config-165 system Broker keeps state in /var/lib/peers/state`
 
 ### REQ-broker-config-166
 
 A Broker MUST change its configuration file, its relay entries file and the files of its data directory outside the state directory only through a management operation, initialising a persistence directory, pairing, adding a peer from its broker card, unpairing, changing configuration or changing relay entries, or by generating its identity key and certificate when it starts on a data directory that holds neither, or its certificate when the directory holds only the key.
 
 - **Acceptance**: Persistence directory P is paired with Broker B and its `P/state` is empty; record the content of every file in P outside `P/state`. Start a session with P and the `--relay` options P's entries were stored from, exchange messages with an agent on B, change B's alias and B's advertised address list while linked, restart B so that the link drops and returns, and end the session. Do the same again with `P/state` replaced by an empty directory. After both runs every recorded file is unchanged byte for byte and no file outside `P/state` was added or removed, and `git status` in a repository holding P reports no change. A user Broker through the same events leaves `~/.peers/config.yaml`, `relays.yaml`, `identity.key`, `identity.crt` and `peers.json` unchanged, while `set_config`, `peers broker add` and `disconnect_broker` each change the file they act on.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/persist_dir_state_test.go` `TestPersistDirStateDirectory/REQ-broker-config-166 configuration and data unchanged by a run`; `test/e2e/persist_dir_state_test.go` `TestPersistDirStateDirectory/REQ-broker-config-166 user Broker files change only by management`
 
 ### REQ-broker-config-167
 
 A Broker whose state directory is missing or empty at start MUST create it, start with the fingerprint, alias, configuration, relay addresses, peers and roles it had, establish without a pairing key its links with the peers for which it is the dialer and an address recorded with the relationship still reaches the peer, and accept without a pairing key the links the peers for which it is the acceptor open to it; a Broker whose state directory is removed while it runs MUST create it again at its next write there and go on running.
 
 - **Acceptance**: Persistence directory P is set to register at relay R, is the dialer of Broker B, recorded with B's relay address at R, and the acceptor of Broker C through R. Start a session with P and an empty `P/state`, exchange messages with agents on B and C, and end it; within one minute, start again with `P/state` removed. Both runs report the same fingerprint, alias and configuration and the same relay address at R, list B and C with the same roles, and establish both links without a pairing key; B and C list the embedded Broker under the same fingerprint as one peer that is not ephemeral, and their agents exchange messages with its agent. During the second run remove `P/state` and call `set_config` to change the alias: the call succeeds, `P/state` exists again with mode `0700`, it holds `audit.log` with the record of that change, and the links with B and C stay connected. A user Broker started after `~/.peers/state` is removed keeps its fingerprint, alias, peers and roles and re-establishes its links the same way. A user Broker D that is the dialer of E, paired at E's direct address A1, learned E's later address A2 from E's `Hello`, and lost its state directory while E moved from A1 to A2 lists E with its role and makes its attempts to A1 only; after `peers broker add` of E's fresh card with `--role dialer` on D, the link is established without a pairing key.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/persist_dir_state_test.go` `TestPersistDirStateDirectory/REQ-broker-config-167 empty and removed state directory`; `test/e2e/persist_dir_state_test.go` `TestPersistDirStateDirectory/REQ-broker-config-167 user Broker state directory removed`; `test/e2e/persist_dir_state_test.go` `TestPersistDirStateDirectory/REQ-broker-config-167 dialer without observed addresses`; `test/e2e/state_directory_levels_test.go` `TestStateDirectoryUserLevel/REQ-broker-config-167 user Broker state directory removed while running`
 
 ### REQ-broker-config-168
 
 At start, a Broker MUST set to mode `0700` its data directory and state directory, and to mode `0600` the files it keeps in them and the configuration and relay entries files that lie in its data directory, when they belong to the account running it and grant the group or others any permission, writing a warning that names each path it changed. The paths this repair covers do not include `/etc/peers` and its files, whose group and mode a system Broker, which runs as root, keeps as configured.
 
 - **Acceptance**: Clone a repository holding an initialised persistence directory P, so that its directories have mode `0755` and its files `0644`, and start a session with P: the Broker starts and registers, P and `P/state` have mode `0700`, every file the Broker keeps there has `0600`, the run log has one warning per changed path giving its old and new mode, `git status` reports no change, and P's `.git` directory and an untracked file `README` keep their modes. Set `~/.peers` to `0755` and `~/.peers/identity.key` to `0644` and start a user Broker: it starts and both are repaired, each with a warning. A system Broker started in a container with `/etc/peers/config.yaml` owned by root with the admin group and mode `0660` leaves both unchanged.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/persist_dir_state_test.go` `TestPersistDirStateDirectory/REQ-broker-config-168 checked-out directory repaired`; `test/e2e/state_directory_levels_test.go` `TestStateDirectoryUserLevel/REQ-broker-config-168 user directory repaired`; `test/e2e/system/state_directory_test.go` `TestStateDirectorySystemLevel/REQ-broker-config-168 system configuration kept`
 
 ### REQ-broker-config-169
 
 A Broker MUST NOT start its service when its data directory, its state directory or a file it keeps in them is a symbolic link, is not a directory or a regular file as expected, or belongs to an account other than the one running it, or when its state directory is missing and cannot be created; the error MUST name the path and what to do. An embedded Broker's startup then fails; a system or user Broker exits, or with `--allow-degraded` runs diagnostics only, as `REQ-broker-config-057` and `REQ-broker-config-059` specify for an unavailable data directory.
 
 - **Acceptance**: Make in turn `P/state` a symbolic link to a directory of the account, `P/state` a regular file, `P/peers.json` a symbolic link to a file of the account, and `P/identity.key` a file owned by another account that the test image provides: each time, every tool call of a session started with P returns an error naming that path and saying to move it aside or remove it, that path is left as it is, and no file in P outside `P/state` is added, removed or changed. A user Broker whose `~/.peers/state` is a symbolic link exits with an error naming the path; started with `--allow-degraded`, it runs diagnostics only, `peers-broker status` gives the path and the fix, and a session's tool calls return `broker_degraded` with that reason.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/persist_dir_state_test.go` `TestPersistDirStateDirectory/REQ-broker-config-169 unusable state and data files refused`; `test/e2e/state_directory_levels_test.go` `TestStateDirectoryUserLevel/REQ-broker-config-169 user state directory refused`
 
 ### REQ-broker-config-170
 
@@ -1400,16 +1400,16 @@ A Broker started on a data directory whose `peers.json` an earlier release wrote
 A Broker started on a data directory that holds a state file an earlier release kept there, `directory.json`, `name-owners.json` or, at the user level and in a persistence directory, `audit.log` and its rotated generations, and in a persistence directory `lock`, MUST start without reading it, leave it in place and write a warning naming it; its name-owner table then starts empty, so that the first account whose agent registers a name owns it from then on, until the name is released as `REQ-agent-messaging-049` specifies.
 
 - **Acceptance**: Start a user Broker and an embedded Broker on data directories a `v0.16.1` Broker used: each starts, its run log has one warning per such file naming the file and the state directory, the files are unchanged, and new audit records go to the state directory. On a system Broker under `v0.16.1`, account U1's agent registers the name `builder` and disconnects; upgrade the system Broker and have account U2's agent register `builder` first: U2's agent is listed as `builder` with no disambiguator, and U1's agent registering afterwards gets one.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/persist_dir_state_test.go` `TestPersistDirStateDirectory/REQ-broker-config-174 directory of an earlier release`; `test/e2e/state_directory_levels_test.go` `TestStateDirectoryUserLevel/REQ-broker-config-174 user Broker on an earlier release's data`; `test/e2e/system/state_directory_test.go` `TestStateDirectorySystemLevel/REQ-broker-config-174 system name ownership starts empty`
 
 ### REQ-broker-config-175
 
 Adding a peer from its broker card MUST be written to the audit log, recording the card's fingerprint and alias, this side's role, the time and the account that ran the command.
 
 - **Acceptance**: `peers broker add <card> --role acceptor` on a user Broker, and `peers broker add <card> --role dialer --dir P`: `peers-broker audit` on the user Broker, and `P/state/audit.log`, each gain one record of the addition naming the card's fingerprint and alias, the role and the account; neither record contains the card text.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/persist_dir_cards_test.go` `TestPersistDirCardExchange/REQ-broker-config-175 addition audited`
 
 ### REQ-broker-config-176
 

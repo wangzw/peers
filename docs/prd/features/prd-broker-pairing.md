@@ -550,16 +550,16 @@ A Broker MUST remove an ephemeral peer whose link has been down for longer than 
 `peers broker card` MUST print, as one line of text, a broker card signed by the Broker it acts on, stating its fingerprint, alias and advertised address list; given `--dir <dir>`, the card is that of the persistence directory's identity and lists its relay address at each relay the directory's relay entries set to register.
 
 - **Acceptance**: On a running user Broker that listens, is not public and is registered at relay R, `peers broker card` prints one line that `peers broker add` on another Broker accepts as that Broker's card, with its fingerprint, alias, direct address and relay address at R. On a host where no Broker runs, `peers broker card --dir P`, for a P whose relay entry r is set to register, prints a card with P's fingerprint and alias and P's relay address at r, which is the relay address a session started with P registers under, and r receives no request from the command.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/persist_dir_cards_test.go` `TestPersistDirCardExchange/REQ-broker-pairing-071 card of a running Broker and of a directory`
 
 ### REQ-broker-pairing-072
 
 `peers broker add <card> --role dialer|acceptor`, on a running Broker or given `--dir <dir>` on a persistence directory, MUST record the Broker the card describes as a peer that is not ephemeral and on which this side takes the given role, with the card's address list as the addresses known for that peer whichever the role, without a pairing key. The command itself MUST make no handshake or any other exchange with that Broker; on a running Broker that takes the dialer role, the Broker then begins establishing the link as `REQ-broker-pairing-076` specifies, which is not part of the command.
 
 - **Acceptance**: On host H, where no Broker is installed or running and Claude Code is not installed, initialise P with `peers-broker init`, add a relay entry for relay R with `peers relay add --dir P`, print P's card with `peers broker card --dir P`, add user Broker B's card with `peers broker add <B's card> --role dialer --dir P`, and add P's card on B with `--role acceptor`; neither `add` connects anywhere, and `peers broker list --dir P` lists B as a peer with this side as the dialer and the addresses of B's card. Start a session with P and R's key in `PEERS_RELAY_API_KEY_R`: with no pairing key and no tool call, B lists the embedded Broker as a connected peer that is not ephemeral, with B as the acceptor, and the agents exchange messages. Repeat with a directory P2 given an entry set to register at R and B's card with `--role acceptor --dir P2`, after which `peers broker list --dir P2` lists B with this side as the acceptor and the addresses of B's card, and P2's card added on B with `--role dialer`, and start a session with P2 within one minute: with no pairing key and no tool call, B lists the embedded Broker as connected, with B as the dialer. B still lists both after B restarts.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/persist_dir_cards_test.go` `TestPersistDirCardExchange/REQ-broker-pairing-072 cards added on a directory`
 
 ### REQ-broker-pairing-073
 
@@ -606,8 +606,8 @@ When `peers broker add` makes this side the dialer of a Broker whose card holds 
 `peers broker card --json` MUST write one document giving `format`, `card`, `fingerprint`, `alias` and `addresses`, the address list written as `peers broker list --json` writes a Broker's advertised address list.
 
 - **Acceptance**: `card` is the line the text output prints, `peers broker add` accepts it, and `fingerprint`, `alias` and `addresses` agree with what that `add` records. With `--dir`, the same for the persistence directory.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/persist_dir_cards_test.go` `TestPersistDirCardExchange/REQ-broker-pairing-078 card JSON`
 
 ### REQ-broker-pairing-079
 

@@ -143,8 +143,8 @@ An embedded Broker whose alias is not configured MUST report as its alias the fi
 An embedded Broker started with persistence directory P MUST keep its identity key, its peers and its configuration in P, its relay entries in `P/relays.yaml` and everything else it records while it runs in `P/state`, and an embedded Broker started later with the same directory MUST have the same fingerprint, peers and configuration.
 
 - **Acceptance**: A session's embedded Broker, started with persistence directory P and relay R, R's relay API key in `PEERS_RELAY_API_KEY_R`, pairs with Broker B through R and changes its alias through `set_config`; the session ends. A new session started with P, no relay parameter and `PEERS_RELAY_API_KEY_R` set reports the same fingerprint and alias, registers at R, lists B as a peer, and its link to B is established without a pairing key. Every file the embedded Broker wrote other than `config.yaml`, `relays.yaml`, `identity.key`, `identity.crt` and `peers.json` is under `P/state`. P, `P/state` and every file the embedded Broker wrote in them are readable and writable only by the account running the session.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/persist_dir_relay_keys_test.go` `TestPersistDirRelayKeys/REQ-embedded-broker-015 identity, peers and configuration kept in P`
 
 ### REQ-embedded-broker-016
 
@@ -231,56 +231,56 @@ The MCP adapter MUST run an embedded Broker for the sessions of the opencode age
 `peers-broker init --dir <dir> --alias <alias>` MUST give the persistence directory `<dir>` a new Broker identity and the alias `<alias>` without starting a Broker, creating `<dir>` when it does not exist and its parent does.
 
 - **Acceptance**: On a host where no Broker is installed or running and Claude Code is not installed, run `peers-broker init --dir P --alias ci-runner` for a P that does not exist: the command prints a fingerprint and exits 0, P exists with mode `0700`, and no Broker process or local socket remains. `peers broker card --dir P` gives that fingerprint and the alias `ci-runner`, and a Broker that pairs with a session started with P lists it under that fingerprint and alias. Without `--alias` the command exits with a usage error and creates nothing.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/persist_dir_commands_test.go` `TestPersistDirCommands/REQ-embedded-broker-026 init gives an identity without a Broker`
 
 ### REQ-embedded-broker-027
 
 `peers-broker init` MUST refuse a directory that already holds a Broker identity, naming the fingerprint it holds, and MUST change nothing in it.
 
 - **Acceptance**: Run `peers-broker init --dir P --alias other` on an initialised P: the command exits 1, its error names P's fingerprint, every file in P is unchanged byte for byte, and `peers broker card --dir P` still gives the earlier alias.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/persist_dir_commands_test.go` `TestPersistDirCommands/REQ-embedded-broker-027 init refuses an initialised directory`
 
 ### REQ-embedded-broker-028
 
 `peers-broker config list`, `get` and `set`, `peers relay add`, `change`, `remove` and `list`, and `peers broker list` and `disconnect`, given `--dir <dir>`, MUST read and change the configuration, the relay entries and the peers of the persistence directory `<dir>` with no Broker running and without starting one.
 
 - **Acceptance**: On a host where no Broker is installed or running, with P initialised: `peers-broker config set broker.alias ci-2 --dir P` succeeds and `peers-broker config get broker.alias --dir P` gives `ci-2`; `peers relay add r --address <R> --dir P` adds an entry that `peers relay list --dir P` lists, and `peers relay change r --register=false --dir P` and `peers relay remove r --dir P` change and remove it; after B's card is added with `peers broker add --dir P`, `peers broker list --dir P` lists B with this side's role, and `peers broker disconnect <B's alias> --dir P` removes it. No command leaves a Broker process or a local socket, and relay R receives no request from any of them. A session started with P afterwards has the alias, relay entries and peers the commands left.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/persist_dir_commands_test.go` `TestPersistDirCommands/REQ-embedded-broker-028 commands act on the directory`
 
 ### REQ-embedded-broker-029
 
 While an embedded Broker or a command given `--dir` holds a persistence directory, a command given `--dir` on it and an embedded Broker started on it MUST fail, naming the directory and, when the holder's record is readable, whether the holder is a session's MCP server process or a command, with its process id, and MUST change nothing in the directory.
 
 - **Acceptance**: While a session's embedded Broker uses P, `peers-broker config set broker.alias x --dir P`, `peers relay remove r --dir P` and `peers broker add <card> --role acceptor --dir P` each exit 1 naming P and the session's MCP server process; every file in P is unchanged and the session's links stay connected. Remove `P/state` while that session runs: the same commands, and a second session started with P, each fail naming P as in use, and the first session's links stay connected. While `peers broker list --dir P` holds P, kept from ending by the hold a `peers_testenv` build offers, a session started with P fails every tool call with an error naming P and that command's process, and not an MCP server process. While `peers broker add - --role dialer --dir P` waits for its card on standard input, a session started with P starts, and once the card is given the command fails naming P and the session's MCP server process.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/persist_dir_holders_test.go` `TestPersistDirHolders/REQ-embedded-broker-029 session holds the directory`; `test/e2e/persist_dir_holders_test.go` `TestPersistDirHolders/REQ-embedded-broker-029 state directory removed under the session`; `test/e2e/persist_dir_holders_test.go` `TestPersistDirHolders/REQ-embedded-broker-029 command holds the directory`; `test/e2e/persist_dir_holders_test.go` `TestPersistDirHolders/REQ-embedded-broker-029 card read before the directory is taken`
 
 ### REQ-embedded-broker-030
 
 A command given `--dir <dir>`, other than `peers-broker init`, MUST fail on a directory that holds no Broker identity, naming `peers-broker init`, and MUST create nothing there.
 
 - **Acceptance**: On an empty directory E with mode `0755`, `peers-broker config get broker.alias --dir E` and `peers broker card --dir E` each exit 1 naming `peers-broker init --dir E`, and E stays empty with mode `0755`. On a directory F holding only `config.yaml`, the same commands fail the same way and F holds only that file, unchanged.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/persist_dir_commands_test.go` `TestPersistDirCommands/REQ-embedded-broker-030 uninitialised directory refused`
 
 ### REQ-embedded-broker-031
 
 A relay API key's value MUST NOT be written into a persistence directory, by an embedded Broker or by any command.
 
 - **Acceptance**: Start an embedded Broker with persistence directory P and relay R given through a `--relay` option, its relay API key in `PEERS_RELAY_API_KEY_R`: it registers at R; after the session ends, no file under P, `P/state` included, contains the key, and `P/relays.yaml` names `PEERS_RELAY_API_KEY_R` for R. `peers relay add s --address <S> --key-file <path> --dir P` and `peers relay change r --key-file <path> --dir P` each exit 1, stating that a persistence directory stores no relay API key and naming `--key-env`, and P is unchanged; `peers relay add s --address <S> --dir P` writes an entry that names `PEERS_RELAY_API_KEY_S`.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/persist_dir_relay_keys_test.go` `TestPersistDirRelayKeys/REQ-embedded-broker-031 no relay API key written`
 
 ### REQ-embedded-broker-032
 
 An embedded Broker MUST NOT start with a persistence directory whose relays.yaml stores a relay API key, and the error MUST name the entry and the file, state that the entry must name the environment variable that holds the key instead, name the command given `--dir` that makes that change, and not contain the key; that command MUST succeed on that directory.
 
 - **Acceptance**: Put into `P/relays.yaml` an entry r that holds its relay API key, as an earlier release wrote it, and start a session with P: every tool call that needs the Broker returns an error naming r and `P/relays.yaml`, stating that the entry must name the variable that holds the key and naming `peers relay change r` with `--key-env` and `--dir`; neither that error nor the MCP server process's standard error contains the key. With no session running, `peers relay list --dir P` lists r, and `peers relay change r --key-env PEERS_RELAY_API_KEY_R --dir P` succeeds and leaves no key in `P/relays.yaml`; a session started afterwards with P and that variable set registers at R. On a second such directory Q, `peers relay remove r --dir Q` succeeds and a session started with Q starts.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/persist_dir_relay_keys_test.go` `TestPersistDirRelayKeys/REQ-embedded-broker-032 stored key refused and repaired`
 
 ### REQ-embedded-broker-033
 
@@ -303,8 +303,8 @@ An embedded Broker whose MCP server process has the environment variables `PEERS
 An embedded Broker given `PEERS_PAIR_ADDRESS` and `PEERS_PAIR_KEY` MUST NOT initiate pairing when its persistence directory's `peers.json` holds a peer with which this directory initiated pairing with a pairing key at that address, and MUST leave that pairing key unused; a peer added from its broker card does not count.
 
 - **Acceptance**: After the case of `REQ-embedded-broker-034`, end the session and start another with P and the same variables, the key already spent: B receives no pairing attempt, B's audit log gains no failed pairing record, and the link to B is established without a pairing key. Give a fresh key from B in `PEERS_PAIR_KEY` and start again with P: no pairing attempt is made, and that key afterwards pairs another Broker with B. On a directory P2 that holds B only from B's card, a session given B's relay address and a fresh key in the variables makes the pairing attempt.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/persist_dir_cards_test.go` `TestPersistDirCardExchange/REQ-embedded-broker-035 skip and the card-only case`
 
 ### REQ-embedded-broker-036
 
@@ -343,8 +343,8 @@ An embedded Broker MUST make at most one pairing attempt from `PEERS_PAIR_ADDRES
 `peers-broker init --dir <dir> --alias <alias> --json` MUST write one document giving `format`, `dir`, `fingerprint` and `alias`, and a refused initialisation MUST write nothing to standard output.
 
 - **Acceptance**: `dir` is the absolute path of the directory, and `fingerprint` and `alias` are the ones `peers broker card --dir <dir> --json` gives. On an initialised directory the command exits 1 with empty standard output and its standard-error line.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/persist_dir_commands_test.go` `TestPersistDirCommands/REQ-embedded-broker-040 init JSON output`
 
 ### REQ-embedded-broker-041
 

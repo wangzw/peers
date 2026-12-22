@@ -2280,3 +2280,11 @@ serial github.com/wangzw/peers/test/e2e/harness TestRemoteFakeTranscriptOperatio
 serial github.com/wangzw/peers/test/e2e/harness TestRemoteSessionSpecRecordFields
 serial github.com/wangzw/peers/test/e2e/node TestSessionSpecRecordFields
 serial github.com/wangzw/peers/test/e2e/syscontainer TestSessionOptionFakeFields
+github.com/wangzw/peers/test/e2e TestJourneyCISessionWithPairedDirectory 30.97
+github.com/wangzw/peers/test/e2e TestPersistDirCardExchange 36.42
+github.com/wangzw/peers/test/e2e TestPersistDirCommands 31.21
+github.com/wangzw/peers/test/e2e TestPersistDirHolders 30.62
+github.com/wangzw/peers/test/e2e TestPersistDirRelayKeys 37.61
+github.com/wangzw/peers/test/e2e TestPersistDirStateDirectory 32.99
+github.com/wangzw/peers/test/e2e TestStateDirectoryUserLevel 25.07
+github.com/wangzw/peers/test/e2e/system TestStateDirectorySystemLevel 32.32
