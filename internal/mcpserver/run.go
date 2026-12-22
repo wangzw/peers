@@ -37,9 +37,20 @@ type Options struct {
 	NeverSend []string
 	// StartupNotice reports the notice of the process's startup, such as the
 	// outcome of the embedded Broker's headless pairing; Run calls it before
-	// each tool result and appends the text once, to the first result after it
-	// reports ok. nil adds no notice.
+	// each tool result under the middleware lock, so it must not block, and
+	// appends the text once, to the first result after it reports ok. nil adds
+	// no notice.
 	StartupNotice func() (text string, ok bool)
+	// StartupPending reports whether the startup is still pending and the
+	// notice for it; text is empty when pending is false. Run calls it under
+	// the middleware lock, so it must not block. nil disables the wait, which
+	// also requires StartupNotice and StartupWait.
+	StartupPending func() (text string, pending bool)
+	// StartupWait waits until the startup ends or ctx ends. Run calls it with
+	// the tool call's context, outside the middleware lock, and sets no bound
+	// of its own: the implementation bounds the wait. nil disables the wait,
+	// which also requires StartupNotice and StartupPending.
+	StartupWait func(ctx context.Context)
 	// AgentType is the --agent-type value naming the agent program this server
 	// adapts. It is required; an empty value is accepted only when
 	// emptyAgentType is set, which tests use.
@@ -169,8 +180,12 @@ func Run(ctx context.Context, opts Options) error {
 	// The startup notice is added after the update hint and before the
 	// call-identity middleware, so it appends after the update notice and the
 	// call-identity middleware still runs first.
-	if opts.StartupNotice != nil {
-		server.AddReceivingMiddleware((&startupNotice{notice: opts.StartupNotice}).middleware)
+	if opts.StartupNotice != nil || opts.StartupPending != nil || opts.StartupWait != nil {
+		server.AddReceivingMiddleware((&startupNotice{
+			notice:  opts.StartupNotice,
+			pending: opts.StartupPending,
+			wait:    opts.StartupWait,
+		}).middleware)
 	}
 
 	if spec.timing == registerAtStart && spec.start != nil {
