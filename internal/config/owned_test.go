@@ -895,6 +895,115 @@ func TestOpenOwnedUsesDefaultLoggerWithoutConfiguration(t *testing.T) {
 	assertModeRepairedRecord(t, repairs[0], dir, "0755", "0700")
 }
 
+// TestOpenOwnedLoggedUsesCallerLogger checks that OpenOwnedLogged and
+// RepairOwnedLogged send mode_repaired to the caller's logger and leave
+// slog.Default without a record.
+func TestOpenOwnedLoggedUsesCallerLogger(t *testing.T) {
+	installCoreForTest(t, nil)
+	defaultRec := &recordHandler{}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(defaultRec))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	dir := filepath.Join(t.TempDir(), "dir")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	callerRec := &recordHandler{}
+	logger := slog.New(callerRec)
+	f, err := OpenOwnedLogged(dir, true, os.O_RDONLY, logger)
+	if err != nil {
+		t.Fatalf("OpenOwnedLogged() error = %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	repairs := ownedModeRepairedRecords(callerRec.snapshot())
+	if len(repairs) != 1 {
+		t.Fatalf("caller mode_repaired records = %d, want 1", len(repairs))
+	}
+	assertModeRepairedRecord(t, repairs[0], dir, "0755", "0700")
+	if got := ownedModeRepairedRecords(defaultRec.snapshot()); len(got) != 0 {
+		t.Fatalf("slog.Default mode_repaired records = %d, want none", len(got))
+	}
+
+	path := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f, err = OpenOwnedUnrepaired(path, false, os.O_RDONLY)
+	if err != nil {
+		t.Fatalf("OpenOwnedUnrepaired() error = %v", err)
+	}
+	repairRec := &recordHandler{}
+	if err := RepairOwnedLogged(f, path, slog.New(repairRec)); err != nil {
+		t.Fatalf("RepairOwnedLogged() error = %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	repairs = ownedModeRepairedRecords(repairRec.snapshot())
+	if len(repairs) != 1 {
+		t.Fatalf("RepairOwnedLogged mode_repaired records = %d, want 1", len(repairs))
+	}
+	assertModeRepairedRecord(t, repairs[0], path, "0644", "0600")
+	if got := ownedModeRepairedRecords(defaultRec.snapshot()); len(got) != 0 {
+		t.Fatalf("slog.Default mode_repaired records after RepairOwnedLogged = %d, want none", len(got))
+	}
+}
+
+// TestOwnedLoggedNilLoggerBehavesAsOpenOwned checks that a nil logger falls
+// back to OpenOwned and RepairOwned and their default logger.
+func TestOwnedLoggedNilLoggerBehavesAsOpenOwned(t *testing.T) {
+	installCoreForTest(t, nil)
+	rec := &recordHandler{}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(rec))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	dir := filepath.Join(t.TempDir(), "dir")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f, err := OpenOwnedLogged(dir, true, os.O_RDONLY, nil)
+	if err != nil {
+		t.Fatalf("OpenOwnedLogged() error = %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f, err = OpenOwnedUnrepaired(path, false, os.O_RDONLY)
+	if err != nil {
+		t.Fatalf("OpenOwnedUnrepaired() error = %v", err)
+	}
+	if err := RepairOwnedLogged(f, path, nil); err != nil {
+		t.Fatalf("RepairOwnedLogged() error = %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	repairs := ownedModeRepairedRecords(rec.snapshot())
+	if len(repairs) != 2 {
+		t.Fatalf("mode_repaired records = %d, want 2", len(repairs))
+	}
+}
+
 // TestEnsureStateDirRequiresConfiguration checks that EnsureStateDir returns an
 // error wrapping ErrNotLoaded before any configuration is loaded.
 func TestEnsureStateDirRequiresConfiguration(t *testing.T) {

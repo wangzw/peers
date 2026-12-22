@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
@@ -897,6 +898,134 @@ func TestEmbeddedWarnsStateFilesBeforeAssemblers(t *testing.T) {
 	}
 	if warnIdx > asmIdx {
 		t.Fatalf("state_file_ignored at line %d comes after the first assembler at line %d", warnIdx, asmIdx)
+	}
+}
+
+// persistPathsConfig exposes the persistence directory's paths to the lifecycle
+// while keeping the fake configuration loader.
+type persistPathsConfig struct {
+	*fakeConfig
+	paths config.PathSet
+}
+
+func (c *persistPathsConfig) Paths() config.PathSet { return c.paths }
+
+// TestEmbeddedPersistDirRepairsHolderAndWarnsFormerLock checks that an embedded
+// start repairs P, P/config.yaml and P/relays.yaml with one mode_repaired line
+// each, leaves another file and .git alone, records the holder in
+// P/state/lock, warns once about a former P/lock without changing it, and
+// releases the lock on Stop.
+func TestEmbeddedPersistDirRepairsHolderAndWarnsFormerLock(t *testing.T) {
+	previous := slog.Default()
+
+	persist := newPersistDir(t)
+	if err := os.Chmod(persist, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(persist, "config.yaml")
+	relaysPath := filepath.Join(persist, "relays.yaml")
+	if err := os.WriteFile(configPath, []byte("broker:\n  alias: x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(relaysPath, []byte("relays: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(persist, "other.txt")
+	if err := os.WriteFile(other, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitDir := filepath.Join(persist, ".git")
+	if err := os.Mkdir(gitDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitConfig := filepath.Join(gitDir, "config")
+	if err := os.WriteFile(gitConfig, []byte("git"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	formerLock := filepath.Join(persist, "lock")
+	const formerLockText = "old lock\n"
+	if err := os.WriteFile(formerLock, []byte(formerLockText), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	stateDir := filepath.Join(persist, "state")
+	cfg := &persistPathsConfig{
+		fakeConfig: newFakeConfig(t.TempDir()),
+		paths: config.PathSet{
+			DataDir:    persist,
+			StateDir:   stateDir,
+			ConfigFile: configPath,
+			RelaysFile: relaysPath,
+			AuditLog:   filepath.Join(stateDir, "audit.log"),
+		},
+	}
+	logs := &syncBuffer{}
+	e := startEmbeddedForTest(t, cfg, EmbeddedOptions{PersistDir: persist, LogOutput: logs}, &embeddedAssembler{})
+	conn := waitEmbeddedDial(t, e)
+	_ = conn.Close()
+	if slog.Default() != previous {
+		t.Fatal("StartEmbedded installed its logger as slog.Default")
+	}
+
+	assertPerm(t, persist, 0o700)
+	assertPerm(t, stateDir, 0o700)
+	assertPerm(t, configPath, 0o600)
+	assertPerm(t, relaysPath, 0o600)
+	assertPerm(t, other, 0o644)
+	assertPerm(t, gitDir, 0o755)
+	assertPerm(t, gitConfig, 0o644)
+	assertPerm(t, formerLock, 0o644)
+	holderPath := filepath.Join(stateDir, "lock")
+	assertPerm(t, holderPath, 0o600)
+	if data, err := os.ReadFile(holderPath); err != nil {
+		t.Fatalf("reading P/state/lock: %v", err)
+	} else if got, want := string(data), fmt.Sprintf("mcp %d\n", os.Getpid()); got != want {
+		t.Errorf("P/state/lock = %q, want %q", got, want)
+	}
+	if data, err := os.ReadFile(formerLock); err != nil || string(data) != formerLockText {
+		t.Errorf("the former P/lock changed: %q, %v", data, err)
+	}
+
+	var repairs []map[string]any
+	var ignored []map[string]any
+	for _, rec := range decodeLogLines(t, logs.String()) {
+		switch rec["event"] {
+		case "mode_repaired":
+			repairs = append(repairs, rec)
+		case EvStateFileIgnored:
+			ignored = append(ignored, rec)
+		}
+	}
+	wantRepairs := []string{persist, configPath, relaysPath}
+	if len(repairs) != len(wantRepairs) {
+		t.Fatalf("mode_repaired records = %d, want %d: %s", len(repairs), len(wantRepairs), logs.String())
+	}
+	for i, path := range wantRepairs {
+		if repairs[i]["path"] != path {
+			t.Errorf("mode_repaired %d path = %v, want %s", i, repairs[i]["path"], path)
+		}
+		if repairs[i]["new_mode"] != "0700" && repairs[i]["new_mode"] != "0600" {
+			t.Errorf("mode_repaired %d new_mode = %v", i, repairs[i]["new_mode"])
+		}
+	}
+	if len(ignored) != 1 {
+		t.Fatalf("state_file_ignored records = %d, want 1: %s", len(ignored), logs.String())
+	}
+	if ignored[0]["file"] != formerLock || ignored[0]["state_dir"] != stateDir {
+		t.Errorf("state_file_ignored record = %v, want file %s and state_dir %s", ignored[0], formerLock, stateDir)
+	}
+
+	e.Stop()
+	if slog.Default() != previous {
+		t.Fatal("Stop changed slog.Default")
+	}
+	if f, err := os.Open(persist); err != nil {
+		t.Fatalf("open P: %v", err)
+	} else {
+		if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+			t.Errorf("the lock was not released on Stop: %v", err)
+		}
+		_ = f.Close()
 	}
 }
 

@@ -643,18 +643,20 @@ func TestEmbeddedRealPackagesPersistDirLock(t *testing.T) {
 	if err := os.Mkdir(persist, 0o700); err != nil {
 		t.Fatalf("creating %s: %v", persist, err)
 	}
-	lockPath := filepath.Join(persist, "lock")
-	held, err := os.OpenFile(lockPath, os.O_RDWR|os.O_CREATE, 0o600)
+	stateDir := filepath.Join(persist, "state")
+	if err := os.Mkdir(stateDir, 0o700); err != nil {
+		t.Fatalf("creating %s: %v", stateDir, err)
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, "lock"), []byte("mcp "+strconv.Itoa(os.Getpid())+"\n"), 0o600); err != nil {
+		t.Fatalf("writing the holder record: %v", err)
+	}
+	held, err := os.Open(persist)
 	if err != nil {
-		t.Fatalf("opening %s: %v", lockPath, err)
+		t.Fatalf("opening %s: %v", persist, err)
 	}
 	if err := unix.Flock(int(held.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		_ = held.Close()
 		t.Fatalf("taking the lock: %v", err)
-	}
-	if _, err := held.WriteString(strconv.Itoa(os.Getpid()) + "\n"); err != nil {
-		_ = held.Close()
-		t.Fatalf("writing the holder pid: %v", err)
 	}
 
 	e := startEmbeddedReal(t, EmbeddedOptions{Version: "dev", PersistDir: persist, LogOutput: &syncBuffer{}}, nil)

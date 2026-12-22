@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/directory"
 	"github.com/wangzw/peers/internal/pairing"
 )
@@ -73,11 +74,14 @@ func newBrokerLifecycle(cfg ConfigSource, deps Deps, asm *Assembly) *brokerLifec
 
 // warnStateFiles writes one Warn line state_file_ignored for each state file an
 // earlier release left directly in the data directory: directory.json and
-// name-owners.json at every level, and at the user level and in a persistence
-// directory audit.log and its generations. The files are neither read, moved
-// nor changed.
+// name-owners.json at every level, at the user level and in a persistence
+// directory audit.log and its generations, and in a persistence directory the
+// former lock file lock. The files are neither read, moved nor changed.
 func (l *brokerLifecycle) warnStateFiles() {
-	paths := l.cfg.Paths()
+	warnStateFilesIn(l.cfg.Paths(), l.deps.Embedded, l.deps.Logger)
+}
+
+func warnStateFilesIn(paths config.PathSet, embedded bool, logger *slog.Logger) {
 	if paths.InMemory || paths.DataDir == "" {
 		return
 	}
@@ -89,11 +93,12 @@ func (l *brokerLifecycle) warnStateFiles() {
 	for _, entry := range entries {
 		name := entry.Name()
 		warn := name == "directory.json" || name == "name-owners.json" ||
-			(auditInDataDir && (name == "audit.log" || isStateAuditGeneration(name)))
+			(auditInDataDir && (name == "audit.log" || isStateAuditGeneration(name))) ||
+			(embedded && name == "lock")
 		if !warn {
 			continue
 		}
-		l.deps.Logger.Warn(EvStateFileIgnored,
+		logger.Warn(EvStateFileIgnored,
 			"file", filepath.Join(paths.DataDir, name),
 			"state_dir", paths.StateDir)
 	}

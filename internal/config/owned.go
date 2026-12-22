@@ -108,6 +108,24 @@ func RepairOwned(f *os.File, path string) error {
 	return repairOwned(f, path, ownedLogger())
 }
 
+// OpenOwnedLogged is OpenOwned with the logger mode_repaired is written to; a
+// nil logger behaves as OpenOwned.
+func OpenOwnedLogged(path string, dir bool, flag int, logger *slog.Logger) (*os.File, error) {
+	if logger == nil {
+		return OpenOwned(path, dir, flag)
+	}
+	return openOwned(path, dir, flag, logger)
+}
+
+// RepairOwnedLogged is RepairOwned with the logger mode_repaired is written to;
+// a nil logger behaves as RepairOwned.
+func RepairOwnedLogged(f *os.File, path string, logger *slog.Logger) error {
+	if logger == nil {
+		return RepairOwned(f, path)
+	}
+	return repairOwned(f, path, logger)
+}
+
 func repairOwned(f *os.File, path string, logger *slog.Logger) error {
 	fd := int(f.Fd())
 	var st unix.Stat_t

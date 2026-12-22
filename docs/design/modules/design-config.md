@@ -210,6 +210,14 @@ func OpenOwned(path string, dir bool, flag int) (*os.File, error)
 func OpenOwnedUnrepaired(path string, dir bool, flag int) (*os.File, error)
 func RepairOwned(f *os.File, path string) error
 
+// OpenOwnedLogged and RepairOwnedLogged are OpenOwned and RepairOwned with the
+// logger the mode_repaired Warn line is written to; a nil logger behaves as
+// OpenOwned and RepairOwned. The embedded Broker and the persistence directory
+// service pass their own run logger, so they never install it with
+// slog.SetDefault.
+func OpenOwnedLogged(path string, dir bool, flag int, logger *slog.Logger) (*os.File, error)
+func RepairOwnedLogged(f *os.File, path string, logger *slog.Logger) error
+
 // EnsureStateDir creates the state directory of the loaded configuration with mode
 // 0700 when it is missing, its parent being the data directory, and checks it through
 // OpenOwned. Every writer of a file in the state directory calls it before it opens
@@ -876,6 +884,6 @@ No validation function of `config` calls `pairing`, and while holding its own lo
 | Classifying `Load` failures and the low-port check before binding | Implemented | `internal/config/api.go` (`ErrDataUnavailable`, `DataUnavailableError`), `internal/config/lowport.go` (`CheckLowPort`, `checkLowPortAtStartup`) |
 | The `files.*` keys and the `file_*` audit events with their merging and the `target` member | Implemented | `internal/config/keys.go` (`keyTable`), `internal/config/api.go` (the five `EventKind` constants, `Event.Target`, `TargetRef`), `internal/config/audit.go` (`auditMergeKey`, `isFileEventKind`, `cutAuditDetail`) |
 | The state directory and the layout of the three levels | Implemented | `internal/config/paths.go` (`resolvePaths`, `prepareDataDirs`), `internal/config/embedded.go` (`embeddedPaths`), `internal/config/systemroot.go` (`fixedSystemPaths`), `internal/config/owned.go` (`EnsureStateDir`) |
-| Mode repair of the data and state directories and their files | Implemented | `internal/config/paths.go` (`ensureOwnedDir`, `repairOwnedUserFile`), `internal/config/owned.go` (`OpenOwned`, `RepairOwned`), `internal/config/audit.go` (`auditOpenFile`), `internal/directory/fileops.go` (`realFileOps.ReadFile`), `internal/broker/nameowner.go` (`(*nameOwnerState).load`), `internal/pairing/identity.go` (`readIdentityFile`), `internal/pairing/store.go` (`readFileOrNotExist`) |
+| Mode repair of the data and state directories and their files | Implemented | `internal/config/paths.go` (`ensureOwnedDir`, `repairOwnedUserFile`), `internal/config/owned.go` (`OpenOwned`, `OpenOwnedLogged`, `RepairOwned`, `RepairOwnedLogged`), `internal/config/audit.go` (`auditOpenFile`), `internal/directory/fileops.go` (`realFileOps.ReadFile`), `internal/broker/persistdir.go` (`openPersistDirAsLogged`, `completePersistDirAs`), `internal/broker/nameowner.go` (`(*nameOwnerState).load`), `internal/pairing/identity.go` (`readIdentityFile`), `internal/pairing/store.go` (`readFileOrNotExist`) |
 | `api_key_env` and writing an embedded Broker's `relays.yaml` only on change | Implemented | `internal/config/relays.go` (`parseRelayEntry`, `resolveRelayKeyVariables`, `RelayKeyVariable`), `internal/config/relaysfile.go` (`loadRelaysFile`, `writeEmbeddedRelays`), `internal/config/state.go` (`reloadRelaysLocked`), `internal/config/relayedit.go` (`RelayEntries`, `RelayFilesForDir`), `internal/config/embedded.go` (`applyEmbeddedRelays`, `LoadEmbedded`) |
 | The `link.redial_for` configuration key and its constraint with `link.reconnect_grace` | Implemented | `internal/config/keys.go` (`keyTable`, `crossKeyGroups`, `validateCrossKeysOn`), `internal/link/settings.go` (`configSettings.RedialFor`) |
