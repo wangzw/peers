@@ -92,8 +92,18 @@ type deps struct {
 	runSetOnline     func(ctx context.Context, online bool, stdout io.Writer) error
 	serviceInstalled func(level service.Level) (bool, error)
 
-	runConfigGet func(ctx context.Context, key string, stdout io.Writer, asJSON bool) error
-	runConfigSet func(ctx context.Context, key, value string, stdout io.Writer) error
+	// findBroker is the account-based selector; realDeps sets it to findBroker
+	// of wire.go.
+	findBroker termcmd.Selector
+	// openDir opens persistence directory dir, an absolute path, with
+	// broker.OpenDir logging to stderr, and returns a termcmd.Selector whose
+	// socket path is dir and whose dialer reaches (*broker.Dir).DialLocal, and
+	// done, which closes the Dir. In a peers_testenv build it then waits until
+	// the path PEERS_TEST_DIR_HOLD names exists.
+	openDir func(ctx context.Context, dir string, stderr io.Writer) (sel termcmd.Selector, done func(), err error)
+
+	runConfigGet func(ctx context.Context, sel termcmd.Selector, key string, stdout io.Writer, asJSON bool) error
+	runConfigSet func(ctx context.Context, sel termcmd.Selector, key, value string, stdout io.Writer) error
 
 	// The relay entry commands' seams: the running Broker's relay status, the
 	// relays file's reader and editor, the files each mode uses, the clock the
@@ -108,14 +118,12 @@ type deps struct {
 	terminalInput       func(io.Reader) bool
 	readTerminalLine    func(io.Reader) (string, error)
 	runPairingKeyCreate func(ctx context.Context, lifetime time.Duration, stdout io.Writer, asJSON bool) error
-	runPeerList         func(ctx context.Context, stdout io.Writer, asJSON bool) error
+	runPeerList         func(ctx context.Context, sel termcmd.Selector, stdout io.Writer, asJSON bool) error
 	runPeerConnect      func(ctx context.Context, address, key string, stdout io.Writer, asJSON bool) error
-	runPeerDisconnect   func(ctx context.Context, broker string, stdout io.Writer) error
+	runPeerDisconnect   func(ctx context.Context, sel termcmd.Selector, broker string, stdout io.Writer) error
 	peerNames           func(ctx context.Context) ([]string, error)
 
-	// findBroker is the account-based selector; realDeps sets it to findBroker
-	// of wire.go. The card commands take it as their selector parameter.
-	findBroker    termcmd.Selector
+	// The card commands take findBroker as their selector parameter.
 	runCardExport func(ctx context.Context, sel termcmd.Selector, stdout io.Writer, asJSON bool) error
 	runPeerAdd    func(ctx context.Context, sel termcmd.Selector, card, role string, stdout io.Writer, asJSON bool) error
 

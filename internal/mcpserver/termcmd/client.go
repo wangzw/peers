@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/durationpb"
 
@@ -50,6 +52,26 @@ const (
 // Dialer opens a client connection to the Broker on the selected socket. The
 // production value checks the peer before gRPC uses the connection.
 type Dialer = func() (*grpc.ClientConn, localpb.LocalClient, error)
+
+// NewInProcessDialer returns a Dialer whose connections come from dial, the
+// in-process dialer of an embedded Broker or a persistence directory service.
+// gRPC dials lazily, so the returned Dialer builds the client and calls dial
+// only when a call is made.
+func NewInProcessDialer(dial func(context.Context) (net.Conn, error)) Dialer {
+	return func() (*grpc.ClientConn, localpb.LocalClient, error) {
+		cc, err := grpc.NewClient("passthrough:///embedded",
+			grpc.WithTransportCredentials(insecure.NewCredentials()),
+			grpc.WithIdleTimeout(0),
+			grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
+				return dial(ctx)
+			}),
+		)
+		if err != nil {
+			return nil, nil, err
+		}
+		return cc, localpb.NewLocalClient(cc), nil
+	}
+}
 
 // Selector returns the socket path of a running Broker together with a function
 // that opens a connection to it. It never starts a Broker.

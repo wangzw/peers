@@ -33,7 +33,12 @@ func (a *app) newConfigListCommand() *cobra.Command {
 		Short: "List every configuration item",
 		Args:  noPositionalArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return a.deps.runConfigGet(cmd.Context(), "", a.stdout, asJSON)
+			sel, done, err := a.selector(cmd.Context(), "")
+			if err != nil {
+				return err
+			}
+			defer done()
+			return a.deps.runConfigGet(cmd.Context(), sel, "", a.stdout, asJSON)
 		},
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, jsonFlagHelp)
@@ -48,7 +53,12 @@ func (a *app) newConfigGetCommand() *cobra.Command {
 		Args:              cobra.ExactArgs(1),
 		ValidArgsFunction: completeConfigKey,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return a.deps.runConfigGet(cmd.Context(), args[0], a.stdout, asJSON)
+			sel, done, err := a.selector(cmd.Context(), "")
+			if err != nil {
+				return err
+			}
+			defer done()
+			return a.deps.runConfigGet(cmd.Context(), sel, args[0], a.stdout, asJSON)
 		},
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, jsonFlagHelp)
@@ -62,7 +72,12 @@ func (a *app) newConfigSetCommand() *cobra.Command {
 		Args:              cobra.ExactArgs(2),
 		ValidArgsFunction: completeConfigSetKey,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return a.deps.runConfigSet(cmd.Context(), args[0], args[1], a.stdout)
+			sel, done, err := a.selector(cmd.Context(), "")
+			if err != nil {
+				return err
+			}
+			defer done()
+			return a.deps.runConfigSet(cmd.Context(), sel, args[0], args[1], a.stdout)
 		},
 	}
 }

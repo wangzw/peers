@@ -454,8 +454,12 @@ func forbidRelayCalls(a *app) *removedCommandCalls {
 		return errors.New("a removed command path reached a relay seam")
 	}
 
-	a.deps.runConfigGet = func(context.Context, string, io.Writer, bool) error { return reached("runConfigGet") }
-	a.deps.runConfigSet = func(context.Context, string, string, io.Writer) error { return reached("runConfigSet") }
+	a.deps.runConfigGet = func(context.Context, termcmd.Selector, string, io.Writer, bool) error {
+		return reached("runConfigGet")
+	}
+	a.deps.runConfigSet = func(context.Context, termcmd.Selector, string, string, io.Writer) error {
+		return reached("runConfigSet")
+	}
 	a.deps.runSetOnline = func(context.Context, bool, io.Writer) error { return reached("runSetOnline") }
 	a.deps.relayStatus = func(context.Context) (termcmd.RelayStatus, error) {
 		return termcmd.RelayStatus{}, reached("relayStatus")

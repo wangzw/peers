@@ -32,7 +32,12 @@ func (a *app) newBrokerCommand() *cobra.Command {
 		Args:  noPositionalArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			asJSON, _ := cmd.Flags().GetBool("json")
-			return a.deps.runPeerList(cmd.Context(), a.stdout, asJSON)
+			sel, done, err := a.selector(cmd.Context(), "")
+			if err != nil {
+				return err
+			}
+			defer done()
+			return a.deps.runPeerList(cmd.Context(), sel, a.stdout, asJSON)
 		},
 	}
 	list.Flags().Bool("json", false, "print the result as one JSON document")
@@ -152,7 +157,12 @@ func (a *app) newBrokerDisconnectCommand() *cobra.Command {
 			return names, cobra.ShellCompDirectiveNoFileComp
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return a.deps.runPeerDisconnect(cmd.Context(), args[0], a.stdout)
+			sel, done, err := a.selector(cmd.Context(), "")
+			if err != nil {
+				return err
+			}
+			defer done()
+			return a.deps.runPeerDisconnect(cmd.Context(), sel, args[0], a.stdout)
 		},
 	}
 	return cmd

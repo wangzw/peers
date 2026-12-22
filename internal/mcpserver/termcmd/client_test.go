@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"slices"
 	"strings"
 	"sync"
@@ -26,6 +27,31 @@ import (
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
+
+// TestNewInProcessDialerBuildsLazyClient checks that NewInProcessDialer returns
+// a dialer without calling dial until the returned Dialer makes a call.
+func TestNewInProcessDialerBuildsLazyClient(t *testing.T) {
+	called := make(chan struct{}, 1)
+	open := NewInProcessDialer(func(context.Context) (net.Conn, error) {
+		called <- struct{}{}
+		return nil, errors.New("no socket")
+	})
+	cc, client, err := open()
+	if err != nil {
+		t.Fatalf("NewInProcessDialer dial: %v", err)
+	}
+	if cc == nil || client == nil {
+		t.Fatalf("NewInProcessDialer returned cc=%v client=%v", cc, client)
+	}
+	if err := cc.Close(); err != nil {
+		t.Fatalf("closing the client: %v", err)
+	}
+	select {
+	case <-called:
+		t.Fatal("NewInProcessDialer dialed before a call")
+	default:
+	}
+}
 
 func fixedSelector(path string) Selector {
 	return func(context.Context) (string, Dialer, error) {

@@ -102,11 +102,27 @@ func realDeps(version string) deps {
 		runAudit: func(ctx context.Context, stdout io.Writer, limit uint32, asJSON bool) error {
 			return termcmd.RunAudit(ctx, findBroker, limit, stdout, asJSON)
 		},
-		runConfigGet: func(ctx context.Context, key string, stdout io.Writer, asJSON bool) error {
-			return termcmd.RunConfigGet(ctx, findBroker, key, stdout, asJSON, config.KeyDoc)
+		findBroker: findBroker,
+		openDir: func(ctx context.Context, dir string, stderr io.Writer) (termcmd.Selector, func(), error) {
+			d, err := broker.OpenDir(dir, stderr)
+			if err != nil {
+				return nil, nil, err
+			}
+			if err := waitDirHold(ctx); err != nil {
+				d.Close()
+				return nil, nil, err
+			}
+			dial := termcmd.NewInProcessDialer(d.DialLocal)
+			sel := func(context.Context) (string, termcmd.Dialer, error) {
+				return dir, dial, nil
+			}
+			return sel, d.Close, nil
 		},
-		runConfigSet: func(ctx context.Context, key, value string, stdout io.Writer) error {
-			return termcmd.RunConfigSet(ctx, findBroker, key, value, stdout)
+		runConfigGet: func(ctx context.Context, sel termcmd.Selector, key string, stdout io.Writer, asJSON bool) error {
+			return termcmd.RunConfigGet(ctx, sel, key, stdout, asJSON, config.KeyDoc)
+		},
+		runConfigSet: func(ctx context.Context, sel termcmd.Selector, key, value string, stdout io.Writer) error {
+			return termcmd.RunConfigSet(ctx, sel, key, value, stdout)
 		},
 		relayStatus: func(ctx context.Context) (termcmd.RelayStatus, error) {
 			return termcmd.ReadRelayStatus(ctx, findBroker)
@@ -131,19 +147,18 @@ func realDeps(version string) deps {
 		runPairingKeyCreate: func(ctx context.Context, lifetime time.Duration, stdout io.Writer, asJSON bool) error {
 			return termcmd.RunPairingKeyCreate(ctx, findBroker, lifetime, stdout, asJSON)
 		},
-		runPeerList: func(ctx context.Context, stdout io.Writer, asJSON bool) error {
-			return termcmd.RunPeerList(ctx, findBroker, stdout, asJSON)
+		runPeerList: func(ctx context.Context, sel termcmd.Selector, stdout io.Writer, asJSON bool) error {
+			return termcmd.RunPeerList(ctx, sel, stdout, asJSON)
 		},
 		runPeerConnect: func(ctx context.Context, address, key string, stdout io.Writer, asJSON bool) error {
 			return termcmd.RunPeerConnect(ctx, findBroker, address, key, stdout, asJSON)
 		},
-		runPeerDisconnect: func(ctx context.Context, broker string, stdout io.Writer) error {
-			return termcmd.RunPeerDisconnect(ctx, findBroker, broker, stdout)
+		runPeerDisconnect: func(ctx context.Context, sel termcmd.Selector, broker string, stdout io.Writer) error {
+			return termcmd.RunPeerDisconnect(ctx, sel, broker, stdout)
 		},
 		peerNames: func(ctx context.Context) ([]string, error) {
 			return termcmd.PeerNames(ctx, findBroker)
 		},
-		findBroker: findBroker,
 		runCardExport: func(ctx context.Context, sel termcmd.Selector, stdout io.Writer, asJSON bool) error {
 			return termcmd.RunCardExport(ctx, sel, stdout, asJSON)
 		},
