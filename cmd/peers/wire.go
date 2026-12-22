@@ -94,6 +94,7 @@ func realDeps(version string) deps {
 				EmbeddedDial:         o.EmbeddedDial,
 				AgentType:            o.AgentType,
 				NeverSend:            o.NeverSend,
+				StartupNotice:        o.StartupNotice,
 			})
 		},
 		runStatus: func(ctx context.Context, stdout io.Writer, asJSON bool) error {

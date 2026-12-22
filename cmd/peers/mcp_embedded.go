@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/wangzw/peers/internal/broker"
 	"github.com/wangzw/peers/internal/config"
 )
 
@@ -24,6 +25,9 @@ type mcpEmbeddedOptions struct {
 	// and removed at start, or for any other name from the process environment,
 	// removing the variable it reads.
 	LookupEnv func(name string) (string, bool)
+	// Pair is the headless pairing from PEERS_PAIR_ADDRESS and PEERS_PAIR_KEY;
+	// nil when neither variable is set.
+	Pair *broker.EmbeddedPair
 }
 
 // mcpEnv is the process environment the embedded Broker options read and
@@ -101,7 +105,63 @@ func parseMCPEmbedded(enabled bool, persistDir persistDirValue, specs []string, 
 		PersistDir: persistDir.value,
 		Relays:     relays,
 		LookupEnv:  relayVariableLookup(env),
+		Pair:       readPairingVariables(env),
 	}, nil
+}
+
+// readPairingVariables reads PEERS_PAIR_ADDRESS and PEERS_PAIR_KEY once,
+// removes each present variable from env, and returns the headless pairing:
+// nil when neither is set, Address and Key when both are set and non-empty,
+// and otherwise a Problem naming each variable that is missing or empty,
+// PEERS_PAIR_ADDRESS first. Address stays set when present and non-empty, so
+// the run log can name it; Key is kept only when both are usable.
+func readPairingVariables(env mcpEnv) *broker.EmbeddedPair {
+	const (
+		addressVar = "PEERS_PAIR_ADDRESS"
+		keyVar     = "PEERS_PAIR_KEY"
+	)
+	type variable struct {
+		value string
+		set   bool
+	}
+	variables := map[string]variable{}
+	for _, kv := range env.environ() {
+		name, value, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		if name == addressVar || name == keyVar {
+			variables[name] = variable{value: value, set: true}
+		}
+	}
+	for _, name := range []string{addressVar, keyVar} {
+		if variables[name].set {
+			_ = env.unset(name)
+		}
+	}
+	address, key := variables[addressVar], variables[keyVar]
+	if !address.set && !key.set {
+		return nil
+	}
+	var problems []string
+	for _, item := range []struct {
+		name string
+		v    variable
+	}{{addressVar, address}, {keyVar, key}} {
+		switch {
+		case !item.v.set:
+			problems = append(problems, item.name+" is not set")
+		case item.v.value == "":
+			problems = append(problems, item.name+" is empty")
+		}
+	}
+	if len(problems) > 0 {
+		return &broker.EmbeddedPair{
+			Address: address.value,
+			Problem: strings.Join(problems, " and "),
+		}
+	}
+	return &broker.EmbeddedPair{Address: address.value, Key: key.value}
 }
 
 // parseRelaySpec parses one --relay option; position is its 1-based position

@@ -94,6 +94,7 @@ func (a *app) mcpCmd(ctx context.Context, args []string) int {
 			Version:              a.version,
 			LocalProtocolVersion: local,
 			LinkProtocolVersion:  link,
+			Pair:                 embeddedOpts.Pair,
 		})
 		// The Broker outlives every tool call but not the server: Stop runs
 		// after Run returns, whether or not it returned an error.
@@ -102,6 +103,7 @@ func (a *app) mcpCmd(ctx context.Context, args []string) int {
 	runOptions := mcpRunOptions{LocalProtocolVersion: local, AgentType: agentType.value}
 	if embedded != nil {
 		runOptions.EmbeddedDial = embedded.DialLocal
+		runOptions.StartupNotice = embedded.PairNotice
 	}
 	if embeddedOpts.Enabled && embeddedOpts.PersistDir != "" {
 		runOptions.NeverSend = []string{embeddedOpts.PersistDir}

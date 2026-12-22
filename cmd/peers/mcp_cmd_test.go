@@ -689,6 +689,8 @@ func (b recordingEmbeddedBroker) DialLocal(context.Context) (net.Conn, error) {
 	return nil, nil
 }
 
+func (b recordingEmbeddedBroker) PairNotice() (string, bool) { return "", false }
+
 func (b recordingEmbeddedBroker) Stop() { *b.events = append(*b.events, "stop") }
 
 // TestMCPPersistDirIsNeverSend checks that --persist-dir P reaches the MCP
@@ -728,6 +730,12 @@ func TestMCPPersistDirIsNeverSend(t *testing.T) {
 // selects a Broker: nothing is started and the dialer handed to the server is
 // nil.
 func TestMCPWithoutEmbeddedBrokerStartsNoBroker(t *testing.T) {
+	const (
+		address = "192.0.2.10:17443"
+		key     = "K7QF-2M9X-HT4C-PWZ3"
+	)
+	t.Setenv("PEERS_PAIR_ADDRESS", address)
+	t.Setenv("PEERS_PAIR_KEY", key)
 	stub := &stubDeps{}
 	a, _, stderr := newMCPApp(stub)
 
@@ -742,6 +750,104 @@ func TestMCPWithoutEmbeddedBrokerStartsNoBroker(t *testing.T) {
 	}
 	if stub.mcpRunOptions[0].EmbeddedDial != nil {
 		t.Fatal("EmbeddedDial is non-nil without --embedded-broker")
+	}
+	if stub.mcpRunOptions[0].StartupNotice != nil {
+		t.Fatal("StartupNotice is non-nil without --embedded-broker")
+	}
+	for name, want := range map[string]string{"PEERS_PAIR_ADDRESS": address, "PEERS_PAIR_KEY": key} {
+		if got, ok := os.LookupEnv(name); !ok || got != want {
+			t.Errorf("%s = (%q, %v), want it left set as %q", name, got, ok, want)
+		}
+	}
+}
+
+// TestMCPEmbeddedPairWiring checks that the pairing variables reach the
+// embedded Broker as Pair, are removed from the process environment, and that
+// the started Broker's PairNotice is the server's StartupNotice.
+func TestMCPEmbeddedPairWiring(t *testing.T) {
+	const (
+		address = "192.0.2.10:17443"
+		key     = "K7QF-2M9X-HT4C-PWZ3"
+	)
+	t.Setenv("PEERS_PAIR_ADDRESS", address)
+	t.Setenv("PEERS_PAIR_KEY", key)
+	const wantNotice = "peers: paired with hostB at 192.0.2.10:17443 from PEERS_PAIR_ADDRESS; Link established, direct."
+	embedded := &stubEmbeddedBroker{notice: func() (string, bool) { return wantNotice, true }}
+	stub := &stubDeps{}
+	stub.startEmbedded = func(context.Context, broker.EmbeddedOptions) mcpEmbeddedBroker {
+		return embedded
+	}
+	a, _, stderr := newMCPApp(stub)
+
+	if got := a.mcpCmd(context.Background(), []string{"--agent-type", "claude-code", "--embedded-broker"}); got != exitOK {
+		t.Fatalf("mcpCmd returned %d, want %d (stderr %q)", got, exitOK, stderr.String())
+	}
+	for _, name := range []string{"PEERS_PAIR_ADDRESS", "PEERS_PAIR_KEY"} {
+		if _, ok := os.LookupEnv(name); ok {
+			t.Errorf("%s was not removed from the process environment", name)
+		}
+	}
+	if len(stub.startCalls) != 1 {
+		t.Fatalf("startEmbedded called %d times, want 1", len(stub.startCalls))
+	}
+	want := broker.EmbeddedPair{Address: address, Key: key}
+	if got := stub.startCalls[0].Pair; got == nil || *got != want {
+		t.Errorf("EmbeddedOptions.Pair = %+v, want %+v", got, want)
+	}
+	if len(stub.mcpRunOptions) != 1 {
+		t.Fatalf("runMCP called %d times, want 1", len(stub.mcpRunOptions))
+	}
+	notice := stub.mcpRunOptions[0].StartupNotice
+	if notice == nil {
+		t.Fatal("StartupNotice = nil, want the embedded Broker's PairNotice")
+	}
+	if text, ok := notice(); !ok || text != wantNotice {
+		t.Errorf("StartupNotice() = (%q, %v), want (%q, true)", text, ok, wantNotice)
+	}
+}
+
+// TestMCPEmbeddedPairProblemReachesStart checks that an incomplete pairing
+// variable pair becomes a Problem rather than a usage error, and that neither
+// standard error nor the pairing value carries the key.
+func TestMCPEmbeddedPairProblemReachesStart(t *testing.T) {
+	const key = "K7QF-2M9X-HT4C-PWZ3"
+	t.Setenv("PEERS_PAIR_KEY", key)
+	stub := &stubDeps{}
+	a, stdout, stderr := newMCPApp(stub)
+
+	if got := a.mcpCmd(context.Background(), []string{"--agent-type", "claude-code", "--embedded-broker"}); got != exitOK {
+		t.Fatalf("mcpCmd returned %d, want %d (stderr %q)", got, exitOK, stderr.String())
+	}
+	if len(stub.startCalls) != 1 {
+		t.Fatalf("startEmbedded called %d times, want 1", len(stub.startCalls))
+	}
+	want := broker.EmbeddedPair{Problem: "PEERS_PAIR_ADDRESS is not set"}
+	if got := stub.startCalls[0].Pair; got == nil || *got != want {
+		t.Errorf("EmbeddedOptions.Pair = %+v, want %+v", got, want)
+	}
+	if strings.Contains(stderr.String(), key) || strings.Contains(stdout.String(), key) {
+		t.Errorf("output carries the pairing key: stdout %q, stderr %q", stdout.String(), stderr.String())
+	}
+}
+
+// TestMCPPairKeyNotInUsageError checks that a usage error after reading the
+// pairing variables does not print the key to standard error or standard
+// output.
+func TestMCPPairKeyNotInUsageError(t *testing.T) {
+	const key = "K7QF-2M9X-HT4C-PWZ3"
+	t.Setenv("PEERS_PAIR_ADDRESS", "192.0.2.10:17443")
+	t.Setenv("PEERS_PAIR_KEY", key)
+	stub := &stubDeps{}
+	a, stdout, stderr := newMCPApp(stub)
+
+	if got := a.mcpCmd(context.Background(), []string{"--agent-type", "gemini", "--embedded-broker"}); got != exitUsage {
+		t.Fatalf("mcpCmd returned %d, want %d", got, exitUsage)
+	}
+	if stderr.Len() == 0 {
+		t.Fatal("stderr is empty, want the usage error")
+	}
+	if strings.Contains(stderr.String(), key) || strings.Contains(stdout.String(), key) {
+		t.Errorf("output carries the pairing key: stdout %q, stderr %q", stdout.String(), stderr.String())
 	}
 }
 

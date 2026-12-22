@@ -181,11 +181,15 @@ type mcpRunOptions struct {
 	// NeverSend is the embedded Broker's persistence directory, which the
 	// session's agents never send; nil without one.
 	NeverSend []string
+	// StartupNotice reports the startup notice of the embedded Broker, wired to
+	// its PairNotice; nil without an embedded Broker.
+	StartupNotice func() (text string, ok bool)
 }
 
 // mcpEmbeddedBroker is a started embedded Broker as the mcp command uses it.
 type mcpEmbeddedBroker interface {
 	DialLocal(ctx context.Context) (net.Conn, error)
+	PairNotice() (text string, ok bool)
 	Stop()
 }
 

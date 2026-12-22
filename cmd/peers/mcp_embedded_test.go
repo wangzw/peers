@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wangzw/peers/internal/broker"
 	"github.com/wangzw/peers/internal/config"
 )
 
@@ -285,18 +286,186 @@ func TestParseMCPEmbeddedRemovesVariablesOnMissingKey(t *testing.T) {
 // TestParseMCPEmbeddedWithoutFlag checks that without --embedded-broker no
 // variable is read or removed and the options stay empty.
 func TestParseMCPEmbeddedWithoutFlag(t *testing.T) {
-	env := newFakeMCPEnv(map[string]string{"PEERS_RELAY_API_KEY_X": "keep"})
+	env := newFakeMCPEnv(map[string]string{
+		"PEERS_RELAY_API_KEY_X": "keep",
+		"PEERS_PAIR_ADDRESS":    "192.0.2.10:17443",
+		"PEERS_PAIR_KEY":        "K7QF-2M9X-HT4C-PWZ3",
+	})
 	opts, err := parseMCPEmbedded(false, persistDirValue{}, nil, env.mcpEnv())
 	if err != nil {
 		t.Fatalf("parseMCPEmbedded: %v", err)
 	}
-	if opts.Enabled || opts.PersistDir != "" || len(opts.Relays) != 0 || opts.LookupEnv != nil {
+	if opts.Enabled || opts.PersistDir != "" || len(opts.Relays) != 0 || opts.LookupEnv != nil || opts.Pair != nil {
 		t.Errorf("opts = %+v, want the zero options", opts)
 	}
 	if len(env.removed) != 0 {
 		t.Errorf("removed %v, want nothing", env.removed)
 	}
-	if got := env.vars["PEERS_RELAY_API_KEY_X"]; got != "keep" {
-		t.Errorf("PEERS_RELAY_API_KEY_X = %q, want it untouched", got)
+	for name, want := range map[string]string{
+		"PEERS_RELAY_API_KEY_X": "keep",
+		"PEERS_PAIR_ADDRESS":    "192.0.2.10:17443",
+		"PEERS_PAIR_KEY":        "K7QF-2M9X-HT4C-PWZ3",
+	} {
+		if got := env.vars[name]; got != want {
+			t.Errorf("%s = %q, want it untouched as %q", name, got, want)
+		}
+	}
+}
+
+// TestParseMCPEmbeddedPairVariablesRemoved checks that PEERS_PAIR_ADDRESS and
+// PEERS_PAIR_KEY are removed once read, whether both are set, only one is set
+// or one is empty, and that other variables stay.
+func TestParseMCPEmbeddedPairVariablesRemoved(t *testing.T) {
+	tests := []struct {
+		name string
+		vars map[string]string
+	}{
+		{
+			name: "both set",
+			vars: map[string]string{
+				"PEERS_PAIR_ADDRESS": "192.0.2.10:17443",
+				"PEERS_PAIR_KEY":     "K7QF-2M9X-HT4C-PWZ3",
+			},
+		},
+		{
+			name: "only address",
+			vars: map[string]string{"PEERS_PAIR_ADDRESS": "192.0.2.10:17443"},
+		},
+		{
+			name: "only key",
+			vars: map[string]string{"PEERS_PAIR_KEY": "K7QF-2M9X-HT4C-PWZ3"},
+		},
+		{
+			name: "empty key",
+			vars: map[string]string{
+				"PEERS_PAIR_ADDRESS": "192.0.2.10:17443",
+				"PEERS_PAIR_KEY":     "",
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			vars := map[string]string{"PEERS_OTHER": "keep"}
+			for name, value := range tt.vars {
+				vars[name] = value
+			}
+			env := newFakeMCPEnv(vars)
+			opts, err := parseMCPEmbedded(true, persistDirValue{}, nil, env.mcpEnv())
+			if err != nil {
+				t.Fatalf("parseMCPEmbedded: %v", err)
+			}
+			if opts.Pair == nil {
+				t.Fatal("Pair = nil, want the pairing variables' result")
+			}
+			for _, name := range []string{"PEERS_PAIR_ADDRESS", "PEERS_PAIR_KEY"} {
+				if _, ok := env.vars[name]; ok {
+					t.Errorf("%s was not removed", name)
+				}
+			}
+			if got := env.vars["PEERS_OTHER"]; got != "keep" {
+				t.Errorf("PEERS_OTHER = %q, want it untouched", got)
+			}
+		})
+	}
+}
+
+// TestParseMCPEmbeddedPairOptions checks the Pair value for every combination
+// of present, missing and empty pairing variables, with the fixed problem
+// texts and no key value in any of them.
+func TestParseMCPEmbeddedPairOptions(t *testing.T) {
+	const (
+		address = "192.0.2.10:17443"
+		key     = "K7QF-2M9X-HT4C-PWZ3"
+	)
+	tests := []struct {
+		name string
+		vars map[string]string
+		want *broker.EmbeddedPair
+	}{
+		{
+			name: "neither set",
+			vars: nil,
+			want: nil,
+		},
+		{
+			name: "both set",
+			vars: map[string]string{"PEERS_PAIR_ADDRESS": address, "PEERS_PAIR_KEY": key},
+			want: &broker.EmbeddedPair{Address: address, Key: key},
+		},
+		{
+			name: "only address",
+			vars: map[string]string{"PEERS_PAIR_ADDRESS": address},
+			want: &broker.EmbeddedPair{Address: address, Problem: "PEERS_PAIR_KEY is not set"},
+		},
+		{
+			name: "only key",
+			vars: map[string]string{"PEERS_PAIR_KEY": key},
+			want: &broker.EmbeddedPair{Problem: "PEERS_PAIR_ADDRESS is not set"},
+		},
+		{
+			name: "empty key",
+			vars: map[string]string{"PEERS_PAIR_ADDRESS": address, "PEERS_PAIR_KEY": ""},
+			want: &broker.EmbeddedPair{Address: address, Problem: "PEERS_PAIR_KEY is empty"},
+		},
+		{
+			name: "empty address",
+			vars: map[string]string{"PEERS_PAIR_ADDRESS": "", "PEERS_PAIR_KEY": key},
+			want: &broker.EmbeddedPair{Problem: "PEERS_PAIR_ADDRESS is empty"},
+		},
+		{
+			name: "both empty",
+			vars: map[string]string{"PEERS_PAIR_ADDRESS": "", "PEERS_PAIR_KEY": ""},
+			want: &broker.EmbeddedPair{Problem: "PEERS_PAIR_ADDRESS is empty and PEERS_PAIR_KEY is empty"},
+		},
+		{
+			name: "address missing, key empty",
+			vars: map[string]string{"PEERS_PAIR_KEY": ""},
+			want: &broker.EmbeddedPair{Problem: "PEERS_PAIR_ADDRESS is not set and PEERS_PAIR_KEY is empty"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := newFakeMCPEnv(tt.vars)
+			opts, err := parseMCPEmbedded(true, persistDirValue{}, nil, env.mcpEnv())
+			if err != nil {
+				t.Fatalf("parseMCPEmbedded: %v", err)
+			}
+			got := opts.Pair
+			if tt.want == nil {
+				if got != nil {
+					t.Fatalf("Pair = %+v, want nil", got)
+				}
+				return
+			}
+			if got == nil {
+				t.Fatalf("Pair = nil, want %+v", tt.want)
+			}
+			if *got != *tt.want {
+				t.Errorf("Pair = %+v, want %+v", *got, *tt.want)
+			}
+			if tt.want.Problem != "" && strings.Contains(got.Problem, key) {
+				t.Errorf("Problem %q contains the pairing key", got.Problem)
+			}
+		})
+	}
+}
+
+// TestParseMCPEmbeddedPairKeyNotInUsageError checks that a usage error raised
+// while the pairing variables are set does not echo the pairing key.
+func TestParseMCPEmbeddedPairKeyNotInUsageError(t *testing.T) {
+	const key = "K7QF-2M9X-HT4C-PWZ3"
+	env := newFakeMCPEnv(map[string]string{
+		"PEERS_PAIR_ADDRESS": "192.0.2.10:17443",
+		"PEERS_PAIR_KEY":     key,
+	})
+	opts, err := parseMCPEmbedded(true, persistDirValue{}, []string{"bad-spec"}, env.mcpEnv())
+	if err == nil {
+		t.Fatal("parseMCPEmbedded returned no error, want a usage error")
+	}
+	if opts != nil {
+		t.Fatalf("parseMCPEmbedded returned options %+v with an error, want nil", opts)
+	}
+	if strings.Contains(err.Error(), key) {
+		t.Errorf("usage error %q contains the pairing key", err.Error())
 	}
 }

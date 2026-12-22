@@ -68,6 +68,7 @@ type stubDeps struct {
 // test supplies its own.
 type stubEmbeddedBroker struct {
 	dial    func(ctx context.Context) (net.Conn, error)
+	notice  func() (string, bool)
 	stopped bool
 }
 
@@ -76,6 +77,13 @@ func (b *stubEmbeddedBroker) DialLocal(ctx context.Context) (net.Conn, error) {
 		return b.dial(ctx)
 	}
 	return nil, nil
+}
+
+func (b *stubEmbeddedBroker) PairNotice() (string, bool) {
+	if b.notice != nil {
+		return b.notice()
+	}
+	return "", false
 }
 
 func (b *stubEmbeddedBroker) Stop() { b.stopped = true }
