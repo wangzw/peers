@@ -322,7 +322,7 @@ type dxDirectoryKey struct {
 
 func dxDirectoryRecords(t *testing.T, node *harness.Node) map[dxDirectoryKey]*directorypb.RecordBody {
 	t.Helper()
-	path := filepath.Join(node.AccountHome(), ".peers", "directory.json")
+	path := filepath.Join(node.AccountHome(), ".peers", "state", "directory.json")
 	data := node.ReadFile(t, path)
 	var file dxDirectoryFile
 	if err := json.Unmarshal(data, &file); err != nil {

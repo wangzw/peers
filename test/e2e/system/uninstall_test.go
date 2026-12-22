@@ -513,7 +513,7 @@ func TestUninstallREQBrokerConfig051UserLevel(t *testing.T) {
 			filepath.Join(uninstallUserDataDir, "config.yaml"),
 			filepath.Join(uninstallUserDataDir, "relays.yaml"),
 			filepath.Join(uninstallUserDataDir, "identity.crt"),
-			filepath.Join(uninstallUserDataDir, "audit.log"),
+			filepath.Join(uninstallUserDataDir, "state", "audit.log"),
 		} {
 			requirePresent(t, kept)
 		}

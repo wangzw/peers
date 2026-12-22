@@ -18,7 +18,7 @@ func userConfigPath() string {
 }
 
 func userAuditPath() string {
-	return filepath.Join(os.Getenv("HOME"), ".peers", "audit.log")
+	return filepath.Join(os.Getenv("HOME"), ".peers", "state", "audit.log")
 }
 
 func userRunLogPath() string {

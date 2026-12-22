@@ -38,7 +38,7 @@ type auditRotationLine struct {
 
 // TestREQBrokerConfig138_AuditRotation checks that a Broker's audit file is
 // rotated by size into log.audit_keep generations, that reading covers them,
-// and that an embedded Broker's persistence directory rotates P/audit.log.
+// and that an embedded Broker's persistence directory rotates P/state/audit.log.
 func TestREQBrokerConfig138_AuditRotation(t *testing.T) {
 	t.Parallel()
 
@@ -175,18 +175,19 @@ func TestREQBrokerConfig138_AuditRotation(t *testing.T) {
 		ebSetConfig(t, session, "log.audit_max_mib", strconv.Itoa(auditRotationLimitKiB)).MustOK(t)
 		ebSetConfig(t, session, "log.audit_keep", "2").MustOK(t)
 
-		path := filepath.Join(persistDir, "audit.log")
+		stateDir := filepath.Join(persistDir, "state")
+		path := filepath.Join(stateDir, "audit.log")
 		last, rotations := auditRotationFill(t, host, path, 4, func(i int) {
 			ebSetConfig(t, session, "broker.alias", auditRotationAlias(i)).MustOK(t)
 		})
 		if rotations < 4 {
-			t.Fatalf("P/audit.log rotated %d times after %d alias changes, want at least 4", rotations, last+1)
+			t.Fatalf("P/state/audit.log rotated %d times after %d alias changes, want at least 4", rotations, last+1)
 		}
 
-		names, sizes := auditRotationFiles(t, host, persistDir)
+		names, sizes := auditRotationFiles(t, host, stateDir)
 		want := []string{"audit.log", "audit.log.1", "audit.log.2"}
 		if !sameStrings(names, want) {
-			t.Fatalf("the persistence directory's audit files are %v, want %v", names, want)
+			t.Fatalf("the persistence directory's state directory holds audit files %v, want %v", names, want)
 		}
 		for _, name := range names {
 			if sizes[name] > int64(auditRotationLimitKiB)*1024 {
@@ -194,9 +195,9 @@ func TestREQBrokerConfig138_AuditRotation(t *testing.T) {
 			}
 		}
 		aliases := auditRotationAliases(t, host, []string{
-			filepath.Join(persistDir, "audit.log.2"),
-			filepath.Join(persistDir, "audit.log.1"),
-			filepath.Join(persistDir, "audit.log"),
+			filepath.Join(stateDir, "audit.log.2"),
+			filepath.Join(stateDir, "audit.log.1"),
+			filepath.Join(stateDir, "audit.log"),
 		})
 		auditRotationAssertContiguous(t, aliases, last)
 	})

@@ -523,7 +523,7 @@ func TestREQUpdate036_BrokerThatDoesNotStartRollsBack(t *testing.T) {
 			t.Fatalf("the user Broker MainPID is %d after the rollback, want a new non-zero pid (was %d)", pid, beforePID)
 		}
 		selfUpdateWaitUserBrokerVersion(t, "peer", postUpdateOldVersion)
-		postUpdateRollbackAssertNoAudit(t, filepath.Join(home, ".peers", "audit.log"))
+		postUpdateRollbackAssertNoAudit(t, filepath.Join(home, ".peers", "state", "audit.log"))
 	})
 }
 

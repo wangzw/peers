@@ -649,7 +649,7 @@ func relayApartHostA(t *testing.T) {
 	brokerPID := relayControlBrokerMainPID(t, relayControlUserAccount)
 	relayPID, _ := relayMainPID(t, relayControlUserAccount)
 	configBefore := relayControlConfigList(t, relayControlUserAccount)
-	auditPath := filepath.Join(accountHome(t, relayControlUserAccount), ".peers", "audit.log")
+	auditPath := filepath.Join(accountHome(t, relayControlUserAccount), ".peers", "state", "audit.log")
 	auditBefore := readFile(t, auditPath)
 
 	t.Run("REQ-broker-config-091", func(t *testing.T) {
