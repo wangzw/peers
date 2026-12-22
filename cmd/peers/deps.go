@@ -113,6 +113,12 @@ type deps struct {
 	runPeerDisconnect   func(ctx context.Context, broker string, stdout io.Writer) error
 	peerNames           func(ctx context.Context) ([]string, error)
 
+	// findBroker is the account-based selector; realDeps sets it to findBroker
+	// of wire.go. The card commands take it as their selector parameter.
+	findBroker    termcmd.Selector
+	runCardExport func(ctx context.Context, sel termcmd.Selector, stdout io.Writer, asJSON bool) error
+	runPeerAdd    func(ctx context.Context, sel termcmd.Selector, card, role string, stdout io.Writer, asJSON bool) error
+
 	// The address command's seams: this Broker's alias and fingerprint from
 	// Status, and its paired Brokers with the alias each is shown under.
 	localAddressBroker   func(ctx context.Context) (termcmd.AddressBroker, error)

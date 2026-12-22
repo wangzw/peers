@@ -50,7 +50,7 @@ The `broker` commands and `key create` connect to a running Broker, without star
 
 An account that may not connect to the system Broker's socket gets `cannot reach the system Broker at <path>: permission denied` on standard error and exits with code 1; the message never says whether the Broker runs.
 
-The commands that change the Broker's state, namely `key create`, `broker connect`, `broker disconnect`, `relay add`, `relay change` and `relay remove`, name the level of the Broker they acted on, `user` or `system`, in the first line they print. A Broker of an earlier release reports no level; the line then says `the Broker` in place of `the <level>-level Broker`, and nothing else changes. The `relay add`, `relay change` and `relay remove` commands are the exception: they need the level to find the relay entries file, so a Broker that reports no level is refused before the command writes anything, with `the running Broker is of an earlier release and cannot report whether it adopted the change; update it with peers update and run the command again`.
+The commands that change the Broker's state, namely `key create`, `broker connect`, `broker add`, `broker disconnect`, `relay add`, `relay change` and `relay remove`, name the level of the Broker they acted on, `user` or `system`, in the first line they print. A Broker of an earlier release reports no level; the line then says `the Broker` in place of `the <level>-level Broker`, and nothing else changes. The `relay add`, `relay change` and `relay remove` commands are the exception: they need the level to find the relay entries file, so a Broker that reports no level is refused before the command writes anything, with `the running Broker is of an earlier release and cannot report whether it adopted the change; update it with peers update and run the command again`.
 
 The Broker decides the permission of each command from the account that runs it, using the same rules as the matching tool. In the audit records left by the write commands, `account` is the account that ran the command and `actor` is empty. When an administrator runs a command with `sudo`, a system Broker authorizes it against root's permissions. A member of the system Broker's admin group can manage it without `sudo` when the account runs no user Broker of its own; [Manage a Broker by file permission]({{< relref "/docs/guides/management-permissions" >}}) explains the group. These commands do not pass through Claude Code's approval. When the Broker denies a command, its error message, which contains the path of the file it acts on, the configuration file or `relays.yaml`, is written to standard error and the command exits with code 1.
 
@@ -133,6 +133,49 @@ When this Broker holds a broker card for a host name or globally routable IP add
 A pairing through a relay that fails at the relay fails with `relay_failed`, printed as `peers broker connect: relay_failed: <reason>`, where `<reason>` begins with one of `relay unreachable`, `relay certificate could not be verified`, `relay rejected the API key`, `no API key for the relay named in the address`, `target not registered at the relay`, `the endpoint reached through relay <host:port> is not the Broker the address names`, `relay refused: this relay user exceeded a limit`, `relay is full` or `relay cannot join the connection at this time`. When this Broker has stopped using the relay, the pairing fails without contacting it, and the line names the relay, says whether the relay rejected the API key, and why, or the Broker's registration was superseded by another registration under the same identity, and says that changing that relay's entry, with `peers relay change <name>` or in `relays.yaml`, or restarting the Broker resumes it.
 
 Requires write permission on the Broker's configuration file. The command exits with code 0 when the link is established or when a Broker of an earlier release reports no link state, and with code 1, writing nothing to standard error, when the link failed or is not established yet; the pairing has completed in each of these cases. In that exit-1 state the `--json` document is written in full, and a pairing failure writes nothing to standard output. Interrupting the command while it waits does not undo a pairing that has completed; `peers broker list` shows whether the peer was added. A usage error exits with code 2; any other failure exits with code 1.
+
+## peers broker card
+
+```
+peers broker card [--json]
+```
+
+Prints this Broker's broker card as one line of text: a signed record of its fingerprint, alias and advertised address list, relay addresses included. The card is signed by this Broker's identity whether or not the Broker is public, and carries its current `broker.alias` and advertised addresses; it is neither stored nor added to any directory. Another Broker accepts it with `peers broker add`. A card is not secret and carries no pairing key.
+
+The command requires read permission on the configuration file of a system or user Broker.
+
+- `--json` prints the card as one JSON document instead of the line (below).
+
+With `--json` the command writes `format`, `card`, `fingerprint`, `alias` and `addresses`, where `addresses` is the card's advertised address list in card order, each item giving `kind` and `addr` as `peers broker list --json` writes an advertised address list. For example:
+
+```json
+{"format":1,"card":"pcard1.raw.signature","fingerprint":"0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20","alias":"hosta","addresses":[{"kind":"direct","addr":"hosta.example:17443"}]}
+```
+
+A usage error exits with code 2; any other failure exits with code 1.
+
+## peers broker add
+
+```
+peers broker add <card> --role <dialer|acceptor> [--json]
+```
+
+Records the Broker whose broker card is `<card>` as a peer of this Broker, with this side's role and the card's addresses, replacing an entry with the same fingerprint. It needs no pairing key and performs no handshake with the other Broker. On a running Broker where this side is the dialer, the Broker dials the peer at once; where this side is the acceptor, it dials nothing and waits for the peer to dial it.
+
+The card is the one line `peers broker card` prints; leading and trailing whitespace is ignored. Give `-` to read the card from standard input, to its end; the command reads all of standard input before it reaches any Broker. Text that is not a broker card, a card whose signature does not verify, and this Broker's own card are refused, changing no peer, exiting with code 1 and writing the reason to standard error with nothing on standard output.
+
+The command prints the first line `Added <alias> (<fingerprint>) as a peer of the <level>-level Broker; this side is the <role>.`, or `Replaced the peer <alias> (<fingerprint>) as a peer of the <level>-level Broker; this side is the <role>.` when it replaced an existing entry. It then prints, for an acceptor, `On the other side, add this side's card with --role dialer.`, and for a dialer `On the other side, add this side's card with --role acceptor before this side first dials it; a dial it refuses stops this side's dialing, and adding its card here again dials it again.` For a dialer whose card holds no address this side can use, it adds a line: when the card holds relay addresses at relays this side has no relay entry for, `No address in the card is usable from this side: its relay addresses are at relays this side has no relay entry for; add a relay entry for <relay> or the link cannot be dialed.`, naming each such relay joined with `, `; when the card holds no address, `No address in the card is usable from this side: the card holds none; the link cannot be dialed until a card of that Broker with an address is added.` An acceptor's card with no usable address prints no such line.
+
+- `--role <dialer|acceptor>` is this side's role in the pair and is required; any other value is a usage error.
+- `--json` prints the result as one JSON document instead of the lines (below).
+
+With `--json` the command writes `format`, `fingerprint`, `alias`, `role`, `other_role`, `replaced` and `usable`, where `role` is this side's role as given and `other_role` is the role the other side takes: `acceptor` for a dialer and `dialer` for an acceptor. For example:
+
+```json
+{"format":1,"fingerprint":"0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20","alias":"hostb","role":"dialer","other_role":"acceptor","replaced":false,"usable":true}
+```
+
+The command requires write permission on the Broker's configuration file. A refused card writes nothing to standard output. A usage error exits with code 2; any other failure exits with code 1.
 
 ## peers broker disconnect
 

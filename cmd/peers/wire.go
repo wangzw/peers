@@ -143,6 +143,13 @@ func realDeps(version string) deps {
 		peerNames: func(ctx context.Context) ([]string, error) {
 			return termcmd.PeerNames(ctx, findBroker)
 		},
+		findBroker: findBroker,
+		runCardExport: func(ctx context.Context, sel termcmd.Selector, stdout io.Writer, asJSON bool) error {
+			return termcmd.RunCardExport(ctx, sel, stdout, asJSON)
+		},
+		runPeerAdd: func(ctx context.Context, sel termcmd.Selector, card, role string, stdout io.Writer, asJSON bool) error {
+			return termcmd.RunPeerAdd(ctx, sel, card, role, stdout, asJSON)
+		},
 		localAddressBroker: func(ctx context.Context) (termcmd.AddressBroker, error) {
 			return termcmd.LocalAddressBroker(ctx, findBroker)
 		},

@@ -116,6 +116,15 @@ func TestRealDepsAllWired(t *testing.T) {
 	if d.runPeerDisconnect == nil {
 		t.Error("runPeerDisconnect is nil")
 	}
+	if d.findBroker == nil {
+		t.Error("findBroker is nil")
+	}
+	if d.runCardExport == nil {
+		t.Error("runCardExport is nil")
+	}
+	if d.runPeerAdd == nil {
+		t.Error("runPeerAdd is nil")
+	}
 	if d.localAddressBroker == nil {
 		t.Error("localAddressBroker is nil")
 	}
@@ -527,6 +536,27 @@ func TestRealDepsAddressSeams(t *testing.T) {
 			t.Errorf("pairedAddressBrokers called ListBrokers %d times, want 1", n)
 		}
 	})
+}
+
+// TestRealDepsCardCallsReachTermcmd checks that the card dep closures reach
+// termcmd.RunCardExport and termcmd.RunPeerAdd through the selector and report
+// an earlier-release Broker's Unimplemented.
+func TestRealDepsCardCallsReachTermcmd(t *testing.T) {
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.Handlers{})
+	previous := findBroker
+	findBroker = fakelocal.Selector(path)
+	t.Cleanup(func() { findBroker = previous })
+
+	d := realDeps("v")
+	if err := d.runCardExport(t.Context(), d.findBroker, io.Discard, false); err == nil ||
+		!strings.Contains(err.Error(), "cannot export a broker card") {
+		t.Fatalf("runCardExport error = %v, want the earlier-release text", err)
+	}
+	if err := d.runPeerAdd(t.Context(), d.findBroker, "pcard1.raw.sig", "dialer", io.Discard, false); err == nil ||
+		!strings.Contains(err.Error(), "cannot add a peer from a broker card") {
+		t.Fatalf("runPeerAdd error = %v, want the earlier-release text", err)
+	}
 }
 
 // TestRealDepsPeerNames checks that the completion dep returns the paired
