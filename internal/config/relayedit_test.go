@@ -785,3 +785,332 @@ func readConfigBytes(t *testing.T, path string) []byte {
 	}
 	return data
 }
+
+// fileInode returns path's inode number.
+func fileInode(t *testing.T, path string) uint64 {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat %s: %v", path, err)
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		t.Fatal("the file has no inode information")
+	}
+	return st.Ino
+}
+
+// TestRelayFilesForDir checks the files and KeyByVariableOnly flag of a
+// persistence directory.
+func TestRelayFilesForDir(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "persist")
+	files := RelayFilesForDir(dir)
+	want := RelayFiles{
+		ConfigFile:        filepath.Join(dir, "config.yaml"),
+		RelaysFile:        filepath.Join(dir, "relays.yaml"),
+		KeyByVariableOnly: true,
+	}
+	if files != want {
+		t.Errorf("RelayFilesForDir(%q) = %+v, want %+v", dir, files, want)
+	}
+}
+
+// TestEditRelayEntriesAPIKeyEnv checks that Add writes api_key_env when the
+// entry names a variable, and that Change swaps api_key and api_key_env each
+// for the other.
+func TestEditRelayEntriesAPIKeyEnv(t *testing.T) {
+	path := writeEditorRelays(t, "relays:\n  home:\n    address: relay.example.net:17444\n    api_key: "+relayTestSecret+"\n", 0o600)
+
+	if _, err := EditRelayEntries(editorFiles(path), func(r *RelayEntries) error {
+		return r.Add(RelayEntry{Name: "ci", Address: "ci.example.net:17445", APIKeyEnv: "PEERS_RELAY_API_KEY_CI", Register: false})
+	}); err != nil {
+		t.Fatalf("Add(api_key_env): %v", err)
+	}
+	ci := editorEntries(t, path)["ci"]
+	if ci.APIKeyEnv != "PEERS_RELAY_API_KEY_CI" || ci.APIKey != "" || ci.Register {
+		t.Errorf("added ci = %+v, want APIKeyEnv PEERS_RELAY_API_KEY_CI and no key", ci)
+	}
+	data := string(readConfigBytes(t, path))
+	if strings.Contains(data, "ci:\n    address: ci.example.net:17445\n    api_key:") {
+		t.Errorf("Add wrote api_key for an api_key_env entry:\n%s", data)
+	}
+	requireContains(t, path, "api_key_env: PEERS_RELAY_API_KEY_CI")
+
+	if _, err := EditRelayEntries(editorFiles(path), func(r *RelayEntries) error {
+		return r.Change("home", RelayChange{APIKeyEnv: ptrString("PEERS_KEY_HOME")})
+	}); err != nil {
+		t.Fatalf("Change(api_key_env): %v", err)
+	}
+	home := editorEntries(t, path)["home"]
+	if home.APIKeyEnv != "PEERS_KEY_HOME" || home.APIKey != "" {
+		t.Errorf("home after Change(api_key_env) = %+v, want only APIKeyEnv", home)
+	}
+	data = string(readConfigBytes(t, path))
+	if strings.Contains(data, relayTestSecret) {
+		t.Errorf("the stored key was kept after Change(api_key_env):\n%s", data)
+	}
+	requireContains(t, path, "api_key_env: PEERS_KEY_HOME")
+
+	if _, err := EditRelayEntries(editorFiles(path), func(r *RelayEntries) error {
+		return r.Change("ci", RelayChange{APIKey: ptrString(relayTestSecret)})
+	}); err != nil {
+		t.Fatalf("Change(api_key): %v", err)
+	}
+	ci = editorEntries(t, path)["ci"]
+	if ci.APIKey != relayTestSecret || ci.APIKeyEnv != "" {
+		t.Errorf("ci after Change(api_key) = %+v, want only APIKey", ci)
+	}
+	data = string(readConfigBytes(t, path))
+	if strings.Contains(data, "PEERS_RELAY_API_KEY_CI") {
+		t.Errorf("api_key_env was kept after Change(api_key):\n%s", data)
+	}
+}
+
+// TestEditRelayEntriesKeyByVariableOnlyRefusesStoredKey checks that a
+// KeyByVariableOnly file refuses Add and Change that would store api_key, and
+// writes nothing, leaving content and inode unchanged.
+func TestEditRelayEntriesKeyByVariableOnlyRefusesStoredKey(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "relays.yaml")
+	writeRelaysTestFile(t, path, "relays:\n  home:\n    address: relay.example.net:17444\n    api_key_env: PEERS_KEY_HOME\n")
+	files := RelayFilesForDir(dir)
+	before := readConfigBytes(t, path)
+	beforeInode := fileInode(t, path)
+
+	for _, tc := range []struct {
+		name string
+		edit func(*RelayEntries) error
+	}{
+		{name: "add with key", edit: func(r *RelayEntries) error {
+			return r.Add(RelayEntry{Name: "office", Address: "office.example.net:17445", APIKey: relayTestSecret, Register: true})
+		}},
+		{name: "change with key", edit: func(r *RelayEntries) error {
+			return r.Change("home", RelayChange{APIKey: ptrString(relayTestSecret)})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := EditRelayEntries(files, tc.edit)
+			if !errors.Is(err, ErrStoredRelayKey) {
+				t.Fatalf("error = %v, want ErrStoredRelayKey", err)
+			}
+			if !errors.Is(err, ErrInvalidValue) {
+				t.Errorf("error = %v, want it to match ErrInvalidValue too", err)
+			}
+			if strings.Contains(err.Error(), relayTestSecret) {
+				t.Errorf("error %q carries the relay API key", err.Error())
+			}
+			if !strings.Contains(err.Error(), "--key-env") {
+				t.Errorf("error %q does not name --key-env", err.Error())
+			}
+			if !strings.Contains(err.Error(), "--dir "+dir) {
+				t.Errorf("error %q does not name --dir %s", err.Error(), dir)
+			}
+			if got := readConfigBytes(t, path); string(got) != string(before) {
+				t.Errorf("the file changed after a refused edit:\n%s", got)
+			}
+			if got := fileInode(t, path); got != beforeInode {
+				t.Errorf("the file inode changed from %d to %d after a refused edit", beforeInode, got)
+			}
+			requireNoTemporaryFile(t, path)
+		})
+	}
+
+	if _, err := EditRelayEntries(files, func(r *RelayEntries) error {
+		return r.Add(RelayEntry{Name: "ci", Address: "ci.example.net:17445", APIKeyEnv: "PEERS_RELAY_API_KEY_CI", Register: true})
+	}); err != nil {
+		t.Fatalf("Add(api_key_env) into a KeyByVariableOnly file: %v", err)
+	}
+}
+
+// TestEditRelayEntriesStoredKeyRepairRules checks that while an entry of a
+// KeyByVariableOnly file stores api_key only setting api_key_env on it and
+// removing it are accepted, the other stored key stays byte for byte, and every
+// other edit is refused naming the stored entry and both repairing edits.
+func TestEditRelayEntriesStoredKeyRepairRules(t *testing.T) {
+	oldKey := testRelayKey("old")
+	otherKey := testRelayKey("other")
+	body := "relays:\n  home:\n    address: home.example.net:17444\n    api_key: " + oldKey + "\n  backup:\n    address: backup.example.net:17445\n    api_key: " + otherKey + "\n  ci:\n    address: ci.example.net:17446\n    api_key_env: PEERS_RELAY_API_KEY_CI\n"
+	writeFiles := func(t *testing.T) (string, RelayFiles) {
+		t.Helper()
+		dir := t.TempDir()
+		path := filepath.Join(dir, "relays.yaml")
+		writeRelaysTestFile(t, path, body)
+		return path, RelayFilesForDir(dir)
+	}
+
+	t.Run("change api_key_env on stored entry keeps the other key", func(t *testing.T) {
+		path, files := writeFiles(t)
+		if _, err := EditRelayEntries(files, func(r *RelayEntries) error {
+			return r.Change("home", RelayChange{APIKeyEnv: ptrString("PEERS_KEY_HOME")})
+		}); err != nil {
+			t.Fatalf("repairing Change: %v", err)
+		}
+		entries := editorEntries(t, path)
+		if got := entries["home"]; got.APIKeyEnv != "PEERS_KEY_HOME" || got.APIKey != "" {
+			t.Errorf("home = %+v, want only APIKeyEnv", got)
+		}
+		if got := entries["backup"]; got.APIKey != otherKey {
+			t.Errorf("backup = %+v, want its key kept", got)
+		}
+		data := string(readConfigBytes(t, path))
+		if strings.Contains(data, oldKey) {
+			t.Errorf("the repaired key is still in the file:\n%s", data)
+		}
+		requireContains(t, path, "api_key: "+otherKey, "api_key_env: PEERS_KEY_HOME", "api_key_env: PEERS_RELAY_API_KEY_CI")
+	})
+
+	t.Run("remove stored entry", func(t *testing.T) {
+		path, files := writeFiles(t)
+		if _, err := EditRelayEntries(files, func(r *RelayEntries) error { return r.Remove("home") }); err != nil {
+			t.Fatalf("removing stored entry: %v", err)
+		}
+		entries := editorEntries(t, path)
+		if _, ok := entries["home"]; ok {
+			t.Error("home is still present after Remove")
+		}
+		if got := entries["backup"]; got.APIKey != otherKey {
+			t.Errorf("backup = %+v, want its key kept", got)
+		}
+	})
+
+	refused := []struct {
+		name   string
+		edit   func(*RelayEntries) error
+		naming string
+	}{
+		{name: "add", edit: func(r *RelayEntries) error {
+			return r.Add(RelayEntry{Name: "office", Address: "office.example.net:17447", APIKeyEnv: "PEERS_KEY_OFFICE", Register: true})
+		}, naming: "home"},
+		{name: "change field on stored entry", edit: func(r *RelayEntries) error {
+			return r.Change("home", RelayChange{Address: ptrString("new.example.net:17448")})
+		}, naming: "home"},
+		{name: "change key on stored entry", edit: func(r *RelayEntries) error {
+			return r.Change("home", RelayChange{APIKey: ptrString(relayTestSecret)})
+		}, naming: "home"},
+		{name: "change variable entry", edit: func(r *RelayEntries) error {
+			return r.Change("ci", RelayChange{APIKeyEnv: ptrString("PEERS_KEY_CI")})
+		}, naming: "home"},
+		{name: "remove variable entry", edit: func(r *RelayEntries) error { return r.Remove("ci") }, naming: "home"},
+	}
+	for _, tc := range refused {
+		t.Run("refused "+tc.name, func(t *testing.T) {
+			path, files := writeFiles(t)
+			before := readConfigBytes(t, path)
+			beforeInode := fileInode(t, path)
+			_, err := EditRelayEntries(files, tc.edit)
+			if !errors.Is(err, ErrStoredRelayKey) {
+				t.Fatalf("error = %v, want ErrStoredRelayKey", err)
+			}
+			dir := filepath.Dir(path)
+			for _, want := range []string{tc.naming, "peers relay change " + tc.naming + " --dir " + dir + " --key-env", "peers relay remove " + tc.naming + " --dir " + dir} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q does not contain %q", err.Error(), want)
+				}
+			}
+			if got := readConfigBytes(t, path); string(got) != string(before) {
+				t.Errorf("the file changed after a refused edit:\n%s", got)
+			}
+			if got := fileInode(t, path); got != beforeInode {
+				t.Errorf("the file inode changed from %d to %d after a refused edit", beforeInode, got)
+			}
+		})
+	}
+
+	t.Run("last stored entry removed allows other edits", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "relays.yaml")
+		writeRelaysTestFile(t, path, "relays:\n  home:\n    address: home.example.net:17444\n    api_key: "+oldKey+"\n")
+		files := RelayFilesForDir(dir)
+		if _, err := EditRelayEntries(files, func(r *RelayEntries) error { return r.Remove("home") }); err != nil {
+			t.Fatalf("Remove: %v", err)
+		}
+		if _, err := EditRelayEntries(files, func(r *RelayEntries) error {
+			return r.Add(RelayEntry{Name: "ci", Address: "ci.example.net:17446", APIKeyEnv: "PEERS_RELAY_API_KEY_CI", Register: true})
+		}); err != nil {
+			t.Fatalf("Add after removing the stored entry: %v", err)
+		}
+	})
+}
+
+// TestEditRelayEntriesRefusesBothKeyForms checks that Add and Change refuse an
+// entry carrying both api_key and api_key_env, naming the entry and changing
+// nothing.
+func TestEditRelayEntriesRefusesBothKeyForms(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*RelayEntries) error
+	}{
+		{name: "add both forms", edit: func(r *RelayEntries) error {
+			return r.Add(RelayEntry{Name: "office", Address: "office.example.net:17447", APIKey: relayTestSecret, APIKeyEnv: "PEERS_KEY_OFFICE", Register: true})
+		}},
+		{name: "change both forms", edit: func(r *RelayEntries) error {
+			return r.Change("home", RelayChange{APIKey: ptrString(relayTestSecret), APIKeyEnv: ptrString("PEERS_KEY_HOME")})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeEditorRelays(t, "relays:\n  home:\n    address: home.example.net:17444\n    api_key: "+relayTestSecret+"\n", 0o600)
+			before := readConfigBytes(t, path)
+			beforeInode := fileInode(t, path)
+			_, err := EditRelayEntries(editorFiles(path), tc.edit)
+			if !errors.Is(err, ErrInvalidValue) {
+				t.Fatalf("error = %v, want ErrInvalidValue", err)
+			}
+			wantName := "relays.office"
+			if tc.name == "change both forms" {
+				wantName = "relays.home"
+			}
+			if !strings.Contains(err.Error(), wantName) {
+				t.Errorf("error %q does not name %s", err.Error(), wantName)
+			}
+			if strings.Contains(err.Error(), relayTestSecret) {
+				t.Errorf("error %q carries the relay API key", err.Error())
+			}
+			if got := readConfigBytes(t, path); string(got) != string(before) {
+				t.Errorf("the file changed after a refused edit:\n%s", got)
+			}
+			if got := fileInode(t, path); got != beforeInode {
+				t.Errorf("the file inode changed from %d to %d after a refused edit", beforeInode, got)
+			}
+		})
+	}
+}
+
+// TestEditRelayEntriesRefusesKeyShapedVariableName checks that Add and Change
+// refuse an api_key_env that has the form of a relay API key, naming the entry
+// and never carrying the name, and change nothing.
+func TestEditRelayEntriesRefusesKeyShapedVariableName(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*RelayEntries) error
+		key  string
+	}{
+		{name: "add", edit: func(r *RelayEntries) error {
+			return r.Add(RelayEntry{Name: "office", Address: "office.example.net:17447", APIKeyEnv: relayTestSecret, Register: true})
+		}, key: "relays.office"},
+		{name: "change", edit: func(r *RelayEntries) error {
+			return r.Change("home", RelayChange{APIKeyEnv: ptrString(relayTestSecret)})
+		}, key: "relays.home"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeEditorRelays(t, "relays:\n  home:\n    address: home.example.net:17444\n    api_key: "+relayTestSecret+"\n", 0o600)
+			before := readConfigBytes(t, path)
+			beforeInode := fileInode(t, path)
+			_, err := EditRelayEntries(editorFiles(path), tc.edit)
+			if !errors.Is(err, ErrInvalidValue) {
+				t.Fatalf("error = %v, want ErrInvalidValue", err)
+			}
+			if !strings.Contains(err.Error(), tc.key) {
+				t.Errorf("error %q does not name %s", err.Error(), tc.key)
+			}
+			if strings.Contains(err.Error(), relayTestSecret) {
+				t.Errorf("error %q carries the key-shaped variable name", err.Error())
+			}
+			if got := readConfigBytes(t, path); string(got) != string(before) {
+				t.Errorf("the file changed after a refused edit:\n%s", got)
+			}
+			if got := fileInode(t, path); got != beforeInode {
+				t.Errorf("the file inode changed from %d to %d after a refused edit", beforeInode, got)
+			}
+		})
+	}
+}
