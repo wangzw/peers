@@ -1,6 +1,7 @@
 package link
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net"
@@ -374,6 +375,33 @@ func TestAcceptorStartupNotAPeerRecordsFailureWithoutReport(t *testing.T) {
 	}
 }
 
+// installedConn returns a copy of the salt of the connection installed for
+// peer, and whether a dial round of that peer is still in progress.
+func installedConn(l *Link, peer Fingerprint) (salt []byte, roundInProgress bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	rec := l.records[peer]
+	if rec == nil {
+		return nil, false
+	}
+	if rec.conn != nil {
+		salt = append([]byte(nil), rec.salt...)
+	}
+	return salt, rec.roundInProgress
+}
+
+// settledOneLink reports the two link states and whether both sides hold the
+// same installed connection with no dial round in progress. A connection both
+// sides hold can still be replaced while the other side's dial round is in
+// progress, so the caller waits for this before advancing the clocks.
+func settledOneLink(dialer, acceptor *dialHarness, dialerFP, acceptorFP Fingerprint) (ds, as LinkState, same bool) {
+	ds = dialer.state(acceptorFP)
+	as = acceptor.state(dialerFP)
+	dSalt, dRound := installedConn(dialer.l, acceptorFP)
+	aSalt, aRound := installedConn(acceptor.l, dialerFP)
+	return ds, as, len(dSalt) > 0 && !dRound && !aRound && bytes.Equal(dSalt, aSalt)
+}
+
 // TestBothSidesStartupDialAtOnceLeaveOneLink checks that when both sides start
 // at once with each other's loopback address, exactly one link remains.
 func TestBothSidesStartupDialAtOnceLeaveOneLink(t *testing.T) {
@@ -391,10 +419,9 @@ func TestBothSidesStartupDialAtOnceLeaveOneLink(t *testing.T) {
 	dialer.start()
 	acceptor.start()
 	waitFor(t, func() bool {
-		ds := dialer.state(acceptorFP)
-		as := acceptor.state(dialerFP)
+		ds, as, same := settledOneLink(dialer, acceptor, dialerFP, acceptorFP)
 		return ds.Phase == PhaseEstablished && as.Phase == PhaseEstablished &&
-			ds.OpenedHere != as.OpenedHere
+			ds.OpenedHere != as.OpenedHere && same
 	})
 	ds := dialer.state(acceptorFP)
 	as := acceptor.state(dialerFP)
@@ -407,8 +434,9 @@ func TestBothSidesStartupDialAtOnceLeaveOneLink(t *testing.T) {
 	dialer.clock.Advance(2 * time.Minute)
 	acceptor.clock.Advance(2 * time.Minute)
 	time.Sleep(20 * time.Millisecond)
-	if ds2, as2 := dialer.state(acceptorFP), acceptor.state(dialerFP); ds2.Phase != PhaseEstablished || as2.Phase != PhaseEstablished {
-		t.Fatalf("states after the startup rounds: dialer %+v, acceptor %+v; want established", ds2, as2)
+	ds2, as2, same := settledOneLink(dialer, acceptor, dialerFP, acceptorFP)
+	if ds2.Phase != PhaseEstablished || as2.Phase != PhaseEstablished || !same {
+		t.Fatalf("states after the startup rounds: dialer %+v, acceptor %+v; want established on one link", ds2, as2)
 	}
 }
 
