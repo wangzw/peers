@@ -835,7 +835,7 @@ Link state transitions are protected by a lock on the link record. While holding
 | Accepting relayed connections and counting each relay and dialer tag as one source under a limit per relay | Implemented | `internal/link/relayaccept.go`, `internal/link/source.go`, `internal/link/unauth.go` (`AcceptRelayed`, `sourcePrefix`, `unauthRegistry.evict`, `relayOfSource`) |
 | Recording whether a link is direct or relayed | Implemented | `internal/link/record.go` (`install`, `State`) |
 | Direct probe and replacement of a relayed connection | Implemented | `internal/link/probe.go`, `internal/link/record.go` (`directProbe`, `install`, `teardown`) |
-| The acceptor's wait and replacement by a new connection from the same peer | Partially implemented | `internal/link/record.go`, `internal/link/handshake.go` (`install`, `teardown`, `serveInbound`) |
+| The acceptor's wait and replacement by a new connection from the same peer | Partially implemented | `internal/link/record.go`, `internal/link/handshake.go` (`install`, `teardown`, `serveInbound`, `oneLinkKeepsInstalledLocked`) |
 | Keepalive | Implemented | `internal/link/transport.go` (`serverOptions`, `newGRPCServer`, `clientKeepalive`) |
 | Ordered sending, serial state-frame handling and request/reply | Implemented | `internal/link/conn.go`, `internal/link/dispatch.go`, `internal/link/api.go` (`conn`, `runConn`, `Send`, `SendLatest`, `SendLatestKey`, `Request`, `enqueueLatest`) |
 | Frame size cap and merging sends by key | Implemented | `internal/link/transport.go` (`MaxMessageSize`, `frameExceedsLimit`), `internal/link/api.go` (`Send`, `SendLatest`, `SendLatestKey`, `Request`), `internal/link/conn.go` (`latestSlot`, `writeLoop`, `enqueueLatest`, `enqueueRequest`) |
@@ -850,5 +850,5 @@ Link state transitions are protected by a lock on the link record. While holding
 | `Redial` | Not implemented | |
 | Telling the dialer's advertised address list | Implemented | `internal/link/handshake.go`, `internal/link/dispatch.go` (`openerHandshake`, `serveInbound`, `handlePeerInfo`) |
 | Accepting the acceptor's opening `Hello`, `from_acceptor` and the both-acceptors refusal | Implemented | `internal/link/handshake.go`, `internal/link/frames.go`, `internal/link/dial.go`, `internal/link/record.go` (`openerHandshake`, `serveInbound`, `install`, `State`, `failFromReject`, `encodeHelloFrom`) |
-| The one-link rule for connections opened by different sides and the duplicate refusal | Not implemented | |
+| The one-link rule for connections opened by different sides and the duplicate refusal | Implemented | `internal/link/record.go`, `internal/link/handshake.go`, `internal/link/dial.go` (`install`, `oneLinkKeepsInstalledLocked`, `serveInbound`, `dialRound`) |
 | The direct probe and file-transfer connections by the opener | Not implemented | |

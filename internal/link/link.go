@@ -19,6 +19,9 @@ type Link struct {
 	logger   *slog.Logger
 
 	protocolVersion uint32 // Options.ProtocolVersion, or linkpb.ProtocolVersion when 0; not a test knob
+	// self is this side's certificate fingerprint, read under Link.mu by the
+	// one-link rule without calling Peers.
+	self Fingerprint
 
 	// knobs are fixed after New; tests change them with SetTestKnobs before
 	// Listen or Start.

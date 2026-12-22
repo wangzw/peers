@@ -44,6 +44,7 @@ func New(opts Options) (*Link, error) {
 		logger:   logger,
 
 		protocolVersion: version,
+		self:            opts.Peers.Fingerprint(),
 
 		sendQueueSize:               1024,
 		firstFrameTimeout:           10 * time.Second,

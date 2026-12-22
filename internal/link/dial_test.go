@@ -1,6 +1,7 @@
 package link
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/binary"
@@ -455,6 +456,129 @@ func TestAcceptorOpenerOldDialerRoleMismatchRecordsNoFailure(t *testing.T) {
 		t.Fatalf("opener state = %+v, want waiting with no failure", st)
 	}
 	assertNoFailureReported(t, opener.l, recorder, fpOld)
+}
+
+// TestFailDuplicateRecordsNoFailureOrNotification checks that a Reject with
+// reason duplicate records no failure, posts no FailureReport and produces no
+// link notification.
+func TestFailDuplicateRecordsNoFailureOrNotification(t *testing.T) {
+	server := newDialHarness(t)
+	opener := newDialHarness(t)
+	addr := serveAcceptorWith(t, server, func(c *conn, _ *trackedConn) {
+		if _, err := c.recv(context.Background()); err != nil {
+			return
+		}
+		if err := c.sendDirect(context.Background(), encodeReject(linkpb.RejectReason_REJECT_REASON_DUPLICATE)); err != nil {
+			return
+		}
+		<-c.done()
+	})
+	server.peers.Add(opener.peers.Fingerprint(), pairing.RoleAcceptor, "opener")
+	fpServer := server.peers.Fingerprint()
+	opener.peers.Add(fpServer, pairing.RoleDialer, "server", addr)
+	recorder := newFailureRecorder()
+	opener.l.OnFailure(recorder.onFailure)
+	opener.start()
+
+	st := opener.waitState(t, fpServer, "backoff after duplicate", func(st LinkState) bool {
+		return st.Phase == PhaseBackoff && !st.NextDial.IsZero()
+	})
+	if st.LastFailure != FailNone {
+		t.Fatalf("state after duplicate = %+v, want no failure recorded", st)
+	}
+	time.Sleep(100 * time.Millisecond)
+	opener.mu.Lock()
+	events := len(opener.events)
+	opener.mu.Unlock()
+	if events != 0 {
+		t.Fatalf("duplicate produced %d link events, want none", events)
+	}
+	recorder.none(t, 100*time.Millisecond)
+}
+
+// TestOpenerClosesLosingConnectionAnsweredAfterWinnerInstalled checks that an
+// opener whose Hello reply arrives after the one-link rule's winner was
+// installed closes its new connection without installing it, recording no
+// failure and posting no notification.
+func TestOpenerClosesLosingConnectionAnsweredAfterWinnerInstalled(t *testing.T) {
+	first := newDialHarness(t)
+	second := newDialHarness(t)
+	fpFirst := first.peers.Fingerprint()
+	fpSecond := second.peers.Fingerprint()
+	opener, server := first, second
+	if bytes.Compare(fpFirst[:], fpSecond[:]) <= 0 {
+		opener, server = second, first
+	}
+	helloSeen := make(chan struct{})
+	sendAnswer := make(chan struct{})
+	addr := serveAcceptorWith(t, server, func(c *conn, _ *trackedConn) {
+		f, err := c.recv(context.Background())
+		if err != nil {
+			return
+		}
+		if f.GetKind() != linkpb.KindHello {
+			return
+		}
+		close(helloSeen)
+		<-sendAnswer
+		if err := c.sendDirect(context.Background(), encodeHello(linkpb.ProtocolVersion, "server", hsNonce(0x7a), nil)); err != nil {
+			return
+		}
+		<-c.done()
+	})
+
+	fpServer := server.peers.Fingerprint()
+	opener.peers.Add(fpServer, pairing.RoleDialer, "server", addr)
+	opener.l.notifier.start()
+	recorder := newFailureRecorder()
+	opener.l.OnFailure(recorder.onFailure)
+
+	opener.l.mu.Lock()
+	recO := opener.l.ensureRecord(fpServer, pairing.RoleDialer, PhaseDialing)
+	opener.l.mu.Unlock()
+	done := make(chan dialOutcome, 1)
+	go func() {
+		done <- opener.l.dialRound(context.Background(), recO)
+	}()
+
+	select {
+	case <-helloSeen:
+	case <-time.After(eventTimeout):
+		t.Fatal("the server never received the opening Hello")
+	}
+	winner := newRecordConn(t, fpServer, pairing.RoleDialer)
+	winner.openedHere = false
+	delivered, ok := opener.l.install(fpServer, pairing.RoleDialer, winner, []byte("winner"), opener.l.dropGeneration(fpServer))
+	if !ok {
+		t.Fatal("winner install returned false")
+	}
+	<-delivered
+	winner.markStateDone()
+	opener.waitUp(t, fpServer)
+	close(sendAnswer)
+
+	select {
+	case outcome := <-done:
+		if outcome != roundRejected {
+			t.Fatalf("dialRound outcome = %v, want roundRejected", outcome)
+		}
+	case <-time.After(eventTimeout):
+		t.Fatal("dialRound did not return after its connection lost to the winner")
+	}
+	st := opener.l.State(fpServer)
+	if st.Phase != PhaseEstablished || st.LastFailure != FailNone || st.OpenedHere {
+		t.Fatalf("state after losing connection closed = %+v, want the winner unchanged", st)
+	}
+	opener.l.mu.Lock()
+	got := opener.l.records[fpServer].conn
+	opener.l.mu.Unlock()
+	if got != winner {
+		t.Fatal("the losing connection replaced the installed winner")
+	}
+	if events := opener.waitEventCount(t, 1); len(events) != 1 || !events[0].up {
+		t.Fatalf("events = %+v, want only the winner's up", events)
+	}
+	recorder.none(t, 100*time.Millisecond)
 }
 
 // TestREQBrokerPairing019_StartDialsDialerPeersImmediately checks that Start
@@ -2693,5 +2817,51 @@ func TestDialRoundOutsideGraceKeepsOrder(t *testing.T) {
 	want := []string{f.direct, f.relay}
 	if !slices.Equal(second, want) {
 		t.Fatalf("dial order outside the grace period = %v, want %v", second, want)
+	}
+}
+
+// TestDialRoundClosesStaleConnectionBeforeHello checks that a dial round that
+// finds an installed connection after TLS closes the new connection before any
+// Hello, so the scripted responder receives no frame.
+func TestDialRoundClosesStaleConnectionBeforeHello(t *testing.T) {
+	server := newDialHarness(t)
+	opener := newDialHarness(t)
+	gotFrame := make(chan *linkpb.Frame, 1)
+	addr := serveAcceptorWith(t, server, func(c *conn, _ *trackedConn) {
+		f, err := c.recv(context.Background())
+		if err == nil {
+			gotFrame <- f
+		}
+		<-c.done()
+	})
+	server.peers.Add(opener.peers.Fingerprint(), pairing.RoleAcceptor, "opener")
+	fpServer := server.peers.Fingerprint()
+	opener.peers.Add(fpServer, pairing.RoleDialer, "server", addr)
+
+	var once sync.Once
+	SetTestKnobs(opener.l, TestKnobs{OnDial: func(string) {
+		once.Do(func() {
+			stale := newRecordConn(t, fpServer, pairing.RoleDialer)
+			stale.markStateDone()
+			opener.l.mu.Lock()
+			rec := opener.l.records[fpServer]
+			if rec != nil {
+				rec.conn = stale
+				rec.phase = PhaseEstablished
+			}
+			opener.l.mu.Unlock()
+		})
+	}})
+	opener.l.mu.Lock()
+	recO := opener.l.ensureRecord(fpServer, pairing.RoleDialer, PhaseWaiting)
+	opener.l.mu.Unlock()
+
+	if outcome := opener.l.dialRound(context.Background(), recO); outcome != roundRejected {
+		t.Fatalf("dialRound outcome = %v, want roundRejected", outcome)
+	}
+	select {
+	case f := <-gotFrame:
+		t.Fatalf("the responder received frame kind %d, want no frame before Hello", f.GetKind())
+	case <-time.After(200 * time.Millisecond):
 	}
 }

@@ -1,6 +1,7 @@
 package link
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"strings"
@@ -370,6 +371,10 @@ func (l *Link) install(peer Fingerprint, role pairing.Role, c *conn, salt []byte
 
 		rec := l.records[peer]
 		if rec != nil && rec.conn != nil && rec.conn != c && rec.conn != old {
+			if l.oneLinkKeepsInstalledLocked(rec, c.openedHere) {
+				l.mu.Unlock()
+				return nil, false
+			}
 			old = rec.conn
 			replacingByProbe = rec.replacing
 			l.mu.Unlock()
@@ -457,6 +462,26 @@ func (l *Link) install(peer Fingerprint, role pairing.Role, c *conn, salt []byte
 		}
 		return delivered, true
 	}
+}
+
+// oneLinkKeepsInstalledLocked reports whether rec's installed connection is
+// kept over a new connection whose opener is openedHere. Connections opened by
+// the same side replace the installed one; connections opened by different
+// sides keep the one opened by the side with the smaller fingerprint. The
+// caller must hold Link.mu, and the comparison calls nothing.
+func (l *Link) oneLinkKeepsInstalledLocked(rec *record, openedHere bool) bool {
+	if rec.conn == nil || rec.openedHere == openedHere {
+		return false
+	}
+	installedOpener := rec.fp
+	if rec.openedHere {
+		installedOpener = l.self
+	}
+	newOpener := rec.fp
+	if openedHere {
+		newOpener = l.self
+	}
+	return bytes.Compare(installedOpener[:], newOpener[:]) < 0
 }
 
 // startReconnectGraceLocked stamps the grace period that starts at an

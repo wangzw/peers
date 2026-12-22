@@ -273,6 +273,59 @@ func probeEcho(_ context.Context, _ Fingerprint, f Frame) Frame {
 	return Frame{Kind: f.Kind, Payload: append([]byte(nil), f.Payload...)}
 }
 
+// TestDirectProbeHelloCompletesWhileRelayedInstalled checks that the probe
+// connection is exempt from the close-before-Hello rule: its Hello completes
+// while the relayed connection it replaces is still installed.
+func TestDirectProbeHelloCompletesWhileRelayedInstalled(t *testing.T) {
+	relays := relaylinktest.NewFakeRelays()
+	dialer := newProbeNode(t, "dialer", relays)
+	acceptor := newProbeNode(t, "acceptor", relays)
+	dialer.settings.SetDirectProbeInterval(time.Minute)
+	directAddr := acceptor.listen(t)
+	establishRelayed(t, dialer, acceptor, relays)
+	fpAcceptor := acceptor.peers.Fingerprint()
+	dialer.peers.SetCandidates(fpAcceptor, []string{directAddr}, "")
+
+	acceptorEntered, unblockAcceptor := blockAcceptorInstall(acceptor)
+	defer unblockAcceptor()
+	probeEntered := make(chan struct{})
+	releaseProbe := make(chan struct{})
+	var once sync.Once
+	release := func() { once.Do(func() { close(releaseProbe) }) }
+	defer release()
+	SetTestKnobs(dialer.Link, TestKnobs{BeforeProbeInstall: func() {
+		close(probeEntered)
+		<-releaseProbe
+	}})
+
+	dialer.clock.Advance(time.Minute)
+	select {
+	case <-probeEntered:
+	case <-time.After(eventTimeout):
+		t.Fatal("the probe Hello did not complete while the relayed connection was installed")
+	}
+	st := dialer.State(fpAcceptor)
+	if st.Phase != PhaseEstablished || st.Via != testRelayOne || !st.OpenedHere {
+		t.Fatalf("state during probe = %+v, want the relayed link installed", st)
+	}
+	dialer.mu.Lock()
+	installed := dialer.records[fpAcceptor].conn
+	dialer.mu.Unlock()
+	if installed == nil {
+		t.Fatal("the relayed connection was not installed during the probe Hello")
+	}
+	select {
+	case <-acceptorEntered:
+	case <-time.After(eventTimeout):
+		t.Fatal("the acceptor never sent the probe's Hello reply")
+	}
+	release()
+	unblockAcceptor()
+	waitDirect(t, dialer, fpAcceptor)
+	dialer.waitEvents(t, 3)
+	acceptor.waitEvents(t, 3)
+}
+
 // TestDirectProbeMovesRelayedLinkToDirect checks the worked example: a probe
 // replaces a relayed link with a direct one, with one down then one up, the
 // moved_to_direct detail, the direct address recorded, no probe re-armed and

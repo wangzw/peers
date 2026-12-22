@@ -397,6 +397,17 @@ func (l *Link) dialRound(ctx context.Context, rec *record) dialOutcome {
 				l.mu.Unlock()
 				return roundRejected
 			}
+			if failure == failDuplicate {
+				// A duplicate refusal or a connection closed by the one-link rule
+				// records no failure and posts no report; the loop waits the next
+				// wait of its window and ends if a connection was installed.
+				l.mu.Lock()
+				if l.recordLiveLocked(rec) && rec.role == pairing.RoleAcceptor {
+					rec.phase = PhaseWaiting
+				}
+				l.mu.Unlock()
+				return roundFailed
+			}
 
 			l.mu.Lock()
 			info, stopped := l.roundFailureLocked(ctx, rec, failure, peerVersion, nil)

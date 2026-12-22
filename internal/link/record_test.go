@@ -1,6 +1,7 @@
 package link
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net"
@@ -366,6 +367,248 @@ func TestTeardownSetsWaitingOrBackoff(t *testing.T) {
 	}
 }
 
+// newOrderedRecordHarnesses returns two record harnesses ordered by
+// fingerprint and their fingerprints, so tests can name the smaller and larger
+// side of a pair.
+func newOrderedRecordHarnesses(t *testing.T) (small, big *recordHarness, smallFP, bigFP Fingerprint) {
+	t.Helper()
+	p1 := linktest.NewFakePeers(t)
+	p2 := linktest.NewFakePeers(t)
+	c1 := linktest.NewFakeClock(time.Unix(1700000000, 0))
+	c2 := linktest.NewFakeClock(time.Unix(1700000000, 0))
+	h1 := newRecordHarnessWith(t, p1, linktest.NewFakeSettings("one"), c1)
+	h2 := newRecordHarnessWith(t, p2, linktest.NewFakeSettings("two"), c2)
+	f1, f2 := p1.Fingerprint(), p2.Fingerprint()
+	if bytes.Compare(f1[:], f2[:]) > 0 {
+		h1, h2 = h2, h1
+		f1, f2 = f2, f1
+	}
+	return h1, h2, f1, f2
+}
+
+// currentConn returns the connection installed on h for peer, or nil.
+func currentConn(h *recordHarness, peer Fingerprint) *conn {
+	h.l.mu.Lock()
+	defer h.l.mu.Unlock()
+	rec := h.l.records[peer]
+	if rec == nil {
+		return nil
+	}
+	return rec.conn
+}
+
+// installForTest installs c on h and waits for its up notification; it reports
+// false when install refused the connection. An accepted connection's state
+// done is closed so a later replacement does not wait for a state handler.
+func installForTest(t *testing.T, h *recordHarness, peer Fingerprint, role pairing.Role, c *conn, salt []byte) bool {
+	t.Helper()
+	delivered, ok := h.l.install(peer, role, c, salt, h.l.dropGeneration(peer))
+	if !ok {
+		return false
+	}
+	<-delivered
+	c.markStateDone()
+	return true
+}
+
+// TestOneLinkRuleKeepsSmallerOpener checks that when both sides open a
+// connection to each other, every combination of install order ends with the
+// connection opened by the side with the smaller fingerprint on both sides.
+func TestOneLinkRuleKeepsSmallerOpener(t *testing.T) {
+	cases := []struct {
+		name               string
+		smallInstallsSmall bool
+		bigInstallsSmall   bool
+	}{
+		{"smaller opener first on both sides", true, true},
+		{"larger opener first on both sides", false, false},
+		{"smaller side keeps it, larger side replaces", true, false},
+		{"smaller side replaces, larger side refuses", false, true},
+	}
+	roles := []struct {
+		name      string
+		smallRole pairing.Role
+		bigRole   pairing.Role
+	}{
+		{"smaller side dialer", pairing.RoleDialer, pairing.RoleAcceptor},
+		{"smaller side acceptor", pairing.RoleAcceptor, pairing.RoleDialer},
+	}
+	for _, role := range roles {
+		for _, tc := range cases {
+			t.Run(role.name+"/"+tc.name, func(t *testing.T) {
+				small, big, smallFP, bigFP := newOrderedRecordHarnesses(t)
+				small.peers.Add(bigFP, role.smallRole, "big")
+				big.peers.Add(smallFP, role.bigRole, "small")
+
+				smallOpenedOnSmall := newRecordConn(t, bigFP, role.smallRole)
+				smallOpenedOnSmall.openedHere = true
+				smallOpenedOnBig := newRecordConn(t, smallFP, role.bigRole)
+				smallOpenedOnBig.openedHere = false
+				bigOpenedOnSmall := newRecordConn(t, bigFP, role.smallRole)
+				bigOpenedOnSmall.openedHere = false
+				bigOpenedOnBig := newRecordConn(t, smallFP, role.bigRole)
+				bigOpenedOnBig.openedHere = true
+
+				smallSalt := []byte("opened-by-small")
+				bigSalt := []byte("opened-by-big")
+				if tc.smallInstallsSmall {
+					if !installForTest(t, small, bigFP, role.smallRole, smallOpenedOnSmall, smallSalt) {
+						t.Fatal("small side refused its own connection first")
+					}
+				} else if !installForTest(t, small, bigFP, role.smallRole, bigOpenedOnSmall, bigSalt) {
+					t.Fatal("small side refused the big-opened connection first")
+				}
+				if tc.bigInstallsSmall {
+					if !installForTest(t, big, smallFP, role.bigRole, smallOpenedOnBig, smallSalt) {
+						t.Fatal("big side refused the small-opened connection first")
+					}
+				} else if !installForTest(t, big, smallFP, role.bigRole, bigOpenedOnBig, bigSalt) {
+					t.Fatal("big side refused its own connection first")
+				}
+
+				if tc.smallInstallsSmall {
+					if installForTest(t, small, bigFP, role.smallRole, bigOpenedOnSmall, bigSalt) {
+						t.Fatal("small side installed the big-opened connection losing to the kept one")
+					}
+					bigOpenedOnSmall.closeAsync(FailConnectionLost)
+				} else if !installForTest(t, small, bigFP, role.smallRole, smallOpenedOnSmall, smallSalt) {
+					t.Fatal("small side did not replace the big-opened connection")
+				}
+				if tc.bigInstallsSmall {
+					if installForTest(t, big, smallFP, role.bigRole, bigOpenedOnBig, bigSalt) {
+						t.Fatal("big side installed the big-opened connection losing to the kept one")
+					}
+					bigOpenedOnBig.closeAsync(FailConnectionLost)
+				} else if !installForTest(t, big, smallFP, role.bigRole, smallOpenedOnBig, smallSalt) {
+					t.Fatal("big side did not replace the big-opened connection")
+				}
+
+				if got := currentConn(small, bigFP); got != smallOpenedOnSmall {
+					t.Fatal("small side does not hold the connection opened by the smaller fingerprint")
+				}
+				if got := currentConn(big, smallFP); got != smallOpenedOnBig {
+					t.Fatal("big side does not hold the connection opened by the smaller fingerprint")
+				}
+				smallState := small.l.State(bigFP)
+				if !smallState.OpenedHere {
+					t.Fatalf("small side OpenedHere = false, want true: %+v", smallState)
+				}
+				bigState := big.l.State(smallFP)
+				if bigState.OpenedHere {
+					t.Fatalf("big side OpenedHere = true, want false: %+v", bigState)
+				}
+
+				smallWant := 1
+				if !tc.smallInstallsSmall {
+					smallWant = 3
+				}
+				smallEvs := small.waitCount(t, smallWant)
+				if len(smallEvs) != smallWant {
+					t.Fatalf("small side events = %+v, want %d", smallEvs, smallWant)
+				}
+				if smallWant == 3 && (smallEvs[1].up || !smallEvs[2].up) {
+					t.Fatalf("small side events = %+v, want up, down, up", smallEvs)
+				}
+				if got := string(smallEvs[len(smallEvs)-1].salt); got != string(smallSalt) {
+					t.Fatalf("small side final salt = %q, want %q", got, smallSalt)
+				}
+				bigWant := 1
+				if !tc.bigInstallsSmall {
+					bigWant = 3
+				}
+				bigEvs := big.waitCount(t, bigWant)
+				if len(bigEvs) != bigWant {
+					t.Fatalf("big side events = %+v, want %d", bigEvs, bigWant)
+				}
+				if bigWant == 3 && (bigEvs[1].up || !bigEvs[2].up) {
+					t.Fatalf("big side events = %+v, want up, down, up", bigEvs)
+				}
+				if got := string(bigEvs[len(bigEvs)-1].salt); got != string(smallSalt) {
+					t.Fatalf("big side final salt = %q, want %q", got, smallSalt)
+				}
+			})
+		}
+	}
+}
+
+// TestOneLinkRuleSameOpenerNewerReplaces checks that a newer connection opened
+// by the same side replaces the installed one.
+func TestOneLinkRuleSameOpenerNewerReplaces(t *testing.T) {
+	for _, openedHere := range []bool{true, false} {
+		name := "opened by peer"
+		if openedHere {
+			name = "opened here"
+		}
+		t.Run(name, func(t *testing.T) {
+			h := newRecordHarness(t)
+			peer := Fingerprint{32}
+			first := newRecordConn(t, peer, pairing.RoleAcceptor)
+			first.openedHere = openedHere
+			if !installForTest(t, h, peer, pairing.RoleAcceptor, first, []byte("first")) {
+				t.Fatal("first connection was refused")
+			}
+			second := newRecordConn(t, peer, pairing.RoleAcceptor)
+			second.openedHere = openedHere
+			if !installForTest(t, h, peer, pairing.RoleAcceptor, second, []byte("second")) {
+				t.Fatal("newer connection of the same opener did not replace the first")
+			}
+			if got := currentConn(h, peer); got != second {
+				t.Fatal("the newer same-opener connection was not installed")
+			}
+			evs := h.waitCount(t, 3)
+			if len(evs) != 3 || !evs[0].up || evs[1].up || !evs[2].up {
+				t.Fatalf("events = %+v, want up, down, up", evs)
+			}
+			if string(evs[2].salt) != "second" {
+				t.Fatalf("last up salt = %q, want second", evs[2].salt)
+			}
+		})
+	}
+}
+
+// TestOneLinkRuleSmallerSideSeesKeptConnectionClosedThenOwnEstablishes checks
+// the order where the smaller side installs the other side's connection first
+// and then sees it closed, ending with one link and one down/up pair.
+func TestOneLinkRuleSmallerSideSeesKeptConnectionClosedThenOwnEstablishes(t *testing.T) {
+	small, _, _, bigFP := newOrderedRecordHarnesses(t)
+	small.peers.Add(bigFP, pairing.RoleDialer, "big")
+
+	peerOpened := newRecordConn(t, bigFP, pairing.RoleDialer)
+	peerOpened.openedHere = false
+	if !installForTest(t, small, bigFP, pairing.RoleDialer, peerOpened, []byte("peer-opened")) {
+		t.Fatal("peer-opened connection was refused")
+	}
+	small.waitCount(t, 1)
+
+	peerOpened.closeAsync(FailConnectionLost)
+	small.l.teardown(peerOpened)
+	waitFor(t, func() bool { return len(small.snapshot()) >= 2 })
+
+	ownOpened := newRecordConn(t, bigFP, pairing.RoleDialer)
+	ownOpened.openedHere = true
+	if !installForTest(t, small, bigFP, pairing.RoleDialer, ownOpened, []byte("own-opened")) {
+		t.Fatal("own connection did not install after the peer-opened connection ended")
+	}
+	evs := small.waitCount(t, 3)
+	if len(evs) != 3 {
+		t.Fatalf("events = %+v, want up, down, up", evs)
+	}
+	if !evs[0].up || evs[1].up || !evs[2].up {
+		t.Fatalf("event order = %+v, want up, down, up", evs)
+	}
+	st := small.l.State(bigFP)
+	if st.Phase != PhaseEstablished || !st.OpenedHere {
+		t.Fatalf("final state = %+v, want established opened here", st)
+	}
+
+	small.l.mu.Lock()
+	if rec := small.l.records[bigFP]; rec != nil && rec.cancelLoop != nil {
+		rec.cancelLoop()
+	}
+	small.l.mu.Unlock()
+	waitLinkWorkers(t, small.l)
+}
+
 // TestAcceptorTeardownReturnsToWaiting checks that an acceptor whose installed
 // connection ends, whichever side opened it and whether it was lost normally,
 // by a full send queue or by the inbound limit, returns to waiting with no next
@@ -424,6 +667,80 @@ func TestAcceptorTeardownReturnsToWaiting(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestOneLinkRuleStaleConnectionAfterRestart checks that a stale connection
+// left by a restart is replaced when the restarted side opened it, and kept
+// when the other side opened it and has the smaller fingerprint.
+func TestOneLinkRuleStaleConnectionAfterRestart(t *testing.T) {
+	t.Run("opened by the restarted side is replaced", func(t *testing.T) {
+		small, _, _, bigFP := newOrderedRecordHarnesses(t)
+		stale := newRecordConn(t, bigFP, pairing.RoleAcceptor)
+		stale.openedHere = false
+		if !installForTest(t, small, bigFP, pairing.RoleAcceptor, stale, []byte("stale")) {
+			t.Fatal("stale connection was refused")
+		}
+		fresh := newRecordConn(t, bigFP, pairing.RoleAcceptor)
+		fresh.openedHere = false
+		if !installForTest(t, small, bigFP, pairing.RoleAcceptor, fresh, []byte("fresh")) {
+			t.Fatal("the restarted side's new connection did not replace its stale one")
+		}
+		if got := currentConn(small, bigFP); got != fresh {
+			t.Fatal("the restarted side's new connection was not installed")
+		}
+		evs := small.waitCount(t, 3)
+		if len(evs) != 3 || !evs[0].up || evs[1].up || !evs[2].up {
+			t.Fatalf("events = %+v, want up, down, up", evs)
+		}
+	})
+
+	t.Run("opened by the smaller other side is kept", func(t *testing.T) {
+		small, big, smallFP, bigFP := newOrderedRecordHarnesses(t)
+		smallStale := newRecordConn(t, bigFP, pairing.RoleAcceptor)
+		smallStale.openedHere = true
+		if !installForTest(t, small, bigFP, pairing.RoleAcceptor, smallStale, []byte("stale")) {
+			t.Fatal("small side refused its stale connection")
+		}
+		smallNew := newRecordConn(t, bigFP, pairing.RoleAcceptor)
+		smallNew.openedHere = false
+		if installForTest(t, small, bigFP, pairing.RoleAcceptor, smallNew, []byte("new")) {
+			t.Fatal("small side installed a new connection over the kept stale one")
+		}
+		smallNew.closeAsync(FailConnectionLost)
+
+		bigStale := newRecordConn(t, smallFP, pairing.RoleAcceptor)
+		bigStale.openedHere = false
+		if !installForTest(t, big, smallFP, pairing.RoleAcceptor, bigStale, []byte("stale")) {
+			t.Fatal("big side refused the stale connection")
+		}
+		bigNew := newRecordConn(t, smallFP, pairing.RoleAcceptor)
+		bigNew.openedHere = true
+		if installForTest(t, big, smallFP, pairing.RoleAcceptor, bigNew, []byte("new")) {
+			t.Fatal("big side installed a new connection over the kept stale one")
+		}
+		bigNew.closeAsync(FailConnectionLost)
+
+		if got := currentConn(small, bigFP); got != smallStale {
+			t.Fatal("small side lost the kept stale connection")
+		}
+		if got := currentConn(big, smallFP); got != bigStale {
+			t.Fatal("big side lost the kept stale connection")
+		}
+		if evs := small.waitCount(t, 1); len(evs) != 1 || !evs[0].up {
+			t.Fatalf("small side events = %+v, want only the stale up", evs)
+		}
+		time.Sleep(20 * time.Millisecond)
+		if evs := small.snapshot(); len(evs) != 1 {
+			t.Fatalf("small side events = %+v, want no notification for the refused connection", evs)
+		}
+		if evs := big.waitCount(t, 1); len(evs) != 1 || !evs[0].up {
+			t.Fatalf("big side events = %+v, want only the stale up", evs)
+		}
+		time.Sleep(20 * time.Millisecond)
+		if evs := big.snapshot(); len(evs) != 1 {
+			t.Fatalf("big side events = %+v, want no notification for the refused connection", evs)
+		}
+	})
 }
 
 // TestTeardownStartsDialLoopForDialer checks that a dialer record whose

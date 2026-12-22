@@ -1886,6 +1886,125 @@ func TestOpenerSaltIsOpenerNonceThenAnswererNonce(t *testing.T) {
 	}
 }
 
+// hsAllFF is the largest possible fingerprint, and hsZero is the smallest.
+func hsAllFF() Fingerprint {
+	var f Fingerprint
+	for i := range f {
+		f[i] = 0xFF
+	}
+	return f
+}
+
+// TestInboundOpeningHelloDuplicateRefused checks that an inbound opening Hello
+// is answered Reject duplicate when the installed connection opened here is
+// kept by the one-link rule, recording no failure and posting no notification.
+func TestInboundOpeningHelloDuplicateRefused(t *testing.T) {
+	h := newHandshakeHarness(t)
+	self := h.peers.Fingerprint()
+	peer := hsAllFF()
+	if bytes.Compare(self[:], peer[:]) >= 0 {
+		t.Fatal("test fingerprint is not smaller than the peer's")
+	}
+	h.peers.Add(peer, pairing.RoleDialer, "peer")
+	recorder := newFailureRecorder()
+	h.l.OnFailure(recorder.onFailure)
+
+	installed := newRecordConn(t, peer, pairing.RoleDialer)
+	installed.openedHere = true
+	delivered, ok := h.l.install(peer, pairing.RoleDialer, installed, []byte("installed"), h.l.dropGeneration(peer))
+	if !ok {
+		t.Fatal("install returned false")
+	}
+	<-delivered
+	installed.markStateDone()
+	h.waitEvents(t, 1)
+
+	c, _, p := h.newConn(t, peer)
+	res := h.serve(c, nil)
+	hsSend(t, p, encodeHelloFrom(linkpb.ProtocolVersion, "peer", hsNonce(0x71), nil, true))
+	rej := hsRecv(t, p)
+	reason, fromAcceptor, err := decodeRejectFrame(rej)
+	if err != nil {
+		t.Fatalf("decode reject: %v", err)
+	}
+	if reason != linkpb.RejectReason_REJECT_REASON_DUPLICATE {
+		t.Fatalf("reject reason = %v, want duplicate", reason)
+	}
+	if fromAcceptor {
+		t.Fatal("duplicate Reject set from_acceptor")
+	}
+	h.clock.Advance(h.l.rejectLinger)
+	hsWaitClosed(t, c)
+	if r := waitHSResult(t, res); r.ok {
+		t.Fatal("the duplicate opening Hello was installed")
+	}
+
+	st := h.l.State(peer)
+	if st.Phase != PhaseEstablished || st.LastFailure != FailNone || !st.OpenedHere {
+		t.Fatalf("state after duplicate refusal = %+v, want the installed link unchanged", st)
+	}
+	h.l.mu.Lock()
+	got := h.l.records[peer].conn
+	h.l.mu.Unlock()
+	if got != installed {
+		t.Fatal("the duplicate refusal replaced the installed connection")
+	}
+	if n := h.eventCount(); n != 1 {
+		t.Fatalf("duplicate refusal produced %d events, want the installed up only", n)
+	}
+	recorder.none(t, 100*time.Millisecond)
+}
+
+// TestInboundOpeningHelloFromSmallerSideReplacesInstalled checks that the
+// larger side answers a peer-opened connection that the one-link rule keeps
+// and replaces its own installed connection with it.
+func TestInboundOpeningHelloFromSmallerSideReplacesInstalled(t *testing.T) {
+	h := newHandshakeHarness(t)
+	self := h.peers.Fingerprint()
+	peer := Fingerprint{}
+	if bytes.Compare(self[:], peer[:]) <= 0 {
+		t.Fatal("test fingerprint is not larger than the peer's")
+	}
+	h.peers.Add(peer, pairing.RoleDialer, "peer")
+
+	installed := newRecordConn(t, peer, pairing.RoleDialer)
+	installed.openedHere = true
+	delivered, ok := h.l.install(peer, pairing.RoleDialer, installed, []byte("installed"), h.l.dropGeneration(peer))
+	if !ok {
+		t.Fatal("install returned false")
+	}
+	<-delivered
+	installed.markStateDone()
+	h.waitEvents(t, 1)
+
+	c, _, p := h.newConn(t, peer)
+	res := h.serve(c, nil)
+	hsSend(t, p, encodeHelloFrom(linkpb.ProtocolVersion, "peer", hsNonce(0x72), nil, true))
+	if answer := hsRecv(t, p); answer.GetKind() != linkpb.KindHello {
+		t.Fatalf("answer kind = %d, want hello", answer.GetKind())
+	}
+	r := waitHSResult(t, res)
+	if !r.ok {
+		t.Fatal("the peer-opened connection was not installed")
+	}
+	<-r.delivered
+	evs := h.waitEvents(t, 3)
+	if len(evs) != 3 || !evs[0].up || evs[1].up || !evs[2].up {
+		t.Fatalf("events = %+v, want up, down, up", evs)
+	}
+	st := h.l.State(peer)
+	if st.Phase != PhaseEstablished || st.OpenedHere {
+		t.Fatalf("state = %+v, want established opened by the peer", st)
+	}
+	h.l.mu.Lock()
+	got := h.l.records[peer].conn
+	h.l.mu.Unlock()
+	if got != c {
+		t.Fatal("the peer-opened connection was not installed")
+	}
+	c.markStateDone()
+}
+
 // TestAcceptorOpenerHelloCarriesAddresses checks that the acceptor's opening
 // Hello carries its list, that the dialer hands it to the peer table, and that
 // the acceptor observes the dialer's list from the answer.
