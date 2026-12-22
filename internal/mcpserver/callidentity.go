@@ -89,6 +89,9 @@ func toolCallKind(tool string) callKind {
 	case "send_message":
 		return callSend
 	case "connect_broker":
+		// Both forms keep the Not connected opening for errors before the
+		// handler; the peer form's lost-contact text is chosen where the call is
+		// made.
 		return callConnect
 	}
 	return callGeneric

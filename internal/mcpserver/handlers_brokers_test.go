@@ -1335,3 +1335,313 @@ func TestListBrokersActsForCallRegistration(t *testing.T) {
 		t.Fatalf("list_brokers read %+v, want the caller's registration", out.Brokers)
 	}
 }
+
+// connectRedialLocal stands in for the Local client in the connect_broker form
+// tests: it answers Connect and Redial and records which of them was called.
+type connectRedialLocal struct {
+	localpb.LocalClient
+	connectCalls []*localpb.ConnectRequest
+	redialCalls  []*localpb.RedialRequest
+	connectResp  *localpb.ConnectResponse
+	connectErr   error
+	redialResp   *localpb.RedialResponse
+	redialErr    error
+	redialFn     func(context.Context) (*localpb.RedialResponse, error)
+}
+
+func (c *connectRedialLocal) Connect(_ context.Context, in *localpb.ConnectRequest, _ ...grpc.CallOption) (*localpb.ConnectResponse, error) {
+	c.connectCalls = append(c.connectCalls, in)
+	return c.connectResp, c.connectErr
+}
+
+func (c *connectRedialLocal) Redial(ctx context.Context, in *localpb.RedialRequest, _ ...grpc.CallOption) (*localpb.RedialResponse, error) {
+	c.redialCalls = append(c.redialCalls, in)
+	if c.redialFn != nil {
+		return c.redialFn(ctx)
+	}
+	return c.redialResp, c.redialErr
+}
+
+func newBrokerClientHandlers(client localpb.LocalClient, agentID string) *handlers {
+	return newHandlers(Status{Phase: PhaseConnected, Client: client, AgentID: agentID})
+}
+
+// TestConnectBrokerForms checks that connect_broker accepts address with key as
+// the pairing form and broker alone as the peer form, and refuses every other
+// combination with invalid_argument before making any call.
+func TestConnectBrokerForms(t *testing.T) {
+	connectResp := &localpb.ConnectResponse{
+		Alias:       "peer",
+		Fingerprint: []byte{0xde, 0xad},
+		ShownHost:   "peer.example:17443",
+	}
+	redialResp := &localpb.RedialResponse{
+		Alias:       "peer",
+		Fingerprint: []byte{0xde, 0xad},
+		Role:        localpb.PeerRole_PEER_ROLE_ACCEPTOR,
+	}
+
+	t.Run("address with key calls Connect only", func(t *testing.T) {
+		client := &connectRedialLocal{connectResp: connectResp}
+		h := newBrokerClientHandlers(client, "agent-1")
+
+		out, err := h.ConnectBroker(context.Background(), ConnectBrokerIn{Address: "a:1", Key: "k"})
+		if err != nil {
+			t.Fatalf("ConnectBroker: %v", err)
+		}
+		if len(client.connectCalls) != 1 || len(client.redialCalls) != 0 {
+			t.Fatalf("calls: Connect %d, Redial %d, want 1 and 0", len(client.connectCalls), len(client.redialCalls))
+		}
+		if got := client.connectCalls[0]; got.GetAddress() != "a:1" || got.GetKey() != "k" || got.GetAgentId() != "agent-1" {
+			t.Errorf("Connect request = %+v, want address a:1, key k, agent agent-1", got)
+		}
+		if out != ConnectBrokerOutOf(connectResp) {
+			t.Errorf("result = %+v, want %+v", out, ConnectBrokerOutOf(connectResp))
+		}
+	})
+
+	t.Run("broker alone calls Redial only", func(t *testing.T) {
+		client := &connectRedialLocal{redialResp: redialResp}
+		h := newBrokerClientHandlers(client, "agent-1")
+
+		out, err := h.ConnectBroker(context.Background(), ConnectBrokerIn{Broker: "hostB"})
+		if err != nil {
+			t.Fatalf("ConnectBroker: %v", err)
+		}
+		if len(client.redialCalls) != 1 || len(client.connectCalls) != 0 {
+			t.Fatalf("calls: Redial %d, Connect %d, want 1 and 0", len(client.redialCalls), len(client.connectCalls))
+		}
+		if got := client.redialCalls[0]; got.GetBroker() != "hostB" || got.GetAgentId() != "agent-1" {
+			t.Errorf("Redial request = %+v, want broker hostB, agent agent-1", got)
+		}
+		if out != RedialBrokerOutOf(redialResp) {
+			t.Errorf("result = %+v, want %+v", out, RedialBrokerOutOf(redialResp))
+		}
+		if out.Host != "" {
+			t.Errorf("peer form result Host = %q, want empty", out.Host)
+		}
+	})
+
+	t.Run("other combinations are invalid_argument", func(t *testing.T) {
+		const want = "Not connected: connect_broker takes either address with key, to pair, or broker alone, to reach a paired peer (code: invalid_argument)"
+		cases := []struct {
+			name string
+			in   ConnectBrokerIn
+		}{
+			{"address alone", ConnectBrokerIn{Address: "a:1"}},
+			{"key alone", ConnectBrokerIn{Key: "k"}},
+			{"broker and key", ConnectBrokerIn{Broker: "hostB", Key: "k"}},
+			{"broker and address", ConnectBrokerIn{Broker: "hostB", Address: "a:1"}},
+			{"all three", ConnectBrokerIn{Broker: "hostB", Address: "a:1", Key: "k"}},
+			{"none", ConnectBrokerIn{}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				client := &connectRedialLocal{}
+				h := newBrokerClientHandlers(client, "")
+
+				_, err := h.ConnectBroker(context.Background(), tc.in)
+				if err == nil || err.Error() != want {
+					t.Fatalf("ConnectBroker error = %v, want %q", err, want)
+				}
+				if len(client.connectCalls) != 0 || len(client.redialCalls) != 0 {
+					t.Fatalf("calls: Connect %d, Redial %d, want none", len(client.connectCalls), len(client.redialCalls))
+				}
+			})
+		}
+	})
+}
+
+// TestConnectBrokerPeerOutcomes checks that the peer form maps each Redial
+// outcome to the connect_broker result members, without shown_host or role.
+func TestConnectBrokerPeerOutcomes(t *testing.T) {
+	cases := []struct {
+		name    string
+		resp    *localpb.RedialResponse
+		want    map[string]any
+		wantOut []string
+	}{
+		{
+			name: "established direct",
+			resp: &localpb.RedialResponse{
+				Alias:       "peer",
+				Fingerprint: []byte{0xde, 0xad},
+				LinkOutcome: localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_ESTABLISHED,
+				LinkPath:    localpb.LinkPath_LINK_PATH_DIRECT,
+				Role:        localpb.PeerRole_PEER_ROLE_DIALER,
+			},
+			want: map[string]any{
+				"alias":        "peer",
+				"fingerprint":  "dead",
+				"link_outcome": "established",
+				"link_path":    "direct",
+			},
+			wantOut: []string{"shown_host", "role", "relay_address", "status_detail"},
+		},
+		{
+			name: "established relayed",
+			resp: &localpb.RedialResponse{
+				Alias:        "peer",
+				Fingerprint:  []byte{0xde, 0xad},
+				LinkOutcome:  localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_ESTABLISHED,
+				LinkPath:     localpb.LinkPath_LINK_PATH_RELAYED,
+				RelayAddress: "relay.example.net:17444",
+				Role:         localpb.PeerRole_PEER_ROLE_ACCEPTOR,
+			},
+			want: map[string]any{
+				"link_outcome":  "established",
+				"link_path":     "relayed",
+				"relay_address": "relay.example.net:17444",
+			},
+			wantOut: []string{"shown_host", "role", "status_detail"},
+		},
+		{
+			name: "failed",
+			resp: &localpb.RedialResponse{
+				Alias:        "peer",
+				Fingerprint:  []byte{0xde, 0xad},
+				LinkOutcome:  localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_FAILED,
+				StatusDetail: "both Brokers consider themselves the acceptor for this pair; pair again to fix the roles",
+			},
+			want: map[string]any{
+				"link_outcome":  "failed",
+				"status_detail": "both Brokers consider themselves the acceptor for this pair; pair again to fix the roles",
+			},
+			wantOut: []string{"shown_host", "role", "link_path", "relay_address"},
+		},
+		{
+			name: "not established",
+			resp: &localpb.RedialResponse{
+				Alias:        "peer",
+				Fingerprint:  []byte{0xde, 0xad},
+				LinkOutcome:  localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_NOT_ESTABLISHED,
+				StatusDetail: "none of its addresses could be reached",
+				Role:         localpb.PeerRole_PEER_ROLE_ACCEPTOR,
+			},
+			want: map[string]any{
+				"link_outcome":  "not_established",
+				"status_detail": "none of its addresses could be reached",
+			},
+			wantOut: []string{"shown_host", "role", "link_path", "relay_address"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &connectRedialLocal{redialResp: tc.resp}
+			h := newBrokerClientHandlers(client, "")
+			out, err := h.ConnectBroker(context.Background(), ConnectBrokerIn{Broker: "hostB"})
+			if err != nil {
+				t.Fatalf("ConnectBroker: %v", err)
+			}
+			encoded, err := json.Marshal(out)
+			if err != nil {
+				t.Fatalf("Marshal: %v", err)
+			}
+			var got map[string]any
+			if err := json.Unmarshal(encoded, &got); err != nil {
+				t.Fatalf("Unmarshal: %v", err)
+			}
+			for key, want := range tc.want {
+				if got[key] != want {
+					t.Errorf("%s = %v, want %v", key, got[key], want)
+				}
+			}
+			for _, key := range tc.wantOut {
+				if _, ok := got[key]; ok {
+					t.Errorf("%s = %v, want it absent", key, got[key])
+				}
+			}
+		})
+	}
+}
+
+// TestConnectBrokerPeerErrors checks that peer-form Broker errors keep their
+// code names, permission denials carry the write hint, and lost contact gives
+// the peer form's text.
+func TestConnectBrokerPeerErrors(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{
+			name: "not found",
+			err: detailStatus(codes.NotFound, &localpb.ErrorDetail{
+				Code:    localpb.ErrorCode_ERROR_CODE_NOT_FOUND,
+				Message: `no peer Broker has the alias or fingerprint "nosuchpeer"`,
+			}),
+			want: `Not connected: no peer Broker has the alias or fingerprint "nosuchpeer" (code: not_found)`,
+		},
+		{
+			name: "ambiguous",
+			err: detailStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
+				Code:    localpb.ErrorCode_ERROR_CODE_AMBIGUOUS,
+				Message: `"dup" names several Brokers: dup (0303), dup (0404)`,
+			}),
+			want: `Not connected: "dup" names several Brokers: dup (0303), dup (0404) (code: ambiguous)`,
+		},
+		{
+			name: "peer unreachable",
+			err: detailStatus(codes.Unavailable, &localpb.ErrorDetail{
+				Code:    localpb.ErrorCode_ERROR_CODE_PEER_UNREACHABLE,
+				Message: "no address of hostB is known to this Broker; the link returns when hostB connects to it",
+			}),
+			want: "Not connected: no address of hostB is known to this Broker; the link returns when hostB connects to it (code: peer_unreachable)",
+		},
+		{
+			name: "permission denied",
+			err: detailStatus(codes.PermissionDenied, &localpb.ErrorDetail{
+				Code:    localpb.ErrorCode_ERROR_CODE_PERMISSION_DENIED,
+				Message: "permission denied: account alice cannot write the Broker configuration file /etc/peers/config.yaml",
+			}),
+			want: "Not connected: permission denied: account alice cannot write the Broker configuration file /etc/peers/config.yaml (code: permission_denied). The calling account needs write permission on the Broker's config file.",
+		},
+		{
+			name: "lost contact",
+			err:  statusUnavailable(),
+			want: "Not connected: " + textConnectPeerLost + " (code: internal)",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &connectRedialLocal{redialErr: tc.err}
+			h := newBrokerClientHandlers(client, "")
+			_, err := h.ConnectBroker(context.Background(), ConnectBrokerIn{Broker: "hostB"})
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("ConnectBroker error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// TestConnectBrokerPeerDeadline checks that the peer form bounds its Broker
+// call by 50 seconds as the pairing form does.
+func TestConnectBrokerPeerDeadline(t *testing.T) {
+	type observation struct {
+		left time.Duration
+		set  bool
+	}
+	seen := make(chan observation, 1)
+	client := &connectRedialLocal{redialFn: func(ctx context.Context) (*localpb.RedialResponse, error) {
+		deadline, set := ctx.Deadline()
+		seen <- observation{left: time.Until(deadline), set: set}
+		return &localpb.RedialResponse{}, nil
+	}}
+	h := newBrokerClientHandlers(client, "")
+
+	if _, err := h.ConnectBroker(context.Background(), ConnectBrokerIn{Broker: "hostB"}); err != nil {
+		t.Fatalf("ConnectBroker: %v", err)
+	}
+	var got observation
+	select {
+	case got = <-seen:
+	case <-time.After(eventTimeout):
+		t.Fatal("the Redial call did not reach the Broker")
+	}
+	if !got.set {
+		t.Fatal("the Redial call carries no deadline")
+	}
+	if got.left > 50*time.Second || got.left < 49*time.Second {
+		t.Errorf("the Redial deadline is %s away when the Broker receives the call, want between 49s and 50s", got.left)
+	}
+}

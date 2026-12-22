@@ -117,8 +117,9 @@ func BrokerOutOf(b *localpb.BrokerInfo) BrokerOut {
 	return out
 }
 
-// ConnectBroker pairs this Broker with another one; registration is not
-// required, and the agent id is sent only for the audit record.
+// ConnectBroker pairs this Broker with another one, or with broker alone makes
+// it reach a paired peer at once; registration is not required, and the agent
+// id is sent only for the audit or management call.
 func (h *handlers) ConnectBroker(ctx context.Context, in ConnectBrokerIn) (ConnectBrokerOut, error) {
 	ctx, cancel := withRPCTimeout(ctx, h.connectTimeout, connectBrokerRPCTimeout)
 	defer cancel()
@@ -127,16 +128,35 @@ func (h *handlers) ConnectBroker(ctx context.Context, in ConnectBrokerIn) (Conne
 		return ConnectBrokerOut{}, err
 	}
 
-	resp, err := st.Client.Connect(ctx, &localpb.ConnectRequest{
-		Address: in.Address,
-		Key:     in.Key,
+	hasAddress, hasKey, hasBroker := in.Address != "", in.Key != "", in.Broker != ""
+	pairingForm := hasAddress && hasKey && !hasBroker
+	peerForm := hasBroker && !hasAddress && !hasKey
+	if !pairingForm && !peerForm {
+		return ConnectBrokerOut{}, toolError(openingPhrase("connect_broker", callConnect),
+			"connect_broker takes either address with key, to pair, or broker alone, to reach a paired peer",
+			localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT)
+	}
+
+	if pairingForm {
+		resp, err := st.Client.Connect(ctx, &localpb.ConnectRequest{
+			Address: in.Address,
+			Key:     in.Key,
+			AgentId: st.AgentID,
+		})
+		if err != nil {
+			return ConnectBrokerOut{}, rpcError("connect_broker", callConnect, permWrite, err)
+		}
+		return ConnectBrokerOutOf(resp), nil
+	}
+
+	resp, err := st.Client.Redial(ctx, &localpb.RedialRequest{
+		Broker:  in.Broker,
 		AgentId: st.AgentID,
 	})
 	if err != nil {
-		return ConnectBrokerOut{}, rpcError("connect_broker", callConnect, permWrite, err)
+		return ConnectBrokerOut{}, rpcError("connect_broker", callRedial, permWrite, err)
 	}
-
-	return ConnectBrokerOutOf(resp), nil
+	return RedialBrokerOutOf(resp), nil
 }
 
 // ConnectBrokerOutOf builds the connect_broker result from the Broker's reply,

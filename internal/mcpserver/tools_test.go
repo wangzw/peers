@@ -386,11 +386,11 @@ func TestToolsList(t *testing.T) {
 	}
 
 	props, required = schemaProps(t, tools["connect_broker"])
-	if !equalStrings(keys(props), []string{"address", "key"}) {
+	if !equalStrings(keys(props), []string{"address", "broker", "key"}) {
 		t.Errorf("connect_broker properties = %v", keys(props))
 	}
-	if !equalStrings(required, []string{"address", "key"}) {
-		t.Errorf("connect_broker required = %v", required)
+	if len(required) != 0 {
+		t.Errorf("connect_broker required = %v, want none", required)
 	}
 
 	for _, name := range []string{"list_topics", "list_brokers"} {

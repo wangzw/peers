@@ -17,6 +17,7 @@ const (
 	callGeneric callKind = iota
 	callSend
 	callConnect
+	callRedial
 )
 
 type permNeed int
@@ -45,10 +46,11 @@ const (
 	// the agent type supplies none of its own.
 	textNoCallIdentity = "this tool call carried no session identity, so this session cannot register"
 
-	textSendLost    = "lost contact with the Broker before it answered; the message may have been delivered, and sending it again may deliver it twice"
-	textConnectLost = "lost contact with the Broker before it answered. The pairing may still have completed; call list_brokers to check."
-	textGenericLost = "the Broker did not answer: %s"
-	textPeerOffline = "the other Broker is offline and refuses messages from other hosts; sending the same message again will not deliver it. Tell the other user by another means if you can."
+	textSendLost        = "lost contact with the Broker before it answered; the message may have been delivered, and sending it again may deliver it twice"
+	textConnectLost     = "lost contact with the Broker before it answered. The pairing may still have completed; call list_brokers to check."
+	textConnectPeerLost = "lost contact with the Broker before it answered. The link may still have been established; call list_brokers to check."
+	textGenericLost     = "the Broker did not answer: %s"
+	textPeerOffline     = "the other Broker is offline and refuses messages from other hosts; sending the same message again will not deliver it. Tell the other user by another means if you can."
 
 	textNeedRead  = "The calling account needs read permission on the Broker's config file."
 	textNeedWrite = "The calling account needs write permission on the Broker's config file."
@@ -65,7 +67,7 @@ func openingPhrase(tool string, kind callKind) string {
 	switch kind {
 	case callSend:
 		return "Not sent"
-	case callConnect:
+	case callConnect, callRedial:
 		return "Not connected"
 	default:
 		return tool + " failed"
@@ -115,6 +117,8 @@ func rpcError(tool string, kind callKind, perm permNeed, err error) error {
 			return toolError("Delivery unknown", textSendLost, localpb.ErrorCode_ERROR_CODE_DELIVERY_UNKNOWN)
 		case callConnect:
 			return toolError("Not connected", textConnectLost, localpb.ErrorCode_ERROR_CODE_INTERNAL)
+		case callRedial:
+			return toolError("Not connected", textConnectPeerLost, localpb.ErrorCode_ERROR_CODE_INTERNAL)
 		default:
 			return toolError(openingPhrase(tool, kind), fmt.Sprintf(textGenericLost, rpcMessage(err)), localpb.ErrorCode_ERROR_CODE_INTERNAL)
 		}

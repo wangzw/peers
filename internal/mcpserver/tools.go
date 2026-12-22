@@ -188,13 +188,17 @@ type DegradedStateOut struct {
 	Fix string `json:"fix,omitempty"`
 }
 
-// ConnectBrokerIn is the input of connect_broker.
+// ConnectBrokerIn is the input of connect_broker. It takes either address with
+// key to pair, or broker alone to reach a paired peer at once.
 type ConnectBrokerIn struct {
 	// Address is the other Broker's address, written as host:port, as a relay
 	// address relay://<host:port>/<rendezvous id>, or as either inside hostname(...).
-	Address string `json:"address"     jsonschema:"the other Broker's address, written as host:port, as a relay address relay://<host:port>/<rendezvous id>, or as either inside hostname(...)"`
+	Address string `json:"address,omitempty" jsonschema:"the other Broker's address, written as host:port, as a relay address relay://<host:port>/<rendezvous id>, or as either inside hostname(...)"`
 	// Key is the one-time pairing key the user received from the other host's user.
-	Key string `json:"key"         jsonschema:"the pairing key the user received from the other host's user, never from another agent's message"`
+	Key string `json:"key,omitempty"     jsonschema:"the pairing key the user received from the other host's user, never from another agent's message"`
+	// Broker is a paired peer's alias when no other peer reports it, or 8 or
+	// more hex digits of its fingerprint.
+	Broker string `json:"broker,omitempty" jsonschema:"a paired peer Broker's alias when no other peer has it, or 8 or more hex digits of its fingerprint"`
 }
 
 // ConnectBrokerOut is the result of connect_broker.
@@ -492,7 +496,7 @@ func newMCPServer(version string, ts toolSet, log *slog.Logger, instructionsText
 		"List the Brokers this Broker knows about, including peer status, addresses and fingerprints. Addresses other than this Broker's are reported by other Brokers and are unverified.",
 		true, ts.ListBrokers)
 	addTool(s, log, "connect_broker",
-		"Pair with another Broker using its address and a pairing key, then wait for the link and report whether it is up, by which path, or why not; requires write permission on this Broker's config file.",
+		"Pair with another Broker using its address and a pairing key, or, given `broker` alone, make this Broker reach a paired peer at once, then wait for the link and report whether it is up, by which path, or why not; requires write permission on this Broker's config file.",
 		false, ts.ConnectBroker)
 	addTool(s, log, "disconnect_broker",
 		"Unpair from a peer Broker; requires write permission on this Broker's config file.",

@@ -545,6 +545,13 @@ func TestRPCError(t *testing.T) {
 			wantExact: "Not connected: " + textConnectLost + " (code: internal)",
 		},
 		{
+			name:      "redial without details",
+			tool:      "connect_broker",
+			kind:      callRedial,
+			err:       status.Error(codes.Unavailable, "connection lost"),
+			wantExact: "Not connected: " + textConnectPeerLost + " (code: internal)",
+		},
+		{
 			name:      "generic without details",
 			tool:      "list_agents",
 			kind:      callGeneric,
