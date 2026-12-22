@@ -50,7 +50,7 @@ Use "peers [command] --help" for more information about a command.
 
 不能连接系统级 Broker 套接字的账户会得到标准错误上的 `cannot reach the system Broker at <path>: permission denied`，并以退出码 1 结束；消息从不说明 Broker 是否在运行。
 
-改变 Broker 状态的命令，即 `key create`、`broker connect`、`broker disconnect`、`relay add`、`relay change` 与 `relay remove`，会在第一行里写明所作用于的 Broker 的级别，取值为 `user` 或 `system`。较早版本的 Broker 不报告级别，这时输出行用 `the Broker` 代替 `the <level>-level Broker`，其余不变。例外是 `relay add`、`relay change` 与 `relay remove`：它们要靠级别找到中继条目文件，因此 Broker 不报告级别时，命令在写入前就拒绝，输出 `the running Broker is of an earlier release and cannot report whether it adopted the change; update it with peers update and run the command again`。
+改变 Broker 状态的命令，即 `key create`、`broker connect`、`broker add`、`broker disconnect`、`relay add`、`relay change` 与 `relay remove`，会在第一行里写明所作用于的 Broker 的级别，取值为 `user` 或 `system`。较早版本的 Broker 不报告级别，这时输出行用 `the Broker` 代替 `the <level>-level Broker`，其余不变。例外是 `relay add`、`relay change` 与 `relay remove`：它们要靠级别找到中继条目文件，因此 Broker 不报告级别时，命令在写入前就拒绝，输出 `the running Broker is of an earlier release and cannot report whether it adopted the change; update it with peers update and run the command again`。
 
 Broker 按执行命令的账户判定每个命令的权限，规则与对应的工具相同。写操作留下的审计记录中，`account` 是执行命令的账户，`actor` 为空。管理员以 `sudo` 执行时，系统级 Broker 按 root 的权限判定。系统级 Broker 管理组的成员在本账户没有运行自己的用户级 Broker 时，不用 `sudo` 也能管理它；管理组见[以配置文件权限管理 Broker]({{< relref "/docs/guides/management-permissions" >}})。这些命令不经过 Claude Code 的权限确认。Broker 拒绝某个命令时，它给出的错误写到标准错误，其中包含所操作文件的路径，即配置文件或 `relays.yaml`，命令以退出码 1 结束。
 
@@ -133,6 +133,49 @@ peers broker connect <address> [flags]
 经中继的配对在中继处失败时，以 `relay_failed` 失败，打印为 `peers broker connect: relay_failed: <reason>`，其中 `<reason>` 以其中一种原因为开头：`relay unreachable`、`relay certificate could not be verified`、`relay rejected the API key`、`no API key for the relay named in the address`、`target not registered at the relay`、`the endpoint reached through relay <host:port> is not the Broker the address names`、`relay refused: this relay user exceeded a limit`、`relay is full` 或 `relay cannot join the connection at this time`。本 Broker 已停用该中继时，这次配对不会连接它；该行会点出该中继，说明是它拒绝了 API 密钥及原因，还是本 Broker 的登记被同一身份下的另一次登记取代，并说明改动该中继的条目（用 `peers relay change <name>`，或改 `relays.yaml`）或重启 Broker 即可恢复使用。
 
 需要 Broker 配置文件的写权限。链路已建立时，或较早版本的 Broker 不报告链路状态时，命令以退出码 0 结束；链路失败或尚未建立时以退出码 1 结束，标准错误不输出任何内容；这些情况配对都已完成。这一退出码 1 状态下 `--json` 文档完整写出，配对失败时标准输出不写任何内容。命令等待期间中断不会撤销已经完成的配对；`peers broker list` 显示对端是否已加入。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
+
+## peers broker card
+
+```
+peers broker card [--json]
+```
+
+把本 Broker 的名片打印成一行文本。名片是经过签名的记录，写明本 Broker 的指纹、别名与对外地址列表，中继地址也包括在内。无论 Broker 是否公开，名片都由本 Broker 的身份签名，并带有当前 `broker.alias` 与对外地址；它既不保存，也不加入任何目录。另一个 Broker 用 `peers broker add` 接受它。名片不是秘密，也不带配对密钥。
+
+命令需要系统级或用户级 Broker 配置文件的读权限。
+
+- `--json` 把名片作为一份 JSON 文档输出，而不是这一行（见下）。
+
+带 `--json` 时，命令输出 `format`、`card`、`fingerprint`、`alias` 与 `addresses`，其中 `addresses` 是名片上的对外地址列表，按名片中的顺序排列，每项给出 `kind` 与 `addr`，格式与 `peers broker list --json` 输出对外地址列表时相同。例如：
+
+```json
+{"format":1,"card":"pcard1.raw.signature","fingerprint":"0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20","alias":"hosta","addresses":[{"kind":"direct","addr":"hosta.example:17443"}]}
+```
+
+用法错误以退出码 2 结束，其余失败以退出码 1 结束。
+
+## peers broker add
+
+```
+peers broker add <card> --role <dialer|acceptor> [--json]
+```
+
+按名片 `<card>` 把该 Broker 记为本 Broker 的对端，记下本方的角色和名片上的地址；指纹相同的已有条目会被替换。不需要配对密钥，也不与另一个 Broker 握手。在正在运行的 Broker 上，本方是拨号方时 Broker 立即拨号连接对端；本方是接受方时不拨号，等待对端拨号。
+
+名片就是 `peers broker card` 打印的那一行，首尾空白会被忽略。`<card>` 写 `-` 时从标准输入读取到末尾；命令在到达任何 Broker 之前读完全部标准输入。不是名片的文本、签名验证不通过的名片以及本 Broker 自己的名片都会被拒绝，不改动任何对端，以退出码 1 结束，把原因写到标准错误，标准输出不写任何内容。
+
+命令先打印 `Added <alias> (<fingerprint>) as a peer of the <level>-level Broker; this side is the <role>.`，替换已有条目时打印 `Replaced the peer <alias> (<fingerprint>) as a peer of the <level>-level Broker; this side is the <role>.`。接受方随后打印 `On the other side, add this side's card with --role dialer.`，拨号方随后打印 `On the other side, add this side's card with --role acceptor before this side first dials it; a dial it refuses stops this side's dialing, and adding its card here again dials it again.`。拨号方的名片没有任何本方可用地址时，再打印一行：名片上的中继地址都位于本方没有中继条目的中继时，打印 `No address in the card is usable from this side: its relay addresses are at relays this side has no relay entry for; add a relay entry for <relay> or the link cannot be dialed.`，其中 `<relay>` 列出每个这样的中继，用 `, ` 连接；名片上没有任何地址时，打印 `No address in the card is usable from this side: the card holds none; the link cannot be dialed until a card of that Broker with an address is added.`。接受方遇到没有可用地址的名片时不打印这一行。
+
+- `--role <dialer|acceptor>` 是本方在这对配对中的角色，必须给出；其他取值都是用法错误。
+- `--json` 把结果作为一份 JSON 文档输出，而不是这些行（见下）。
+
+带 `--json` 时，命令输出 `format`、`fingerprint`、`alias`、`role`、`other_role`、`replaced` 与 `usable`，其中 `role` 是所给出的本方角色，`other_role` 是对方要承担的角色：拨号方对应 `acceptor`，接受方对应 `dialer`。例如：
+
+```json
+{"format":1,"fingerprint":"0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20","alias":"hostb","role":"dialer","other_role":"acceptor","replaced":false,"usable":true}
+```
+
+命令需要 Broker 配置文件的写权限。名片被拒绝时标准输出不写任何内容。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
 
 ## peers broker disconnect
 

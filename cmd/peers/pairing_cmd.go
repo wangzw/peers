@@ -2,12 +2,19 @@ package main
 
 import (
 	"errors"
+	"fmt"
+	"io"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/wangzw/peers/internal/mcpserver/termcmd"
 )
+
+// maxCardInputBytes bounds the card `peers broker add -` reads from standard
+// input.
+const maxCardInputBytes = 256 << 10
 
 func (a *app) addBrokerAndKeyCommands(root *cobra.Command) {
 	root.AddCommand(a.newBrokerCommand(), a.newKeyCommand())
@@ -32,9 +39,73 @@ func (a *app) newBrokerCommand() *cobra.Command {
 	broker.AddCommand(
 		list,
 		a.newBrokerConnectCommand(),
+		a.newBrokerCardCommand(),
+		a.newBrokerAddCommand(),
 		a.newBrokerDisconnectCommand(),
 	)
 	return broker
+}
+
+func (a *app) newBrokerCardCommand() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "card",
+		Short: "Print this Broker's broker card",
+		Args:  noPositionalArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			asJSON, _ := cmd.Flags().GetBool("json")
+			return a.deps.runCardExport(cmd.Context(), a.deps.findBroker, a.stdout, asJSON)
+		},
+	}
+	cmd.Flags().Bool("json", false, "print the result as one JSON document")
+	return cmd
+}
+
+func (a *app) newBrokerAddCommand() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "add <card>",
+		Short: "Add a peer from a broker card",
+		Args:  oneArgument("<card>"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			role, _ := cmd.Flags().GetString("role")
+			if !cmd.Flags().Changed("role") {
+				return usageErrorf("missing --role")
+			}
+			if role != "dialer" && role != "acceptor" {
+				return usageErrorf("invalid --role %q: want dialer or acceptor", role)
+			}
+			asJSON, _ := cmd.Flags().GetBool("json")
+			card := args[0]
+			if card == "-" {
+				text, err := readCardStdin(a.stdin)
+				if err != nil {
+					return err
+				}
+				card = text
+			} else {
+				card = strings.TrimSpace(card)
+			}
+			return a.deps.runPeerAdd(cmd.Context(), a.deps.findBroker, card, role, a.stdout, asJSON)
+		},
+	}
+	cmd.Flags().String("role", "", "this side's role: dialer or acceptor")
+	cmd.Flags().Bool("json", false, "print the result as one JSON document")
+	return cmd
+}
+
+// readCardStdin reads a card from standard input to its end, bounded by
+// maxCardInputBytes, and trims surrounding whitespace.
+func readCardStdin(r io.Reader) (string, error) {
+	if r == nil {
+		return "", errors.New("standard input is not available; pass the card as an argument")
+	}
+	data, err := io.ReadAll(io.LimitReader(r, maxCardInputBytes+1))
+	if err != nil {
+		return "", fmt.Errorf("cannot read the card from standard input: %w", err)
+	}
+	if len(data) > maxCardInputBytes {
+		return "", fmt.Errorf("standard input is larger than %d bytes and is not a broker card", maxCardInputBytes)
+	}
+	return strings.TrimSpace(string(data)), nil
 }
 
 // The address may come before or after the flags.

@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"testing"
@@ -16,7 +18,8 @@ import (
 
 func pairingCalls(s *termcmdStub) int {
 	return len(s.pairingKeyCalls) + len(s.peerListCalls) +
-		len(s.peerConnectCalls) + len(s.peerDisconnectCalls)
+		len(s.peerConnectCalls) + len(s.peerDisconnectCalls) +
+		len(s.cardExportCalls) + len(s.peerAddCalls)
 }
 
 func usageDiagnostic(path, reason string) string {
@@ -671,5 +674,281 @@ func TestPairingHelp(t *testing.T) {
 				t.Fatalf("stderr = %q, want empty", stderr.String())
 			}
 		})
+	}
+}
+
+// TestBrokerCardCallsRunner checks that broker card reaches the runner with the
+// selected Broker selector, the standard output writer and --json.
+func TestBrokerCardCallsRunner(t *testing.T) {
+	sel := termcmd.Selector(func(context.Context) (string, termcmd.Dialer, error) {
+		return "", nil, errors.New("unused selector")
+	})
+	for _, tc := range []struct {
+		args []string
+		json bool
+	}{
+		{[]string{"broker", "card"}, false},
+		{[]string{"broker", "card", "--json"}, true},
+	} {
+		stub := &termcmdStub{findBroker: sel}
+		a, stdout, stderr := newTermcmdApp(stub)
+		if got := a.runClient(context.Background(), tc.args); got != exitOK {
+			t.Fatalf("run(%q) = %d, want %d (stderr %q)", tc.args, got, exitOK, stderr.String())
+		}
+		if len(stub.cardExportCalls) != 1 {
+			t.Fatalf("runCardExport called %d times, want 1", len(stub.cardExportCalls))
+		}
+		call := stub.cardExportCalls[0]
+		if call.out != stdout {
+			t.Errorf("runCardExport got writer %T, want app.stdout", call.out)
+		}
+		if call.json != tc.json {
+			t.Errorf("run(%q) reached the runner with asJSON %v, want %v", tc.args, call.json, tc.json)
+		}
+		if stdout.Len() != 0 || stderr.Len() != 0 {
+			t.Errorf("run(%q) wrote stdout %q and stderr %q, want both empty", tc.args, stdout.String(), stderr.String())
+		}
+	}
+	cmd := findCommand(t, newStubAppForFlags(), "broker", "card")
+	if flag := cmd.Flags().Lookup("json"); flag == nil || flag.Usage != "print the result as one JSON document" {
+		t.Errorf("broker card --json flag = %+v, want the shared help text", flag)
+	}
+}
+
+// TestBrokerCardPassesTheFindBrokerSelector checks that the selector passed to
+// runCardExport is the deps findBroker selector.
+func TestBrokerCardPassesTheFindBrokerSelector(t *testing.T) {
+	marker := errors.New("selected marker")
+	sel := termcmd.Selector(func(context.Context) (string, termcmd.Dialer, error) {
+		return "", nil, marker
+	})
+	stub := &termcmdStub{findBroker: sel}
+	a, _, stderr := newTermcmdApp(stub)
+	if got := a.runClient(context.Background(), []string{"broker", "card"}); got != exitOK {
+		t.Fatalf("run(broker card) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
+	}
+	if len(stub.cardExportCalls) != 1 {
+		t.Fatalf("runCardExport called %d times, want 1", len(stub.cardExportCalls))
+	}
+	_, _, err := stub.cardExportCalls[0].sel(context.Background())
+	if !errors.Is(err, marker) {
+		t.Fatalf("runCardExport selector error = %v, want the deps findBroker selector's %v", err, marker)
+	}
+}
+
+// TestBrokerAddCallsRunner checks that broker add passes the trimmed card, the
+// role, the selector and --json to the runner.
+func TestBrokerAddCallsRunner(t *testing.T) {
+	cases := []struct {
+		name     string
+		args     []string
+		wantCard string
+		wantRole string
+		wantJSON bool
+	}{
+		{"dialer", []string{"broker", "add", "  pcard1.raw.sig  ", "--role", "dialer"}, "pcard1.raw.sig", "dialer", false},
+		{"acceptor json", []string{"broker", "add", "pcard1.raw.sig", "--role=acceptor", "--json"}, "pcard1.raw.sig", "acceptor", true},
+		{"flags before card", []string{"broker", "add", "--role", "dialer", "pcard1.raw.sig"}, "pcard1.raw.sig", "dialer", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &termcmdStub{}
+			a, stdout, stderr := newTermcmdApp(stub)
+			if got := a.runClient(context.Background(), tc.args); got != exitOK {
+				t.Fatalf("run(%q) = %d, want %d (stderr %q)", tc.args, got, exitOK, stderr.String())
+			}
+			if len(stub.peerAddCalls) != 1 {
+				t.Fatalf("runPeerAdd called %d times, want 1", len(stub.peerAddCalls))
+			}
+			call := stub.peerAddCalls[0]
+			if call.card != tc.wantCard {
+				t.Errorf("card = %q, want %q", call.card, tc.wantCard)
+			}
+			if call.role != tc.wantRole {
+				t.Errorf("role = %q, want %q", call.role, tc.wantRole)
+			}
+			if call.json != tc.wantJSON {
+				t.Errorf("asJSON = %v, want %v", call.json, tc.wantJSON)
+			}
+			if call.out != stdout {
+				t.Errorf("runPeerAdd got writer %T, want app.stdout", call.out)
+			}
+			if stdout.Len() != 0 || stderr.Len() != 0 {
+				t.Errorf("run(%q) wrote stdout %q and stderr %q, want both empty", tc.args, stdout.String(), stderr.String())
+			}
+		})
+	}
+	cmd := findCommand(t, newStubAppForFlags(), "broker", "add")
+	if flag := cmd.Flags().Lookup("role"); flag == nil {
+		t.Fatal("broker add has no --role flag")
+	}
+	if flag := cmd.Flags().Lookup("json"); flag == nil || flag.Usage != "print the result as one JSON document" {
+		t.Errorf("broker add --json flag = %+v, want the shared help text", flag)
+	}
+}
+
+// newStubAppForFlags returns an app with the stub deps for inspecting flags.
+func newStubAppForFlags() *app {
+	a, _, _ := newTermcmdApp(&termcmdStub{})
+	return a
+}
+
+// orderReader records each read of its input in events.
+type orderReader struct {
+	events *[]string
+	data   []byte
+	pos    int
+}
+
+func (r *orderReader) Read(p []byte) (int, error) {
+	if r.pos >= len(r.data) {
+		*r.events = append(*r.events, "eof")
+		return 0, io.EOF
+	}
+	n := copy(p, r.data[r.pos:])
+	r.pos += n
+	*r.events = append(*r.events, fmt.Sprintf("read %d", n))
+	return n, nil
+}
+
+// TestBrokerAddReadsStdinBeforeRunner checks that `broker add -` reads standard
+// input to its end and trims it before the runner is called.
+func TestBrokerAddReadsStdinBeforeRunner(t *testing.T) {
+	var events []string
+	stub := &termcmdStub{}
+	d := stub.deps()
+	var gotCard, gotRole string
+	d.runPeerAdd = func(_ context.Context, _ termcmd.Selector, card, role string, _ io.Writer, _ bool) error {
+		events = append(events, "runPeerAdd")
+		gotCard, gotRole = card, role
+		return nil
+	}
+	app := &app{
+		stdin:  &orderReader{events: &events, data: []byte("  pcard1.raw.sig  \n")},
+		stdout: new(bytes.Buffer),
+		stderr: new(bytes.Buffer),
+		deps:   d,
+	}
+	if got := app.runClient(context.Background(), []string{"broker", "add", "-", "--role", "acceptor"}); got != exitOK {
+		t.Fatalf("run(broker add -) = %d, want %d (stderr %q)", got, exitOK, app.stderr)
+	}
+	if len(events) == 0 || events[len(events)-1] != "runPeerAdd" {
+		t.Fatalf("events = %v, want runPeerAdd after all reads", events)
+	}
+	if gotCard != "pcard1.raw.sig" {
+		t.Errorf("card = %q, want the trimmed card text", gotCard)
+	}
+	if gotRole != "acceptor" {
+		t.Errorf("role = %q, want acceptor", gotRole)
+	}
+}
+
+// TestBrokerAddStdInBound checks that standard input beyond the bound fails as
+// not a card without reaching the runner.
+func TestBrokerAddStdInBound(t *testing.T) {
+	stub := &termcmdStub{}
+	a, stdout, stderr := newTermcmdApp(stub)
+	a.stdin = strings.NewReader(strings.Repeat("a", maxCardInputBytes+1))
+	if got := a.runClient(context.Background(), []string{"broker", "add", "-", "--role", "dialer"}); got != exitFailure {
+		t.Fatalf("run(broker add - oversized) = %d, want %d", got, exitFailure)
+	}
+	if len(stub.peerAddCalls) != 0 {
+		t.Fatalf("runPeerAdd called %d times, want 0", len(stub.peerAddCalls))
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("stdout = %q, want empty", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "not a broker card") {
+		t.Fatalf("stderr = %q, want it to say the input is not a broker card", stderr.String())
+	}
+}
+
+// TestBrokerAddRoleUsageErrors checks that a missing or invalid --role is a
+// usage error that reaches no dependency.
+func TestBrokerAddRoleUsageErrors(t *testing.T) {
+	cases := []struct {
+		name       string
+		args       []string
+		wantStderr string
+	}{
+		{
+			name:       "missing role",
+			args:       []string{"broker", "add", "pcard1.raw.sig"},
+			wantStderr: usageDiagnostic("peers broker add", "missing --role"),
+		},
+		{
+			name:       "invalid role",
+			args:       []string{"broker", "add", "pcard1.raw.sig", "--role", "frog"},
+			wantStderr: usageDiagnostic("peers broker add", `invalid --role "frog": want dialer or acceptor`),
+		},
+		{
+			name:       "empty role",
+			args:       []string{"broker", "add", "pcard1.raw.sig", "--role="},
+			wantStderr: usageDiagnostic("peers broker add", `invalid --role "": want dialer or acceptor`),
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &termcmdStub{}
+			a, stdout, stderr := newTermcmdApp(stub)
+			if got := a.runClient(context.Background(), tc.args); got != exitUsage {
+				t.Fatalf("run(%q) = %d, want %d", tc.args, got, exitUsage)
+			}
+			if calls := pairingCalls(stub); calls != 0 {
+				t.Fatalf("dependencies called %d times, want 0", calls)
+			}
+			if stdout.Len() != 0 {
+				t.Fatalf("stdout = %q, want empty", stdout.String())
+			}
+			if stderr.String() != tc.wantStderr {
+				t.Fatalf("stderr = %q, want %q", stderr.String(), tc.wantStderr)
+			}
+		})
+	}
+}
+
+// TestBrokerAddRefusedCardExitsOne checks that a refused card exits 1, writes
+// the reason to standard error and nothing to standard output.
+func TestBrokerAddRefusedCardExitsOne(t *testing.T) {
+	stub := &termcmdStub{peerAddErr: errors.New("invalid_argument: invalid card: signature does not verify")}
+	a, stdout, stderr := newTermcmdApp(stub)
+	if got := a.runClient(context.Background(), []string{"broker", "add", "pcard1.bad.sig", "--role", "dialer"}); got != exitFailure {
+		t.Fatalf("run(broker add refused) = %d, want %d", got, exitFailure)
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("stdout = %q, want empty", stdout.String())
+	}
+	want := "peers broker add: invalid_argument: invalid card: signature does not verify\n"
+	if stderr.String() != want {
+		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
+	}
+}
+
+// TestBrokerCardAndAddHelp checks that the new broker commands print their help.
+func TestBrokerCardAndAddHelp(t *testing.T) {
+	cases := []struct {
+		args      []string
+		wantUsage string
+	}{
+		{[]string{"broker", "card", "--help"}, "peers broker card"},
+		{[]string{"broker", "card", "-h"}, "peers broker card"},
+		{[]string{"broker", "add", "--help"}, "peers broker add"},
+		{[]string{"broker", "add", "pcard1.card", "--role", "dialer", "--help"}, "peers broker add"},
+	}
+	for _, tc := range cases {
+		stub := &termcmdStub{}
+		a, stdout, stderr := newTermcmdApp(stub)
+		if got := a.runClient(context.Background(), tc.args); got != exitOK {
+			t.Fatalf("run(%q) = %d, want %d (stderr %q)", tc.args, got, exitOK, stderr.String())
+		}
+		if calls := pairingCalls(stub); calls != 0 {
+			t.Fatalf("run(%q) called dependencies %d times, want 0", tc.args, calls)
+		}
+		if !strings.Contains(stdout.String(), tc.wantUsage) {
+			t.Fatalf("stdout = %q, want it to contain %q", stdout.String(), tc.wantUsage)
+		}
+		if stderr.Len() != 0 {
+			t.Fatalf("stderr = %q, want empty", stderr.String())
+		}
 	}
 }

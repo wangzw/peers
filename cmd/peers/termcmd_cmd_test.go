@@ -239,6 +239,20 @@ type peerConnectCall struct {
 	json    bool
 }
 
+type cardExportCall struct {
+	sel  termcmd.Selector
+	out  io.Writer
+	json bool
+}
+
+type peerAddCall struct {
+	sel  termcmd.Selector
+	card string
+	role string
+	out  io.Writer
+	json bool
+}
+
 type termcmdStub struct {
 	euid func() int
 
@@ -278,6 +292,11 @@ type termcmdStub struct {
 	peerNames           []string
 	peerNamesErr        error
 	peerNamesCalls      int
+	findBroker          termcmd.Selector
+	cardExportCalls     []cardExportCall
+	cardExportErr       error
+	peerAddCalls        []peerAddCall
+	peerAddErr          error
 }
 
 func (s *termcmdStub) deps() deps {
@@ -345,6 +364,15 @@ func (s *termcmdStub) deps() deps {
 		peerNames: func(context.Context) ([]string, error) {
 			s.peerNamesCalls++
 			return s.peerNames, s.peerNamesErr
+		},
+		findBroker: s.findBroker,
+		runCardExport: func(_ context.Context, sel termcmd.Selector, stdout io.Writer, asJSON bool) error {
+			s.cardExportCalls = append(s.cardExportCalls, cardExportCall{sel: sel, out: stdout, json: asJSON})
+			return s.cardExportErr
+		},
+		runPeerAdd: func(_ context.Context, sel termcmd.Selector, card, role string, stdout io.Writer, asJSON bool) error {
+			s.peerAddCalls = append(s.peerAddCalls, peerAddCall{sel: sel, card: card, role: role, out: stdout, json: asJSON})
+			return s.peerAddErr
 		},
 	}
 }
