@@ -998,7 +998,7 @@ func checkConfigurationPage(src []byte, lang string) []referenceProblem {
 			})
 		}
 	}
-	patterns := relayPatternDefaults(words)
+	patterns := relayPatternDefaults(lang, words)
 	for _, key := range KeyPatterns() {
 		want := patterns[key]
 		cell, ok := cells[key]
@@ -1043,10 +1043,15 @@ func checkConfigurationPage(src []byte, lang string) []referenceProblem {
 
 // relayPatternDefaults returns the default cell each relay key pattern must
 // show on the configuration page.
-func relayPatternDefaults(words refpage.Vocabulary) map[string]defaultExpectation {
+func relayPatternDefaults(lang string, words refpage.Vocabulary) map[string]defaultExpectation {
+	none := "none"
+	if lang == "zh" {
+		none = "无"
+	}
 	return map[string]defaultExpectation{
 		"relays.<name>.address":           {word: words.Required, label: "required"},
-		"relays.<name>.api_key":           {word: words.Required, label: "required"},
+		"relays.<name>.api_key":           {word: none, label: "none"},
+		"relays.<name>.api_key_env":       {word: none, label: "none"},
 		"relays.<name>.register":          {text: "true"},
 		"relays.<name>.trust_self_signed": {text: "false"},
 	}

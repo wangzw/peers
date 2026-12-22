@@ -256,6 +256,12 @@ type KeepOwnerError struct {
 // form is defined once by relayproto.ValidAPIKey.
 func ValidRelayAPIKey(key string) bool
 
+// ValidRelayKeyVariable reports whether name is an api_key_env variable name:
+// an ASCII letter or _ followed by up to 127 ASCII letters, digits or _, and
+// not the form of a relay API key; the file parser, an embedded Broker's
+// loader, RelaysFile editing and cmd/peers share this one check.
+func ValidRelayKeyVariable(name string) bool
+
 // ValidRelayName reports whether name is a relay entry name, matching
 // [a-z0-9][a-z0-9-]{0,31}; the file parser, an embedded Broker's loader and
 // cmd/peers share this one grammar check.
@@ -586,7 +592,7 @@ relays:
 
 - The name matches `[a-z0-9][a-z0-9-]{0,31}`, so a key `relays.<name>.<field>` always splits into three parts; it is a local label, shown in the Relays table of `peers-broker status` and in the `relays` item of `list_brokers`, and the order of entries in the file is the order there.
 - `address` is required and is `host` or `host:port` with a host `ValidDialHost` accepts and a port from 1 to 65535, a missing port meaning 443. It is read with `relayaddr.CanonicalInput`; the Broker holds and reports it, and `peers relay add` and `change` write it, in canonical form with the port, so a release that requires the port still reads a file these commands wrote, while a value written by hand stays as written. Two entries with the same canonical address are invalid.
-- `api_key` and `api_key_env`: an entry has exactly one. `api_key` must be `prk_` followed by 52 characters of `0123456789abcdefghjkmnpqrstvwxyz`, checked at load; an error names the key, never the value; it is a secret, see "Secret configuration keys". `api_key_env` names an environment variable of the Broker process, matching `[A-Za-z_][A-Za-z0-9_]{0,127}`, whose value must have that same form. An entry with both, or neither, is invalid, naming the entry. A persistence directory's `relays.yaml` may hold only `api_key_env`; an entry there with `api_key` refuses the start with `relay entry <name> in <path> stores its relay API key; a persistence directory stores none: replace api_key with api_key_env naming the variable that holds the key, for example with peers relay change <name> --dir <P> --key-env <variable>` (`REQ-broker-config-170`, `REQ-embedded-broker-032`).
+- `api_key` and `api_key_env`: an entry has exactly one. `api_key` must be `prk_` followed by 52 characters of `0123456789abcdefghjkmnpqrstvwxyz`, checked at load; an error names the key, never the value; it is a secret, see "Secret configuration keys". `api_key_env` names an environment variable of the Broker process, matching `[A-Za-z_][A-Za-z0-9_]{0,127}`, whose value must have that same form. A name that itself has that form is refused, at load and by `Add` and `Change`, as a relay API key given in place of a variable name; the error names the entry and never the name. An entry with both, or neither, is invalid, naming the entry. A persistence directory's `relays.yaml` may hold only `api_key_env`; an entry there with `api_key` refuses the start with `relay entry <name> in <path> stores its relay API key; a persistence directory stores none: replace api_key with api_key_env naming the variable that holds the key, for example with peers relay change <name> --dir <P> --key-env <variable>` (`REQ-broker-config-170`, `REQ-embedded-broker-032`).
 - `trust_self_signed` is a boolean and defaults to `false`.
 - `register` defaults to `true`.
 - A field outside these five is ignored and kept in the file, as an unknown key elsewhere.

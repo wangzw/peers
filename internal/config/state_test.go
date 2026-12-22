@@ -3437,3 +3437,121 @@ func TestSetNamesRelaysFile(t *testing.T) {
 		t.Error("Set wrote relays.yaml")
 	}
 }
+
+// TestRelaysReloadAuditRecordsAPIKeyEnv checks the config_file_changed records
+// for an entry that changes between api_key and api_key_env, changes variable,
+// or is added and removed while naming a variable. The resolved key value stays
+// the same, so only the variable field changes; env to key with the same key
+// writes exactly one record carrying only the old variable.
+func TestRelaysReloadAuditRecordsAPIKeyEnv(t *testing.T) {
+	const (
+		varA = "PEERS_KEY_HOME"
+		varB = "PEERS_KEY_OTHER"
+		varC = "PEERS_KEY_OFFICE"
+	)
+	key := relayTestSecret
+	setRelayLookup(t, func(name string) (string, bool) {
+		switch name {
+		case varA, varB, varC:
+			return key, true
+		}
+		return "", false
+	})
+	entry := func(name, address, field string) string {
+		return "  " + name + ":\n    address: " + address + "\n    " + field + "\n"
+	}
+	homeKey := "relays:\n" + entry("home", "relay.example.net:17444", "api_key: "+key)
+	homeEnvA := "relays:\n" + entry("home", "relay.example.net:17444", "api_key_env: "+varA)
+	homeEnvB := "relays:\n" + entry("home", "relay.example.net:17444", "api_key_env: "+varB)
+	officeEnv := entry("office", "office.example.net:17445", "api_key_env: "+varC)
+	homeOfficeKey := homeKey + officeEnv
+	homeOfficeEnv := homeEnvA + officeEnv
+
+	setup := func(t *testing.T, body string) (*core, string) {
+		t.Helper()
+		c, configPath := newRelayCore(t, body)
+		return c, filepath.Join(filepath.Dir(configPath), "relays.yaml")
+	}
+	reload := func(t *testing.T, c *core, relaysPath, body string) map[string]Event {
+		t.Helper()
+		writeRelaysTestFile(t, relaysPath, body)
+		c.rescanOnce()
+		ncDrain(t, c)
+		return relayChangedEvents(t, c)
+	}
+
+	t.Run("key to variable", func(t *testing.T) {
+		c, path := setup(t, homeKey)
+		records := reload(t, c, path, homeEnvA)
+		if len(records) != 1 {
+			t.Fatalf("records = %v, want one record for relays.home.api_key_env", records)
+		}
+		record, ok := records["relays.home.api_key_env"]
+		if !ok {
+			t.Fatalf("records = %v, want relays.home.api_key_env", records)
+		}
+		if record.Old != nil || record.New == nil || record.New.Kind != KindString || record.New.String != varA {
+			t.Errorf("api_key_env record = %+v, want only new %q", record, varA)
+		}
+	})
+
+	t.Run("variable to key with the same key", func(t *testing.T) {
+		c, path := setup(t, homeEnvA)
+		records := reload(t, c, path, homeKey)
+		if len(records) != 1 {
+			t.Fatalf("records = %v, want one record for relays.home.api_key_env", records)
+		}
+		record, ok := records["relays.home.api_key_env"]
+		if !ok {
+			t.Fatalf("records = %v, want relays.home.api_key_env", records)
+		}
+		if record.Old == nil || record.Old.Kind != KindString || record.Old.String != varA || record.New != nil {
+			t.Errorf("api_key_env record = %+v, want only old %q and no new value", record, varA)
+		}
+	})
+
+	t.Run("variable to another variable with the same key", func(t *testing.T) {
+		c, path := setup(t, homeEnvA)
+		records := reload(t, c, path, homeEnvB)
+		if len(records) != 1 {
+			t.Fatalf("records = %v, want one record for relays.home.api_key_env", records)
+		}
+		record, ok := records["relays.home.api_key_env"]
+		if !ok {
+			t.Fatalf("records = %v, want relays.home.api_key_env", records)
+		}
+		if record.Old == nil || record.Old.String != varA || record.New == nil || record.New.String != varB {
+			t.Errorf("api_key_env record = %+v, want old %q and new %q", record, varA, varB)
+		}
+	})
+
+	t.Run("added entry naming a variable", func(t *testing.T) {
+		c, path := setup(t, homeKey)
+		records := reload(t, c, path, homeOfficeKey)
+		if len(records) != 5 {
+			t.Fatalf("%d records, want 5 for the added entry: %v", len(records), records)
+		}
+		record, ok := records["relays.office.api_key_env"]
+		if !ok {
+			t.Fatalf("records = %v, want relays.office.api_key_env", records)
+		}
+		if record.Old != nil || record.New == nil || record.New.String != varC {
+			t.Errorf("added api_key_env record = %+v, want only new %q", record, varC)
+		}
+	})
+
+	t.Run("removed entry naming a variable", func(t *testing.T) {
+		c, path := setup(t, homeOfficeEnv)
+		records := reload(t, c, path, homeEnvA)
+		if len(records) != 5 {
+			t.Fatalf("%d records, want 5 for the removed entry: %v", len(records), records)
+		}
+		record, ok := records["relays.office.api_key_env"]
+		if !ok {
+			t.Fatalf("records = %v, want relays.office.api_key_env", records)
+		}
+		if record.Old == nil || record.Old.String != varC || record.New != nil {
+			t.Errorf("removed api_key_env record = %+v, want only old %q", record, varC)
+		}
+	})
+}

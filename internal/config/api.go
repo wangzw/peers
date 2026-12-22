@@ -100,14 +100,21 @@ const (
 	MaxRelayAdvertised = 4
 )
 
-// RelayEntry is one configured relay; Address is canonical.
+// RelayEntry is one configured relay; Address is canonical. Exactly one of
+// APIKey and APIKeyEnv is set in the file; after loading, APIKey holds the
+// resolved key for an entry with APIKeyEnv, except under
+// EmbeddedOptions.Offline.
 type RelayEntry struct {
 	// Name is the entry's name in relays.yaml.
 	Name string
 	// Address is the relay's canonical host:port.
 	Address string
-	// APIKey is the relay API key.
+	// APIKey is the relay API key, resolved from APIKeyEnv when the entry
+	// names a variable.
 	APIKey string
+	// APIKeyEnv is the name of the environment variable of the Broker process
+	// that holds the relay API key.
+	APIKeyEnv string
 	// Register reports whether this Broker advertises the relay.
 	Register bool
 	// TrustSelfSigned reports whether this Broker accepts the relay's
@@ -291,7 +298,15 @@ var (
 	// ErrRelayEntryReadOnly reports a Set of a relay entry key that cannot be
 	// changed through Set.
 	ErrRelayEntryReadOnly = errors.New("a relay entry key cannot be changed through set_config or peers-broker config set")
-	ErrFileWrite          = errors.New("cannot write the configuration file")
+	// ErrStoredRelayKey reports an edit that would store api_key in a
+	// persistence directory, or an edit of such a file while an entry still
+	// stores api_key, and the refusal of a persistence directory whose
+	// relays.yaml stores api_key.
+	ErrStoredRelayKey = errors.New("a persistence directory stores no relay API key")
+	// ErrRelayKeyVariable reports an api_key_env whose variable is unset, empty
+	// or malformed.
+	ErrRelayKeyVariable = errors.New("the relay API key variable is unusable")
+	ErrFileWrite        = errors.New("cannot write the configuration file")
 	// ErrLowPortDenied reports that a system Broker refused a listen port
 	// below 1024 because the caller is not root or another account can write
 	// the configuration file.
@@ -421,10 +436,10 @@ func KeyNames() []string {
 }
 
 // KeyPatterns returns the key names with a variable part in the order address,
-// api_key, register, trust_self_signed, written with <name> for the relay
-// entry's name: relays.<name>.address, relays.<name>.api_key,
-// relays.<name>.register, relays.<name>.trust_self_signed. It does not depend
-// on Load or on a Broker.
+// api_key, api_key_env, register, trust_self_signed, written with <name> for
+// the relay entry's name: relays.<name>.address, relays.<name>.api_key,
+// relays.<name>.api_key_env, relays.<name>.register,
+// relays.<name>.trust_self_signed. It does not depend on Load or on a Broker.
 func KeyPatterns() []string {
 	patterns := make([]string, 0, len(relayFields))
 	for _, field := range relayFields {
@@ -434,7 +449,8 @@ func KeyPatterns() []string {
 }
 
 // All returns every known key in lexicographic order: the fixed keys and the
-// four keys of every relay entry.
+// relay keys of every relay entry, relays.<name>.api_key_env only for an entry
+// that names a variable.
 func All() []Entry {
 	c := currentCore()
 	if c == nil {

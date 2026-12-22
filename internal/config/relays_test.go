@@ -100,11 +100,12 @@ func TestParseRelayKey(t *testing.T) {
 	}
 }
 
-// TestKeyPatterns checks the four patterns and their order.
+// TestKeyPatterns checks the five patterns and their order.
 func TestKeyPatterns(t *testing.T) {
 	want := []string{
 		"relays.<name>.address",
 		"relays.<name>.api_key",
+		"relays.<name>.api_key_env",
 		"relays.<name>.register",
 		"relays.<name>.trust_self_signed",
 	}
@@ -205,7 +206,7 @@ relays:
 		expectErr bool
 	}{
 		{name: "no address", body: "\nrelays:\n  home:\n    api_key: " + relayTestSecret + "\n", wantKey: "relays.home.address", expectErr: true},
-		{name: "no key", body: "\nrelays:\n  home:\n    address: relay.example.net:17444\n", wantKey: "relays.home.api_key", expectErr: true},
+		{name: "no key", body: "\nrelays:\n  home:\n    address: relay.example.net:17444\n", wantKey: "relays.home", expectErr: true},
 		{name: "empty key", body: "\nrelays:\n  home:\n    address: relay.example.net:17444\n    api_key: \"\"\n", wantKey: "relays.home.api_key", expectErr: true},
 		{name: "numeric key", body: "\nrelays:\n  home:\n    address: relay.example.net:17444\n    api_key: 12345\n", wantKey: "relays.home.api_key", expectErr: true},
 		{name: "bad host", body: withAddress("\"bad!host:17444\""), wantKey: "relays.home.address", expectErr: true},
@@ -745,7 +746,7 @@ func TestRelaysLoadRefusesInvalid(t *testing.T) {
 		names   []string
 	}{
 		{name: "no address", body: entry("    api_key: " + relayTestSecret + "\n"), names: []string{"relays.home.address"}},
-		{name: "no key", body: entry("    address: relay.example.net:17444\n"), names: []string{"relays.home.api_key"}},
+		{name: "no key", body: entry("    address: relay.example.net:17444\n"), names: []string{"relays.home"}},
 		{name: "empty key", body: entry("    address: relay.example.net:17444\n    api_key: \"\"\n"), names: []string{"relays.home.api_key"}},
 		{name: "bad address", body: entry("    address: \"bad!host:17444\"\n    api_key: " + relayTestSecret + "\n"), names: []string{"relays.home.address"}},
 		{name: "non-bool register", body: entry("    address: relay.example.net:17444\n    api_key: " + relayTestSecret + "\n    register: maybe\n"), names: []string{"relays.home.register"}},
@@ -1826,5 +1827,141 @@ func TestEmbeddedRelaySetRefused(t *testing.T) {
 	}
 	if got := Relays(); !relaysEqual(got, before) {
 		t.Errorf("Relays() = %+v, want %+v", got, before)
+	}
+}
+
+// TestValidRelayKeyVariable checks the exported api_key_env rule against the
+// grammar boundaries and key-shaped names, which the file parser and cmd/peers
+// share.
+func TestValidRelayKeyVariable(t *testing.T) {
+	longest := "a" + strings.Repeat("B", 127)
+	for _, name := range []string{"A", "_", "PEERS_KEY_HOME", longest} {
+		if !ValidRelayKeyVariable(name) {
+			t.Errorf("ValidRelayKeyVariable(%q) = false, want true", name)
+		}
+	}
+	for _, name := range []string{"", "PEERS-KEY", "1ABC", strings.Repeat("A", 129), relayTestSecret} {
+		if ValidRelayKeyVariable(name) {
+			t.Errorf("ValidRelayKeyVariable(%q) = true, want false", name)
+		}
+	}
+}
+
+// TestRelayEntryAPIKeyEnvGrammar checks the api_key_env grammar at its edges,
+// the exclusivity of api_key and api_key_env, and that a field outside the
+// five is ignored.
+func TestRelayEntryAPIKeyEnvGrammar(t *testing.T) {
+	longest := "a" + strings.Repeat("B", 127)
+	for _, variable := range []string{"A", "_", "PEERS_KEY_HOME", longest} {
+		body := "\nrelays:\n  home:\n    address: relay.example.net:17444\n    api_key_env: " + variable + "\n"
+		entries, _, err := parseRelaysSection(relaySectionNode(t, body))
+		if err != nil {
+			t.Errorf("api_key_env %q (%d characters) rejected: %v", variable, len(variable), err)
+			continue
+		}
+		if len(entries) != 1 || entries[0].APIKeyEnv != variable || entries[0].APIKey != "" {
+			t.Errorf("entry with api_key_env %q = %+v, want APIKeyEnv %q and no resolved key", variable, entries, variable)
+		}
+	}
+	for _, variable := range []string{"PEERS-KEY", "1ABC", strings.Repeat("A", 129), ""} {
+		body := "\nrelays:\n  home:\n    address: relay.example.net:17444\n    api_key_env: \"" + variable + "\"\n"
+		_, _, err := parseRelaysSection(relaySectionNode(t, body))
+		if err == nil {
+			t.Errorf("api_key_env %q accepted, want a refusal", variable)
+			continue
+		}
+		if !errors.Is(err, ErrInvalidValue) || !strings.Contains(err.Error(), "relays.home.api_key_env") {
+			t.Errorf("api_key_env %q error = %v, want ErrInvalidValue naming relays.home.api_key_env", variable, err)
+		}
+	}
+
+	keyShaped := "\nrelays:\n  home:\n    address: relay.example.net:17444\n    api_key_env: \"" + relayTestSecret + "\"\n"
+	if _, _, err := parseRelaysSection(relaySectionNode(t, keyShaped)); err == nil || !errors.Is(err, ErrInvalidValue) || !strings.Contains(err.Error(), "relays.home.api_key_env") || strings.Contains(err.Error(), relayTestSecret) {
+		t.Errorf("key-shaped api_key_env error = %v, want ErrInvalidValue naming relays.home.api_key_env without the name", err)
+	}
+
+	both := "\nrelays:\n  home:\n    address: relay.example.net:17444\n    api_key: " + relayTestSecret + "\n    api_key_env: PEERS_KEY_HOME\n"
+	if _, _, err := parseRelaysSection(relaySectionNode(t, both)); err == nil || !errors.Is(err, ErrInvalidValue) || !strings.Contains(err.Error(), "relays.home") {
+		t.Errorf("entry with both forms error = %v, want ErrInvalidValue naming relays.home", err)
+	}
+	neither := "\nrelays:\n  home:\n    address: relay.example.net:17444\n"
+	if _, _, err := parseRelaysSection(relaySectionNode(t, neither)); err == nil || !errors.Is(err, ErrInvalidValue) || !strings.Contains(err.Error(), "relays.home") {
+		t.Errorf("entry with neither form error = %v, want ErrInvalidValue naming relays.home", err)
+	}
+	extra := "\nrelays:\n  home:\n    address: relay.example.net:17444\n    api_key_env: PEERS_KEY_HOME\n    color: red\n"
+	if entries, _, err := parseRelaysSection(relaySectionNode(t, extra)); err != nil || len(entries) != 1 {
+		t.Errorf("entry with an extra field = %+v, %v; want it ignored", entries, err)
+	}
+}
+
+// setRelayLookup replaces the process-environment seam for a test.
+func setRelayLookup(t *testing.T, lookup func(string) (string, bool)) {
+	t.Helper()
+	old := lookupRelayEnv
+	lookupRelayEnv = lookup
+	t.Cleanup(func() { lookupRelayEnv = old })
+}
+
+// TestResolveRelayKeyVariables checks resolution of api_key_env through the
+// seam for a set, unset, empty and malformed variable and for a nil lookup, and
+// that errors name the entry and the variable and carry no value.
+func TestResolveRelayKeyVariables(t *testing.T) {
+	home := RelayEntry{Name: "home", Address: "relay.example.net:17444", APIKeyEnv: "PEERS_KEY_HOME"}
+	direct := RelayEntry{Name: "other", Address: "relay.example.net:17445", APIKey: relayTestSecret}
+	lookupCalled := false
+	setRelayLookup(t, func(name string) (string, bool) {
+		lookupCalled = true
+		if name != "PEERS_KEY_HOME" {
+			return "", false
+		}
+		return relayTestSecret, true
+	})
+	got, err := resolveRelayKeyVariables([]RelayEntry{direct, home}, lookupRelayEnv)
+	if err != nil {
+		t.Fatalf("resolveRelayKeyVariables error = %v", err)
+	}
+	if !lookupCalled {
+		t.Error("the lookup seam was not called")
+	}
+	want := []RelayEntry{direct, {Name: "home", Address: "relay.example.net:17444", APIKey: relayTestSecret, APIKeyEnv: "PEERS_KEY_HOME"}}
+	if !relaysEqual(got, want) {
+		t.Errorf("resolved entries = %+v, want %+v", got, want)
+	}
+
+	const badValue = "bad-variable-value-42"
+	for _, tc := range []struct {
+		name   string
+		lookup func(string) (string, bool)
+		value  string
+	}{
+		{name: "unset", lookup: func(string) (string, bool) { return "", false }},
+		{name: "empty", lookup: func(string) (string, bool) { return "", true }},
+		{name: "malformed", lookup: func(string) (string, bool) { return badValue, true }, value: badValue},
+		{name: "nil lookup", lookup: nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := resolveRelayKeyVariables([]RelayEntry{home}, tc.lookup)
+			if err == nil {
+				t.Fatal("resolveRelayKeyVariables succeeded, want a refusal")
+			}
+			if !errors.Is(err, ErrRelayKeyVariable) || !errors.Is(err, ErrInvalidValue) {
+				t.Errorf("error = %v, want ErrRelayKeyVariable and ErrInvalidValue", err)
+			}
+			for _, want := range []string{"relays.home.api_key_env", "PEERS_KEY_HOME"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q does not name %q", err.Error(), want)
+				}
+			}
+			if tc.value != "" && strings.Contains(err.Error(), tc.value) {
+				t.Errorf("error %q carries the variable's value", err.Error())
+			}
+		})
+	}
+
+	// An entry that stores api_key needs no lookup.
+	setRelayLookup(t, nil)
+	got, err = resolveRelayKeyVariables([]RelayEntry{direct}, lookupRelayEnv)
+	if err != nil || !relaysEqual(got, []RelayEntry{direct}) {
+		t.Errorf("direct entry resolution = %+v, %v; want it unchanged", got, err)
 	}
 }

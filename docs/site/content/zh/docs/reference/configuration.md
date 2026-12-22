@@ -49,15 +49,21 @@ pairing:
 #   home:
 #     # The relay's host or host:port; the port defaults to 443.
 #     address: relay.example.net
-#     # The relay API key this Broker presents: prk_ followed by 52 characters; replace the placeholder with a real key.
+#     # The relay API key this Broker presents: prk_ followed by 52 characters, or api_key_env: the name of the environment variable that holds the key; replace the placeholder with a real key or the variable's name.
 #     api_key: REPLACE-WITH-RELAY-API-KEY
 #     # Whether this Broker keeps a relay registration at the relay.
 #     register: true
 #     # Whether this Broker accepts the relay's self-signed certificate that names its host; false verifies the certificate against public certificate authorities.
 #     trust_self_signed: false
+#   ci:
+#     address: relay.example.com:7443
+#     api_key_env: PEERS_RELAY_API_KEY_CI
+#     register: false
 ```
 
-把每一行开头的 `# ` 去掉，就得到一个条目；实际使用前要先填入真实地址与 API 密钥。四个条目键见下方[配置键](#配置键)表。
+把每一行开头的 `# ` 去掉，就得到一个 relays 文件；实际使用前要先填入真实地址与 API 密钥或变量名。条目键见下方[配置键](#配置键)表。
+
+每条条目必须且只能给出 `api_key` 和 `api_key_env` 中的一个。`api_key_env` 写出 Broker 进程中保存中继 API 密钥的环境变量名；系统级或用户级 Broker 在启动时以及每次重新采用 `relays.yaml` 时从自身环境读取它，并且不删除这个变量。变量未设置、为空或取值不是中继 API 密钥时，启动会被拒绝；重新加载时则保留全部现有条目并向运行日志写入一条错误，错误写明条目与变量，从不包含变量的值。服务可在 systemd drop-in 中用 `Environment=` 或 `EnvironmentFile=`，或在 launchd 的 `EnvironmentVariables` 中给 Broker 这个变量；见[经中继配对两台主机]({{< relref "/docs/guides/pair-through-relay" >}})。
 
 Broker 监视 `relays.yaml` 的方式与监视配置文件相同。手工修改或经 `peers relay` 做出的合法改动在 Broker 运行期间生效；文件不合法时保留全部现有条目，并向运行日志写入一条错误。
 
@@ -84,7 +90,8 @@ Broker 监视 `relays.yaml` 的方式与监视配置文件相同。手工修改�
 | `pairing.max_failures` | 整数 | `5` | 一次性配对密钥作废前允许的验证失败次数。 | 可以 |
 | `pairing.max_attempts_per_minute` | 整数 | `10` | 每个来源每分钟允许的、没有匹配上任何配对密钥的配对请求数。来源按一个 IPv4 地址或一个 IPv6 的 /64 划分；经中继到达的请求，按中继及中继为拨号的中继用户给出的拨号方标签划分。经同一个中继的请求合计不超过它的 4 倍，全部来源合计不超过它的 10 倍，两个倍数都固定。匹配上预置静态密钥的请求不计入，经中继到达的除外。 | 可以 |
 | `relays.<name>.address` | 字符串 | 必填 | 中继的 `host` 或 `host:port`，省略端口即为 443。规范化后地址相同的两个条目不合法。 | 不可以，用 `peers relay`，改 `relays.yaml` |
-| `relays.<name>.api_key` | 字符串（密钥） | 必填 | 本 Broker 每次连接中继时向它出示的中继 API 密钥：`prk_` 后跟 52 个字符。缺少这个键或密钥形式不对的条目不合法。 | 不可以，用 `peers relay`，改 `relays.yaml` |
+| `relays.<name>.api_key` | 字符串（密钥） | 无 | 本 Broker 每次连接中继时向它出示的中继 API 密钥：`prk_` 后跟 52 个字符，或 `api_key_env` 所命名变量的取值；每条条目必须且只能有 `api_key` 和 `api_key_env` 中的一个。形式不对的密钥、同时给出两个或都没给出的条目不合法；持久化目录中的条目不得有 `api_key`。 | 不可以，用 `peers relay`，改 `relays.yaml` |
+| `relays.<name>.api_key_env` | 字符串 | 无 | Broker 进程中保存中继 API 密钥的环境变量名，首个字符须为 ASCII 字母或 `_`，后跟至多 127 个 ASCII 字母、数字或 `_`；与 `api_key` 互斥。变量在启动时读取，系统级或用户级 Broker 还在每次采用 `relays.yaml` 时读取；嵌入式 Broker 读取后将其从自身环境中删除。变量名不是密钥，`get_config` 与 `peers-broker config get` 返回它。 | 不可以，用 `peers relay`，改 `relays.yaml` |
 | `relays.<name>.register` | 布尔 | `true` | 本 Broker 是否在中继上保留中继注册并对外发布其中继地址；最多 4 个条目可以为 `true`。经中继拨号不依赖此项。 | 不可以，用 `peers relay`，改 `relays.yaml` |
 | `relays.<name>.trust_self_signed` | 布尔 | `false` | 中继的自签名证书写明中继的主机且在有效期内时，本 Broker 是否接受它。为 `false` 时，证书无法按公共证书颁发机构验证的中继会被拒绝。配置文件里遗留的 `relays.<name>.fingerprint` 已不再使用，会被忽略并给出警告。 | 不可以，用 `peers relay`，改 `relays.yaml` |
 | `topics.auto_join` | 布尔 | `true` | 会话是否自动加入默认 topic。该键在会话按新会话开始时生效；经 `claude --resume`、`claude --continue` 或移到后台会话延续的 Claude Code 会话沿用原来的 topic，不重新加入默认 topic，退出过的默认 topic 也保持退出状态。 | 可以 |
@@ -132,6 +139,7 @@ Broker 监视 `relays.yaml` 的方式与监视配置文件相同。手工修改�
 
 - 时长写成 Go 时长语法，例如 `10m`、`500ms`、`1s` 或 `1h30m`。时长必须大于零，`link.direct_probe_interval` 例外，可以取 `0` 关闭直连探测。
 - 整数必须大于零，`send.link_retries` 和 `send.inbox_retries` 例外，可以取 `0`；审计键也例外：`log.audit_max_mib` 接受 0 至 1024，取 `0` 关闭轮转；`log.audit_keep` 接受 1 至 100。`files.min_free_mib` 接受 0 或更大；`files.receive_quota_mib` 接受 1 至 1048576；`files.bandwidth` 至少为 1。
+- 中继条目的 `api_key_env` 是一个 ASCII 字母或 `_`，后跟至多 127 个 ASCII 字母、数字或 `_`。变量名本身就是中继 API 密钥的形式时，会按把密钥当作变量名给出而拒绝，错误不会重复这个名字。
 - `files.no_write_dirs` 与 `files.never_send` 的每项是绝对路径或 `~/` 路径，`files.no_write_dirs` 还接受不含 `/` 的一个目录组成部分，例如 `.git`。`files.accept_from` 的一项写作 `name [<id>]@<fingerprint>`、`*@<fingerprint>`（某个 Broker 的全部 Agent）或 `*`（全部发送方），其中 `<id>` 为 6 至 64 个小写十六进制数字，`<fingerprint>` 为完整指纹或其 12 至 64 位前缀。列表中以 `*` 开头的条目必须加引号，例如 `['*']` 或 `['*@<fingerprint>']`。三个列表都可以为空。`files.accept_from` 的一项若用指纹前缀或 Agent 的短标识符，会在配置加载或 `set_config` 设置时解析为完整指纹与完整 Agent ID；offer 只按解析后的值匹配，Agent 项的名字必须是规范形式。条目指向本 Broker 不认识的 Broker 或 Agent，或者指向多个时，`set_config` 以 `invalid_argument` 拒绝整次设置，不写入任何改动。配置文件里无法解析的条目不匹配任何发送方。
 - `link.reconnect_max` 不得小于 `link.reconnect_min`；`link.keepalive_timeout` 必须小于 `link.keepalive_interval`。修改其中一对里的一个键时，会与另一个一起校验。
 - `broker.listen` 写作 `host:port`、`:port` 或 `[v6]:port`，端口为 1 至 65535。修改为另一个值时，系统会先探测该地址，无法绑定的地址会被拒绝。系统级 Broker 的端口小于 1024 时，只有在配置文件只能由 root 写时才生效。配置文件可被组或其他人写入时，前台运行的 Broker 会拒绝启动，作为服务运行的 Broker 会进入仅本机降级；执行 `chmod g-w <path>`，或把端口改为不小于 1024，即可恢复。root 经 `set_config` 或 `peers-broker config set` 把端口设为小于 1024 时，配置文件可被 root 以外的账户写入则请求被拒绝，错误说明文件必须具备的条件，并给出同样的两种办法。调用者不是 root 时一律拒绝，报错为 `changing broker.listen to a port below 1024 requires root`。启动或热加载被拒绝时，提示会写出文件中当前的 `broker.listen` 取值，要求 root 先核对该值是不是自己想要的，再收紧权限，因为能写这个文件的账户可能已经改过它。这条规则见[以配置文件权限管理 Broker]({{< relref "management-permissions.md" >}}#管理组)。

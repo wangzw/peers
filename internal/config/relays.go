@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"os"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -12,7 +13,31 @@ import (
 
 // relayFields are a relay entry's fields, in the order KeyPatterns reports
 // them.
-var relayFields = []string{"address", "api_key", "register", "trust_self_signed"}
+var relayFields = []string{"address", "api_key", "api_key_env", "register", "trust_self_signed"}
+
+// lookupRelayEnv reads an environment variable of a system or user Broker's
+// process for an entry's api_key_env; tests replace it.
+var lookupRelayEnv = os.LookupEnv
+
+// ValidRelayKeyVariable reports whether name is an api_key_env variable name:
+// an ASCII letter or _ followed by up to 127 ASCII letters, digits or _, and
+// not the form of a relay API key; the file parser, an embedded Broker's
+// loader, RelaysFile editing and cmd/peers share this one check.
+func ValidRelayKeyVariable(name string) bool {
+	if len(name) == 0 || len(name) > 128 {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		switch {
+		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c == '_':
+		case c >= '0' && c <= '9' && i > 0:
+		default:
+			return false
+		}
+	}
+	return !relayproto.ValidAPIKey(name)
+}
 
 // obsoleteRelayField is the relay field that is no longer used; an entry that
 // has it loads and the field is kept in the file, and its full key is reported
@@ -81,9 +106,10 @@ func ValidRelayName(name string) bool {
 	return true
 }
 
-// RelayKeyVariable returns the environment variable that holds the API key of
-// the relay entry name: "PEERS_RELAY_API_KEY_" + name in upper case with "-"
-// replaced by "_".
+// RelayKeyVariable returns the default api_key_env of the relay entry name,
+// the variable a --relay option and peers relay add --dir write:
+// "PEERS_RELAY_API_KEY_" followed by name in upper case with "-" replaced by
+// "_".
 func RelayKeyVariable(name string) string {
 	return "PEERS_RELAY_API_KEY_" + strings.ToUpper(strings.ReplaceAll(name, "-", "_"))
 }
@@ -91,7 +117,7 @@ func RelayKeyVariable(name string) string {
 // relayFieldKind is the ValueKind of a relay field.
 func relayFieldKind(field string) ValueKind {
 	switch field {
-	case "address":
+	case "address", "api_key_env":
 		return KindString
 	case "api_key":
 		return KindSecret
@@ -208,7 +234,7 @@ func parseRelayEntry(name string, n *yaml.Node) (RelayEntry, bool, error) {
 		return RelayEntry{}, false, wrapInvalid("relays."+name, "the entry must be a YAML mapping")
 	}
 	entry := RelayEntry{Name: name, Register: true}
-	var haveAddress, haveKey, hasObsolete bool
+	var haveAddress, haveKey, haveKeyEnv, hasObsolete bool
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		fieldNode := resolveAliasNode(n.Content[i])
 		if fieldNode == nil || fieldNode.Kind != yaml.ScalarNode {
@@ -247,6 +273,15 @@ func parseRelayEntry(name string, n *yaml.Node) (RelayEntry, bool, error) {
 			}
 			entry.APIKey = v.String
 			haveKey = true
+		case "api_key_env":
+			if v.String == "" {
+				return RelayEntry{}, false, wrapInvalid(key, "must not be empty")
+			}
+			if !ValidRelayKeyVariable(v.String) {
+				return RelayEntry{}, false, wrapInvalid(key, "must match [A-Za-z_][A-Za-z0-9_]{0,127} and must not have the form of a relay API key; give the name of the environment variable that holds the key")
+			}
+			entry.APIKeyEnv = v.String
+			haveKeyEnv = true
 		case "register":
 			entry.Register = v.Bool
 		case "trust_self_signed":
@@ -256,10 +291,56 @@ func parseRelayEntry(name string, n *yaml.Node) (RelayEntry, bool, error) {
 	if !haveAddress {
 		return RelayEntry{}, false, wrapInvalid("relays."+name+".address", "missing value")
 	}
-	if !haveKey {
-		return RelayEntry{}, false, wrapInvalid("relays."+name+".api_key", "missing value")
+	if haveKey && haveKeyEnv {
+		return RelayEntry{}, false, wrapInvalid("relays."+name, "the entry has both api_key and api_key_env; give exactly one")
+	}
+	if !haveKey && !haveKeyEnv {
+		return RelayEntry{}, false, wrapInvalid("relays."+name, "the entry has neither api_key nor api_key_env; give exactly one")
 	}
 	return entry, hasObsolete, nil
+}
+
+// relayKeyVariableError reports an api_key_env whose variable cannot supply a
+// key. It names the entry and the variable and never a value, and it matches
+// ErrRelayKeyVariable and ErrInvalidValue.
+func relayKeyVariableError(key, variable, reason string) error {
+	return fmt.Errorf("%w: %w: %s: environment variable %s %s", ErrInvalidValue, ErrRelayKeyVariable, key, variable, reason)
+}
+
+// resolveRelayKeyVariables resolves each entry's api_key_env through lookup and
+// stores the key in APIKey. An entry that stores api_key is unchanged.
+func resolveRelayKeyVariables(entries []RelayEntry, lookup func(string) (string, bool)) ([]RelayEntry, error) {
+	out := copyRelays(entries)
+	for i := range out {
+		if out[i].APIKeyEnv == "" {
+			continue
+		}
+		key, err := resolveRelayKeyVariable(out[i], lookup)
+		if err != nil {
+			return nil, err
+		}
+		out[i].APIKey = key
+	}
+	return out, nil
+}
+
+// resolveRelayKeyVariable returns the key the variable an entry names holds.
+func resolveRelayKeyVariable(entry RelayEntry, lookup func(string) (string, bool)) (string, error) {
+	key := "relays." + entry.Name + ".api_key_env"
+	variable := entry.APIKeyEnv
+	if lookup == nil {
+		return "", relayKeyVariableError(key, variable, "cannot be read: no environment lookup is available")
+	}
+	value, ok := lookup(variable)
+	switch {
+	case !ok:
+		return "", relayKeyVariableError(key, variable, "is unset")
+	case value == "":
+		return "", relayKeyVariableError(key, variable, "is empty")
+	case !relayproto.ValidAPIKey(value):
+		return "", relayKeyVariableError(key, variable, "does not hold a relay API key: it "+relayAPIKeyForm)
+	}
+	return value, nil
 }
 
 // normalizeRelayField checks one field value against its own rule and returns
@@ -341,7 +422,11 @@ func (d *configDocument) setRelays(entries []RelayEntry) {
 	for _, entry := range entries {
 		entryNode := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
 		appendRelayField(entryNode, entry.Name, "address", stringValue(entry.Address))
-		appendRelayField(entryNode, entry.Name, "api_key", secretValue(entry.APIKey))
+		if entry.APIKeyEnv != "" {
+			appendRelayField(entryNode, entry.Name, "api_key_env", stringValue(entry.APIKeyEnv))
+		} else {
+			appendRelayField(entryNode, entry.Name, "api_key", secretValue(entry.APIKey))
+		}
 		appendRelayField(entryNode, entry.Name, "register", boolValue(entry.Register))
 		appendRelayField(entryNode, entry.Name, "trust_self_signed", boolValue(entry.TrustSelfSigned))
 		key := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: entry.Name}

@@ -55,7 +55,11 @@ func (c *core) loadRelaysFile() error {
 	if err != nil {
 		return err
 	}
-	c.relays = copyRelays(doc.relays)
+	entries, err := resolveRelayKeyVariables(doc.relays, lookupRelayEnv)
+	if err != nil {
+		return fmt.Errorf("%s: %w", c.paths.RelaysFile, err)
+	}
+	c.relays = copyRelays(entries)
 	c.relaysObsolete = copyStrings(doc.relaysObsolete)
 	for _, key := range c.relaysObsolete {
 		c.logger.Warn(obsoleteKeyWarning(key))
