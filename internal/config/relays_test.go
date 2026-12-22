@@ -1669,20 +1669,20 @@ func TestRelayKeyVariable(t *testing.T) {
 }
 
 // TestNormalizeStartupRelayEntries checks canonical addresses, the missing-port
-// default and option order.
+// default, option order, and that each entry gets api_key_env set to
+// RelayKeyVariable(name) with no key resolved.
 func TestNormalizeStartupRelayEntries(t *testing.T) {
-	homeKey := testRelayKey("home")
-	backupKey := testRelayKey("backup")
+	key := testRelayKey("home")
 	got, err := normalizeStartupRelayEntries([]RelayEntry{
-		{Name: "home", Address: "Relay.Example.NET", APIKey: homeKey, Register: true},
-		{Name: "backup", Address: "192.0.2.10:17445", APIKey: backupKey, Register: false, TrustSelfSigned: true},
+		{Name: "home", Address: "Relay.Example.NET", APIKey: key, Register: true},
+		{Name: "backup", Address: "192.0.2.10:17445", Register: false, TrustSelfSigned: true},
 	})
 	if err != nil {
 		t.Fatalf("normalizeStartupRelayEntries() error = %v", err)
 	}
 	want := []RelayEntry{
-		{Name: "home", Address: "relay.example.net:443", APIKey: homeKey, Register: true},
-		{Name: "backup", Address: "192.0.2.10:17445", APIKey: backupKey, Register: false, TrustSelfSigned: true},
+		{Name: "home", Address: "relay.example.net:443", APIKeyEnv: RelayKeyVariable("home"), Register: true},
+		{Name: "backup", Address: "192.0.2.10:17445", APIKeyEnv: RelayKeyVariable("backup"), Register: false, TrustSelfSigned: true},
 	}
 	if !relaysEqual(got, want) {
 		t.Errorf("entries = %+v, want %+v", got, want)
@@ -1693,7 +1693,6 @@ func TestNormalizeStartupRelayEntries(t *testing.T) {
 // the sentinel it wraps, the option it names and that no key value appears.
 func TestNormalizeStartupRelayEntriesRefuses(t *testing.T) {
 	key := testRelayKey("valid")
-	badKey := "prk_" + strings.Repeat("Z", 52)
 	five := make([]RelayEntry, 5)
 	for i, name := range []string{"one", "two", "three", "four", "five"} {
 		five[i] = RelayEntry{Name: name, Address: name + ".example.net:17444", APIKey: testRelayKey(name), Register: true}
@@ -1708,11 +1707,6 @@ func TestNormalizeStartupRelayEntriesRefuses(t *testing.T) {
 			name:  "bad name",
 			in:    []RelayEntry{{Name: "Home", Address: "relay.example.net:17444", APIKey: key}},
 			names: []string{"--relay Home"},
-		},
-		{
-			name:  "bad key",
-			in:    []RelayEntry{{Name: "home", Address: "relay.example.net:17444", APIKey: badKey}},
-			names: []string{"--relay home", RelayKeyVariable("home")},
 		},
 		{
 			name: "duplicate name",

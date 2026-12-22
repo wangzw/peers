@@ -99,7 +99,7 @@ func (c *core) loadEmbedded(o EmbeddedOptions) error {
 	if err := c.validateEmbeddedValues(); err != nil {
 		return err
 	}
-	if err := c.applyEmbeddedRelays(o.Relays); err != nil {
+	if err := c.applyEmbeddedRelays(o); err != nil {
 		return err
 	}
 
@@ -194,19 +194,78 @@ func (c *core) adoptEmbeddedValues(doc *configDocument) error {
 	return nil
 }
 
+// embeddedStoredRelayKeyError refuses a persistence directory whose
+// relays.yaml stores api_key. It carries design-config's text and matches
+// ErrStoredRelayKey and ErrInvalidValue.
+type embeddedStoredRelayKeyError struct {
+	name string
+	path string
+	dir  string
+}
+
+func (e *embeddedStoredRelayKeyError) Error() string {
+	return fmt.Sprintf("relay entry %s in %s stores its relay API key; a persistence directory stores none: replace api_key with api_key_env naming the variable that holds the key, for example with peers relay change %s --dir %s --key-env <variable>", e.name, e.path, e.name, e.dir)
+}
+
+func (e *embeddedStoredRelayKeyError) Unwrap() []error {
+	return []error{ErrStoredRelayKey, ErrInvalidValue}
+}
+
+func (c *core) storedRelayKeyError(name string) error {
+	return &embeddedStoredRelayKeyError{name: name, path: c.paths.RelaysFile, dir: c.paths.DataDir}
+}
+
+// embeddedRelaysEqual reports whether stored and entries hold the same relay
+// entries in the same order: name, address, register, trust_self_signed and
+// api_key_env.
+func embeddedRelaysEqual(a, b []RelayEntry) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Name != b[i].Name || a[i].Address != b[i].Address ||
+			a[i].Register != b[i].Register || a[i].TrustSelfSigned != b[i].TrustSelfSigned ||
+			a[i].APIKeyEnv != b[i].APIKeyEnv {
+			return false
+		}
+	}
+	return true
+}
+
 // applyEmbeddedRelays sets the relay entries of an embedded Broker: the startup
 // options when there are any, replacing the stored entries as a whole and, with
-// a persistence directory, written to its relays.yaml; otherwise the entries
-// stored in relays.yaml.
-func (c *core) applyEmbeddedRelays(options []RelayEntry) error {
-	if len(options) > 0 {
-		entries, err := normalizeStartupRelayEntries(options)
+// a persistence directory, written to its relays.yaml with api_key_env only
+// when they differ from the stored entries; otherwise the entries stored in
+// relays.yaml. Under Offline no variable is resolved, an entry storing api_key
+// is accepted, and no relay entry is written.
+func (c *core) applyEmbeddedRelays(o EmbeddedOptions) error {
+	if len(o.Relays) > 0 {
+		entries, err := normalizeStartupRelayEntries(o.Relays)
 		if err != nil {
 			return err
 		}
+		var stored []RelayEntry
+		hasStorage := !c.paths.InMemory
+		if hasStorage {
+			stored, _, err = c.readEmbeddedRelays()
+			if err != nil {
+				return err
+			}
+			if !o.Offline {
+				if entry, ok := firstStoredRelayKey(stored); ok {
+					return c.storedRelayKeyError(entry.Name)
+				}
+			}
+		}
+		if !o.Offline {
+			entries, err = resolveRelayKeyVariables(entries, o.LookupEnv)
+			if err != nil {
+				return err
+			}
+		}
 		c.relays = entries
 		c.relaysObsolete = nil
-		if !c.paths.InMemory {
+		if hasStorage && !o.Offline && !embeddedRelaysEqual(stored, entries) {
 			return c.writeEmbeddedRelays(entries)
 		}
 		return nil
@@ -218,7 +277,16 @@ func (c *core) applyEmbeddedRelays(options []RelayEntry) error {
 	if err != nil {
 		return err
 	}
-	c.relays = entries
+	if !o.Offline {
+		if entry, ok := firstStoredRelayKey(entries); ok {
+			return c.storedRelayKeyError(entry.Name)
+		}
+		entries, err = resolveRelayKeyVariables(entries, o.LookupEnv)
+		if err != nil {
+			return fmt.Errorf("%s: %w", c.paths.RelaysFile, err)
+		}
+	}
+	c.relays = copyRelays(entries)
 	c.relaysObsolete = obsolete
 	for _, key := range c.relaysObsolete {
 		c.logger.Warn(obsoleteKeyWarning(key))
