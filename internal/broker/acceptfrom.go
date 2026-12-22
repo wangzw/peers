@@ -131,8 +131,7 @@ func (b *Broker) acceptFromLookup() acceptFromLookup {
 }
 
 // acceptFromAlias names a Broker in a files.accept_from refusal: this Broker's
-// configured alias, a peer's self-reported alias, or a rendered fingerprint
-// prefix.
+// configured alias, a peer's effective alias, or a rendered fingerprint prefix.
 func (b *Broker) acceptFromAlias(self bool, fp pairing.Fingerprint) string {
 	if self {
 		if b.deps.Config != nil {

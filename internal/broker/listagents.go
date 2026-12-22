@@ -77,7 +77,7 @@ func (b *Broker) ListAgents(ctx context.Context, req *localpb.ListAgentsRequest)
 				continue
 			}
 		}
-		// A remote agent is listed only when its peer's self-reported alias is
+		// A remote agent is listed only when its peer's effective alias is
 		// known.
 		if b.deps.Pairing == nil {
 			continue

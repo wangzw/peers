@@ -132,6 +132,13 @@ func TestMatchBrokers(t *testing.T) {
 		})
 	})
 
+	t.Run("this Broker with an empty alias matched under its prefix", func(t *testing.T) {
+		b := newMatchBroker(t, sharedA, "", peerRef("hostB", other))
+		checkMatches(t, b.matchBrokers(BrokerRef{Text: "6e604bee1111"}), []brokerMatch{
+			{Fingerprint: sharedA, Self: true, Alias: "6e604bee1111", ByAlias: true, ByPrefix: true},
+		})
+	})
+
 	t.Run("peer with an empty alias matched under its prefix", func(t *testing.T) {
 		b := newMatchBroker(t, self, "hostA", peerRef("", sharedA))
 		checkMatches(t, b.matchBrokers(BrokerRef{Text: "6e604bee1111"}), []brokerMatch{

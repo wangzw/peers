@@ -24,9 +24,8 @@ type Peers interface {
 	Peers() []pairing.Peer
 	// Role returns this side's role for fp, or RoleUnknown when fp is not a peer.
 	Role(fp pairing.Fingerprint) pairing.Role
-	// Alias returns the alias fp reports for itself, or its rendered
-	// fingerprint prefix when that alias is empty; ok is false when fp is not a
-	// peer.
+	// Alias returns fp's effective alias, or its rendered fingerprint prefix
+	// when that alias is empty; ok is false when fp is not a peer.
 	Alias(fp pairing.Fingerprint) (string, bool)
 	// Candidates returns the candidate addresses of fp in dial order, direct then
 	// relay, for every peer whichever this side's role; relationship holds those of

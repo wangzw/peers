@@ -17,9 +17,8 @@ type PairingOps interface {
 	// Fingerprint returns this Broker's identity fingerprint, or the zero
 	// fingerprint when the instance has no identity.
 	Fingerprint() pairing.Fingerprint
-	// Alias returns the alias fp reports for itself, normalized, or its rendered
-	// fingerprint prefix when that alias is empty; ok is false when fp is not a
-	// committed peer.
+	// Alias returns fp's effective alias, or its rendered fingerprint prefix
+	// when that alias is empty; ok is false when fp is not a committed peer.
 	Alias(fp pairing.Fingerprint) (string, bool)
 	// IsPeer reports whether fp is a committed peer.
 	IsPeer(fp pairing.Fingerprint) bool

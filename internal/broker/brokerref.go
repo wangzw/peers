@@ -15,8 +15,8 @@ type brokerMatch struct {
 	Fingerprint pairing.Fingerprint
 	// Self reports that the match is this Broker itself.
 	Self bool
-	// Alias is the Broker's own alias; for an empty one it is the rendered
-	// fingerprint prefix.
+	// Alias is the Broker's alias for display, or its rendered fingerprint
+	// prefix when it has none.
 	Alias string
 	// ByAlias reports that ref named the Broker by alias.
 	ByAlias bool
@@ -49,9 +49,6 @@ func (ref BrokerRef) Matches(alias string, fp [32]byte) (byAlias, byPrefix bool)
 func (b *Broker) matchBrokers(ref BrokerRef) []brokerMatch {
 	var out []brokerMatch
 	add := func(fp pairing.Fingerprint, self bool, alias string) {
-		if alias == "" {
-			alias = FingerprintPrefix(fp)
-		}
 		m := brokerMatch{Fingerprint: fp, Self: self, Alias: alias}
 		m.ByAlias, m.ByPrefix = ref.Matches(alias, fp)
 		if m.ByAlias || m.ByPrefix {
@@ -66,11 +63,14 @@ func (b *Broker) matchBrokers(ref BrokerRef) []brokerMatch {
 		}
 	}
 	if selfFP, ok := b.selfFingerprint(); ok {
+		if selfAlias == "" {
+			selfAlias = FingerprintPrefix(selfFP)
+		}
 		add(selfFP, true, selfAlias)
 	}
 	if b.deps.Pairing != nil {
 		for _, peer := range b.deps.Pairing.Peers() {
-			add(peer.Fingerprint, false, peer.Alias)
+			add(peer.Fingerprint, false, displayPeerAlias(peer))
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {

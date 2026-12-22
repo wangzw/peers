@@ -1112,6 +1112,28 @@ func readDirServiceObserved(t *testing.T, p string) dirStoredObserved {
 	return doc
 }
 
+func writeDirServiceObserved(t *testing.T, p string, aliases map[pairing.Fingerprint]string) {
+	t.Helper()
+	records := make([]any, 0, len(aliases))
+	for fp, alias := range aliases {
+		records = append(records, map[string]any{
+			"fingerprint":    fp.String(),
+			"alias":          alias,
+			"last_connected": "",
+		})
+	}
+	data, err := json.Marshal(map[string]any{"format": 1, "peers": records})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(p, "state"), 0o700); err != nil {
+		t.Fatalf("create state directory: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(p, "state", "peers-observed.json"), data, 0o600); err != nil {
+		t.Fatalf("write peers-observed.json: %v", err)
+	}
+}
+
 func dirPeerAddedRecords(t *testing.T, p string) []map[string]any {
 	t.Helper()
 	var out []map[string]any
@@ -1374,6 +1396,115 @@ func TestDirServiceAddPeer(t *testing.T) {
 		}
 		if peers := readDirServicePeers(t, p); len(peers.Peers) != 1 {
 			t.Errorf("peers.json peers = %d, want 1", len(peers.Peers))
+		}
+	})
+}
+
+// TestDirServiceAliasWhenAdded checks that the directory service shows and
+// resolves a peer under the alias recorded when it was added without a state
+// directory, that an observed alias takes precedence, and that peers sharing an
+// effective alias are ambiguous.
+func TestDirServiceAliasWhenAdded(t *testing.T) {
+	t.Run("recorded alias after state moved aside", func(t *testing.T) {
+		p := initTestDir(t, "alias-dir")
+		d, client, ctx := openDirServiceForTest(t, p)
+		peerID := newCardTestIdentity(t, 57)
+		card := cardTextFor(t, peerID, "b-side", nil)
+		if _, err := client.AddPeer(ctx, &localpb.AddPeerRequest{
+			Card: card,
+			Role: localpb.PeerRole_PEER_ROLE_DIALER,
+		}); err != nil {
+			t.Fatalf("AddPeer: %v", err)
+		}
+		d.Close()
+		if err := os.Rename(filepath.Join(p, "state"), filepath.Join(p, "state.aside")); err != nil {
+			t.Fatalf("move state aside: %v", err)
+		}
+
+		_, reopened, rctx := openDirServiceForTest(t, p)
+		resp, err := reopened.ListBrokers(rctx, &localpb.ListBrokersRequest{})
+		if err != nil {
+			t.Fatalf("ListBrokers: %v", err)
+		}
+		if len(resp.GetBrokers()) != 1 || resp.GetBrokers()[0].GetAlias() != "b-side" {
+			t.Fatalf("brokers = %v, want one peer under alias b-side", resp.GetBrokers())
+		}
+		if _, err := reopened.Disconnect(rctx, &localpb.DisconnectRequest{Broker: "b-side"}); err != nil {
+			t.Fatalf("Disconnect(b-side): %v", err)
+		}
+	})
+
+	t.Run("observed alias takes precedence", func(t *testing.T) {
+		p := initTestDir(t, "alias-observed")
+		d, client, ctx := openDirServiceForTest(t, p)
+		peerID := newCardTestIdentity(t, 58)
+		card := cardTextFor(t, peerID, "b-side", nil)
+		if _, err := client.AddPeer(ctx, &localpb.AddPeerRequest{
+			Card: card,
+			Role: localpb.PeerRole_PEER_ROLE_DIALER,
+		}); err != nil {
+			t.Fatalf("AddPeer: %v", err)
+		}
+		d.Close()
+		writeDirServiceObserved(t, p, map[pairing.Fingerprint]string{
+			peerID.Fingerprint(): "b-new",
+		})
+
+		_, reopened, rctx := openDirServiceForTest(t, p)
+		resp, err := reopened.ListBrokers(rctx, &localpb.ListBrokersRequest{})
+		if err != nil {
+			t.Fatalf("ListBrokers: %v", err)
+		}
+		if len(resp.GetBrokers()) != 1 || resp.GetBrokers()[0].GetAlias() != "b-new" {
+			t.Fatalf("brokers = %v, want one peer under alias b-new", resp.GetBrokers())
+		}
+		_, err = reopened.Disconnect(rctx, &localpb.DisconnectRequest{Broker: "b-side"})
+		detail := wantErrorDetail(t, err, localpb.ErrorCode_ERROR_CODE_NOT_FOUND)
+		if !strings.Contains(detail.GetMessage(), "no peer Broker has the alias or fingerprint") {
+			t.Fatalf("Disconnect(b-side) message = %q, want the unknown-reference message", detail.GetMessage())
+		}
+	})
+
+	t.Run("equal effective aliases are ambiguous", func(t *testing.T) {
+		p := initTestDir(t, "alias-ambiguous")
+		d, client, ctx := openDirServiceForTest(t, p)
+		recordedID := newCardTestIdentity(t, 59)
+		observedID := newCardTestIdentity(t, 60)
+		for _, item := range []struct {
+			id    *cardTestIdentity
+			alias string
+		}{
+			{recordedID, "dup"},
+			{observedID, "other"},
+		} {
+			card := cardTextFor(t, item.id, item.alias, nil)
+			if _, err := client.AddPeer(ctx, &localpb.AddPeerRequest{
+				Card: card,
+				Role: localpb.PeerRole_PEER_ROLE_DIALER,
+			}); err != nil {
+				t.Fatalf("AddPeer(%s): %v", item.alias, err)
+			}
+		}
+		d.Close()
+		writeDirServiceObserved(t, p, map[pairing.Fingerprint]string{
+			observedID.Fingerprint(): "dup",
+		})
+
+		_, reopened, rctx := openDirServiceForTest(t, p)
+		_, err := reopened.Disconnect(rctx, &localpb.DisconnectRequest{Broker: "dup"})
+		detail := wantErrorDetail(t, err, localpb.ErrorCode_ERROR_CODE_AMBIGUOUS)
+		for _, peerFP := range []pairing.Fingerprint{recordedID.Fingerprint(), observedID.Fingerprint()} {
+			want := "dup (" + peerFP.String() + ")"
+			if !strings.Contains(detail.GetMessage(), want) {
+				t.Fatalf("message = %q, want it to name %q", detail.GetMessage(), want)
+			}
+		}
+		resp, err := reopened.ListBrokers(rctx, &localpb.ListBrokersRequest{})
+		if err != nil {
+			t.Fatalf("ListBrokers: %v", err)
+		}
+		if len(resp.GetBrokers()) != 2 {
+			t.Fatalf("brokers = %v, want both peers still listed", resp.GetBrokers())
 		}
 	})
 }

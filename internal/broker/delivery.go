@@ -90,8 +90,8 @@ type visibility interface {
 }
 
 type peerTable interface {
-	// Alias returns the alias p reports for itself, or its rendered fingerprint
-	// prefix when empty; ok is false when p is not a committed peer.
+	// Alias returns p's effective alias, or its rendered fingerprint prefix
+	// when that is empty; ok is false when p is not a committed peer.
 	Alias(p peerID) (string, bool)
 	Role(p peerID) pairing.Role
 }

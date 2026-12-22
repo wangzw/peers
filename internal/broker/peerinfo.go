@@ -351,18 +351,15 @@ func reachStateToProto(state ReachState) localpb.PeerReachability {
 	}
 }
 
-// displayPeerAlias is the alias a peer is shown under: its reported alias, or
-// its rendered fingerprint prefix when it reports none.
+// displayPeerAlias returns the alias a peer is shown under: its effective
+// alias, or its rendered fingerprint prefix when that is empty.
 func displayPeerAlias(p pairing.Peer) string {
-	if p.Alias != "" {
-		return p.Alias
-	}
-	return FingerprintPrefix(p.Fingerprint)
+	return p.DisplayAlias()
 }
 
-// peerNameForCommand returns the name command texts use for peer: its alias
-// when no other peer reports that alias, otherwise its 12-digit fingerprint
-// prefix.
+// peerNameForCommand returns the name command texts use for peer: its
+// effective alias when no other peer has that alias, otherwise its 12-digit
+// fingerprint prefix.
 func peerNameForCommand(p pairing.Peer, peers []pairing.Peer) string {
 	name := displayPeerAlias(p)
 	if p.Alias == "" {

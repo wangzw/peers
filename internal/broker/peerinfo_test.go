@@ -1823,3 +1823,16 @@ func TestPeerStatusDetailStopped(t *testing.T) {
 		}
 	})
 }
+
+// TestDisplayPeerAlias checks that a peer renders its effective alias, and its
+// 12-digit fingerprint prefix when that alias is empty.
+func TestDisplayPeerAlias(t *testing.T) {
+	named := pairing.Peer{Fingerprint: fp(26), Alias: "recorded-side"}
+	if got, want := displayPeerAlias(named), "recorded-side"; got != want {
+		t.Errorf("displayPeerAlias(named) = %q, want %q", got, want)
+	}
+	unnamed := pairing.Peer{Fingerprint: fp(27)}
+	if got, want := displayPeerAlias(unnamed), FingerprintPrefix(fp(27)); got != want {
+		t.Errorf("displayPeerAlias(unnamed) = %q, want %q", got, want)
+	}
+}
