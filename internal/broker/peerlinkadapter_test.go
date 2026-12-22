@@ -26,6 +26,7 @@ func TestMapLinkPhase(t *testing.T) {
 		{"established", link.PhaseEstablished, LinkEstablished},
 		{"backoff", link.PhaseBackoff, LinkBackoff},
 		{"rejected", link.PhaseRejected, LinkRejected},
+		{"stopped", link.PhaseStopped, LinkStopped},
 		{"unknown", link.Phase(200), LinkNone},
 	}
 	for _, tt := range tests {
@@ -158,6 +159,17 @@ func TestPeerLinkStatusLinkPath(t *testing.T) {
 			want: PeerLinkStatus{
 				Phase:        LinkBackoff,
 				RelayFailure: RelayFailure{Reason: RelayFailureUserLimit, Relay: "r.example:17444", Limit: "relayed connections", LimitValue: 32},
+			},
+		},
+		{
+			name: "stopped",
+			in: link.LinkState{
+				Phase:        link.PhaseStopped,
+				StoppedSince: time.Date(2026, 1, 1, 0, 5, 0, 0, time.UTC),
+			},
+			want: PeerLinkStatus{
+				Phase:        LinkStopped,
+				StoppedSince: time.Date(2026, 1, 1, 0, 5, 0, 0, time.UTC),
 			},
 		},
 		{

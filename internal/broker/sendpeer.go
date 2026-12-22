@@ -72,7 +72,7 @@ func (d *delivery) sendToPeer(ctx context.Context, r peerSend) (err error) {
 			if everSent {
 				return d.unknownNoReply(alias, r.Budget)
 			}
-			return d.unreachableError(alias, reach, role)
+			return d.unreachableError(alias, r.Peer, reach, role)
 		}
 
 		// The generations are taken before the check so an event landing between
@@ -239,11 +239,19 @@ func (d *delivery) promptRedial(peer peerID, reach Reachability, role pairing.Ro
 	d.deps.Reachability.PromptRedial(peer)
 }
 
+// deliveryLinkState is the optional link state view the delivery reads to tell
+// that a dialer stopped redialing.
+type deliveryLinkState interface {
+	State(peer peerID) link.LinkState
+}
+
 // unreachableError is the not-sent result for a send to an unreachable peer.
-func (d *delivery) unreachableError(alias string, reach Reachability, role pairing.Role) *Error {
+func (d *delivery) unreachableError(alias string, peer peerID, reach Reachability, role pairing.Role) *Error {
 	message := fmt.Sprintf("Broker %s has been unreachable since %s; latest reason: %s",
 		alias, reach.Since.UTC().Format(time.RFC3339), reach.Reason)
-	if !reach.Refused {
+	if role == pairing.RoleDialer && d.dialerStopped(peer) {
+		message += stoppedSendSuffix(d.commandPeerName(peer, alias))
+	} else if !reach.Refused {
 		switch role {
 		case pairing.RoleDialer:
 			message += "; this Broker keeps trying to reconnect"
@@ -252,6 +260,31 @@ func (d *delivery) unreachableError(alias string, reach Reachability, role pairi
 		}
 	}
 	return notSent(localpb.ErrorCode_ERROR_CODE_PEER_UNREACHABLE, "%s", message)
+}
+
+// dialerStopped reports whether peer's link record is in the stopped state.
+func (d *delivery) dialerStopped(peer peerID) bool {
+	states, ok := d.deps.Link.(deliveryLinkState)
+	if !ok {
+		return false
+	}
+	return states.State(peer).Phase == link.PhaseStopped
+}
+
+// commandPeerName returns the name a command text uses for peer: its alias when
+// no other peer reports that alias, otherwise its 12-digit fingerprint prefix.
+func (d *delivery) commandPeerName(peer peerID, alias string) string {
+	lister, ok := d.deps.Peers.(interface{ Peers() []pairing.Peer })
+	if !ok {
+		return alias
+	}
+	peers := lister.Peers()
+	for _, p := range peers {
+		if p.Fingerprint == peer {
+			return peerNameForCommand(p, peers)
+		}
+	}
+	return alias
 }
 
 // budgetNotWritten is the not-sent result for a budget that ended before the

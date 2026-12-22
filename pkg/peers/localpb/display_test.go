@@ -170,6 +170,7 @@ func TestLinkStateNames(t *testing.T) {
 		{LinkState_LINK_STATE_ESTABLISHED, "established"},
 		{LinkState_LINK_STATE_BACKOFF, "backoff"},
 		{LinkState_LINK_STATE_REJECTED, "rejected"},
+		{LinkState_LINK_STATE_STOPPED, "stopped"},
 		{LinkState_LINK_STATE_UNSPECIFIED, ""},
 		{LinkState(99), ""},
 	}

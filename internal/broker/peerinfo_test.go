@@ -643,6 +643,7 @@ func TestLinkStateToProtoTable(t *testing.T) {
 		{LinkEstablished, localpb.LinkState_LINK_STATE_ESTABLISHED},
 		{LinkBackoff, localpb.LinkState_LINK_STATE_BACKOFF},
 		{LinkRejected, localpb.LinkState_LINK_STATE_REJECTED},
+		{LinkStopped, localpb.LinkState_LINK_STATE_STOPPED},
 	}
 	for _, tt := range tests {
 		if got := linkStateToProto(tt.phase); got != tt.want {
@@ -1720,4 +1721,82 @@ func TestListBrokersNotHeldJoinsAddressListRefusal(t *testing.T) {
 	if got := resp.GetBrokers()[0].GetStatusDetail(); got != want {
 		t.Errorf("status_detail = %q, want %q", got, want)
 	}
+}
+
+// TestPeerStatusDetailStopped checks the stopped-redialing status detail in
+// ListBrokers: the duration is the current link.redial_for value, the peer name
+// is its alias when unique and otherwise its 12-digit fingerprint prefix, and a
+// reachability reason comes first.
+func TestPeerStatusDetailStopped(t *testing.T) {
+	const stopped = "this Broker stopped redialing after link.redial_for (7m0s) without a link; it reconnects when the peer connects, or run peers broker connect "
+	p := &fakePairing{peers: []pairing.Peer{
+		{Fingerprint: fp(21), Alias: "hostB", Role: pairing.RoleDialer},
+		{Fingerprint: fp(22), Alias: "hostC", Role: pairing.RoleDialer},
+	}}
+	l := &fakePeerLinks{status: map[pairing.Fingerprint]PeerLinkStatus{
+		fp(21): {Phase: LinkStopped},
+		fp(22): {Phase: LinkStopped},
+	}}
+	reach := newFakeReachabilityOps()
+	reach.records[fp(21)] = Reachability{State: ReachUnreachable, Reason: "none of its addresses could be reached"}
+	tb := newTestBroker(t, withPeers(p, l), func(d *Deps) { d.Reachability = reach })
+	tb.cfg.setValue("link.redial_for", config.Value{Kind: config.KindDuration, Duration: 7 * time.Minute})
+
+	resp, err := tb.b.ListBrokers(context.Background(), &localpb.ListBrokersRequest{})
+	if err != nil {
+		t.Fatalf("ListBrokers: %v", err)
+	}
+	byAlias := brokerInfosByAlias(t, resp.GetBrokers())
+	if got := byAlias["hostB"].GetLinkState(); got != localpb.LinkState_LINK_STATE_STOPPED {
+		t.Fatalf("hostB link_state = %v, want STOPPED", got)
+	}
+	if want := "none of its addresses could be reached; " + stopped + "hostB"; byAlias["hostB"].GetStatusDetail() != want {
+		t.Fatalf("hostB status_detail = %q, want %q", byAlias["hostB"].GetStatusDetail(), want)
+	}
+	if want := stopped + "hostC"; byAlias["hostC"].GetStatusDetail() != want {
+		t.Fatalf("hostC status_detail = %q, want %q", byAlias["hostC"].GetStatusDetail(), want)
+	}
+
+	t.Run("duplicate alias uses fingerprint prefix", func(t *testing.T) {
+		p := &fakePairing{peers: []pairing.Peer{
+			{Fingerprint: fp(23), Alias: "hostD", Role: pairing.RoleDialer},
+			{Fingerprint: fp(24), Alias: "hostD", Role: pairing.RoleDialer},
+		}}
+		l := &fakePeerLinks{status: map[pairing.Fingerprint]PeerLinkStatus{
+			fp(23): {Phase: LinkStopped},
+		}}
+		tb := newTestBroker(t, withPeers(p, l))
+		tb.cfg.setValue("link.redial_for", config.Value{Kind: config.KindDuration, Duration: 7 * time.Minute})
+		resp, err := tb.b.ListBrokers(context.Background(), &localpb.ListBrokersRequest{})
+		if err != nil {
+			t.Fatalf("ListBrokers: %v", err)
+		}
+		var detail string
+		for _, info := range resp.GetBrokers() {
+			if bytes.Equal(info.GetFingerprint(), fingerprintBytes(23)) {
+				detail = info.GetStatusDetail()
+			}
+		}
+		if want := stopped + FingerprintPrefix(fp(23)); detail != want {
+			t.Fatalf("status_detail = %q, want %q", detail, want)
+		}
+	})
+
+	t.Run("default duration", func(t *testing.T) {
+		p := &fakePairing{peers: []pairing.Peer{
+			{Fingerprint: fp(25), Alias: "hostE", Role: pairing.RoleDialer},
+		}}
+		l := &fakePeerLinks{status: map[pairing.Fingerprint]PeerLinkStatus{
+			fp(25): {Phase: LinkStopped},
+		}}
+		tb := newTestBroker(t, withPeers(p, l))
+		resp, err := tb.b.ListBrokers(context.Background(), &localpb.ListBrokersRequest{})
+		if err != nil {
+			t.Fatalf("ListBrokers: %v", err)
+		}
+		want := "this Broker stopped redialing after link.redial_for (10m0s) without a link; it reconnects when the peer connects, or run peers broker connect hostE"
+		if got := resp.GetBrokers()[0].GetStatusDetail(); got != want {
+			t.Fatalf("status_detail = %q, want %q", got, want)
+		}
+	})
 }

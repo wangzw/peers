@@ -39,7 +39,7 @@ func connectLinkOutcome(st PeerLinkStatus) localpb.ConnectLinkOutcome {
 	switch {
 	case st.Phase == LinkEstablished:
 		return localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_ESTABLISHED
-	case st.Phase == LinkRejected || st.Phase == LinkNone:
+	case st.Phase == LinkRejected || st.Phase == LinkStopped || st.Phase == LinkNone:
 		return localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_FAILED
 	case st.Failure == FailureRoleMismatch || st.Failure == FailureVersionIncompatible:
 		return localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_FAILED
@@ -164,7 +164,19 @@ func (b *Broker) Connect(ctx context.Context, req *localpb.ConnectRequest) (*loc
 		if b.deps.Reachability != nil {
 			rec, reachOK = b.deps.Reachability.Reachability(peer.Fingerprint)
 		}
-		statusDetail = peerStatusDetailWithReachability(st, b.peerAddressListRefused(peer.Fingerprint), rec, reachOK, b.deps.Clock.Now())
+		peers := b.deps.Pairing.Peers()
+		named := peer
+		for _, p := range peers {
+			if p.Fingerprint == peer.Fingerprint {
+				named = p
+				break
+			}
+		}
+		stopped := stoppedDetail{
+			broker:    peerNameForCommand(named, peers),
+			redialFor: configSettings{cfg: b.deps.Config, log: b.deps.Logger}.RedialFor(),
+		}
+		statusDetail = peerStatusDetailWithReachability(st, b.peerAddressListRefused(peer.Fingerprint), rec, reachOK, b.deps.Clock.Now(), stopped)
 	}
 
 	return &localpb.ConnectResponse{

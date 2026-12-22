@@ -225,6 +225,11 @@ func TestConnectReportsFailedLink(t *testing.T) {
 			wantDetail: "the peer no longer recognizes this Broker as its peer (it was unpaired on that side); redialing has stopped; pair again to reconnect",
 		},
 		{
+			name:       "stopped",
+			status:     backoff(PeerLinkStatus{Phase: LinkStopped, Failure: FailureUnreachable}),
+			wantDetail: "this Broker stopped redialing after link.redial_for (10m0s) without a link; it reconnects when the peer connects, or run peers broker connect hostA",
+		},
+		{
 			name:       "role mismatch",
 			status:     backoff(PeerLinkStatus{Phase: LinkBackoff, Failure: FailureRoleMismatch}),
 			wantDetail: "both Brokers consider themselves the dialer for this pair; pair again to fix the roles",
@@ -273,6 +278,14 @@ func TestConnectReportsFailedLink(t *testing.T) {
 				t.Fatalf("timers created = %d, want the failed link to end the wait at once (%d)", got, before)
 			}
 		})
+	}
+}
+
+// TestConnectLinkOutcomeOnStopped checks that connectLinkOutcome reports a
+// stopped dialer as failed, so the pairing form of Connect ends its wait.
+func TestConnectLinkOutcomeOnStopped(t *testing.T) {
+	if got := connectLinkOutcome(PeerLinkStatus{Phase: LinkStopped}); got != localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_FAILED {
+		t.Fatalf("connectLinkOutcome(LinkStopped) = %v, want FAILED", got)
 	}
 }
 

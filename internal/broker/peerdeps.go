@@ -66,6 +66,9 @@ const (
 	LinkBackoff
 	// LinkRejected reports that the link was rejected and redialing has stopped.
 	LinkRejected
+	// LinkStopped reports that this side is the dialer and stopped redialing
+	// after its redial window ended without a link.
+	LinkStopped
 )
 
 // LinkFailure mirrors the link failures the status detail explains.
@@ -152,6 +155,9 @@ type PeerLinkStatus struct {
 	Via string
 	// RelayFailure is the outcome of the peer's latest attempt through a relay.
 	RelayFailure RelayFailure
+	// StoppedSince is when the record entered the stopped state; set only in
+	// LinkStopped.
+	StoppedSince time.Time
 }
 
 // PeerFailureReport is one report about a peer's failed link attempt, in the

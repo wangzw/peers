@@ -618,6 +618,16 @@ func TestReachabilityPromptRedial(t *testing.T) {
 			t.Fatalf("kicks = %v, want none for a refused record", got)
 		}
 	})
+
+	t.Run("stopped record never", func(t *testing.T) {
+		peer := reachabilityTestPeer(pairing.RoleDialer)
+		tr, _, link, _, _ := newReachabilityRig(t, peer)
+		link.SetStatus(peer.Fingerprint, PeerLinkStatus{Phase: LinkStopped})
+		tr.PromptRedial(peer.Fingerprint)
+		if got := link.Kicks(); len(got) != 0 {
+			t.Fatalf("kicks = %v, want none for a stopped record", got)
+		}
+	})
 }
 
 // removalCall is one call of the tracker's removal callback.
@@ -1191,7 +1201,7 @@ func TestReachabilityNotHeldReasonAndSendText(t *testing.T) {
 	})
 
 	cardRec, _ := tr.Reachability(cardPeer.Fingerprint)
-	cardErr := (&delivery{}).unreachableError("hostB", cardRec, pairing.RoleDialer)
+	cardErr := (&delivery{}).unreachableError("hostB", cardPeer.Fingerprint, cardRec, pairing.RoleDialer)
 	wantCard := "Not sent: Broker hostB has been unreachable since " +
 		since.UTC().Format(time.RFC3339) + "; latest reason: " + cardWant
 	if cardErr.Message != wantCard {
@@ -1202,7 +1212,7 @@ func TestReachabilityNotHeldReasonAndSendText(t *testing.T) {
 	}
 
 	pairedRec, _ := tr.Reachability(pairedPeer.Fingerprint)
-	pairedErr := (&delivery{}).unreachableError("hostC", pairedRec, pairing.RoleDialer)
+	pairedErr := (&delivery{}).unreachableError("hostC", pairedPeer.Fingerprint, pairedRec, pairing.RoleDialer)
 	wantPaired := "Not sent: Broker hostC has been unreachable since " +
 		since.UTC().Format(time.RFC3339) + "; latest reason: " + reachNotAPeerText
 	if pairedErr.Message != wantPaired {

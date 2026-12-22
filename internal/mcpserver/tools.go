@@ -130,7 +130,7 @@ type BrokerOut struct {
 	Ephemeral bool   `json:"ephemeral"`
 	Status    string `json:"status"`               // connected, connectable, not_directly_reachable
 	LocalRole string `json:"role,omitempty"`       // peers only: dialer or acceptor (this Broker's role)
-	LinkState string `json:"link_state,omitempty"` // dialing, waiting, handshaking, established, backoff, rejected
+	LinkState string `json:"link_state,omitempty"` // dialing, waiting, handshaking, established, backoff, rejected, stopped
 	// LinkPath is direct or relayed, set only for an established peer link.
 	LinkPath string `json:"link_path,omitempty"`
 	// RelayAddress is the relay's host:port, set only when LinkPath is relayed.

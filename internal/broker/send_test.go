@@ -3923,3 +3923,111 @@ func TestSendFileDirectCopyAcceptsReceiverSourceChanged(t *testing.T) {
 		}
 	})
 }
+
+// statefulSendLink adds a link state to a deliveryLink for the stopped-dialer
+// suffix test.
+type statefulSendLink struct {
+	deliveryLink
+	state link.LinkState
+}
+
+func (l statefulSendLink) State(peerID) link.LinkState { return l.state }
+
+// peerListTable is a peer table whose Peers returns a scripted peer list.
+type peerListTable struct {
+	peerTable
+	peers []pairing.Peer
+}
+
+func (t peerListTable) Peers() []pairing.Peer { return t.peers }
+
+// TestReachSendStoppedDialerSuffix checks that a send to a stopped dialer says
+// so and names peers broker connect whatever the latest reason, with the shared
+// broker name rendering, while an in-window dialer keeps the reconnecting
+// suffix only when the reason is not a refusal.
+func TestReachSendStoppedDialerSuffix(t *testing.T) {
+	const (
+		unreachable         = "none of its addresses could be reached"
+		notAPeer            = "the peer no longer recognizes this Broker as its peer (it was unpaired on that side); redialing has stopped; pair again to reconnect"
+		roleMismatch        = "both Brokers consider themselves the dialer for this pair; pair again to fix the roles"
+		versionIncompatible = "link protocol version incompatible with this peer; upgrade the older Broker"
+	)
+	stoppedSuffix := "; this Broker stopped redialing; run peers broker connect hostB"
+	cases := []struct {
+		name       string
+		phase      link.Phase
+		duplicate  bool
+		reason     string
+		refused    bool
+		wantSuffix string
+	}{
+		{
+			name:       "stopped",
+			phase:      link.PhaseStopped,
+			reason:     unreachable,
+			wantSuffix: stoppedSuffix,
+		},
+		{
+			name:       "in window",
+			phase:      link.PhaseBackoff,
+			reason:     unreachable,
+			wantSuffix: "; this Broker keeps trying to reconnect",
+		},
+		{
+			name:      "stopped with duplicate alias",
+			phase:     link.PhaseStopped,
+			reason:    unreachable,
+			duplicate: true,
+		},
+		{
+			name:       "stopped with not a peer refusal",
+			phase:      link.PhaseStopped,
+			reason:     notAPeer,
+			refused:    true,
+			wantSuffix: stoppedSuffix,
+		},
+		{
+			name:       "stopped with role mismatch refusal",
+			phase:      link.PhaseStopped,
+			reason:     roleMismatch,
+			refused:    true,
+			wantSuffix: stoppedSuffix,
+		},
+		{
+			name:       "stopped with version incompatible refusal",
+			phase:      link.PhaseStopped,
+			reason:     versionIncompatible,
+			refused:    true,
+			wantSuffix: stoppedSuffix,
+		},
+		{
+			name:       "in window with version incompatible refusal",
+			phase:      link.PhaseBackoff,
+			reason:     versionIncompatible,
+			refused:    true,
+			wantSuffix: "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newReachSendFixture(t, pairing.RoleDialer, 2*time.Second)
+			f.reach.Set(f.peer, reachSendUnreachable(tc.reason, tc.refused))
+			f.d.deps.Link = statefulSendLink{deliveryLink: f.d.deps.Link, state: link.LinkState{Phase: tc.phase}}
+			wantSuffix := tc.wantSuffix
+			if tc.duplicate {
+				f.d.deps.Peers = peerListTable{peerTable: f.d.deps.Peers, peers: []pairing.Peer{
+					{Fingerprint: f.peer, Alias: "hostB", Role: pairing.RoleDialer},
+					{Fingerprint: fakenetPeer(21), Alias: "hostB", Role: pairing.RoleDialer},
+				}}
+				wantSuffix = "; this Broker stopped redialing; run peers broker connect " + FingerprintPrefix(f.peer)
+			}
+			err := f.send()
+			e := requireReachSendError(t, err)
+			want := "Not sent: Broker hostB has been unreachable since " +
+				reachSendSince().Format(time.RFC3339) + "; latest reason: " + tc.reason + wantSuffix
+			if e.Message != want {
+				t.Fatalf("Message = %q, want %q", e.Message, want)
+			}
+		})
+	}
+}

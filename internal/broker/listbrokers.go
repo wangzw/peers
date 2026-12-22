@@ -15,13 +15,15 @@ func (b *Broker) peerInfos() []*localpb.BrokerInfo {
 	if b.deps.Reachability != nil {
 		reach = b.deps.Reachability
 	}
+	settings := configSettings{cfg: b.deps.Config, log: b.deps.Logger}
 	return peerView{
-		p:       b.deps.Pairing,
-		l:       b.deps.PeerLinks,
-		reach:   reach,
-		catalog: func() BrokerCatalog { return b.deps.Catalog },
-		relays:  b.deps.Relays,
-		clock:   b.deps.Clock,
+		p:         b.deps.Pairing,
+		l:         b.deps.PeerLinks,
+		reach:     reach,
+		catalog:   func() BrokerCatalog { return b.deps.Catalog },
+		relays:    b.deps.Relays,
+		clock:     b.deps.Clock,
+		redialFor: settings.RedialFor,
 	}.infos()
 }
 

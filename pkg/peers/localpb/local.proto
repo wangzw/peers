@@ -510,6 +510,7 @@ enum LinkState {
   LINK_STATE_ESTABLISHED = 4;
   LINK_STATE_BACKOFF = 5;
   LINK_STATE_REJECTED = 6;
+  LINK_STATE_STOPPED = 7;
 }
 
 message ConnectRequest {

@@ -76,6 +76,8 @@ func mapLinkPhase(ph link.Phase) LinkPhase {
 		return LinkBackoff
 	case link.PhaseRejected:
 		return LinkRejected
+	case link.PhaseStopped:
+		return LinkStopped
 	default:
 		return LinkNone
 	}
@@ -135,6 +137,7 @@ func peerLinkStatus(st link.LinkState) PeerLinkStatus {
 		Failure:      mapLinkFailure(st.LastFailure),
 		Via:          st.Via,
 		RelayFailure: mapRelayFailure(st.LastRelayFailure),
+		StoppedSince: st.StoppedSince,
 	}
 	if out.Failure == FailureVersionIncompatible && st.PeerVersion != 0 {
 		out.Detail = fmt.Sprintf("peer speaks link protocol version %d", st.PeerVersion)
