@@ -172,6 +172,9 @@ type PeerLinks interface {
 	PairDial(ctx context.Context, address string, expect []pairing.Fingerprint, run func(pairing.PairConn) error) error
 	// Drop closes the link to fp without removing it from the peer table.
 	Drop(fp pairing.Fingerprint)
+	// Track rebuilds the link record for fp from the role the peer table gives,
+	// dialing at once for a dialer and only recording an acceptor.
+	Track(fp pairing.Fingerprint)
 	// Kick ends fp's backoff early so this Broker redials at once when it is
 	// the dialer; it does nothing for an accept-side record.
 	Kick(fp pairing.Fingerprint)

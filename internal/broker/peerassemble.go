@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/internal/directory"
 	"github.com/wangzw/peers/internal/link"
 	"github.com/wangzw/peers/internal/pairing"
 )
@@ -24,6 +25,7 @@ func (s countingLinkSettings) Audit(e config.Event) { s.audit(e) }
 // after the local socket is ready.
 type peerAssembler struct {
 	openPairing func(t pairing.Transport) (PairingOps, *pairing.Pairing, error)
+	newIdentity func(*pairing.Pairing) (directory.Identity, error)
 	newLink     func(opts link.Options) (*link.Link, error)
 	adapt       func(l *link.Link) (PeerLinks, LinkRunner)
 }
@@ -39,7 +41,8 @@ func newPeerAssembler() *peerAssembler {
 			}
 			return p, p, nil
 		},
-		newLink: link.New,
+		newIdentity: directory.NewIdentity,
+		newLink:     link.New,
 		adapt: func(l *link.Link) (PeerLinks, LinkRunner) {
 			return peerLinkAdapter{l}, l
 		},
@@ -66,6 +69,15 @@ func (a *peerAssembler) Assemble(ctx context.Context, cfg ConfigSource, deps *De
 		return nil, fmt.Errorf("loading identity and peer table: %w", err)
 	}
 
+	newIdentity := a.newIdentity
+	if newIdentity == nil {
+		newIdentity = directory.NewIdentity
+	}
+	cardIdentity, err := newIdentity(concrete)
+	if err != nil {
+		return nil, fmt.Errorf("reading the identity for card export: %w", err)
+	}
+
 	relayDialer := &lateRelayDialer{}
 	settings := link.Settings(link.ConfigSettings())
 	if cfg != nil {
@@ -90,6 +102,7 @@ func (a *peerAssembler) Assemble(ctx context.Context, cfg ConfigSource, deps *De
 
 	deps.Pairing = store
 	deps.PeerLinks = links
+	deps.DirectoryIdentity = cardIdentity
 
 	asm.Pairing = concrete
 	asm.Link = lk
