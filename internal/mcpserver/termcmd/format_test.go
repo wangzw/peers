@@ -2118,14 +2118,14 @@ func TestWriteCardTextWritesOneLine(t *testing.T) {
 }
 
 // TestWritePeerAddLines checks the lines `peers broker add` prints for an added
-// or replaced peer, both roles, each level word, and a dialer without a usable
-// address with and without relay addresses.
+// or replaced peer, both roles, each level word, and a card with no usable
+// address for either role, with and without relay addresses.
 func TestWritePeerAddLines(t *testing.T) {
 	head := "Added hostB (" + cardTestFingerprint + ") as a peer of the user-level Broker; this side is the "
 	replacedHead := "Replaced the peer hostB (" + cardTestFingerprint + ") as a peer of the user-level Broker; this side is the "
 	dialerNext := "On the other side, add this side's card with --role acceptor before this side first dials it; a dial it refuses stops this side's dialing, and adding its card here again or running peers broker connect hostB dials it again.\n"
 	acceptorNext := "On the other side, add this side's card with --role dialer.\n"
-	noRelaysLine := "No address in the card is usable from this side: the card holds none; the link cannot be dialed until a card of that Broker with an address is added.\n"
+	noRelaysLine := "No address in the card is usable from this side: the card holds none; this side cannot dial hostB until it learns an address of hostB, from a card of it added here or when hostB dials this side.\n"
 
 	cases := []struct {
 		name  string
@@ -2158,7 +2158,7 @@ func TestWritePeerAddLines(t *testing.T) {
 		{
 			name:  "replaced acceptor",
 			level: localpb.ServiceLevel_SERVICE_LEVEL_USER,
-			resp:  &localpb.AddPeerResponse{Fingerprint: cardTestFingerprint, Alias: "hostB", Replaced: true, Usable: false},
+			resp:  &localpb.AddPeerResponse{Fingerprint: cardTestFingerprint, Alias: "hostB", Replaced: true, Usable: true},
 			role:  "acceptor",
 			want:  replacedHead + "acceptor.\n" + acceptorNext,
 		},
@@ -2183,11 +2183,24 @@ func TestWritePeerAddLines(t *testing.T) {
 			want:  head + "dialer.\n" + dialerNext + noRelaysLine,
 		},
 		{
-			name:  "acceptor with no address prints no usable-address line",
+			name:  "acceptor with a relay without entry",
+			level: localpb.ServiceLevel_SERVICE_LEVEL_USER,
+			resp: &localpb.AddPeerResponse{
+				Fingerprint:        cardTestFingerprint,
+				Alias:              "hostB",
+				Usable:             false,
+				RelaysWithoutEntry: []string{"relay.example:17443"},
+			},
+			role: "acceptor",
+			want: head + "acceptor.\n" + acceptorNext +
+				"No address in the card is usable from this side: its relay addresses are at relays this side has no relay entry for; add a relay entry for relay.example:17443, or this side cannot dial hostB and the link returns only when hostB dials this side.\n",
+		},
+		{
+			name:  "acceptor with no address",
 			level: localpb.ServiceLevel_SERVICE_LEVEL_USER,
 			resp:  &localpb.AddPeerResponse{Fingerprint: cardTestFingerprint, Alias: "hostB", Usable: false},
 			role:  "acceptor",
-			want:  head + "acceptor.\n" + acceptorNext,
+			want:  head + "acceptor.\n" + acceptorNext + noRelaysLine,
 		},
 	}
 	for _, tc := range cases {

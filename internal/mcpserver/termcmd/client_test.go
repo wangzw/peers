@@ -2801,6 +2801,35 @@ func TestRunPeerAddJSON(t *testing.T) {
 	}
 }
 
+// TestRunPeerAddJSONAcceptorNoUsableAddress checks that RunPeerAdd with --json
+// for an acceptor whose card holds no usable address writes usable false and no
+// text line.
+func TestRunPeerAddJSONAcceptorNoUsableAddress(t *testing.T) {
+	client := &stubLocalClient{
+		level: localpb.ServiceLevel_SERVICE_LEVEL_USER,
+		add: &localpb.AddPeerResponse{
+			Fingerprint: cardTestFingerprint,
+			Alias:       "hostB",
+			Role:        localpb.PeerRole_PEER_ROLE_ACCEPTOR,
+			Usable:      false,
+		},
+	}
+	var got bytes.Buffer
+	if err := RunPeerAdd(t.Context(), stubSelector(t, client), "pcard1.card.sig", "acceptor", &got, true); err != nil {
+		t.Fatalf("RunPeerAdd --json: %v", err)
+	}
+	want := `{"format":1,"fingerprint":"` + cardTestFingerprint + `","alias":"hostB","role":"acceptor","other_role":"dialer","replaced":false,"usable":false}` + "\n"
+	if got.String() != want {
+		t.Errorf("JSON output = %q, want %q", got.String(), want)
+	}
+	if strings.Contains(got.String(), "No address in the card") {
+		t.Errorf("JSON output = %q, want no text line", got.String())
+	}
+	if client.addCalls != 1 {
+		t.Errorf("AddPeer calls = %d, want 1", client.addCalls)
+	}
+}
+
 // TestRunPeerAddInvalidRole checks that a role word other than dialer or
 // acceptor is an error naming it and reaches no Broker.
 func TestRunPeerAddInvalidRole(t *testing.T) {

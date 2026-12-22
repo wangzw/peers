@@ -541,15 +541,36 @@ const (
 	peerAddAcceptorLine = "On the other side, add this side's card with --role dialer."
 	// peerAddNoUsableRelayReason names why no relay address is usable.
 	peerAddNoUsableRelayReason = "its relay addresses are at relays this side has no relay entry for"
-	// peerAddNoUsableNoneLine is the line for a dialer's card that holds no address.
-	peerAddNoUsableNoneLine = "No address in the card is usable from this side: the card holds none; the link cannot be dialed until a card of that Broker with an address is added."
 )
+
+// peerAddNoUsableRelaysLine renders the line for a card whose relay addresses
+// are all at relays this side has no relay entry for, ending for the role this
+// side takes.
+func peerAddNoUsableRelaysLine(role, alias string, relays []string) string {
+	shown := make([]string, len(relays))
+	for i, r := range relays {
+		shown[i] = sanitizeText(r)
+	}
+	prefix := fmt.Sprintf("No address in the card is usable from this side: %s; add a relay entry for %s",
+		peerAddNoUsableRelayReason, strings.Join(shown, ", "))
+	if role == peerRoleAcceptor {
+		return fmt.Sprintf("%s, or this side cannot dial %s and the link returns only when %s dials this side.", prefix, alias, alias)
+	}
+	return prefix + " or the link cannot be dialed."
+}
+
+// peerAddNoUsableNoneLine renders the line for a card that holds no address, in
+// either role.
+func peerAddNoUsableNoneLine(alias string) string {
+	return fmt.Sprintf("No address in the card is usable from this side: the card holds none; this side cannot dial %s until it learns an address of %s, from a card of it added here or when %s dials this side.",
+		alias, alias, alias)
+}
 
 // writePeerAdd writes the lines shown after `peers broker add`: the first line
 // names the peer, this side's role and whether an earlier entry was replaced;
-// the second names the role the other side takes; and for a dialer whose reply
-// reports no usable address, a line stating so and naming the relays of the
-// card's relay addresses without a relay entry, or the card holding none.
+// the second names the role the other side takes; and when the reply reports no
+// usable address, whichever the role, a line stating so and naming the relays
+// of the card's relay addresses without a relay entry, or the card holding none.
 func writePeerAdd(w io.Writer, label brokerLabel, resp *localpb.AddPeerResponse, role, broker string) error {
 	if resp == nil {
 		resp = &localpb.AddPeerResponse{}
@@ -580,17 +601,12 @@ func writePeerAdd(w io.Writer, label brokerLabel, resp *localpb.AddPeerResponse,
 	if _, err := fmt.Fprintln(w, next); err != nil {
 		return err
 	}
-	if role != peerRoleDialer || resp.GetUsable() {
+	if resp.GetUsable() || (role != peerRoleDialer && role != peerRoleAcceptor) {
 		return nil
 	}
-	line := peerAddNoUsableNoneLine
+	line := peerAddNoUsableNoneLine(alias)
 	if relays := resp.GetRelaysWithoutEntry(); len(relays) > 0 {
-		shown := make([]string, len(relays))
-		for i, r := range relays {
-			shown[i] = sanitizeText(r)
-		}
-		line = fmt.Sprintf("No address in the card is usable from this side: %s; add a relay entry for %s or the link cannot be dialed.",
-			peerAddNoUsableRelayReason, strings.Join(shown, ", "))
+		line = peerAddNoUsableRelaysLine(role, alias, relays)
 	}
 	_, err := fmt.Fprintln(w, line)
 	return err
