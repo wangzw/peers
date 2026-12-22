@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+
+	"github.com/wangzw/peers/internal/progname"
 )
 
 type mcpRunner func(name string, args ...string) ([]byte, error)
@@ -65,9 +67,15 @@ func removeClaudeMCPRegistration(run func(name string, args ...string) ([]byte, 
 
 // mcpCommandNames reports whether command names path once both sides are
 // resolved: a registration may name the file through a symbolic-linked prefix,
-// and path may itself be a link to the file. A command that does not resolve
-// names no file and so matches nothing.
+// and path may itself be a link to the file. A command whose base name is a
+// program-name link never matches, whether or not the link resolves to path:
+// the link runs another program, selected by argv[0]. A command that does not
+// resolve names no file and so matches nothing.
 func mcpCommandNames(command, path string) bool {
+	switch filepath.Base(command) {
+	case progname.Broker, progname.Relay:
+		return false
+	}
 	if command == path {
 		return true
 	}

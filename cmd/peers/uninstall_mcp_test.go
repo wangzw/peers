@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/wangzw/peers/internal/progname"
 )
 
 type mcpFakeRun struct {
@@ -71,23 +73,48 @@ func TestRemoveMCPRegistrationLeavesAnotherCommand(t *testing.T) {
 	}
 }
 
+// programNameLinkLayout writes a client binary and a relative program-name
+// link beside it under a fresh temporary directory and returns their paths.
+func programNameLinkLayout(t *testing.T, name string) (binary, link string) {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary = filepath.Join(dir, progname.Client)
+	if err := os.WriteFile(binary, []byte("binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link = filepath.Join(dir, name)
+	if err := os.Symlink(progname.Client, link); err != nil {
+		t.Fatal(err)
+	}
+	return binary, link
+}
+
 // TestRemoveMCPRegistrationLeavesAProgramNameLink checks that a registration
 // naming a program-name link path is not the client binary and stays.
 func TestRemoveMCPRegistrationLeavesAProgramNameLink(t *testing.T) {
-	fake := &mcpFakeRun{output: map[string]string{
-		"claude mcp get peer": "peer:\n  Command: /usr/local/bin/peers-broker\n",
-	}}
-	outcome, err := removeMCPRegistration(fake.run, "", []string{"/usr/local/bin/peers"})
-	if err != nil {
-		t.Fatalf("removeMCPRegistration: %v", err)
-	}
-	if !strings.Contains(outcome, "/usr/local/bin/peers-broker") || !strings.Contains(outcome, "left unchanged") {
-		t.Errorf("outcome = %q, want the link named and left unchanged", outcome)
-	}
-	for _, call := range fake.calls {
-		if strings.Contains(call, "mcp remove") {
-			t.Errorf("removed a registration that names a program-name link: %q", call)
-		}
+	for _, name := range []string{progname.Broker, progname.Relay} {
+		t.Run(name, func(t *testing.T) {
+			useEmptyOpencodeHome(t)
+			binary, link := programNameLinkLayout(t, name)
+			fake := &mcpFakeRun{output: map[string]string{
+				"claude mcp get peer": "peer:\n  Command: " + link + "\n",
+			}}
+			outcome, err := removeMCPRegistration(fake.run, "", []string{binary})
+			if err != nil {
+				t.Fatalf("removeMCPRegistration: %v", err)
+			}
+			if !strings.Contains(outcome, link) || !strings.Contains(outcome, "left unchanged") {
+				t.Errorf("outcome = %q, want the link named and left unchanged", outcome)
+			}
+			for _, call := range fake.calls {
+				if strings.Contains(call, "mcp remove") {
+					t.Errorf("removed a registration that names a program-name link: %q", call)
+				}
+			}
+		})
 	}
 }
 

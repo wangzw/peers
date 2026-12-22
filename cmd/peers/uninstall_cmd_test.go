@@ -2120,21 +2120,27 @@ func TestUninstallSudoUsesTheClientBinary(t *testing.T) {
 // TestMCPPeerCommandMatchesTheClientBinary checks that a registration naming a
 // program-name link path is not this binary's, while the client binary is.
 func TestMCPPeerCommandMatchesTheClientBinary(t *testing.T) {
+	binary, link := programNameLinkLayout(t, progname.Broker)
 	withUninstallSeams(t, uninstallSeams{
 		mcpLookup: func(string) mcpRegistration {
-			return mcpRegistration{command: "/usr/local/bin/peers"}
+			return mcpRegistration{command: binary}
 		},
+		evalSymlinks: filepath.EvalSymlinks,
 	})
-	if !mcpPeerCommand("", "/usr/local/bin/peers") {
+	if !mcpPeerCommand("", binary) {
 		t.Error("mcpPeerCommand did not match the client binary")
 	}
 	withUninstallSeams(t, uninstallSeams{
 		mcpLookup: func(string) mcpRegistration {
-			return mcpRegistration{command: "/usr/local/bin/peers-broker"}
+			return mcpRegistration{command: link}
 		},
+		evalSymlinks: filepath.EvalSymlinks,
 	})
-	if mcpPeerCommand("", "/usr/local/bin/peers") {
+	if mcpPeerCommand("", binary) {
 		t.Error("mcpPeerCommand matched a registration naming a program-name link")
+	}
+	if mcpCommandNames(link, binary) {
+		t.Error("mcpCommandNames matched a registration naming a program-name link")
 	}
 }
 
