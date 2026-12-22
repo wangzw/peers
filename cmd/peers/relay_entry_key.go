@@ -148,3 +148,9 @@ func checkRelayKey(key, label string) (string, error) {
 func relayKeyTextError(label string) error {
 	return fmt.Errorf("%s does not hold a relay API key: a relay API key starts with prk_ and has 56 characters", label)
 }
+
+// keyFileForDirError is the refusal of --key-file with --dir: a persistence
+// directory stores no relay API key, so the entry must name a variable.
+func keyFileForDirError() error {
+	return fmt.Errorf("%w; give the key through --key-env <variable> instead of --key-file", config.ErrStoredRelayKey)
+}

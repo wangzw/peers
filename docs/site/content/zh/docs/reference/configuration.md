@@ -69,7 +69,7 @@ Broker 监视 `relays.yaml` 的方式与监视配置文件相同。手工修改�
 
 配置文件里遗留的 `relays` 段会被忽略：Broker 既不读取也不校验它，所以它不会导致启动失败，而且原样留在文件里。运行日志会给出一条点出 `relays.yaml` 的警告，`peers-broker status` 会打印一行 `ignored:`，写出配置文件与中继条目文件。中继条目命令从不读取这个段。要手工迁移条目，就在配置文件旁创建 `relays.yaml`，沿用该文件的属主、属组与权限，把 `relays` 段原样搬进去，再从配置文件里删掉这个段。运行中的系统级或用户级 Broker 会采纳这两处改动，嵌入式 Broker 在下次启动时读取。
 
-嵌入式 Broker 只从 `P/relays.yaml` 读取条目；`--relay` 选项会替换条目并以 `api_key_env`（写出 `PEERS_RELAY_API_KEY_<NAME>`）写到那里，仅当条目与文件现有的不同时才写。那里的条目如果保存着 `api_key` 就拒绝启动，错误为 `relay entry <name> in <path> stores its relay API key; a persistence directory stores none: replace api_key with api_key_env naming the variable that holds the key, for example with peers relay change <name> --dir <P> --key-env <variable>`。`P/config.yaml` 里的 `relays` 段同样会被忽略并给出警告。
+嵌入式 Broker 只从 `P/relays.yaml` 读取条目；`--relay` 选项会替换条目并以 `api_key_env`（写出 `PEERS_RELAY_API_KEY_<NAME>`）写到那里，仅当条目与文件现有的不同时才写。那里的条目如果保存着 `api_key` 就拒绝启动，错误为 `relay entry <name> in <path> stores its relay API key; a persistence directory stores none: replace api_key with api_key_env naming the variable that holds the key, for example with peers relay change <name> --dir <P> --key-env <variable>`。`P/config.yaml` 里的 `relays` 段同样会被忽略并给出警告。在两次会话之间，`peers relay add`、`change`、`remove` 与 `list` 带 `--dir P` 时在目录锁下编辑和读取 `P/relays.yaml`；用 `--dir` 修改的条目写出 `api_key_env`，从不写出 `api_key`。
 
 ## 配置键
 

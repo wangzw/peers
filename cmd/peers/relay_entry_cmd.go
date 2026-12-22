@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -34,10 +35,21 @@ type relayTarget struct {
 	mode        config.Mode
 	files       config.RelayFiles
 	noBrokerErr error
+	// dir is the persistence directory a --dir command acts on; empty for the
+	// account-based path.
+	dir string
 }
 
 // relaysPath returns the path every output line names.
 func (t relayTarget) relaysPath() string { return t.files.RelaysFile }
+
+// brokerPhrase is the phrase naming the Broker whose file is edited.
+func (t relayTarget) brokerPhrase() string {
+	if t.dir != "" {
+		return "Broker of persistence directory " + t.dir
+	}
+	return t.level + "-level Broker"
+}
 
 func (a *app) newConfigRelayCommand() *cobra.Command {
 	cmd := &cobra.Command{
@@ -54,6 +66,7 @@ func (a *app) newConfigRelayCommand() *cobra.Command {
 }
 
 func (a *app) newConfigRelayAddCommand() *cobra.Command {
+	var dir string
 	cmd := &cobra.Command{
 		Use:   "add <name>",
 		Short: "Add a relay entry",
@@ -62,15 +75,25 @@ func (a *app) newConfigRelayAddCommand() *cobra.Command {
 			addressSet := cmd.Flags().Changed("address")
 			keyFileSet := cmd.Flags().Changed("key-file")
 			keyEnvSet := cmd.Flags().Changed("key-env")
-			if !addressSet || (!keyFileSet && !keyEnvSet) {
+			if !addressSet || (dir == "" && !keyFileSet && !keyEnvSet) {
 				return usageErrorf("peers relay add needs --address and one of --key-file and --key-env")
 			}
 			if keyFileSet && keyEnvSet {
 				return usageErrorf("--key-file and --key-env cannot be given together")
 			}
+			if err := checkRelayDirFlag(dir); err != nil {
+				return err
+			}
+			if dir != "" && keyFileSet {
+				return keyFileForDirError()
+			}
 			address, _ := cmd.Flags().GetString("address")
 			keyFile, _ := cmd.Flags().GetString("key-file")
 			keyEnv, _ := cmd.Flags().GetString("key-env")
+			if dir != "" && !keyEnvSet {
+				keyEnv = config.RelayKeyVariable(args[0])
+				keyEnvSet = true
+			}
 			if keyEnvSet {
 				if !config.ValidRelayKeyVariable(keyEnv) {
 					return usageErrorf("--key-env must match [A-Za-z_][A-Za-z0-9_]{0,127} and must not have the form of a relay API key; give the name of the environment variable that holds the key")
@@ -78,7 +101,7 @@ func (a *app) newConfigRelayAddCommand() *cobra.Command {
 			}
 			register, _ := cmd.Flags().GetBool("register")
 			trust, _ := cmd.Flags().GetBool("trust-self-signed")
-			return a.runConfigRelayAdd(cmd.Context(), args[0], address, keyFile, keyFileSet, keyEnv, keyEnvSet, register, trust)
+			return a.runConfigRelayAdd(cmd.Context(), dir, args[0], address, keyFile, keyFileSet, keyEnv, keyEnvSet, register, trust)
 		},
 	}
 	cmd.Flags().String("address", "", "the relay's host or host:port; the port defaults to 443")
@@ -86,10 +109,12 @@ func (a *app) newConfigRelayAddCommand() *cobra.Command {
 	cmd.Flags().String("key-env", "", "the name of the environment variable that holds the relay API key")
 	cmd.Flags().Bool("register", true, "advertise the relay")
 	cmd.Flags().Bool("trust-self-signed", false, "accept the relay's self-signed certificate")
+	addDirFlag(cmd, &dir)
 	return cmd
 }
 
 func (a *app) newConfigRelayChangeCommand() *cobra.Command {
+	var dir string
 	cmd := &cobra.Command{
 		Use:               "change <name>",
 		Short:             "Change a relay entry",
@@ -104,6 +129,12 @@ func (a *app) newConfigRelayChangeCommand() *cobra.Command {
 			if keyFileSet && keyEnvSet {
 				return usageErrorf("--key-file and --key-env cannot be given together")
 			}
+			if err := checkRelayDirFlag(dir); err != nil {
+				return err
+			}
+			if dir != "" && keyFileSet {
+				return keyFileForDirError()
+			}
 			if keyEnvSet {
 				if !config.ValidRelayKeyVariable(keyEnv) {
 					return usageErrorf("--key-env must match [A-Za-z_][A-Za-z0-9_]{0,127} and must not have the form of a relay API key; give the name of the environment variable that holds the key")
@@ -111,7 +142,7 @@ func (a *app) newConfigRelayChangeCommand() *cobra.Command {
 			}
 			register, _ := cmd.Flags().GetBool("register")
 			trust, _ := cmd.Flags().GetBool("trust-self-signed")
-			return a.runConfigRelayChange(cmd.Context(), args[0],
+			return a.runConfigRelayChange(cmd.Context(), dir, args[0],
 				address, cmd.Flags().Changed("address"),
 				keyFile, keyFileSet,
 				keyEnv, keyEnvSet,
@@ -124,33 +155,82 @@ func (a *app) newConfigRelayChangeCommand() *cobra.Command {
 	cmd.Flags().String("key-env", "", "the name of the environment variable that holds the new relay API key")
 	cmd.Flags().Bool("register", false, "advertise the relay")
 	cmd.Flags().Bool("trust-self-signed", false, "accept the relay's self-signed certificate")
+	addDirFlag(cmd, &dir)
 	return cmd
 }
 
 func (a *app) newConfigRelayRemoveCommand() *cobra.Command {
-	return &cobra.Command{
+	var dir string
+	cmd := &cobra.Command{
 		Use:               "remove <name>",
 		Short:             "Remove a relay entry",
 		Args:              cobra.ExactArgs(1),
 		ValidArgsFunction: a.completeRelayEntry,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return a.runConfigRelayRemove(cmd.Context(), args[0])
+			if err := checkRelayDirFlag(dir); err != nil {
+				return err
+			}
+			return a.runConfigRelayRemove(cmd.Context(), dir, args[0])
 		},
 	}
+	addDirFlag(cmd, &dir)
+	return cmd
 }
 
 func (a *app) newConfigRelayListCommand() *cobra.Command {
 	var asJSON bool
+	var dir string
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List the relay entries and their state",
 		Args:  noPositionalArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return a.runConfigRelayList(cmd.Context(), asJSON)
+			if err := checkRelayDirFlag(dir); err != nil {
+				return err
+			}
+			return a.runConfigRelayList(cmd.Context(), dir, asJSON)
 		},
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, jsonFlagHelp)
+	addDirFlag(cmd, &dir)
 	return cmd
+}
+
+// checkRelayDirFlag refuses a relative --dir as a usage error before a relay
+// entry command opens or changes anything.
+func checkRelayDirFlag(dir string) error {
+	if dir != "" && !filepath.IsAbs(dir) {
+		return usageErrorf("--dir: must be an absolute path")
+	}
+	return nil
+}
+
+// holdRelayDir holds the persistence directory a --dir relay entry command
+// acts on, and returns the function releasing it. Without --dir it does
+// nothing.
+func (a *app) holdRelayDir(ctx context.Context, dir string) (func(), error) {
+	if dir == "" {
+		return func() {}, nil
+	}
+	_, done, err := a.selector(ctx, dir)
+	if err != nil {
+		return nil, err
+	}
+	return done, nil
+}
+
+// relayTargetFor resolves the target of a relay entry command: the persistence
+// directory when dir is given, with no Broker status read, and otherwise the
+// account-based target.
+func (a *app) relayTargetFor(ctx context.Context, dir string, requireLevel bool) (relayTarget, error) {
+	if dir == "" {
+		return a.relayTarget(ctx, requireLevel)
+	}
+	return relayTarget{
+		dir:   dir,
+		level: "embedded",
+		files: config.RelayFilesForDir(dir),
+	}, nil
 }
 
 // relayTarget resolves the Broker and the configuration file. requireLevel makes
@@ -235,12 +315,26 @@ func (a *app) relayModeWithoutBroker() (config.Mode, error) {
 	return config.ModeUser, nil
 }
 
-func (a *app) runConfigRelayAdd(ctx context.Context, name, address, keyFile string, keyFileSet bool, keyEnv string, keyEnvSet, register, trust bool) error {
-	target, err := a.relayTarget(ctx, true)
+func (a *app) runConfigRelayAdd(ctx context.Context, dir, name, address, keyFile string, keyFileSet bool, keyEnv string, keyEnvSet, register, trust bool) error {
+	done, err := a.holdRelayDir(ctx, dir)
+	if err != nil {
+		return err
+	}
+	defer done()
+	target, err := a.relayTargetFor(ctx, dir, true)
 	if err != nil {
 		return err
 	}
 	toAdd := config.RelayEntry{Name: name, Address: address, Register: register, TrustSelfSigned: trust}
+	if dir != "" {
+		if keyFileSet {
+			return keyFileForDirError()
+		}
+		if !keyEnvSet {
+			keyEnv = config.RelayKeyVariable(name)
+			keyEnvSet = true
+		}
+	}
 	if keyEnvSet {
 		toAdd.APIKeyEnv = keyEnv
 	} else {
@@ -273,10 +367,18 @@ func (a *app) runConfigRelayAdd(ctx context.Context, name, address, keyFile stri
 	return a.finishRelayChange(ctx, target, digest, name, entry.Address, entry.Register, "add")
 }
 
-func (a *app) runConfigRelayChange(ctx context.Context, name, address string, addressSet bool, keyFile string, keyFileSet bool, keyEnv string, keyEnvSet bool, register bool, registerSet, trust bool, trustSet bool) error {
-	target, err := a.relayTarget(ctx, true)
+func (a *app) runConfigRelayChange(ctx context.Context, dir, name, address string, addressSet bool, keyFile string, keyFileSet bool, keyEnv string, keyEnvSet bool, register bool, registerSet, trust bool, trustSet bool) error {
+	done, err := a.holdRelayDir(ctx, dir)
 	if err != nil {
 		return err
+	}
+	defer done()
+	target, err := a.relayTargetFor(ctx, dir, true)
+	if err != nil {
+		return err
+	}
+	if dir != "" && keyFileSet {
+		return keyFileForDirError()
 	}
 	if !addressSet && !keyFileSet && !keyEnvSet && !registerSet && !trustSet {
 		entries, err := a.deps.relayRead(target.files)
@@ -333,8 +435,13 @@ func (a *app) runConfigRelayChange(ctx context.Context, name, address string, ad
 	return a.finishRelayChange(ctx, target, digest, name, entry.Address, entry.Register, "change")
 }
 
-func (a *app) runConfigRelayRemove(ctx context.Context, name string) error {
-	target, err := a.relayTarget(ctx, true)
+func (a *app) runConfigRelayRemove(ctx context.Context, dir, name string) error {
+	done, err := a.holdRelayDir(ctx, dir)
+	if err != nil {
+		return err
+	}
+	defer done()
+	target, err := a.relayTargetFor(ctx, dir, true)
 	if err != nil {
 		return err
 	}
@@ -462,14 +569,19 @@ func relayLiveDocumentOf(target relayTarget) relayListDocument {
 	return doc
 }
 
-func (a *app) runConfigRelayList(ctx context.Context, asJSON bool) error {
-	target, err := a.relayTarget(ctx, false)
+func (a *app) runConfigRelayList(ctx context.Context, dir string, asJSON bool) error {
+	done, err := a.holdRelayDir(ctx, dir)
+	if err != nil {
+		return err
+	}
+	defer done()
+	target, err := a.relayTargetFor(ctx, dir, false)
 	if err != nil {
 		return err
 	}
 	entries, err := a.deps.relayRead(target.files)
 	if err != nil {
-		if !errors.Is(err, fs.ErrPermission) {
+		if target.dir != "" || !errors.Is(err, fs.ErrPermission) {
 			return err
 		}
 		// The account may use the Broker but may not read relays.yaml: the live
@@ -554,17 +666,21 @@ func (a *app) reportRelayWrite(verb, name, address string, target relayTarget) e
 	var line string
 	switch verb {
 	case "add":
-		line = fmt.Sprintf("Added relay entry %s (%s) to the %s-level Broker's relay entries file %s.", name, relayaddr.Display(address), target.level, target.relaysPath())
+		line = fmt.Sprintf("Added relay entry %s (%s) to the %s's relay entries file %s.", name, relayaddr.Display(address), target.brokerPhrase(), target.relaysPath())
 	case "change":
-		line = fmt.Sprintf("Changed relay entry %s (%s) in the %s-level Broker's relay entries file %s.", name, relayaddr.Display(address), target.level, target.relaysPath())
+		line = fmt.Sprintf("Changed relay entry %s (%s) in the %s's relay entries file %s.", name, relayaddr.Display(address), target.brokerPhrase(), target.relaysPath())
 	default:
-		line = fmt.Sprintf("Removed relay entry %s (%s) from the %s-level Broker's relay entries file %s.", name, relayaddr.Display(address), target.level, target.relaysPath())
+		line = fmt.Sprintf("Removed relay entry %s (%s) from the %s's relay entries file %s.", name, relayaddr.Display(address), target.brokerPhrase(), target.relaysPath())
 	}
 	_, err := fmt.Fprintln(a.stdout, line)
 	return err
 }
 
 func (a *app) finishRelayChange(ctx context.Context, target relayTarget, digest, name, address string, register bool, verb string) error {
+	if target.dir != "" {
+		_, err := fmt.Fprintln(a.stdout, "No Broker runs on this directory; the change applies when an embedded Broker next starts with it.")
+		return err
+	}
 	if !target.running {
 		_, err := fmt.Fprintln(a.stdout, "No Broker is running; the change applies when the Broker starts.")
 		return err
