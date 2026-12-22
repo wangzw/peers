@@ -173,7 +173,8 @@ func (p *Pairing) runInitiator(runCtx, parent context.Context, conn PairConn, ke
 
 	advertised := advertisedFromPB(challenge.GetAdvertisedAddresses())
 	entry := p.dialerEntry(acceptorFP, acceptorPub, challenge.GetResponderAlias(), dialAddr, advertised, challenge.GetEphemeral())
-	committed, replaced, err := p.peers.putCommitted(entry)
+	obsErr := p.prepareObservedWrite()
+	committed, replaced, err := p.peers.putCommittedWith(entry, obsErr)
 	if err != nil {
 		return closeAndFail(conn, err)
 	}
@@ -185,7 +186,7 @@ func (p *Pairing) runInitiator(runCtx, parent context.Context, conn PairConn, ke
 	// names the committed alias from the entry, not a later table lookup: an
 	// Unpair may remove the entry before this line.
 	if entry.refused {
-		auditAddressListRefused(p.settings, p.clock.Now(), acceptorFP, displayAliasFor(acceptorFP, entry.alias))
+		auditAddressListRefused(p.settings, p.clock.Now(), acceptorFP, displayAliasFor(acceptorFP, entry.obs.alias))
 	}
 	return committed.toPeer(), nil
 }
@@ -368,12 +369,14 @@ func (p *Pairing) Accept(conn PairConn) error {
 	peerAlias := displayAliasFor(initiatorFP, initiatorAlias)
 
 	pending := peerEntry{
-		fingerprint: initiatorFP,
-		publicKey:   append([]byte(nil), initiatorPub...),
-		alias:       initiatorAlias,
-		role:        RoleAcceptor,
-		pairedAt:    p.clock.Now(),
-		ephemeral:   confirm.GetEphemeral(),
+		rel: peerRelationship{
+			fingerprint: initiatorFP,
+			publicKey:   append([]byte(nil), initiatorPub...),
+			role:        RoleAcceptor,
+			pairedAt:    p.clock.Now(),
+		},
+		obs:       peerObservation{alias: initiatorAlias},
+		ephemeral: confirm.GetEphemeral(),
 	}
 
 	if err := sendMessage(ctx, conn, kindPairDone, &pairingpb.PairDone{}); err != nil {
@@ -391,7 +394,8 @@ func (p *Pairing) Accept(conn PairConn) error {
 	}
 	conn.Unread(kindHello, payload)
 
-	replaced, err := p.peers.put(pending)
+	obsErr := p.prepareObservedWrite()
+	replaced, err := p.peers.putWith(pending, obsErr)
 	if err != nil {
 		return closeWithError(conn, err)
 	}
@@ -483,27 +487,36 @@ func displayAliasFor(fp Fingerprint, alias string) string {
 	return fingerprintHex(fp)[:renderedPrefixLen]
 }
 
-// dialerEntry builds the committed entry for an initiator, refusing the acceptor's
-// list whole when it is over a cap. ephemeral is the acceptor's declaration.
+// dialerEntry builds the committed entry for an initiator, refusing the
+// acceptor's list whole when it is over a cap. The pairing address and the
+// adopted list are recorded with the relationship; the observed peer list
+// starts as that same list and the last connected address is the dialed one.
+// ephemeral is the acceptor's declaration.
 func (p *Pairing) dialerEntry(fp Fingerprint, pub []byte, alias, dialAddr string, advertised []config.AdvertisedAddr, ephemeral bool) peerEntry {
 	entry := peerEntry{
-		fingerprint:   fp,
-		publicKey:     append([]byte(nil), pub...),
-		alias:         alias,
-		role:          RoleDialer,
-		pairedAt:      p.clock.Now(),
-		lastConnected: dialAddr,
-		ephemeral:     ephemeral,
+		rel: peerRelationship{
+			fingerprint: fp,
+			publicKey:   append([]byte(nil), pub...),
+			role:        RoleDialer,
+			pairedAt:    p.clock.Now(),
+			pairingAddr: dialAddr,
+		},
+		obs: peerObservation{
+			alias:         alias,
+			lastConnected: dialAddr,
+		},
+		ephemeral: ephemeral,
 	}
 	if prior, ok := p.peers.get(fp); ok {
-		entry.card = append([]config.AdvertisedAddr(nil), prior.card...)
+		entry.obs.card = append([]config.AdvertisedAddr(nil), prior.obs.card...)
 	}
 	if overAdvertisedCaps(advertised) {
 		entry.refused = true
 	} else {
-		entry.acceptor = adoptKnown(advertised)
+		recorded := adoptKnown(advertised)
+		entry.rel.recorded = recorded
+		entry.obs.peer = append([]config.AdvertisedAddr(nil), recorded...)
 	}
-	entry.pairingAddr = dialAddr
 	return entry
 }
 

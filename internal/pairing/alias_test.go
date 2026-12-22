@@ -3,6 +3,7 @@ package pairing
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -74,11 +75,8 @@ func TestObserveAliasUsesReportedAliasEvenIfTaken(t *testing.T) {
 	if !ok {
 		t.Fatal("the peer disappeared")
 	}
-	if got.alias != "shared" {
-		t.Fatalf("stored alias = %q, want shared", got.alias)
-	}
-	if got.localAlias != "" {
-		t.Fatalf("a local alias was stored: %q", got.localAlias)
+	if got.obs.alias != "shared" {
+		t.Fatalf("stored alias = %q, want shared", got.obs.alias)
 	}
 	if events := settings.recordedEvents(); len(events) != 0 {
 		t.Fatalf("audit events = %+v, want none", events)
@@ -92,9 +90,9 @@ func TestObserveAliasUsesReportedAliasEvenIfTaken(t *testing.T) {
 	}
 }
 
-// TestObserveAliasPersistenceFailureKeepsOldValue checks that a failed write
-// keeps the old alias and writes no audit event.
-func TestObserveAliasPersistenceFailureKeepsOldValue(t *testing.T) {
+// TestObserveAliasPersistenceFailureKeepsNewValue checks that a failed
+// observations write keeps the new alias in memory and writes no audit event.
+func TestObserveAliasPersistenceFailureKeepsNewValue(t *testing.T) {
 	t.Parallel()
 	table, _, ops := newPeerTestTable(t)
 	fp, pub := peerTestKey(t)
@@ -106,25 +104,26 @@ func TestObserveAliasPersistenceFailureKeepsOldValue(t *testing.T) {
 	p.ObserveAlias(fp, "new-name")
 
 	got, _ := table.get(fp)
-	if got.alias != "old" {
-		t.Fatalf("alias = %q after failed persist, want old", got.alias)
+	if got.obs.alias != "new-name" {
+		t.Fatalf("alias = %q after failed write, want new-name", got.obs.alias)
 	}
 	if events := settings.recordedEvents(); len(events) != 0 {
 		t.Fatalf("audit written despite persistence failure: %+v", events)
 	}
 }
 
-// TestObserveAliasKeepsDormantFields checks that changing a peer's reported
-// alias keeps the local_alias and retired_aliases read from a 0.6.x peers.json
-// as they were, in memory and in the file written back.
-func TestObserveAliasKeepsDormantFields(t *testing.T) {
+// TestObserveAliasWritesOnlyObservations checks that changing a peer's reported
+// alias changes peers-observed.json and leaves peers.json byte for byte
+// unchanged.
+func TestObserveAliasWritesOnlyObservations(t *testing.T) {
 	t.Parallel()
 	table, path, _ := newPeerTestTable(t)
 	fp, pub := peerTestKey(t)
-	entry := peerTestEntry(fp, pub, "hostA", RoleAcceptor)
-	entry.localAlias = "hostB-2"
-	entry.retiredAliases = []string{"old"}
-	mustPut(t, table, entry)
+	mustPut(t, table, peerTestEntry(fp, pub, "hostA", RoleAcceptor))
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read peers.json: %v", err)
+	}
 
 	(&Pairing{peers: table}).ObserveAlias(fp, "renamed")
 
@@ -132,25 +131,26 @@ func TestObserveAliasKeepsDormantFields(t *testing.T) {
 	if !ok {
 		t.Fatal("the peer disappeared")
 	}
-	if got.alias != "renamed" {
-		t.Fatalf("stored alias = %q, want renamed", got.alias)
+	if got.obs.alias != "renamed" {
+		t.Fatalf("stored alias = %q, want renamed", got.obs.alias)
 	}
-	if got.localAlias != "hostB-2" {
-		t.Fatalf("local_alias = %q after a rename, want hostB-2", got.localAlias)
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read peers.json: %v", err)
 	}
-	if !equalStrings(got.retiredAliases, []string{"old"}) {
-		t.Fatalf("retired_aliases = %v after a rename, want [old]", got.retiredAliases)
+	if string(before) != string(after) {
+		t.Fatal("ObserveAlias rewrote peers.json")
 	}
-
-	rec := findPeerRecord(t, readPeerRecords(t, path), fp)
-	if rec.Alias != "renamed" {
-		t.Fatalf("alias on disk = %q, want renamed", rec.Alias)
+	obs, err := os.ReadFile(table.statePath)
+	if err != nil {
+		t.Fatalf("read peers-observed.json: %v", err)
 	}
-	if rec.LocalAlias != "hostB-2" {
-		t.Fatalf("local_alias on disk = %q, want hostB-2", rec.LocalAlias)
+	var file observedFile
+	if err := json.Unmarshal(obs, &file); err != nil {
+		t.Fatalf("parse peers-observed.json: %v", err)
 	}
-	if !equalStrings(rec.RetiredAliases, []string{"old"}) {
-		t.Fatalf("retired_aliases on disk = %v, want [old]", rec.RetiredAliases)
+	if len(file.Peers) != 1 || file.Peers[0].Alias != "renamed" {
+		t.Fatalf("observed peers = %+v, want one with alias renamed", file.Peers)
 	}
 }
 
@@ -167,149 +167,100 @@ func TestObserveBeforeOpenIgnored(t *testing.T) {
 }
 
 // TestREQBrokerPairing058_DormantLocalAliasFields checks that a peers.json
-// written by 0.6.x, with local_alias and retired_aliases and two peers reporting
-// one alias, loads, lists each peer under its own alias, keeps both fields
-// through an unrelated write, and drops them with the entry on unpair.
+// written by an earlier release, with alias, local_alias and retired_aliases,
+// loads its relationship members, ignores the other members, stays unchanged
+// through observations, and is rewritten without them by the next management
+// operation.
 func TestREQBrokerPairing058_DormantLocalAliasFields(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "peers.json")
+	statePath := filepath.Join(t.TempDir(), peersObservedFileName)
 
 	fpA, pubA := peerTestKey(t)
 	fpB, pubB := peerTestKey(t)
 	pairedAt := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
-	file := peersFile{Version: peersFileVersion, Peers: []peerRecord{
-		{
-			Fingerprint: fpA.String(),
-			PublicKey:   base64.StdEncoding.EncodeToString(pubA),
-			Alias:       "hostB",
-			// Every dormant value here was refused by the pre-0.7.0 loader:
-			// an invalid alias, a retired alias equal to another peer's
-			// effective alias, an invalid retired alias, a duplicate, and more
-			// than eight entries. The 0.7.0 loader keeps them as they are.
-			LocalAlias:     "bad alias",
-			RetiredAliases: []string{"hostB", "bad alias", "dup", "dup", "r5", "r6", "r7", "r8", "r9"},
-			Role:           "dialer",
-			PairedAt:       pairedAt.Format(time.RFC3339Nano),
-			Addresses:      &addressesDoc{},
-		},
-		{
-			Fingerprint:    fpB.String(),
-			PublicKey:      base64.StdEncoding.EncodeToString(pubB),
-			Alias:          "hostB",
-			RetiredAliases: []string{"old-b"},
-			Role:           "acceptor",
-			PairedAt:       pairedAt.Format(time.RFC3339Nano),
-		},
-	}}
-	data, err := json.MarshalIndent(file, "", "  ")
-	if err != nil {
-		t.Fatalf("marshal fixture: %v", err)
-	}
-	if err := os.WriteFile(path, data, peersFileMode); err != nil {
+	doc := fmt.Sprintf(`{
+  "version": 1,
+  "peers": [
+    {"fingerprint":%q,"public_key":%q,"alias":"hostB","local_alias":"bad alias","retired_aliases":["hostB","old"],"role":"dialer","paired_at":%q,"addresses":{"acceptor":[],"card":[],"pairing":"192.0.2.10:17443"},"last_connected":"192.0.2.10:17443"},
+    {"fingerprint":%q,"public_key":%q,"alias":"hostB","local_alias":"","retired_aliases":["old-b"],"role":"acceptor","paired_at":%q}
+  ]
+}`, fpA.String(), base64.StdEncoding.EncodeToString(pubA), pairedAt.Format(time.RFC3339Nano),
+		fpB.String(), base64.StdEncoding.EncodeToString(pubB), pairedAt.Format(time.RFC3339Nano))
+	if err := os.WriteFile(path, []byte(doc), peersFileMode); err != nil {
 		t.Fatalf("write fixture: %v", err)
 	}
-
-	table, err := loadPeerTable(path, realFileOps{})
+	before, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatalf("load 0.6.3-shaped peers.json: %v", err)
+		t.Fatalf("read fixture: %v", err)
 	}
-	peers := (&Pairing{peers: table}).Peers()
+
+	table, err := loadPeerTable(path, statePath, realFileOps{})
+	if err != nil {
+		t.Fatalf("load earlier-shaped peers.json: %v", err)
+	}
+	p := &Pairing{peers: table}
+	peers := p.Peers()
 	if len(peers) != 2 {
 		t.Fatalf("peers = %d, want 2", len(peers))
 	}
-	for _, p := range peers {
-		if p.Alias != "hostB" {
-			t.Fatalf("peer %s listed under %q, want hostB", p.Fingerprint, p.Alias)
+	for _, peer := range peers {
+		if peer.Alias != "" {
+			t.Fatalf("peer %s listed under ignored alias %q, want its fingerprint prefix", peer.Fingerprint, peer.Alias)
 		}
 	}
-
-	// An unrelated change to the dialer writes the table again.
-	if err := table.observeConnected(fpA, "192.0.2.10:17443"); err != nil {
-		t.Fatalf("observeConnected: %v", err)
+	if got, ok := p.Alias(fpA); !ok || got != fpA.String()[:renderedPrefixLen] {
+		t.Fatalf("Alias = %q, %v, want the fingerprint prefix", got, ok)
 	}
-	got := readPeerRecords(t, path)
-	recA := findPeerRecord(t, got, fpA)
-	if recA.LocalAlias != "bad alias" {
-		t.Fatalf("local_alias = %q after an unrelated write, want bad alias", recA.LocalAlias)
+	if got := p.Role(fpA); got != RoleDialer {
+		t.Fatalf("Role = %v, want dialer", got)
 	}
-	wantRetiredA := []string{"hostB", "bad alias", "dup", "dup", "r5", "r6", "r7", "r8", "r9"}
-	if !equalStrings(recA.RetiredAliases, wantRetiredA) {
-		t.Fatalf("retired_aliases = %v after an unrelated write, want %v", recA.RetiredAliases, wantRetiredA)
-	}
-	recB := findPeerRecord(t, got, fpB)
-	if !equalStrings(recB.RetiredAliases, []string{"old-b"}) {
-		t.Fatalf("retired_aliases = %v after an unrelated write", recB.RetiredAliases)
+	if got, last := p.Candidates(fpA); len(got) != 1 || got[0] != "192.0.2.10:17443" || last != "" {
+		t.Fatalf("Candidates = %v, %q, want only the pairing address and no last connected", got, last)
 	}
 
-	// Unpair drops the fields with the entry.
+	// An observation writes only the observations file and leaves peers.json
+	// byte for byte unchanged.
+	p.ObserveConnected(fpA, "192.0.2.11:17443")
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read peers.json: %v", err)
+	}
+	if string(before) != string(after) {
+		t.Fatal("an observation changed peers.json")
+	}
+
+	// The next management operation rewrites peers.json without the ignored
+	// members.
 	if _, _, err := table.remove(fpA); err != nil {
 		t.Fatalf("remove: %v", err)
 	}
-	got = readPeerRecords(t, path)
-	if len(got) != 1 {
-		t.Fatalf("peers after unpair = %d, want 1", len(got))
-	}
-	recB = findPeerRecord(t, got, fpB)
-	if !equalStrings(recB.RetiredAliases, []string{"old-b"}) {
-		t.Fatalf("the remaining peer's retired_aliases = %v", recB.RetiredAliases)
-	}
-}
-
-// TestREQBrokerPairing059_RepairingDropsDormantFields checks that re-pairing a
-// peer that replaces its entry drops the dormant fields.
-func TestREQBrokerPairing059_RepairingDropsDormantFields(t *testing.T) {
-	t.Parallel()
-	table, _, _ := newPeerTestTable(t)
-	fp, pub := peerTestKey(t)
-	entry := peerTestEntry(fp, pub, "hostA", RoleDialer)
-	entry.localAlias = "hostA-2"
-	entry.retiredAliases = []string{"old"}
-	mustPut(t, table, entry)
-
-	replacement := peerTestEntry(fp, pub, "hostA", RoleDialer)
-	mustPut(t, table, replacement)
-
-	got, _ := table.get(fp)
-	if got.localAlias != "" || len(got.retiredAliases) != 0 {
-		t.Fatalf("re-pairing kept dormant fields: local_alias=%q retired=%v", got.localAlias, got.retiredAliases)
-	}
-}
-
-func readPeerRecords(t *testing.T, path string) []peerRecord {
-	t.Helper()
+	var file map[string]any
 	data, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatalf("read %s: %v", path, err)
+		t.Fatalf("read peers.json: %v", err)
 	}
-	var file peersFile
 	if err := json.Unmarshal(data, &file); err != nil {
-		t.Fatalf("parse %s: %v", path, err)
+		t.Fatalf("parse peers.json: %v", err)
 	}
-	return file.Peers
-}
-
-func findPeerRecord(t *testing.T, records []peerRecord, fp Fingerprint) peerRecord {
-	t.Helper()
-	for _, r := range records {
-		if r.Fingerprint == fp.String() {
-			return r
+	rawPeers, _ := file["peers"].([]any)
+	if len(rawPeers) != 1 {
+		t.Fatalf("peers after unpair = %d, want 1", len(rawPeers))
+	}
+	rec, _ := rawPeers[0].(map[string]any)
+	for _, key := range []string{"alias", "local_alias", "retired_aliases", "last_connected"} {
+		if _, ok := rec[key]; ok {
+			t.Errorf("rewritten record still holds %q", key)
 		}
 	}
-	t.Fatalf("no record for %s", fp)
-	return peerRecord{}
-}
-
-func equalStrings(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
+	if addrs, ok := rec["addresses"].(map[string]any); ok {
+		for _, key := range []string{"acceptor", "card"} {
+			if _, present := addrs[key]; present {
+				t.Errorf("rewritten addresses still hold %q", key)
+			}
 		}
 	}
-	return true
 }
 
 // TestTruncatePartRuneBoundary covers the rune boundary walk: a cut that would

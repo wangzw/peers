@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "peers": [
+    {
+      "fingerprint": "12633650ef0a4438bd8288f2a04a73856d8bc4baa62bec69403dedc7740146c4",
+      "public_key": "1dyI/4Nu1xyoom84j98i5sz7sVClrAbuUp09k7ptrrk=",
+      "alias": "hostD",
+      "local_alias": "",
+      "role": "dialer",
+      "paired_at": "2026-11-18T12:00:00Z",
+      "addresses": {
+        "acceptor": [
+          {
+            "kind": "direct",
+            "addr": "192.0.2.10:17443"
+          },
+          {
+            "kind": "relay",
+            "addr": "relay://relay.example.com:7443/0123456789abcdefghjkmnpqrstvwxyz"
+          }
+        ],
+        "card": [
+          {
+            "kind": "direct",
+            "addr": "card.example:17443"
+          }
+        ],
+        "pairing": "192.0.2.10:17443"
+      },
+      "last_connected": "192.0.2.10:17443"
+    },
+    {
+      "fingerprint": "f97f2df3dad5dc28afa06ee9f9a41dc0cdb0e8d549355125b6004db94e7eced6",
+      "public_key": "q4V1ahbUHVpvXoQKn6N0AY50CMZDOg9TcVYNW9mmbjE=",
+      "alias": "hostA",
+      "local_alias": "",
+      "role": "acceptor",
+      "paired_at": "2026-11-18T12:00:00Z"
+    },
+    {
+      "fingerprint": "18ec7a9503b65e9ae6c9e0a479226cf6b8a480ee8306f1e510a59dde5f928d5f",
+      "public_key": "2IdOCIQ1yGLHP4LFxWdVB6vhFsbvtoA33CJdJkB8iwE=",
+      "alias": "hostC",
+      "local_alias": "hostC-2",
+      "retired_aliases": [
+        "old-c"
+      ],
+      "role": "acceptor",
+      "paired_at": "2026-11-18T12:00:00Z"
+    }
+  ]
+}

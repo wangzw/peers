@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"math/big"
 	"os"
 	"os/exec"
@@ -20,6 +21,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/wangzw/peers/internal/config"
 )
 
 func identityTestTime() time.Time {
@@ -186,25 +189,44 @@ func TestIdentityKeyFileIsPKCS8PEM(t *testing.T) {
 	}
 }
 
-// TestIdentityRejectsGroupOrOtherAccess checks that loadIdentity rejects
-// identity files readable by group or other.
-func TestIdentityRejectsGroupOrOtherAccess(t *testing.T) {
-	t.Parallel()
-
+// TestIdentityRepairsLooseModes checks that loadIdentity repairs a loose key
+// or certificate mode to 0600 and logs one mode_repaired line per file, instead
+// of refusing it.
+func TestIdentityRepairsLooseModes(t *testing.T) {
 	for _, name := range []string{identityKeyFileName, identityCertFileName} {
-		for _, mode := range []os.FileMode{0o640, 0o604, 0o660, 0o666} {
+		for _, mode := range []os.FileMode{0o644, 0o640, 0o604} {
 			name, mode := name, mode
 			t.Run(name+"/"+mode.String(), func(t *testing.T) {
-				t.Parallel()
-
 				dir := t.TempDir()
 				identityMustLoad(t, dir)
 				path := filepath.Join(dir, name)
 				if err := os.Chmod(path, mode); err != nil {
 					t.Fatalf("chmod %s: %v", path, err)
 				}
-				if _, err := loadIdentity(dir, identityTestTime); !errors.Is(err, ErrIdentity) {
-					t.Fatalf("loadIdentity with %s mode %#o = %v, want ErrIdentity", name, mode, err)
+				var logs bytes.Buffer
+				old := slog.Default()
+				slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+				t.Cleanup(func() { slog.SetDefault(old) })
+
+				if _, err := loadIdentity(dir, identityTestTime); err != nil {
+					t.Fatalf("loadIdentity with %s mode %#o = %v, want nil", name, mode, err)
+				}
+				info, err := os.Stat(path)
+				if err != nil {
+					t.Fatalf("stat %s: %v", path, err)
+				}
+				if got := info.Mode().Perm(); got != 0o600 {
+					t.Fatalf("%s mode after repair = %#o, want 0600", path, got)
+				}
+				lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
+				repaired := 0
+				for _, line := range lines {
+					if strings.Contains(line, config.LogEventModeRepaired) && strings.Contains(line, path) {
+						repaired++
+					}
+				}
+				if repaired != 1 {
+					t.Fatalf("mode_repaired lines for %s = %d, want 1 (logs: %q)", path, repaired, logs.String())
 				}
 			})
 		}
@@ -212,35 +234,76 @@ func TestIdentityRejectsGroupOrOtherAccess(t *testing.T) {
 }
 
 // TestIdentityRejectsSymbolicLink checks that loadIdentity rejects an identity
-// file that is a symbolic link.
+// file that is a symbolic link with ErrIdentity wrapping config.ErrNotOwned,
+// names the path and leaves the link and its target unchanged.
 func TestIdentityRejectsSymbolicLink(t *testing.T) {
 	t.Parallel()
+	for _, name := range []string{identityKeyFileName, identityCertFileName} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			src := t.TempDir()
+			identityMustLoad(t, src)
+			targetBefore := identityReadFile(t, filepath.Join(src, name))
 
-	src := t.TempDir()
-	identityMustLoad(t, src)
+			dir := t.TempDir()
+			other := identityKeyFileName
+			if name == identityKeyFileName {
+				other = identityCertFileName
+			}
+			copyData := identityReadFile(t, filepath.Join(src, other))
+			identityWriteFile(t, dir, other, copyData, 0o600)
+			linkPath := filepath.Join(dir, name)
+			if err := os.Symlink(filepath.Join(src, name), linkPath); err != nil {
+				t.Fatalf("symlink: %v", err)
+			}
 
-	dir := t.TempDir()
-	if err := os.Symlink(filepath.Join(src, identityKeyFileName), filepath.Join(dir, identityKeyFileName)); err != nil {
-		t.Fatalf("symlink: %v", err)
-	}
-	identityWriteFile(t, dir, identityCertFileName, identityReadFile(t, filepath.Join(src, identityCertFileName)), 0o600)
-
-	if _, err := loadIdentity(dir, identityTestTime); !errors.Is(err, ErrIdentity) {
-		t.Fatalf("loadIdentity with a symlinked key = %v, want ErrIdentity", err)
+			_, err := loadIdentity(dir, identityTestTime)
+			if !errors.Is(err, ErrIdentity) {
+				t.Fatalf("loadIdentity with a symlinked %s = %v, want ErrIdentity", name, err)
+			}
+			if !errors.Is(err, config.ErrNotOwned) {
+				t.Fatalf("loadIdentity error = %v, want config.ErrNotOwned", err)
+			}
+			if !strings.Contains(err.Error(), linkPath) {
+				t.Fatalf("loadIdentity error = %v, want it to name %s", err, linkPath)
+			}
+			if info, statErr := os.Lstat(linkPath); statErr != nil || info.Mode()&os.ModeSymlink == 0 {
+				t.Fatalf("symlink after refusal = %v, %v, want it unchanged", info, statErr)
+			}
+			if got := identityReadFile(t, filepath.Join(src, name)); !bytes.Equal(got, targetBefore) {
+				t.Fatal("the symlink target changed")
+			}
+		})
 	}
 }
 
 // TestIdentityRejectsDirectoryInPlaceOfFile checks that loadIdentity rejects a
-// directory where an identity file is expected.
+// directory where an identity file is expected with ErrIdentity wrapping
+// config.ErrNotOwned and names the path.
 func TestIdentityRejectsDirectoryInPlaceOfFile(t *testing.T) {
 	t.Parallel()
-
-	dir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(dir, identityKeyFileName), 0o600); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	if _, err := loadIdentity(dir, identityTestTime); !errors.Is(err, ErrIdentity) {
-		t.Fatalf("loadIdentity with a directory as key = %v, want ErrIdentity", err)
+	for _, name := range []string{identityKeyFileName, identityCertFileName} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			path := filepath.Join(dir, name)
+			if err := os.Mkdir(path, 0o700); err != nil {
+				t.Fatalf("mkdir: %v", err)
+			}
+			_, err := loadIdentity(dir, identityTestTime)
+			if !errors.Is(err, ErrIdentity) {
+				t.Fatalf("loadIdentity with a directory as %s = %v, want ErrIdentity", name, err)
+			}
+			if !errors.Is(err, config.ErrNotOwned) {
+				t.Fatalf("loadIdentity error = %v, want config.ErrNotOwned", err)
+			}
+			if !strings.Contains(err.Error(), path) {
+				t.Fatalf("loadIdentity error = %v, want it to name %s", err, path)
+			}
+			if info, statErr := os.Stat(path); statErr != nil || !info.IsDir() {
+				t.Fatalf("directory after refusal = %v, %v, want it unchanged", info, statErr)
+			}
+		})
 	}
 }
 
@@ -492,57 +555,69 @@ func TestIdentityPublicKeyReturnsCopy(t *testing.T) {
 	}
 }
 
-// identityOwnerFileInfo reports the uid the owner check reads, so a test can
-// present a real file as owned by another account without changing ownership.
-type identityOwnerFileInfo struct {
-	fs.FileInfo
-	uid uint32
-}
-
-func (f identityOwnerFileInfo) Sys() any {
-	return &syscall.Stat_t{Uid: f.uid}
-}
-
-// identityOwnerLstat returns an lstat that wraps every entry it reads so the
-// owner check sees uid instead of the file's real owner.
-func identityOwnerLstat(uid uint32) func(string) (fs.FileInfo, error) {
-	return func(path string) (fs.FileInfo, error) {
-		info, err := os.Lstat(path)
-		if err != nil {
-			return nil, err
-		}
-		return identityOwnerFileInfo{FileInfo: info, uid: uid}, nil
-	}
-}
-
-// TestIdentityRejectsForeignOwner checks that a key owned by another uid is
-// rejected.
+// TestIdentityRejectsForeignOwner checks that identity.key and identity.crt
+// refused by the openOwned seam as another account's or as changed while being
+// opened are rejected as ErrIdentity wrapping config.ErrNotOwned and name the
+// path.
 func TestIdentityRejectsForeignOwner(t *testing.T) {
-	t.Parallel()
-
-	dir := t.TempDir()
-	identityMustLoad(t, dir)
-	foreignUID := uint32(os.Geteuid() + 1)
-	if _, err := loadIdentityWith(dir, identityTestTime, identityOwnerLstat(foreignUID)); !errors.Is(err, ErrIdentity) {
-		t.Fatalf("loadIdentity with a foreign-owned key = %v, want ErrIdentity", err)
-	} else if !strings.Contains(err.Error(), fmt.Sprintf("owned by uid %d", foreignUID)) {
-		t.Fatalf("loadIdentity with a foreign-owned key = %v, want the owner uid %d named", err, foreignUID)
+	reasons := []string{
+		"it is owned by uid 4242, not 1",
+		"it changed while it was being opened",
+	}
+	for _, name := range []string{identityKeyFileName, identityCertFileName} {
+		for _, reason := range reasons {
+			t.Run(name+"/"+reason, func(t *testing.T) {
+				dir := t.TempDir()
+				identityMustLoad(t, dir)
+				path := filepath.Join(dir, name)
+				old := openOwned
+				t.Cleanup(func() { openOwned = old })
+				openOwned = func(p string, d bool, flag int) (*os.File, error) {
+					if p != path {
+						return old(p, d, flag)
+					}
+					return nil, fmt.Errorf("%w: %s: %s; move it aside or remove it",
+						config.ErrNotOwned, p, reason)
+				}
+				_, err := loadIdentity(dir, identityTestTime)
+				if !errors.Is(err, ErrIdentity) {
+					t.Fatalf("loadIdentity with %s refused = %v, want ErrIdentity", name, err)
+				}
+				if !errors.Is(err, config.ErrNotOwned) {
+					t.Fatalf("loadIdentity error = %v, want it to wrap config.ErrNotOwned", err)
+				}
+				if !strings.Contains(err.Error(), path) {
+					t.Fatalf("loadIdentity error = %v, want it to name %s", err, path)
+				}
+				if !strings.Contains(err.Error(), "move it aside or remove it") {
+					t.Fatalf("loadIdentity error = %v, want the move-aside advice", err)
+				}
+			})
+		}
 	}
 }
 
-// TestIdentityAcceptsOwnOwner checks that the owner seam does not reject a key
-// the running account owns.
+// TestIdentityAcceptsOwnOwner checks that loadIdentity opens key and certificate
+// through the openOwned seam.
 func TestIdentityAcceptsOwnOwner(t *testing.T) {
-	t.Parallel()
-
 	dir := t.TempDir()
 	want := identityMustLoad(t, dir)
-	got, err := loadIdentityWith(dir, identityTestTime, identityOwnerLstat(uint32(os.Geteuid())))
+	old := openOwned
+	t.Cleanup(func() { openOwned = old })
+	calls := 0
+	openOwned = func(path string, dir bool, flag int) (*os.File, error) {
+		calls++
+		return old(path, dir, flag)
+	}
+	got, err := loadIdentity(dir, identityTestTime)
 	if err != nil {
 		t.Fatalf("loadIdentity with our own owner = %v", err)
 	}
 	if got.fingerprint() != want.fingerprint() {
 		t.Fatalf("identity loaded through the owner seam has fingerprint %v, want %v", got.fingerprint(), want.fingerprint())
+	}
+	if calls != 2 {
+		t.Fatalf("openOwned calls = %d, want 2 (key and certificate)", calls)
 	}
 }
 
@@ -701,8 +776,8 @@ func TestReadIdentityFileRejectsInspectError(t *testing.T) {
 	if !errors.Is(err, ErrIdentity) {
 		t.Fatalf("readIdentityFile = %v, want ErrIdentity", err)
 	}
-	if !strings.Contains(err.Error(), "inspect") {
-		t.Fatalf("readIdentityFile error = %v, want it to name the inspect failure", err)
+	if !strings.Contains(err.Error(), "identity.key") {
+		t.Fatalf("readIdentityFile error = %v, want it to name the path", err)
 	}
 }
 

@@ -1,6 +1,7 @@
 package pairing
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -8,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -68,12 +70,37 @@ func (o *peerTestOps) set(rename, write, syncDir bool) {
 }
 
 type peerTestSettings struct {
-	mu     sync.Mutex
-	alias  string
-	events []config.Event
+	mu          sync.Mutex
+	alias       string
+	events      []config.Event
+	stateDir    string
+	ensureCalls int
+	ensureErr   error
+	ensureFunc  func() error
 }
 
-func (s *peerTestSettings) DataDir() (string, error)           { return "", nil }
+func (s *peerTestSettings) DataDir() (string, error) { return "", nil }
+func (s *peerTestSettings) StateDir() (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stateDir == "" {
+		return "", nil
+	}
+	return s.stateDir, nil
+}
+
+func (s *peerTestSettings) EnsureStateDir() error {
+	s.mu.Lock()
+	s.ensureCalls++
+	err := s.ensureErr
+	f := s.ensureFunc
+	s.mu.Unlock()
+	if f != nil {
+		return f()
+	}
+	return err
+}
+
 func (s *peerTestSettings) Hostname() (string, error)          { return "testhost", nil }
 func (s *peerTestSettings) ListenAddress() (string, error)     { return "0.0.0.0:1", nil }
 func (s *peerTestSettings) StaticKey() string                  { return "" }
@@ -126,13 +153,30 @@ func (t *peerTestTransport) dropped() []Fingerprint {
 func newPeerTestTable(t *testing.T) (*peerTable, string, *peerTestOps) {
 	t.Helper()
 	dir := t.TempDir()
+	stateDir := t.TempDir()
 	path := filepath.Join(dir, "peers.json")
 	ops := &peerTestOps{fileOps: realFileOps{}}
-	table, err := loadPeerTable(path, ops)
+	table, err := loadPeerTable(path, filepath.Join(stateDir, peersObservedFileName), ops)
 	if err != nil {
 		t.Fatalf("loadPeerTable: %v", err)
 	}
 	return table, path, ops
+}
+
+// newPeerTestTableIn returns a table whose data and state directories both lie
+// in dir, so a test can inspect both files and the state directory path.
+func newPeerTestTableIn(t *testing.T, dir string) (*peerTable, *peerTestOps) {
+	t.Helper()
+	stateDir := filepath.Join(dir, "state")
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatalf("mkdir state dir: %v", err)
+	}
+	ops := &peerTestOps{fileOps: realFileOps{}}
+	table, err := loadPeerTable(filepath.Join(dir, peersFileName), filepath.Join(stateDir, peersObservedFileName), ops)
+	if err != nil {
+		t.Fatalf("loadPeerTable: %v", err)
+	}
+	return table, ops
 }
 
 func peerTestKey(t *testing.T) (Fingerprint, []byte) {
@@ -146,11 +190,13 @@ func peerTestKey(t *testing.T) (Fingerprint, []byte) {
 
 func peerTestEntry(fp Fingerprint, pub []byte, alias string, role Role) peerEntry {
 	return peerEntry{
-		fingerprint: fp,
-		publicKey:   append([]byte(nil), pub...),
-		alias:       alias,
-		role:        role,
-		pairedAt:    time.Date(2026, 11, 18, 12, 0, 0, 123456789, time.UTC),
+		rel: peerRelationship{
+			fingerprint: fp,
+			publicKey:   append([]byte(nil), pub...),
+			role:        role,
+			pairedAt:    time.Date(2026, 11, 18, 12, 0, 0, 123456789, time.UTC),
+		},
+		obs: peerObservation{alias: alias},
 	}
 }
 
@@ -158,7 +204,7 @@ func mustPut(t *testing.T, table *peerTable, e peerEntry) bool {
 	t.Helper()
 	replaced, err := table.put(e)
 	if err != nil {
-		t.Fatalf("put %s: %v", fingerprintHex(e.fingerprint), err)
+		t.Fatalf("put %s: %v", fingerprintHex(e.rel.fingerprint), err)
 	}
 	return replaced
 }
@@ -213,7 +259,7 @@ func TestEphemeralEntryNotPersisted(t *testing.T) {
 		t.Fatalf("table holds %d peers, want the persisted and the ephemeral one", got)
 	}
 
-	reopened, err := loadPeerTable(path, realFileOps{})
+	reopened, err := loadPeerTable(path, table.statePath, realFileOps{})
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
@@ -343,7 +389,7 @@ func TestUnpairEphemeralWritesNoFile(t *testing.T) {
 }
 
 // TestREQBrokerPairing017_PeersSurviveReopen checks that role, reported alias,
-// the dormant local alias, every candidate source and the last connected address
+// every observed and recorded address source and the last connected address
 // survive a restart.
 func TestREQBrokerPairing017_PeersSurviveReopen(t *testing.T) {
 	t.Parallel()
@@ -351,18 +397,20 @@ func TestREQBrokerPairing017_PeersSurviveReopen(t *testing.T) {
 	fp, pub := peerTestKey(t)
 
 	entry := peerTestEntry(fp, pub, "hostA", RoleDialer)
-	entry.localAlias = "hostA-0123"
-	entry.acceptor = []config.AdvertisedAddr{
+	entry.obs.peer = []config.AdvertisedAddr{
 		{Kind: config.AdvertisedKindDirect, Addr: "192.0.2.10:17443"},
 	}
-	entry.card = []config.AdvertisedAddr{
+	entry.obs.card = []config.AdvertisedAddr{
 		{Kind: config.AdvertisedKindDirect, Addr: "card.example:17443"},
 	}
-	entry.pairingAddr = "192.0.2.10:17443"
-	entry.lastConnected = "192.0.2.10:17443"
+	entry.rel.recorded = []config.AdvertisedAddr{
+		{Kind: config.AdvertisedKindDirect, Addr: "recorded.example:17443"},
+	}
+	entry.rel.pairingAddr = "192.0.2.10:17443"
+	entry.obs.lastConnected = "192.0.2.10:17443"
 	mustPut(t, table, entry)
 
-	reopened, err := loadPeerTable(path, ops)
+	reopened, err := loadPeerTable(path, table.statePath, ops)
 	if err != nil {
 		t.Fatalf("reload: %v", err)
 	}
@@ -370,23 +418,20 @@ func TestREQBrokerPairing017_PeersSurviveReopen(t *testing.T) {
 	if !ok {
 		t.Fatalf("peer missing after reopen")
 	}
-	if got.role != RoleDialer {
-		t.Errorf("role = %v, want dialer", got.role)
+	if got.rel.role != RoleDialer {
+		t.Errorf("role = %v, want dialer", got.rel.role)
 	}
-	if got.alias != "hostA" {
-		t.Errorf("reported alias = %q, want hostA", got.alias)
+	if got.obs.alias != "hostA" {
+		t.Errorf("reported alias = %q, want hostA", got.obs.alias)
 	}
-	if got.localAlias != "hostA-0123" {
-		t.Errorf("dormant local alias = %q, want hostA-0123", got.localAlias)
+	if got.rel.pairingAddr != "192.0.2.10:17443" {
+		t.Errorf("pairing address = %q", got.rel.pairingAddr)
 	}
-	if got.pairingAddr != "192.0.2.10:17443" {
-		t.Errorf("pairing address = %q", got.pairingAddr)
-	}
-	if got.lastConnected != "192.0.2.10:17443" {
-		t.Errorf("last connected = %q", got.lastConnected)
+	if got.obs.lastConnected != "192.0.2.10:17443" {
+		t.Errorf("last connected = %q", got.obs.lastConnected)
 	}
 	addrs, last := mergeCandidates(&got)
-	want := []string{"192.0.2.10:17443", "card.example:17443"}
+	want := []string{"192.0.2.10:17443", "card.example:17443", "recorded.example:17443"}
 	if strings.Join(addrs, ",") != strings.Join(want, ",") {
 		t.Errorf("candidates = %v, want %v", addrs, want)
 	}
@@ -403,7 +448,7 @@ func TestREQBrokerPairing016_IsPeerAfterReopenWithoutKey(t *testing.T) {
 	fp, pub := peerTestKey(t)
 	mustPut(t, table, peerTestEntry(fp, pub, "hostA", RoleAcceptor))
 
-	reopened, err := loadPeerTable(path, ops)
+	reopened, err := loadPeerTable(path, table.statePath, ops)
 	if err != nil {
 		t.Fatalf("reload: %v", err)
 	}
@@ -416,18 +461,13 @@ func TestREQBrokerPairing016_IsPeerAfterReopenWithoutKey(t *testing.T) {
 	}
 }
 
-// TestLoadKeepsDormantLocalAlias checks that loading no longer validates the
-// dormant local_alias field and that the reported alias is the effective one.
-func TestLoadKeepsDormantLocalAlias(t *testing.T) {
+// TestLoadIgnoresEarlierAliasMembers checks that a peers.json written by an
+// earlier release loads its relationships and ignores alias and local_alias, so
+// the peer shows under its fingerprint prefix until it reports an alias.
+func TestLoadIgnoresEarlierAliasMembers(t *testing.T) {
 	t.Parallel()
 	fp, pub := peerTestKey(t)
-	base := peerRecord{
-		Fingerprint: fingerprintHex(fp),
-		PublicKey:   base64Std(pub),
-		Alias:       "hostB",
-		Role:        "acceptor",
-		PairedAt:    time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC).Format(time.RFC3339Nano),
-	}
+	pairedAt := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC).Format(time.RFC3339Nano)
 	cases := []struct {
 		name       string
 		localAlias string
@@ -441,30 +481,23 @@ func TestLoadKeepsDormantLocalAlias(t *testing.T) {
 			t.Parallel()
 			s := newHSSettings(t)
 			s.alias = "hostA"
-			record := base
-			record.LocalAlias = tc.localAlias
-			data, err := json.Marshal(peersFile{Version: peersFileVersion, Peers: []peerRecord{record}})
-			if err != nil {
-				t.Fatalf("marshal fixture: %v", err)
-			}
+			doc := fmt.Sprintf(`{"version":1,"peers":[{"fingerprint":%q,"public_key":%q,"alias":"hostB","local_alias":%q,"role":"acceptor","paired_at":%q}]}`,
+				fingerprintHex(fp), base64Std(pub), tc.localAlias, pairedAt)
 			path := filepath.Join(s.dataDir, peersFileName)
-			if err := os.WriteFile(path, data, peersFileMode); err != nil {
+			if err := os.WriteFile(path, []byte(doc), peersFileMode); err != nil {
 				t.Fatalf("write fixture: %v", err)
 			}
 
 			p, err := newPairing(s, &hsTransport{}, newHSClock(), realFileOps{}, rand.Read)
 			if err != nil {
-				t.Fatalf("open with local alias %q: %v", tc.localAlias, err)
+				t.Fatalf("open with earlier peers file: %v", err)
 			}
-			if got, ok := p.Alias(fp); !ok || got != "hostB" {
-				t.Fatalf("alias = %q, %v, want hostB, true", got, ok)
+			want := fingerprintHex(fp)[:renderedPrefixLen]
+			if got, ok := p.Alias(fp); !ok || got != want {
+				t.Fatalf("alias = %q, %v, want prefix %q, true", got, ok, want)
 			}
-			entry, ok := p.peers.get(fp)
-			if !ok {
-				t.Fatal("the peer was not loaded")
-			}
-			if entry.localAlias != tc.localAlias {
-				t.Fatalf("dormant local alias = %q, want %q", entry.localAlias, tc.localAlias)
+			if got := p.Role(fp); got != RoleAcceptor {
+				t.Fatalf("Role = %v, want acceptor", got)
 			}
 		})
 	}
@@ -490,7 +523,7 @@ func TestREQBrokerPairing021_UnpairRemovesAndDrops(t *testing.T) {
 		t.Fatalf("Drop calls = %v, want one for %s", got, fingerprintHex(fp))
 	}
 
-	reopened, err := loadPeerTable(path, ops)
+	reopened, err := loadPeerTable(path, table.statePath, ops)
 	if err != nil {
 		t.Fatalf("reload: %v", err)
 	}
@@ -560,7 +593,7 @@ func TestPeerTableWriteFailureKeepsMemory(t *testing.T) {
 	if _, ok := table.get(fpB); ok {
 		t.Fatalf("failed write leaked into memory")
 	}
-	if got, ok := table.get(fpA); !ok || got.alias != "hostA" {
+	if got, ok := table.get(fpA); !ok || got.obs.alias != "hostA" {
 		t.Fatalf("existing entry changed by failed write: %+v, %v", got, ok)
 	}
 }
@@ -620,46 +653,45 @@ func TestUnpairSkipsDropWhenRepairReplacesEntry(t *testing.T) {
 	}
 }
 
-// TestInitiateRepairKeepsCardAndDropsDormantFields checks that re-pairing as the
-// dialer keeps the card source, drops the dormant local alias, and takes the new
-// reported alias and other sources.
-func TestInitiateRepairKeepsCardAndDropsDormantFields(t *testing.T) {
+// TestInitiateRepairKeepsCardAndTakesNewSources checks that re-pairing as the
+// dialer through dialerEntry keeps the observed card list, takes the new
+// alias, recorded list, observed peer list, pairing address and last connected
+// address.
+func TestInitiateRepairKeepsCardAndTakesNewSources(t *testing.T) {
 	t.Parallel()
 	table, _, _ := newPeerTestTable(t)
 	fp, pub := peerTestKey(t)
 
 	first := peerTestEntry(fp, pub, "reported-one", RoleDialer)
-	first.localAlias = "kept-1234"
-	first.card = []config.AdvertisedAddr{{Kind: config.AdvertisedKindDirect, Addr: "card.example:17443"}}
-	first.acceptor = []config.AdvertisedAddr{{Kind: config.AdvertisedKindDirect, Addr: "old.example:17443"}}
-	first.pairingAddr = "old.example:17443"
-	first.lastConnected = "old.example:17443"
+	first.obs.card = []config.AdvertisedAddr{{Kind: config.AdvertisedKindDirect, Addr: "card.example:17443"}}
+	first.obs.peer = []config.AdvertisedAddr{{Kind: config.AdvertisedKindDirect, Addr: "old.example:17443"}}
+	first.rel.pairingAddr = "old.example:17443"
+	first.obs.lastConnected = "old.example:17443"
 	mustPut(t, table, first)
 
-	second := peerTestEntry(fp, pub, "reported-two", RoleDialer)
-	second.acceptor = []config.AdvertisedAddr{{Kind: config.AdvertisedKindDirect, Addr: "new.example:17443"}}
-	second.pairingAddr = "new.example:17443"
-	second.lastConnected = "new.example:17443"
+	p := &Pairing{peers: table, clock: newHSClock()}
+	second := p.dialerEntry(fp, pub, "reported-two", "new.example:17443",
+		[]config.AdvertisedAddr{direct("new.example:17443")}, false)
 	replaced := mustPut(t, table, second)
 	if !replaced {
 		t.Fatalf("re-pairing did not replace the entry")
 	}
 
 	got, _ := table.get(fp)
-	if got.localAlias != "" {
-		t.Errorf("dormant local alias = %q, want it dropped", got.localAlias)
+	if got.obs.alias != "reported-two" {
+		t.Errorf("self-reported alias = %q, want reported-two", got.obs.alias)
 	}
-	if got.alias != "reported-two" {
-		t.Errorf("self-reported alias = %q, want reported-two", got.alias)
+	if len(got.obs.card) != 1 || got.obs.card[0].Addr != "card.example:17443" {
+		t.Errorf("card source = %v, want the original entry", got.obs.card)
 	}
-	if len(got.card) != 1 || got.card[0].Addr != "card.example:17443" {
-		t.Errorf("card source = %v, want the original entry", got.card)
+	if len(got.obs.peer) != 1 || got.obs.peer[0].Addr != "new.example:17443" {
+		t.Errorf("observed peer source = %v, want the new list", got.obs.peer)
 	}
-	if len(got.acceptor) != 1 || got.acceptor[0].Addr != "new.example:17443" {
-		t.Errorf("acceptor source = %v, want the new list", got.acceptor)
+	if len(got.rel.recorded) != 1 || got.rel.recorded[0].Addr != "new.example:17443" {
+		t.Errorf("recorded source = %v, want the new list", got.rel.recorded)
 	}
-	if got.pairingAddr != "new.example:17443" || got.lastConnected != "new.example:17443" {
-		t.Errorf("pairing/last = %q/%q, want the new address", got.pairingAddr, got.lastConnected)
+	if got.rel.pairingAddr != "new.example:17443" || got.obs.lastConnected != "new.example:17443" {
+		t.Errorf("pairing/last = %q/%q, want the new address", got.rel.pairingAddr, got.obs.lastConnected)
 	}
 }
 
@@ -671,24 +703,28 @@ func TestAcceptorRepairDropsCandidates(t *testing.T) {
 	fp, pub := peerTestKey(t)
 
 	dialer := peerTestEntry(fp, pub, "hostA", RoleDialer)
-	dialer.acceptor = []config.AdvertisedAddr{{Kind: config.AdvertisedKindDirect, Addr: "192.0.2.10:17443"}}
-	dialer.card = []config.AdvertisedAddr{{Kind: config.AdvertisedKindDirect, Addr: "card.example:17443"}}
-	dialer.pairingAddr = "192.0.2.10:17443"
-	dialer.lastConnected = "192.0.2.10:17443"
+	dialer.obs.peer = []config.AdvertisedAddr{{Kind: config.AdvertisedKindDirect, Addr: "192.0.2.10:17443"}}
+	dialer.obs.card = []config.AdvertisedAddr{{Kind: config.AdvertisedKindDirect, Addr: "card.example:17443"}}
+	dialer.rel.recorded = []config.AdvertisedAddr{{Kind: config.AdvertisedKindDirect, Addr: "192.0.2.11:17443"}}
+	dialer.rel.pairingAddr = "192.0.2.10:17443"
+	dialer.obs.lastConnected = "192.0.2.10:17443"
 	mustPut(t, table, dialer)
 
 	acceptor := peerTestEntry(fp, pub, "hostA", RoleAcceptor)
 	mustPut(t, table, acceptor)
 
 	got, _ := table.get(fp)
-	if got.role != RoleAcceptor {
-		t.Fatalf("role = %v, want acceptor", got.role)
+	if got.rel.role != RoleAcceptor {
+		t.Fatalf("role = %v, want acceptor", got.rel.role)
 	}
-	if len(got.acceptor) != 0 || len(got.card) != 0 {
-		t.Fatalf("candidates survived acceptor re-pairing: %v / %v", got.acceptor, got.card)
+	if len(got.rel.recorded) != 0 {
+		t.Fatalf("recorded addresses survived acceptor re-pairing: %v", got.rel.recorded)
 	}
-	if got.pairingAddr != "" || got.lastConnected != "" {
-		t.Fatalf("addresses survived acceptor re-pairing: %q / %q", got.pairingAddr, got.lastConnected)
+	if len(got.obs.peer) != 0 || len(got.obs.card) != 0 {
+		t.Fatalf("observations survived acceptor re-pairing: %v / %v", got.obs.peer, got.obs.card)
+	}
+	if got.rel.pairingAddr != "" || got.obs.lastConnected != "" {
+		t.Fatalf("addresses survived acceptor re-pairing: %q / %q", got.rel.pairingAddr, got.obs.lastConnected)
 	}
 }
 
@@ -699,26 +735,27 @@ func TestPutInitialisesLastConnectedFromPairingAddress(t *testing.T) {
 	table, _, _ := newPeerTestTable(t)
 	fp, pub := peerTestKey(t)
 	entry := peerTestEntry(fp, pub, "hostA", RoleDialer)
-	entry.pairingAddr = "192.0.2.10:17443"
+	entry.rel.pairingAddr = "192.0.2.10:17443"
 	mustPut(t, table, entry)
 	got, _ := table.get(fp)
-	if got.lastConnected != "192.0.2.10:17443" {
-		t.Fatalf("last connected = %q, want the pairing address", got.lastConnected)
+	if got.obs.lastConnected != "192.0.2.10:17443" {
+		t.Fatalf("last connected = %q, want the pairing address", got.obs.lastConnected)
 	}
 }
 
-// TestPeersJSONRoundTripFieldNames checks that peers.json is written with the
-// expected field names and the alias and local alias reload.
+// TestPeersJSONRoundTripFieldNames checks that peers.json holds the
+// relationship members and peers-observed.json the observations, with the
+// expected field names, and that both reload.
 func TestPeersJSONRoundTripFieldNames(t *testing.T) {
 	t.Parallel()
 	table, path, _ := newPeerTestTable(t)
 	fp, pub := peerTestKey(t)
 	entry := peerTestEntry(fp, pub, "hostA", RoleDialer)
-	entry.localAlias = "macbook-2"
-	entry.acceptor = []config.AdvertisedAddr{{Kind: config.AdvertisedKindDirect, Addr: "192.0.2.10:17443"}}
-	entry.card = []config.AdvertisedAddr{}
-	entry.pairingAddr = "192.0.2.10:17443"
-	entry.lastConnected = "192.0.2.10:17443"
+	entry.obs.peer = []config.AdvertisedAddr{{Kind: config.AdvertisedKindDirect, Addr: "192.0.2.10:17443"}}
+	entry.obs.card = []config.AdvertisedAddr{}
+	entry.rel.recorded = []config.AdvertisedAddr{{Kind: config.AdvertisedKindDirect, Addr: "recorded.example:17443"}}
+	entry.rel.pairingAddr = "192.0.2.10:17443"
+	entry.obs.lastConnected = "192.0.2.10:17443"
 	mustPut(t, table, entry)
 
 	data, err := os.ReadFile(path)
@@ -739,40 +776,74 @@ func TestPeersJSONRoundTripFieldNames(t *testing.T) {
 	if len(records) != 1 {
 		t.Fatalf("records = %d, want 1", len(records))
 	}
-	for _, key := range []string{"fingerprint", "public_key", "alias", "local_alias", "role", "paired_at", "addresses", "last_connected"} {
+	for _, key := range []string{"fingerprint", "public_key", "role", "paired_at", "addresses"} {
 		if _, ok := records[0][key]; !ok {
 			t.Errorf("record is missing %q", key)
+		}
+	}
+	for _, key := range []string{"alias", "local_alias", "retired_aliases", "last_connected"} {
+		if _, ok := records[0][key]; ok {
+			t.Errorf("record still holds %q", key)
 		}
 	}
 	var addrs map[string]json.RawMessage
 	if err := json.Unmarshal(records[0]["addresses"], &addrs); err != nil {
 		t.Fatalf("unmarshal addresses: %v", err)
 	}
-	for _, key := range []string{"acceptor", "card", "pairing"} {
+	for _, key := range []string{"pairing", "recorded"} {
 		if _, ok := addrs[key]; !ok {
 			t.Errorf("addresses is missing %q", key)
 		}
 	}
-	var one []map[string]string
-	if err := json.Unmarshal(addrs["acceptor"], &one); err != nil {
-		t.Fatalf("unmarshal acceptor: %v", err)
+	for _, key := range []string{"acceptor", "card"} {
+		if _, ok := addrs[key]; ok {
+			t.Errorf("addresses still holds %q", key)
+		}
 	}
-	if one[0]["kind"] != config.AdvertisedKindDirect || one[0]["addr"] != "192.0.2.10:17443" {
-		t.Errorf("acceptor entry = %v", one[0])
+	var recorded []map[string]string
+	if err := json.Unmarshal(addrs["recorded"], &recorded); err != nil {
+		t.Fatalf("unmarshal recorded: %v", err)
+	}
+	if recorded[0]["kind"] != config.AdvertisedKindDirect || recorded[0]["addr"] != "recorded.example:17443" {
+		t.Errorf("recorded entry = %v", recorded[0])
 	}
 
-	reopened, err := loadPeerTable(path, realFileOps{})
+	obsData, err := os.ReadFile(table.statePath)
+	if err != nil {
+		t.Fatalf("read peers-observed.json: %v", err)
+	}
+	var obsDoc struct {
+		Format int              `json:"format"`
+		Peers  []map[string]any `json:"peers"`
+	}
+	if err := json.Unmarshal(obsData, &obsDoc); err != nil {
+		t.Fatalf("parse peers-observed.json: %v", err)
+	}
+	if obsDoc.Format != observedFileFormat || len(obsDoc.Peers) != 1 {
+		t.Fatalf("observed doc = %+v, want format 1 with one peer", obsDoc)
+	}
+	for _, key := range []string{"fingerprint", "alias", "peer", "card", "last_connected"} {
+		if _, ok := obsDoc.Peers[0][key]; !ok {
+			t.Errorf("observed record is missing %q", key)
+		}
+	}
+
+	reopened, err := loadPeerTable(path, table.statePath, realFileOps{})
 	if err != nil {
 		t.Fatalf("reload: %v", err)
 	}
 	got, ok := reopened.get(fp)
-	if !ok || got.alias != "hostA" || got.localAlias != "macbook-2" {
+	if !ok || got.obs.alias != "hostA" {
 		t.Fatalf("round trip lost fields: %+v, %v", got, ok)
+	}
+	if len(got.rel.recorded) != 1 || got.rel.recorded[0].Addr != "recorded.example:17443" {
+		t.Fatalf("round trip lost recorded addresses: %+v", got.rel.recorded)
 	}
 }
 
 // TestPeersJSONUnknownFieldsIgnored checks that unknown top-level and record
-// fields do not prevent loading.
+// fields, including members an earlier release wrote, do not prevent loading
+// and are ignored.
 func TestPeersJSONUnknownFieldsIgnored(t *testing.T) {
 	t.Parallel()
 	fp, pub := peerTestKey(t)
@@ -795,12 +866,12 @@ func TestPeersJSONUnknownFieldsIgnored(t *testing.T) {
 	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
 		t.Fatalf("write: %v", err)
 	}
-	table, err := loadPeerTable(path, realFileOps{})
+	table, err := loadPeerTable(path, "", realFileOps{})
 	if err != nil {
 		t.Fatalf("load with unknown fields: %v", err)
 	}
-	if got, ok := table.get(fp); !ok || got.alias != "hostA" {
-		t.Fatalf("record not loaded: %+v, %v", got, ok)
+	if got, ok := table.get(fp); !ok || got.obs.alias != "" {
+		t.Fatalf("record not loaded or alias taken from the ignored member: %+v, %v", got, ok)
 	}
 }
 
@@ -850,7 +921,7 @@ func TestPeersJSONRepeatedAliasLoads(t *testing.T) {
 	if err := os.WriteFile(path, []byte(doc), peersFileMode); err != nil {
 		t.Fatalf("write fixture: %v", err)
 	}
-	table, err := loadPeerTable(path, realFileOps{})
+	table, err := loadPeerTable(path, "", realFileOps{})
 	if err != nil {
 		t.Fatalf("loadPeerTable = %v, want nil", err)
 	}
@@ -886,7 +957,7 @@ func assertPeersDocFails(t *testing.T, doc string) {
 	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
 		t.Fatalf("write: %v", err)
 	}
-	if _, err := loadPeerTable(path, realFileOps{}); !errors.Is(err, ErrStore) {
+	if _, err := loadPeerTable(path, "", realFileOps{}); !errors.Is(err, ErrStore) {
 		t.Fatalf("load error = %v, want ErrStore", err)
 	}
 }
@@ -929,7 +1000,7 @@ func TestPeersReturnsCopies(t *testing.T) {
 	table, _, _ := newPeerTestTable(t)
 	fp, pub := peerTestKey(t)
 	entry := peerTestEntry(fp, pub, "hostA", RoleDialer)
-	entry.acceptor = []config.AdvertisedAddr{{Kind: config.AdvertisedKindDirect, Addr: "192.0.2.10:17443"}}
+	entry.obs.peer = []config.AdvertisedAddr{{Kind: config.AdvertisedKindDirect, Addr: "192.0.2.10:17443"}}
 	mustPut(t, table, entry)
 
 	p := &Pairing{peers: table}
@@ -938,10 +1009,10 @@ func TestPeersReturnsCopies(t *testing.T) {
 	peers[0].Candidates[0].Addr = "tampered:1"
 
 	got, _ := table.get(fp)
-	if got.publicKey[0] == peers[0].PublicKey[0] {
+	if got.rel.publicKey[0] == peers[0].PublicKey[0] {
 		t.Fatalf("snapshot shares the public key buffer")
 	}
-	if got.acceptor[0].Addr == "tampered:1" {
+	if got.obs.peer[0].Addr == "tampered:1" {
 		t.Fatalf("snapshot shares the candidate buffer")
 	}
 }
@@ -979,7 +1050,7 @@ func TestPeerReturnsCopyAndUnknown(t *testing.T) {
 	table, _, _ := newPeerTestTable(t)
 	fp, pub := peerTestKey(t)
 	entry := peerTestEntry(fp, pub, "hostA", RoleDialer)
-	entry.acceptor = []config.AdvertisedAddr{{Kind: config.AdvertisedKindDirect, Addr: "192.0.2.10:17443"}}
+	entry.obs.peer = []config.AdvertisedAddr{{Kind: config.AdvertisedKindDirect, Addr: "192.0.2.10:17443"}}
 	mustPut(t, table, entry)
 
 	p := &Pairing{peers: table}
@@ -990,16 +1061,16 @@ func TestPeerReturnsCopyAndUnknown(t *testing.T) {
 	if peer.Fingerprint != fp || peer.Alias != "hostA" || peer.Role != RoleDialer {
 		t.Fatalf("Peer = %+v, want the committed entry", peer)
 	}
-	if !peer.PairedAt.Equal(entry.pairedAt) {
-		t.Fatalf("PairedAt = %v, want %v", peer.PairedAt, entry.pairedAt)
+	if !peer.PairedAt.Equal(entry.rel.pairedAt) {
+		t.Fatalf("PairedAt = %v, want %v", peer.PairedAt, entry.rel.pairedAt)
 	}
 	peer.Candidates[0].Addr = "tampered:1"
 	peer.PublicKey[0] ^= 0xff
 	got, _ := table.get(fp)
-	if got.acceptor[0].Addr == "tampered:1" {
+	if got.obs.peer[0].Addr == "tampered:1" {
 		t.Fatal("Peer shares the candidate buffer with the table")
 	}
-	if got.publicKey[0] == peer.PublicKey[0] {
+	if got.rel.publicKey[0] == peer.PublicKey[0] {
 		t.Fatal("Peer shares the public key buffer with the table")
 	}
 
@@ -1026,7 +1097,7 @@ func TestRemoveEphemeralRemovesEntryAndDropsLink(t *testing.T) {
 	transport := &peerTestTransport{}
 	p := &Pairing{peers: table, transport: transport}
 	base := ops.count()
-	if !p.RemoveEphemeral(fp, entry.pairedAt) {
+	if !p.RemoveEphemeral(fp, entry.rel.pairedAt) {
 		t.Fatal("RemoveEphemeral returned false for the ephemeral entry")
 	}
 	if got := ops.count(); got != base {
@@ -1057,7 +1128,7 @@ func TestRemoveEphemeralSkipsDropWhenRepairReplacesEntry(t *testing.T) {
 	table.afterRemove = func() {
 		_, repairErr = table.put(peerTestEntry(fp, pub, "new", RoleDialer))
 	}
-	if !p.RemoveEphemeral(fp, entry.pairedAt) {
+	if !p.RemoveEphemeral(fp, entry.rel.pairedAt) {
 		t.Fatal("RemoveEphemeral returned false for the ephemeral entry")
 	}
 	if repairErr != nil {
@@ -1099,7 +1170,7 @@ func TestRemoveEphemeralIgnoresOtherEntries(t *testing.T) {
 			table, _, ops := newCountingPeerTable(t)
 			fp, pub := peerTestKey(t)
 			entry := peerTestEntry(fp, pub, "hostA", RoleDialer)
-			entry.pairedAt = tc.entryAt
+			entry.rel.pairedAt = tc.entryAt
 			entry.ephemeral = tc.ephemeral
 			mustPut(t, table, entry)
 
@@ -1133,7 +1204,7 @@ func TestRemoveEphemeralIgnoresOtherEntries(t *testing.T) {
 		transport := &peerTestTransport{}
 		p := &Pairing{peers: table, transport: transport}
 		base := ops.count()
-		if p.RemoveEphemeral(unknown, entry.pairedAt) {
+		if p.RemoveEphemeral(unknown, entry.rel.pairedAt) {
 			t.Fatal("RemoveEphemeral removed an unknown fingerprint")
 		}
 		if got := ops.count(); got != base {
@@ -1164,7 +1235,7 @@ func TestRemoveEphemeralDropAfterLock(t *testing.T) {
 
 	removed := make(chan bool, 1)
 	go func() {
-		removed <- p.RemoveEphemeral(fp, entry.pairedAt)
+		removed <- p.RemoveEphemeral(fp, entry.rel.pairedAt)
 	}()
 	select {
 	case ok := <-removed:
@@ -1230,11 +1301,9 @@ func TestPairingAddressLookups(t *testing.T) {
 	fpC, pubC := peerTestKey(t)
 
 	entryA := peerTestEntry(fpA, pubA, "hostA", RoleDialer)
-	entryA.localAlias = "local-a"
 	mustPut(t, table, entryA)
 	mustPut(t, table, peerTestEntry(fpB, pubB, "hostB", RoleAcceptor))
 	entryC := peerTestEntry(fpC, pubC, "", RoleAcceptor)
-	entryC.localAlias = "local-c"
 	mustPut(t, table, entryC)
 
 	fpUnknown, _ := peerTestKey(t)
@@ -1539,12 +1608,8 @@ func TestObserveAliasEqualToOwnAliasIsStored(t *testing.T) {
 	if got, ok := p.Alias(fp); !ok || got != "beta" {
 		t.Fatalf("alias = %q, %v, want beta, true", got, ok)
 	}
-	entry, ok := p.peers.get(fp)
-	if !ok {
-		t.Fatal("peer disappeared from the table")
-	}
-	if entry.localAlias != "" {
-		t.Fatalf("a local alias was stored: %q", entry.localAlias)
+	if entry, ok := p.peers.get(fp); !ok || entry.obs.alias != "beta" {
+		t.Fatalf("entry after ObserveAlias = %+v, %v, want alias beta", entry, ok)
 	}
 }
 
@@ -1642,9 +1707,10 @@ func (o *countingOps) writeCount() int {
 func newCountingPeerTable(t *testing.T) (*peerTable, string, *countingOps) {
 	t.Helper()
 	dir := t.TempDir()
+	stateDir := t.TempDir()
 	path := filepath.Join(dir, "peers.json")
 	ops := &countingOps{peerTestOps: &peerTestOps{fileOps: realFileOps{}}}
-	table, err := loadPeerTable(path, ops)
+	table, err := loadPeerTable(path, filepath.Join(stateDir, peersObservedFileName), ops)
 	if err != nil {
 		t.Fatalf("loadPeerTable: %v", err)
 	}
@@ -1693,12 +1759,25 @@ func readPeersFile(t *testing.T, path string) peersFile {
 	return file
 }
 
+func readObservedFile(t *testing.T, path string) observedFile {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read peers-observed.json: %v", err)
+	}
+	var file observedFile
+	if err := json.Unmarshal(data, &file); err != nil {
+		t.Fatalf("decode peers-observed.json: %v", err)
+	}
+	return file
+}
+
 // TestOversizedSelfReportedAliasStoredNormalized checks that an oversized
 // self-reported alias is stored normalized, gets no local alias, and writes no
 // audit record.
 func TestOversizedSelfReportedAliasStoredNormalized(t *testing.T) {
 	t.Parallel()
-	table, path, _ := newPeerTestTable(t)
+	table, _, _ := newPeerTestTable(t)
 	fp, pub := peerTestKey(t)
 	mustPut(t, table, peerTestEntry(fp, pub, "hostA", RoleAcceptor))
 
@@ -1710,12 +1789,12 @@ func TestOversizedSelfReportedAliasStoredNormalized(t *testing.T) {
 	if !ok {
 		t.Fatal("the observed peer disappeared from the table")
 	}
-	if got.localAlias != "" {
-		t.Fatalf("a local alias was stored: %q", got.localAlias)
+	if got.obs.alias == "" {
+		t.Fatal("the normalized alias was not stored")
 	}
-	file := readPeersFile(t, path)
+	file := readObservedFile(t, table.statePath)
 	if len(file.Peers) != 1 {
-		t.Fatalf("persisted records = %d, want 1", len(file.Peers))
+		t.Fatalf("observed records = %d, want 1", len(file.Peers))
 	}
 	if n := len(file.Peers[0].Alias); n > config.AliasMaxLen {
 		t.Fatalf("persisted alias length = %d, want at most %d", n, config.AliasMaxLen)
@@ -1725,20 +1804,20 @@ func TestOversizedSelfReportedAliasStoredNormalized(t *testing.T) {
 	}
 }
 
-// TestPutNormalizesSelfReportedAlias checks that put stores the normalized alias
-// in peers.json rather than the raw reported value.
+// TestPutNormalizesSelfReportedAlias checks that put stores the normalized
+// alias in peers-observed.json rather than the raw reported value.
 func TestPutNormalizesSelfReportedAlias(t *testing.T) {
 	t.Parallel()
-	table, path, _ := newPeerTestTable(t)
+	table, _, _ := newPeerTestTable(t)
 	fp, pub := peerTestKey(t)
 
 	reported := strings.Repeat("A x/", 10)
 	entry := peerTestEntry(fp, pub, reported, RoleAcceptor)
 	mustPut(t, table, entry)
 
-	file := readPeersFile(t, path)
+	file := readObservedFile(t, table.statePath)
 	if len(file.Peers) != 1 {
-		t.Fatalf("persisted records = %d, want 1", len(file.Peers))
+		t.Fatalf("observed records = %d, want 1", len(file.Peers))
 	}
 	stored := file.Peers[0].Alias
 	if n := len(stored); n > config.AliasMaxLen {
@@ -1753,7 +1832,8 @@ func TestPutNormalizesSelfReportedAlias(t *testing.T) {
 }
 
 // TestUnchangedSelfReportedFieldsSkipRewrite checks that repeated identical
-// alias, address and connected-address observations write peers.json once.
+// alias, address and connected-address observations write peers-observed.json
+// once and level.
 func TestUnchangedSelfReportedFieldsSkipRewrite(t *testing.T) {
 	t.Parallel()
 	table, _, ops := newCountingPeerTable(t)
@@ -1765,7 +1845,7 @@ func TestUnchangedSelfReportedFieldsSkipRewrite(t *testing.T) {
 	p.ObserveAlias(fp, "renamed")
 	p.ObserveAlias(fp, "renamed")
 	if got := ops.writeCount() - base; got != 1 {
-		t.Errorf("observeAlias rewrote peers.json %d times, want 1", got)
+		t.Errorf("observeAlias rewrote peers-observed.json %d times, want 1", got)
 	}
 
 	acceptor := []config.AdvertisedAddr{direct("192.0.2.10:17443")}
@@ -1773,7 +1853,7 @@ func TestUnchangedSelfReportedFieldsSkipRewrite(t *testing.T) {
 	p.ObserveAcceptorAddresses(fp, acceptor)
 	p.ObserveAcceptorAddresses(fp, acceptor)
 	if got := ops.writeCount() - base; got != 1 {
-		t.Errorf("ObserveAcceptorAddresses rewrote peers.json %d times, want 1", got)
+		t.Errorf("ObserveAcceptorAddresses rewrote peers-observed.json %d times, want 1", got)
 	}
 
 	card := []config.AdvertisedAddr{direct("card.example:17443")}
@@ -1781,27 +1861,26 @@ func TestUnchangedSelfReportedFieldsSkipRewrite(t *testing.T) {
 	p.UpdateCardAddresses(fp, card)
 	p.UpdateCardAddresses(fp, card)
 	if got := ops.writeCount() - base; got != 1 {
-		t.Errorf("UpdateCardAddresses rewrote peers.json %d times, want 1", got)
+		t.Errorf("UpdateCardAddresses rewrote peers-observed.json %d times, want 1", got)
 	}
 
 	base = ops.writeCount()
 	p.ObserveConnected(fp, "192.0.2.10:17443")
 	p.ObserveConnected(fp, "192.0.2.10:17443")
 	if got := ops.writeCount() - base; got != 1 {
-		t.Errorf("ObserveConnected rewrote peers.json %d times, want 1", got)
+		t.Errorf("ObserveConnected rewrote peers-observed.json %d times, want 1", got)
 	}
 }
 
-// TestOldPeersFileOversizedAliasLoadsNormalized checks that an oversized alias
-// in peers.json loads normalized and the next write persists the normalized
-// value.
-func TestOldPeersFileOversizedAliasLoadsNormalized(t *testing.T) {
+// TestOldObservedFileOversizedAliasLoadsNormalized checks that an oversized
+// alias in peers-observed.json loads normalized and the next observation
+// persists the normalized value.
+func TestOldObservedFileOversizedAliasLoadsNormalized(t *testing.T) {
 	t.Parallel()
 	fp, pub := peerTestKey(t)
 	rec := peerRecord{
 		Fingerprint: fingerprintHex(fp),
 		PublicKey:   base64Std(pub),
-		Alias:       strings.Repeat("b", config.AliasMaxLen+10),
 		Role:        "dialer",
 		PairedAt:    time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC).Format(time.RFC3339Nano),
 	}
@@ -1814,8 +1893,14 @@ func TestOldPeersFileOversizedAliasLoadsNormalized(t *testing.T) {
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatalf("write fixture: %v", err)
 	}
+	statePath := filepath.Join(t.TempDir(), peersObservedFileName)
+	obsDoc := fmt.Sprintf(`{"format":1,"peers":[{"fingerprint":%q,"alias":%q,"peer":[],"card":[],"last_connected":""}]}`,
+		fingerprintHex(fp), strings.Repeat("b", config.AliasMaxLen+10))
+	if err := os.WriteFile(statePath, []byte(obsDoc), 0o600); err != nil {
+		t.Fatalf("write peers-observed.json: %v", err)
+	}
 
-	table, err := loadPeerTable(path, realFileOps{})
+	table, err := loadPeerTable(path, statePath, realFileOps{})
 	if err != nil {
 		t.Fatalf("loadPeerTable with an oversized alias: %v", err)
 	}
@@ -1823,16 +1908,14 @@ func TestOldPeersFileOversizedAliasLoadsNormalized(t *testing.T) {
 	if !ok {
 		t.Fatal("the peer was not loaded")
 	}
-	if n := len(got.alias); n > config.AliasMaxLen {
+	if n := len(got.obs.alias); n > config.AliasMaxLen {
 		t.Fatalf("loaded alias length = %d, want at most %d", n, config.AliasMaxLen)
 	}
 
-	if err := table.observeConnected(fp, "192.0.2.10:17443"); err != nil {
-		t.Fatalf("observeConnected: %v", err)
-	}
-	file := readPeersFile(t, path)
+	table.observeConnected(fp, "192.0.2.10:17443")
+	file := readObservedFile(t, statePath)
 	if len(file.Peers) != 1 {
-		t.Fatalf("persisted records = %d, want 1", len(file.Peers))
+		t.Fatalf("observed records = %d, want 1", len(file.Peers))
 	}
 	if n := len(file.Peers[0].Alias); n > config.AliasMaxLen {
 		t.Fatalf("persisted alias length = %d, want at most %d", n, config.AliasMaxLen)
@@ -1928,24 +2011,20 @@ func TestPeerTableObserveAliasUnknownPeer(t *testing.T) {
 
 	table, _, _ := newPeerTestTable(t)
 	unknown, _ := peerTestKey(t)
-	if err := table.observeAlias(unknown, "namesake"); err != nil {
-		t.Fatalf("observeAlias(unknown) = %v", err)
-	}
+	table.observeAlias(unknown, "namesake")
 	if got := len(table.snapshot()); got != 0 {
 		t.Fatalf("table holds %d peers, want 0", got)
 	}
 
 	fp, pub := peerTestKey(t)
 	mustPut(t, table, peerTestEntry(fp, pub, "existing", RoleAcceptor))
-	if err := table.observeAlias(fp, "existing"); err != nil {
-		t.Fatalf("observeAlias(known) = %v", err)
-	}
+	table.observeAlias(fp, "existing")
 	got, ok := table.get(fp)
 	if !ok {
 		t.Fatal("the observed peer is missing from the table")
 	}
-	if got.alias != "existing" || got.localAlias != "" {
-		t.Fatalf("entry = %+v, want the reported alias with no local alias", got)
+	if got.obs.alias != "existing" {
+		t.Fatalf("entry = %+v, want the reported alias", got)
 	}
 }
 
@@ -1958,12 +2037,15 @@ func TestLoadPeerTableSurfacesReadError(t *testing.T) {
 	if err := os.Mkdir(path, 0o700); err != nil {
 		t.Fatalf("prepare directory: %v", err)
 	}
-	_, err := loadPeerTable(path, realFileOps{})
+	_, err := loadPeerTable(path, "", realFileOps{})
 	if !errors.Is(err, ErrStore) {
 		t.Fatalf("loadPeerTable(directory) = %v, want ErrStore", err)
 	}
-	if !strings.Contains(err.Error(), "read") {
-		t.Fatalf("loadPeerTable error = %v, want it to name the read failure", err)
+	if !errors.Is(err, config.ErrNotOwned) {
+		t.Fatalf("loadPeerTable(directory) = %v, want it to wrap config.ErrNotOwned", err)
+	}
+	if !strings.Contains(err.Error(), "move it aside or remove it") {
+		t.Fatalf("loadPeerTable error = %v, want the move-aside advice", err)
 	}
 }
 
@@ -2000,7 +2082,7 @@ func TestPeersRecordValidationErrors(t *testing.T) {
 			if err := os.WriteFile(path, []byte(tc.doc), 0o600); err != nil {
 				t.Fatalf("write: %v", err)
 			}
-			_, err := loadPeerTable(path, realFileOps{})
+			_, err := loadPeerTable(path, "", realFileOps{})
 			if !errors.Is(err, ErrStore) {
 				t.Fatalf("loadPeerTable = %v, want ErrStore", err)
 			}
@@ -2009,4 +2091,650 @@ func TestPeersRecordValidationErrors(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestUnpairRemovesPeerFromBothFiles checks that Unpair removes the peer's
+// entry from peers.json and peers-observed.json.
+func TestUnpairRemovesPeerFromBothFiles(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	table, _ := newPeerTestTableIn(t, dir)
+	fpA, pubA := peerTestKey(t)
+	fpB, pubB := peerTestKey(t)
+	if _, err := table.put(peerTestEntry(fpA, pubA, "alpha", RoleDialer)); err != nil {
+		t.Fatalf("put alpha: %v", err)
+	}
+	if _, err := table.put(peerTestEntry(fpB, pubB, "beta", RoleAcceptor)); err != nil {
+		t.Fatalf("put beta: %v", err)
+	}
+	p := &Pairing{peers: table, settings: &peerTestSettings{stateDir: filepath.Join(dir, "state")}, transport: &peerTestTransport{}}
+	if err := p.Unpair(fpA); err != nil {
+		t.Fatalf("Unpair: %v", err)
+	}
+	peersData, _ := os.ReadFile(filepath.Join(dir, peersFileName))
+	if strings.Contains(string(peersData), fpA.String()) {
+		t.Fatal("peers.json still holds the unpaired peer")
+	}
+	obsData, _ := os.ReadFile(table.statePath)
+	if strings.Contains(string(obsData), fpA.String()) {
+		t.Fatal("peers-observed.json still holds the unpaired peer")
+	}
+	if !strings.Contains(string(obsData), fpB.String()) {
+		t.Fatal("peers-observed.json lost the kept peer")
+	}
+}
+
+// TestObservationGroupWritesOnlyObservations checks that ObserveAlias,
+// ObserveAcceptorAddresses, UpdateCardAddresses and ObserveConnected leave
+// peers.json byte for byte unchanged and change peers-observed.json.
+func TestObservationGroupWritesOnlyObservations(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	table, _ := newPeerTestTableIn(t, dir)
+	dataPath := filepath.Join(dir, peersFileName)
+	stateDir := filepath.Join(dir, "state")
+	fp, pub := peerTestKey(t)
+
+	entry := peerTestEntry(fp, pub, "old", RoleDialer)
+	entry.rel.pairingAddr = "192.0.2.10:17443"
+	entry.rel.recorded = []config.AdvertisedAddr{direct("recorded.example:17443")}
+	if _, err := table.put(entry); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	peersBefore, err := os.ReadFile(dataPath)
+	if err != nil {
+		t.Fatalf("read peers.json: %v", err)
+	}
+	obsBefore, err := os.ReadFile(table.statePath)
+	if err != nil {
+		t.Fatalf("read peers-observed.json: %v", err)
+	}
+
+	p := &Pairing{peers: table, settings: &peerTestSettings{stateDir: stateDir}}
+	steps := []struct {
+		name string
+		call func()
+	}{
+		{"ObserveAlias", func() { p.ObserveAlias(fp, "new") }},
+		{"ObserveAcceptorAddresses", func() {
+			p.ObserveAcceptorAddresses(fp, []config.AdvertisedAddr{direct("peer.example:17443")})
+		}},
+		{"UpdateCardAddresses", func() {
+			p.UpdateCardAddresses(fp, []config.AdvertisedAddr{direct("card.example:17443")})
+		}},
+		{"ObserveConnected", func() { p.ObserveConnected(fp, "193.0.2.10:17443") }},
+	}
+	for _, step := range steps {
+		step.call()
+		peersNow, err := os.ReadFile(dataPath)
+		if err != nil {
+			t.Fatalf("%s: read peers.json: %v", step.name, err)
+		}
+		if !bytes.Equal(peersBefore, peersNow) {
+			t.Fatalf("%s rewrote peers.json", step.name)
+		}
+		obsNow, err := os.ReadFile(table.statePath)
+		if err != nil {
+			t.Fatalf("%s: read peers-observed.json: %v", step.name, err)
+		}
+		if bytes.Equal(obsBefore, obsNow) {
+			t.Fatalf("%s did not change peers-observed.json", step.name)
+		}
+		obsBefore = obsNow
+	}
+}
+
+// TestReopenWithStateDirectoryLost checks that losing or emptying the state
+// directory loses no peer or relationship field and leaves Candidates with the
+// recorded list and pairing address and an empty last connected address.
+func TestReopenWithStateDirectoryLost(t *testing.T) {
+	cases := []struct {
+		name string
+		lose func(stateDir string) error
+	}{
+		{"removed", func(stateDir string) error {
+			if err := os.Remove(filepath.Join(stateDir, peersObservedFileName)); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			return os.Remove(stateDir)
+		}},
+		{"empty", func(stateDir string) error {
+			if err := os.Remove(filepath.Join(stateDir, peersObservedFileName)); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			return nil
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			stateDir := filepath.Join(dir, "state")
+			if err := os.Mkdir(stateDir, 0o700); err != nil {
+				t.Fatalf("mkdir state: %v", err)
+			}
+			dataPath := filepath.Join(dir, peersFileName)
+			statePath := filepath.Join(stateDir, peersObservedFileName)
+			table, err := loadPeerTable(dataPath, statePath, realFileOps{})
+			if err != nil {
+				t.Fatalf("loadPeerTable: %v", err)
+			}
+			fp, pub := peerTestKey(t)
+			pairedAt := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+			rRecorded := relay("recorded-relay.example:17444", testRelayID)
+			entry := peerEntry{
+				rel: peerRelationship{
+					fingerprint: fp,
+					publicKey:   append([]byte(nil), pub...),
+					role:        RoleDialer,
+					pairedAt:    pairedAt,
+					pairingAddr: "192.0.2.10:17443",
+					recorded:    []config.AdvertisedAddr{direct("recorded.example:17443"), rRecorded},
+				},
+				obs: peerObservation{
+					alias:         "hostB",
+					peer:          []config.AdvertisedAddr{direct("192.0.2.10:17443")},
+					card:          []config.AdvertisedAddr{direct("card.example:17443")},
+					lastConnected: "192.0.2.10:17443",
+				},
+			}
+			if _, err := table.put(entry); err != nil {
+				t.Fatalf("put: %v", err)
+			}
+			if err := tc.lose(stateDir); err != nil {
+				t.Fatalf("lose state directory: %v", err)
+			}
+
+			reopened, err := loadPeerTable(dataPath, statePath, realFileOps{})
+			if err != nil {
+				t.Fatalf("reopen: %v", err)
+			}
+			got, ok := reopened.get(fp)
+			if !ok {
+				t.Fatal("the peer was lost with the state directory")
+			}
+			if got.rel.fingerprint != fp || !bytes.Equal(got.rel.publicKey, pub) ||
+				got.rel.role != RoleDialer || !got.rel.pairedAt.Equal(pairedAt) {
+				t.Fatalf("relationship changed: %+v", got.rel)
+			}
+			if len(got.rel.recorded) != 2 || got.rel.recorded[0].Addr != "recorded.example:17443" ||
+				got.rel.recorded[1].Addr != rRecorded.Addr {
+				t.Fatalf("recorded addresses = %+v", got.rel.recorded)
+			}
+			if got.obs.alias != "" || len(got.obs.peer) != 0 || len(got.obs.card) != 0 || got.obs.lastConnected != "" {
+				t.Fatalf("observations survived the lost state directory: %+v", got.obs)
+			}
+			p := &Pairing{peers: reopened}
+			addrs, last := p.Candidates(fp)
+			want := []string{"recorded.example:17443", "192.0.2.10:17443", rRecorded.Addr}
+			if strings.Join(addrs, ",") != strings.Join(want, ",") {
+				t.Fatalf("Candidates = %v, want recorded then pairing %v", addrs, want)
+			}
+			if last != "" {
+				t.Fatalf("last connected = %q, want empty", last)
+			}
+		})
+	}
+}
+
+// TestEnsureStateDirOutsideTableLock checks that the state directory is created
+// through EnsureStateDir before the peer table lock is held and is recreated
+// after removal by the next changing observation.
+func TestEnsureStateDirOutsideTableLock(t *testing.T) {
+	dir := t.TempDir()
+	stateDir := filepath.Join(dir, "state")
+	if err := os.Mkdir(stateDir, 0o700); err != nil {
+		t.Fatalf("mkdir state: %v", err)
+	}
+	dataPath := filepath.Join(dir, peersFileName)
+	statePath := filepath.Join(stateDir, peersObservedFileName)
+	table, err := loadPeerTable(dataPath, statePath, realFileOps{})
+	if err != nil {
+		t.Fatalf("loadPeerTable: %v", err)
+	}
+	fp, pub := peerTestKey(t)
+	if _, err := table.put(peerTestEntry(fp, pub, "old", RoleDialer)); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	settings := &lockCheckingSettings{peerTestSettings: &peerTestSettings{stateDir: stateDir}, table: table}
+	id, err := generateIdentityInMemory(newHSClock().Now)
+	if err != nil {
+		t.Fatalf("identity: %v", err)
+	}
+	p := &Pairing{peers: table, settings: settings, identity: id, transport: &peerTestTransport{}}
+
+	p.ObserveAlias(fp, "first")
+	if settings.locked {
+		t.Fatal("StateDir or EnsureStateDir ran while the peer table lock was held")
+	}
+	if got, _ := table.get(fp); got.obs.alias != "first" {
+		t.Fatalf("alias = %q, want first", got.obs.alias)
+	}
+
+	if err := os.Remove(statePath); err != nil {
+		t.Fatalf("remove observations file: %v", err)
+	}
+	if err := os.Remove(stateDir); err != nil {
+		t.Fatalf("remove state directory: %v", err)
+	}
+	p.ObserveAlias(fp, "second")
+	if settings.locked {
+		t.Fatal("StateDir or EnsureStateDir ran while the peer table lock was held during recreation")
+	}
+	data, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatalf("read recreated observations file: %v", err)
+	}
+	var file observedFile
+	if err := json.Unmarshal(data, &file); err != nil {
+		t.Fatalf("parse recreated observations file: %v", err)
+	}
+	if len(file.Peers) != 1 || file.Peers[0].Alias != "second" {
+		t.Fatalf("recreated observations = %+v, want alias second", file.Peers)
+	}
+	if settings.ensureCalls < 2 {
+		t.Fatalf("EnsureStateDir calls = %d, want at least 2", settings.ensureCalls)
+	}
+
+	p.ObserveAcceptorAddresses(fp, []config.AdvertisedAddr{direct("peer.example:17443")})
+	if settings.locked {
+		t.Fatal("StateDir or EnsureStateDir ran while the peer table lock was held by ObserveAcceptorAddresses")
+	}
+	p.UpdateCardAddresses(fp, []config.AdvertisedAddr{direct("card.example:17443")})
+	if settings.locked {
+		t.Fatal("StateDir or EnsureStateDir ran while the peer table lock was held by UpdateCardAddresses")
+	}
+	p.ObserveConnected(fp, "192.0.2.99:17443")
+	if settings.locked {
+		t.Fatal("StateDir or EnsureStateDir ran while the peer table lock was held by ObserveConnected")
+	}
+	card := newTestCard(t, "other", direct("192.0.2.100:17443"))
+	if _, err := p.AddFromCard(card, RoleDialer); err != nil {
+		t.Fatalf("AddFromCard: %v", err)
+	}
+	if settings.locked {
+		t.Fatal("StateDir or EnsureStateDir ran while the peer table lock was held by AddFromCard")
+	}
+	if err := p.Unpair(card.Fingerprint); err != nil {
+		t.Fatalf("Unpair: %v", err)
+	}
+	if settings.locked {
+		t.Fatal("StateDir or EnsureStateDir ran while the peer table lock was held by Unpair")
+	}
+}
+
+// TestCommitAndObservationWriteFailures checks the failure order and logging
+// rules: a failed peers.json write fails the commit and changes nothing; a
+// failed peers-observed.json write never fails the caller, leaves memory with
+// the new values, and logs one observations_write_failed warning.
+func TestCommitAndObservationWriteFailures(t *testing.T) {
+	logs := captureSlog(t)
+
+	t.Run("failed peers.json write fails the commit", func(t *testing.T) {
+		dir := t.TempDir()
+		stateDir := filepath.Join(dir, "state")
+		if err := os.Mkdir(stateDir, 0o700); err != nil {
+			t.Fatalf("mkdir state: %v", err)
+		}
+		dataPath := filepath.Join(dir, peersFileName)
+		statePath := filepath.Join(stateDir, peersObservedFileName)
+		ops := &selectiveFailOps{peerTestOps: &peerTestOps{fileOps: realFileOps{}}}
+		table, err := loadPeerTable(dataPath, statePath, ops)
+		if err != nil {
+			t.Fatalf("loadPeerTable: %v", err)
+		}
+		fpA, pubA := peerTestKey(t)
+		if _, err := table.put(peerTestEntry(fpA, pubA, "alpha", RoleDialer)); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+		peersBefore, _ := os.ReadFile(dataPath)
+		obsBefore, _ := os.ReadFile(statePath)
+		ops.fail = func(path string) bool {
+			return strings.HasPrefix(filepath.Base(path), "."+peersFileName+".tmp-")
+		}
+		ops.err = errors.New("injected peers.json write failure")
+		fpB, pubB := peerTestKey(t)
+		if _, err := table.putWith(peerTestEntry(fpB, pubB, "beta", RoleDialer), nil); !errors.Is(err, ErrStore) {
+			t.Fatalf("put error = %v, want ErrStore", err)
+		}
+		if _, ok := table.get(fpB); ok {
+			t.Fatal("the failed commit changed memory")
+		}
+		peersAfter, _ := os.ReadFile(dataPath)
+		obsAfter, _ := os.ReadFile(statePath)
+		if !bytes.Equal(peersBefore, peersAfter) || !bytes.Equal(obsBefore, obsAfter) {
+			t.Fatal("a failed peers.json write changed a file")
+		}
+	})
+
+	t.Run("failed observations write after a commit succeeds", func(t *testing.T) {
+		dir := t.TempDir()
+		dataPath := filepath.Join(dir, peersFileName)
+		statePath := filepath.Join(dir, peersObservedFileName)
+		ops := &selectiveFailOps{peerTestOps: &peerTestOps{fileOps: realFileOps{}}}
+		table, err := loadPeerTable(dataPath, statePath, ops)
+		if err != nil {
+			t.Fatalf("loadPeerTable: %v", err)
+		}
+		fpA, pubA := peerTestKey(t)
+		if _, err := table.put(peerTestEntry(fpA, pubA, "alpha", RoleDialer)); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+		obsBefore, _ := os.ReadFile(statePath)
+		ops.fail = func(path string) bool {
+			return strings.HasPrefix(filepath.Base(path), "."+peersObservedFileName+".tmp-")
+		}
+		ops.err = errors.New("injected observations write failure")
+		id, err := generateIdentityInMemory(time.Now)
+		if err != nil {
+			t.Fatalf("identity: %v", err)
+		}
+		p := &Pairing{peers: table, identity: id, clock: newHSClock(), settings: &peerTestSettings{}}
+		cardFP, cardPub := peerTestKey(t)
+		card := CardInfo{Fingerprint: cardFP, PublicKey: cardPub, Alias: "beta", Addresses: []config.AdvertisedAddr{direct("192.0.2.50:17443")}}
+		logs.Reset()
+		replaced, err := p.AddFromCard(card, RoleDialer)
+		if err != nil || replaced {
+			t.Fatalf("AddFromCard = replaced=%v err=%v, want false, nil", replaced, err)
+		}
+		if _, ok := table.get(cardFP); !ok {
+			t.Fatal("memory does not hold the committed peer")
+		}
+		peersData, _ := os.ReadFile(dataPath)
+		if !strings.Contains(string(peersData), cardFP.String()) {
+			t.Fatal("peers.json does not hold the committed peer")
+		}
+		obsAfter, _ := os.ReadFile(statePath)
+		if !bytes.Equal(obsBefore, obsAfter) {
+			t.Fatal("the failed observations write changed peers-observed.json")
+		}
+		if got := countLogLines(logs, "level=WARN", observationsWriteFailedEvent, statePath, "injected observations write failure"); got != 1 {
+			t.Fatalf("observations_write_failed lines = %d, want 1 (logs: %q)", got, logs.String())
+		}
+	})
+
+	t.Run("failed observation write keeps the new value", func(t *testing.T) {
+		dir := t.TempDir()
+		dataPath := filepath.Join(dir, peersFileName)
+		statePath := filepath.Join(dir, peersObservedFileName)
+		ops := &selectiveFailOps{peerTestOps: &peerTestOps{fileOps: realFileOps{}}}
+		table, err := loadPeerTable(dataPath, statePath, ops)
+		if err != nil {
+			t.Fatalf("loadPeerTable: %v", err)
+		}
+		fp, pub := peerTestKey(t)
+		if _, err := table.put(peerTestEntry(fp, pub, "old", RoleDialer)); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+		ops.fail = func(path string) bool {
+			return strings.HasPrefix(filepath.Base(path), "."+peersObservedFileName+".tmp-")
+		}
+		ops.err = errors.New("injected observation failure")
+		p := &Pairing{peers: table, settings: &peerTestSettings{}}
+		logs.Reset()
+		p.ObserveAlias(fp, "new")
+		if got, _ := table.get(fp); got.obs.alias != "new" {
+			t.Fatalf("alias in memory = %q, want new", got.obs.alias)
+		}
+		if got := countLogLines(logs, "level=WARN", observationsWriteFailedEvent, statePath, "injected observation failure"); got != 1 {
+			t.Fatalf("observations_write_failed lines = %d, want 1 (logs: %q)", got, logs.String())
+		}
+	})
+
+	t.Run("failed EnsureStateDir never fails the observation", func(t *testing.T) {
+		dir := t.TempDir()
+		dataPath := filepath.Join(dir, peersFileName)
+		statePath := filepath.Join(dir, peersObservedFileName)
+		table, err := loadPeerTable(dataPath, statePath, realFileOps{})
+		if err != nil {
+			t.Fatalf("loadPeerTable: %v", err)
+		}
+		fp, pub := peerTestKey(t)
+		if _, err := table.put(peerTestEntry(fp, pub, "old", RoleDialer)); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+		p := &Pairing{peers: table, settings: &peerTestSettings{stateDir: dir, ensureErr: errors.New("cannot create state dir")}}
+		logs.Reset()
+		p.ObserveConnected(fp, "192.0.2.99:17443")
+		if got, _ := table.get(fp); got.obs.lastConnected != "192.0.2.99:17443" {
+			t.Fatalf("last connected = %q, want the new value", got.obs.lastConnected)
+		}
+		if got := countLogLines(logs, "level=WARN", observationsWriteFailedEvent, statePath, "cannot create state dir"); got != 1 {
+			t.Fatalf("observations_write_failed lines = %d, want 1 (logs: %q)", got, logs.String())
+		}
+	})
+}
+
+// TestPeerFileModesRepaired checks that loose modes of peers.json and
+// peers-observed.json are repaired to 0600 with one mode_repaired warning per
+// file.
+func TestPeerFileModesRepaired(t *testing.T) {
+	baseDir := t.TempDir()
+	stateDir := filepath.Join(baseDir, "state")
+	if err := os.Mkdir(stateDir, 0o700); err != nil {
+		t.Fatalf("mkdir state: %v", err)
+	}
+	baseTable, err := loadPeerTable(filepath.Join(baseDir, peersFileName), filepath.Join(stateDir, peersObservedFileName), realFileOps{})
+	if err != nil {
+		t.Fatalf("loadPeerTable: %v", err)
+	}
+	fp, pub := peerTestKey(t)
+	if _, err := baseTable.put(peerTestEntry(fp, pub, "hostA", RoleDialer)); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	peersBytes, _ := os.ReadFile(filepath.Join(baseDir, peersFileName))
+	obsBytes, _ := os.ReadFile(filepath.Join(stateDir, peersObservedFileName))
+
+	for _, mode := range []os.FileMode{0o644, 0o640, 0o604} {
+		dir := t.TempDir()
+		dataPath := filepath.Join(dir, peersFileName)
+		stDir := filepath.Join(dir, "state")
+		if err := os.Mkdir(stDir, 0o700); err != nil {
+			t.Fatalf("mkdir state: %v", err)
+		}
+		statePath := filepath.Join(stDir, peersObservedFileName)
+		if err := os.WriteFile(dataPath, peersBytes, mode); err != nil {
+			t.Fatalf("write peers.json: %v", err)
+		}
+		if err := os.Chmod(dataPath, mode); err != nil {
+			t.Fatalf("chmod peers.json: %v", err)
+		}
+		if err := os.WriteFile(statePath, obsBytes, mode); err != nil {
+			t.Fatalf("write observations: %v", err)
+		}
+		if err := os.Chmod(statePath, mode); err != nil {
+			t.Fatalf("chmod observations: %v", err)
+		}
+		logs := captureSlog(t)
+		if _, err := loadPeerTable(dataPath, statePath, realFileOps{}); err != nil {
+			t.Fatalf("load with mode %#o: %v", mode, err)
+		}
+		for _, p := range []string{dataPath, statePath} {
+			info, err := os.Stat(p)
+			if err != nil {
+				t.Fatalf("stat %s: %v", p, err)
+			}
+			if got := info.Mode().Perm(); got != 0o600 {
+				t.Fatalf("%s mode after load = %#o, want 0600", p, got)
+			}
+			if got := countLogLines(logs, config.LogEventModeRepaired, p); got != 1 {
+				t.Fatalf("mode_repaired lines for %s = %d, want 1 (logs: %q)", p, got, logs.String())
+			}
+		}
+	}
+}
+
+// TestPeerFileRefusalsByOpenOwned checks that a symbolic link, a directory, a
+// foreign owner and a changed inode in place of either peer file fail with
+// ErrStore wrapping config.ErrNotOwned, name the path and leave the files
+// unchanged.
+func TestPeerFileRefusalsByOpenOwned(t *testing.T) {
+	baseDir := t.TempDir()
+	stDir := filepath.Join(baseDir, "state")
+	if err := os.Mkdir(stDir, 0o700); err != nil {
+		t.Fatalf("mkdir state: %v", err)
+	}
+	baseTable, err := loadPeerTable(filepath.Join(baseDir, peersFileName), filepath.Join(stDir, peersObservedFileName), realFileOps{})
+	if err != nil {
+		t.Fatalf("loadPeerTable: %v", err)
+	}
+	fp, pub := peerTestKey(t)
+	if _, err := baseTable.put(peerTestEntry(fp, pub, "hostA", RoleDialer)); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	peersBytes, _ := os.ReadFile(filepath.Join(baseDir, peersFileName))
+	obsBytes, _ := os.ReadFile(filepath.Join(stDir, peersObservedFileName))
+
+	targets := []struct {
+		name  string
+		isObs bool
+	}{
+		{"peers.json", false},
+		{"peers-observed.json", true},
+	}
+	for _, target := range targets {
+		for _, kind := range []string{"symlink", "directory", "foreign owner", "changed inode"} {
+			dir := t.TempDir()
+			dataPath := filepath.Join(dir, peersFileName)
+			stDir := filepath.Join(dir, "state")
+			if err := os.Mkdir(stDir, 0o700); err != nil {
+				t.Fatalf("mkdir state: %v", err)
+			}
+			statePath := filepath.Join(stDir, peersObservedFileName)
+			if err := os.WriteFile(dataPath, peersBytes, 0o600); err != nil {
+				t.Fatalf("write peers.json: %v", err)
+			}
+			if err := os.WriteFile(statePath, obsBytes, 0o600); err != nil {
+				t.Fatalf("write observations: %v", err)
+			}
+			targetPath := dataPath
+			if target.isObs {
+				targetPath = statePath
+			}
+			switch kind {
+			case "symlink":
+				if err := os.Remove(targetPath); err != nil {
+					t.Fatalf("remove target: %v", err)
+				}
+				other := filepath.Join(dir, "other")
+				if err := os.WriteFile(other, []byte("x"), 0o600); err != nil {
+					t.Fatalf("write other: %v", err)
+				}
+				if err := os.Symlink(other, targetPath); err != nil {
+					t.Fatalf("symlink: %v", err)
+				}
+			case "directory":
+				if err := os.Remove(targetPath); err != nil {
+					t.Fatalf("remove target: %v", err)
+				}
+				if err := os.Mkdir(targetPath, 0o700); err != nil {
+					t.Fatalf("mkdir target: %v", err)
+				}
+			}
+			var restoreOpenOwned func()
+			if kind == "foreign owner" || kind == "changed inode" {
+				reason := "it is owned by uid 4242, not 1"
+				if kind == "changed inode" {
+					reason = "it changed while it was being opened"
+				}
+				old := openOwned
+				restoreOpenOwned = func() { openOwned = old }
+				openOwned = func(path string, d bool, flag int) (*os.File, error) {
+					if path == targetPath {
+						return nil, fmt.Errorf("%w: %s: %s; move it aside or remove it", config.ErrNotOwned, path, reason)
+					}
+					return old(path, d, flag)
+				}
+			}
+			beforeData, _ := os.ReadFile(dataPath)
+			beforeState, _ := os.ReadFile(statePath)
+			_, err := loadPeerTable(dataPath, statePath, realFileOps{})
+			if restoreOpenOwned != nil {
+				restoreOpenOwned()
+			}
+			if !errors.Is(err, ErrStore) {
+				t.Fatalf("%s (%s): error = %v, want ErrStore", target.name, kind, err)
+			}
+			if !errors.Is(err, config.ErrNotOwned) {
+				t.Fatalf("%s (%s): error = %v, want config.ErrNotOwned", target.name, kind, err)
+			}
+			if !strings.Contains(err.Error(), targetPath) {
+				t.Fatalf("%s (%s): error = %v, want it to name %s", target.name, kind, err, targetPath)
+			}
+			if !strings.Contains(err.Error(), "move it aside or remove it") {
+				t.Fatalf("%s (%s): error = %v, want the move-aside advice", target.name, kind, err)
+			}
+			afterData, _ := os.ReadFile(dataPath)
+			afterState, _ := os.ReadFile(statePath)
+			if !bytes.Equal(beforeData, afterData) || !bytes.Equal(beforeState, afterState) {
+				t.Fatalf("%s (%s): refused start changed a file", target.name, kind)
+			}
+		}
+	}
+}
+
+// TestPeerFileUnreadable checks that a peer file with no read permission still
+// fails as unreadable; it skips under root.
+func TestPeerFileUnreadable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read a file with no permission bits")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, peersFileName)
+	if err := os.WriteFile(path, []byte(`{"version":1,"peers":[]}`), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if err := os.Chmod(path, 0o000); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+	_, err := loadPeerTable(path, "", realFileOps{})
+	if !errors.Is(err, ErrStore) {
+		t.Fatalf("load unreadable peers.json = %v, want ErrStore", err)
+	}
+	if !strings.Contains(err.Error(), "open") || !strings.Contains(err.Error(), path) {
+		t.Fatalf("load error = %v, want it to name the open failure and path", err)
+	}
+}
+
+type lockCheckingSettings struct {
+	*peerTestSettings
+	table  *peerTable
+	mu     sync.Mutex
+	locked bool
+}
+
+type selectiveFailOps struct {
+	*peerTestOps
+	fail func(path string) bool
+	err  error
+}
+
+func captureSlog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	return &buf
+}
+
+func countLogLines(buf *bytes.Buffer, contains ...string) int {
+	count := 0
+	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		if line == "" {
+			continue
+		}
+		ok := true
+		for _, s := range contains {
+			if !strings.Contains(line, s) {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			count++
+		}
+	}
+	return count
 }

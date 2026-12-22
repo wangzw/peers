@@ -7,12 +7,17 @@ import (
 	"github.com/wangzw/peers/internal/config"
 )
 
-var errNoDataDir = errors.New("the configuration has no data directory")
+var (
+	errNoDataDir  = errors.New("the configuration has no data directory")
+	errNoStateDir = errors.New("the configuration has no state directory")
+)
 
 // Alias is read when a handshake starts and is never read while the peer table
 // lock is held.
 type settings interface {
 	DataDir() (string, error)
+	StateDir() (string, error)
+	EnsureStateDir() error
 	Alias() (string, error)
 	Hostname() (string, error)
 	Advertised() ([]config.AdvertisedAddr, error)
@@ -91,6 +96,25 @@ func (s configSettings) DataDir() (string, error) {
 		return "", errNoDataDir
 	}
 	return paths.DataDir, nil
+}
+
+// StateDir returns the state directory's path, empty for an in-memory embedded
+// Broker.
+func (s configSettings) StateDir() (string, error) {
+	paths := s.pathSet()
+	if paths.InMemory {
+		return "", nil
+	}
+	if paths.StateDir == "" {
+		return "", errNoStateDir
+	}
+	return paths.StateDir, nil
+}
+
+// EnsureStateDir creates the loaded configuration's state directory when it is
+// missing, before a temporary file of peers-observed.json is created.
+func (s configSettings) EnsureStateDir() error {
+	return config.EnsureStateDir()
 }
 
 func (s configSettings) Alias() (string, error) {

@@ -459,11 +459,13 @@ Raising the protocol version from 1 to 2 is the first meaning-changing raise and
 | `ErrDialFailed` | The dial-failure marker of a `Transport` implementation, wrapped by `link`; `pairing`'s methods do not return it directly. |
 | `ErrProtocol` | A frame's kind, order, length or rejection reason does not meet the protocol, and the connection is then closed. |
 | `ErrIdentity` | `Open` fails to load or generate the identity, including a symbolic link, a file of the wrong type, another owner, PEM parsing and key-certificate mismatch. |
-| `ErrStore` | `Open` fails to read `peers.json`, or writing a temporary file of `peers.json` or `peers-observed.json` or renaming it fails. An unreadable `peers-observed.json` is not an error: it reads as empty. An instance that keeps records in memory touches no file. |
+| `ErrStore` | `Open` fails to read `peers.json`, writing its temporary file or renaming it fails, or `config.OpenOwned` refuses `peers.json` or `peers-observed.json` as a symbolic link, a file of the wrong type or another owner's. An unreadable `peers-observed.json` that `OpenOwned` accepts, such as one with mode `0000`, and one that cannot be parsed read as empty; the unreadable one is logged at Warn as `observations_read_failed` with its path and error. An instance that keeps records in memory touches no file. |
 | `ErrOwnCard` | `AddFromCard` receives a card whose fingerprint is this Broker's. |
 | `ErrNoTransport` | `Open` receives a nil `Transport`. |
 | `ErrNotOpen` | A method with an error return that needs the identity or transport is called before the instance has completed `Open`. |
 | `ErrInvalidAddress`, `ErrNotListening`, `ErrInvalidLifetime` | Invalid call parameters: the address spelling, creating a key while the listen address is empty and no relay registration is held, or creating a key with a lifetime below zero or above the maximum. |
+
+A failed write of `peers-observed.json`, including creating its state directory, writing its temporary file or renaming it, is logged at Warn as `observations_write_failed` with the path and the error and fails no call; the in-memory peer table keeps the new values.
 
 ## Concurrency and Transaction Boundaries
 

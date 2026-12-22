@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -25,52 +26,67 @@ const (
 	peersFileMode    = 0o600
 )
 
-type peerEntry struct {
+// peerRelationship is the part of a peer entry kept in peers.json in the data
+// directory: what a management operation decides and only a management
+// operation changes.
+type peerRelationship struct {
 	fingerprint Fingerprint
 	publicKey   []byte
-	alias       string
-	// localAlias and retiredAliases are kept from a peers.json written by a
-	// 0.6.x Broker. They are written back verbatim and used for nothing: not for
-	// display, resolution, sorting or conflicts. They leave the file with the
-	// entry they came with.
-	localAlias     string
-	retiredAliases []string
-	role           Role
-	pairedAt       time.Time
-	acceptor       []config.AdvertisedAddr
-	card           []config.AdvertisedAddr
-	pairingAddr    string
-	lastConnected  string
-	// refused is memory only: it is not written to peers.json, and a change of the
-	// mark alone writes nothing.
+	role        Role
+	pairedAt    time.Time
+	pairingAddr string
+	recorded    []config.AdvertisedAddr
+}
+
+// peerObservation is the part of a peer entry kept in peers-observed.json in
+// the state directory: what a running Broker learns about the peer.
+type peerObservation struct {
+	alias         string
+	peer          []config.AdvertisedAddr
+	card          []config.AdvertisedAddr
+	lastConnected string
+}
+
+type peerEntry struct {
+	rel peerRelationship
+	obs peerObservation
+	// refused is memory only: it is not written to either file, and a change of
+	// the mark alone writes nothing.
 	refused bool
 	// ephemeral reports an entry committed from the other side's ephemeral
 	// declaration. It is memory only: an ephemeral entry is not written to
-	// peers.json.
+	// either file.
 	ephemeral bool
 }
 
 func (e *peerEntry) clone() peerEntry {
 	c := *e
-	c.publicKey = append([]byte(nil), e.publicKey...)
-	c.retiredAliases = append([]string(nil), e.retiredAliases...)
-	c.acceptor = append([]config.AdvertisedAddr(nil), e.acceptor...)
-	c.card = append([]config.AdvertisedAddr(nil), e.card...)
+	c.rel.publicKey = append([]byte(nil), e.rel.publicKey...)
+	c.rel.recorded = append([]config.AdvertisedAddr(nil), e.rel.recorded...)
+	c.obs.peer = append([]config.AdvertisedAddr(nil), e.obs.peer...)
+	c.obs.card = append([]config.AdvertisedAddr(nil), e.obs.card...)
 	return c
 }
 
-func sameEntry(a, b *peerEntry) bool {
+func sameRelationship(a, b *peerRelationship) bool {
 	return a.fingerprint == b.fingerprint &&
 		bytes.Equal(a.publicKey, b.publicKey) &&
-		a.alias == b.alias &&
-		a.localAlias == b.localAlias &&
-		slices.Equal(a.retiredAliases, b.retiredAliases) &&
 		a.role == b.role &&
 		a.pairedAt.Equal(b.pairedAt) &&
-		slices.Equal(a.acceptor, b.acceptor) &&
-		slices.Equal(a.card, b.card) &&
 		a.pairingAddr == b.pairingAddr &&
-		a.lastConnected == b.lastConnected &&
+		slices.Equal(a.recorded, b.recorded)
+}
+
+func sameObservation(a, b *peerObservation) bool {
+	return a.alias == b.alias &&
+		slices.Equal(a.peer, b.peer) &&
+		slices.Equal(a.card, b.card) &&
+		a.lastConnected == b.lastConnected
+}
+
+func sameEntry(a, b *peerEntry) bool {
+	return sameRelationship(&a.rel, &b.rel) &&
+		sameObservation(&a.obs, &b.obs) &&
 		a.ephemeral == b.ephemeral
 }
 
@@ -86,28 +102,36 @@ func clonePeerMap(peers map[Fingerprint]*peerEntry) map[Fingerprint]*peerEntry {
 
 func (e *peerEntry) toPeer() Peer {
 	p := Peer{
-		Fingerprint:        e.fingerprint,
-		PublicKey:          append([]byte(nil), e.publicKey...),
-		Alias:              e.alias,
-		Role:               e.role,
-		PairedAt:           e.pairedAt,
+		Fingerprint:        e.rel.fingerprint,
+		PublicKey:          append([]byte(nil), e.rel.publicKey...),
+		Alias:              e.obs.alias,
+		Role:               e.rel.role,
+		PairedAt:           e.rel.pairedAt,
 		AddressListRefused: e.refused,
 		Ephemeral:          e.ephemeral,
+		FromCard:           e.rel.role == RoleDialer && e.rel.pairingAddr == "",
 	}
-	if e.role == RoleDialer {
-		p.Candidates = mergeCandidateList(e)
-		p.LastConnected = e.lastConnected
+	p.Candidates = mergeCandidateList(e)
+	p.Recorded = make([]string, 0, len(e.rel.recorded))
+	for _, a := range e.rel.recorded {
+		p.Recorded = append(p.Recorded, a.Addr)
+	}
+	if e.rel.role == RoleDialer {
+		p.LastConnected = e.obs.lastConnected
 	}
 	return p
 }
 
 // peerTable is the in-memory peer table and its persistence; mu covers the map
-// and the file write.
+// and the file writes.
 type peerTable struct {
-	mu    sync.Mutex
-	path  string
-	ops   fileOps
-	peers map[Fingerprint]*peerEntry
+	mu   sync.Mutex
+	path string
+	// statePath is the path of peers-observed.json in the state directory; empty
+	// when records stay in memory.
+	statePath string
+	ops       fileOps
+	peers     map[Fingerprint]*peerEntry
 	// afterRemove is nil in production; tests set it to interleave an update
 	// between a removal and the link-drop decision that follows it.
 	afterRemove func()
@@ -117,20 +141,23 @@ type peerTable struct {
 	afterPut func(fp Fingerprint)
 }
 
-// loadPeerTable reads path; a missing file is an empty table, and a malformed
-// or inconsistent file is ErrStore, never a silent reset. The dormant
-// local_alias and retired_aliases fields are read as found and checked for
-// nothing; the fingerprint and public-key checks stay.
-func loadPeerTable(path string, ops fileOps) (*peerTable, error) {
+// loadPeerTable reads the relationships from path and the observations from
+// statePath; a missing file is empty, and a malformed or inconsistent peers.json
+// is ErrStore, never a silent reset. A peers.json written by an earlier release
+// is read for the relationship members and addresses.pairing only; its other
+// members are ignored and no file is written. A peers-observed.json that cannot
+// be parsed or has another format is logged at error level and read as empty.
+func loadPeerTable(path, statePath string, ops fileOps) (*peerTable, error) {
 	t := &peerTable{
-		path:  path,
-		ops:   ops,
-		peers: make(map[Fingerprint]*peerEntry),
+		path:      path,
+		statePath: statePath,
+		ops:       ops,
+		peers:     make(map[Fingerprint]*peerEntry),
 	}
 
-	data, missing, err := readFileOrNotExist(ops, path)
+	data, missing, err := readFileOrNotExist(path)
 	if err != nil {
-		return nil, fmt.Errorf("%w: read %s: %v", ErrStore, path, err)
+		return nil, fmt.Errorf("%w: read %s: %w", ErrStore, path, err)
 	}
 	if missing {
 		return t, nil
@@ -149,10 +176,23 @@ func loadPeerTable(path string, ops fileOps) (*peerTable, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%w: %s record %d: %v", ErrStore, path, i, err)
 		}
-		if _, dup := t.peers[e.fingerprint]; dup {
-			return nil, fmt.Errorf("%w: %s has duplicate fingerprint %s", ErrStore, path, fingerprintHex(e.fingerprint))
+		if _, dup := t.peers[e.rel.fingerprint]; dup {
+			return nil, fmt.Errorf("%w: %s has duplicate fingerprint %s", ErrStore, path, fingerprintHex(e.rel.fingerprint))
 		}
-		t.peers[e.fingerprint] = e
+		t.peers[e.rel.fingerprint] = e
+	}
+
+	if statePath != "" {
+		obsData, obsMissing, err := readFileOrNotExist(statePath)
+		switch {
+		case err != nil && errors.Is(err, config.ErrNotOwned):
+			return nil, fmt.Errorf("%w: read %s: %w", ErrStore, statePath, err)
+		case err != nil:
+			slog.Warn(observationsReadFailedEvent, "path", statePath, "error", err)
+		case obsMissing:
+		default:
+			t.loadObserved(obsData)
+		}
 	}
 	return t, nil
 }
@@ -171,17 +211,22 @@ func (t *peerTable) role(fp Fingerprint) Role {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if e, ok := t.peers[fp]; ok {
-		return e.role
+		return e.rel.role
 	}
 	return RoleUnknown
 }
 
 // put inserts or replaces an entry and persists the table before updating
-// memory, so a failed write leaves memory unchanged. A replacement starts
-// without the dormant local_alias and retired_aliases fields: they belong to
-// the entry they were read with.
+// memory, so a failed write leaves memory unchanged.
 func (t *peerTable) put(e peerEntry) (replaced bool, err error) {
 	_, replaced, err = t.putCommitted(e)
+	return replaced, err
+}
+
+// putWith is put with the result of preparing the state directory before the
+// table lock was taken.
+func (t *peerTable) putWith(e peerEntry, obsErr error) (replaced bool, err error) {
+	_, replaced, err = t.putCommittedWith(e, obsErr)
 	return replaced, err
 }
 
@@ -189,73 +234,93 @@ func (t *peerTable) put(e peerEntry) (replaced bool, err error) {
 // needs the committed values reads them from the same atomic commit rather than
 // a second lookup that a concurrent removal could miss.
 func (t *peerTable) putCommitted(e peerEntry) (committed peerEntry, replaced bool, err error) {
+	return t.putCommittedWith(e, nil)
+}
+
+// putCommittedWith is putCommitted with the state directory preparation result
+// the caller obtained before taking the table lock.
+func (t *peerTable) putCommittedWith(e peerEntry, obsErr error) (committed peerEntry, replaced bool, err error) {
 	t.mu.Lock()
-	committed, replaced, err = t.putLocked(e)
+	committed, replaced, warn, err := t.putLocked(e, obsErr)
 	t.mu.Unlock()
+	if err == nil {
+		logObservationsWriteFailed(t.statePath, warn)
+	}
 	if err == nil && t.afterPut != nil {
-		t.afterPut(e.fingerprint)
+		t.afterPut(e.rel.fingerprint)
 	}
 	return committed, replaced, err
 }
 
-// putLocked requires t.mu to be held. It returns the entry it committed.
-func (t *peerTable) putLocked(e peerEntry) (committed peerEntry, replaced bool, err error) {
-	if e.role != RoleDialer && e.role != RoleAcceptor {
-		return peerEntry{}, false, fmt.Errorf("%w: invalid role %d", ErrStore, e.role)
+// putLocked requires t.mu to be held. It returns the entry it committed and any
+// failure of the observations write, which never fails the commit.
+func (t *peerTable) putLocked(e peerEntry, obsErr error) (committed peerEntry, replaced bool, warn error, err error) {
+	if e.rel.role != RoleDialer && e.rel.role != RoleAcceptor {
+		return peerEntry{}, false, nil, fmt.Errorf("%w: invalid role %d", ErrStore, e.rel.role)
 	}
-	e.alias = normalizeAlias(e.alias)
+	e.obs.alias = normalizeAlias(e.obs.alias)
 
-	old, existed := t.peers[e.fingerprint]
-	replaced = existed
-	if replaced {
-		switch e.role {
-		case RoleDialer:
-			// A dialer keeps the card sources already gathered for the peer.
-			e.card = append([]config.AdvertisedAddr(nil), old.card...)
-		case RoleAcceptor:
-			e.acceptor = nil
-			e.card = nil
-			e.pairingAddr = ""
-			e.lastConnected = ""
+	_, replaced = t.peers[e.rel.fingerprint]
+	switch e.rel.role {
+	case RoleDialer:
+		e.rel.recorded = adoptKnown(e.rel.recorded)
+		e.obs.peer = adoptKnown(e.obs.peer)
+		e.obs.card = adoptKnown(e.obs.card)
+		if e.obs.lastConnected == "" && e.rel.pairingAddr != "" {
+			e.obs.lastConnected = e.rel.pairingAddr
 		}
-	}
-
-	if e.role == RoleDialer {
-		e.acceptor = adoptKnown(e.acceptor)
-		e.card = adoptKnown(e.card)
-		if e.lastConnected == "" && e.pairingAddr != "" {
-			e.lastConnected = e.pairingAddr
-		}
-	} else {
-		e.acceptor = nil
-		e.card = nil
-		e.pairingAddr = ""
-		e.lastConnected = ""
+	case RoleAcceptor:
+		e.rel.recorded = adoptKnown(e.rel.recorded)
+		e.rel.pairingAddr = ""
+		e.obs.peer = nil
+		e.obs.card = nil
+		e.obs.lastConnected = ""
 	}
 
 	next := clonePeerMap(t.peers)
 	entry := e.clone()
-	next[e.fingerprint] = &entry
-	if err := t.writeLocked(next); err != nil {
-		return peerEntry{}, replaced, err
+	next[e.rel.fingerprint] = &entry
+	warn, err = t.commitLocked(next, obsErr)
+	if err != nil {
+		return peerEntry{}, replaced, nil, err
 	}
+	return entry, replaced, warn, nil
+}
+
+// commitLocked requires t.mu to be held. It writes peers.json first and
+// peers-observed.json after it, so a failure between the two leaves the
+// relationship authoritative, and then updates memory.
+func (t *peerTable) commitLocked(next map[Fingerprint]*peerEntry, obsErr error) (warn error, err error) {
+	if err := t.writeRelationshipsLocked(next); err != nil {
+		return nil, err
+	}
+	warn = t.writeObservationsLocked(next, obsErr)
 	t.peers = next
-	return entry, replaced, nil
+	return warn, nil
 }
 
 func (t *peerTable) remove(fp Fingerprint) (removed *peerEntry, existed bool, err error) {
+	return t.removeWith(fp, nil)
+}
+
+// removeWith is remove with the state directory preparation result.
+func (t *peerTable) removeWith(fp Fingerprint, obsErr error) (removed *peerEntry, existed bool, err error) {
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	entry, ok := t.peers[fp]
 	if !ok {
+		t.mu.Unlock()
 		return nil, false, nil
 	}
 	next := clonePeerMap(t.peers)
 	delete(next, fp)
-	if err := t.writeLocked(next); err != nil {
+	warn, err := t.commitLocked(next, obsErr)
+	t.mu.Unlock()
+	if err == nil {
+		logObservationsWriteFailed(t.statePath, warn)
+	}
+	if err != nil {
 		return nil, true, err
 	}
-	t.peers = next
 	return entry, true, nil
 }
 
@@ -271,10 +336,10 @@ func (t *peerTable) entrySuperseded(fp Fingerprint, removed *peerEntry) bool {
 // displayAlias is the alias a peer shows and is matched under: its normalized
 // self-reported alias, or the rendered fingerprint prefix when that is empty.
 func (e *peerEntry) displayAlias() string {
-	if e.alias != "" {
-		return e.alias
+	if e.obs.alias != "" {
+		return e.obs.alias
 	}
-	return fingerprintHex(e.fingerprint)[:renderedPrefixLen]
+	return fingerprintHex(e.rel.fingerprint)[:renderedPrefixLen]
 }
 
 // alias returns fp's display alias from the committed peers; ok is false when fp
@@ -401,7 +466,8 @@ func (p *Pairing) Unpair(fp Fingerprint) error {
 	if p == nil || p.peers == nil {
 		return ErrNotOpen
 	}
-	removed, existed, err := p.peers.remove(fp)
+	obsErr := p.prepareObservedWrite()
+	removed, existed, err := p.peers.removeWith(fp, obsErr)
 	if err != nil {
 		return err
 	}
@@ -446,7 +512,7 @@ func (t *peerTable) removeEphemeral(fp Fingerprint, pairedAt time.Time) (*peerEn
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	e, ok := t.peers[fp]
-	if !ok || !e.ephemeral || !e.pairedAt.Equal(pairedAt) {
+	if !ok || !e.ephemeral || !e.rel.pairedAt.Equal(pairedAt) {
 		return nil, false
 	}
 	next := clonePeerMap(t.peers)
@@ -455,125 +521,157 @@ func (t *peerTable) removeEphemeral(fp Fingerprint, pairedAt time.Time) (*peerEn
 	return e, true
 }
 
+// prepareObservedWrite gets the state directory and creates it when missing,
+// before the peer table's lock is taken: no function of config runs while that
+// lock is held. A failure is returned to be logged as a failed observations
+// write when one is needed.
+func (p *Pairing) prepareObservedWrite() error {
+	if p == nil || p.peers == nil || p.peers.statePath == "" || p.settings == nil {
+		return nil
+	}
+	if _, err := p.settings.StateDir(); err != nil {
+		return err
+	}
+	return p.settings.EnsureStateDir()
+}
+
+func logObservationsWriteFailed(path string, err error) {
+	if err == nil {
+		return
+	}
+	slog.Warn(observationsWriteFailedEvent, "path", path, "error", err)
+}
+
 // ObserveAlias records the peer's current self-reported alias, normalized. The
-// file is written only when the stored value changes; no audit record is
-// written. Persistence failures keep the old value and are logged, since the
-// method returns no error.
+// observations file is written only when the stored value changes; no audit
+// record is written. A persistence failure keeps the new value in memory and is
+// logged as observations_write_failed.
 func (p *Pairing) ObserveAlias(fp Fingerprint, alias string) {
 	if p == nil || p.peers == nil {
 		slog.Error("pairing: ObserveAlias on an unopened instance", "fingerprint", fingerprintHex(fp))
 		return
 	}
-	if err := p.peers.observeAlias(fp, alias); err != nil {
-		slog.Error("pairing: persist observed alias", "fingerprint", fingerprintHex(fp), "error", err)
-	}
+	obsErr := p.prepareObservedWrite()
+	p.peers.observeAliasWith(fp, alias, obsErr)
 }
 
 // ObserveConnected records the address on which a link to a dialer peer was
-// established; acceptor peers store no address. Persistence failures keep the
-// old value and are logged.
+// established; acceptor peers store no address. A persistence failure keeps the
+// new value in memory and is logged as observations_write_failed.
 func (p *Pairing) ObserveConnected(fp Fingerprint, address string) {
 	if p == nil || p.peers == nil {
 		slog.Error("pairing: ObserveConnected on an unopened instance", "fingerprint", fingerprintHex(fp))
 		return
 	}
-	if err := p.peers.observeConnected(fp, address); err != nil {
-		slog.Error("pairing: persist connected address", "fingerprint", fingerprintHex(fp), "error", err)
-	}
+	obsErr := p.prepareObservedWrite()
+	p.peers.observeConnectedWith(fp, address, obsErr)
 }
 
-func (t *peerTable) observeAlias(fp Fingerprint, alias string) error {
-	t.mu.Lock()
-	defer t.mu.Unlock()
+func (t *peerTable) observeAlias(fp Fingerprint, alias string) {
+	t.observeAliasWith(fp, alias, nil)
+}
 
+func (t *peerTable) observeAliasWith(fp Fingerprint, alias string, obsErr error) {
+	t.mu.Lock()
 	old, ok := t.peers[fp]
 	if !ok {
-		return nil
+		t.mu.Unlock()
+		return
 	}
 	next := old.clone()
 	// Store the normalized form, but keep the entry when the stored value is
 	// unchanged.
-	next.alias = normalizeAlias(alias)
-	if sameEntry(old, &next) {
-		return nil
+	next.obs.alias = normalizeAlias(alias)
+	if next.obs.alias == old.obs.alias {
+		t.mu.Unlock()
+		return
 	}
-	return t.replaceLocked(fp, &next)
+	updated := clonePeerMap(t.peers)
+	updated[fp] = &next
+	warn := t.writeObservationsLocked(updated, obsErr)
+	t.peers = updated
+	t.mu.Unlock()
+	logObservationsWriteFailed(t.statePath, warn)
 }
 
-func (t *peerTable) observeConnected(fp Fingerprint, address string) error {
-	t.mu.Lock()
-	defer t.mu.Unlock()
+func (t *peerTable) observeConnected(fp Fingerprint, address string) {
+	t.observeConnectedWith(fp, address, nil)
+}
 
+func (t *peerTable) observeConnectedWith(fp Fingerprint, address string, obsErr error) {
+	t.mu.Lock()
 	old, ok := t.peers[fp]
-	if !ok || old.role != RoleDialer {
-		return nil
+	if !ok || old.rel.role != RoleDialer {
+		t.mu.Unlock()
+		return
 	}
-	if old.lastConnected == address {
-		return nil
+	if old.obs.lastConnected == address {
+		t.mu.Unlock()
+		return
 	}
 	next := old.clone()
-	next.lastConnected = address
-	return t.replaceLocked(fp, &next)
+	next.obs.lastConnected = address
+	updated := clonePeerMap(t.peers)
+	updated[fp] = &next
+	warn := t.writeObservationsLocked(updated, obsErr)
+	t.peers = updated
+	t.mu.Unlock()
+	logObservationsWriteFailed(t.statePath, warn)
 }
 
-// updateSource replaces one candidate source of a dialer peer. An acceptor list
-// over a cap is refused whole: the previous list stays, the refusal mark is set,
-// and refused is returned with the peer's display alias. An adopted list clears
-// the mark even when its content equals the stored list. Unknown and acceptor
-// peers are ignored.
-func (t *peerTable) updateSource(fp Fingerprint, source AddressSource, addrs []config.AdvertisedAddr) (refused bool, alias string, err error) {
+// updateSourceWith replaces one candidate source of a dialer peer. A peer list
+// over a cap is refused whole: the previous list stays, the refusal mark is
+// set, and refused is returned with the peer's display alias. An adopted list
+// clears the mark even when its content equals the stored list. Unknown and
+// acceptor peers are ignored. Observations are written only to
+// peers-observed.json, and a failed write keeps the new value in memory and is
+// logged.
+func (t *peerTable) updateSourceWith(fp Fingerprint, source AddressSource, addrs []config.AdvertisedAddr, obsErr error) (refused bool, alias string, err error) {
 	t.mu.Lock()
-	defer t.mu.Unlock()
-
 	old, ok := t.peers[fp]
-	if !ok || old.role != RoleDialer {
+	if !ok || old.rel.role != RoleDialer {
+		t.mu.Unlock()
 		return false, "", nil
 	}
 	next := old.clone()
 	switch source {
-	case SourceAcceptor:
+	case SourcePeer:
 		if overAdvertisedCaps(addrs) {
 			refused = true
 			next.refused = true
 		} else {
-			next.acceptor = adoptKnown(addrs)
+			next.obs.peer = adoptKnown(addrs)
 			next.refused = false
 		}
 	case SourceCard:
-		next.card = adoptKnown(addrs)
+		next.obs.card = adoptKnown(addrs)
 	default:
+		t.mu.Unlock()
 		return false, "", fmt.Errorf("%w: invalid address source %d", ErrStore, source)
 	}
-	if sameEntry(old, &next) {
+	if sameObservation(&old.obs, &next.obs) {
 		// The content is unchanged, so nothing is written; a mark change only
 		// lives in memory.
 		if old.refused != next.refused {
 			t.peers[fp] = &next
 		}
+		t.mu.Unlock()
 		return refused, old.displayAlias(), nil
 	}
-	if err := t.replaceLocked(fp, &next); err != nil {
-		return false, "", err
-	}
+	updated := clonePeerMap(t.peers)
+	updated[fp] = &next
+	warn := t.writeObservationsLocked(updated, obsErr)
+	t.peers = updated
+	t.mu.Unlock()
+	logObservationsWriteFailed(t.statePath, warn)
 	return refused, next.displayAlias(), nil
 }
 
-// replaceLocked requires t.mu to be held.
-func (t *peerTable) replaceLocked(fp Fingerprint, next *peerEntry) error {
-	updated := clonePeerMap(t.peers)
-	updated[fp] = next
-	if err := t.writeLocked(updated); err != nil {
-		return err
-	}
-	t.peers = updated
-	return nil
-}
-
-// writeLocked requires t.mu to be held. It writes the table only when what
-// peers.json holds changes, so a modification that touches only ephemeral
-// entries updates memory alone. A table with no file, whose path is empty,
-// writes nothing and keeps every entry in memory.
-func (t *peerTable) writeLocked(next map[Fingerprint]*peerEntry) error {
+// writeRelationshipsLocked requires t.mu to be held. It writes peers.json only
+// when what it holds changes, so a modification that touches only ephemeral
+// entries or observations updates memory alone. A table with no file, whose
+// path is empty, writes nothing and keeps every entry in memory.
+func (t *peerTable) writeRelationshipsLocked(next map[Fingerprint]*peerEntry) error {
 	if t.path == "" {
 		return nil
 	}
@@ -589,6 +687,31 @@ func (t *peerTable) writeLocked(next map[Fingerprint]*peerEntry) error {
 		return fmt.Errorf("%w: write %s: %v", ErrStore, t.path, err)
 	}
 	return nil
+}
+
+// writeObservationsLocked requires t.mu to be held. It writes peers-observed.json
+// only when what it holds changes. A failed write is returned to be logged and
+// never fails the caller; memory takes the new values. obsErr is a failure of
+// preparing the state directory before the lock was taken.
+func (t *peerTable) writeObservationsLocked(next map[Fingerprint]*peerEntry, obsErr error) error {
+	if t.statePath == "" {
+		return nil
+	}
+	data, err := marshalObserved(next)
+	if err != nil {
+		return fmt.Errorf("encode observations: %v", err)
+	}
+	prev, err := marshalObserved(t.peers)
+	if err != nil {
+		return fmt.Errorf("encode observations: %v", err)
+	}
+	if bytes.Equal(prev, data) {
+		return nil
+	}
+	if obsErr != nil {
+		return obsErr
+	}
+	return atomicWrite(t.ops, t.statePath, data, peersFileMode)
 }
 
 func (p *Pairing) now() time.Time {
@@ -608,21 +731,16 @@ type peersFile struct {
 }
 
 type peerRecord struct {
-	Fingerprint    string        `json:"fingerprint"`
-	PublicKey      string        `json:"public_key"`
-	Alias          string        `json:"alias"`
-	LocalAlias     string        `json:"local_alias"`
-	RetiredAliases []string      `json:"retired_aliases,omitempty"`
-	Role           string        `json:"role"`
-	PairedAt       string        `json:"paired_at"`
-	Addresses      *addressesDoc `json:"addresses,omitempty"`
-	LastConnected  string        `json:"last_connected,omitempty"`
+	Fingerprint string        `json:"fingerprint"`
+	PublicKey   string        `json:"public_key"`
+	Role        string        `json:"role"`
+	PairedAt    string        `json:"paired_at"`
+	Addresses   *addressesDoc `json:"addresses,omitempty"`
 }
 
 type addressesDoc struct {
-	Acceptor []addrDoc `json:"acceptor"`
-	Card     []addrDoc `json:"card"`
-	Pairing  string    `json:"pairing"`
+	Pairing  string    `json:"pairing,omitempty"`
+	Recorded []addrDoc `json:"recorded,omitempty"`
 }
 
 type addrDoc struct {
@@ -654,25 +772,20 @@ func marshalPeers(peers map[Fingerprint]*peerEntry) ([]byte, error) {
 	return json.MarshalIndent(file, "", "  ")
 }
 
-// toRecord maps an entry to its on-disk form; candidate addresses are written
-// for dialer peers only.
+// toRecord maps a relationship to its on-disk form. The addresses object is
+// present for a dialer and for an acceptor that holds recorded addresses.
 func (e *peerEntry) toRecord() peerRecord {
 	r := peerRecord{
-		Fingerprint:    fingerprintHex(e.fingerprint),
-		PublicKey:      base64.StdEncoding.EncodeToString(e.publicKey),
-		Alias:          e.alias,
-		LocalAlias:     e.localAlias,
-		RetiredAliases: append([]string(nil), e.retiredAliases...),
-		Role:           roleName(e.role),
-		PairedAt:       e.pairedAt.UTC().Format(time.RFC3339Nano),
+		Fingerprint: fingerprintHex(e.rel.fingerprint),
+		PublicKey:   base64.StdEncoding.EncodeToString(e.rel.publicKey),
+		Role:        roleName(e.rel.role),
+		PairedAt:    e.rel.pairedAt.UTC().Format(time.RFC3339Nano),
 	}
-	if e.role == RoleDialer {
+	if e.rel.pairingAddr != "" || len(e.rel.recorded) > 0 {
 		r.Addresses = &addressesDoc{
-			Acceptor: addrDocs(e.acceptor),
-			Card:     addrDocs(e.card),
-			Pairing:  e.pairingAddr,
+			Pairing:  e.rel.pairingAddr,
+			Recorded: addrDocs(e.rel.recorded),
 		}
-		r.LastConnected = e.lastConnected
 	}
 	return r
 }
@@ -710,21 +823,18 @@ func (r *peerRecord) toEntry() (*peerEntry, error) {
 	}
 
 	e := &peerEntry{
-		fingerprint: fp,
-		publicKey:   pub,
-		// Normalize the stored alias so a file whose alias the current rule
-		// rejects still loads; the next write persists the normalized value.
-		alias:          normalizeAlias(r.Alias),
-		localAlias:     r.LocalAlias,
-		retiredAliases: append([]string(nil), r.RetiredAliases...),
-		role:           role,
-		pairedAt:       pairedAt.UTC(),
+		rel: peerRelationship{
+			fingerprint: fp,
+			publicKey:   pub,
+			role:        role,
+			pairedAt:    pairedAt.UTC(),
+		},
 	}
 	if role == RoleDialer && r.Addresses != nil {
-		e.acceptor = adoptKnown(addrConfigs(r.Addresses.Acceptor))
-		e.card = adoptKnown(addrConfigs(r.Addresses.Card))
-		e.pairingAddr = r.Addresses.Pairing
-		e.lastConnected = r.LastConnected
+		e.rel.pairingAddr = r.Addresses.Pairing
+		e.rel.recorded = adoptKnown(addrConfigs(r.Addresses.Recorded))
+	} else if role == RoleAcceptor && r.Addresses != nil {
+		e.rel.recorded = adoptKnown(addrConfigs(r.Addresses.Recorded))
 	}
 	return e, nil
 }

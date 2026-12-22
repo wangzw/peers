@@ -40,23 +40,28 @@ func (r Role) String() string { return roleName(r) }
 type AddressSource uint8
 
 const (
-	// SourceAcceptor is an address the acceptor advertised.
-	SourceAcceptor AddressSource = iota + 1
+	// SourcePeer is an address the peer told in Hello or PeerInfo.
+	SourcePeer AddressSource = iota + 1
 	// SourceCard is an address carried by the peer's directory card.
 	SourceCard
 	// SourcePairing is the address dialed during pairing.
 	SourcePairing
+	// SourceRecorded is an address recorded with the relationship: the
+	// acceptor's PairChallenge list or the card the peer was added from.
+	SourceRecorded
 )
 
-// String returns "acceptor", "card" or "pairing".
+// String returns "peer", "card", "pairing" or "recorded".
 func (s AddressSource) String() string {
 	switch s {
-	case SourceAcceptor:
-		return "acceptor"
+	case SourcePeer:
+		return "peer"
 	case SourceCard:
 		return "card"
 	case SourcePairing:
 		return "pairing"
+	case SourceRecorded:
+		return "recorded"
 	default:
 		return "unknown"
 	}
@@ -79,19 +84,27 @@ type CardInfo struct {
 // Peer is the exported view of one peer-table entry. Peers returns copies:
 // mutating Candidates or PublicKey does not change the table.
 type Peer struct {
-	Fingerprint   Fingerprint // identifies the peer
-	PublicKey     []byte      // raw 32-byte Ed25519 public key
-	Alias         string      // self-reported alias
-	Role          Role        // this Broker's role in the pair
-	PairedAt      time.Time   // when this side's handshake succeeded
-	Candidates    []Candidate // dialer peers only
-	LastConnected string      // dialer peers only
+	Fingerprint Fingerprint // identifies the peer
+	PublicKey   []byte      // raw 32-byte Ed25519 public key
+	Alias       string      // self-reported alias
+	Role        Role        // this Broker's role in the pair
+	PairedAt    time.Time   // when this side's handshake succeeded
+	// Candidates holds a dialer's candidates and, for an acceptor added from a
+	// card, its recorded list.
+	Candidates    []Candidate
+	LastConnected string // dialer peers only
+	// Recorded holds the relationship's recorded candidate addresses, as stored
+	// in peers.json, in stored order.
+	Recorded []string
 	// AddressListRefused reports that the latest advertised address list the
 	// peer sent was refused whole. It is kept in memory only.
 	AddressListRefused bool
 	// Ephemeral reports an entry committed from the other side's ephemeral
 	// declaration; such an entry is kept only in memory.
 	Ephemeral bool
+	// FromCard reports that this side is the dialer and the relationship holds
+	// no pairing address, so the peer was added from its card.
+	FromCard bool
 }
 
 // Sentinel errors. Callers match them with errors.Is.
@@ -111,6 +124,7 @@ var (
 	ErrPairingRejected = errors.New("pairing rejected")
 	ErrProtocol        = errors.New("protocol error")
 	ErrInvalidLifetime = errors.New("invalid key lifetime")
+	ErrOwnCard         = errors.New("the card is this Broker's own card")
 
 	// ErrDialFailed marks an error caused by the dial itself: TCP connect, the
 	// TLS handshake or the dial deadline. Transport implementations wrap such

@@ -17,9 +17,14 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"syscall"
 	"time"
+
+	"github.com/wangzw/peers/internal/config"
 )
+
+// openOwned is config.OpenOwned, a variable so tests can simulate another owner
+// or a changed inode without config's own seam.
+var openOwned = config.OpenOwned
 
 const (
 	identityKeyFileName  = "identity.key"
@@ -53,23 +58,20 @@ type identity struct {
 
 // loadIdentity generates the identity on first use and returns ErrIdentity
 // rather than replacing an existing key or a certificate that does not match
-// its key.
+// its key. The key and certificate are opened through config.OpenOwned, which
+// repairs a loose mode instead of refusing it.
 func loadIdentity(dataDir string, now func() time.Time) (*identity, error) {
-	return loadIdentityWith(dataDir, now, os.Lstat)
-}
-
-func loadIdentityWith(dataDir string, now func() time.Time, lstat func(string) (fs.FileInfo, error)) (*identity, error) {
 	if dataDir == "" {
 		return nil, fmt.Errorf("%w: empty data directory", ErrIdentity)
 	}
 	keyPath := filepath.Join(dataDir, identityKeyFileName)
 	certPath := filepath.Join(dataDir, identityCertFileName)
 
-	keyData, keyErr := readIdentityFileWith(keyPath, lstat)
+	keyData, keyErr := readIdentityFile(keyPath)
 	if keyErr != nil && !errors.Is(keyErr, os.ErrNotExist) {
 		return nil, keyErr
 	}
-	certData, certErr := readIdentityFileWith(certPath, lstat)
+	certData, certErr := readIdentityFile(certPath)
 	if certErr != nil && !errors.Is(certErr, os.ErrNotExist) {
 		return nil, certErr
 	}
@@ -260,37 +262,20 @@ func parseEd25519PublicKeyInfo(der []byte) (ed25519.PublicKey, error) {
 	return pub, nil
 }
 
-// readIdentityFile rejects a symlink, a non-regular file, group or other
-// access and a foreign owner; a missing file is returned unchanged so callers
-// can tell it from a rejected one.
+// readIdentityFile opens path through config.OpenOwned and reads the
+// descriptor; a symbolic link, a wrong type, another owner or a changed inode
+// is refused as ErrIdentity wrapping config.ErrNotOwned. A missing file is
+// returned unchanged so callers can tell it from a rejected one.
 func readIdentityFile(path string) ([]byte, error) {
-	return readIdentityFileWith(path, os.Lstat)
-}
-
-func readIdentityFileWith(path string, lstat func(string) (fs.FileInfo, error)) ([]byte, error) {
-	info, err := lstat(path)
+	f, err := openOwned(path, false, os.O_RDONLY)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
+		if errors.Is(err, fs.ErrNotExist) {
 			return nil, err
 		}
-		return nil, fmt.Errorf("%w: inspect %s: %v", ErrIdentity, path, err)
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return nil, fmt.Errorf("%w: %s is a symbolic link", ErrIdentity, path)
-	}
-	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("%w: %s is not a regular file", ErrIdentity, path)
-	}
-	if info.Mode().Perm()&0o077 != 0 {
-		return nil, fmt.Errorf("%w: %s is accessible by group or other (%#o)", ErrIdentity, path, info.Mode().Perm())
-	}
-	if sys, ok := info.Sys().(*syscall.Stat_t); ok && int(sys.Uid) != os.Geteuid() {
-		return nil, fmt.Errorf("%w: %s is owned by uid %d, not %d", ErrIdentity, path, int(sys.Uid), os.Geteuid())
-	}
-
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, fmt.Errorf("%w: open %s: %v", ErrIdentity, path, err)
+		if errors.Is(err, config.ErrNotOwned) {
+			return nil, fmt.Errorf("%w: %w", ErrIdentity, err)
+		}
+		return nil, fmt.Errorf("%w: open %s: %w", ErrIdentity, path, err)
 	}
 	defer func() { _ = f.Close() }()
 	data, err := io.ReadAll(f)
