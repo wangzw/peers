@@ -69,7 +69,7 @@ func (c *core) load(mode Mode, listenOverride string) error {
 		}
 	}
 
-	audit, err := openAudit(paths.AuditLog, c.now, c.logger)
+	audit, err := openAuditForPaths(paths, c.now, c.logger)
 	if err != nil {
 		return c.dataUnavailable(paths, err)
 	}

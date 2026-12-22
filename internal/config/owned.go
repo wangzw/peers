@@ -18,12 +18,17 @@ const LogEventModeRepaired = "mode_repaired"
 // wrong type, a path another account owns or a path changed during the open.
 var ErrNotOwned = errors.New("the path is not owned by the Broker")
 
+// errOwnedChanged marks an OpenOwned refusal caused only by the path changing
+// between the open and the lstat, which a concurrent rename can cause.
+var errOwnedChanged = errors.New("it changed while it was being opened")
+
 // The ownership check's seams. Tests replace them to state the running
-// account, to swap the path between the open and the lstat, and to fail fstat
-// or fchmod; production never replaces them.
+// account, to swap the path between the open and the lstat, and to fail lstat,
+// fstat or fchmod; production never replaces them.
 var (
 	ownedEUID      = os.Geteuid
 	ownedAfterOpen = func() {}
+	ownedLstat     = unix.Lstat
 	ownedFstat     = unix.Fstat
 	ownedFchmod    = unix.Fchmod
 )
@@ -132,7 +137,7 @@ func ownedOpenError(path string, dir bool, err error) error {
 		return &os.PathError{Op: "open", Path: path, Err: err}
 	}
 	var lst unix.Stat_t
-	if statErr := unix.Lstat(path, &lst); statErr != nil {
+	if statErr := ownedLstat(path, &lst); statErr != nil {
 		return &os.PathError{Op: "lstat", Path: path, Err: statErr}
 	}
 	kind := lst.Mode & unix.S_IFMT
@@ -171,20 +176,24 @@ func ownedCheckDescriptor(path string, dir bool, st *unix.Stat_t) error {
 		return ownedRefusal(path, fmt.Sprintf("it is owned by uid %d, not %d", st.Uid, euid))
 	}
 	var lst unix.Stat_t
-	if err := unix.Lstat(path, &lst); err != nil {
+	if err := ownedLstat(path, &lst); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return ownedRefusal(path, "it changed while it was being opened")
+			return ownedChangedRefusal(path)
 		}
 		return &os.PathError{Op: "lstat", Path: path, Err: err}
 	}
 	if st.Dev != lst.Dev || st.Ino != lst.Ino {
-		return ownedRefusal(path, "it changed while it was being opened")
+		return ownedChangedRefusal(path)
 	}
 	return nil
 }
 
 func ownedRefusal(path, reason string) error {
 	return fmt.Errorf("%w: %s: %s; move it aside or remove it", ErrNotOwned, path, reason)
+}
+
+func ownedChangedRefusal(path string) error {
+	return fmt.Errorf("%w: %s: %w; move it aside or remove it", ErrNotOwned, path, errOwnedChanged)
 }
 
 func ownedLogger() *slog.Logger {

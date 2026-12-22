@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -20,8 +21,6 @@ import (
 	"syscall"
 	"time"
 	"unicode/utf8"
-
-	"golang.org/x/sys/unix"
 )
 
 // auditSizeUnit is the byte size of the log.audit_max_mib unit. The
@@ -145,6 +144,13 @@ type auditLog struct {
 	now    func() time.Time
 	logger *slog.Logger
 	closed bool
+	// ensureStateDir creates the state directory of a log kept there; nil for
+	// a log outside a state directory, such as the system audit log.
+	ensureStateDir func() error
+	// repairModes reports whether OpenOwned repairs a loose mode on the audit
+	// log and its generations: true for a log in the state directory, false for
+	// the system audit log.
+	repairModes bool
 
 	// limits returns the rotation limits; nil turns rotation off, as in the
 	// one-shot AppendAudit helper.
@@ -180,6 +186,22 @@ func openAudit(path string, now func() time.Time, logger *slog.Logger) (*auditLo
 }
 
 func openAuditWithDirMode(path string, dirMode os.FileMode, now func() time.Time, logger *slog.Logger) (*auditLog, error) {
+	return openAuditAt(path, dirMode, nil, now, logger)
+}
+
+// openAuditForPaths opens the audit log of a loaded PathSet. A log in the
+// state directory ensures that directory first, and recreates it before
+// reopening a removed log.
+func openAuditForPaths(paths PathSet, now func() time.Time, logger *slog.Logger) (*auditLog, error) {
+	if !paths.InMemory && paths.StateDir != "" && filepath.Dir(paths.AuditLog) == paths.StateDir {
+		return openAuditAt(paths.AuditLog, auditDirMode, func() error {
+			return ensureStateDir(paths, logger)
+		}, now, logger)
+	}
+	return openAudit(paths.AuditLog, now, logger)
+}
+
+func openAuditAt(path string, dirMode os.FileMode, ensureStateDir func() error, now func() time.Time, logger *slog.Logger) (*auditLog, error) {
 	if path == "" {
 		return nil, errors.New("the audit log path is empty")
 	}
@@ -189,12 +211,17 @@ func openAuditWithDirMode(path string, dirMode os.FileMode, now func() time.Time
 	if logger == nil {
 		logger = slog.Default()
 	}
-	if dir := filepath.Dir(path); dir != "" && dir != "." {
+	if ensureStateDir != nil {
+		if err := ensureStateDir(); err != nil {
+			return nil, fmt.Errorf("cannot create the audit log directory %s: %w", filepath.Dir(path), err)
+		}
+	} else if dir := filepath.Dir(path); dir != "" && dir != "." {
 		if err := os.MkdirAll(dir, dirMode); err != nil {
 			return nil, fmt.Errorf("cannot create the audit log directory %s: %w", dir, err)
 		}
 	}
-	file, err := auditCreateFile(path)
+	repair := ensureStateDir != nil
+	file, err := auditCreateFile(path, logger, repair)
 	if err != nil {
 		return nil, fmt.Errorf("cannot open the audit log %s: %w", path, err)
 	}
@@ -203,14 +230,16 @@ func openAuditWithDirMode(path string, dirMode os.FileMode, now func() time.Time
 		return nil, fmt.Errorf("cannot repair the audit log %s: %w", path, err)
 	}
 	return &auditLog{
-		file:        file,
-		path:        path,
-		now:         now,
-		logger:      logger,
-		afterFunc:   newRealAuditTimer,
-		pending:     make(map[string]*pendingAudit),
-		summary:     make(map[EventKind]*pendingAudit),
-		fileWindows: make(map[string]*pendingAudit),
+		file:           file,
+		path:           path,
+		now:            now,
+		logger:         logger,
+		afterFunc:      newRealAuditTimer,
+		ensureStateDir: ensureStateDir,
+		repairModes:    repair,
+		pending:        make(map[string]*pendingAudit),
+		summary:        make(map[EventKind]*pendingAudit),
+		fileWindows:    make(map[string]*pendingAudit),
 	}, nil
 }
 
@@ -235,30 +264,70 @@ func newMemoryAudit(now func() time.Time, logger *slog.Logger) *auditLog {
 	}
 }
 
+// auditCreateFile creates or opens the current audit file; a seam for the open.
 var auditCreateFile = createOrOpenAuditFile
+
+// auditOpenAttempts bounds the opens of one audit file when the ownership
+// check sees the path change while it was being opened. A rotation renames the
+// current file and creates the next, so the next attempt reaches the current
+// generation; a path that keeps changing is still refused with ErrNotOwned.
+const auditOpenAttempts = 3
+
+// auditOpenFile opens an audit file through OpenOwned when repair is set, so a
+// log in the state directory gets the ownership checks and mode repair; a log
+// outside the state directory, such as the system audit log, gets the checks
+// without changing its mode. A changed path is retried because a concurrent
+// rotation renames the current audit file; every other refusal is returned
+// without retrying.
+func auditOpenFile(path string, flag int, logger *slog.Logger, repair bool) (*os.File, error) {
+	var err error
+	for attempt := 0; attempt < auditOpenAttempts; attempt++ {
+		var file *os.File
+		if repair {
+			file, err = openOwned(path, false, flag, logger)
+		} else {
+			file, err = OpenOwnedUnrepaired(path, false, flag)
+		}
+		if err == nil {
+			return file, nil
+		}
+		if !errors.Is(err, errOwnedChanged) {
+			return nil, err
+		}
+	}
+	return nil, err
+}
+
+// auditCreateExclusive creates the audit file exclusively, refusing an existing
+// symbolic link or another account's file.
+var auditCreateExclusive = func(path string, logger *slog.Logger, repair bool) (*os.File, error) {
+	return auditOpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL|os.O_APPEND, logger, repair)
+}
 
 var auditChmodFile = func(file *os.File, mode os.FileMode) error { return file.Chmod(mode) }
 
 // auditOpenExistingFile opens the audit file the exclusive create found already
-// present; a seam for a rotation that renames it away between the two opens.
-var auditOpenExistingFile = func(path string) (*os.File, error) {
-	return os.OpenFile(path, os.O_RDWR|os.O_APPEND, 0)
+// present, repairing a loose mode only for a log in the state directory; a seam
+// for a rotation that renames it away between the two opens.
+var auditOpenExistingFile = func(path string, logger *slog.Logger, repair bool) (*os.File, error) {
+	return auditOpenFile(path, os.O_RDWR|os.O_APPEND, logger, repair)
 }
 
-// auditRotateOpenFile creates or opens the file a rotation continues in,
-// refusing a symbolic link. It is a seam for the failed-create path.
-var auditRotateOpenFile = func(path string, mode os.FileMode) (*os.File, error) {
-	return os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_APPEND|unix.O_NOFOLLOW, mode)
+// auditRotateOpenFile creates or opens the file a rotation continues in and
+// the file recreated when the audit log disappears. It is a seam for the
+// failed-create path.
+var auditRotateOpenFile = func(path string, mode os.FileMode, logger *slog.Logger, repair bool) (*os.File, error) {
+	return auditOpenFile(path, os.O_RDWR|os.O_CREATE|os.O_APPEND, logger, repair)
 }
 
 // auditRenameFile is the rename a rotation step uses; a seam for the
 // failed-rename path.
 var auditRenameFile = os.Rename
 
-// auditOpenGeneration opens a rotated audit file without following a symbolic
-// link; a seam so a test can count the files a limited read opens.
-var auditOpenGeneration = func(path string) (*os.File, error) {
-	return os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW, 0)
+// auditOpenGeneration opens a rotated audit file; a seam so a test can count
+// the files a limited read opens.
+var auditOpenGeneration = func(path string, logger *slog.Logger, repair bool) (*os.File, error) {
+	return auditOpenFile(path, os.O_RDONLY, logger, repair)
 }
 
 // auditCreateAttempts bounds the exclusive-create retries of one open. A
@@ -267,12 +336,13 @@ var auditOpenGeneration = func(path string) (*os.File, error) {
 // retries the create and writes to whichever generation is current.
 const auditCreateAttempts = 3
 
-// The explicit chmod corrects a permissive umask; an existing file keeps its
-// own mode, owner and group.
-func createOrOpenAuditFile(path string) (*os.File, error) {
+// The explicit chmod corrects a restrictive umask; OpenOwned checks the type,
+// owner and mode of an existing file and repairs a loose mode for a log in the
+// state directory.
+func createOrOpenAuditFile(path string, logger *slog.Logger, repair bool) (*os.File, error) {
 	var missed error
 	for attempt := 0; attempt < auditCreateAttempts; attempt++ {
-		file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL|os.O_APPEND, auditFileMode)
+		file, err := auditCreateExclusive(path, logger, repair)
 		if err == nil {
 			if chmodErr := auditChmodFile(file, auditFileMode); chmodErr != nil {
 				_ = file.Close()
@@ -280,10 +350,14 @@ func createOrOpenAuditFile(path string) (*os.File, error) {
 			}
 			return file, nil
 		}
+		if errors.Is(err, os.ErrNotExist) {
+			missed = err
+			continue
+		}
 		if !errors.Is(err, os.ErrExist) {
 			return nil, err
 		}
-		file, err = auditOpenExistingFile(path)
+		file, err = auditOpenExistingFile(path, logger, repair)
 		if err == nil {
 			return file, nil
 		}
@@ -474,12 +548,75 @@ func (a *auditLog) writeEventLocked(e Event) error {
 		a.logger.Error("config_audit_encode_failed", "audit_event", string(e.Event), "err", err)
 		return err
 	}
+	if err := a.ensureCurrentFileLocked(); err != nil {
+		a.logger.Error("config: cannot append audit record", "path", a.path, "err", err)
+		return err
+	}
 	if a.limits != nil {
 		a.rotateIfNeededLocked(len(line))
 	}
 	if _, err := a.file.Write(line); err != nil {
 		a.logger.Error("config: cannot append audit record", "path", a.path, "err", err)
 		return err
+	}
+	return nil
+}
+
+// ensureCurrentFileLocked compares the path of the audit log with its held
+// descriptor before a write. When the path is missing or names another inode it
+// recreates the state directory when the log lives there, opens a new current
+// file as rotation does and switches the descriptor, so the record goes to the
+// file at the path rather than to the removed one. A failure is returned as a
+// failed audit write.
+func (a *auditLog) ensureCurrentFileLocked() error {
+	// A rotation whose create failed keeps the path missing and retries only
+	// the create on each write; the held descriptor stays in use meanwhile, so
+	// the record is written to the renamed file instead of being dropped. When
+	// that renamed file itself was unlinked, as when the state directory was
+	// removed, create the directory and a new current file instead.
+	if a.rotateStage != rotateIdle {
+		info, err := a.file.Stat()
+		if err != nil {
+			return err
+		}
+		linked := true
+		if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Nlink == 0 {
+			linked = false
+		}
+		if linked {
+			return nil
+		}
+	}
+	heldInfo, err := a.file.Stat()
+	if err != nil {
+		return err
+	}
+	pathInfo, lerr := os.Lstat(a.path)
+	if lerr == nil && os.SameFile(heldInfo, pathInfo) {
+		return nil
+	}
+	if lerr != nil && !errors.Is(lerr, fs.ErrNotExist) {
+		return lerr
+	}
+	if a.ensureStateDir != nil {
+		if err := a.ensureStateDir(); err != nil {
+			return err
+		}
+	}
+	file, err := a.newCurrentFileLocked(heldInfo)
+	if err != nil {
+		return err
+	}
+	if err := terminatePartialLine(file); err != nil {
+		_ = file.Close()
+		return err
+	}
+	old := a.file
+	a.file = file
+	a.rotateStage = rotateIdle
+	a.rotateShiftNext = 0
+	if err := old.Close(); err != nil {
+		a.logger.Error("config: cannot close the replaced audit log", "path", a.path, "err", err)
 	}
 	return nil
 }
@@ -584,6 +721,34 @@ func (a *auditLog) shiftGenerationsLocked() error {
 	return nil
 }
 
+// newCurrentFileLocked creates or opens the current audit file through
+// OpenOwned, giving it the replaced file's mode, owner and group.
+func (a *auditLog) newCurrentFileLocked(oldInfo os.FileInfo) (*os.File, error) {
+	mode := oldInfo.Mode().Perm()
+	file, err := auditRotateOpenFile(a.path, mode, a.logger, a.repairModes)
+	if err != nil {
+		return nil, err
+	}
+	if err := auditChmodFile(file, mode); err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	newInfo, err := file.Stat()
+	if err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	oldStat, oldOK := oldInfo.Sys().(*syscall.Stat_t)
+	newStat, newOK := newInfo.Sys().(*syscall.Stat_t)
+	if oldOK && newOK && (oldStat.Uid != newStat.Uid || oldStat.Gid != newStat.Gid) {
+		if err := file.Chown(int(oldStat.Uid), int(oldStat.Gid)); err != nil {
+			_ = file.Close()
+			return nil, fmt.Errorf("cannot keep the owner of %s: %w", a.path, err)
+		}
+	}
+	return file, nil
+}
+
 // createRotatedLocked opens the file rotation continues in, giving it the
 // replaced file's mode, owner and group, and switches the descriptor.
 func (a *auditLog) createRotatedLocked() {
@@ -592,31 +757,10 @@ func (a *auditLog) createRotatedLocked() {
 		a.rotationFailedLocked(err)
 		return
 	}
-	mode := oldInfo.Mode().Perm()
-	file, err := auditRotateOpenFile(a.path, mode)
+	file, err := a.newCurrentFileLocked(oldInfo)
 	if err != nil {
 		a.rotationFailedLocked(err)
 		return
-	}
-	if err := auditChmodFile(file, mode); err != nil {
-		_ = file.Close()
-		a.rotationFailedLocked(err)
-		return
-	}
-	newInfo, err := file.Stat()
-	if err != nil {
-		_ = file.Close()
-		a.rotationFailedLocked(err)
-		return
-	}
-	oldStat, oldOK := oldInfo.Sys().(*syscall.Stat_t)
-	newStat, newOK := newInfo.Sys().(*syscall.Stat_t)
-	if oldOK && newOK && (oldStat.Uid != newStat.Uid || oldStat.Gid != newStat.Gid) {
-		if err := file.Chown(int(oldStat.Uid), int(oldStat.Gid)); err != nil {
-			_ = file.Close()
-			a.rotationFailedLocked(fmt.Errorf("cannot keep the owner of %s: %w", a.path, err))
-			return
-		}
 	}
 	old := a.file
 	a.file = file
@@ -862,7 +1006,7 @@ func (a *auditLog) read(since time.Time, limit int) ([]Event, error) {
 		if auditReadCanStop(events, oldest, since, limit) {
 			break
 		}
-		file, err := auditOpenGeneration(path)
+		file, err := auditOpenGeneration(path, a.logger, a.repairModes)
 		if err != nil {
 			// A missing generation or a symbolic link of that name is not read.
 			continue
