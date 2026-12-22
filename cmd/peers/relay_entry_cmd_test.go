@@ -1419,7 +1419,7 @@ func TestConfigRelayChangeNeedsAnOption(t *testing.T) {
 	if code := env.run("change", "home"); code != exitUsage {
 		t.Fatalf("change returned %d, want %d", code, exitUsage)
 	}
-	want := "peers relay change: peers relay change needs at least one of --address, --key-file, --register and --trust-self-signed\n"
+	want := "peers relay change: peers relay change needs at least one of --address, --key-file, --key-env, --register and --trust-self-signed\n"
 	if !strings.HasPrefix(env.stderr.String(), want) {
 		t.Errorf("stderr = %q, want it to start with %q", env.stderr.String(), want)
 	}
@@ -2103,5 +2103,213 @@ func TestRelayEntryCompletion(t *testing.T) {
 		if got, _ := cmd.ValidArgsFunction(cmd, nil, ""); got != nil {
 			t.Errorf("relay %s offered %v for a missing file, want nothing", verb, got)
 		}
+	}
+}
+
+// TestConfigRelayAddKeyEnv checks that add --key-env writes api_key_env, reads
+// no key and neither writes a key nor consults standard input.
+func TestConfigRelayAddKeyEnv(t *testing.T) {
+	env := newRelayCmdEnv(t, relayCmdBody, nil)
+
+	if code := env.run("add", "office", "--address", "Office.Example.NET.:17447", "--key-env", "PEERS_KEY_OFFICE", "--register=false"); code != exitOK {
+		t.Fatalf("add --key-env returned %d, want %d (stderr %q)", code, exitOK, env.stderr.String())
+	}
+	data := readRelayCmdFile(t, env.path)
+	for _, want := range []string{"office:", "address: office.example.net:17447", "api_key_env: PEERS_KEY_OFFICE"} {
+		if !strings.Contains(data, want) {
+			t.Errorf("the file does not hold %q:\n%s", want, data)
+		}
+	}
+	if !strings.Contains(data, "office:\n    address: office.example.net:17447\n    api_key_env: PEERS_KEY_OFFICE") {
+		t.Errorf("the office entry does not hold only api_key_env:\n%s", data)
+	}
+	r, err := config.ReadRelayEntries(config.RelayFiles{RelaysFile: env.path})
+	if err != nil {
+		t.Fatalf("ReadRelayEntries: %v", err)
+	}
+	var office *config.RelayEntry
+	for _, e := range r.Entries() {
+		if e.Name == "office" {
+			e := e
+			office = &e
+		}
+	}
+	if office == nil || office.APIKeyEnv != "PEERS_KEY_OFFICE" || office.APIKey != "" {
+		t.Errorf("office entry = %+v, want only APIKeyEnv PEERS_KEY_OFFICE", office)
+	}
+	requireRelayCmdLine(t, env.stdout.String(), fmt.Sprintf("Added relay entry office (office.example.net:17447) to the user-level Broker's relay entries file %s.", env.path))
+	requireRelayCmdLine(t, env.stdout.String(), "No Broker is running; the change applies when the Broker starts.")
+}
+
+// TestConfigRelayKeyEnvFlagRules checks that add and change refuse --key-env
+// with --key-file, add refuses to run with neither, and a malformed variable
+// name is a usage error; each writes nothing.
+func TestConfigRelayKeyEnvFlagRules(t *testing.T) {
+	long := "A" + strings.Repeat("a", 128)
+	cases := []struct {
+		name    string
+		args    []string
+		want    []string
+		notWant []string
+	}{
+		{
+			name: "add without a key source",
+			args: []string{"add", "office", "--address", "office.example.net:17447"},
+			want: []string{"--key-file", "--key-env"},
+		},
+		{
+			name: "add with both",
+			args: []string{"add", "office", "--address", "office.example.net:17447", "--key-file", "-", "--key-env", "PEERS_KEY_OFFICE"},
+			want: []string{"--key-file", "--key-env"},
+		},
+		{
+			name:    "add malformed variable name",
+			args:    []string{"add", "office", "--address", "office.example.net:17447", "--key-env", "PEERS-KEY"},
+			want:    []string{"--key-env"},
+			notWant: []string{"PEERS-KEY"},
+		},
+		{
+			name:    "add too long variable name",
+			args:    []string{"add", "office", "--address", "office.example.net:17447", "--key-env", long},
+			want:    []string{"--key-env"},
+			notWant: []string{long},
+		},
+		{
+			name: "change with both",
+			args: []string{"change", "home", "--key-file", "-", "--key-env", "PEERS_KEY_HOME"},
+			want: []string{"--key-file", "--key-env"},
+		},
+		{
+			name:    "change malformed variable name",
+			args:    []string{"change", "home", "--key-env", "1PEERS"},
+			want:    []string{"--key-env"},
+			notWant: []string{"1PEERS"},
+		},
+		{
+			name:    "add key-shaped variable name",
+			args:    []string{"add", "office", "--address", "office.example.net:17447", "--key-env", relayCmdSecret},
+			want:    []string{"--key-env"},
+			notWant: []string{relayCmdSecret, "prk_"},
+		},
+		{
+			name:    "change key-shaped variable name",
+			args:    []string{"change", "home", "--key-env", relayCmdSecret},
+			want:    []string{"--key-env"},
+			notWant: []string{relayCmdSecret, "prk_"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newRelayCmdEnv(t, relayCmdHome, nil)
+			before := readRelayCmdFile(t, env.path)
+			if code := env.run(tc.args...); code != exitUsage {
+				t.Fatalf("%v returned %d, want %d (stderr %q)", tc.args, code, exitUsage, env.stderr.String())
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(env.stderr.String(), want) {
+					t.Errorf("stderr %q does not name %q", env.stderr.String(), want)
+				}
+			}
+			for _, notWant := range tc.notWant {
+				if strings.Contains(env.stderr.String(), notWant) {
+					t.Errorf("stderr %q contains %q, want it omitted", env.stderr.String(), notWant)
+				}
+			}
+			if got := readRelayCmdFile(t, env.path); got != before {
+				t.Errorf("the file changed after a usage error:\n%s", got)
+			}
+		})
+	}
+}
+
+// TestConfigRelayChangeKeyEnvAndKeyFile checks that change --key-env replaces a
+// stored key with the variable and change --key-file replaces a variable with
+// a key, each writing the file as configured.
+func TestConfigRelayChangeKeyEnvAndKeyFile(t *testing.T) {
+	env := newRelayCmdEnv(t, relayCmdHome, nil)
+
+	if code := env.run("change", "home", "--key-env", "PEERS_KEY_HOME"); code != exitOK {
+		t.Fatalf("change --key-env returned %d, want %d (stderr %q)", code, exitOK, env.stderr.String())
+	}
+	data := readRelayCmdFile(t, env.path)
+	if !strings.Contains(data, "api_key_env: PEERS_KEY_HOME") || strings.Contains(data, "api_key:") || strings.Contains(data, relayCmdSecret) {
+		t.Errorf("file after change --key-env = \n%s, want api_key_env and no key", data)
+	}
+	requireRelayCmdLine(t, env.stdout.String(), fmt.Sprintf("Changed relay entry home (relay.example.net:17444) in the user-level Broker's relay entries file %s.", env.path))
+
+	keyFile := filepath.Join(t.TempDir(), "key")
+	if err := os.WriteFile(keyFile, []byte(relayCmdSecret+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := env.run("change", "home", "--key-file", keyFile); code != exitOK {
+		t.Fatalf("change --key-file returned %d, want %d (stderr %q)", code, exitOK, env.stderr.String())
+	}
+	data = readRelayCmdFile(t, env.path)
+	if !strings.Contains(data, "api_key: "+relayCmdSecret) || strings.Contains(data, "api_key_env:") {
+		t.Errorf("file after change --key-file = \n%s, want a stored key and no variable", data)
+	}
+
+	if code := env.run("change", "home", "--key-env", "CI_RELAY_KEY"); code != exitOK {
+		t.Fatalf("change --key-env again returned %d, want %d (stderr %q)", code, exitOK, env.stderr.String())
+	}
+	data = readRelayCmdFile(t, env.path)
+	if !strings.Contains(data, "api_key_env: CI_RELAY_KEY") || strings.Contains(data, "api_key:") || strings.Contains(data, relayCmdSecret) {
+		t.Errorf("file after the second change --key-env = \n%s, want api_key_env CI_RELAY_KEY and no key", data)
+	}
+}
+
+// TestConfigRelayListKeyEnv checks the API-KEY table cell and the api_key_env
+// JSON member: an entry naming a variable shows env:<variable> and carries
+// api_key_env, while an entry storing a key shows set and leaves api_key_env
+// out; api_key_set stays true for both and no key reaches the output.
+func TestConfigRelayListKeyEnv(t *testing.T) {
+	body := "relays:\n  home:\n    address: relay.example.net:17444\n    api_key: " + relayCmdSecret + "\n  ci:\n    address: ci.example.net:17445\n    api_key_env: CI_RELAY_KEY\n    register: false\n"
+
+	env := newRelayCmdEnv(t, body, nil)
+	if code := env.run("list"); code != exitOK {
+		t.Fatalf("list returned %d, want %d (stderr %q)", code, exitOK, env.stderr.String())
+	}
+	out := env.stdout.String()
+	if got := relayCmdRow(t, out, "home")[4]; got != "set" {
+		t.Errorf("home API-KEY cell = %q, want set", got)
+	}
+	if got := relayCmdRow(t, out, "ci")[4]; got != "env:CI_RELAY_KEY" {
+		t.Errorf("ci API-KEY cell = %q, want env:CI_RELAY_KEY", got)
+	}
+	if strings.Contains(out, relayCmdSecret) {
+		t.Error("the list shows the API key")
+	}
+
+	jsonEnv := newRelayCmdEnv(t, body, nil)
+	if code := jsonEnv.run("list", "--json"); code != exitOK {
+		t.Fatalf("list --json returned %d, want %d (stderr %q)", code, exitOK, jsonEnv.stderr.String())
+	}
+	var doc struct {
+		Entries []map[string]any `json:"entries"`
+	}
+	if err := json.Unmarshal(jsonEnv.stdout.Bytes(), &doc); err != nil {
+		t.Fatalf("decode document: %v\n%s", err, jsonEnv.stdout.String())
+	}
+	byName := make(map[string]map[string]any, len(doc.Entries))
+	for _, e := range doc.Entries {
+		name, _ := e["name"].(string)
+		byName[name] = e
+	}
+	home := byName["home"]
+	if home["api_key_set"] != true {
+		t.Errorf("home api_key_set = %v, want true", home["api_key_set"])
+	}
+	if _, ok := home["api_key_env"]; ok {
+		t.Errorf("home carries api_key_env: %+v", home)
+	}
+	ci := byName["ci"]
+	if ci["api_key_set"] != true {
+		t.Errorf("ci api_key_set = %v, want true", ci["api_key_set"])
+	}
+	if ci["api_key_env"] != "CI_RELAY_KEY" {
+		t.Errorf("ci api_key_env = %v, want CI_RELAY_KEY", ci["api_key_env"])
+	}
+	if strings.Contains(jsonEnv.stdout.String(), relayCmdSecret) {
+		t.Error("the JSON document shows the API key")
 	}
 }

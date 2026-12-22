@@ -247,13 +247,14 @@ peers relay [command]
 ## peers relay add
 
 ```
-peers relay add <name> --address <host[:port]> --key-file <path> [flags]
+peers relay add <name> --address <host[:port]> (--key-file <path> | --key-env <variable>) [flags]
 ```
 
-向配置文件旁的 `relays.yaml`（Broker 的中继条目文件）添加一个 relay 条目，并等待正在运行的 Broker 采纳改动。它编辑正在运行的 Broker 所报告级别的文件；没有 Broker 运行时，root 用系统级文件，否则账户装有用户级 Broker 服务时用自己的用户级文件，仅装有系统级 Broker 服务时用系统级文件，两者都没装时用自己的用户级文件。命令与 `peers-broker config` 一样选择 Broker。中继条目命令只读写 `relays.yaml`，从不读取配置文件里遗留的 `relays` 段。
+向配置文件旁的 `relays.yaml`（Broker 的中继条目文件）添加一个 relay 条目，并等待正在运行的 Broker 采纳改动。它编辑正在运行的 Broker 所报告级别的文件；没有 Broker 运行时，root 用系统级文件，否则账户装有用户级 Broker 服务时用自己的用户级文件，仅装有系统级 Broker 服务时用系统级文件，两者都没装时用自己的用户级文件。命令与 `peers-broker config` 一样选择 Broker。中继条目命令只读写 `relays.yaml`，从不读取配置文件里遗留的 `relays` 段。命令需要 `--address`，并给出 `--key-file` 与 `--key-env` 中的一个；同时给出两者或者两者都不给，都属于用法错误。
 
 - `--address <host[:port]>` 必填，省略端口即为 443；地址以规范形式保存，带端口。
-- `--key-file <path>` 必填，给出文件名；`-` 表示读取标准输入。没有任何选项直接接受密钥。标准输入是终端时，命令在标准错误输出 `Relay API key: `，然后不回显地读取一行。文件必须是其他账户既不能读也不能写的普通文件；标准输入是普通文件时同样适用，并用 `chmod 600 <path>` 收紧权限。文件能被其他账户读写时，命令输出 `<path> can be read or written by other accounts; restrict it with chmod 600 <path> and run the command again`；这样的标准输入则输出 `standard input can be read or written by other accounts; restrict the file it reads with chmod 600 and run the command again`。最多读取 1 KiB，忽略首尾空白，其余内容必须是一个 relay API 密钥，即 `prk_` 加 52 个字符，否则命令失败。
+- `--key-file <path>` 从文件读取密钥，`-` 表示读取标准输入。没有任何选项直接接受密钥，它与 `--key-env` 互斥。标准输入是终端时，命令在标准错误输出 `Relay API key: `，然后不回显地读取一行。文件必须是其他账户既不能读也不能写的普通文件；标准输入是普通文件时同样适用，并用 `chmod 600 <path>` 收紧权限。文件能被其他账户读写时，命令输出 `<path> can be read or written by other accounts; restrict it with chmod 600 <path> and run the command again`；这样的标准输入则输出 `standard input can be read or written by other accounts; restrict the file it reads with chmod 600 and run the command again`。最多读取 1 KiB，忽略首尾空白，其余内容必须是一个 relay API 密钥，即 `prk_` 加 52 个字符，否则命令失败。
+- `--key-env <variable>` 把条目的 `api_key_env` 写成 `variable`，即 Broker 进程中保存中继 API 密钥的环境变量名；不读取任何密钥，与 `--key-file` 互斥。变量名必须是 ASCII 字母或 `_`，后跟至多 127 个 ASCII 字母、数字或 `_`；格式不对属于用法错误。变量名本身就是中继 API 密钥的形式时，会按把密钥当作变量名给出而拒绝，错误不会重复这个名字。
 - `--register` 默认为 true；`--register=false` 添加时关闭注册。
 - `--trust-self-signed` 默认为 false；设置后接受 relay 的自签名证书。
 
@@ -270,11 +271,12 @@ peers relay change <name> [flags]
 修改指定的 relay 条目，并像 `add` 一样等待采纳。没有 Broker 运行时使用哪个文件，与 `peers relay add` 相同。可给出以下任意几项：
 
 - `--address <host[:port]>` 修改地址，省略端口即为 443，以规范形式保存，带端口。
-- `--key-file <path>` 修改密钥，读取规则同 `add`。
+- `--key-file <path>` 修改密钥，读取规则同 `add`；它把命名了变量的条目改为保存密钥，与 `--key-env` 互斥。
+- `--key-env <variable>` 修改密钥，把条目写成 `api_key_env` 命名该变量；不读取任何密钥，与 `--key-file` 互斥，变量名必须是 ASCII 字母或 `_`，后跟至多 127 个 ASCII 字母、数字或 `_`。变量名本身就是中继 API 密钥的形式时，会按把密钥当作变量名给出而拒绝，错误不会重复这个名字。它把保存的密钥换成变量。
 - `--register`=<bool> 修改 Broker 是否对外声明该 relay。
 - `--trust-self-signed`=<bool> 修改 Broker 是否接受该 relay 的自签名证书。
 
-没有给出的字段保持原值。四项都不给时，只有当条目仍带有已停用的 `relays.<name>.fingerprint` 字段时才接受，并删除该字段；否则作为用法错误失败，输出 `peers relay change needs at least one of --address, --key-file, --register and --trust-self-signed`。命令输出 `Changed relay entry <name> (<address>) in the <level>-level Broker's relay entries file <path>.`，然后输出与 `add` 相同的采纳行、结果行、标准错误行与中断行，中断行中的命令为 `peers relay change`。条目名不存在时失败，并指出 `peers relay add <name>`；密钥文件与权限规则与 `add` 相同。用法错误以退出码 2 结束；写入前的任何失败、结果失败或仍未定，以及等待期间收到中断信号，都以退出码 1 结束；条目为 registration off 时，只有中继接受了密钥才以退出码 0 结束。
+没有给出的字段保持原值。五项都不给时，只有当条目仍带有已停用的 `relays.<name>.fingerprint` 字段时才接受，并删除该字段；否则作为用法错误失败，输出 `peers relay change needs at least one of --address, --key-file, --key-env, --register and --trust-self-signed`。命令输出 `Changed relay entry <name> (<address>) in the <level>-level Broker's relay entries file <path>.`，然后输出与 `add` 相同的采纳行、结果行、标准错误行与中断行，中断行中的命令为 `peers relay change`。条目名不存在时失败，并指出 `peers relay add <name>`；密钥文件与权限规则与 `add` 相同。用法错误以退出码 2 结束；写入前的任何失败、结果失败或仍未定，以及等待期间收到中断信号，都以退出码 1 结束；条目为 registration off 时，只有中继接受了密钥才以退出码 0 结束。
 
 ## peers relay remove
 
@@ -290,11 +292,11 @@ peers relay remove <name>
 peers relay list [flags]
 ```
 
-按文件顺序每个条目输出一行，列为 NAME、ADDRESS、REGISTER、TRUST-SELF-SIGNED、API-KEY、STATE、USER、CONNECTIONS 与 DETAIL。REGISTER 与 TRUST-SELF-SIGNED 为 `true` 或 `false`，API-KEY 一律为 `set`。STATE、USER、CONNECTIONS 与 DETAIL 取自正在运行的 Broker 中名称和地址都相同的 relay，没有 Broker 运行或没有对应 relay 时为 `-`；CONNECTIONS 是该用户的中继连接数，写作已用/上限，STATE 或 DETAIL 为空时也为 `-`，而 USER 与 CONNECTIONS 两格与 `peers-broker status` 的 Relays 表相同。表格下面每个已停用字段输出一行 `ignored: relays.<name>.fingerprint is no longer used; remove it with peers relay change <name>`。文件里没有条目时输出 `No relay entry in <path>.`。没有 Broker 运行时使用哪个文件，与 `peers relay add` 相同。
+按文件顺序每个条目输出一行，列为 NAME、ADDRESS、REGISTER、TRUST-SELF-SIGNED、API-KEY、STATE、USER、CONNECTIONS 与 DETAIL。REGISTER 与 TRUST-SELF-SIGNED 为 `true` 或 `false`，API-KEY 在条目命名变量时为 `env:<variable>`，其余为 `set`；任何密钥都不会打印。STATE、USER、CONNECTIONS 与 DETAIL 取自正在运行的 Broker 中名称和地址都相同的 relay，没有 Broker 运行或没有对应 relay 时为 `-`；CONNECTIONS 是该用户的中继连接数，写作已用/上限，STATE 或 DETAIL 为空时也为 `-`，而 USER 与 CONNECTIONS 两格与 `peers-broker status` 的 Relays 表相同。表格下面每个已停用字段输出一行 `ignored: relays.<name>.fingerprint is no longer used; remove it with peers relay change <name>`。文件里没有条目时输出 `No relay entry in <path>.`。没有 Broker 运行时使用哪个文件，与 `peers relay add` 相同。
 
 没有 `relays.yaml` 读权限的账户只看到实时的列，即 NAME、ADDRESS、STATE、USER、CONNECTIONS 与 DETAIL，取自正在运行的 Broker，注册、信任与密钥三列以及 `ignored:` 行都略去，并输出一行 `Cannot read <path>: permission denied; showing the running Broker's relays only.`，退出码 0。没有 Broker 运行时，有读权限的账户得到文件里的条目，四个实时列都是 `-`，并输出一行 `No Broker is running; the relay entries are shown with no state.`；没有该权限的账户像没有 Broker 时的 `peers broker list` 一样失败。任何输出都不含中继 API 密钥。
 
-- `--json` 打印一个 JSON 文档代替表格：`{"format":1,"level":...,"file":...,"entries":[...]}`，`format` 在最前。`level` 是读取中继条目文件的层级，`file` 是该文件的路径，即 relays.yaml，`entries` 按文件顺序列出条目。每个条目有 `name`、`address`（规范形式，带端口）、`register`、`trust_self_signed` 与 `api_key_set`，后者一律为 `true`；任何密钥都不会打印。条目还有 `state` 与 `detail`，取自正在运行的 Broker 中名称和地址都相同的 relay，没有 Broker 运行或没有对应 relay 时为空；该 relay 应答之后，还有 `user`、`connections` 与 `connection_limit`，命名与 `peers-broker status` 的 relays 相同。表格为该条目打印 `ignored:` 行时，该条目还有 `obsolete_fields`，即那些行报告的键名。没有 `relays.yaml` 读权限的账户只得到实时成员，即 `name`、`address`、`state`、`detail`，以及该 relay 应答之后的 `user`、`connections` 与 `connection_limit`；`register`、`trust_self_signed`、`api_key_set` 与 `obsolete_fields` 略去。没有 Broker 运行时不写文档，像文本那样失败。文件里没有条目时给出 `"entries":[]`。例如：
+- `--json` 打印一个 JSON 文档代替表格：`{"format":1,"level":...,"file":...,"entries":[...]}`，`format` 在最前。`level` 是读取中继条目文件的层级，`file` 是该文件的路径，即 relays.yaml，`entries` 按文件顺序列出条目。每个条目有 `name`、`address`（规范形式，带端口）、`register`、`trust_self_signed`、`api_key_set`，后者一律为 `true`；命名了变量的条目还有 `api_key_env`，即该变量的名字；任何密钥都不会打印。条目还有 `state` 与 `detail`，取自正在运行的 Broker 中名称和地址都相同的 relay，没有 Broker 运行或没有对应 relay 时为空；该 relay 应答之后，还有 `user`、`connections` 与 `connection_limit`，命名与 `peers-broker status` 的 relays 相同。表格为该条目打印 `ignored:` 行时，该条目还有 `obsolete_fields`，即那些行报告的键名。没有 `relays.yaml` 读权限的账户只得到实时成员，即 `name`、`address`、`state`、`detail`，以及该 relay 应答之后的 `user`、`connections` 与 `connection_limit`；`register`、`trust_self_signed`、`api_key_set` 与 `obsolete_fields` 略去。没有 Broker 运行时不写文档，像文本那样失败。文件里没有条目时给出 `"entries":[]`。例如：
 
 ```json
 {"format":1,"level":"user","file":"/home/user/.peers/relays.yaml","entries":[{"name":"home","address":"relay.example.net:17444","register":true,"trust_self_signed":false,"api_key_set":true,"state":"registered","user":"alice","connections":1,"connection_limit":32,"detail":"","obsolete_fields":["relays.home.fingerprint"]}]}
@@ -311,6 +313,7 @@ peers relay list [flags]
 | `entries[].register` | 布尔 | 有 `relays.yaml` 读权限的账户 | 本 Broker 是否通告该中继 |
 | `entries[].trust_self_signed` | 布尔 | 有 `relays.yaml` 读权限的账户 | Broker 是否接受该中继的自签名证书 |
 | `entries[].api_key_set` | 布尔 | 有 `relays.yaml` 读权限的账户 | 条目是否有 API 密钥；一律为 `true`，密钥不会打印 |
+| `entries[].api_key_env` | 字符串 | 有 `relays.yaml` 读权限的账户，且条目命名了变量 | 保存中继 API 密钥的环境变量名 |
 | `entries[].state` | 字符串 | 总是 | 对应 relay 的状态，没有 Broker 运行或无对应项时为空 |
 | `entries[].user` | 字符串 | 已应答的对应 relay | 该中继用户的名称 |
 | `entries[].connections` | 整数 | 已应答的对应 relay | 该用户的中继连接数 |

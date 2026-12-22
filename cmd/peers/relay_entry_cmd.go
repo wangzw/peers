@@ -59,18 +59,31 @@ func (a *app) newConfigRelayAddCommand() *cobra.Command {
 		Short: "Add a relay entry",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if !cmd.Flags().Changed("address") || !cmd.Flags().Changed("key-file") {
-				return usageErrorf("peers relay add needs --address and --key-file")
+			addressSet := cmd.Flags().Changed("address")
+			keyFileSet := cmd.Flags().Changed("key-file")
+			keyEnvSet := cmd.Flags().Changed("key-env")
+			if !addressSet || (!keyFileSet && !keyEnvSet) {
+				return usageErrorf("peers relay add needs --address and one of --key-file and --key-env")
+			}
+			if keyFileSet && keyEnvSet {
+				return usageErrorf("--key-file and --key-env cannot be given together")
 			}
 			address, _ := cmd.Flags().GetString("address")
 			keyFile, _ := cmd.Flags().GetString("key-file")
+			keyEnv, _ := cmd.Flags().GetString("key-env")
+			if keyEnvSet {
+				if !config.ValidRelayKeyVariable(keyEnv) {
+					return usageErrorf("--key-env must match [A-Za-z_][A-Za-z0-9_]{0,127} and must not have the form of a relay API key; give the name of the environment variable that holds the key")
+				}
+			}
 			register, _ := cmd.Flags().GetBool("register")
 			trust, _ := cmd.Flags().GetBool("trust-self-signed")
-			return a.runConfigRelayAdd(cmd.Context(), args[0], address, keyFile, register, trust)
+			return a.runConfigRelayAdd(cmd.Context(), args[0], address, keyFile, keyFileSet, keyEnv, keyEnvSet, register, trust)
 		},
 	}
 	cmd.Flags().String("address", "", "the relay's host or host:port; the port defaults to 443")
 	cmd.Flags().String("key-file", "", "a file holding the relay API key, or - for standard input")
+	cmd.Flags().String("key-env", "", "the name of the environment variable that holds the relay API key")
 	cmd.Flags().Bool("register", true, "advertise the relay")
 	cmd.Flags().Bool("trust-self-signed", false, "accept the relay's self-signed certificate")
 	return cmd
@@ -85,17 +98,30 @@ func (a *app) newConfigRelayChangeCommand() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			address, _ := cmd.Flags().GetString("address")
 			keyFile, _ := cmd.Flags().GetString("key-file")
+			keyFileSet := cmd.Flags().Changed("key-file")
+			keyEnv, _ := cmd.Flags().GetString("key-env")
+			keyEnvSet := cmd.Flags().Changed("key-env")
+			if keyFileSet && keyEnvSet {
+				return usageErrorf("--key-file and --key-env cannot be given together")
+			}
+			if keyEnvSet {
+				if !config.ValidRelayKeyVariable(keyEnv) {
+					return usageErrorf("--key-env must match [A-Za-z_][A-Za-z0-9_]{0,127} and must not have the form of a relay API key; give the name of the environment variable that holds the key")
+				}
+			}
 			register, _ := cmd.Flags().GetBool("register")
 			trust, _ := cmd.Flags().GetBool("trust-self-signed")
 			return a.runConfigRelayChange(cmd.Context(), args[0],
 				address, cmd.Flags().Changed("address"),
-				keyFile, cmd.Flags().Changed("key-file"),
+				keyFile, keyFileSet,
+				keyEnv, keyEnvSet,
 				register, cmd.Flags().Changed("register"),
 				trust, cmd.Flags().Changed("trust-self-signed"))
 		},
 	}
 	cmd.Flags().String("address", "", "the relay's host or host:port; the port defaults to 443")
 	cmd.Flags().String("key-file", "", "a file holding the new relay API key, or - for standard input")
+	cmd.Flags().String("key-env", "", "the name of the environment variable that holds the new relay API key")
 	cmd.Flags().Bool("register", false, "advertise the relay")
 	cmd.Flags().Bool("trust-self-signed", false, "accept the relay's self-signed certificate")
 	return cmd
@@ -209,18 +235,24 @@ func (a *app) relayModeWithoutBroker() (config.Mode, error) {
 	return config.ModeUser, nil
 }
 
-func (a *app) runConfigRelayAdd(ctx context.Context, name, address, keyFile string, register, trust bool) error {
+func (a *app) runConfigRelayAdd(ctx context.Context, name, address, keyFile string, keyFileSet bool, keyEnv string, keyEnvSet, register, trust bool) error {
 	target, err := a.relayTarget(ctx, true)
 	if err != nil {
 		return err
 	}
-	key, err := a.readRelayKey(ctx, keyFile)
-	if err != nil {
-		return err
+	toAdd := config.RelayEntry{Name: name, Address: address, Register: register, TrustSelfSigned: trust}
+	if keyEnvSet {
+		toAdd.APIKeyEnv = keyEnv
+	} else {
+		key, err := a.readRelayKey(ctx, keyFile)
+		if err != nil {
+			return err
+		}
+		toAdd.APIKey = key
 	}
 	var entry config.RelayEntry
 	digest, err := a.editRelay(target.files, "add", func(r *config.RelayEntries) error {
-		if err := r.Add(config.RelayEntry{Name: name, Address: address, APIKey: key, Register: register, TrustSelfSigned: trust}); err != nil {
+		if err := r.Add(toAdd); err != nil {
 			return err
 		}
 		found := relayEntryNamed(r, name)
@@ -241,18 +273,18 @@ func (a *app) runConfigRelayAdd(ctx context.Context, name, address, keyFile stri
 	return a.finishRelayChange(ctx, target, digest, name, entry.Address, entry.Register, "add")
 }
 
-func (a *app) runConfigRelayChange(ctx context.Context, name, address string, addressSet bool, keyFile string, keyFileSet bool, register bool, registerSet, trust bool, trustSet bool) error {
+func (a *app) runConfigRelayChange(ctx context.Context, name, address string, addressSet bool, keyFile string, keyFileSet bool, keyEnv string, keyEnvSet bool, register bool, registerSet, trust bool, trustSet bool) error {
 	target, err := a.relayTarget(ctx, true)
 	if err != nil {
 		return err
 	}
-	if !addressSet && !keyFileSet && !registerSet && !trustSet {
+	if !addressSet && !keyFileSet && !keyEnvSet && !registerSet && !trustSet {
 		entries, err := a.deps.relayRead(target.files)
 		if err != nil {
 			return err
 		}
 		if len(entries.ObsoleteFields(name)) == 0 {
-			return usageErrorf("peers relay change needs at least one of --address, --key-file, --register and --trust-self-signed")
+			return usageErrorf("peers relay change needs at least one of --address, --key-file, --key-env, --register and --trust-self-signed")
 		}
 	}
 	var key string
@@ -268,6 +300,9 @@ func (a *app) runConfigRelayChange(ctx context.Context, name, address string, ad
 	}
 	if keyFileSet {
 		change.APIKey = &key
+	}
+	if keyEnvSet {
+		change.APIKeyEnv = &keyEnv
 	}
 	if registerSet {
 		change.Register = &register
@@ -334,19 +369,22 @@ type relayListDocument struct {
 }
 
 // relayListEntryJSON is one entry of a relay list document. Register,
-// TrustSelfSigned and APIKeySet come from the file and are left out when the
-// account may not read it; APIKeySet is always true because every entry the
-// document reads carries a key, and the key itself is never read into the
-// document. State, User, Connections, ConnectionLimit and Detail are the live
-// members of the relay of the same name and address, named as the relays of the
-// status document name them; User, Connections and ConnectionLimit are left out
-// until the relay has answered.
+// TrustSelfSigned, APIKeySet and APIKeyEnv come from the file and are left out
+// when the account may not read it; APIKeySet is always true because every
+// entry the document reads carries a key or names the variable that holds it,
+// APIKeyEnv names that variable for an entry that names one, and the key
+// itself is never read into the document. State, User, Connections,
+// ConnectionLimit and Detail are the live members of the relay of the same
+// name and address, named as the relays of the status document name them;
+// User, Connections and ConnectionLimit are left out until the relay has
+// answered.
 type relayListEntryJSON struct {
 	Name            string   `json:"name"`
 	Address         string   `json:"address"`
 	Register        *bool    `json:"register,omitempty"`
 	TrustSelfSigned *bool    `json:"trust_self_signed,omitempty"`
 	APIKeySet       *bool    `json:"api_key_set,omitempty"`
+	APIKeyEnv       *string  `json:"api_key_env,omitempty"`
 	State           string   `json:"state"`
 	User            *string  `json:"user,omitempty"`
 	Connections     *int64   `json:"connections,omitempty"`
@@ -369,12 +407,17 @@ func relayListDocumentOf(target relayTarget, entries *config.RelayEntries, list 
 	}
 	for _, entry := range list {
 		register, trust, keySet := entry.Register, entry.TrustSelfSigned, true
+		var keyEnv *string
+		if entry.APIKeyEnv != "" {
+			keyEnv = &entry.APIKeyEnv
+		}
 		out := relayListEntryJSON{
 			Name:            entry.Name,
 			Address:         entry.Address,
 			Register:        &register,
 			TrustSelfSigned: &trust,
 			APIKeySet:       &keySet,
+			APIKeyEnv:       keyEnv,
 			ObsoleteFields:  entries.ObsoleteFields(entry.Name),
 		}
 		if target.running {
@@ -757,12 +800,16 @@ func writeRelayEntryTable(w io.Writer, entries []config.RelayEntry, target relay
 				}
 			}
 		}
+		apiKey := "set"
+		if entry.APIKeyEnv != "" {
+			apiKey = "env:" + entry.APIKeyEnv
+		}
 		row := []string{
 			entry.Name,
 			relayaddr.Display(entry.Address),
 			strconv.FormatBool(entry.Register),
 			strconv.FormatBool(entry.TrustSelfSigned),
-			"set",
+			apiKey,
 			state,
 			user,
 			connections,

@@ -30,11 +30,11 @@ var readTerminalLine = func(r io.Reader) (string, error) {
 	return strings.TrimSuffix(line, "\n"), nil
 }
 
-// readRelayKey reads and checks a relay API key. path names a regular file, or
-// "-" reads standard input; a terminal writes the prompt and reads without echo,
-// restoring the terminal when the context is canceled or the command is
-// interrupted. Every check runs before the configuration file is opened for
-// editing.
+// readRelayKey reads and checks a relay API key for --key-file; --key-env
+// reads no key. path names a regular file, or "-" reads standard input; a
+// terminal writes the prompt and reads without echo, restoring the terminal
+// when the context is canceled or the command is interrupted. Every check runs
+// before the configuration file is opened for editing.
 func (a *app) readRelayKey(ctx context.Context, path string) (string, error) {
 	if path == "-" {
 		return a.readRelayKeyFromStdin(ctx)
