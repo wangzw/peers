@@ -47,6 +47,10 @@ type record struct {
 	// identifies that round so a cleared flag does not clear a later round.
 	roundInProgress bool
 	roundSeq        uint64
+	// redialDuringStartupRound reports that Redial arrived during a round that
+	// applied the startup test, so before that round ends it also tries the
+	// candidates the test skipped.
+	redialDuringStartupRound bool
 	// acceptorActive reports that the acceptor's rounds are scheduled;
 	// acceptorNext is the index of the next round to run and acceptorDue holds
 	// their due times.

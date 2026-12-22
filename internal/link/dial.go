@@ -222,8 +222,9 @@ func (l *Link) roundAllowed(ctx context.Context, rec *record) bool {
 // FailureReport once, and moves the record to PhaseStopped when its redial
 // window has ended. A canceled loop records the failure but posts no report and
 // does not stop the record. The caller holds l.mu and writes the returned log
-// after releasing it.
-func (l *Link) roundFailureLocked(ctx context.Context, rec *record, failure FailReason, peerVersion uint32, report func() FailureReport) (stoppedLog, bool) {
+// after releasing it. A round that already failed is no longer in progress.
+func (l *Link) roundFailureLocked(ctx context.Context, rec *record, roundGen uint64, failure FailReason, peerVersion uint32, report func() FailureReport) (stoppedLog, bool) {
+	l.clearRoundProgressLocked(rec, roundGen)
 	if !l.recordLiveLocked(rec) {
 		return stoppedLog{}, false
 	}
@@ -287,40 +288,39 @@ func (l *Link) dialRound(ctx context.Context, rec *record) dialOutcome {
 	rec.roundSeq++
 	roundGen := rec.roundSeq
 	rec.roundInProgress = true
+	rec.redialDuringStartupRound = false
 	l.mu.Unlock()
 	defer l.clearRoundProgress(rec, roundGen)
 
 	addrs, relationship, last := l.peers.Candidates(fp)
 	local := l.localNetworks()
-	if startupTest {
-		filtered := make([]string, 0, len(addrs))
-		for _, addr := range addrs {
-			if passesStartupTest(addr, relationship, last, local, l.relayUsable) {
-				filtered = append(filtered, addr)
-			}
-		}
-		addrs = filtered
-		if last != "" && !passesStartupTest(last, relationship, last, local, l.relayUsable) {
-			last = ""
-		}
-	}
 	var candidates []string
 	if inGrace {
 		candidates = orderCandidatesInGrace(addrs, last, local, l.relayUsable)
 	} else {
 		candidates = orderCandidates(addrs, last, local)
 	}
+	var skipped []string
+	if startupTest {
+		filtered := make([]string, 0, len(candidates))
+		for _, addr := range candidates {
+			if passesStartupTest(addr, relationship, last, local, l.relayUsable) {
+				filtered = append(filtered, addr)
+			} else {
+				skipped = append(skipped, addr)
+			}
+		}
+		candidates = filtered
+	}
 
 	usableRelays := map[string]bool{}
-	tryable := false
-	for _, addr := range candidates {
-		if !isRelayAddress(addr) {
-			tryable = true
-			break
+	isTryable := func(addrs []string) bool {
+		for _, addr := range addrs {
+			if !isRelayAddress(addr) {
+				return true
+			}
 		}
-	}
-	if !tryable {
-		for _, addr := range candidates {
+		for _, addr := range addrs {
 			relay, _, err := relayaddr.Parse(addr)
 			if err != nil {
 				continue
@@ -331,12 +331,18 @@ func (l *Link) dialRound(ctx context.Context, rec *record) dialOutcome {
 				usableRelays[relay] = usable
 			}
 			if usable {
-				tryable = true
+				return true
 			}
 		}
+		return false
 	}
 	var releaseSlot func()
-	if tryable {
+	defer func() {
+		if releaseSlot != nil {
+			releaseSlot()
+		}
+	}()
+	if isTryable(candidates) {
 		var ok bool
 		releaseSlot, ok = l.acquireRoundSlot(ctx, rec, now)
 		if !ok {
@@ -345,11 +351,6 @@ func (l *Link) dialRound(ctx context.Context, rec *record) dialOutcome {
 			}
 			return l.roundAbandoned(ctx, rec)
 		}
-		defer func() {
-			if releaseSlot != nil {
-				releaseSlot()
-			}
-		}()
 		// The cache only decides whether the round can run; each attempt asks
 		// Relays.Usable again at the moment it starts.
 		usableRelays = nil
@@ -359,133 +360,154 @@ func (l *Link) dialRound(ctx context.Context, rec *record) dialOutcome {
 	relayAllTargetNotRegistered := true
 	relayAllRegisteredBefore := true
 
-	for _, addr := range candidates {
-		if ctx.Err() != nil {
-			return roundFailed
-		}
-
-		gen := l.dropGeneration(fp)
-		tc, id, target, attempt, ok := l.dialCandidate(ctx, rec, fp, addr, interruptedAt, usableRelays)
-		if attempt.tried {
-			relayTried = true
-			// An attempt that got past TLS to the peer proves the target is
-			// registered there, so it clears "every relay said not registered"
-			// whatever fails afterwards.
-			if ok || attempt.failure.Reason != RelayFailTargetNotRegistered {
-				relayAllTargetNotRegistered = false
-			}
-			if !ok && !attempt.registeredBefore {
-				relayAllRegisteredBefore = false
-			}
-		}
-		if !ok {
-			continue
-		}
-
-		l.mu.Lock()
-		if l.staleLocked(rec) {
-			l.mu.Unlock()
-			_ = tc.Close()
-			return roundRejected
-		}
-		rec.phase = PhaseHandshaking
-		l.mu.Unlock()
-
-		c, err := l.openClientStream(tc, id, target)
-		if err != nil {
-			// openClientStream closed the transport; try the next address.
-			continue
-		}
-		c.role = rec.role
-
-		salt, failure, peerVersion, handshakeErr := l.openerHandshake(c)
-		if handshakeErr != nil || failure != FailNone {
-			c.closeAfterFailedHandshake(failedHandshakeReason(failure))
-
-			if failure == FailNotAPeer {
-				acceptor := rec.role == pairing.RoleAcceptor
-				l.mu.Lock()
-				if l.recordLiveLocked(rec) {
-					rec.lastFailure = FailNotAPeer
-					if acceptor {
-						l.endAcceptorRoundsLocked(rec)
-					} else {
-						rec.phase = PhaseRejected
-						rec.redialUntil = time.Time{}
-						rec.windowFor = 0
-						rec.graceUntil = time.Time{}
-						if ctx.Err() == nil {
-							l.postFailure(fp, failureReportLocked(rec))
-						}
-					}
-				}
-				l.mu.Unlock()
-				if acceptor {
-					return roundRejected
-				}
-				l.auditPeerRejected(fp)
-				return roundRejected
-			}
-			if failure == failOldDialerRoleMismatch {
-				// The peer's dialer runs a release that refuses its acceptor's
-				// connection; this acceptor's rounds end with nothing recorded.
-				l.mu.Lock()
-				if l.recordLiveLocked(rec) && rec.role == pairing.RoleAcceptor {
-					l.endAcceptorRoundsLocked(rec)
-				}
-				l.mu.Unlock()
-				return roundRejected
-			}
-			if failure == failDuplicate {
-				// A duplicate refusal or a connection closed by the one-link rule
-				// records no failure and posts no report; a dialer waits the next
-				// wait of its window and an acceptor waits for its next due round.
-				l.mu.Lock()
-				if l.recordLiveLocked(rec) && rec.role == pairing.RoleAcceptor {
-					l.acceptorRoundFailedLocked(rec)
-				}
-				l.mu.Unlock()
+	for {
+		for _, addr := range candidates {
+			if ctx.Err() != nil {
 				return roundFailed
 			}
 
-			l.mu.Lock()
-			info, stopped := l.roundFailureLocked(ctx, rec, failure, peerVersion, nil)
-			l.mu.Unlock()
-			if stopped {
-				l.logStopped(info)
-				return roundStopped
+			gen := l.dropGeneration(fp)
+			tc, id, target, attempt, ok := l.dialCandidate(ctx, rec, fp, addr, interruptedAt, usableRelays)
+			if attempt.tried {
+				relayTried = true
+				// An attempt that got past TLS to the peer proves the target is
+				// registered there, so it clears "every relay said not registered"
+				// whatever fails afterwards.
+				if ok || attempt.failure.Reason != RelayFailTargetNotRegistered {
+					relayAllTargetNotRegistered = false
+				}
+				if !ok && !attempt.registeredBefore {
+					relayAllRegisteredBefore = false
+				}
 			}
-			return roundFailed
+			if !ok {
+				continue
+			}
+
+			l.mu.Lock()
+			if l.staleLocked(rec) {
+				l.mu.Unlock()
+				_ = tc.Close()
+				return roundRejected
+			}
+			rec.phase = PhaseHandshaking
+			l.mu.Unlock()
+
+			c, err := l.openClientStream(tc, id, target)
+			if err != nil {
+				// openClientStream closed the transport; try the next address.
+				continue
+			}
+			c.role = rec.role
+
+			salt, failure, peerVersion, handshakeErr := l.openerHandshake(c)
+			if handshakeErr != nil || failure != FailNone {
+				c.closeAfterFailedHandshake(failedHandshakeReason(failure))
+
+				if failure == FailNotAPeer {
+					acceptor := rec.role == pairing.RoleAcceptor
+					l.mu.Lock()
+					l.clearRoundProgressLocked(rec, roundGen)
+					if l.recordLiveLocked(rec) {
+						rec.lastFailure = FailNotAPeer
+						if acceptor {
+							l.endAcceptorRoundsLocked(rec)
+						} else {
+							rec.phase = PhaseRejected
+							rec.redialUntil = time.Time{}
+							rec.windowFor = 0
+							rec.graceUntil = time.Time{}
+							if ctx.Err() == nil {
+								l.postFailure(fp, failureReportLocked(rec))
+							}
+						}
+					}
+					l.mu.Unlock()
+					if acceptor {
+						return roundRejected
+					}
+					l.auditPeerRejected(fp)
+					return roundRejected
+				}
+				if failure == failOldDialerRoleMismatch {
+					// The peer's dialer runs a release that refuses its acceptor's
+					// connection; this acceptor's rounds end with nothing recorded.
+					l.mu.Lock()
+					l.clearRoundProgressLocked(rec, roundGen)
+					if l.recordLiveLocked(rec) && rec.role == pairing.RoleAcceptor {
+						l.endAcceptorRoundsLocked(rec)
+					}
+					l.mu.Unlock()
+					return roundRejected
+				}
+				if failure == failDuplicate {
+					// A duplicate refusal or a connection closed by the one-link rule
+					// records no failure and posts no report; a dialer waits the next
+					// wait of its window and an acceptor waits for its next due round.
+					l.mu.Lock()
+					l.clearRoundProgressLocked(rec, roundGen)
+					if l.recordLiveLocked(rec) && rec.role == pairing.RoleAcceptor {
+						l.acceptorRoundFailedLocked(rec)
+					}
+					l.mu.Unlock()
+					return roundFailed
+				}
+
+				l.mu.Lock()
+				info, stopped := l.roundFailureLocked(ctx, rec, roundGen, failure, peerVersion, nil)
+				l.mu.Unlock()
+				if stopped {
+					l.logStopped(info)
+					return roundStopped
+				}
+				return roundFailed
+			}
+
+			l.peers.ObserveConnected(fp, addr)
+			delivered, ok := l.install(fp, rec.role, c, salt, gen)
+			if !ok {
+				c.closeAsync(FailConnectionLost)
+				return roundRejected
+			}
+			if releaseSlot != nil {
+				releaseSlot()
+				releaseSlot = nil
+			}
+			l.clearRoundProgress(rec, roundGen)
+			l.runConn(c, delivered)
+			return roundEstablished
 		}
 
-		l.peers.ObserveConnected(fp, addr)
-		delivered, ok := l.install(fp, rec.role, c, salt, gen)
-		if !ok {
-			c.closeAsync(FailConnectionLost)
-			return roundRejected
+		l.mu.Lock()
+		if len(skipped) > 0 && rec.roundSeq == roundGen &&
+			rec.redialDuringStartupRound && l.recordLiveLocked(rec) {
+			rec.redialDuringStartupRound = false
+			l.mu.Unlock()
+			candidates = skipped
+			skipped = nil
+			if releaseSlot == nil && isTryable(candidates) {
+				var ok bool
+				releaseSlot, ok = l.acquireRoundSlot(ctx, rec, now)
+				if !ok {
+					return l.roundAbandoned(ctx, rec)
+				}
+				usableRelays = nil
+			}
+			continue
 		}
-		if releaseSlot != nil {
-			releaseSlot()
-			releaseSlot = nil
+		info, stopped := l.roundFailureLocked(ctx, rec, roundGen, FailUnreachable, 0, func() FailureReport {
+			report := failureReportLocked(rec)
+			report.NotRegisteredOnly = relayTried && relayAllTargetNotRegistered &&
+				relayAllRegisteredBefore && !interruptedAt.IsZero()
+			return report
+		})
+		l.mu.Unlock()
+		if stopped {
+			l.logStopped(info)
+			return roundStopped
 		}
-		l.clearRoundProgress(rec, roundGen)
-		l.runConn(c, delivered)
-		return roundEstablished
+		return roundFailed
 	}
-
-	l.mu.Lock()
-	info, stopped := l.roundFailureLocked(ctx, rec, FailUnreachable, 0, func() FailureReport {
-		report := failureReportLocked(rec)
-		report.NotRegisteredOnly = relayTried && relayAllTargetNotRegistered &&
-			relayAllRegisteredBefore && !interruptedAt.IsZero()
-		return report
-	})
-	l.mu.Unlock()
-	if stopped {
-		l.logStopped(info)
-		return roundStopped
-	}
-	return roundFailed
 }
 
 // relayUsable is called outside Link.mu.
@@ -493,13 +515,20 @@ func (l *Link) relayUsable(relay string) bool {
 	return l.relays != nil && l.relays.Usable(relay)
 }
 
+// clearRoundProgressLocked clears rec's in-round mark when gen still identifies
+// that round. The caller holds l.mu.
+func (l *Link) clearRoundProgressLocked(rec *record, gen uint64) {
+	if rec.roundSeq == gen {
+		rec.roundInProgress = false
+		rec.redialDuringStartupRound = false
+	}
+}
+
 // clearRoundProgress clears rec's in-round mark when gen still identifies that
 // round.
 func (l *Link) clearRoundProgress(rec *record, gen uint64) {
 	l.mu.Lock()
-	if rec.roundSeq == gen {
-		rec.roundInProgress = false
-	}
+	l.clearRoundProgressLocked(rec, gen)
 	l.mu.Unlock()
 }
 

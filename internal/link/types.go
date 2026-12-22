@@ -184,6 +184,12 @@ var (
 	// OpenData returns it without dialing, and broker waits for the peer's
 	// file-transfer connection instead.
 	ErrNotOpener = errors.New("link: the peer opened the link's current connection")
+	// ErrNoCandidates reports that no candidate address of the peer is known.
+	ErrNoCandidates = errors.New("link: no address of the peer is known")
+	// ErrEstablished reports that the link to the peer is established.
+	ErrEstablished = errors.New("link: the link is established")
+	// ErrNoRecord reports that the peer has no link record.
+	ErrNoRecord = fmt.Errorf("%w: no link record for the peer", ErrNotEstablished)
 )
 
 // UnsupportedError reports that the peer does not support the request kind.
