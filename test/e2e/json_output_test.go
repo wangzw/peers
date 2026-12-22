@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"net"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"syscall"
@@ -616,9 +617,12 @@ func TestJSONOutputServiceStatus(t *testing.T) {
 	t.Run("REQ-broker-config-143 diagnostics only", func(t *testing.T) {
 		c := harness.Up(t, harness.TopoSingle)
 		host := c.Node("hostA")
-		audit := host.AccountHome() + "/.peers/audit.log"
+		audit := host.AccountHome() + "/.peers/state/audit.log"
 		if res := host.Exec(t, []string{"mkdir", "-p", host.AccountHome() + "/.peers"}, nil); res.ExitCode != 0 {
 			t.Fatalf("creating the data directory: %s", res.Stderr)
+		}
+		if res := host.Exec(t, []string{"mkdir", "-m", "700", "-p", filepath.Dir(audit)}, nil); res.ExitCode != 0 {
+			t.Fatalf("creating the state directory: %s", res.Stderr)
 		}
 		if res := host.Exec(t, []string{"mkdir", audit}, nil); res.ExitCode != 0 {
 			t.Fatalf("replacing the audit log with a directory: %s", res.Stderr)

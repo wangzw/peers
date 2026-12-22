@@ -1311,7 +1311,7 @@ func TestREQBrokerConfig050_InstallScriptUserSummary(t *testing.T) {
 			"binary:":    installUserPrefix,
 			"config:":    installHome + "/.peers/config.yaml (generated)",
 			"run log:":   "journalctl --user -u peers.service",
-			"audit log:": installHome + "/.peers/audit.log",
+			"audit log:": installHome + "/.peers/state/audit.log",
 			"start:":     "peers-broker start",
 			"stop:":      "peers-broker stop",
 			"restart:":   "peers-broker restart",

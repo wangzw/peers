@@ -81,30 +81,30 @@ func brokerFailureReason(t *testing.T, s *scenario, broker *brokerHandle) string
 // log, whichever mode the run uses.
 func (s *scenario) makeAuditLogUnavailable() error {
 	if s.mode == modeContainer {
-		if out, err := s.containerExec("conformance", "mkdir", "-m", "0700", "-p", "/home/conformance/.peers"); err != nil {
+		if out, err := s.containerExec("conformance", "mkdir", "-m", "0700", "-p", "/home/conformance/.peers/state"); err != nil {
 			return fmt.Errorf("%v: %s", err, out)
 		}
-		if out, err := s.containerExec("conformance", "mkdir", "-m", "0700", "/home/conformance/.peers/audit.log"); err != nil {
+		if out, err := s.containerExec("conformance", "mkdir", "-m", "0700", "/home/conformance/.peers/state/audit.log"); err != nil {
 			return fmt.Errorf("%v: %s", err, out)
 		}
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Join(s.home, ".peers"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(s.home, ".peers", "state"), 0o700); err != nil {
 		return err
 	}
-	return os.Mkdir(filepath.Join(s.home, ".peers", "audit.log"), 0o700)
+	return os.Mkdir(filepath.Join(s.home, ".peers", "state", "audit.log"), 0o700)
 }
 
 // recoverAuditLog removes the directory standing in for the audit log and
 // rewrites the configuration, so the diagnostics-only run retries.
 func (s *scenario) recoverAuditLog(config string) error {
 	if s.mode == modeContainer {
-		if out, err := s.containerExec("conformance", "rmdir", "/home/conformance/.peers/audit.log"); err != nil {
+		if out, err := s.containerExec("conformance", "rmdir", "/home/conformance/.peers/state/audit.log"); err != nil {
 			return fmt.Errorf("%v: %s", err, out)
 		}
 		return s.containerWriteFile("conformance", "/home/conformance/.peers/config.yaml", []byte(config))
 	}
-	if err := os.Remove(filepath.Join(s.home, ".peers", "audit.log")); err != nil {
+	if err := os.Remove(filepath.Join(s.home, ".peers", "state", "audit.log")); err != nil {
 		return err
 	}
 	return os.WriteFile(filepath.Join(s.home, ".peers", "config.yaml"), []byte(config), 0o600)
