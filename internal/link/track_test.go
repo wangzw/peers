@@ -2,13 +2,17 @@ package link
 
 import (
 	"context"
+	"errors"
+	"net"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/wangzw/peers/internal/link/linkpb"
 	"github.com/wangzw/peers/internal/pairing"
 	"github.com/wangzw/peers/internal/testkit/linktest"
+	"github.com/wangzw/peers/internal/testkit/relaylinktest"
 )
 
 func TestTrackDialsAddedDialerPeerAtOnce(t *testing.T) {
@@ -77,6 +81,7 @@ func TestTrackClearsRejectedRecord(t *testing.T) {
 
 func TestTrackRebuildsEstablishedDialerLink(t *testing.T) {
 	dialer := newDialHarness(t)
+	SetTestKnobs(dialer.l, TestKnobs{Offset: zeroOffset})
 	acceptor := newDialHarness(t)
 	addr := serveAcceptor(t, acceptor)
 	dialerFP := dialer.peers.Fingerprint()
@@ -622,5 +627,205 @@ func TestTrackAcceptorDuringStartupRoundsMakesNoFurtherAttempt(t *testing.T) {
 	time.Sleep(20 * time.Millisecond)
 	if got := h.dialCount(); got != 1 {
 		t.Fatalf("dial attempts after Track = %d, want 1", got)
+	}
+}
+
+// TestTrackReplacingEstablishedDialerLinkRedialsAtReconnectCadence checks
+// REQ-broker-pairing-018: replacing a connected dialer peer is a link loss, so
+// the first attempt follows after only an offset and each later wait during
+// link.reconnect_grace is link.reconnect_min plus its offset.
+func TestTrackReplacingEstablishedDialerLinkRedialsAtReconnectCadence(t *testing.T) {
+	dialer := newDialHarness(t)
+	acceptor := newDialHarness(t)
+	raw, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	addr := raw.Addr().String()
+	serveAcceptorOn(t, acceptor, raw, nil)
+	dialerFP := dialer.peers.Fingerprint()
+	acceptorFP := acceptor.peers.Fingerprint()
+	dialer.peers.Add(acceptorFP, pairing.RoleDialer, "acceptor", addr)
+	acceptor.peers.Add(dialerFP, pairing.RoleAcceptor, "dialer")
+	dialer.settings.SetReconnect(time.Second, 10*time.Second)
+	dialer.settings.SetReconnectGrace(20 * time.Second)
+	dialer.settings.SetRedialFor(time.Minute)
+	halfOffset := func(bound time.Duration) time.Duration { return bound / 2 }
+	SetTestKnobs(dialer.l, TestKnobs{Offset: halfOffset})
+	dialer.start()
+	dialer.waitUp(t, acceptorFP)
+	acceptor.waitUp(t, dialerFP)
+	if err := raw.Close(); err != nil {
+		t.Fatalf("closing the listener: %v", err)
+	}
+
+	start := dialer.clock.Now()
+	before := dialer.dialCount()
+	dialer.l.Track(acceptorFP)
+
+	st := dialer.waitState(t, acceptorFP, "first wait after Track", func(st LinkState) bool {
+		return st.Phase == PhaseBackoff && st.NextDial.After(start)
+	})
+	if got := st.NextDial.Sub(start); got != 250*time.Millisecond {
+		t.Fatalf("first wait after Track = %v, want %v", got, 250*time.Millisecond)
+	}
+	if !st.RedialUntil.Equal(start.Add(time.Minute)) {
+		t.Fatalf("RedialUntil after Track = %v, want %v", st.RedialUntil, start.Add(time.Minute))
+	}
+	dialer.clock.Advance(250 * time.Millisecond)
+	dialer.waitDialCount(t, before+1)
+
+	for i := 0; i < 2; i++ {
+		now := dialer.clock.Now()
+		st = dialer.waitState(t, acceptorFP, "backoff in the grace period", func(st LinkState) bool {
+			return st.Phase == PhaseBackoff && st.NextDial.After(now)
+		})
+		if got := st.NextDial.Sub(now); got != 1250*time.Millisecond {
+			t.Fatalf("wait %d in the grace period after Track = %v, want %v", i+1, got, 1250*time.Millisecond)
+		}
+		before := dialer.dialCount()
+		dialer.clock.Advance(1250 * time.Millisecond)
+		dialer.waitDialCount(t, before+1)
+	}
+}
+
+// TestTrackRetryKeepsEstablishedLinkLoss checks that a second record created
+// between Track's dropPeer and its rebuild cannot turn the established link it
+// closed into the card window when Track retries.
+func TestTrackRetryKeepsEstablishedLinkLoss(t *testing.T) {
+	dialer := newDialHarness(t)
+	acceptor := newDialHarness(t)
+	raw, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	addr := raw.Addr().String()
+	serveAcceptorOn(t, acceptor, raw, nil)
+	dialerFP := dialer.peers.Fingerprint()
+	acceptorFP := acceptor.peers.Fingerprint()
+	dialer.peers.Add(acceptorFP, pairing.RoleDialer, "acceptor", addr)
+	acceptor.peers.Add(dialerFP, pairing.RoleAcceptor, "dialer")
+	dialer.settings.SetReconnect(time.Second, 10*time.Second)
+	dialer.settings.SetReconnectGrace(20 * time.Second)
+	dialer.settings.SetRedialFor(time.Minute)
+	halfOffset := func(bound time.Duration) time.Duration { return bound / 2 }
+	SetTestKnobs(dialer.l, TestKnobs{Offset: halfOffset})
+	dialer.start()
+	dialer.waitUp(t, acceptorFP)
+	acceptor.waitUp(t, dialerFP)
+	if err := raw.Close(); err != nil {
+		t.Fatalf("closing the listener: %v", err)
+	}
+
+	var injected atomic.Bool
+	dialer.peers.SetRoleHook(func(fp pairing.Fingerprint) {
+		if fp == acceptorFP && injected.CompareAndSwap(false, true) {
+			dialer.l.Track(acceptorFP)
+		}
+	})
+	start := dialer.clock.Now()
+	dialer.l.Track(acceptorFP)
+
+	st := dialer.waitState(t, acceptorFP, "first wait after retried Track", func(st LinkState) bool {
+		return st.Phase == PhaseBackoff && st.NextDial.After(start)
+	})
+	if got := st.NextDial.Sub(start); got != 250*time.Millisecond {
+		t.Fatalf("first wait after retried Track = %v, want %v", got, 250*time.Millisecond)
+	}
+}
+
+// TestTrackReplacingHeldRelayedLossRedialsAtReconnectCadence checks that a
+// relayed link whose interruption a direct probe holds still counts as
+// established when Track replaces its peer, so the new window is a link-loss
+// window.
+func TestTrackReplacingHeldRelayedLossRedialsAtReconnectCadence(t *testing.T) {
+	relays := relaylinktest.NewFakeRelays()
+	dialer := newProbeNode(t, "dialer", relays)
+	acceptor := newProbeNode(t, "acceptor", relays)
+	acceptorFP := acceptor.peers.Fingerprint()
+	dialer.settings.SetDirectProbeInterval(time.Minute)
+	dialer.settings.SetReconnect(time.Second, 10*time.Second)
+	dialer.settings.SetReconnectGrace(20 * time.Second)
+	dialer.settings.SetRedialFor(time.Minute)
+	halfOffset := func(bound time.Duration) time.Duration { return bound / 2 }
+	directAddr := acceptor.listen(t)
+	establishRelayed(t, dialer, acceptor, relays)
+	dialer.peers.SetCandidates(acceptorFP, []string{directAddr}, nil, "")
+	_, unblockAcceptor := blockAcceptorInstall(acceptor)
+	defer unblockAcceptor()
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseProbe := func() { releaseOnce.Do(func() { close(release) }) }
+	defer releaseProbe()
+	SetTestKnobs(dialer.Link, TestKnobs{
+		Offset: halfOffset,
+		BeforeProbeInstall: func() {
+			close(entered)
+			<-release
+		},
+	})
+	dialer.clock.Advance(time.Minute)
+	select {
+	case <-entered:
+	case <-time.After(eventTimeout):
+		t.Fatal("the probe never reached its install")
+	}
+	dialer.peers.SetCandidates(acceptorFP, []string{unreachableAddr}, nil, "")
+	relays.SetDialError(testRelayOne, errors.New("relay unavailable"))
+	closeRelayedConn(t, dialer, acceptorFP)
+	if st := dialer.State(acceptorFP); st.Phase != PhaseEstablished || st.Via != testRelayOne {
+		t.Fatalf("state while the replacement holds the loss = %+v, want the relayed link", st)
+	}
+
+	start := dialer.clock.Now()
+	dialer.Track(acceptorFP)
+	st := dialer.waitState(t, acceptorFP, "first wait after Track over a held relayed loss", func(st LinkState) bool {
+		return st.Phase == PhaseBackoff && st.NextDial.After(start)
+	})
+	releaseProbe()
+	if got := st.NextDial.Sub(start); got != 250*time.Millisecond {
+		t.Fatalf("first wait after Track = %v, want %v", got, 250*time.Millisecond)
+	}
+	waitFor(t, func() bool { return len(dialer.eventSnapshot()) >= 2 })
+	evs := dialer.eventSnapshot()
+	if len(evs) != 2 || !evs[0].up || evs[1].up {
+		t.Fatalf("dialer events = %+v, want up then down once", evs)
+	}
+}
+
+// TestTrackPeerWithoutEstablishedLinkKeepsCardWindow checks that Track on a
+// dialer whose link was never established keeps the card window: the first
+// round starts at once and later waits double from link.reconnect_min with no
+// reconnect grace period.
+func TestTrackPeerWithoutEstablishedLinkKeepsCardWindow(t *testing.T) {
+	h := newDialHarness(t)
+	h.settings.SetReconnect(time.Second, 10*time.Second)
+	h.settings.SetReconnectGrace(20 * time.Second)
+	h.settings.SetRedialFor(5 * time.Second)
+	halfOffset := func(bound time.Duration) time.Duration { return bound / 2 }
+	SetTestKnobs(h.l, TestKnobs{Offset: halfOffset})
+	fp := linktest.NewIdentity(t).Fingerprint
+	h.peers.Add(fp, pairing.RoleDialer, "peer", unreachableAddr)
+	h.start()
+	h.waitDialCount(t, 1)
+	h.waitState(t, fp, "backoff before Track", func(st LinkState) bool {
+		return st.Phase == PhaseBackoff && st.NextDial.After(h.clock.Now())
+	})
+	before := h.dialCount()
+	h.l.Track(fp)
+
+	h.waitDialCount(t, before+1)
+	for i, want := range []time.Duration{1250 * time.Millisecond, 2500 * time.Millisecond} {
+		st := h.waitState(t, fp, "backoff after the card window round", func(st LinkState) bool {
+			return st.Phase == PhaseBackoff && st.NextDial.After(h.clock.Now())
+		})
+		if got := st.NextDial.Sub(h.clock.Now()); got != want {
+			t.Fatalf("wait %d after Track = %v, want %v", i+1, got, want)
+		}
+		before := h.dialCount()
+		h.clock.Advance(want)
+		h.waitDialCount(t, before+1)
 	}
 }

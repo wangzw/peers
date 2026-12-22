@@ -19,13 +19,12 @@ type cardSource struct {
 	// Usable reports whether this side can dial a: a direct item, or a relay item
 	// for whose relay config.HasRelayKey reports a relay entry.
 	Usable func(a config.AdvertisedAddr) bool
-	// Links drops a replaced peer's link and tracks the added peer; nil where
+	// Links tracks the added peer, closing a replaced peer's link; nil where
 	// there is no link, and then AddPeer closes and tracks nothing.
 	Links cardLinks
 }
 
 type cardLinks interface {
-	Drop(fp pairing.Fingerprint)
 	Track(fp pairing.Fingerprint)
 }
 
@@ -94,11 +93,10 @@ func (b *Broker) exportCard(src cardSource) (*localpb.ExportCardResponse, error)
 }
 
 // AddPeer parses a broker card and adds its Broker as a peer with this side's
-// role, replacing an entry with the same fingerprint. On a running Broker a
-// replaced peer's link is dropped and the link tracks the added peer. A
-// malformed or unverifiable card, an unspecified role and this Broker's own
-// card are refused with invalid_argument; a local-only degraded Broker returns
-// broker_degraded.
+// role, replacing an entry with the same fingerprint. On a running Broker the
+// link tracks the added peer, closing a replaced peer's link. A malformed or
+// unverifiable card, an unspecified role and this Broker's own card are refused
+// with invalid_argument; a local-only degraded Broker returns broker_degraded.
 func (b *Broker) AddPeer(ctx context.Context, req *localpb.AddPeerRequest) (*localpb.AddPeerResponse, error) {
 	return b.addPeer(ctx, req, b.cardSource())
 }
@@ -150,9 +148,6 @@ func (b *Broker) addPeer(ctx context.Context, req *localpb.AddPeerRequest, src c
 		b.deps.Reachability.PeerLoaded(committed)
 	}
 	if src.Links != nil {
-		if replaced {
-			src.Links.Drop(card.Fingerprint)
-		}
 		src.Links.Track(card.Fingerprint)
 	}
 	b.deps.Config.Audit(peerAddedEvent(actor, card.Fingerprint, card.Alias, role))

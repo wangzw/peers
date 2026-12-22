@@ -7,6 +7,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"os"
 	"reflect"
 	"strings"
@@ -18,7 +20,9 @@ import (
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/directory"
 	"github.com/wangzw/peers/internal/directory/directorypb"
+	"github.com/wangzw/peers/internal/link"
 	"github.com/wangzw/peers/internal/pairing"
+	"github.com/wangzw/peers/internal/testkit/linktest"
 	"github.com/wangzw/peers/pkg/peers/localpb"
 	"github.com/wangzw/peers/pkg/relay/relayaddr"
 )
@@ -579,9 +583,9 @@ func TestAddPeerSuccessAsDialerAndAcceptor(t *testing.T) {
 	}
 }
 
-// TestAddPeerReplacedDropsThenTracks checks that a replaced peer's link is
-// dropped before the link tracks the added peer.
-func TestAddPeerReplacedDropsThenTracks(t *testing.T) {
+// TestAddPeerReplacedTracksPeer checks that a replaced peer's link is closed
+// and rebuilt by Track, with no separate Drop call before it.
+func TestAddPeerReplacedTracksPeer(t *testing.T) {
 	peerID := newCardTestIdentity(t, 33)
 	cardText := cardTextFor(t, peerID, "hostB", []config.AdvertisedAddr{
 		{Kind: config.AdvertisedKindDirect, Addr: "198.51.100.4:17443"},
@@ -599,7 +603,7 @@ func TestAddPeerReplacedDropsThenTracks(t *testing.T) {
 		t.Errorf("Replaced = false, want true")
 	}
 	fp8 := peerID.Fingerprint().String()[:8]
-	want := []string{"Drop " + fp8, "Track " + fp8}
+	want := []string{"Track " + fp8}
 	if !reflect.DeepEqual(links.calls, want) {
 		t.Errorf("link calls = %v, want %v", links.calls, want)
 	}
@@ -632,6 +636,137 @@ func TestAddPeerNilLinksSkipsLinkStep(t *testing.T) {
 	}
 	if evs := auditsOf(tb.cfg, config.EventPeerAdded); len(evs) != 1 {
 		t.Errorf("peer_added events = %d, want 1", len(evs))
+	}
+}
+
+// TestAddPeerReplacingConnectedPeerListsReconnecting checks that a dialer
+// adding the card of a connected peer closes that link as a loss: the peer is
+// listed as reconnecting and the new redial window begins with the offset-only
+// first wait of REQ-broker-pairing-018.
+func TestAddPeerReplacingConnectedPeerListsReconnecting(t *testing.T) {
+	dialerPeers := linktest.NewFakePeers(t)
+	acceptorPeers := linktest.NewFakePeers(t)
+	linkClock := linktest.NewFakeClock(time.Unix(1_700_000_000, 0))
+	dialerSettings := linktest.NewFakeSettings("dialer")
+	dialerSettings.SetReconnect(time.Hour, 2*time.Hour)
+	dialerSettings.SetReconnectGrace(20 * time.Second)
+	dialerSettings.SetRedialFor(24 * time.Hour)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	acceptorLink, err := link.New(link.Options{
+		Peers:    acceptorPeers,
+		Settings: linktest.NewFakeSettings("acceptor"),
+		Clock:    linkClock,
+		Logger:   logger,
+	})
+	if err != nil {
+		t.Fatalf("link.New(acceptor): %v", err)
+	}
+	t.Cleanup(acceptorLink.Close)
+	if err := acceptorLink.Listen("127.0.0.1:0"); err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	dialerLink, err := link.New(link.Options{
+		Peers:    dialerPeers,
+		Settings: dialerSettings,
+		Clock:    linkClock,
+		Logger:   logger,
+	})
+	if err != nil {
+		t.Fatalf("link.New(dialer): %v", err)
+	}
+	t.Cleanup(dialerLink.Close)
+	linktest.Introduce(dialerPeers, acceptorPeers, "dialer", "acceptor", acceptorLink.Addr().String())
+	acceptorFP := acceptorPeers.Fingerprint()
+
+	ident := acceptorPeers.Identity()
+	priv, ok := ident.Cert.PrivateKey.(ed25519.PrivateKey)
+	if !ok {
+		t.Fatalf("acceptor identity private key type %T, want ed25519.PrivateKey", ident.Cert.PrivateKey)
+	}
+	cardID := &cardTestIdentity{priv: priv, pub: ident.PublicKey, fp: pairing.FingerprintOf(ident.PublicKey)}
+	if cardID.fp != acceptorFP {
+		t.Fatalf("card fingerprint %v, want link peer %v", cardID.fp, acceptorFP)
+	}
+	cardText := cardTextFor(t, cardID, "acceptor", []config.AdvertisedAddr{
+		{Kind: config.AdvertisedKindDirect, Addr: "198.51.100.4:17443"},
+	})
+
+	p := &fakePairing{
+		peers: []pairing.Peer{{
+			Fingerprint: acceptorFP,
+			PublicKey:   append([]byte(nil), ident.PublicKey...),
+			Alias:       "acceptor",
+			Role:        pairing.RoleDialer,
+			FromCard:    true,
+		}},
+		addFromCardReplaced: true,
+	}
+	brokerClock := newFakeClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	tr := newReachabilityTracker(reachabilityOptions{
+		Pairing:      p,
+		Link:         peerLinkAdapter{l: dialerLink},
+		Clock:        brokerClock,
+		Grace:        func() time.Duration { return 20 * time.Second },
+		ReconnectMin: func() time.Duration { return time.Hour },
+	})
+	t.Cleanup(tr.stop)
+	tb := newTestBroker(t, func(d *Deps) {
+		d.Clock = brokerClock
+		d.Pairing = p
+		d.PeerLinks = peerLinkAdapter{l: dialerLink}
+		d.Reachability = tr
+		d.Catalog = relayKeyCatalog(nil)
+	})
+
+	acceptorLink.Start()
+	dialerLink.Start()
+	waitPaired(t, dialerLink, acceptorLink, dialerPeers.Fingerprint(), acceptorFP)
+	waitForReg(t, "the tracker sees the peer connected", func() bool {
+		rec, ok := tr.Reachability(acceptorFP)
+		return ok && rec.State == ReachConnected
+	})
+
+	start := linkClock.Now()
+	resp, err := callAddPeer(t, tb, &localpb.AddPeerRequest{Card: cardText, Role: localpb.PeerRole_PEER_ROLE_DIALER})
+	if err != nil {
+		t.Fatalf("AddPeer: %v", err)
+	}
+	if !resp.GetReplaced() {
+		t.Errorf("Replaced = false, want true")
+	}
+
+	st := dialerLink.State(acceptorFP)
+	waitForReg(t, "the link-loss window arms its offset wait", func() bool {
+		st = dialerLink.State(acceptorFP)
+		return st.Phase == link.PhaseBackoff && !st.NextDial.IsZero()
+	})
+	if d := st.NextDial.Sub(start); d < 0 || d >= dialerSettings.ReconnectMin()/2 {
+		t.Fatalf("first wait after replacing the card = %v, want within [0, %v)", d, dialerSettings.ReconnectMin()/2)
+	}
+	if !st.RedialUntil.Equal(start.Add(dialerSettings.RedialFor())) {
+		t.Fatalf("RedialUntil after replacing the card = %v, want %v", st.RedialUntil, start.Add(dialerSettings.RedialFor()))
+	}
+
+	waitForReg(t, "the tracker marks the replaced peer reconnecting", func() bool {
+		rec, ok := tr.Reachability(acceptorFP)
+		return ok && rec.State == ReachReconnecting
+	})
+	list, err := tb.client.ListBrokers(context.Background(), &localpb.ListBrokersRequest{})
+	if err != nil {
+		t.Fatalf("ListBrokers: %v", err)
+	}
+	var entry *localpb.BrokerInfo
+	for _, b := range list.GetBrokers() {
+		if bytes.Equal(b.GetFingerprint(), acceptorFP[:]) {
+			entry = b
+			break
+		}
+	}
+	if entry == nil {
+		t.Fatalf("ListBrokers does not list the replaced peer")
+	}
+	if entry.GetReachability() != localpb.PeerReachability_PEER_REACHABILITY_RECONNECTING {
+		t.Fatalf("ListBrokers reachability = %v, want RECONNECTING", entry.GetReachability())
 	}
 }
 

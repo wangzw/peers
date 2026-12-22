@@ -172,8 +172,16 @@ func failureReportLocked(rec *record) FailureReport {
 // an install holding an old generation fails afterwards, and a drop may be
 // repeated.
 func (l *Link) Drop(peer Fingerprint) {
+	l.dropPeer(peer)
+}
+
+// dropPeer does what Drop does and reports whether the record it removed held an
+// established link, including a relayed connection whose end a direct probe
+// holds.
+func (l *Link) dropPeer(peer Fingerprint) (established bool) {
 	l.mu.Lock()
 	rec := l.records[peer]
+	established = rec != nil && rec.phase == PhaseEstablished && (rec.conn != nil || rec.replacedEnded)
 	delete(l.records, peer)
 	l.dropGen[peer]++
 	l.forgetSlotsLocked(peer)
@@ -184,7 +192,7 @@ func (l *Link) Drop(peer Fingerprint) {
 	l.closeDataConns(peer)
 	if rec == nil {
 		l.mu.Unlock()
-		return
+		return established
 	}
 	if rec.cancelLoop != nil {
 		rec.cancelLoop()
@@ -202,7 +210,7 @@ func (l *Link) Drop(peer Fingerprint) {
 	c := rec.conn
 	if c == nil {
 		l.mu.Unlock()
-		return
+		return established
 	}
 	ch := make(chan struct{})
 	l.dropping[peer] = ch
@@ -219,6 +227,7 @@ func (l *Link) Drop(peer Fingerprint) {
 		l.mu.Unlock()
 		close(ch)
 	}()
+	return established
 }
 
 // Kick ends the backoff of a dialer peer early, and keeps the prompt for the

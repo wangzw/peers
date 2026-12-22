@@ -155,11 +155,11 @@ type LinkState struct {
 type windowKind uint8
 
 const (
-	windowLinkLoss  windowKind = iota // the installed connection ended
+	windowLinkLoss  windowKind = iota // the installed connection ended, or Track replaced an established link
 	windowStart                       // Start, for a dialer record
 	windowPairing                     // a pairing committed without an established link
 	windowKickRelay                   // KickRelay on a stopped record
-	windowTrack                       // Track, for a dialer record (link-startup-dial-and-redial)
+	windowTrack                       // Track replacing a peer without an established link (link-startup-dial-and-redial)
 	windowRedial                      // Redial, for a dialer record (link-startup-dial-and-redial)
 )
 
