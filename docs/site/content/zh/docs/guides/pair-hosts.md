@@ -81,7 +81,7 @@ Added <alias> (<fingerprint>) as a peer of the <level>-level Broker; this side i
 
 替换指纹相同的已有对端时，第一行改为以 `Replaced the peer <alias> (<fingerprint>) …` 开头。第二行在本方是接受方时是 `On the other side, add this side's card with --role dialer.`，在本方是拨号方时是 `On the other side, add this side's card with --role acceptor before this side first dials it; a dial it refuses stops this side's dialing, and adding its card here again or running peers broker connect <broker> dials it again.`。带 `--dir` 的命令把其他命令里的 `the <level>-level Broker` 换成 `Broker of persistence directory <dir>`。
 
-两边都添加之后，链路无需密钥就能建立：正在运行的拨号方立即拨号，接受方此时不拨号。在第一条链路建立之前，两个 Broker 之间不传递任何东西；链路的认证与配对之后一样凭指纹进行。添加名片需要对配置文件的写权限，带 `--dir` 时需要对持久化目录的所有权；打印名片需要对配置文件的读权限。添加的名片里带有中继地址时，本方要拨号就需要为那台中继配置一个中继条目：拨号方总要拨号，接受方在启动时和运行 `peers broker connect <broker>` 时拨号；名片里没有本方能用的地址时，`peers broker add` 会说明。嵌入式 Broker 的条目见[通过中继配对两台主机]({{< relref "pair-through-relay.md" >}}#嵌入式-broker)。持久化目录可以在任何会话启动之前这样配好；完整步骤见[为 CI 准备持久化目录]({{< relref "embedded-broker.md" >}}#为-ci-准备持久化目录)。
+两边都添加之后，链路无需密钥就能建立：正在运行的拨号方立即拨号，接受方此时不拨号。在第一条链路建立之前，两个 Broker 之间不传递任何东西；链路的认证与配对之后一样凭指纹进行。在那之前，两边按对方名片携带的别名显示对方，也靠这个别名找到对方。添加名片需要对配置文件的写权限，带 `--dir` 时需要对持久化目录的所有权；打印名片需要对配置文件的读权限。添加的名片里带有中继地址时，本方要拨号就需要为那台中继配置一个中继条目：拨号方总要拨号，接受方在启动时和运行 `peers broker connect <broker>` 时拨号；名片里没有本方能用的地址时，`peers broker add` 会说明。嵌入式 Broker 的条目见[通过中继配对两台主机]({{< relref "pair-through-relay.md" >}}#嵌入式-broker)。持久化目录可以在任何会话启动之前这样配好；完整步骤见[为 CI 准备持久化目录]({{< relref "embedded-broker.md" >}}#为-ci-准备持久化目录)。
 
 ## 特殊情况
 
