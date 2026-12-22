@@ -118,6 +118,7 @@ func realDeps(version string) deps {
 			}
 			return sel, d.Close, nil
 		},
+		initDir: broker.InitDir,
 		runConfigGet: func(ctx context.Context, sel termcmd.Selector, key string, stdout io.Writer, asJSON bool) error {
 			return termcmd.RunConfigGet(ctx, sel, key, stdout, asJSON, config.KeyDoc)
 		},

@@ -55,6 +55,7 @@ func (a *app) addBrokerCommands(root *cobra.Command) {
 		withGroup(a.serviceOnlineCommand(), groupBroker),
 		withGroup(a.serviceOfflineCommand(), groupBroker),
 		withGroup(a.serviceAuditCommand(), groupBroker),
+		withGroup(a.newInitCommand(), groupConfig),
 		withGroup(a.newConfigCommand(), groupConfig),
 	)
 }

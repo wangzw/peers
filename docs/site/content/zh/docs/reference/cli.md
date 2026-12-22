@@ -50,6 +50,8 @@ Use "peers [command] --help" for more information about a command.
 
 不能连接系统级 Broker 套接字的账户会得到标准错误上的 `cannot reach the system Broker at <path>: permission denied`，并以退出码 1 结束；消息从不说明 Broker 是否在运行。
 
+本页和[Broker 管理命令]({{< relref "docs/reference/cli-broker" >}})页的有些命令接受 `--dir <dir>`，其中 `<dir>` 是绝对路径：它们作用于该持久化目录而非运行中的 Broker，不启动 Broker，不建立网络连接，运行期间持有目录的锁。目录被某个会话或另一个 `--dir` 命令持有时，命令失败并写明持有者。尚未初始化的目录会在其中的任何内容被创建或改动之前失败，输出 `<dir> is not initialised; run peers-broker init --dir <dir> --alias <alias>`。被持久化目录的检查拒绝的目录失败时写明该路径。较早版本写入过保存密钥的 `relays.yaml` 的目录仍被接受，因此可以用 `peers relay change --key-env --dir` 修复它。其它运行写 `the <level>-level Broker` 的地方，`--dir` 命令写 `Broker of persistence directory <dir>`。
+
 改变 Broker 状态的命令，即 `key create`、`broker connect`、`broker add`、`broker disconnect`、`relay add`、`relay change` 与 `relay remove`，会在第一行里写明所作用于的 Broker 的级别，取值为 `user` 或 `system`。较早版本的 Broker 不报告级别，这时输出行用 `the Broker` 代替 `the <level>-level Broker`，其余不变。例外是 `relay add`、`relay change` 与 `relay remove`：它们要靠级别找到中继条目文件，因此 Broker 不报告级别时，命令在写入前就拒绝，输出 `the running Broker is of an earlier release and cannot report whether it adopted the change; update it with peers update and run the command again`。
 
 Broker 按执行命令的账户判定每个命令的权限，规则与对应的工具相同。写操作留下的审计记录中，`account` 是执行命令的账户，`actor` 为空。管理员以 `sudo` 执行时，系统级 Broker 按 root 的权限判定。系统级 Broker 管理组的成员在本账户没有运行自己的用户级 Broker 时，不用 `sudo` 也能管理它；管理组见[以配置文件权限管理 Broker]({{< relref "/docs/guides/management-permissions" >}})。这些命令不经过 Claude Code 的权限确认。Broker 拒绝某个命令时，它给出的错误写到标准错误，其中包含所操作文件的路径，即配置文件或 `relays.yaml`，命令以退出码 1 结束。
@@ -186,8 +188,9 @@ peers broker disconnect <broker> [flags]
 解除与一个 Broker 的配对，并打印一行 `Unpaired the <level>-level Broker from <broker>.`。
 
 - `broker` 写对端的别名（须没有别的对端同样上报该别名），或指纹的 8 位及以上十六进制数字。多个对端同样上报该别名时命令拒绝执行，报错按 `<alias> (<fingerprint>)` 列出每个候选。shell 补全只在恰好一个已配对 Broker 上报某个别名时给出该别名，并给出每个已配对 Broker 的完整指纹。
+- `--dir <dir>` 从持久化目录 `<dir>`（绝对路径）的文件中移除该对端，而不是从运行中的 Broker 移除，规则见上文的 Broker 管理命令。
 
-除 `-h`/`--help` 外没有选项。需要 Broker 配置文件的写权限。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
+除 `-h`/`--help` 与 `--dir <dir>` 外没有选项。作用于运行中的 Broker 时需要该 Broker 配置文件的写权限；带 `--dir` 时不检查配置文件的权限。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
 
 ## peers key create
 

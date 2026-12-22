@@ -221,15 +221,22 @@ func TestAuditPermissionDenied(t *testing.T) {
 }
 
 type configGetCall struct {
+	sel    termcmd.Selector
 	key    string
 	out    io.Writer
 	asJSON bool
 }
 
 type configSetCall struct {
+	sel   termcmd.Selector
 	key   string
 	value string
 	out   io.Writer
+}
+
+type initCall struct {
+	dir   string
+	alias string
 }
 
 type peerConnectCall struct {
@@ -255,6 +262,11 @@ type peerAddCall struct {
 
 type termcmdStub struct {
 	euid func() int
+
+	findBroker termcmd.Selector
+	openDir    func(ctx context.Context, dir string, stderr io.Writer) (termcmd.Selector, func(), error)
+	initDir    func(dir, alias string) (string, error)
+	initCalls  []initCall
 
 	statusCalls int
 	statusOut   io.Writer
@@ -283,11 +295,13 @@ type termcmdStub struct {
 	pairingKeyErr       error
 	peerListCalls       []io.Writer
 	peerListJSON        []bool
+	peerListSel         []termcmd.Selector
 	peerListErr         error
 	peerConnectCalls    []peerConnectCall
 	peerConnectErr      error
 	peerDisconnectCalls []string
 	peerDisconnectOut   []io.Writer
+	peerDisconnectSel   []termcmd.Selector
 	peerDisconnectErr   error
 	peerNames           []string
 	peerNamesErr        error
@@ -326,12 +340,12 @@ func (s *termcmdStub) deps() deps {
 			s.auditJSON = asJSON
 			return s.auditErr
 		},
-		runConfigGet: func(_ context.Context, _ termcmd.Selector, key string, stdout io.Writer, asJSON bool) error {
-			s.configGetCalls = append(s.configGetCalls, configGetCall{key: key, out: stdout, asJSON: asJSON})
+		runConfigGet: func(_ context.Context, sel termcmd.Selector, key string, stdout io.Writer, asJSON bool) error {
+			s.configGetCalls = append(s.configGetCalls, configGetCall{sel: sel, key: key, out: stdout, asJSON: asJSON})
 			return s.configGetErr
 		},
-		runConfigSet: func(_ context.Context, _ termcmd.Selector, key, value string, stdout io.Writer) error {
-			s.configSetCalls = append(s.configSetCalls, configSetCall{key: key, value: value, out: stdout})
+		runConfigSet: func(_ context.Context, sel termcmd.Selector, key, value string, stdout io.Writer) error {
+			s.configSetCalls = append(s.configSetCalls, configSetCall{sel: sel, key: key, value: value, out: stdout})
 			return s.configSetErr
 		},
 		runSetOnline: func(_ context.Context, online bool, stdout io.Writer) error {
@@ -344,9 +358,10 @@ func (s *termcmdStub) deps() deps {
 			s.pairingKeyLifetimes = append(s.pairingKeyLifetimes, lifetime)
 			return s.pairingKeyErr
 		},
-		runPeerList: func(_ context.Context, _ termcmd.Selector, stdout io.Writer, asJSON bool) error {
+		runPeerList: func(_ context.Context, sel termcmd.Selector, stdout io.Writer, asJSON bool) error {
 			s.peerListCalls = append(s.peerListCalls, stdout)
 			s.peerListJSON = append(s.peerListJSON, asJSON)
+			s.peerListSel = append(s.peerListSel, sel)
 			return s.peerListErr
 		},
 		runPeerConnect: func(_ context.Context, address, key string, stdout io.Writer, asJSON bool) error {
@@ -355,10 +370,20 @@ func (s *termcmdStub) deps() deps {
 			})
 			return s.peerConnectErr
 		},
-		runPeerDisconnect: func(_ context.Context, _ termcmd.Selector, broker string, stdout io.Writer) error {
+		runPeerDisconnect: func(_ context.Context, sel termcmd.Selector, broker string, stdout io.Writer) error {
 			s.peerDisconnectCalls = append(s.peerDisconnectCalls, broker)
 			s.peerDisconnectOut = append(s.peerDisconnectOut, stdout)
+			s.peerDisconnectSel = append(s.peerDisconnectSel, sel)
 			return s.peerDisconnectErr
+		},
+		findBroker: s.findBroker,
+		openDir:    s.openDir,
+		initDir: func(dir, alias string) (string, error) {
+			s.initCalls = append(s.initCalls, initCall{dir: dir, alias: alias})
+			if s.initDir != nil {
+				return s.initDir(dir, alias)
+			}
+			return "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff", nil
 		},
 		peerNames: func(context.Context) ([]string, error) {
 			s.peerNamesCalls++

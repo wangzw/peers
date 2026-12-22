@@ -1,8 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -510,5 +514,167 @@ func TestConfigHelp(t *testing.T) {
 				t.Fatalf("stderr = %q, want empty", stderr.String())
 			}
 		})
+	}
+}
+
+// TestConfigDirFlagShared checks that config list, get and set carry the shared
+// --dir flag help text.
+func TestConfigDirFlagShared(t *testing.T) {
+	a, _, _ := newTermcmdApp(&termcmdStub{})
+	root := a.newRootCommandFor(progname.Broker)
+	for _, path := range [][]string{{"config", "list"}, {"config", "get"}, {"config", "set"}} {
+		cmd, _, err := root.Find(path)
+		if err != nil {
+			t.Fatalf("find %v: %v", path, err)
+		}
+		flag := cmd.Flags().Lookup("dir")
+		if flag == nil {
+			t.Fatalf("%v has no --dir flag", path)
+		}
+		if flag.Usage != dirFlagHelp {
+			t.Errorf("%v --dir help = %q, want %q", path, flag.Usage, dirFlagHelp)
+		}
+	}
+}
+
+// TestConfigCommandsPassDirSelector checks that --dir opens the directory and
+// passes the resulting selector to the runner, and calls done afterwards.
+func TestConfigCommandsPassDirSelector(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "persist")
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{"list", []string{"config", "list", "--dir", dir}},
+		{"get", []string{"config", "get", "broker.alias", "--dir", dir}},
+		{"set", []string{"config", "set", "broker.alias", "ci-2", "--dir", dir}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sentinel := termcmd.Selector(func(context.Context) (string, termcmd.Dialer, error) {
+				return dir, nil, nil
+			})
+			opened := 0
+			doneCalls := 0
+			var gotDir string
+			var gotStderr io.Writer
+			stub := &termcmdStub{}
+			stub.openDir = func(_ context.Context, d string, w io.Writer) (termcmd.Selector, func(), error) {
+				opened++
+				gotDir, gotStderr = d, w
+				return sentinel, func() { doneCalls++ }, nil
+			}
+			a, stdout, stderr := newTermcmdApp(stub)
+			if got := a.runBroker(context.Background(), tc.args); got != exitOK {
+				t.Fatalf("run %v = %d, want 0 (stderr %q)", tc.args, got, stderr.String())
+			}
+			if opened != 1 {
+				t.Fatalf("openDir called %d times, want 1", opened)
+			}
+			if gotDir != dir || gotStderr != a.stderr {
+				t.Errorf("openDir got (%q, %T), want (%q, a.stderr)", gotDir, gotStderr, dir)
+			}
+			if doneCalls != 1 {
+				t.Errorf("openDir done called %d times, want 1", doneCalls)
+			}
+			var sel termcmd.Selector
+			if tc.name == "set" {
+				sel = stub.configSetCalls[0].sel
+			} else {
+				sel = stub.configGetCalls[0].sel
+			}
+			path, _, err := sel(context.Background())
+			if err != nil || path != dir {
+				t.Errorf("passes selector with path %q, err %v, want %q", path, err, dir)
+			}
+			if stdout.Len() != 0 || stderr.Len() != 0 {
+				t.Errorf("stdout = %q, stderr = %q, want both empty", stdout.String(), stderr.String())
+			}
+		})
+	}
+}
+
+// TestConfigCommandsWithDir runs config set, get and list against a real
+// persistence directory: the change persists in config.yaml, the change line
+// names the directory, and held and uninitialised directories fail as stated.
+func TestConfigCommandsWithDir(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "persist")
+	if _, err := broker.InitDir(p, "dir-alias"); err != nil {
+		t.Fatalf("InitDir: %v", err)
+	}
+	run := func(args ...string) (int, string, string) {
+		stdout, stderr := new(bytes.Buffer), new(bytes.Buffer)
+		a := &app{stdout: stdout, stderr: stderr, deps: realDeps("test")}
+		return a.runBroker(context.Background(), args), stdout.String(), stderr.String()
+	}
+
+	code, stdout, stderr := run("config", "set", "broker.alias", "ci-2", "--dir", p)
+	if code != exitOK {
+		t.Fatalf("config set --dir exit = %d, stderr %q", code, stderr)
+	}
+	wantChange := "Changed broker.alias on the Broker of persistence directory " + p + ": dir-alias -> ci-2\n"
+	if stdout != wantChange {
+		t.Errorf("config set stdout = %q, want %q", stdout, wantChange)
+	}
+	if stderr != "" {
+		t.Errorf("config set stderr = %q, want empty", stderr)
+	}
+
+	code, stdout, stderr = run("config", "get", "broker.alias", "--dir", p)
+	if code != exitOK {
+		t.Fatalf("config get --dir exit = %d, stderr %q", code, stderr)
+	}
+	if !strings.HasPrefix(stdout, "broker.alias = ci-2\n") {
+		t.Errorf("config get stdout = %q, want it to start with broker.alias = ci-2", stdout)
+	}
+	if stderr != "" {
+		t.Errorf("config get stderr = %q, want empty", stderr)
+	}
+
+	code, stdout, stderr = run("config", "list", "--dir", p)
+	if code != exitOK {
+		t.Fatalf("config list --dir exit = %d, stderr %q", code, stderr)
+	}
+	for _, want := range []string{"broker.alias = ci-2\n", "log.level ="} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("config list stdout does not contain %q:\n%s", want, stdout)
+		}
+	}
+	if stderr != "" {
+		t.Errorf("config list stderr = %q, want empty", stderr)
+	}
+
+	held, err := broker.OpenDir(p, io.Discard)
+	if err != nil {
+		t.Fatalf("holding P: %v", err)
+	}
+	code, stdout, stderr = run("config", "get", "broker.alias", "--dir", p)
+	held.Close()
+	if code != exitFailure {
+		t.Fatalf("config get on a held P exit = %d, want %d (stderr %q)", code, exitFailure, stderr)
+	}
+	if stdout != "" {
+		t.Errorf("config get on a held P wrote %q to stdout, want empty", stdout)
+	}
+	if !strings.Contains(stderr, "is in use by a peers command given --dir") || !strings.Contains(stderr, p) {
+		t.Errorf("config get on a held P stderr = %q, want the holder text naming P", stderr)
+	}
+
+	uninit := t.TempDir()
+	if err := os.Chmod(uninit, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr = run("config", "get", "broker.alias", "--dir", uninit)
+	if code != exitFailure {
+		t.Fatalf("config get on an uninitialised directory exit = %d, want %d (stderr %q)", code, exitFailure, stderr)
+	}
+	if stdout != "" {
+		t.Errorf("config get on an uninitialised directory wrote %q to stdout, want empty", stdout)
+	}
+	if want := "peers-broker init --dir " + uninit; !strings.Contains(stderr, want) {
+		t.Errorf("config get on an uninitialised directory stderr = %q, want %q", stderr, want)
+	}
+	if entries, err := os.ReadDir(uninit); err != nil || len(entries) != 0 {
+		t.Errorf("the uninitialised directory changed: %v, %v", entries, err)
 	}
 }
