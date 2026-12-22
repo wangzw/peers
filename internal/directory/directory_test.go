@@ -101,6 +101,150 @@ func TestOpenLoadsAndPurges(t *testing.T) {
 	}
 }
 
+// TestDirectoryPersistsOnlyInStateDirectory checks that directory.json is
+// written in the state directory and not in the data directory.
+func TestDirectoryPersistsOnlyInStateDirectory(t *testing.T) {
+	dataDir := t.TempDir()
+	stateDir := filepath.Join(dataDir, "state")
+	if err := os.Mkdir(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	deps, _ := dirTestDeps(t, 1, stateDir, newFakeNet(), nil)
+	d, err := openWith(deps, newFakeClock(dirTestNow()), realFileOps{})
+	if err != nil {
+		t.Fatalf("openWith: %v", err)
+	}
+	defer d.Close()
+
+	d.mu.Lock()
+	d.dirty = true
+	d.mu.Unlock()
+	d.persistIfDirty()
+
+	if _, err := os.Stat(filepath.Join(stateDir, fileName)); err != nil {
+		t.Fatalf("directory.json is not in the state directory: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, fileName)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("data directory holds directory.json: %v", err)
+	}
+}
+
+// TestDirectoryDoesNotReadDataDirectoryFile checks that a directory.json left
+// in the data directory is not read.
+func TestDirectoryDoesNotReadDataDirectoryFile(t *testing.T) {
+	dataDir := t.TempDir()
+	stateDir := filepath.Join(dataDir, "state")
+	if err := os.Mkdir(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	left := []byte(`{"format":1,"highest_issued":7,"records":[]}`)
+	if err := os.WriteFile(filepath.Join(dataDir, fileName), left, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	deps, _ := dirTestDeps(t, 1, stateDir, newFakeNet(), nil)
+	d, err := openWith(deps, newFakeClock(dirTestNow()), realFileOps{})
+	if err != nil {
+		t.Fatalf("openWith: %v", err)
+	}
+	defer d.Close()
+	if d.st.highestIssued != 0 || len(d.st.records) != 0 {
+		t.Fatalf("loaded highest_issued %d and %d records from the data directory, want an empty directory", d.st.highestIssued, len(d.st.records))
+	}
+}
+
+// TestDirectoryFileRepairedWhenRead checks that a 0644 directory.json is
+// tightened to 0600 when the directory opens it.
+func TestDirectoryFileRepairedWhenRead(t *testing.T) {
+	stateDir := t.TempDir()
+	path := filepath.Join(stateDir, fileName)
+	if err := os.WriteFile(path, []byte(`{"format":1,"highest_issued":7,"records":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	deps, _ := dirTestDeps(t, 1, stateDir, newFakeNet(), nil)
+	d, err := openWith(deps, newFakeClock(dirTestNow()), realFileOps{})
+	if err != nil {
+		t.Fatalf("openWith: %v", err)
+	}
+	defer d.Close()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Errorf("directory.json mode = %04o, want 0600", got)
+	}
+	if d.st.highestIssued != 7 {
+		t.Errorf("highest_issued = %d, want 7", d.st.highestIssued)
+	}
+}
+
+// TestDirectoryFileSymlinkRefused checks that a symbolic link at directory.json
+// fails Open with ErrNotOwned.
+func TestDirectoryFileSymlinkRefused(t *testing.T) {
+	stateDir := t.TempDir()
+	target := filepath.Join(t.TempDir(), "target.json")
+	if err := os.WriteFile(target, []byte(`{"format":1,"highest_issued":7,"records":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(stateDir, fileName)); err != nil {
+		t.Fatal(err)
+	}
+	deps, _ := dirTestDeps(t, 1, stateDir, newFakeNet(), nil)
+	d, err := openWith(deps, newFakeClock(dirTestNow()), realFileOps{})
+	if err == nil {
+		d.Close()
+		t.Fatal("openWith accepted a symbolic link at directory.json")
+	}
+	if !errors.Is(err, config.ErrNotOwned) {
+		t.Fatalf("openWith error = %v, want config.ErrNotOwned", err)
+	}
+}
+
+// TestDirectorySaveRecreatesRemovedStateDirectory checks that the state
+// directory removed while running is recreated with mode 0700 at the next save,
+// which succeeds.
+func TestDirectorySaveRecreatesRemovedStateDirectory(t *testing.T) {
+	parent := t.TempDir()
+	logger, _ := newLogBuffer()
+	if err := config.LoadEmbedded(config.EmbeddedOptions{PersistDir: parent, Logger: logger}); err != nil {
+		t.Fatalf("LoadEmbedded: %v", err)
+	}
+	t.Cleanup(config.Close)
+	stateDir := filepath.Join(parent, "state")
+	deps, _ := dirTestDeps(t, 1, stateDir, newFakeNet(), nil)
+	d, err := openWith(deps, newFakeClock(dirTestNow()), realFileOps{})
+	if err != nil {
+		t.Fatalf("openWith: %v", err)
+	}
+	defer d.Close()
+
+	if err := os.Remove(filepath.Join(stateDir, "audit.log")); err != nil {
+		t.Fatalf("removing the audit log: %v", err)
+	}
+	if err := os.Remove(stateDir); err != nil {
+		t.Fatalf("removing the state directory: %v", err)
+	}
+	d.mu.Lock()
+	d.dirty = true
+	d.mu.Unlock()
+	d.persistIfDirty()
+
+	info, err := os.Stat(stateDir)
+	if err != nil {
+		t.Fatalf("state directory after save: %v", err)
+	}
+	if got := info.Mode().Perm(); got != 0o700 {
+		t.Errorf("recreated state directory mode = %04o, want 0700", got)
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, fileName)); err != nil {
+		t.Fatalf("directory.json after save: %v", err)
+	}
+}
+
 // TestFileRecordsRoundTrip checks that file records survive a round trip unchanged and in a stable order.
 func TestFileRecordsRoundTrip(t *testing.T) {
 	exp := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
@@ -1442,7 +1586,7 @@ type fakeSettings struct {
 	public     bool
 	alias      string
 	advertised []config.AdvertisedAddr
-	dir        string
+	stateDir   string
 	reconcile  time.Duration
 	maxRecords int
 	maxPerLink int
@@ -1454,7 +1598,9 @@ type fakeSettings struct {
 
 var _ Settings = (*fakeSettings)(nil)
 
-func newFakeSettings(dir string) *fakeSettings { return &fakeSettings{dir: dir} }
+func newFakeSettings(stateDir string) *fakeSettings {
+	return &fakeSettings{stateDir: stateDir}
+}
 
 func (s *fakeSettings) Public() bool {
 	s.mu.Lock()
@@ -1474,10 +1620,10 @@ func (s *fakeSettings) Advertised() []config.AdvertisedAddr {
 	return append([]config.AdvertisedAddr(nil), s.advertised...)
 }
 
-func (s *fakeSettings) DataDir() (string, error) {
+func (s *fakeSettings) StateDir() (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.dir, nil
+	return s.stateDir, nil
 }
 
 func (s *fakeSettings) ReconcileInterval() time.Duration {
@@ -1561,10 +1707,10 @@ func (s *fakeSettings) SetAdvertised(v []config.AdvertisedAddr) {
 	s.advertised = append([]config.AdvertisedAddr(nil), v...)
 }
 
-func (s *fakeSettings) SetDataDir(v string) {
+func (s *fakeSettings) SetStateDir(v string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.dir = v
+	s.stateDir = v
 }
 
 func (s *fakeSettings) SetReconcileInterval(v time.Duration) {

@@ -149,6 +149,7 @@ func TestDirectoryAssemblerOnlyWrapsDataFileErrors(t *testing.T) {
 		want bool
 	}{
 		{"unreadable directory file", &fs.PathError{Op: "open", Path: "/data/directory.json", Err: errors.New("permission denied")}, true},
+		{"refused state path", config.ErrNotOwned, true},
 		{"links is required", errors.New("directory: links is required"), false},
 		{"no data directory", errors.New("directory: config has no data directory"), false},
 	}

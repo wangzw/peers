@@ -74,10 +74,11 @@ func (a *directoryAssembler) assembleWith(dd directory.Deps, cp cardPairing, cfg
 	}
 	d, err := open(dd)
 	if err != nil {
-		// Only a failure to read directory.json wraps *fs.PathError; a wiring
-		// error from Open stays fatal.
+		// Only a failure to read directory.json or a refused state path wraps
+		// *fs.PathError or config.ErrNotOwned; a wiring error from Open stays
+		// fatal.
 		var pathErr *fs.PathError
-		if errors.As(err, &pathErr) {
+		if errors.As(err, &pathErr) || errors.Is(err, config.ErrNotOwned) {
 			err = wrapDataUnavailable(dataKindDirectory, err)
 		}
 		return nil, fmt.Errorf("opening the directory: %w", err)

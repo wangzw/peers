@@ -50,14 +50,14 @@ type Directory struct {
 	clk      clock
 	ops      fileOps
 	log      *slog.Logger
-	dataDir  string
+	stateDir string
 }
 
 // Open returns a Directory backed by deps, loading directory.json when the
-// settings name a data directory. An empty data directory keeps the directory
+// settings name a state directory. An empty state directory keeps the directory
 // only in memory: Open reads no file and no later flush writes one. It returns
 // an error when a dependency is missing, when the identity fingerprint is zero
-// (ErrNoIdentity), or when the data directory or the directory file cannot be
+// (ErrNoIdentity), or when the state directory or the directory file cannot be
 // read; a directory file whose content does not parse or whose format is unknown
 // is logged and the Directory starts empty. It registers no frame handler and
 // does not contact any link; Start does both.
@@ -95,15 +95,15 @@ func openWith(deps Deps, clk clock, ops fileOps) (*Directory, error) {
 		ops = realFileOps{}
 	}
 
-	dataDir, err := settings.DataDir()
+	stateDir, err := settings.StateDir()
 	if err != nil {
-		return nil, fmt.Errorf("cannot resolve the data directory: %w", err)
+		return nil, fmt.Errorf("cannot resolve the state directory: %w", err)
 	}
 
 	var frs []fileRecord
 	var highest uint64
-	if dataDir != "" {
-		frs, highest, err = loadFile(ops, dataDir)
+	if stateDir != "" {
+		frs, highest, err = loadFile(ops, stateDir)
 		if err != nil {
 			if !errors.Is(err, errUnreadable) {
 				return nil, fmt.Errorf("cannot load the directory file: %w", err)
@@ -131,7 +131,7 @@ func openWith(deps Deps, clk clock, ops fileOps) (*Directory, error) {
 		clk:      clk,
 		ops:      ops,
 		log:      logger,
-		dataDir:  dataDir,
+		stateDir: stateDir,
 	}
 
 	dropped += d.st.load(recs, highest, d.now())
@@ -296,7 +296,7 @@ func (d *Directory) persistIfDirty() {
 		d.mu.Unlock()
 		return
 	}
-	if d.dataDir == "" {
+	if d.stateDir == "" {
 		d.dirty = false
 		d.mu.Unlock()
 		return
@@ -310,7 +310,7 @@ func (d *Directory) persistIfDirty() {
 		d.persistHook()
 	}
 
-	if err := saveFile(d.ops, d.dataDir, highest, recs); err != nil {
+	if err := saveFile(d.ops, d.stateDir, highest, recs); err != nil {
 		d.mu.Lock()
 		d.dirty = true
 		d.mu.Unlock()

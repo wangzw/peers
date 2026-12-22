@@ -52,7 +52,7 @@ func (s configSettings) Advertised() []config.AdvertisedAddr {
 	return append([]config.AdvertisedAddr(nil), addrs...)
 }
 
-func (s configSettings) DataDir() (string, error) {
+func (s configSettings) StateDir() (string, error) {
 	paths := s.paths
 	if paths == nil {
 		paths = config.Paths
@@ -61,10 +61,10 @@ func (s configSettings) DataDir() (string, error) {
 	if set.InMemory {
 		return "", nil
 	}
-	if set.DataDir == "" {
-		return "", errors.New("the configuration has no data directory")
+	if set.StateDir == "" {
+		return "", errors.New("the configuration has no state directory")
 	}
-	return set.DataDir, nil
+	return set.StateDir, nil
 }
 
 func (s configSettings) ReconcileInterval() time.Duration {

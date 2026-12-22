@@ -1,6 +1,11 @@
 package directory
 
-import "os"
+import (
+	"io"
+	"os"
+
+	"github.com/wangzw/peers/internal/config"
+)
 
 type fileOps interface {
 	// WriteFile creates or truncates path, writes data, fsyncs it and closes
@@ -41,6 +46,22 @@ func (realFileOps) SyncDir(dir string) error {
 	return d.Sync()
 }
 
-func (realFileOps) ReadFile(path string) ([]byte, error) { return os.ReadFile(path) }
+// ReadFile opens path through OpenOwned, repairing a loose mode and refusing a
+// symbolic link, a wrong type or another account's file.
+func (realFileOps) ReadFile(path string) ([]byte, error) {
+	f, err := config.OpenOwned(path, false, os.O_RDONLY)
+	if err != nil {
+		return nil, err
+	}
+	data, readErr := io.ReadAll(f)
+	closeErr := f.Close()
+	if readErr != nil {
+		return nil, readErr
+	}
+	if closeErr != nil {
+		return nil, closeErr
+	}
+	return data, nil
+}
 
 func (realFileOps) Remove(path string) error { return os.Remove(path) }
