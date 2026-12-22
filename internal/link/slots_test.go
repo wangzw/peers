@@ -374,8 +374,9 @@ func TestRoundSlotsWindowEndStopsRecord(t *testing.T) {
 	if got, waiters := slotCounts(h.l); got != roundSlotLimit || waiters != 0 {
 		t.Fatalf("slot counts = held %d, waiters %d; want %d/0", got, waiters, roundSlotLimit)
 	}
+	waitFor(t, func() bool { return len(stoppedLogRecords(logs)) >= 1 })
 	if lines := stoppedLogRecords(logs); len(lines) != 1 {
-		t.Fatalf("stopped redialing log records = %d, want 1", len(lines))
+		t.Fatalf("stopped redialing log records = %d, want 1:\n%s", len(lines), logs.String())
 	}
 	failures.none(t, 100*time.Millisecond)
 }
