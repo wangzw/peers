@@ -86,6 +86,7 @@ class LinkState(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     LINK_STATE_ESTABLISHED: _ClassVar[LinkState]
     LINK_STATE_BACKOFF: _ClassVar[LinkState]
     LINK_STATE_REJECTED: _ClassVar[LinkState]
+    LINK_STATE_STOPPED: _ClassVar[LinkState]
 
 class ConnectLinkOutcome(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
@@ -216,6 +217,7 @@ LINK_STATE_HANDSHAKING: LinkState
 LINK_STATE_ESTABLISHED: LinkState
 LINK_STATE_BACKOFF: LinkState
 LINK_STATE_REJECTED: LinkState
+LINK_STATE_STOPPED: LinkState
 CONNECT_LINK_OUTCOME_UNSPECIFIED: ConnectLinkOutcome
 CONNECT_LINK_OUTCOME_ESTABLISHED: ConnectLinkOutcome
 CONNECT_LINK_OUTCOME_FAILED: ConnectLinkOutcome

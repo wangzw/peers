@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/link"
 	"github.com/wangzw/peers/internal/pairing"
 )
@@ -102,6 +103,16 @@ func (s configSettings) Grace() time.Duration {
 // spacing read at each redial prompt.
 func (s configSettings) ReconnectMin() time.Duration {
 	return s.duration("link.reconnect_min", time.Second)
+}
+
+// RedialFor returns the current link.redial_for value, how long a dialer redials
+// a peer without a link, or 10m when it cannot be read.
+func (s configSettings) RedialFor() time.Duration {
+	v, err := s.cfg.Get("link.redial_for")
+	if err != nil || v.Kind != config.KindDuration || v.Duration <= 0 {
+		return 10 * time.Minute
+	}
+	return v.Duration
 }
 
 func (s configSettings) duration(key string, def time.Duration) time.Duration {

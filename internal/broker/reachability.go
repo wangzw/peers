@@ -352,6 +352,12 @@ func (t *reachabilityTracker) PromptRedial(peer peerID) {
 	if role != pairing.RoleDialer {
 		return
 	}
+	if t.link != nil {
+		switch t.status(peer).Phase {
+		case LinkStopped, LinkRejected:
+			return
+		}
+	}
 	now := t.clock.Now()
 	interval := t.reconnectMin()
 	t.mu.Lock()

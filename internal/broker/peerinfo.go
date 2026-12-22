@@ -106,6 +106,8 @@ func linkStateToProto(ph LinkPhase) localpb.LinkState {
 		return localpb.LinkState_LINK_STATE_BACKOFF
 	case LinkRejected:
 		return localpb.LinkState_LINK_STATE_REJECTED
+	case LinkStopped:
+		return localpb.LinkState_LINK_STATE_STOPPED
 	default:
 		return localpb.LinkState_LINK_STATE_UNSPECIFIED
 	}
@@ -190,6 +192,27 @@ func relayWaitText(f RelayFailure, now time.Time) string {
 	return "dials through this relay wait until " + until + tail
 }
 
+// stoppedDetail carries the values the stopped-redialing status text names:
+// the peer's name for the command and the current link.redial_for value.
+type stoppedDetail struct {
+	broker    string
+	redialFor time.Duration
+}
+
+// stoppedRedialingText returns the status detail of a dialer that stopped
+// redialing after its redial window ended without a link.
+func stoppedRedialingText(broker string, redialFor time.Duration) string {
+	if redialFor <= 0 {
+		redialFor = 10 * time.Minute
+	}
+	return fmt.Sprintf("this Broker stopped redialing after link.redial_for (%s) without a link; it reconnects when the peer connects, or run peers broker connect %s", redialFor, broker)
+}
+
+// stoppedSendSuffix returns the send error suffix of a stopped dialer.
+func stoppedSendSuffix(broker string) string {
+	return "; this Broker stopped redialing; run peers broker connect " + broker
+}
+
 // unpairedNotAPeerDetail is the detail of a peer that was unpaired on the other
 // side.
 const unpairedNotAPeerDetail = "the peer no longer recognizes this Broker as its peer (it was unpaired on that side); redialing has stopped; pair again to reconnect"
@@ -202,20 +225,40 @@ func notHeldDetail(alias string) string {
 }
 
 // peerStatusTexts returns the detail texts of a peer's link status, in the order
-// the detail lists them: the failure, the relay failure, then the refused
-// address list. wait, when not empty, directly follows the relay failure text.
+// the detail lists them: the failure, the stopped-redialing text, the version
+// and inbound-limit texts, the relay failure, then the refused address list.
+// wait, when not empty, directly follows the relay failure text.
 // notHeld, when not empty, is the text of a peer added from its card rejected as
-// not a peer, in place of the unpaired text.
-func peerStatusTexts(st PeerLinkStatus, refused bool, wait, notHeld string) []string {
-	var detail string
+// not a peer, in place of the unpaired text. stopped, when given, supplies the
+// stopped text's peer name and redial_for value.
+func peerStatusTexts(st PeerLinkStatus, refused bool, wait, notHeld string, stopped ...stoppedDetail) []string {
+	var texts []string
 	switch st.Failure {
 	case FailureNotAPeer:
-		detail = unpairedNotAPeerDetail
+		detail := unpairedNotAPeerDetail
 		if notHeld != "" {
 			detail = notHeld
 		}
+		if st.Detail != "" {
+			detail += ": " + st.Detail
+		}
+		texts = append(texts, detail)
 	case FailureRoleMismatch:
-		detail = "both Brokers consider themselves the dialer for this pair; pair again to fix the roles"
+		detail := "both Brokers consider themselves the dialer for this pair; pair again to fix the roles"
+		if st.Detail != "" {
+			detail += ": " + st.Detail
+		}
+		texts = append(texts, detail)
+	}
+	if st.Phase == LinkStopped {
+		opt := stoppedDetail{}
+		if len(stopped) > 0 {
+			opt = stopped[0]
+		}
+		texts = append(texts, stoppedRedialingText(opt.broker, opt.redialFor))
+	}
+	var detail string
+	switch st.Failure {
 	case FailureVersionIncompatible:
 		detail = "link protocol version incompatible with this peer; upgrade the older Broker"
 	case FailureInboundLimit:
@@ -224,7 +267,6 @@ func peerStatusTexts(st PeerLinkStatus, refused bool, wait, notHeld string) []st
 	if detail != "" && st.Detail != "" {
 		detail += ": " + st.Detail
 	}
-	var texts []string
 	if detail != "" {
 		texts = append(texts, detail)
 	}
@@ -256,15 +298,15 @@ func peerStatusDetailFor(st PeerLinkStatus, refused bool, notHeld string) string
 // the reason is the text of the peer's relay failure without its reset time,
 // the filled text stands in the reason's place and is not repeated; the wait
 // text directly follows it, as it does the failure text.
-func peerStatusDetailWithReachability(st PeerLinkStatus, refused bool, rec Reachability, ok bool, now time.Time) string {
-	return peerStatusDetailWithReachabilityFor(st, refused, "", rec, ok, now)
+func peerStatusDetailWithReachability(st PeerLinkStatus, refused bool, rec Reachability, ok bool, now time.Time, stopped ...stoppedDetail) string {
+	return peerStatusDetailWithReachabilityFor(st, refused, "", rec, ok, now, stopped...)
 }
 
 // peerStatusDetailWithReachabilityFor is peerStatusDetailWithReachability with
 // notHeld, the not-held text of a peer added from its card, or empty.
-func peerStatusDetailWithReachabilityFor(st PeerLinkStatus, refused bool, notHeld string, rec Reachability, ok bool, now time.Time) string {
+func peerStatusDetailWithReachabilityFor(st PeerLinkStatus, refused bool, notHeld string, rec Reachability, ok bool, now time.Time, stopped ...stoppedDetail) string {
 	wait := relayWaitText(st.RelayFailure, now)
-	texts := peerStatusTexts(st, refused, wait, notHeld)
+	texts := peerStatusTexts(st, refused, wait, notHeld, stopped...)
 	if !ok || rec.State == ReachConnected || rec.Reason == "" {
 		return strings.Join(texts, "; ")
 	}
@@ -311,12 +353,28 @@ func displayPeerAlias(p pairing.Peer) string {
 	return FingerprintPrefix(p.Fingerprint)
 }
 
+// peerNameForCommand returns the name command texts use for peer: its alias
+// when no other peer reports that alias, otherwise its 12-digit fingerprint
+// prefix.
+func peerNameForCommand(p pairing.Peer, peers []pairing.Peer) string {
+	name := displayPeerAlias(p)
+	if p.Alias == "" {
+		return name
+	}
+	for _, other := range peers {
+		if other.Fingerprint != p.Fingerprint && other.Alias == p.Alias {
+			return FingerprintPrefix(p.Fingerprint)
+		}
+	}
+	return name
+}
+
 // peerBrokerInfo builds a peer's entry. dirAddrs is the directory's list for
 // the peer, or nil when it does not list the peer; usable is nil without a
 // directory. rec is the peer's reachability record, and reachOK is false when
 // there is none. now is the Broker's clock reading that decides whether a relay
 // dial wait is shown.
-func peerBrokerInfo(p pairing.Peer, st PeerLinkStatus, dirAddrs []config.AdvertisedAddr, usable func(config.AdvertisedAddr) bool, rec Reachability, reachOK bool, now time.Time) *localpb.BrokerInfo {
+func peerBrokerInfo(p pairing.Peer, st PeerLinkStatus, dirAddrs []config.AdvertisedAddr, usable func(config.AdvertisedAddr) bool, rec Reachability, reachOK bool, now time.Time, stopped ...stoppedDetail) *localpb.BrokerInfo {
 	alias := displayPeerAlias(p)
 	var addrs []*localpb.AdvertisedAddress
 	var reachable bool
@@ -369,7 +427,7 @@ func peerBrokerInfo(p pairing.Peer, st PeerLinkStatus, dirAddrs []config.Adverti
 		IsPeer:              true,
 		Status:              status,
 		Role:                role,
-		StatusDetail:        peerStatusDetailWithReachabilityFor(st, p.AddressListRefused, notHeld, rec, reachOK, now),
+		StatusDetail:        peerStatusDetailWithReachabilityFor(st, p.AddressListRefused, notHeld, rec, reachOK, now, stopped...),
 		LinkState:           linkStateToProto(st.Phase),
 		LinkPath:            linkPath,
 		RelayAddress:        relayAddress,
@@ -407,6 +465,9 @@ type peerView struct {
 	catalog func() BrokerCatalog
 	relays  RelayStates
 	clock   Clock
+	// redialFor returns link.redial_for, read when the status detail is built;
+	// nil keeps the default of 10m.
+	redialFor func() time.Duration
 }
 
 func (v peerView) infos() []*localpb.BrokerInfo {
@@ -423,6 +484,10 @@ func (v peerView) infos() []*localpb.BrokerInfo {
 		catalog = v.catalog()
 	}
 	peers := v.p.Peers()
+	redialFor := 10 * time.Minute
+	if v.redialFor != nil {
+		redialFor = v.redialFor()
+	}
 	out := make([]*localpb.BrokerInfo, 0, len(peers))
 	for _, peer := range peers {
 		var dirAddrs []config.AdvertisedAddr
@@ -438,7 +503,8 @@ func (v peerView) infos() []*localpb.BrokerInfo {
 		if v.reach != nil {
 			rec, reachOK = v.reach.Reachability(peer.Fingerprint)
 		}
-		out = append(out, peerBrokerInfo(peer, st, dirAddrs, usable, rec, reachOK, now))
+		stopped := stoppedDetail{broker: peerNameForCommand(peer, peers), redialFor: redialFor}
+		out = append(out, peerBrokerInfo(peer, st, dirAddrs, usable, rec, reachOK, now, stopped))
 	}
 	sortBrokerInfos(out)
 	return out

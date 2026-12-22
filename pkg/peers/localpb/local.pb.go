@@ -518,6 +518,7 @@ const (
 	LinkState_LINK_STATE_ESTABLISHED LinkState = 4
 	LinkState_LINK_STATE_BACKOFF     LinkState = 5
 	LinkState_LINK_STATE_REJECTED    LinkState = 6
+	LinkState_LINK_STATE_STOPPED     LinkState = 7
 )
 
 // Enum value maps for LinkState.
@@ -530,6 +531,7 @@ var (
 		4: "LINK_STATE_ESTABLISHED",
 		5: "LINK_STATE_BACKOFF",
 		6: "LINK_STATE_REJECTED",
+		7: "LINK_STATE_STOPPED",
 	}
 	LinkState_value = map[string]int32{
 		"LINK_STATE_UNSPECIFIED": 0,
@@ -539,6 +541,7 @@ var (
 		"LINK_STATE_ESTABLISHED": 4,
 		"LINK_STATE_BACKOFF":     5,
 		"LINK_STATE_REJECTED":    6,
+		"LINK_STATE_STOPPED":     7,
 	}
 )
 
@@ -9112,7 +9115,7 @@ const file_pkg_peers_localpb_local_proto_rawDesc = "" +
 	"\bPeerRole\x12\x19\n" +
 	"\x15PEER_ROLE_UNSPECIFIED\x10\x00\x12\x14\n" +
 	"\x10PEER_ROLE_DIALER\x10\x01\x12\x16\n" +
-	"\x12PEER_ROLE_ACCEPTOR\x10\x02*\xc0\x01\n" +
+	"\x12PEER_ROLE_ACCEPTOR\x10\x02*\xd8\x01\n" +
 	"\tLinkState\x12\x1a\n" +
 	"\x16LINK_STATE_UNSPECIFIED\x10\x00\x12\x16\n" +
 	"\x12LINK_STATE_DIALING\x10\x01\x12\x16\n" +
@@ -9120,7 +9123,8 @@ const file_pkg_peers_localpb_local_proto_rawDesc = "" +
 	"\x16LINK_STATE_HANDSHAKING\x10\x03\x12\x1a\n" +
 	"\x16LINK_STATE_ESTABLISHED\x10\x04\x12\x16\n" +
 	"\x12LINK_STATE_BACKOFF\x10\x05\x12\x17\n" +
-	"\x13LINK_STATE_REJECTED\x10\x06*\xab\x01\n" +
+	"\x13LINK_STATE_REJECTED\x10\x06\x12\x16\n" +
+	"\x12LINK_STATE_STOPPED\x10\a*\xab\x01\n" +
 	"\x12ConnectLinkOutcome\x12$\n" +
 	" CONNECT_LINK_OUTCOME_UNSPECIFIED\x10\x00\x12$\n" +
 	" CONNECT_LINK_OUTCOME_ESTABLISHED\x10\x01\x12\x1f\n" +

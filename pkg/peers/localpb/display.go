@@ -74,8 +74,8 @@ func PeerRoleName(role PeerRole) string {
 }
 
 // LinkStateName returns the name tool results carry for state: "dialing",
-// "waiting", "handshaking", "established", "backoff", "rejected", or the empty
-// string for an unset or unknown value.
+// "waiting", "handshaking", "established", "backoff", "rejected", "stopped",
+// or the empty string for an unset or unknown value.
 func LinkStateName(state LinkState) string {
 	switch state {
 	case LinkState_LINK_STATE_DIALING:
@@ -90,6 +90,8 @@ func LinkStateName(state LinkState) string {
 		return "backoff"
 	case LinkState_LINK_STATE_REJECTED:
 		return "rejected"
+	case LinkState_LINK_STATE_STOPPED:
+		return "stopped"
 	default:
 		return ""
 	}
