@@ -1368,24 +1368,24 @@ A Broker MUST NOT start its service when its data directory, its state directory
 A relay entry of a system, user or embedded Broker MUST be able to give, in place of a relay API key, the name of an environment variable of the Broker's process that holds the key, and the Broker MUST then authenticate to that relay with the variable's value.
 
 - **Acceptance**: A user Broker started with `PEERS_KEY_HOME` holding a valid relay API key and a relays.yaml entry home that names `PEERS_KEY_HOME` registers at home; relays.yaml does not contain the key; `get_config` gives the variable's name and shows the key as set. An embedded Broker whose stored entry names `CI_RELAY_KEY` registers when that variable is set.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/keyenv_test.go` `TestREQBrokerConfig170_RelayKeyByEnvironment`; `test/e2e/embedded_broker_test.go` `TestEmbeddedBroker/REQ-broker-config-170 stored entry naming CI_RELAY_KEY registers`
 
 ### REQ-broker-config-171
 
 A Broker MUST NOT start with a relay entry that gives both a relay API key and an environment variable, that names a variable whose name is not an ASCII letter or `_` followed by at most 127 ASCII letters, digits or `_` or has the form of a relay API key, or that names a variable that is unset, empty or not of the form of a relay API key, and MUST NOT adopt such an entry when its relays.yaml changes while it runs; its error MUST name the entry, MUST name the variable unless its name has the form of a relay API key, and MUST NOT contain the variable's value or a name of that form.
 
 - **Acceptance**: Start a user Broker whose entry home names `PEERS_KEY_HOME` with the variable unset, then set to an empty string, then to a malformed value: each start fails with an error naming `home` and `PEERS_KEY_HOME` that does not contain the value. An entry that gives both `api_key` and `api_key_env`, and one whose `api_key_env` is `PEERS-KEY` or 129 characters long, each make the start fail naming the entry. Start a session with persistence directory P whose entry r names `PEERS_RELAY_API_KEY_R` without that variable: every tool call that needs the Broker returns an error naming r and `PEERS_RELAY_API_KEY_R`. While a user Broker runs, change relays.yaml so that an entry names an unset variable: the Broker keeps every current entry and logs the refusal, as `REQ-broker-config-156` specifies for an invalid file. An entry whose `api_key_env` has the form of a relay API key makes the start fail with an error naming the entry that does not contain that name, and `peers relay add r --address <R> --key-env <a name of that form>` exits with status 2, writes nothing and prints no part of the name.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/keyenv_test.go` `TestREQBrokerConfig171_RelayKeyVariableRefusals`; `test/e2e/embedded_broker_test.go` `TestEmbeddedBroker/REQ-broker-config-171 stored entry variable error reaches tool calls`
 
 ### REQ-broker-config-172
 
 `peers relay add` and `peers relay change` MUST accept `--key-env <variable>` in place of a key file, writing the entry with the variable's name and neither reading nor writing a key, and `peers relay list` MUST show for such an entry the variable's name in place of whether a key is set.
 
 - **Acceptance**: With `PEERS_KEY_HOME` in a running user Broker's environment, `peers relay add home --address <R> --key-env PEERS_KEY_HOME` writes an entry naming `PEERS_KEY_HOME`, and the Broker adopts it and registers at R; `peers relay list` shows `env:PEERS_KEY_HOME` for it. `--key-env` together with `--key-file` is a usage error that writes nothing. `peers relay change home --key-file <path>` replaces the variable with the key from the file, and `peers relay change home --key-env PEERS_KEY_HOME` replaces the key with the variable.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/keyenv_test.go` `TestREQBrokerConfig172_RelayKeyEnvCommands`
 
 ### REQ-broker-config-173
 

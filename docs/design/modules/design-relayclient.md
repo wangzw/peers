@@ -662,4 +662,4 @@ The client keeps one mutex for the record map, and each record keeps its own sta
 | Verifying the relay's certificate | Implemented | `internal/relayclient/verify.go` |
 | Remedy texts for entries from startup options (`EntrySource`) | Implemented | `internal/relayclient/relayclient.go` `EntrySource`, `Error.text`, `internal/relayclient/values.go` `addressMismatchDetail`, `internal/relayclient/verify.go` `verifyRelayCertificate` |
 | The connection type on dials and accepts, the cap on relayed file-transfer connections and `AdmitFile` | Implemented | `internal/relayclient/dial.go`, `accept.go`, `record.go` |
-| Remedy texts naming the entry's variable and `--dir` | Not implemented | |
+| Remedy texts naming the entry's variable and `--dir` | Implemented | `internal/relayclient/relayclient.go` (`Options.PersistDir`, `Error.text`, `startupEnding`), `internal/relayclient/verify.go`, `internal/relayclient/values.go`, `internal/broker/relayassemble.go` |

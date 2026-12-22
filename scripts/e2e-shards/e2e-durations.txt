@@ -1046,6 +1046,9 @@ github.com/wangzw/peers/test/e2e/relayreg TestREQBrokerConfig134_RelayEntryComma
 github.com/wangzw/peers/test/e2e/relayreg TestREQBrokerConfig154_RelaysFile 8.63
 github.com/wangzw/peers/test/e2e/relayreg TestREQBrokerConfig155_SectionIgnored 8.62
 github.com/wangzw/peers/test/e2e/relayreg TestREQBrokerConfig156_RelaysFileWatched 10.77
+github.com/wangzw/peers/test/e2e/relayreg TestREQBrokerConfig170_RelayKeyByEnvironment 40.65
+github.com/wangzw/peers/test/e2e/relayreg TestREQBrokerConfig171_RelayKeyVariableRefusals 40.54
+github.com/wangzw/peers/test/e2e/relayreg TestREQBrokerConfig172_RelayKeyEnvCommands 40.79
 github.com/wangzw/peers/test/e2e/relayreg TestREQRelay008_InvalidKeyForwardsNothing 11.90
 github.com/wangzw/peers/test/e2e/relayreg TestREQRelay009_RegistrationUnderAnotherIdentity 12.25
 github.com/wangzw/peers/test/e2e/relayreg TestREQRelay010_RelayAddressesDifferAndSurviveRestart 11.75
