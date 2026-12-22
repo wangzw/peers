@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -54,20 +55,28 @@ func (a *app) newBrokerCommand() *cobra.Command {
 }
 
 func (a *app) newBrokerCardCommand() *cobra.Command {
+	var dir string
 	cmd := &cobra.Command{
 		Use:   "card",
 		Short: "Print this Broker's broker card",
 		Args:  noPositionalArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			asJSON, _ := cmd.Flags().GetBool("json")
-			return a.deps.runCardExport(cmd.Context(), a.deps.findBroker, a.stdout, asJSON)
+			sel, done, err := a.selector(cmd.Context(), dir)
+			if err != nil {
+				return err
+			}
+			defer done()
+			return a.deps.runCardExport(cmd.Context(), sel, a.stdout, asJSON)
 		},
 	}
 	cmd.Flags().Bool("json", false, "print the result as one JSON document")
+	addDirFlag(cmd, &dir)
 	return cmd
 }
 
 func (a *app) newBrokerAddCommand() *cobra.Command {
+	var dir string
 	cmd := &cobra.Command{
 		Use:   "add <card>",
 		Short: "Add a peer from a broker card",
@@ -80,6 +89,9 @@ func (a *app) newBrokerAddCommand() *cobra.Command {
 			if role != "dialer" && role != "acceptor" {
 				return usageErrorf("invalid --role %q: want dialer or acceptor", role)
 			}
+			if dir != "" && !filepath.IsAbs(dir) {
+				return usageErrorf("--dir: must be an absolute path")
+			}
 			asJSON, _ := cmd.Flags().GetBool("json")
 			card := args[0]
 			if card == "-" {
@@ -91,11 +103,17 @@ func (a *app) newBrokerAddCommand() *cobra.Command {
 			} else {
 				card = strings.TrimSpace(card)
 			}
-			return a.deps.runPeerAdd(cmd.Context(), a.deps.findBroker, card, role, a.stdout, asJSON)
+			sel, done, err := a.selector(cmd.Context(), dir)
+			if err != nil {
+				return err
+			}
+			defer done()
+			return a.deps.runPeerAdd(cmd.Context(), sel, card, role, a.stdout, asJSON)
 		},
 	}
 	cmd.Flags().String("role", "", "this side's role: dialer or acceptor")
 	cmd.Flags().Bool("json", false, "print the result as one JSON document")
+	addDirFlag(cmd, &dir)
 	return cmd
 }
 

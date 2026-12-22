@@ -1414,3 +1414,430 @@ func TestBrokerListWithDir(t *testing.T) {
 		t.Errorf("broker list relative --dir = code %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 }
+
+const cardCmdRelayKeyEnv = "PEERS_RELAY_API_KEY_LOOP"
+
+var cardCmdRelayKey = "prk_" + strings.Repeat("0", 52)
+
+func initCardCmdDir(t *testing.T, alias, relay string) (string, string) {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "persist")
+	fp, err := broker.InitDir(p, alias)
+	if err != nil {
+		t.Fatalf("InitDir: %v", err)
+	}
+	if relay != "" {
+		body := fmt.Sprintf("relays:\n  loop:\n    address: %q\n    api_key_env: %s\n    register: true\n", relay, cardCmdRelayKeyEnv)
+		if err := os.WriteFile(filepath.Join(p, "relays.yaml"), []byte(body), 0o600); err != nil {
+			t.Fatalf("write relays.yaml: %v", err)
+		}
+	}
+	return p, fp
+}
+
+func runCardCmd(t *testing.T, stdin io.Reader, args ...string) (int, string, string) {
+	t.Helper()
+	stdout, stderr := new(bytes.Buffer), new(bytes.Buffer)
+	a := &app{stdin: stdin, stdout: stdout, stderr: stderr, deps: realDeps("test")}
+	return a.runClient(context.Background(), args), stdout.String(), stderr.String()
+}
+
+type cardCmdCardJSON struct {
+	Format      int    `json:"format"`
+	Card        string `json:"card"`
+	Fingerprint string `json:"fingerprint"`
+	Alias       string `json:"alias"`
+	Addresses   []struct {
+		Kind string `json:"kind"`
+		Addr string `json:"addr"`
+	} `json:"addresses"`
+}
+
+type cardCmdPeersDoc struct {
+	Peers []struct {
+		Fingerprint string `json:"fingerprint"`
+		Role        string `json:"role"`
+		Addresses   *struct {
+			Recorded []struct {
+				Kind string `json:"kind"`
+				Addr string `json:"addr"`
+			} `json:"recorded"`
+		} `json:"addresses"`
+	} `json:"peers"`
+}
+
+func readCardCmdPeers(t *testing.T, p string) cardCmdPeersDoc {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(p, "peers.json"))
+	if err != nil {
+		t.Fatalf("read peers.json: %v", err)
+	}
+	var doc cardCmdPeersDoc
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatalf("parse peers.json: %v", err)
+	}
+	return doc
+}
+
+type cardCmdReadNotifier struct {
+	r  io.Reader
+	ch chan struct{}
+}
+
+func (r *cardCmdReadNotifier) Read(p []byte) (int, error) {
+	select {
+	case r.ch <- struct{}{}:
+	default:
+	}
+	return r.r.Read(p)
+}
+
+type cardCmdRecordingReader struct {
+	read bool
+}
+
+func (r *cardCmdRecordingReader) Read([]byte) (int, error) {
+	r.read = true
+	return 0, io.EOF
+}
+
+// TestBrokerCardWithDir checks that broker card --dir prints the directory's
+// card on one line and with --json, and that another directory accepts it with
+// its advertised addresses recorded.
+func TestBrokerCardWithDir(t *testing.T) {
+	const relay = "relay.example:17443"
+	p, fpP := initCardCmdDir(t, "card-src", relay)
+	q, _ := initCardCmdDir(t, "card-dst", relay)
+
+	code, stdout, stderr := runCardCmd(t, nil, "broker", "card", "--dir", p)
+	if code != exitOK {
+		t.Fatalf("broker card --dir exit = %d, want 0 (stderr %q)", code, stderr)
+	}
+	if stderr != "" {
+		t.Errorf("broker card --dir stderr = %q, want empty", stderr)
+	}
+	if !strings.HasSuffix(stdout, "\n") || strings.Count(stdout, "\n") != 1 {
+		t.Fatalf("broker card --dir stdout = %q, want one line", stdout)
+	}
+	card := strings.TrimSuffix(stdout, "\n")
+
+	code, jsonOut, stderr := runCardCmd(t, nil, "broker", "card", "--dir", p, "--json")
+	if code != exitOK {
+		t.Fatalf("broker card --dir --json exit = %d, want 0 (stderr %q)", code, stderr)
+	}
+	if stderr != "" {
+		t.Errorf("broker card --dir --json stderr = %q, want empty", stderr)
+	}
+	var doc cardCmdCardJSON
+	if err := json.Unmarshal([]byte(jsonOut), &doc); err != nil {
+		t.Fatalf("parse card JSON: %v", err)
+	}
+	if doc.Format != 1 || !strings.HasPrefix(doc.Card, "pcard1.") ||
+		doc.Fingerprint != fpP || doc.Alias != "card-src" {
+		t.Errorf("card JSON = %+v, want format 1, a pcard1 card, fingerprint %s, alias card-src", doc, fpP)
+	}
+	if len(doc.Addresses) != 1 || doc.Addresses[0].Kind != "relay" ||
+		!strings.HasPrefix(doc.Addresses[0].Addr, "relay://"+relay+"/") {
+		t.Errorf("card JSON addresses = %+v, want the relay item", doc.Addresses)
+	}
+
+	code, addOut, addErr := runCardCmd(t, nil, "broker", "add", card, "--role", "dialer", "--dir", q)
+	if code != exitOK {
+		t.Fatalf("broker add on the card exit = %d, want 0 (stderr %q)", code, addErr)
+	}
+	if addErr != "" {
+		t.Errorf("broker add stderr = %q, want empty", addErr)
+	}
+	if !strings.HasPrefix(addOut, "Added card-src ("+fpP+") as a peer of the Broker of persistence directory "+q+"; this side is the dialer.\n") {
+		t.Errorf("broker add stdout = %q, want the persistence directory phrase", addOut)
+	}
+	peers := readCardCmdPeers(t, q)
+	if len(peers.Peers) != 1 || peers.Peers[0].Fingerprint != fpP || peers.Peers[0].Role != "dialer" ||
+		peers.Peers[0].Addresses == nil {
+		t.Fatalf("peers.json = %+v, want card-src recorded as dialer", peers)
+	}
+	recorded := peers.Peers[0].Addresses.Recorded
+	if len(recorded) != len(doc.Addresses) {
+		t.Fatalf("recorded addresses = %+v, want card JSON addresses %+v", recorded, doc.Addresses)
+	}
+	for i := range recorded {
+		if recorded[i].Kind != doc.Addresses[i].Kind || recorded[i].Addr != doc.Addresses[i].Addr {
+			t.Errorf("recorded[%d] = %+v, want %+v", i, recorded[i], doc.Addresses[i])
+		}
+	}
+}
+
+// TestBrokerAddWithDir checks broker add --dir output with the persistence
+// directory phrase and its JSON document.
+func TestBrokerAddWithDir(t *testing.T) {
+	t.Setenv(cardCmdRelayKeyEnv, cardCmdRelayKey)
+	const relay = "relay.example:17443"
+	q, fpQ := initCardCmdDir(t, "add-peer", relay)
+	_, cardOut, cardErr := runCardCmd(t, nil, "broker", "card", "--dir", q)
+	if cardErr != "" {
+		t.Fatalf("broker card peer stderr = %q", cardErr)
+	}
+	card := strings.TrimSpace(cardOut)
+
+	p, _ := initCardCmdDir(t, "add-dest", relay)
+	code, stdout, stderr := runCardCmd(t, nil, "broker", "add", card, "--role", "dialer", "--dir", p)
+	if code != exitOK {
+		t.Fatalf("broker add --dir exit = %d, want 0 (stderr %q)", code, stderr)
+	}
+	if stderr != "" {
+		t.Errorf("broker add --dir stderr = %q, want empty", stderr)
+	}
+	want := "Added add-peer (" + fpQ + ") as a peer of the Broker of persistence directory " + p + "; this side is the dialer.\n" +
+		"On the other side, add this side's card with --role acceptor before this side first dials it; a dial it refuses stops this side's dialing, and adding its card here again dials it again.\n"
+	if stdout != want {
+		t.Errorf("broker add --dir stdout =\n%q\nwant\n%q", stdout, want)
+	}
+
+	r, _ := initCardCmdDir(t, "add-json", relay)
+	code, jsonOut, stderr := runCardCmd(t, nil, "broker", "add", card, "--role", "dialer", "--json", "--dir", r)
+	if code != exitOK {
+		t.Fatalf("broker add --dir --json exit = %d, want 0 (stderr %q)", code, stderr)
+	}
+	if stderr != "" {
+		t.Errorf("broker add --dir --json stderr = %q, want empty", stderr)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(jsonOut), &doc); err != nil {
+		t.Fatalf("parse broker add JSON: %v", err)
+	}
+	if len(doc) != 7 {
+		t.Errorf("broker add JSON members = %v, want 7 members", doc)
+	}
+	wantDoc := map[string]any{
+		"format":      float64(1),
+		"fingerprint": fpQ,
+		"alias":       "add-peer",
+		"role":        "dialer",
+		"other_role":  "acceptor",
+		"replaced":    false,
+		"usable":      true,
+	}
+	for key, wantValue := range wantDoc {
+		if got := doc[key]; got != wantValue {
+			t.Errorf("broker add JSON %s = %v, want %v", key, got, wantValue)
+		}
+	}
+}
+
+// TestBrokerAddWithDirRefused checks that a refused card exits 1 with empty
+// standard output and leaves the directory's files unchanged.
+func TestBrokerAddWithDirRefused(t *testing.T) {
+	p, _ := initCardCmdDir(t, "add-refuse", "relay.example:17443")
+	before := snapshotTree(t, p)
+	code, stdout, stderr := runCardCmd(t, nil, "broker", "add", "pcard1.bad.sig", "--role", "dialer", "--dir", p)
+	if code != exitFailure {
+		t.Fatalf("broker add refused exit = %d, want %d (stderr %q)", code, exitFailure, stderr)
+	}
+	if stdout != "" {
+		t.Errorf("broker add refused stdout = %q, want empty", stdout)
+	}
+	if !strings.Contains(stderr, "peers broker add: invalid_argument") {
+		t.Errorf("broker add refused stderr = %q, want an invalid_argument error", stderr)
+	}
+	after := snapshotTree(t, p)
+	if len(before) != len(after) {
+		t.Fatalf("directory changed: before %v, after %v", before, after)
+	}
+	for path, content := range before {
+		if after[path] != content {
+			t.Errorf("%s changed from %q to %q", path, content, after[path])
+		}
+	}
+	reopened, err := broker.OpenDir(p, io.Discard)
+	if err != nil {
+		t.Fatalf("opening P after a refused add: %v", err)
+	}
+	reopened.Close()
+}
+
+// TestBrokerCardAndAddUninitialisedDir checks that card and add on an empty
+// directory exit 1 naming peers-broker init and leave it empty with mode 0755.
+func TestBrokerCardAndAddUninitialisedDir(t *testing.T) {
+	e := t.TempDir()
+	if err := os.Chmod(e, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	check := func(name string, code int, stdout, stderr string) {
+		t.Helper()
+		if code != exitFailure {
+			t.Fatalf("%s exit = %d, want %d (stderr %q)", name, code, exitFailure, stderr)
+		}
+		if stdout != "" {
+			t.Errorf("%s stdout = %q, want empty", name, stdout)
+		}
+		if want := "peers-broker init --dir " + e; !strings.Contains(stderr, want) {
+			t.Errorf("%s stderr = %q, want it to contain %q", name, stderr, want)
+		}
+		if info, err := os.Stat(e); err != nil {
+			t.Fatalf("%s stat: %v", name, err)
+		} else if info.Mode().Perm() != 0o755 {
+			t.Errorf("%s mode = %04o, want 0755", name, info.Mode().Perm())
+		}
+		if entries, err := os.ReadDir(e); err != nil || len(entries) != 0 {
+			t.Errorf("%s changed the empty directory: %v, %v", name, entries, err)
+		}
+	}
+	code, stdout, stderr := runCardCmd(t, nil, "broker", "card", "--dir", e)
+	check("broker card", code, stdout, stderr)
+	code, stdout, stderr = runCardCmd(t, nil, "broker", "add", "pcard1.raw.sig", "--role", "acceptor", "--dir", e)
+	check("broker add", code, stdout, stderr)
+}
+
+// TestBrokerAddWithDirHeld checks that broker add on a directory another
+// process holds exits 1 naming the holder and the directory, leaving it
+// unchanged.
+func TestBrokerAddWithDirHeld(t *testing.T) {
+	q, _ := initCardCmdDir(t, "held-peer", "relay.example:17443")
+	_, cardOut, cardErr := runCardCmd(t, nil, "broker", "card", "--dir", q)
+	if cardErr != "" {
+		t.Fatalf("broker card peer stderr = %q", cardErr)
+	}
+	card := strings.TrimSpace(cardOut)
+
+	p, _ := initCardCmdDir(t, "held-dest", "relay.example:17443")
+	held, err := broker.OpenDir(p, io.Discard)
+	if err != nil {
+		t.Fatalf("holding P: %v", err)
+	}
+	before := snapshotTree(t, p)
+	code, stdout, stderr := runCardCmd(t, nil, "broker", "add", card, "--role", "acceptor", "--dir", p)
+	held.Close()
+	if code != exitFailure {
+		t.Fatalf("broker add on held P exit = %d, want %d (stderr %q)", code, exitFailure, stderr)
+	}
+	if stdout != "" {
+		t.Errorf("broker add on held P stdout = %q, want empty", stdout)
+	}
+	want := fmt.Sprintf("the persistence directory %s is in use by a peers command given --dir, process %d; retry when it ends", p, os.Getpid())
+	if !strings.Contains(stderr, want) {
+		t.Errorf("broker add on held P stderr = %q, want it to contain %q", stderr, want)
+	}
+	after := snapshotTree(t, p)
+	if len(before) != len(after) {
+		t.Fatalf("directory changed: before %v, after %v", before, after)
+	}
+	for path, content := range before {
+		if after[path] != content {
+			t.Errorf("%s changed from %q to %q", path, content, after[path])
+		}
+	}
+}
+
+// TestBrokerAddWithDirNotHeldWhileReadingStdin checks that broker add - waits
+// for standard input before it opens the persistence directory.
+func TestBrokerAddWithDirNotHeldWhileReadingStdin(t *testing.T) {
+	const relay = "relay.example:17443"
+	q, _ := initCardCmdDir(t, "stdin-peer", relay)
+	_, cardOut, cardErr := runCardCmd(t, nil, "broker", "card", "--dir", q)
+	if cardErr != "" {
+		t.Fatalf("broker card peer stderr = %q", cardErr)
+	}
+	card := strings.TrimSpace(cardOut)
+	p, _ := initCardCmdDir(t, "stdin-dest", relay)
+
+	pr, pw := io.Pipe()
+	started := make(chan struct{}, 1)
+	stdout, stderr := new(bytes.Buffer), new(bytes.Buffer)
+	a := &app{
+		stdin:  &cardCmdReadNotifier{r: pr, ch: started},
+		stdout: stdout,
+		stderr: stderr,
+		deps:   realDeps("test"),
+	}
+	done := make(chan int, 1)
+	go func() {
+		done <- a.runClient(context.Background(), []string{"broker", "add", "-", "--role", "dialer", "--dir", p})
+	}()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("broker add - did not read standard input")
+	}
+	d, err := broker.OpenDir(p, io.Discard)
+	if err != nil {
+		t.Fatalf("OpenDir while broker add waits for input: %v", err)
+	}
+	d.Close()
+	if _, err := io.WriteString(pw, card+"\n"); err != nil {
+		t.Fatalf("write card to stdin: %v", err)
+	}
+	if err := pw.Close(); err != nil {
+		t.Fatalf("close stdin: %v", err)
+	}
+	select {
+	case code := <-done:
+		if code != exitOK {
+			t.Fatalf("broker add - exit = %d, want 0 (stderr %q)", code, stderr.String())
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("broker add - did not finish after standard input closed")
+	}
+	if stderr.Len() != 0 {
+		t.Errorf("broker add - stderr = %q, want empty", stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "Broker of persistence directory "+p) {
+		t.Errorf("broker add - stdout = %q, want the persistence directory phrase", stdout.String())
+	}
+	if peers := readCardCmdPeers(t, p); len(peers.Peers) != 1 {
+		t.Errorf("peers.json peers = %d, want 1", len(peers.Peers))
+	}
+}
+
+// TestBrokerAddAndCardWithDirUsageErrors checks relative --dir and a missing
+// --role are usage errors that leave P untouched and, for add -, read no
+// standard input.
+func TestBrokerAddAndCardWithDirUsageErrors(t *testing.T) {
+	p, _ := initCardCmdDir(t, "usage-dest", "")
+	before := snapshotTree(t, p)
+	rel := filepath.Join("relative", "persist")
+
+	code, stdout, stderr := runCardCmd(t, nil, "broker", "card", "--dir", rel)
+	if code != exitUsage || stdout != "" {
+		t.Fatalf("broker card relative --dir = %d, stdout %q, want usage error", code, stdout)
+	}
+	if want := usageDiagnostic("peers broker card", "--dir: must be an absolute path"); stderr != want {
+		t.Errorf("broker card relative --dir stderr = %q, want %q", stderr, want)
+	}
+
+	code, stdout, stderr = runCardCmd(t, nil, "broker", "add", "pcard1.raw.sig", "--role", "dialer", "--dir", rel)
+	if code != exitUsage || stdout != "" {
+		t.Fatalf("broker add relative --dir = %d, stdout %q, want usage error", code, stdout)
+	}
+	if want := usageDiagnostic("peers broker add", "--dir: must be an absolute path"); stderr != want {
+		t.Errorf("broker add relative --dir stderr = %q, want %q", stderr, want)
+	}
+
+	reader := &cardCmdRecordingReader{}
+	code, stdout, stderr = runCardCmd(t, reader, "broker", "add", "-", "--role", "dialer", "--dir", rel)
+	if code != exitUsage || stdout != "" {
+		t.Fatalf("broker add - relative --dir = %d, stdout %q, want usage error", code, stdout)
+	}
+	if want := usageDiagnostic("peers broker add", "--dir: must be an absolute path"); stderr != want {
+		t.Errorf("broker add - relative --dir stderr = %q, want %q", stderr, want)
+	}
+	if reader.read {
+		t.Error("broker add - read standard input before refusing a relative --dir")
+	}
+
+	code, stdout, stderr = runCardCmd(t, nil, "broker", "add", "pcard1.raw.sig", "--dir", p)
+	if code != exitUsage || stdout != "" {
+		t.Fatalf("broker add without --role = %d, stdout %q, want usage error", code, stdout)
+	}
+	if want := usageDiagnostic("peers broker add", "missing --role"); stderr != want {
+		t.Errorf("broker add without --role stderr = %q, want %q", stderr, want)
+	}
+	after := snapshotTree(t, p)
+	if len(before) != len(after) {
+		t.Fatalf("directory changed: before %v, after %v", before, after)
+	}
+	for path, content := range before {
+		if after[path] != content {
+			t.Errorf("%s changed from %q to %q", path, content, after[path])
+		}
+	}
+}

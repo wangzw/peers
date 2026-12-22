@@ -140,13 +140,14 @@ Requires write permission on the Broker's configuration file. The command exits 
 ## peers broker card
 
 ```
-peers broker card [--json]
+peers broker card [--dir <dir>] [--json]
 ```
 
-Prints this Broker's broker card as one line of text: a signed record of its fingerprint, alias and advertised address list, relay addresses included. The card is signed by this Broker's identity whether or not the Broker is public, and carries its current `broker.alias` and advertised addresses; it is neither stored nor added to any directory. Another Broker accepts it with `peers broker add`. A card is not secret and carries no pairing key.
+Prints this Broker's broker card, or the card of a persistence directory with `--dir`, as one line of text: a signed record of its fingerprint, alias and advertised address list, relay addresses included. The card is signed by this Broker's identity whether or not the Broker is public, and carries its current `broker.alias` and advertised addresses; it is neither stored nor added to any directory. Another Broker accepts it with `peers broker add`. A card is not secret and carries no pairing key.
 
-The command requires read permission on the configuration file of a system or user Broker.
+With a running Broker the command requires read permission on the configuration file of a system or user Broker; with `--dir` it checks no configuration-file permission.
 
+- `--dir <dir>` prints the card of the persistence directory `<dir>`, an absolute path, instead of a running Broker's. The card lists the directory's relay address at each relay its entries set to register and contacts no relay. No configuration-file permission is checked; the directory is owned by the running account.
 - `--json` prints the card as one JSON document instead of the line (below).
 
 With `--json` the command writes `format`, `card`, `fingerprint`, `alias` and `addresses`, where `addresses` is the card's advertised address list in card order, each item giving `kind` and `addr` as `peers broker list --json` writes an advertised address list. For example:
@@ -160,16 +161,17 @@ A usage error exits with code 2; any other failure exits with code 1.
 ## peers broker add
 
 ```
-peers broker add <card> --role <dialer|acceptor> [--json]
+peers broker add <card> --role <dialer|acceptor> [--dir <dir>] [--json]
 ```
 
-Records the Broker whose broker card is `<card>` as a peer of this Broker, with this side's role and the card's addresses, replacing an entry with the same fingerprint. It needs no pairing key and performs no handshake with the other Broker. On a running Broker where this side is the dialer, the Broker dials the peer at once; where this side is the acceptor, it dials nothing and waits for the peer to dial it.
+Records the Broker whose broker card is `<card>` as a peer of this Broker, with this side's role and the card's addresses, replacing an entry with the same fingerprint. It needs no pairing key and performs no handshake with the other Broker. On a running Broker where this side is the dialer, the Broker dials the peer at once; where this side is the acceptor, it dials nothing and waits for the peer to dial it. With `--dir` it records the peer in the directory's files with no Broker running.
 
 The card is the one line `peers broker card` prints; leading and trailing whitespace is ignored. Give `-` to read the card from standard input, to its end; the command reads all of standard input before it reaches any Broker. Text that is not a broker card, a card whose signature does not verify, and this Broker's own card are refused, changing no peer, exiting with code 1 and writing the reason to standard error with nothing on standard output.
 
 The command prints the first line `Added <alias> (<fingerprint>) as a peer of the <level>-level Broker; this side is the <role>.`, or `Replaced the peer <alias> (<fingerprint>) as a peer of the <level>-level Broker; this side is the <role>.` when it replaced an existing entry. It then prints, for an acceptor, `On the other side, add this side's card with --role dialer.`, and for a dialer `On the other side, add this side's card with --role acceptor before this side first dials it; a dial it refuses stops this side's dialing, and adding its card here again dials it again.` For a dialer whose card holds no address this side can use, it adds a line: when the card holds relay addresses at relays this side has no relay entry for, `No address in the card is usable from this side: its relay addresses are at relays this side has no relay entry for; add a relay entry for <relay> or the link cannot be dialed.`, naming each such relay joined with `, `; when the card holds no address, `No address in the card is usable from this side: the card holds none; the link cannot be dialed until a card of that Broker with an address is added.` An acceptor's card with no usable address prints no such line.
 
 - `--role <dialer|acceptor>` is this side's role in the pair and is required; any other value is a usage error.
+- `--dir <dir>` records the peer in the persistence directory `<dir>`, an absolute path, with no Broker running, under the rule given under Broker administration commands above. No configuration-file permission is checked and the directory is owned by the running account; the card from `-` is read before the directory is opened.
 - `--json` prints the result as one JSON document instead of the lines (below).
 
 With `--json` the command writes `format`, `fingerprint`, `alias`, `role`, `other_role`, `replaced` and `usable`, where `role` is this side's role as given and `other_role` is the role the other side takes: `acceptor` for a dialer and `dialer` for an acceptor. For example:
@@ -178,7 +180,7 @@ With `--json` the command writes `format`, `fingerprint`, `alias`, `role`, `othe
 {"format":1,"fingerprint":"0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20","alias":"hostb","role":"dialer","other_role":"acceptor","replaced":false,"usable":true}
 ```
 
-The command requires write permission on the Broker's configuration file. A refused card writes nothing to standard output. A usage error exits with code 2; any other failure exits with code 1.
+With a running Broker the command requires write permission on the Broker's configuration file; with `--dir` it checks no configuration-file permission. A refused card writes nothing to standard output. A usage error exits with code 2; any other failure exits with code 1.
 
 ## peers broker disconnect
 

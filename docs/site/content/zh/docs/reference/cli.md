@@ -140,13 +140,14 @@ peers broker connect <address> [flags]
 ## peers broker card
 
 ```
-peers broker card [--json]
+peers broker card [--dir <dir>] [--json]
 ```
 
-把本 Broker 的名片打印成一行文本。名片是经过签名的记录，写明本 Broker 的指纹、别名与对外地址列表，中继地址也包括在内。无论 Broker 是否公开，名片都由本 Broker 的身份签名，并带有当前 `broker.alias` 与对外地址；它既不保存，也不加入任何目录。另一个 Broker 用 `peers broker add` 接受它。名片不是秘密，也不带配对密钥。
+把本 Broker 的名片，或用 `--dir` 指定的持久化目录的名片，打印成一行文本。名片是经过签名的记录，写明本 Broker 的指纹、别名与对外地址列表，中继地址也包括在内。无论 Broker 是否公开，名片都由本 Broker 的身份签名，并带有当前 `broker.alias` 与对外地址；它既不保存，也不加入任何目录。另一个 Broker 用 `peers broker add` 接受它。名片不是秘密，也不带配对密钥。
 
-命令需要系统级或用户级 Broker 配置文件的读权限。
+作用于运行中的 Broker 时需要系统级或用户级 Broker 配置文件的读权限；带 `--dir` 时不检查配置文件的权限。
 
+- `--dir <dir>` 打印持久化目录 `<dir>`（绝对路径）的名片，而不是运行中 Broker 的名片。该目录的名片在每个设置为注册的中继条目处列出其 relay 地址，不联系任何中继。不检查配置文件权限；目录归运行命令的账户所有。
 - `--json` 把名片作为一份 JSON 文档输出，而不是这一行（见下）。
 
 带 `--json` 时，命令输出 `format`、`card`、`fingerprint`、`alias` 与 `addresses`，其中 `addresses` 是名片上的对外地址列表，按名片中的顺序排列，每项给出 `kind` 与 `addr`，格式与 `peers broker list --json` 输出对外地址列表时相同。例如：
@@ -160,16 +161,17 @@ peers broker card [--json]
 ## peers broker add
 
 ```
-peers broker add <card> --role <dialer|acceptor> [--json]
+peers broker add <card> --role <dialer|acceptor> [--dir <dir>] [--json]
 ```
 
-按名片 `<card>` 把该 Broker 记为本 Broker 的对端，记下本方的角色和名片上的地址；指纹相同的已有条目会被替换。不需要配对密钥，也不与另一个 Broker 握手。在正在运行的 Broker 上，本方是拨号方时 Broker 立即拨号连接对端；本方是接受方时不拨号，等待对端拨号。
+按名片 `<card>` 把该 Broker 记为本 Broker 的对端，记下本方的角色和名片上的地址；指纹相同的已有条目会被替换。不需要配对密钥，也不与另一个 Broker 握手。在正在运行的 Broker 上，本方是拨号方时 Broker 立即拨号连接对端；本方是接受方时不拨号，等待对端拨号。带 `--dir` 时，命令把该对端记入目录的文件中，不启动也不经由运行中的 Broker。
 
 名片就是 `peers broker card` 打印的那一行，首尾空白会被忽略。`<card>` 写 `-` 时从标准输入读取到末尾；命令在到达任何 Broker 之前读完全部标准输入。不是名片的文本、签名验证不通过的名片以及本 Broker 自己的名片都会被拒绝，不改动任何对端，以退出码 1 结束，把原因写到标准错误，标准输出不写任何内容。
 
 命令先打印 `Added <alias> (<fingerprint>) as a peer of the <level>-level Broker; this side is the <role>.`，替换已有条目时打印 `Replaced the peer <alias> (<fingerprint>) as a peer of the <level>-level Broker; this side is the <role>.`。接受方随后打印 `On the other side, add this side's card with --role dialer.`，拨号方随后打印 `On the other side, add this side's card with --role acceptor before this side first dials it; a dial it refuses stops this side's dialing, and adding its card here again dials it again.`。拨号方的名片没有任何本方可用地址时，再打印一行：名片上的中继地址都位于本方没有中继条目的中继时，打印 `No address in the card is usable from this side: its relay addresses are at relays this side has no relay entry for; add a relay entry for <relay> or the link cannot be dialed.`，其中 `<relay>` 列出每个这样的中继，用 `, ` 连接；名片上没有任何地址时，打印 `No address in the card is usable from this side: the card holds none; the link cannot be dialed until a card of that Broker with an address is added.`。接受方遇到没有可用地址的名片时不打印这一行。
 
 - `--role <dialer|acceptor>` 是本方在这对配对中的角色，必须给出；其他取值都是用法错误。
+- `--dir <dir>` 把该对端记入持久化目录 `<dir>`（绝对路径）的文件中，不启动也不经由运行中的 Broker，规则见上文的 Broker 管理命令。不检查配置文件权限，目录归运行命令的账户所有；`<card>` 为 `-` 时，名片在打开目录之前就已经读完。
 - `--json` 把结果作为一份 JSON 文档输出，而不是这些行（见下）。
 
 带 `--json` 时，命令输出 `format`、`fingerprint`、`alias`、`role`、`other_role`、`replaced` 与 `usable`，其中 `role` 是所给出的本方角色，`other_role` 是对方要承担的角色：拨号方对应 `acceptor`，接受方对应 `dialer`。例如：
@@ -178,7 +180,7 @@ peers broker add <card> --role <dialer|acceptor> [--json]
 {"format":1,"fingerprint":"0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20","alias":"hostb","role":"dialer","other_role":"acceptor","replaced":false,"usable":true}
 ```
 
-命令需要 Broker 配置文件的写权限。名片被拒绝时标准输出不写任何内容。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
+作用于运行中的 Broker 时需要该 Broker 配置文件的写权限；带 `--dir` 时不检查配置文件的权限。名片被拒绝时标准输出不写任何内容。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
 
 ## peers broker disconnect
 
