@@ -26,13 +26,14 @@ func (a *app) newBrokerCommand() *cobra.Command {
 		Short:   "Manage the Brokers this host is paired with",
 		GroupID: groupPairing,
 	}
+	var dir string
 	list := &cobra.Command{
 		Use:   "list",
 		Short: "List the Brokers this host knows about",
 		Args:  noPositionalArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			asJSON, _ := cmd.Flags().GetBool("json")
-			sel, done, err := a.selector(cmd.Context(), "")
+			sel, done, err := a.selector(cmd.Context(), dir)
 			if err != nil {
 				return err
 			}
@@ -41,6 +42,7 @@ func (a *app) newBrokerCommand() *cobra.Command {
 		},
 	}
 	list.Flags().Bool("json", false, "print the result as one JSON document")
+	addDirFlag(list, &dir)
 	broker.AddCommand(
 		list,
 		a.newBrokerConnectCommand(),

@@ -14,6 +14,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -1135,5 +1136,281 @@ func TestPeerDisconnectWithDir(t *testing.T) {
 	}
 	if entries, err := os.ReadDir(uninit); err != nil || len(entries) != 0 {
 		t.Errorf("the uninitialised directory changed: %v, %v", entries, err)
+	}
+}
+
+// TestBrokerListDirFlagShared checks that broker list carries the shared --dir
+// flag help text.
+func TestBrokerListDirFlagShared(t *testing.T) {
+	a, _, _ := newTermcmdApp(&termcmdStub{})
+	cmd := findCommand(t, a, "broker", "list")
+	flag := cmd.Flags().Lookup("dir")
+	if flag == nil {
+		t.Fatal("broker list has no --dir flag")
+	}
+	if flag.Usage != dirFlagHelp {
+		t.Errorf("--dir help = %q, want %q", flag.Usage, dirFlagHelp)
+	}
+}
+
+// seedBrokerListDirFixtures writes peers.json and peers-observed.json into p:
+// a paired dialer with an observed peer list and a recorded list, an acceptor
+// added from a card with a recorded list, and an acceptor accepted at pairing
+// with no addresses. It returns the aliases and fingerprints.
+func seedBrokerListDirFixtures(t *testing.T, p string) (aliases map[string]string, fps map[string]string) {
+	t.Helper()
+	newKey := func() (fpHex, pubB64 string) {
+		pub, _, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		prefix := []byte{0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00}
+		fp := sha256.Sum256(append(prefix, pub...))
+		return hex.EncodeToString(fp[:]), base64.StdEncoding.EncodeToString(pub)
+	}
+	type fixture struct {
+		alias, role, pairing string
+		recorded             []map[string]any
+		observed             []map[string]any
+		obsAlias             string
+	}
+	dialerFP, dialerPub := newKey()
+	cardFP, cardPub := newKey()
+	acceptedFP, acceptedPub := newKey()
+	fixtures := []fixture{
+		{"dialerHost", "dialer", "paired.example:17443", []map[string]any{{"kind": "direct", "addr": "recorded.example:17443"}}, []map[string]any{{"kind": "direct", "addr": "observed.example:17443"}}, "dialerHost"},
+		{"cardHost", "acceptor", "", []map[string]any{{"kind": "direct", "addr": "card.example:17443"}}, nil, "cardHost"},
+		{"acceptedHost", "acceptor", "", nil, nil, "acceptedHost"},
+	}
+	pubs := []string{dialerPub, cardPub, acceptedPub}
+	peerFPs := []string{dialerFP, cardFP, acceptedFP}
+	var peerRecords, observedRecords []any
+	for i, f := range fixtures {
+		rec := map[string]any{
+			"fingerprint": peerFPs[i],
+			"public_key":  pubs[i],
+			"role":        f.role,
+			"paired_at":   "2026-01-01T00:00:00Z",
+		}
+		addresses := map[string]any{}
+		if f.pairing != "" {
+			addresses["pairing"] = f.pairing
+		}
+		if len(f.recorded) > 0 {
+			addresses["recorded"] = f.recorded
+		}
+		if len(addresses) > 0 {
+			rec["addresses"] = addresses
+		}
+		peerRecords = append(peerRecords, rec)
+		obs := map[string]any{"fingerprint": peerFPs[i], "alias": f.obsAlias, "last_connected": ""}
+		if f.observed != nil {
+			obs["peer"] = f.observed
+		}
+		observedRecords = append(observedRecords, obs)
+	}
+	write := func(path string, doc any) {
+		data, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(p, "peers.json"), map[string]any{"version": 1, "peers": peerRecords})
+	write(filepath.Join(p, "state", "peers-observed.json"), map[string]any{"format": 1, "peers": observedRecords})
+	return map[string]string{
+		"dialerHost":   "dialerHost",
+		"cardHost":     "cardHost",
+		"acceptedHost": "acceptedHost",
+	}, map[string]string{
+		"dialerHost":   dialerFP,
+		"cardHost":     cardFP,
+		"acceptedHost": acceptedFP,
+	}
+}
+
+var brokerTableGap = regexp.MustCompile(`\s{2,}`)
+
+func parseBrokerListTable(t *testing.T, out string) (header []string, rows map[string][]string) {
+	t.Helper()
+	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+	if len(lines) < 1 {
+		t.Fatal("broker list printed no table")
+	}
+	header = brokerTableGap.Split(strings.TrimSpace(lines[0]), -1)
+	rows = make(map[string][]string)
+	for _, line := range lines[1:] {
+		fields := brokerTableGap.Split(strings.TrimSpace(line), -1)
+		if len(fields) != len(header) {
+			t.Fatalf("row %q has %d fields, want %d: %v", line, len(fields), len(header), fields)
+		}
+		rows[fields[0]] = fields
+	}
+	return header, rows
+}
+
+func brokerListField(t *testing.T, header, row []string, name string) string {
+	t.Helper()
+	for i, col := range header {
+		if col == name {
+			return row[i]
+		}
+	}
+	t.Fatalf("broker list table has no %s column: %v", name, header)
+	return ""
+}
+
+// TestBrokerListWithDir runs broker list against a real persistence directory:
+// the table and JSON show the three peers with their roles and fallback
+// addresses, unspecified link and reachability fields are `-` or left out, an
+// empty directory lists none, and held, uninitialised and relative directories
+// are refused.
+func TestBrokerListWithDir(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "persist")
+	if _, err := broker.InitDir(p, "list-cmd-host"); err != nil {
+		t.Fatalf("InitDir: %v", err)
+	}
+	_, fps := seedBrokerListDirFixtures(t, p)
+	run := func(args ...string) (int, string, string) {
+		stdout, stderr := new(bytes.Buffer), new(bytes.Buffer)
+		a := &app{stdout: stdout, stderr: stderr, deps: realDeps("test")}
+		return a.runClient(context.Background(), args), stdout.String(), stderr.String()
+	}
+
+	code, stdout, stderr := run("broker", "list", "--dir", p)
+	if code != exitOK {
+		t.Fatalf("broker list --dir exit = %d, stderr %q", code, stderr)
+	}
+	if stderr != "" {
+		t.Errorf("stderr = %q, want empty", stderr)
+	}
+	header, rows := parseBrokerListTable(t, stdout)
+	if len(rows) != 3 {
+		t.Fatalf("rows = %d, want 3:\n%s", len(rows), stdout)
+	}
+	wantAddrs := map[string]string{
+		"dialerHost":   "direct observed.example:17443",
+		"cardHost":     "direct card.example:17443",
+		"acceptedHost": "-",
+	}
+	wantRole := map[string]string{
+		"dialerHost":   "dialer",
+		"cardHost":     "acceptor",
+		"acceptedHost": "acceptor",
+	}
+	wantStatus := map[string]string{
+		"dialerHost":   "connectable",
+		"cardHost":     "connectable",
+		"acceptedHost": "not_directly_reachable",
+	}
+	for alias, row := range rows {
+		if got := brokerListField(t, header, row, "FINGERPRINT"); got != fps[alias] {
+			t.Errorf("%s fingerprint = %q, want %q", alias, got, fps[alias])
+		}
+		for _, col := range []string{"REACHABILITY", "SINCE", "LINK", "PATH"} {
+			if got := brokerListField(t, header, row, col); got != "-" {
+				t.Errorf("%s %s = %q, want -", alias, col, got)
+			}
+		}
+		if got := brokerListField(t, header, row, "PEER"); got != "yes" {
+			t.Errorf("%s PEER = %q, want yes", alias, got)
+		}
+		if got := brokerListField(t, header, row, "EPHEMERAL"); got != "no" {
+			t.Errorf("%s EPHEMERAL = %q, want no", alias, got)
+		}
+		if got := brokerListField(t, header, row, "STATUS"); got != wantStatus[alias] {
+			t.Errorf("%s STATUS = %q, want %q", alias, got, wantStatus[alias])
+		}
+		if got := brokerListField(t, header, row, "DIRECTION"); got != wantRole[alias] {
+			t.Errorf("%s DIRECTION = %q, want %q", alias, got, wantRole[alias])
+		}
+		if got := brokerListField(t, header, row, "ADDRESSES"); got != wantAddrs[alias] {
+			t.Errorf("%s ADDRESSES = %q, want %q", alias, got, wantAddrs[alias])
+		}
+		if got := brokerListField(t, header, row, "DETAIL"); got != "-" {
+			t.Errorf("%s DETAIL = %q, want -", alias, got)
+		}
+	}
+
+	code, stdout, stderr = run("broker", "list", "--json", "--dir", p)
+	if code != exitOK {
+		t.Fatalf("broker list --json --dir exit = %d, stderr %q", code, stderr)
+	}
+	var doc struct {
+		Format  int              `json:"format"`
+		Brokers []map[string]any `json:"brokers"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+		t.Fatalf("broker list --json --dir output %q: %v", stdout, err)
+	}
+	if doc.Format != 1 || len(doc.Brokers) != 3 {
+		t.Fatalf("JSON = %+v, want format 1 with 3 brokers", doc)
+	}
+	byAlias := make(map[string]map[string]any, 3)
+	for _, b := range doc.Brokers {
+		byAlias[b["alias"].(string)] = b
+		for _, key := range []string{"link_state", "reachability", "link_path"} {
+			if _, ok := b[key]; ok {
+				t.Errorf("%s JSON has %s: %v", b["alias"], key, b)
+			}
+		}
+		if b["role"] != wantRole[b["alias"].(string)] {
+			t.Errorf("%s JSON role = %v, want %s", b["alias"], b["role"], wantRole[b["alias"].(string)])
+		}
+		if b["status"] != wantStatus[b["alias"].(string)] {
+			t.Errorf("%s JSON status = %v, want %s", b["alias"], b["status"], wantStatus[b["alias"].(string)])
+		}
+		if b["fingerprint"] != fps[b["alias"].(string)] {
+			t.Errorf("%s JSON fingerprint = %v, want %s", b["alias"], b["fingerprint"], fps[b["alias"].(string)])
+		}
+	}
+	if byAlias["acceptedHost"]["advertised_addresses"] == nil {
+		t.Errorf("acceptedHost JSON advertised_addresses is nil, want []")
+	}
+
+	empty := filepath.Join(t.TempDir(), "empty")
+	if _, err := broker.InitDir(empty, "empty-list-host"); err != nil {
+		t.Fatalf("InitDir empty: %v", err)
+	}
+	code, stdout, stderr = run("broker", "list", "--dir", empty)
+	if code != exitOK || stdout != "Brokers: none\n" || stderr != "" {
+		t.Errorf("empty broker list --dir = code %d, stdout %q, stderr %q; want 0 and Brokers: none", code, stdout, stderr)
+	}
+	code, stdout, stderr = run("broker", "list", "--json", "--dir", empty)
+	if code != exitOK || stderr != "" {
+		t.Errorf("empty broker list --json --dir = code %d, stderr %q", code, stderr)
+	}
+	var emptyDoc struct {
+		Format  int   `json:"format"`
+		Brokers []any `json:"brokers"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &emptyDoc); err != nil || emptyDoc.Format != 1 || emptyDoc.Brokers == nil || len(emptyDoc.Brokers) != 0 {
+		t.Errorf("empty JSON = %q, err %v; want format 1 and empty brokers", stdout, err)
+	}
+
+	held, err := broker.OpenDir(p, io.Discard)
+	if err != nil {
+		t.Fatalf("holding P: %v", err)
+	}
+	code, stdout, stderr = run("broker", "list", "--dir", p)
+	held.Close()
+	if code != exitFailure || stdout != "" || !strings.Contains(stderr, "is in use by a peers command given --dir") || !strings.Contains(stderr, p) {
+		t.Errorf("broker list on held P = code %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+
+	uninit := t.TempDir()
+	if err := os.Chmod(uninit, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr = run("broker", "list", "--dir", uninit)
+	if code != exitFailure || stdout != "" || !strings.Contains(stderr, "peers-broker init --dir "+uninit) {
+		t.Errorf("broker list on uninitialised directory = code %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+
+	code, stdout, stderr = run("broker", "list", "--dir", "relative/persist")
+	if code != exitUsage || stdout != "" || !strings.Contains(stderr, "--dir: must be an absolute path") {
+		t.Errorf("broker list relative --dir = code %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 }

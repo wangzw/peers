@@ -3,9 +3,12 @@ package broker
 import (
 	"bytes"
 	"context"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/internal/directory"
 	"github.com/wangzw/peers/internal/pairing"
 	"github.com/wangzw/peers/pkg/peers/localpb"
 )
@@ -60,6 +63,42 @@ func (b *Broker) ListBrokers(_ context.Context, _ *localpb.ListBrokersRequest) (
 			Offline:  b.offline(),
 		},
 	}, nil
+}
+
+// directoryListBrokers returns the peers of a persistence directory as the
+// directory service's ListBrokers reports them. No Broker runs on the directory,
+// so link state and reachability stay unspecified, every peer uses the fallback
+// address list peerAddresses chooses when the directory does not list a peer,
+// and no relays or non-peers are included. A relay item is usable when cfg has
+// an entry at its relay, and a direct item is always usable.
+func directoryListBrokers(p PairingOps, cfg ConfigSource, now time.Time) []*localpb.BrokerInfo {
+	if p == nil {
+		return []*localpb.BrokerInfo{}
+	}
+	relays := make(map[string]bool)
+	if cfg != nil {
+		for _, entry := range cfg.Relays() {
+			relays[entry.Address] = true
+		}
+	}
+	usable := func(a config.AdvertisedAddr) bool {
+		switch a.Kind {
+		case config.AdvertisedKindDirect:
+			return true
+		case config.AdvertisedKindRelay:
+			_, relay, ok := directory.RecognizeRelay(a.Addr)
+			return ok && relays[relay]
+		default:
+			return false
+		}
+	}
+	peers := p.Peers()
+	out := make([]*localpb.BrokerInfo, 0, len(peers))
+	for _, peer := range peers {
+		out = append(out, peerBrokerInfo(peer, PeerLinkStatus{}, nil, usable, Reachability{}, false, now))
+	}
+	sortBrokerInfos(out)
+	return out
 }
 
 // knownPeer reports whether the fingerprint has an entry, or belongs to a peer

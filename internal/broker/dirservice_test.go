@@ -823,3 +823,174 @@ func TestDirCommandsLoadOffline(t *testing.T) {
 	}
 }
 
+// TestOpenDirListBrokers checks that the directory service lists the peers of
+// peers.json with their observed alias, role and fallback addresses, leaves
+// link state and reachability unspecified, falls back to the recorded list
+// when P/state is empty, and lists none in an empty directory.
+func TestOpenDirListBrokers(t *testing.T) {
+	type fixturePeer struct {
+		fp, pub, role, pairing string
+		recorded               []map[string]any
+		observed               []map[string]any
+		alias                  string
+	}
+	makePeer := func(role, pairingAddr string, recorded []map[string]any, alias string, observed []map[string]any) fixturePeer {
+		pub, _, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fixturePeer{
+			fp:       pairing.FingerprintOf(pub).String(),
+			pub:      base64.StdEncoding.EncodeToString(pub),
+			role:     role,
+			pairing:  pairingAddr,
+			recorded: recorded,
+			alias:    alias,
+			observed: observed,
+		}
+	}
+	dialer := makePeer("dialer", "paired.example:17443", []map[string]any{{"kind": "direct", "addr": "recorded.example:17443"}}, "dialerHost", []map[string]any{{"kind": "direct", "addr": "observed.example:17443"}})
+	cardAcceptor := makePeer("acceptor", "", []map[string]any{{"kind": "direct", "addr": "card.example:17443"}}, "cardHost", nil)
+	acceptedAcceptor := makePeer("acceptor", "", nil, "acceptedHost", nil)
+	peers := []fixturePeer{dialer, cardAcceptor, acceptedAcceptor}
+
+	p := initTestDir(t, "list-host")
+	var peerRecords, observedRecords []any
+	for _, peer := range peers {
+		rec := map[string]any{
+			"fingerprint": peer.fp,
+			"public_key":  peer.pub,
+			"role":        peer.role,
+			"paired_at":   "2026-01-01T00:00:00Z",
+		}
+		addresses := map[string]any{}
+		if peer.pairing != "" {
+			addresses["pairing"] = peer.pairing
+		}
+		if len(peer.recorded) > 0 {
+			addresses["recorded"] = peer.recorded
+		}
+		if len(addresses) > 0 {
+			rec["addresses"] = addresses
+		}
+		peerRecords = append(peerRecords, rec)
+		obs := map[string]any{"fingerprint": peer.fp, "alias": peer.alias, "last_connected": ""}
+		if peer.observed != nil {
+			obs["peer"] = peer.observed
+		}
+		observedRecords = append(observedRecords, obs)
+	}
+	writeJSON := func(path string, doc any) {
+		data, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeJSON(filepath.Join(p, "peers.json"), map[string]any{"version": 1, "peers": peerRecords})
+	writeJSON(filepath.Join(p, "state", "peers-observed.json"), map[string]any{"format": 1, "peers": observedRecords})
+
+	check := func(openDir string, wantObserved bool) {
+		t.Helper()
+		d, err := OpenDir(openDir, io.Discard)
+		if err != nil {
+			t.Fatalf("OpenDir: %v", err)
+		}
+		defer d.Close()
+		client := dialDirClient(t, d)
+		ctx, cancel := context.WithTimeout(context.Background(), embeddedWait)
+		defer cancel()
+		resp, err := client.ListBrokers(ctx, &localpb.ListBrokersRequest{})
+		if err != nil {
+			t.Fatalf("ListBrokers: %v", err)
+		}
+		if len(resp.GetBrokers()) != 3 {
+			t.Fatalf("brokers = %d, want 3", len(resp.GetBrokers()))
+		}
+		if len(resp.GetRelays()) != 0 {
+			t.Errorf("relays = %v, want none", resp.GetRelays())
+		}
+		if resp.GetLocal() == nil {
+			t.Fatal("ListBrokers omitted local state")
+		}
+		byFP := make(map[string]*localpb.BrokerInfo, 3)
+		for _, info := range resp.GetBrokers() {
+			byFP[fmt.Sprintf("%x", info.GetFingerprint())] = info
+			if info.GetLinkState() != localpb.LinkState_LINK_STATE_UNSPECIFIED ||
+				info.GetReachability() != localpb.PeerReachability_PEER_REACHABILITY_UNSPECIFIED ||
+				info.GetLinkPath() != localpb.LinkPath_LINK_PATH_UNSPECIFIED {
+				t.Errorf("%s has link or reachability state: %v %v %v", info.GetAlias(), info.GetLinkState(), info.GetReachability(), info.GetLinkPath())
+			}
+		}
+		wantAddrs := map[string][]string{
+			dialer.fp:           {"recorded.example:17443"},
+			cardAcceptor.fp:     {"card.example:17443"},
+			acceptedAcceptor.fp: {},
+		}
+		if wantObserved {
+			wantAddrs[dialer.fp] = []string{"observed.example:17443"}
+		}
+		wantRole := map[string]localpb.PeerRole{
+			dialer.fp:           localpb.PeerRole_PEER_ROLE_DIALER,
+			cardAcceptor.fp:     localpb.PeerRole_PEER_ROLE_ACCEPTOR,
+			acceptedAcceptor.fp: localpb.PeerRole_PEER_ROLE_ACCEPTOR,
+		}
+		for fp, info := range byFP {
+			if info.GetRole() != wantRole[fp] {
+				t.Errorf("peer %s role = %v, want %v", fp, info.GetRole(), wantRole[fp])
+			}
+			var got []string
+			for _, a := range info.GetAdvertisedAddresses() {
+				got = append(got, a.GetKind()+" "+a.GetAddr())
+			}
+			want := wantAddrs[fp]
+			if len(got) != len(want) {
+				t.Errorf("peer %s addresses = %v, want %v", fp, got, want)
+			} else {
+				for i := range got {
+					if got[i] != "direct "+want[i] {
+						t.Errorf("peer %s addresses = %v, want %v", fp, got, want)
+						break
+					}
+				}
+			}
+		}
+		if wantObserved {
+			if got := byFP[dialer.fp].GetAlias(); got != "dialerHost" {
+				t.Errorf("dialer alias = %q, want dialerHost", got)
+			}
+			if got := byFP[cardAcceptor.fp].GetAlias(); got != "cardHost" {
+				t.Errorf("card acceptor alias = %q, want cardHost", got)
+			}
+			if got := byFP[acceptedAcceptor.fp].GetAlias(); got != "acceptedHost" {
+				t.Errorf("accepted acceptor alias = %q, want acceptedHost", got)
+			}
+		}
+	}
+
+	check(p, true)
+
+	if err := os.Remove(filepath.Join(p, "state", "peers-observed.json")); err != nil {
+		t.Fatalf("remove peers-observed.json: %v", err)
+	}
+	check(p, false)
+
+	empty := initTestDir(t, "empty-list")
+	ed, err := OpenDir(empty, io.Discard)
+	if err != nil {
+		t.Fatalf("OpenDir empty: %v", err)
+	}
+	defer ed.Close()
+	client := dialDirClient(t, ed)
+	ctx, cancel := context.WithTimeout(context.Background(), embeddedWait)
+	defer cancel()
+	resp, err := client.ListBrokers(ctx, &localpb.ListBrokersRequest{})
+	if err != nil {
+		t.Fatalf("ListBrokers empty: %v", err)
+	}
+	if len(resp.GetBrokers()) != 0 {
+		t.Errorf("an empty directory listed %d brokers", len(resp.GetBrokers()))
+	}
+}
