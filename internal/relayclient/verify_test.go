@@ -237,7 +237,7 @@ func TestVerifyRelayCertificateSentences(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := verifyRelayCertificate(tt.certs, "home", tt.host, tt.trust, ca.roots, EntryFromConfigFile)
+			err := verifyRelayCertificate(tt.certs, "home", tt.host, tt.trust, ca.roots, EntryFromConfigFile, "")
 			if tt.wantNil {
 				if err != nil {
 					t.Fatalf("verifyRelayCertificate = %v, want nil", err)
@@ -264,7 +264,7 @@ func TestVerifyRelayCertificateSentenceHidesCertificateText(t *testing.T) {
 	leaf.Subject.Organization = []string{secret}
 
 	for _, trust := range []bool{false, true} {
-		err := verifyRelayCertificate([]*x509.Certificate{leaf}, "home", "relay.test", trust, nil, EntryFromConfigFile)
+		err := verifyRelayCertificate([]*x509.Certificate{leaf}, "home", "relay.test", trust, nil, EntryFromConfigFile, "")
 		if err == nil {
 			t.Fatalf("control %v accepted a self-signed certificate naming another host", trust)
 		}
@@ -293,7 +293,7 @@ func TestVerifyRelayCertificateSelfSignedSentence(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := verifyRelayCertificate([]*x509.Certificate{leaf}, "home", "relay.test", false, nil, tt.source)
+			err := verifyRelayCertificate([]*x509.Certificate{leaf}, "home", "relay.test", false, nil, tt.source, "")
 			if err == nil {
 				t.Fatal("the self-signed leaf was accepted")
 			}
@@ -308,6 +308,22 @@ func TestVerifyRelayCertificateSelfSignedSentence(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestVerifyRelayCertificateSelfSignedPersistDir checks the self-signed
+// refusal for startup options with a persistence directory, which ends by
+// naming the between-sessions change command.
+func TestVerifyRelayCertificateSelfSignedPersistDir(t *testing.T) {
+	now := time.Now()
+	leaf := selfSigned(t, []string{"relay.test"}, nil, now.Add(-time.Hour), now.Add(time.Hour))
+	err := verifyRelayCertificate([]*x509.Certificate{leaf}, "home", "relay.test", false, nil, EntryFromStartupOption, "/checkout/persist")
+	if err == nil {
+		t.Fatal("the self-signed leaf was accepted")
+	}
+	want := "the relay presents a self-signed certificate; if this relay is yours, add trust_self_signed=true to its --relay option in the session's MCP server configuration and restart the session; between sessions, peers relay change home --dir /checkout/persist changes the stored entry"
+	if got := err.Error(); got != want {
+		t.Errorf("sentence = %q, want %q", got, want)
 	}
 }
 

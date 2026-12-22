@@ -36,6 +36,9 @@ type Client struct {
 	// source is where the entries came from; every *Error the client returns
 	// records it, so its texts give the remedy that fits.
 	source EntrySource
+	// persistDir is the session's persistence directory when the client keeps
+	// one; every *Error records it alongside source.
+	persistDir string
 
 	// attemptCh buffers the attempt times handed to onAttemptWait, so the
 	// record's loop never waits for the hook.
@@ -126,6 +129,7 @@ func New(opts Options) (*Client, error) {
 		version:       opts.Version,
 		route:         route,
 		source:        opts.EntrySource,
+		persistDir:    opts.PersistDir,
 		ctx:           ctx,
 		cancel:        cancel,
 		rnd:           rnd,
@@ -158,6 +162,7 @@ func New(opts Options) (*Client, error) {
 func (c *Client) stamp(e *Error) *Error {
 	if e != nil {
 		e.source = c.source
+		e.persistDir = c.persistDir
 	}
 	return e
 }

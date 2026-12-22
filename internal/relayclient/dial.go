@@ -116,7 +116,7 @@ func (r *record) dial(ctx context.Context, relay, id string, purpose Purpose) (n
 	}
 	connCtx, cancel := context.WithTimeout(dctx, dialRequestTimeout)
 	defer cancel()
-	conn, err := dialDataConn(connCtx, entry, r.route, answer.Token, "", r.client.rootCAs, r.client.source, r.client.version, r.client.settings.DialTimeout(), r.dataConnClosed)
+	conn, err := dialDataConn(connCtx, entry, r.route, answer.Token, "", r.client.rootCAs, r.client.source, r.client.persistDir, r.client.version, r.client.settings.DialTimeout(), r.dataConnClosed)
 	if err != nil {
 		e := asError(err)
 		if e.Name == "" {
@@ -172,7 +172,7 @@ func (r *record) requestDial(ctx context.Context, id string, purpose Purpose) (r
 
 // stopErrorLocked returns the failure of a stopped record. r.mu must be held.
 func (r *record) stopErrorLocked() *Error {
-	e := r.client.stamp(&Error{Stopped: r.stop, Name: r.entry.Name, Relay: r.entry.Address})
+	e := r.client.stamp(&Error{Stopped: r.stop, Name: r.entry.Name, Relay: r.entry.Address, apiKeyEnv: r.entry.APIKeyEnv})
 	if r.stop == StoppedKeyRejected {
 		e.Reason = KeyRejected
 		e.KeyRefusal = r.keyRefusal

@@ -35,7 +35,7 @@ const closeFrameWait = time.Second
 // an accepted one; it becomes the tag of the returned connection's remote
 // address. onRelayClose is called with the code of a close frame the relay
 // sends, from the reading goroutine, and must not block; a nil hook is ignored.
-func dialDataConn(ctx context.Context, entry config.RelayEntry, route proxyRoute, token, dialerTag string, roots *x509.CertPool, source EntrySource, version string, dialTimeout time.Duration, onRelayClose func(code int)) (net.Conn, error) {
+func dialDataConn(ctx context.Context, entry config.RelayEntry, route proxyRoute, token, dialerTag string, roots *x509.CertPool, source EntrySource, persistDir, version string, dialTimeout time.Duration, onRelayClose func(code int)) (net.Conn, error) {
 	if dialTimeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, dialTimeout)
@@ -47,7 +47,7 @@ func dialDataConn(ctx context.Context, entry config.RelayEntry, route proxyRoute
 	if err != nil {
 		return nil, transportError(entry, err)
 	}
-	tlsConn := tls.Client(raw, relayTLSConfig(entry, roots, source))
+	tlsConn := tls.Client(raw, relayTLSConfig(entry, roots, source, persistDir))
 	if err := tlsConn.HandshakeContext(ctx); err != nil {
 		_ = raw.Close()
 		return nil, transportError(entry, err)

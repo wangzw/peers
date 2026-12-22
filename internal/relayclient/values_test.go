@@ -621,6 +621,7 @@ func TestAddressMismatchDetail(t *testing.T) {
 		entryAddress string
 		canonical    string
 		source       EntrySource
+		persistDir   string
 		want         string
 	}{
 		{
@@ -644,10 +645,18 @@ func TestAddressMismatchDetail(t *testing.T) {
 			source:       EntryFromStartupOption,
 			want:         "the relay states that its address is relay2.example.net; relay entry home names it " + testRelay + ", and the two must match; check that relay2.example.net is the relay you intend, and only then change the address in its --relay option and restart the session" + replacementEnd,
 		},
+		{
+			name:         "startup option with a persistence directory",
+			entryAddress: testRelay,
+			canonical:    "relay2.example.net:443",
+			source:       EntryFromStartupOption,
+			persistDir:   "/checkout/persist",
+			want:         "the relay states that its address is relay2.example.net; relay entry home names it " + testRelay + ", and the two must match; check that relay2.example.net is the relay you intend, and only then change the address in its --relay option and restart the session; between sessions, peers relay change home --dir /checkout/persist changes the stored entry",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := addressMismatchDetail("home", tt.entryAddress, tt.canonical, tt.source)
+			got := addressMismatchDetail("home", tt.entryAddress, tt.canonical, tt.source, tt.persistDir)
 			if got != tt.want {
 				t.Errorf("addressMismatchDetail() = %q, want %q", got, tt.want)
 			}

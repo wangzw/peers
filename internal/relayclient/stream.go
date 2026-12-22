@@ -119,7 +119,7 @@ func (r *record) readStream(ctx context.Context, sse *sseStream, token uint64, l
 				continue
 			}
 			err := &Error{Reason: KeyRejected, Stopped: StoppedKeyRejected,
-				KeyRefusal: keyRefusalFor(e.Code), Name: r.entry.Name, Relay: r.entry.Address}
+				KeyRefusal: keyRefusalFor(e.Code), Name: r.entry.Name, Relay: r.entry.Address, apiKeyEnv: r.entry.APIKeyEnv}
 			r.haltKey(err)
 			signalLost(lost, err)
 			return

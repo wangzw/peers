@@ -88,7 +88,7 @@ func websocketAcceptKey(key string) string {
 // test ends.
 func dialTestDataConn(t testing.TB, srv *relayTestServer, tag string, onRelayClose func(int)) net.Conn {
 	t.Helper()
-	conn, err := dialDataConn(context.Background(), srv.entry(), proxyRoute{}, "prt_test", tag, srv.roots, EntryFromConfigFile, "", 5*time.Second, onRelayClose)
+	conn, err := dialDataConn(context.Background(), srv.entry(), proxyRoute{}, "prt_test", tag, srv.roots, EntryFromConfigFile, "", "", 5*time.Second, onRelayClose)
 	if err != nil {
 		t.Fatalf("dialDataConn: %v", err)
 	}
@@ -310,7 +310,7 @@ func TestDataConnNon101MapsToReason(t *testing.T) {
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = io.WriteString(w, `{"error":{"code":"token_invalid"}}`)
 	}))
-	_, err := dialDataConn(context.Background(), srv.entry(), proxyRoute{}, "prt_test", "", srv.roots, EntryFromConfigFile, "", 5*time.Second, nil)
+	_, err := dialDataConn(context.Background(), srv.entry(), proxyRoute{}, "prt_test", "", srv.roots, EntryFromConfigFile, "", "", 5*time.Second, nil)
 	if err == nil {
 		t.Fatal("dialDataConn accepted a non-101 answer")
 	}
@@ -344,7 +344,7 @@ func TestDataConnMapsDataPlaneRefusals(t *testing.T) {
 				w.WriteHeader(tt.status)
 				_, _ = io.WriteString(w, tt.body)
 			}))
-			_, err := dialDataConn(context.Background(), srv.entry(), proxyRoute{}, "prt_test", "", srv.roots, EntryFromConfigFile, "", 5*time.Second, nil)
+			_, err := dialDataConn(context.Background(), srv.entry(), proxyRoute{}, "prt_test", "", srv.roots, EntryFromConfigFile, "", "", 5*time.Second, nil)
 			if err == nil {
 				t.Fatalf("dialDataConn accepted the %s refusal", tt.name)
 			}
@@ -360,7 +360,7 @@ func TestDataConn101WithoutSubprotocolIsProtocolError(t *testing.T) {
 		_ = nc.SetReadDeadline(time.Now().Add(2 * time.Second))
 		_, _ = io.Copy(io.Discard, nc)
 	})
-	_, err := dialDataConn(context.Background(), srv.entry(), proxyRoute{}, "prt_test", "", srv.roots, EntryFromConfigFile, "", 5*time.Second, nil)
+	_, err := dialDataConn(context.Background(), srv.entry(), proxyRoute{}, "prt_test", "", srv.roots, EntryFromConfigFile, "", "", 5*time.Second, nil)
 	if err == nil {
 		t.Fatal("dialDataConn accepted a 101 without the subprotocol")
 	}
@@ -375,7 +375,7 @@ func TestDataConnCertificateRefusedSendsNoRequest(t *testing.T) {
 		reached <- struct{}{}
 	}))
 	other := newVerifyCA(t)
-	_, err := dialDataConn(context.Background(), srv.entry(), proxyRoute{}, "prt_test", "", other.roots, EntryFromConfigFile, "", 5*time.Second, nil)
+	_, err := dialDataConn(context.Background(), srv.entry(), proxyRoute{}, "prt_test", "", other.roots, EntryFromConfigFile, "", "", 5*time.Second, nil)
 	var relayErr *Error
 	if !errors.As(err, &relayErr) {
 		t.Fatalf("dialDataConn error = %v, want *Error", err)
@@ -428,7 +428,7 @@ func TestDataConnCloseSends1000WithinOneSecond(t *testing.T) {
 			}
 		}
 	})
-	conn, err := dialDataConn(context.Background(), srv.entry(), proxyRoute{}, "prt_test", "", srv.roots, EntryFromConfigFile, "", 5*time.Second, nil)
+	conn, err := dialDataConn(context.Background(), srv.entry(), proxyRoute{}, "prt_test", "", srv.roots, EntryFromConfigFile, "", "", 5*time.Second, nil)
 	if err != nil {
 		t.Fatalf("dialDataConn: %v", err)
 	}

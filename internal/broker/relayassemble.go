@@ -103,8 +103,10 @@ func (a *relayAssembler) Assemble(_ context.Context, cfg ConfigSource, deps *Dep
 	}
 
 	entrySource := relayclient.EntryFromConfigFile
+	persistDir := ""
 	if deps.Embedded {
 		entrySource = relayclient.EntryFromStartupOption
+		persistDir = cfg.Paths().DataDir
 	}
 
 	client, err := a.newClient(relayclient.Options{
@@ -115,6 +117,7 @@ func (a *relayAssembler) Assemble(_ context.Context, cfg ConfigSource, deps *Dep
 		Logger:       deps.Logger,
 		Version:      deps.Version,
 		EntrySource:  entrySource,
+		PersistDir:   persistDir,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("relay client: %w", err)

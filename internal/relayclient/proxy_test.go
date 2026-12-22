@@ -916,7 +916,7 @@ func TestProxyTunnelsRelayConnections(t *testing.T) {
 	}
 
 	before := proxy.ConnectsTo(relay.Addr())
-	_, err := dialDataConn(context.Background(), entry, route, "prt_invalid", "", relay.RootCAs(), EntryFromConfigFile, "test", 5*time.Second, nil)
+	_, err := dialDataConn(context.Background(), entry, route, "prt_invalid", "", relay.RootCAs(), EntryFromConfigFile, "", "test", 5*time.Second, nil)
 	if got := proxy.ConnectsTo(relay.Addr()); got != before+1 {
 		t.Fatalf("the data connection sent %d CONNECTs, want one more", got-before)
 	}
