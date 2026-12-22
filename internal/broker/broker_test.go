@@ -1473,6 +1473,9 @@ type addFromCardCall struct {
 type fakePairing struct {
 	mu    sync.Mutex
 	peers []pairing.Peer
+	// peerAtAddress is the result PeerAtPairingAddress returns for one address;
+	// any other address has no match.
+	peerAtAddress map[string]pairing.Peer
 
 	connectFn           func(ctx context.Context, address, key string) (pairing.Peer, string, error)
 	keyFn               func() (string, time.Time, []string, error)
@@ -1565,6 +1568,14 @@ func (f *fakePairing) RemoveEphemeral(fp pairing.Fingerprint, pairedAt time.Time
 		}
 	}
 	return false
+}
+
+func (f *fakePairing) PeerAtPairingAddress(address string) (pairing.Peer, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.recordLocked("PeerAtPairingAddress " + address)
+	peer, ok := f.peerAtAddress[address]
+	return peer, ok
 }
 
 func (f *fakePairing) Connect(ctx context.Context, address, key string) (pairing.Peer, string, error) {

@@ -31,6 +31,11 @@ type PairingOps interface {
 	// RemoveEphemeral removes fp while it is still the ephemeral entry
 	// committed at pairedAt and reports whether it did.
 	RemoveEphemeral(fp pairing.Fingerprint, pairedAt time.Time) bool
+	// PeerAtPairingAddress returns the persisted peer this side paired with by
+	// a pairing key at the canonical form of address; a peer added from a card
+	// never matches, and ok is false when there is none or the records stay in
+	// memory.
+	PeerAtPairingAddress(address string) (pairing.Peer, bool)
 	// Connect dials address and completes the pairing handshake with the
 	// one-time key, returning the committed peer and the host name shown in the
 	// address.

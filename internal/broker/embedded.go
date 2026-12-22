@@ -307,7 +307,7 @@ func (e *Embedded) startup(ctx, lifeCtx context.Context, o EmbeddedOptions, seam
 	e.mu.Lock()
 	e.running = &embeddedRun{cfg: cfg, deps: lc.deps, b: lc.broker, asm: asm, components: lc.started, lock: lock}
 	e.mu.Unlock()
-	e.startHeadlessPairing(lifeCtx, o.Pair, logger)
+	e.startHeadlessPairing(lifeCtx, o.Pair, lc.deps.Pairing, logger)
 	return nil
 }
 

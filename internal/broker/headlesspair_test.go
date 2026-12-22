@@ -57,6 +57,19 @@ func startHeadlessTestBroker(t *testing.T, pair *EmbeddedPair, p *fakePairing, l
 func startHeadlessTestBrokerWithClock(t *testing.T, pair *EmbeddedPair, p *fakePairing, links *fakePeerLinks, logs *syncBuffer, clock Clock) (*Embedded, *fakeConfig) {
 	t.Helper()
 	cfg := newFakeConfig(t.TempDir())
+	e := startHeadlessTestBrokerUsing(t, cfg, pair, p, links, logs, clock)
+	return e, cfg
+}
+
+// startHeadlessTestBrokerWithConfig is startHeadlessTestBroker with cfg in
+// place of the fake configuration.
+func startHeadlessTestBrokerWithConfig(t *testing.T, cfg ConfigSource, pair *EmbeddedPair, p *fakePairing, links *fakePeerLinks, logs *syncBuffer) *Embedded {
+	t.Helper()
+	return startHeadlessTestBrokerUsing(t, cfg, pair, p, links, logs, nil)
+}
+
+func startHeadlessTestBrokerUsing(t *testing.T, cfg ConfigSource, pair *EmbeddedPair, p *fakePairing, links *fakePeerLinks, logs *syncBuffer, clock Clock) *Embedded {
+	t.Helper()
 	asm := &embeddedAssembler{name: "headless", fn: func(_ context.Context, deps *Deps, _ *Assembly) ([]Component, error) {
 		deps.Pairing = p
 		deps.PeerLinks = links
@@ -71,7 +84,15 @@ func startHeadlessTestBrokerWithClock(t *testing.T, pair *EmbeddedPair, p *fakeP
 	}
 	e := startEmbedded(context.Background(), EmbeddedOptions{Pair: pair, LogOutput: logs}, seams)
 	t.Cleanup(e.Stop)
-	return e, cfg
+	return e
+}
+
+// headlessInMemoryConfig reports the configuration of an embedded Broker that
+// keeps every record in memory.
+type headlessInMemoryConfig struct{ *fakeConfig }
+
+func (headlessInMemoryConfig) Paths() config.PathSet {
+	return config.PathSet{InMemory: true}
 }
 
 // waitHeadlessPairNotice waits for PairNotice to report an outcome.
@@ -93,6 +114,16 @@ func countPairingConnectCalls(p *fakePairing) int {
 	n := 0
 	for _, call := range connectPairingCalls(p) {
 		if strings.HasPrefix(call, "Connect ") {
+			n++
+		}
+	}
+	return n
+}
+
+func countPairingLookupCalls(p *fakePairing) int {
+	n := 0
+	for _, call := range connectPairingCalls(p) {
+		if strings.HasPrefix(call, "PeerAtPairingAddress ") {
 			n++
 		}
 	}
@@ -375,7 +406,9 @@ func TestHeadlessPairingProblem(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			logs := &syncBuffer{}
-			p := &fakePairing{}
+			p := &fakePairing{peerAtAddress: map[string]pairing.Peer{
+				tt.address: {Fingerprint: fp(7), Alias: "hostA"},
+			}}
 			e, _ := startHeadlessTestBroker(t, &EmbeddedPair{Address: tt.address, Problem: tt.problem}, p, &fakePeerLinks{}, logs)
 			conn := waitEmbeddedDial(t, e)
 			_ = conn.Close()
@@ -387,6 +420,9 @@ func TestHeadlessPairingProblem(t *testing.T) {
 			if n := countPairingConnectCalls(p); n != 0 {
 				t.Errorf("Connect calls = %d, want 0", n)
 			}
+			if n := countPairingLookupCalls(p); n != 0 {
+				t.Errorf("PeerAtPairingAddress calls = %d, want 0 with a Problem", n)
+			}
 			events := headlessPairingEvents(t, logs)
 			if len(events) != 1 {
 				t.Fatalf("embedded_broker_pairing records = %d, want 1 (%s)", len(events), logs.String())
@@ -396,6 +432,154 @@ func TestHeadlessPairingProblem(t *testing.T) {
 				t.Errorf("embedded_broker_pairing = %+v, want INFO skipped with error %q and address %q", rec, tt.problem, tt.wantAddress)
 			}
 		})
+	}
+}
+
+// TestHeadlessPairingSkipsWhenAlreadyPaired checks that a persisted peer paired
+// at the address skips the attempt with the skip notice and event, and that no
+// output carries the key.
+func TestHeadlessPairingSkipsWhenAlreadyPaired(t *testing.T) {
+	const (
+		key    = "K7QF-2M9X-HT4C-PWZ3"
+		wantFP = "0707070707070707070707070707070707070707070707070707070707070707"
+	)
+	tests := []struct {
+		name      string
+		address   string
+		peer      pairing.Peer
+		wantAlias string
+	}{
+		{
+			name:      "alias reported",
+			address:   "buildbox(example.com:17443)",
+			peer:      pairing.Peer{Fingerprint: fp(7), Alias: "hostA"},
+			wantAlias: "hostA",
+		},
+		{
+			name:      "no alias uses the fingerprint prefix",
+			address:   "192.0.2.10:17443",
+			peer:      pairing.Peer{Fingerprint: fp(7)},
+			wantAlias: FingerprintPrefix(fp(7)),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logs := &syncBuffer{}
+			p := &fakePairing{peerAtAddress: map[string]pairing.Peer{tt.address: tt.peer}}
+			e, cfg := startHeadlessTestBroker(t, &EmbeddedPair{Address: tt.address, Key: key}, p, &fakePeerLinks{}, logs)
+			conn := waitEmbeddedDial(t, e)
+			_ = conn.Close()
+
+			want := fmt.Sprintf("peers: this Broker is already paired at %s with %s (%s), so the pairing key in PEERS_PAIR_KEY was not used",
+				tt.address, tt.wantAlias, wantFP)
+			if got := waitHeadlessPairNotice(t, e); got != want {
+				t.Errorf("PairNotice = %q, want %q", got, want)
+			}
+			if n := countPairingConnectCalls(p); n != 0 {
+				t.Errorf("Connect calls = %d, want 0", n)
+			}
+			if calls := connectPairingCalls(p); len(calls) != 1 || calls[0] != "PeerAtPairingAddress "+tt.address {
+				t.Errorf("pairing calls = %q, want the lookup with the address as given", calls)
+			}
+			if succeeded := auditsOf(cfg, config.EventPairingSucceeded); len(succeeded) != 0 {
+				t.Errorf("pairing_succeeded records = %d, want none", len(succeeded))
+			}
+			if failed := auditsOf(cfg, config.EventPairingFailed); len(failed) != 0 {
+				t.Errorf("pairing_failed records = %d, want none", len(failed))
+			}
+			events := headlessPairingEvents(t, logs)
+			if len(events) != 1 {
+				t.Fatalf("embedded_broker_pairing records = %d, want 1 (%s)", len(events), logs.String())
+			}
+			rec := events[0]
+			if rec.Level != "INFO" || rec.Outcome != "skipped" || rec.Address != tt.address || rec.Fingerprint != wantFP || rec.Error != "" {
+				t.Errorf("embedded_broker_pairing = %+v, want INFO skipped with address and fingerprint", rec)
+			}
+			if strings.Contains(logs.String(), key) || strings.Contains(auditText(cfg), key) {
+				t.Errorf("the pairing key reached the log or audit records: logs %s, audit %s", logs.String(), auditText(cfg))
+			}
+		})
+	}
+}
+
+// TestHeadlessPairingLookupMissAttempts checks that an address with no paired
+// peer makes the one Connect attempt.
+func TestHeadlessPairingLookupMissAttempts(t *testing.T) {
+	const (
+		address = "192.0.2.10:17443"
+		key     = "K7QF-2M9X-HT4C-PWZ3"
+		wantFP  = "0707070707070707070707070707070707070707070707070707070707070707"
+	)
+	p := &fakePairing{
+		peerAtAddress: map[string]pairing.Peer{
+			"other.example:17443": {Fingerprint: fp(9), Alias: "hostC"},
+		},
+		connectFn: connectFunc(connectSuccessPeer(), "", nil),
+	}
+	links := &fakePeerLinks{statusFn: fixedStatus(PeerLinkStatus{Phase: LinkEstablished})}
+	logs := &syncBuffer{}
+	e, cfg := startHeadlessTestBroker(t, &EmbeddedPair{Address: address, Key: key}, p, links, logs)
+	conn := waitEmbeddedDial(t, e)
+	_ = conn.Close()
+
+	want := fmt.Sprintf("peers: paired with hostA (%s) at %s from PEERS_PAIR_ADDRESS; Link established, direct.", wantFP, address)
+	if got := waitHeadlessPairNotice(t, e); got != want {
+		t.Errorf("PairNotice = %q, want %q", got, want)
+	}
+	if n := countPairingLookupCalls(p); n != 1 {
+		t.Errorf("PeerAtPairingAddress calls = %d, want 1", n)
+	}
+	if n := countPairingConnectCalls(p); n != 1 {
+		t.Errorf("Connect calls = %d, want 1", n)
+	}
+	if succeeded := auditsOf(cfg, config.EventPairingSucceeded); len(succeeded) != 1 {
+		t.Fatalf("pairing_succeeded records = %d, want 1", len(succeeded))
+	}
+	events := headlessPairingEvents(t, logs)
+	if len(events) != 1 || events[0].Outcome != "paired" {
+		t.Fatalf("embedded_broker_pairing = %+v, want one paired event", events)
+	}
+}
+
+// TestHeadlessPairingInMemoryNeverConsultsLookup checks that a Broker keeping
+// its records in memory never calls the pairing-address lookup and attempts the
+// pairing instead.
+func TestHeadlessPairingInMemoryNeverConsultsLookup(t *testing.T) {
+	const (
+		address = "192.0.2.10:17443"
+		key     = "K7QF-2M9X-HT4C-PWZ3"
+		wantFP  = "0707070707070707070707070707070707070707070707070707070707070707"
+	)
+	base := newFakeConfig(t.TempDir())
+	cfg := headlessInMemoryConfig{fakeConfig: base}
+	p := &fakePairing{
+		peerAtAddress: map[string]pairing.Peer{
+			address: {Fingerprint: fp(7), Alias: "hostA"},
+		},
+		connectFn: connectFunc(connectSuccessPeer(), "", nil),
+	}
+	links := &fakePeerLinks{statusFn: fixedStatus(PeerLinkStatus{Phase: LinkEstablished})}
+	logs := &syncBuffer{}
+	e := startHeadlessTestBrokerWithConfig(t, cfg, &EmbeddedPair{Address: address, Key: key}, p, links, logs)
+	conn := waitEmbeddedDial(t, e)
+	_ = conn.Close()
+
+	want := fmt.Sprintf("peers: paired with hostA (%s) at %s from PEERS_PAIR_ADDRESS; Link established, direct.", wantFP, address)
+	if got := waitHeadlessPairNotice(t, e); got != want {
+		t.Errorf("PairNotice = %q, want %q", got, want)
+	}
+	if n := countPairingLookupCalls(p); n != 0 {
+		t.Errorf("PeerAtPairingAddress calls = %d, want 0 for an in-memory Broker", n)
+	}
+	if n := countPairingConnectCalls(p); n != 1 {
+		t.Errorf("Connect calls = %d, want 1", n)
+	}
+	if succeeded := auditsOf(base, config.EventPairingSucceeded); len(succeeded) != 1 {
+		t.Fatalf("pairing_succeeded records = %d, want 1", len(succeeded))
+	}
+	events := headlessPairingEvents(t, logs)
+	if len(events) != 1 || events[0].Outcome != "paired" {
+		t.Fatalf("embedded_broker_pairing = %+v, want one paired event", events)
 	}
 }
 

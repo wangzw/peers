@@ -24,14 +24,14 @@ const headlessPairTimeout = 50 * time.Second
 
 // startHeadlessPairing runs the headless pairing in its own goroutine once the
 // startup has succeeded. It does nothing when pair is nil.
-func (e *Embedded) startHeadlessPairing(lifeCtx context.Context, pair *EmbeddedPair, logger *slog.Logger) {
+func (e *Embedded) startHeadlessPairing(lifeCtx context.Context, pair *EmbeddedPair, pairing PairingOps, logger *slog.Logger) {
 	if pair == nil {
 		return
 	}
 	e.pairWG.Add(1)
 	go func() {
 		defer e.pairWG.Done()
-		e.runHeadlessPairing(lifeCtx, pair, logger)
+		e.runHeadlessPairing(lifeCtx, pair, pairing, logger)
 	}()
 }
 
@@ -45,7 +45,7 @@ func (e *Embedded) setPairNotice(text string) {
 // runHeadlessPairing makes the one pairing attempt the startup's environment
 // asks for, or reports why none was made. Stopping the Broker ends it without a
 // notice.
-func (e *Embedded) runHeadlessPairing(lifeCtx context.Context, pair *EmbeddedPair, logger *slog.Logger) {
+func (e *Embedded) runHeadlessPairing(lifeCtx context.Context, pair *EmbeddedPair, pairing PairingOps, logger *slog.Logger) {
 	if lifeCtx.Err() != nil {
 		return
 	}
@@ -53,6 +53,16 @@ func (e *Embedded) runHeadlessPairing(lifeCtx context.Context, pair *EmbeddedPai
 		logger.Info(EvEmbeddedBrokerPairing, "outcome", "skipped", "address", pair.Address, "error", pair.Problem)
 		e.setPairNotice(fmt.Sprintf("peers: no pairing was attempted from PEERS_PAIR_ADDRESS and PEERS_PAIR_KEY: %s", pair.Problem))
 		return
+	}
+	if !e.keepsRecordsInMemory() && pairing != nil {
+		if peer, ok := pairing.PeerAtPairingAddress(pair.Address); ok {
+			alias := displayPeerAlias(peer)
+			fingerprint := peer.Fingerprint.String()
+			logger.Info(EvEmbeddedBrokerPairing, "outcome", "skipped", "address", pair.Address, "fingerprint", fingerprint)
+			e.setPairNotice(fmt.Sprintf("peers: this Broker is already paired at %s with %s (%s), so the pairing key in PEERS_PAIR_KEY was not used",
+				pair.Address, alias, fingerprint))
+			return
+		}
 	}
 
 	ctx, cancel := context.WithTimeout(lifeCtx, headlessPairTimeout)
@@ -72,6 +82,12 @@ func (e *Embedded) runHeadlessPairing(lifeCtx context.Context, pair *EmbeddedPai
 		resp.GetAlias(), fingerprint, pair.Address, headlessLinkOutcomeLine(resp))
 	logger.Info(EvEmbeddedBrokerPairing, "outcome", "paired", "address", pair.Address, "fingerprint", fingerprint)
 	e.setPairNotice(notice)
+}
+
+// keepsRecordsInMemory reports whether the configuration keeps every record
+// in memory, in which case the peer lookup is not consulted.
+func (e *Embedded) keepsRecordsInMemory() bool {
+	return e.cfg != nil && e.cfg.Paths().InMemory
 }
 
 // headlessConnect makes the headless pairing's Connect call over the embedded
