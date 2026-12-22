@@ -6,7 +6,7 @@ description: "peers 的 Broker 读取它所在部署级别的配置文件，这�
 
 Broker 读取它所在部署级别的配置文件：用户级 Broker 读 `~/.peers/config.yaml`，系统级 Broker 读 `/etc/peers/config.yaml`。没有文件时 Broker 照常运行，每个键都可选，未出现的键取默认值。`peers-broker install` 如何生成这个文件，见下文[生成的配置文件](#生成的配置文件)一节。Broker 会监视该文件，所以无论是手工修改、经 `set_config` 修改，还是经 `peers-broker config set` 修改，合法的改动都会在运行期间生效。两个保活键和 `broker.session_scan_interval` 是例外：保活键在建立监听或链路时读取，改动只对之后建立的监听或链路生效；`broker.session_scan_interval` 在登记完成时读取，改动只对之后完成的登记生效。
 
-用户级 Broker 的配置目录 `~/.peers` 必须是 0700 权限，组和其他账户都不能访问。目录不存在时 Broker 按此权限创建，`peers-broker install` 在该目录里写入权限为 0600 的配置文件。在前台启动的 Broker 遇到组或其他账户可访问的目录时会停下，报 `cannot use <path>: must not be accessible by group or other`；以 `--allow-degraded` 启动的服务则进入只做诊断的降级运行。`chmod 700 ~/.peers` 可以修正这样的目录。系统级 Broker 的文件与目录见[文件与路径]({{< relref "/docs/reference/files" >}})。
+用户级 Broker 的配置目录 `~/.peers` 和状态目录 `~/.peers/state` 使用 0700 权限，它保存在这两个目录里的文件使用 0600 权限，组和其他账户都不能访问。目录不存在时 Broker 按此权限创建，`peers-broker install` 在该目录里写入权限为 0600 的配置文件。启动时，`~/.peers`、`~/.peers/state` 以及 Broker 保存在其中的文件属于运行账户却给组或其他账户任何权限时，Broker 会把它们收紧到 `0700` 和 `0600`，并为每个改动的路径写一条警告，不再因此拒绝启动。符号链接、类型不对或属于其他账户的目录和文件仍会被拒绝，Broker 不会用它们启动。系统级 Broker 的文件与目录见[文件与路径]({{< relref "/docs/reference/files" >}})。
 
 ## 生成的配置文件
 
@@ -152,7 +152,7 @@ Broker 监视 `relays.yaml` 的方式与监视配置文件相同。手工修改�
 - `pairing.static_key` 接受 16 至 128 个字符；空值表示不设静态密钥。
 - `update.check_interval` 不得小于 `1h`。
 
-未通过检查的值会被拒绝，配置保持原样。启动时，配置文件读不出、无法解析，或某个值未通过检查，Broker 都会退出，前台运行与作为服务运行都一样。只有数据目录或审计日志不可用时才会进入仅诊断降级。
+未通过检查的值会被拒绝，配置保持原样。启动时，配置文件读不出、无法解析，或某个值未通过检查，Broker 都会退出，前台运行与作为服务运行都一样。只有数据目录（包括它的状态目录）或审计日志不可用时才会进入仅诊断降级；状态目录是符号链接、不是目录或属于其他账户时，也按不可用处理。
 
 ## 文件格式与上限
 

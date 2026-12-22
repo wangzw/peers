@@ -3,7 +3,10 @@ package config
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/netip"
+	"os"
+	"syscall"
 )
 
 // load runs before the core is published, so it takes no c.mu; the helpers that
@@ -21,8 +24,22 @@ func (c *core) load(mode Mode, listenOverride string) error {
 		return err
 	}
 
-	doc, err := readConfigFile(paths.ConfigFile)
+	reader := c.readFile
+	if reader == nil {
+		reader = readConfigFileLimited
+	}
+	doc, err := readConfigFileFrom(paths.ConfigFile, reader)
 	if err != nil {
+		// A data or state directory that is not a directory or belongs to
+		// another account makes the configuration file unreadable with ENOTDIR
+		// or EACCES; report the refused path as an unavailable data directory
+		// instead of a configuration read error, while a parse or validation
+		// error in a readable file still takes precedence.
+		if errors.Is(err, syscall.ENOTDIR) || errors.Is(err, fs.ErrPermission) {
+			if refusal := dataDirRefusal(paths); refusal != nil {
+				return c.dataUnavailable(paths, refusal)
+			}
+		}
 		return err
 	}
 	c.file = &doc
@@ -68,6 +85,30 @@ func (c *core) load(mode Mode, listenOverride string) error {
 	// test that drives them by hand.
 	if !c.noBackground {
 		c.startBackground()
+	}
+	return nil
+}
+
+// dataDirRefusal reports the first data or state directory that is refused as
+// a symbolic link, of the wrong type or owned by another account, without
+// repairing its mode. A missing directory or an unrelated open error reports
+// nothing.
+func dataDirRefusal(paths PathSet) error {
+	for _, path := range []string{paths.DataDir, paths.StateDir} {
+		if path == "" {
+			continue
+		}
+		f, err := OpenOwnedUnrepaired(path, true, os.O_RDONLY)
+		if err == nil {
+			_ = f.Close()
+			continue
+		}
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if errors.Is(err, ErrNotOwned) {
+			return err
+		}
 	}
 	return nil
 }
