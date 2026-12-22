@@ -1537,7 +1537,7 @@ func auditLogPath(opts Options) string {
 	if opts.Level == LevelSystem {
 		return filepath.Join(systemLogDir, "audit.log")
 	}
-	return filepath.Join(opts.Home, ".peers", "audit.log")
+	return filepath.Join(opts.Home, ".peers", "state", "audit.log")
 }
 
 func createConfig(opts Options, res *Result, adminGID int) error {
