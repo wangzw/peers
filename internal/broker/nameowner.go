@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -13,7 +14,13 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/wangzw/peers/internal/config"
 )
+
+// ensureStateDir creates the state directory before the writer creates its
+// temporary file. Tests replace it when no configuration is loaded.
+var ensureStateDir = config.EnsureStateDir
 
 const (
 	nameOwnersFileName       = "name-owners.json"
@@ -99,9 +106,9 @@ func (s *nameOwnerState) path() string {
 }
 
 // New calls this after the configuration is loaded, so Paths() already names
-// the data directory the save loop and sweep use.
+// the state directory the save loop and sweep use.
 func (b *Broker) initNameOwners() error {
-	b.nameOwners = newNameOwnerState(b.log, b.deps.Config.Paths().DataDir)
+	b.nameOwners = newNameOwnerState(b.log, b.deps.Config.Paths().StateDir)
 	if b.nameOwners.dir != "" {
 		if err := b.nameOwners.load(); err != nil {
 			if errors.Is(err, errNameOwnersUnreadable) {
@@ -110,7 +117,7 @@ func (b *Broker) initNameOwners() error {
 				// write so it can be inspected instead of being overwritten.
 				b.nameOwners.corruptPath = b.nameOwners.path()
 			} else {
-				return wrapDataUnavailable(dataKindDataDir, err)
+				return wrapDataUnavailable(dataKindDirectory, err)
 			}
 		}
 		go b.runNameOwnerSaver()
@@ -120,12 +127,20 @@ func (b *Broker) initNameOwners() error {
 }
 
 func (s *nameOwnerState) load() error {
-	data, err := os.ReadFile(s.path())
+	file, err := config.OpenOwned(s.path(), false, os.O_RDONLY)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
 		return fmt.Errorf("cannot read %s: %w", s.path(), err)
+	}
+	data, readErr := io.ReadAll(file)
+	closeErr := file.Close()
+	if readErr != nil {
+		return fmt.Errorf("cannot read %s: %w", s.path(), readErr)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("cannot read %s: %w", s.path(), closeErr)
 	}
 	var f nameOwnersFile
 	if err := json.Unmarshal(data, &f); err != nil {
@@ -218,6 +233,16 @@ func (b *Broker) flushNameOwners() {
 		b.mu.Unlock()
 		b.warnNameOwnersWriteFailure(s, err)
 		return
+	}
+
+	if s.dir != "" {
+		if err := ensureStateDir(); err != nil {
+			b.mu.Lock()
+			s.dirty = true
+			b.mu.Unlock()
+			b.warnNameOwnersWriteFailure(s, err)
+			return
+		}
 	}
 
 	if s.corruptPath != "" {
@@ -362,10 +387,11 @@ var removeNameOwnerSetAside = os.Remove
 var removeStaleNameOwnerTemp = os.Remove
 
 // RemoveStaleTemps removes the temporary files an interrupted atomic write of
-// name-owners.json left in dir. It removes only regular files whose whole name
-// matches the writer's pattern, never recursing, and returns the first removal
-// error other than not-exist after trying every match. A missing dir reports no
-// error.
+// name-owners.json left in dir; broker calls it for the state directory at
+// startup before opening the name-owner table. It removes only regular files
+// whose whole name matches the writer's pattern, never recursing, and returns
+// the first removal error other than not-exist after trying every match. A
+// missing dir reports no error.
 func RemoveStaleTemps(dir string) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
