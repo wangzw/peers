@@ -141,5 +141,5 @@ Tests meet the rules of [ADR-tests-change-no-host-state](adr/adr-tests-change-no
 - Interoperating with external A2A agents, limited to exchanging messages: a reply from an external agent is another message and does not include A2A's tasks, streaming or push notifications. Brokers reuse only A2A's Message structure for the message body between Brokers, and the design reserves as extension points how a message reaches an agent not on the local host and where a peer roster comes from ([broker](design/modules/design-broker.md), [topic](design/modules/design-topic.md)).
 - Native Windows.
 - A trust method with certificates issued by a team certificate authority, as another trust source besides the pairing key.
-- Passing files and session context.
+- Passing session context.
 - Distributed tracing and metrics export.
