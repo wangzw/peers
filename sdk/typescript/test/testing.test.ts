@@ -30,6 +30,7 @@ import {
   Local,
   DeliveryOutcome,
   NotRegisteredReason,
+  PeerRole,
   RegisterRequestSchema,
   TransferPath,
   TransferUpSchema,
@@ -253,6 +254,60 @@ describe("the fake Local server", () => {
     }
   });
 
+  it("answers card call handlers and records calls in order", async () => {
+    const fake = await FakeBroker.start({
+      exportCard: () => ({
+        card: "pcard1.raw.sig",
+        fingerprint: "f".repeat(64),
+        alias: "hostA",
+        addresses: [{ kind: "direct", addr: "192.0.2.1:17443" }],
+      }),
+      addPeer: (request) => ({
+        fingerprint: "f".repeat(64),
+        alias: "hostB",
+        role: request.role,
+        replaced: true,
+        usable: true,
+        relaysWithoutEntry: ["relay.example:443"],
+      }),
+    });
+    try {
+      const client = clientFor(fake.socketPath);
+      const card = await client.exportCard({});
+      expect(card.card).toBe("pcard1.raw.sig");
+      expect(card.fingerprint).toBe("f".repeat(64));
+      expect(card.alias).toBe("hostA");
+      expect(card.addresses).toHaveLength(1);
+      expect(card.addresses[0]).toMatchObject({
+        kind: "direct",
+        addr: "192.0.2.1:17443",
+      });
+
+      const added = await client.addPeer({
+        card: "pcard1.raw.sig",
+        role: PeerRole.DIALER,
+        agentId: "agent-1",
+      });
+      expect(added.fingerprint).toBe("f".repeat(64));
+      expect(added.alias).toBe("hostB");
+      expect(added.role).toBe(PeerRole.DIALER);
+      expect(added.replaced).toBe(true);
+      expect(added.usable).toBe(true);
+      expect(added.relaysWithoutEntry).toEqual(["relay.example:443"]);
+      expect(fake.calls.map((call) => call.method)).toEqual([
+        "ExportCard",
+        "AddPeer",
+      ]);
+      expect(fake.calls[0]?.request).toBeDefined();
+      expect(fake.calls[1]?.request).toMatchObject({
+        card: "pcard1.raw.sig",
+        agentId: "agent-1",
+      });
+    } finally {
+      await fake.close();
+    }
+  });
+
   it("answers a method with no handler as unimplemented", async () => {
     const fake = await FakeBroker.start();
     try {
@@ -282,6 +337,16 @@ describe("the fake Local server", () => {
         ["Connect", () => client.connect({ address: "peer.example" })],
         ["Disconnect", () => client.disconnect({ broker: "hostB", agentId: "a" })],
         ["CreatePairingKey", () => client.createPairingKey({ agentId: "a" })],
+        ["ExportCard", () => client.exportCard({})],
+        [
+          "AddPeer",
+          () =>
+            client.addPeer({
+              card: "card",
+              role: PeerRole.DIALER,
+              agentId: "a",
+            }),
+        ],
         ["GetConfig", () => client.getConfig({ key: "broker.alias" })],
         ["SetConfig", () => client.setConfig({ key: "broker.alias", value: "hostA" })],
         ["UpdateStatus", () => client.updateStatus({})],

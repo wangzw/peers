@@ -31,6 +31,7 @@ import {
 import { connectNodeAdapter } from "@connectrpc/connect-node";
 
 import {
+  AddPeerResponseSchema,
   AgentChangedEventSchema,
   AgentDownSchema,
   AuditEventSchema,
@@ -40,6 +41,7 @@ import {
   DisconnectResponseSchema,
   ErrorCode,
   ErrorDetailSchema,
+  ExportCardResponseSchema,
   FileAcceptSchema,
   FileEventResponseSchema,
   FileMessageSchema,
@@ -59,11 +61,13 @@ import {
   TransferDownSchema,
   TransferPath,
   UpdateStatusResponseSchema,
+  type AddPeerRequest,
   type AgentUp,
   type AuditRequest,
   type ConnectRequest,
   type CreatePairingKeyRequest,
   type DisconnectRequest,
+  type ExportCardRequest,
   type FileEventRequest,
   type FilePolicy,
   type FilePolicyRequest,
@@ -185,6 +189,10 @@ export interface Handlers {
     CreatePairingKeyRequest,
     typeof CreatePairingKeyResponseSchema
   >;
+  /** Answers ExportCard. */
+  exportCard?: Handler<ExportCardRequest, typeof ExportCardResponseSchema>;
+  /** Answers AddPeer. */
+  addPeer?: Handler<AddPeerRequest, typeof AddPeerResponseSchema>;
   /** Answers GetConfig. */
   getConfig?: Handler<GetConfigRequest, typeof GetConfigResponseSchema>;
   /** Answers SetConfig. */
@@ -546,6 +554,20 @@ export class FakeBroker {
         this.answer<typeof CreatePairingKeyResponseSchema>(
           "CreatePairingKey",
           "createPairingKey",
+          request,
+          context,
+        ),
+      exportCard: (request, context) =>
+        this.answer<typeof ExportCardResponseSchema>(
+          "ExportCard",
+          "exportCard",
+          request,
+          context,
+        ),
+      addPeer: (request, context) =>
+        this.answer<typeof AddPeerResponseSchema>(
+          "AddPeer",
+          "addPeer",
           request,
           context,
         ),
