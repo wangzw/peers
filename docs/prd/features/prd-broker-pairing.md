@@ -166,7 +166,7 @@ After the link between peers goes down, the dialer MUST keep trying to re-establ
 After a Broker restarts, it MUST restore its links with its peers without pairing again: as dialer it dials the peer, and as acceptor it accepts the peer's dialing. It MUST restore without user action the link with each peer reachable at an address that `REQ-broker-pairing-086` lets it dial at startup. How soon a dialer dials is specified by `REQ-broker-pairing-018`, for how long by `REQ-broker-pairing-080`, and the dial a Broker makes at startup whichever its role by `REQ-broker-pairing-085`.
 
 - **Acceptance**: Restart a Broker with two peers on its network, P1, with which it initiated the pairing, and P2, which initiated the pairing with it; with no user action and no new pairing, its links with both peers are restored: the link with P1 by its dialing, and the link with P2 by P2's dialing or by its own startup dial.
-- **Status**: Not implemented
+- **Status**: Implemented
 - **E2E test**: `test/e2e/links_test.go` `TestLinksRestartWithTwoPeers`
 
 ### REQ-broker-pairing-020
