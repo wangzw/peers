@@ -29,6 +29,7 @@ Broker:
 
 Configuration:
   config      Read and change the Broker configuration
+  init        Initialise a persistence directory for an embedded Broker
 
 Flags:
   -h, --help      help for peers-broker
@@ -43,7 +44,7 @@ Use "peers-broker [command] --help" for more information about a command.
 
 ## Broker 管理命令
 
-`config`、`status`、`audit`、`online` 和 `offline` 命令与运行中的 Broker 通信，而不启动它；`run` 命令会启动 Broker。它们按运行命令的操作系统账户选择 Broker，没有选择级别的命令行选项：先选本账户运行中的用户级 Broker，再选本账户可用的系统级 Broker。运行自己的用户级 Broker 的账户若要管理系统级 Broker，须用 `sudo` 运行命令。选择规则与相关设置见[运行系统级 Broker]({{< relref "/docs/guides/system-broker" >}})。
+`config`、`status`、`audit`、`online` 和 `offline` 命令与运行中的 Broker 通信，而不启动它；`run` 命令会启动 Broker。它们按运行命令的操作系统账户选择 Broker，没有选择级别的命令行选项：先选本账户运行中的用户级 Broker，再选本账户可用的系统级 Broker。运行自己的用户级 Broker 的账户若要管理系统级 Broker，须用 `sudo` 运行命令。选择规则与相关设置见[运行系统级 Broker]({{< relref "/docs/guides/system-broker" >}})。`init` 既不需要也不启动运行中的 Broker，它初始化一个持久化目录。`config list`、`config get` 与 `config set` 也接受 `--dir <dir>`，按[命令行]({{< relref "/docs/reference/cli" >}}#broker-管理命令)所述作用于持久化目录；带 `--dir` 时，`config set` 的改动行用 `Broker of persistence directory <dir>` 代替 `<level>-level Broker`。
 
 不能连接系统级 Broker 套接字的账户会得到标准错误上的 `cannot reach the system Broker at <path>: permission denied`，并以退出码 1 结束；消息从不说明 Broker 是否在运行。
 
@@ -55,6 +56,24 @@ Broker 按执行命令的账户判定每个命令的权限，规则与对应的�
 
 这些命令的输出沿用 `peers-broker status` 的约定：空值写 `-`。
 
+## peers-broker init
+
+```
+peers-broker init --dir <dir> --alias <alias> [--json]
+```
+
+初始化一个供嵌入式 Broker 使用的持久化目录 `<dir>`，不启动也不连接 Broker：目录不存在且父目录存在时以 `0700` 创建它，生成 Broker 身份，把 `broker.alias` 写入 `config.yaml`，并创建 `state/`。
+
+命令打印两行：`Initialised persistence directory <dir>: fingerprint <fingerprint>, alias <alias>.`，以及 `Add relay entries with peers relay add <name> --dir <dir>, print its card with peers broker card --dir <dir>, and commit the directory except state/.`。
+
+已经持有身份的目录会被拒绝，并在错误里写出它持有的指纹，目录中每个文件都保持不变。被拒绝的初始化不向标准输出写任何内容。
+
+- `--dir <dir>` 是要初始化的持久化目录，须为绝对路径；必须给出。
+- `--alias <alias>` 是 Broker 上报的别名，取 1 至 24 个字母、数字、`.`、`-` 与 `_`；必须给出，因为 CI 运行器的主机名每次运行都会变化。
+- `--json` 打印一份 JSON 文档来代替那两行，成员有 `format`（`1`）、`dir`（绝对路径的目录）、`fingerprint` 与 `alias`。
+
+用法错误，包括缺少 `--alias`、缺少 `--dir` 或给出相对路径的 `--dir`，以退出码 2 结束且不创建任何东西；被拒绝的初始化或其它失败以退出码 1 结束。
+
 ## peers-broker config list
 
 ```
@@ -65,6 +84,7 @@ peers-broker config list [flags]
 
 `pairing.static_key` 只打印 `set` 或 `unset`，不打印取值。时长按 Go 的形式打印，例如 `10m0s`；`get_config` 会把它缩成 `10m`。
 
+- `--dir <dir>` 作用于持久化目录 `<dir>`（绝对路径），而非运行中的 Broker：它在目录锁下经 `OpenDir` 列出该目录的配置，适用嵌入式 Broker 的固定键与中继键拒绝规则。目录必须已经初始化，不检查配置文件的权限。
 - `--json` 把结果打印成一个 JSON 文档，不再逐行打印：`{"format":1,"entries":[...]}`，`format` 在最前，`entries` 按 `key` 排序。每项有 `key`、`type`（`string`、`bool`、`int`、`duration`、`string_list` 或 `secret`），除密钥项外还有 `value`；密钥项只有 `set`（true 或 false）而没有 `value`，密钥的值永不打印。时长用 Go 的形式（`10m0s`），空字符串列表写成 `[]`。例如：
 
 ```json
@@ -94,6 +114,7 @@ peers-broker config get <key> [flags]
 
 `pairing.static_key` 只打印 `set` 或 `unset`，不打印取值。时长按 Go 的形式打印（`10m0s`），与 `peers-broker config list` 相同；`get_config` 会把它缩成 `10m`。未知的键会失败。shell 补全会给出配置键。
 
+- `--dir <dir>` 在目录锁下经 `OpenDir` 读取持久化目录 `<dir>`（绝对路径），而非运行中的 Broker，适用嵌入式 Broker 的固定键与中继键拒绝规则；不检查配置文件的权限。
 - `--json` 打印与 `peers-broker config list` 相同的文档，只含一项。`format` 在最前，`entries` 里是该项的 `key` 与 `type`，以及 `value`，密钥项则是 `set`。例如：
 
 ```json
@@ -117,9 +138,10 @@ peers-broker config get <key> [flags]
 peers-broker config set <key> <value> [flags]
 ```
 
-修改一个配置项，并打印改动，写成 `Changed <key> on the <level>-level Broker: <old> -> <new>`。
+修改一个配置项，并打印改动，写成 `Changed <key> on the <level>-level Broker: <old> -> <new>`。带 `--dir <dir>` 时，改动行用 `Broker of persistence directory <dir>` 代替 `<level>-level Broker`。
 
 - `key` 与 `value` 都必须给出。shell 补全会给出配置键。
+- `--dir <dir>` 修改持久化目录 `<dir>`（绝对路径）而非运行中的 Broker：它在目录锁下经 `OpenDir` 写入 `P/config.yaml`，适用嵌入式 Broker 的固定键与中继键拒绝规则，并把 `config_set` 审计记录以执行命令的账户追加到 `<dir>/state/audit.log`。不检查配置文件的权限。
 - `pairing.static_key` 不能在这里修改，只能在配置文件里设置。
 - relay 条目的任何键 `relays.<name>.<field>` 都不能在这里修改。命令会失败，并指出 `peers relay change`、`peers relay remove` 或 `peers relay add` 与 `relays.yaml`；relay 条目只能用 `peers relay` 或在 `relays.yaml` 里修改。
 

@@ -104,6 +104,9 @@ func TestRealDepsAllWired(t *testing.T) {
 	if d.openDir == nil {
 		t.Error("openDir is nil")
 	}
+	if d.initDir == nil {
+		t.Error("initDir is nil")
+	}
 	if d.runConfigGet == nil {
 		t.Error("runConfigGet is nil")
 	}

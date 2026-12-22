@@ -79,7 +79,7 @@ func TestREQBrokerConfig148_ProgramNames(t *testing.T) {
 	t.Run("each program's help lists only its own commands", func(t *testing.T) {
 		want := map[string][]string{
 			progname.Client: {"broker", "address", "key", "chat", "relay", "completion", "uninstall", "update"},
-			progname.Broker: {"install", "remove", "restart", "run", "start", "status", "stop", "audit", "offline", "online", "config"},
+			progname.Broker: {"install", "remove", "restart", "run", "start", "status", "stop", "audit", "offline", "online", "config", "init"},
 			progname.Relay:  {"install", "remove", "restart", "run", "start", "status", "stop", "key", "user", "config"},
 		}
 		for prog, names := range want {

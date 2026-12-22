@@ -3,9 +3,17 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -13,6 +21,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/wangzw/peers/internal/broker"
 	"github.com/wangzw/peers/internal/mcpserver/termcmd"
 )
 
@@ -950,5 +959,181 @@ func TestBrokerCardAndAddHelp(t *testing.T) {
 		if stderr.Len() != 0 {
 			t.Fatalf("stderr = %q, want empty", stderr.String())
 		}
+	}
+}
+
+// TestPeerDisconnectDirFlagShared checks that broker disconnect carries the
+// shared --dir flag help text.
+func TestPeerDisconnectDirFlagShared(t *testing.T) {
+	a, _, _ := newTermcmdApp(&termcmdStub{})
+	cmd := findCommand(t, a, "broker", "disconnect")
+	flag := cmd.Flags().Lookup("dir")
+	if flag == nil {
+		t.Fatal("broker disconnect has no --dir flag")
+	}
+	if flag.Usage != dirFlagHelp {
+		t.Errorf("--dir help = %q, want %q", flag.Usage, dirFlagHelp)
+	}
+}
+
+// TestPeerDisconnectPassesDirSelector checks that --dir opens the directory and
+// passes its selector to the runner, calling done afterwards.
+func TestPeerDisconnectPassesDirSelector(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "persist")
+	sentinel := termcmd.Selector(func(context.Context) (string, termcmd.Dialer, error) {
+		return dir, nil, nil
+	})
+	opened, doneCalls := 0, 0
+	var gotDir string
+	var gotStderr io.Writer
+	stub := &termcmdStub{}
+	stub.openDir = func(_ context.Context, d string, w io.Writer) (termcmd.Selector, func(), error) {
+		opened++
+		gotDir, gotStderr = d, w
+		return sentinel, func() { doneCalls++ }, nil
+	}
+	a, stdout, stderr := newTermcmdApp(stub)
+	if got := a.runClient(context.Background(), []string{"broker", "disconnect", "web", "--dir", dir}); got != exitOK {
+		t.Fatalf("run disconnect --dir = %d, want 0 (stderr %q)", got, stderr.String())
+	}
+	if opened != 1 || gotDir != dir || gotStderr != a.stderr {
+		t.Fatalf("openDir calls = %d, dir %q, stderr %T", opened, gotDir, gotStderr)
+	}
+	if doneCalls != 1 {
+		t.Errorf("done called %d times, want 1", doneCalls)
+	}
+	if len(stub.peerDisconnectSel) != 1 {
+		t.Fatalf("runPeerDisconnect calls = %d, want 1", len(stub.peerDisconnectSel))
+	}
+	path, _, err := stub.peerDisconnectSel[0](context.Background())
+	if err != nil || path != dir {
+		t.Errorf("passed selector path = %q, err %v, want %q", path, err, dir)
+	}
+	if stdout.Len() != 0 || stderr.Len() != 0 {
+		t.Errorf("stdout = %q, stderr = %q, want both empty", stdout.String(), stderr.String())
+	}
+}
+
+// seedDisconnectPeer writes a valid peers.json holding alias into P.
+func seedDisconnectPeer(t *testing.T, p, alias string) {
+	t.Helper()
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix := []byte{0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00}
+	fp := sha256.Sum256(append(prefix, pub...))
+	fpHex := hex.EncodeToString(fp[:])
+	doc := map[string]any{
+		"version": 1,
+		"peers": []any{map[string]any{
+			"fingerprint": fpHex,
+			"public_key":  base64.StdEncoding.EncodeToString(pub),
+			"role":        "dialer",
+			"paired_at":   "2026-01-01T00:00:00Z",
+			"addresses": map[string]any{
+				"pairing": "hostb.example:17443",
+			},
+		}},
+	}
+	data, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(p, "peers.json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	observed, err := json.Marshal(map[string]any{
+		"format": 1,
+		"peers": []any{map[string]any{
+			"fingerprint":    fpHex,
+			"alias":          alias,
+			"last_connected": "",
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(p, "state", "peers-observed.json"), observed, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestPeerDisconnectWithDir runs broker disconnect --dir against a real
+// persistence directory, then checks a held and an uninitialised directory.
+func TestPeerDisconnectWithDir(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "persist")
+	if _, err := broker.InitDir(p, "disconnect-host"); err != nil {
+		t.Fatalf("InitDir: %v", err)
+	}
+	seedDisconnectPeer(t, p, "hostB")
+	run := func(args ...string) (int, string, string) {
+		stdout, stderr := new(bytes.Buffer), new(bytes.Buffer)
+		a := &app{stdout: stdout, stderr: stderr, deps: realDeps("test")}
+		return a.runClient(context.Background(), args), stdout.String(), stderr.String()
+	}
+
+	code, stdout, stderr := run("broker", "disconnect", "hostB", "--dir", p)
+	if code != exitOK {
+		t.Fatalf("broker disconnect --dir exit = %d, stderr %q", code, stderr)
+	}
+	want := "Unpaired the Broker of persistence directory " + p + " from hostB.\n"
+	if stdout != want {
+		t.Errorf("stdout = %q, want %q", stdout, want)
+	}
+	if stderr != "" {
+		t.Errorf("stderr = %q, want empty", stderr)
+	}
+	data, err := os.ReadFile(filepath.Join(p, "peers.json"))
+	if err != nil {
+		t.Fatalf("read peers.json: %v", err)
+	}
+	var peersDoc struct {
+		Peers []json.RawMessage `json:"peers"`
+	}
+	if err := json.Unmarshal(data, &peersDoc); err != nil {
+		t.Fatalf("parse peers.json: %v", err)
+	}
+	if len(peersDoc.Peers) != 0 {
+		t.Errorf("peers.json holds %d peers after disconnect, want 0", len(peersDoc.Peers))
+	}
+	check, err := broker.OpenDir(p, io.Discard)
+	if err != nil {
+		t.Fatalf("the lock was not released after the command: %v", err)
+	}
+	check.Close()
+
+	held, err := broker.OpenDir(p, io.Discard)
+	if err != nil {
+		t.Fatalf("holding P: %v", err)
+	}
+	code, stdout, stderr = run("broker", "disconnect", "hostB", "--dir", p)
+	held.Close()
+	if code != exitFailure {
+		t.Fatalf("disconnect on a held P exit = %d, want %d (stderr %q)", code, exitFailure, stderr)
+	}
+	if stdout != "" {
+		t.Errorf("disconnect on a held P wrote %q to stdout, want empty", stdout)
+	}
+	if !strings.Contains(stderr, "is in use by a peers command given --dir") || !strings.Contains(stderr, p) {
+		t.Errorf("disconnect on a held P stderr = %q, want the holder text naming P", stderr)
+	}
+
+	uninit := t.TempDir()
+	if err := os.Chmod(uninit, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr = run("broker", "disconnect", "hostB", "--dir", uninit)
+	if code != exitFailure {
+		t.Fatalf("disconnect on an uninitialised directory exit = %d, want %d (stderr %q)", code, exitFailure, stderr)
+	}
+	if stdout != "" {
+		t.Errorf("disconnect on an uninitialised directory wrote %q to stdout, want empty", stdout)
+	}
+	if want := "peers-broker init --dir " + uninit; !strings.Contains(stderr, want) {
+		t.Errorf("disconnect on an uninitialised directory stderr = %q, want %q", stderr, want)
+	}
+	if entries, err := os.ReadDir(uninit); err != nil || len(entries) != 0 {
+		t.Errorf("the uninitialised directory changed: %v, %v", entries, err)
 	}
 }

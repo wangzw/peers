@@ -102,6 +102,8 @@ type deps struct {
 	// the path PEERS_TEST_DIR_HOLD names exists.
 	openDir func(ctx context.Context, dir string, stderr io.Writer) (sel termcmd.Selector, done func(), err error)
 
+	initDir func(dir, alias string) (fingerprint string, err error)
+
 	runConfigGet func(ctx context.Context, sel termcmd.Selector, key string, stdout io.Writer, asJSON bool) error
 	runConfigSet func(ctx context.Context, sel termcmd.Selector, key, value string, stdout io.Writer) error
 

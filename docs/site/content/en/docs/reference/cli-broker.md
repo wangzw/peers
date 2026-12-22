@@ -29,6 +29,7 @@ Broker:
 
 Configuration:
   config      Read and change the Broker configuration
+  init        Initialise a persistence directory for an embedded Broker
 
 Flags:
   -h, --help      help for peers-broker
@@ -43,7 +44,7 @@ Prints `peers <version>` and exits. A binary built without the version linker fl
 
 ## Broker administration commands
 
-The `config`, `status`, `audit`, `online` and `offline` commands talk to a running Broker, without starting one; `run` starts one. They choose the Broker by the operating system account that runs them, with no command-line option to select a level: this account's running user Broker first, then the system Broker this account may use. An account that runs its own user Broker and wants to manage the system Broker must run the command with `sudo`. [Run a system Broker]({{< relref "/docs/guides/system-broker" >}}) explains the choice and the settings.
+The `config`, `status`, `audit`, `online` and `offline` commands talk to a running Broker, without starting one; `run` starts one. They choose the Broker by the operating system account that runs them, with no command-line option to select a level: this account's running user Broker first, then the system Broker this account may use. An account that runs its own user Broker and wants to manage the system Broker must run the command with `sudo`. [Run a system Broker]({{< relref "/docs/guides/system-broker" >}}) explains the choice and the settings. `init` neither needs nor starts a running Broker; it initialises a persistence directory. `config list`, `config get` and `config set` also accept `--dir <dir>`, which acts on the persistence directory as [Command line]({{< relref "/docs/reference/cli" >}}#broker-administration-commands) describes, and with `--dir` the `config set` change line names `Broker of persistence directory <dir>` in place of the `<level>-level Broker`.
 
 An account that may not connect to the system Broker's socket gets `cannot reach the system Broker at <path>: permission denied` on standard error and exits with code 1; the message never says whether the Broker runs.
 
@@ -55,6 +56,24 @@ The Broker decides the permission of each command from the account that runs it,
 
 These commands follow the output conventions of `peers-broker status`: an empty value is written `-`.
 
+## peers-broker init
+
+```
+peers-broker init --dir <dir> --alias <alias> [--json]
+```
+
+Initialises persistence directory `<dir>` for an embedded Broker without starting or reaching a Broker: it creates `<dir>` with mode `0700` when it is missing and its parent exists, generates the Broker identity, writes `broker.alias` to `config.yaml`, and creates `state/`.
+
+It prints two lines: `Initialised persistence directory <dir>: fingerprint <fingerprint>, alias <alias>.` and `Add relay entries with peers relay add <name> --dir <dir>, print its card with peers broker card --dir <dir>, and commit the directory except state/.`
+
+A directory that already holds an identity is refused, naming the fingerprint it holds, and every file in it is unchanged. A refused initialisation writes nothing to standard output.
+
+- `--dir <dir>` is the persistence directory to initialise, an absolute path; it is required.
+- `--alias <alias>` is the alias the Broker reports, 1 to 24 characters from letters, digits, `.`, `-` and `_`; it is required, because a CI runner's hostname changes per run.
+- `--json` prints one JSON document instead of the two lines, with `format` (`1`), `dir` (the absolute directory), `fingerprint` and `alias`.
+
+A usage error, including a missing `--alias`, a missing `--dir` or a relative `--dir`, exits with code 2 and creates nothing; a refused initialisation or any other failure exits with code 1.
+
 ## peers-broker config list
 
 ```
@@ -65,6 +84,7 @@ Prints every configuration item of a running Broker, sorted by `key`. Each item 
 
 `pairing.static_key` is printed as `set` or `unset`, never by value. A duration is printed in Go's form, for example `10m0s`; `get_config` trims it to `10m`.
 
+- `--dir <dir>` acts on the persistence directory `<dir>`, an absolute path, instead of a running Broker: it lists that directory's configuration through `OpenDir` under the directory's lock, with the embedded Broker's fixed keys and relay key refusals. The directory must be initialised, and no configuration-file permission is checked.
 - `--json` prints the result as one JSON document instead of the lines: `{"format":1,"entries":[...]}`, `format` first and `entries` sorted by `key`. Each entry has a `key`, a `type` (`string`, `bool`, `int`, `duration`, `string_list` or `secret`) and, except for a secret, a `value`; a secret has `set` (true or false) and no `value`, and no secret value is ever printed. A duration is in Go's form (`10m0s`) and an empty string list is `[]`. For example:
 
 ```json
@@ -94,6 +114,7 @@ Prints the named configuration item as its `<key> = <value>` line and, when the 
 
 `pairing.static_key` is printed as `set` or `unset`, never by value. A duration is printed in Go's form (`10m0s`), as in `peers-broker config list`, unlike `get_config` (`10m`). An unknown key fails. The shell completion offers the configuration keys.
 
+- `--dir <dir>` reads the persistence directory `<dir>`, an absolute path, through `OpenDir` under its lock instead of a running Broker, with the embedded Broker's fixed keys and relay key refusals; no configuration-file permission is checked.
 - `--json` prints the same document as `peers-broker config list`, with one entry. It has `format` first and `entries` with the entry's `key` and `type`, and either `value`, or `set` for a secret. For example:
 
 ```json
@@ -117,9 +138,10 @@ Requires read permission on the Broker's configuration file; on a user Broker th
 peers-broker config set <key> <value> [flags]
 ```
 
-Changes one configuration item and prints the change as `Changed <key> on the <level>-level Broker: <old> -> <new>`.
+Changes one configuration item and prints the change as `Changed <key> on the <level>-level Broker: <old> -> <new>`. With `--dir <dir>` the change line names `Broker of persistence directory <dir>` in place of the `<level>-level Broker`.
 
 - `key` and `value` are both required. The shell completion offers the configuration keys.
+- `--dir <dir>` changes the persistence directory `<dir>`, an absolute path, instead of a running Broker: it writes `P/config.yaml` through `OpenDir` under the directory's lock, with the embedded Broker's fixed keys and relay key refusals, and appends the `config_set` audit record to `<dir>/state/audit.log` with the account running the command. No configuration-file permission is checked.
 - `pairing.static_key` cannot be changed here; it is set in the configuration file only.
 - No key of a relay entry, `relays.<name>.<field>`, can be changed here. The command fails, naming `peers relay change`, `peers relay remove` or `peers relay add` and `relays.yaml`; relay entries change only with `peers relay` or in `relays.yaml`.
 

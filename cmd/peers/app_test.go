@@ -173,7 +173,7 @@ func TestProgramTrees(t *testing.T) {
 		{
 			prog:     "peers-broker",
 			build:    newBrokerRoot,
-			commands: []string{"run", "install", "remove", "start", "stop", "restart", "status", "online", "offline", "audit", "config"},
+			commands: []string{"run", "install", "remove", "start", "stop", "restart", "status", "online", "offline", "audit", "config", "init"},
 			groups:   []string{"Service:", "Broker:", "Configuration:"},
 		},
 		{

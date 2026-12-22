@@ -28,12 +28,13 @@ func (a *app) newConfigCommand() *cobra.Command {
 
 func (a *app) newConfigListCommand() *cobra.Command {
 	var asJSON bool
+	var dir string
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List every configuration item",
 		Args:  noPositionalArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			sel, done, err := a.selector(cmd.Context(), "")
+			sel, done, err := a.selector(cmd.Context(), dir)
 			if err != nil {
 				return err
 			}
@@ -42,18 +43,20 @@ func (a *app) newConfigListCommand() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, jsonFlagHelp)
+	addDirFlag(cmd, &dir)
 	return cmd
 }
 
 func (a *app) newConfigGetCommand() *cobra.Command {
 	var asJSON bool
+	var dir string
 	cmd := &cobra.Command{
 		Use:               "get <key>",
 		Short:             "Show one configuration item",
 		Args:              cobra.ExactArgs(1),
 		ValidArgsFunction: completeConfigKey,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			sel, done, err := a.selector(cmd.Context(), "")
+			sel, done, err := a.selector(cmd.Context(), dir)
 			if err != nil {
 				return err
 			}
@@ -62,17 +65,19 @@ func (a *app) newConfigGetCommand() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, jsonFlagHelp)
+	addDirFlag(cmd, &dir)
 	return cmd
 }
 
 func (a *app) newConfigSetCommand() *cobra.Command {
-	return &cobra.Command{
+	var dir string
+	cmd := &cobra.Command{
 		Use:               "set <key> <value>",
 		Short:             "Change one configuration item",
 		Args:              cobra.ExactArgs(2),
 		ValidArgsFunction: completeConfigSetKey,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			sel, done, err := a.selector(cmd.Context(), "")
+			sel, done, err := a.selector(cmd.Context(), dir)
 			if err != nil {
 				return err
 			}
@@ -80,6 +85,8 @@ func (a *app) newConfigSetCommand() *cobra.Command {
 			return a.deps.runConfigSet(cmd.Context(), sel, args[0], args[1], a.stdout)
 		},
 	}
+	addDirFlag(cmd, &dir)
+	return cmd
 }
 
 func completeConfigKey(_ *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {

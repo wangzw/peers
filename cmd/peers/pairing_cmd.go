@@ -142,6 +142,7 @@ func (a *app) newBrokerConnectCommand() *cobra.Command {
 }
 
 func (a *app) newBrokerDisconnectCommand() *cobra.Command {
+	var dir string
 	cmd := &cobra.Command{
 		Use:   "disconnect <broker>",
 		Short: "Unpair from a Broker by alias or fingerprint prefix",
@@ -157,7 +158,7 @@ func (a *app) newBrokerDisconnectCommand() *cobra.Command {
 			return names, cobra.ShellCompDirectiveNoFileComp
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			sel, done, err := a.selector(cmd.Context(), "")
+			sel, done, err := a.selector(cmd.Context(), dir)
 			if err != nil {
 				return err
 			}
@@ -165,6 +166,7 @@ func (a *app) newBrokerDisconnectCommand() *cobra.Command {
 			return a.deps.runPeerDisconnect(cmd.Context(), sel, args[0], a.stdout)
 		},
 	}
+	addDirFlag(cmd, &dir)
 	return cmd
 }
 
