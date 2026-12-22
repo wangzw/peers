@@ -226,7 +226,7 @@ func TestAcceptorListsAndLastConnectedSurviveReopen(t *testing.T) {
 	p := &Pairing{peers: table, settings: &peerTestSettings{stateDir: stateDir}}
 	rPeer := relay("r-peer.example:17444", testRelayID)
 	rCard := relay("r-card.example:17444", testRelayID)
-	p.ObserveAcceptorAddresses(fp, []config.AdvertisedAddr{direct("peer.example:17443"), rPeer})
+	p.ObservePeerAddresses(fp, []config.AdvertisedAddr{direct("peer.example:17443"), rPeer})
 	p.UpdateCardAddresses(fp, []config.AdvertisedAddr{direct("card.example:17443"), rCard})
 	p.ObserveConnected(fp, "192.0.2.9:17443")
 

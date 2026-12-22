@@ -23,9 +23,9 @@ const kindHello uint32 = 1
 type Observations struct {
 	// Aliases holds the aliases link learned from the peer, in call order.
 	Aliases []string
-	// AcceptorAddresses holds each advertised address list link learned, in
-	// call order.
-	AcceptorAddresses [][]config.AdvertisedAddr
+	// PeerAddresses holds each advertised address list link learned, in call
+	// order.
+	PeerAddresses [][]config.AdvertisedAddr
 	// Connected holds the addresses link used to reach the peer, in call order.
 	Connected []string
 }
@@ -144,10 +144,10 @@ func cloneObservations(obs *Observations) Observations {
 		Aliases:   append([]string(nil), obs.Aliases...),
 		Connected: append([]string(nil), obs.Connected...),
 	}
-	if obs.AcceptorAddresses != nil {
-		out.AcceptorAddresses = make([][]config.AdvertisedAddr, len(obs.AcceptorAddresses))
-		for i, addrs := range obs.AcceptorAddresses {
-			out.AcceptorAddresses[i] = append([]config.AdvertisedAddr(nil), addrs...)
+	if obs.PeerAddresses != nil {
+		out.PeerAddresses = make([][]config.AdvertisedAddr, len(obs.PeerAddresses))
+		for i, addrs := range obs.PeerAddresses {
+			out.PeerAddresses[i] = append([]config.AdvertisedAddr(nil), addrs...)
 		}
 	}
 	return out
@@ -274,7 +274,7 @@ func sortFingerprints(fps []pairing.Fingerprint) {
 }
 
 // Candidates returns the dial addresses for a dialer peer: the direct
-// addresses from the most recent ObserveAcceptorAddresses call first, then the
+// addresses from the most recent ObservePeerAddresses call first, then the
 // static candidates, then the relay addresses from that call that parse as
 // relay addresses, de-duplicated and order-preserving. Other address kinds are
 // skipped. Non-dialer peers have no candidates. The second result is the last
@@ -295,8 +295,8 @@ func (p *FakePeers) Candidates(fp pairing.Fingerprint) (addresses []string, last
 		}
 	}
 	obs := p.observed[fp]
-	if obs != nil && len(obs.AcceptorAddresses) > 0 {
-		for _, addr := range obs.AcceptorAddresses[len(obs.AcceptorAddresses)-1] {
+	if obs != nil && len(obs.PeerAddresses) > 0 {
+		for _, addr := range obs.PeerAddresses[len(obs.PeerAddresses)-1] {
 			if addr.Kind == config.AdvertisedKindDirect && addr.Addr != "" {
 				add(addr.Addr)
 			}
@@ -305,8 +305,8 @@ func (p *FakePeers) Candidates(fp pairing.Fingerprint) (addresses []string, last
 	for _, addr := range peer.candidates {
 		add(addr)
 	}
-	if obs != nil && len(obs.AcceptorAddresses) > 0 {
-		for _, addr := range obs.AcceptorAddresses[len(obs.AcceptorAddresses)-1] {
+	if obs != nil && len(obs.PeerAddresses) > 0 {
+		for _, addr := range obs.PeerAddresses[len(obs.PeerAddresses)-1] {
 			if addr.Kind != config.AdvertisedKindRelay {
 				continue
 			}
@@ -331,13 +331,13 @@ func (p *FakePeers) ObserveAlias(fp pairing.Fingerprint, alias string) {
 	p.notifyLocked()
 }
 
-// ObserveAcceptorAddresses records the advertised addresses link learned from
-// fp. Unknown kinds and empty addresses are kept as given.
-func (p *FakePeers) ObserveAcceptorAddresses(fp pairing.Fingerprint, addresses []config.AdvertisedAddr) {
+// ObservePeerAddresses records the advertised addresses link learned from fp.
+// Unknown kinds and empty addresses are kept as given.
+func (p *FakePeers) ObservePeerAddresses(fp pairing.Fingerprint, addresses []config.AdvertisedAddr) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	obs := p.observationsLocked(fp)
-	obs.AcceptorAddresses = append(obs.AcceptorAddresses, append([]config.AdvertisedAddr(nil), addresses...))
+	obs.PeerAddresses = append(obs.PeerAddresses, append([]config.AdvertisedAddr(nil), addresses...))
 	p.notifyLocked()
 }
 

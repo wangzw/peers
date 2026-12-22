@@ -395,7 +395,7 @@ func TestEarlierPeersFileFixture(t *testing.T) {
 	}
 
 	p.ObserveAlias(dialerFP, "hostD")
-	p.ObserveAcceptorAddresses(dialerFP, []config.AdvertisedAddr{direct("198.51.100.7:17443")})
+	p.ObservePeerAddresses(dialerFP, []config.AdvertisedAddr{direct("198.51.100.7:17443")})
 	p.ObserveConnected(dialerFP, "198.51.100.7:17443")
 	if afterObs, err := os.ReadFile(path); err != nil || !bytes.Equal(afterObs, fixture) {
 		t.Fatalf("peers.json after observations differs from the fixture: err=%v", err)

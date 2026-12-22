@@ -1547,7 +1547,7 @@ func TestPeerInfoFallbackRecordedHiddenByObservedCard(t *testing.T) {
 	}
 
 	const peerAddr = "203.0.113.20:17443"
-	p.ObserveAcceptorAddresses(fp, []config.AdvertisedAddr{{Kind: config.AdvertisedKindDirect, Addr: peerAddr}})
+	p.ObservePeerAddresses(fp, []config.AdvertisedAddr{{Kind: config.AdvertisedKindDirect, Addr: peerAddr}})
 	peer, ok = p.Peer(fp)
 	if !ok {
 		t.Fatal("the peer is missing after the observation")

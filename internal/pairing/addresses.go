@@ -210,14 +210,15 @@ func mergeCandidates(e *peerEntry) ([]string, string) {
 	return addrs, last
 }
 
-// ObserveAcceptorAddresses adopts the list as the observed peer list of a peer,
-// whichever this side's role, or refuses it whole when it holds more than a cap:
+// ObservePeerAddresses adopts the list as the observed peer list of a peer,
+// whichever this side's role, with the list the peer last told in Hello or
+// PeerInfo, or refuses it whole when it holds more than a cap:
 // the previous list stays, the peer's refusal mark is set and an
 // address_list_refused event is written. Calls for unknown peers are ignored; a
 // persistence failure keeps the new value in memory and is logged.
-func (p *Pairing) ObserveAcceptorAddresses(fp Fingerprint, addresses []config.AdvertisedAddr) {
+func (p *Pairing) ObservePeerAddresses(fp Fingerprint, addresses []config.AdvertisedAddr) {
 	if p == nil || p.peers == nil {
-		slog.Error("pairing: ObserveAcceptorAddresses on an unopened instance", "fingerprint", fingerprintHex(fp))
+		slog.Error("pairing: ObservePeerAddresses on an unopened instance", "fingerprint", fingerprintHex(fp))
 		return
 	}
 	obsErr := p.prepareObservedWrite()

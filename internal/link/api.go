@@ -6,7 +6,6 @@ import (
 
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/link/linkpb"
-	"github.com/wangzw/peers/internal/pairing"
 )
 
 const reservedKindLimit FrameKind = 200
@@ -191,37 +190,25 @@ func replyFromFrame(f *linkpb.Frame) (Frame, bool, error) {
 }
 
 // AnnounceAlias sends the current alias in a PeerInfo on every established
-// link. A dialer side reports no addresses.
+// link.
 func (l *Link) AnnounceAlias() {
-	alias := l.settings.Alias()
-	addrs := l.settings.Advertised()
-	l.announcePeerInfo(alias, addrs, true)
+	l.announcePeerInfo(l.settings.Alias(), l.settings.Advertised())
 }
 
 // AnnounceAddresses sends the current advertised address list in a PeerInfo on
-// every established link on which this side is the acceptor; a dialer side
-// never reports its addresses.
+// every established link.
 func (l *Link) AnnounceAddresses() {
-	alias := l.settings.Alias()
-	addrs := l.settings.Advertised()
-	l.announcePeerInfo(alias, addrs, false)
+	l.announcePeerInfo(l.settings.Alias(), l.settings.Advertised())
 }
 
-func (l *Link) announcePeerInfo(alias string, addrs []config.AdvertisedAddr, withDialer bool) {
+func (l *Link) announcePeerInfo(alias string, addrs []config.AdvertisedAddr) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for fp, rec := range l.records {
 		if rec.conn == nil || rec.phase != PhaseEstablished {
 			continue
 		}
-		if rec.role != pairing.RoleAcceptor && !withDialer {
-			continue
-		}
-		list := addrs
-		if rec.role != pairing.RoleAcceptor {
-			list = nil
-		}
-		if err := rec.conn.enqueue(encodePeerInfo(alias, list)); err != nil {
+		if err := rec.conn.enqueue(encodePeerInfo(alias, addrs)); err != nil {
 			l.logger.Debug("link: dropping a PeerInfo announcement",
 				"peer", fp.String(), "err", err)
 		}

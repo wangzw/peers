@@ -516,7 +516,7 @@ func TestREQBrokerPairing015_StrangerRejected(t *testing.T) {
 		t.Fatalf("acceptor peer table role for the stranger = %v, want unknown", role)
 	}
 	obs := acceptor.Peers.Observed(fpC)
-	if len(obs.Aliases) != 0 || len(obs.AcceptorAddresses) != 0 || len(obs.Connected) != 0 {
+	if len(obs.Aliases) != 0 || len(obs.PeerAddresses) != 0 || len(obs.Connected) != 0 {
 		t.Fatalf("acceptor recorded an unknown peer: %+v", obs)
 	}
 }
@@ -538,7 +538,7 @@ func TestREQBrokerPairing034_DialerUsesUpdatedAcceptorList(t *testing.T) {
 	fpAcceptor := acceptor.Peers.Fingerprint()
 	fpDialer := dialer.Peers.Fingerprint()
 	dialer.Peers.Wait(t, func() bool {
-		return len(dialer.Peers.Observed(fpAcceptor).AcceptorAddresses) >= 1
+		return len(dialer.Peers.Observed(fpAcceptor).PeerAddresses) >= 1
 	})
 
 	acceptor.Settings.SetAdvertised([]config.AdvertisedAddr{
@@ -547,7 +547,7 @@ func TestREQBrokerPairing034_DialerUsesUpdatedAcceptorList(t *testing.T) {
 	})
 	acceptor.AnnounceAddresses()
 	dialer.Peers.Wait(t, func() bool {
-		for _, list := range dialer.Peers.Observed(fpAcceptor).AcceptorAddresses {
+		for _, list := range dialer.Peers.Observed(fpAcceptor).PeerAddresses {
 			for _, addr := range list {
 				if addr.Kind == config.AdvertisedKindDirect && addr.Addr == directAddr {
 					return true
@@ -572,34 +572,39 @@ func TestREQBrokerPairing034_DialerUsesUpdatedAcceptorList(t *testing.T) {
 	}
 }
 
-// TestREQBrokerConfig030_031_ListCarriedOnlyByAcceptor checks that the acceptor
-// carries its address list in order and that a dialer never reports one.
-func TestREQBrokerConfig030_031_ListCarriedOnlyByAcceptor(t *testing.T) {
+// TestREQBrokerConfig030_031_BothRolesCarryList checks that each side carries
+// its advertised address list and the other observes it in order.
+func TestREQBrokerConfig030_031_BothRolesCarryList(t *testing.T) {
 	acceptor := newNode(t, "a")
 	dialer := newNode(t, "b")
 
-	want := []config.AdvertisedAddr{
+	wantAcceptor := []config.AdvertisedAddr{
 		{Kind: config.AdvertisedKindDirect, Addr: "198.51.100.10:17443"},
 		{Kind: config.AdvertisedKindDirect, Addr: "198.51.100.11:17443"},
 	}
-	acceptor.Settings.SetAdvertised(want)
-	dialer.Settings.SetAdvertised([]config.AdvertisedAddr{
+	wantDialer := []config.AdvertisedAddr{
 		{Kind: config.AdvertisedKindDirect, Addr: "203.0.113.20:17443"},
-	})
+	}
+	acceptor.Settings.SetAdvertised(wantAcceptor)
+	dialer.Settings.SetAdvertised(wantDialer)
 
 	connect(t, dialer, acceptor)
 
 	fpAcceptor := acceptor.Peers.Fingerprint()
 	fpDialer := dialer.Peers.Fingerprint()
 	dialer.Peers.Wait(t, func() bool {
-		return len(dialer.Peers.Observed(fpAcceptor).AcceptorAddresses) >= 1
+		return len(dialer.Peers.Observed(fpAcceptor).PeerAddresses) >= 1
 	})
-	lists := dialer.Peers.Observed(fpAcceptor).AcceptorAddresses
-	if got := lists[len(lists)-1]; !sameAddrs(got, want) {
-		t.Fatalf("dialer observed addresses %v, want %v in order", got, want)
+	lists := dialer.Peers.Observed(fpAcceptor).PeerAddresses
+	if got := lists[len(lists)-1]; !sameAddrs(got, wantAcceptor) {
+		t.Fatalf("dialer observed addresses %v, want %v in order", got, wantAcceptor)
 	}
-	if obs := acceptor.Peers.Observed(fpDialer); len(obs.AcceptorAddresses) != 0 {
-		t.Fatalf("acceptor recorded an address list from the dialer: %v", obs.AcceptorAddresses)
+	acceptor.Peers.Wait(t, func() bool {
+		return len(acceptor.Peers.Observed(fpDialer).PeerAddresses) >= 1
+	})
+	gotDialer := acceptor.Peers.Observed(fpDialer).PeerAddresses
+	if got := gotDialer[len(gotDialer)-1]; !sameAddrs(got, wantDialer) {
+		t.Fatalf("acceptor observed addresses %v, want %v in order", got, wantDialer)
 	}
 }
 

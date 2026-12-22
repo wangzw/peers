@@ -318,10 +318,10 @@ func TestCandidatesForAcceptorMergeEverySource(t *testing.T) {
 	}
 }
 
-// TestREQBrokerPairing034_ObserveAcceptorAddressesReplacesSource checks that
+// TestREQBrokerPairing034_ObservePeerAddressesReplacesSource checks that
 // observing the acceptor addresses replaces only that source, leaving the card
 // source.
-func TestREQBrokerPairing034_ObserveAcceptorAddressesReplacesSource(t *testing.T) {
+func TestREQBrokerPairing034_ObservePeerAddressesReplacesSource(t *testing.T) {
 	t.Parallel()
 	table, _, _ := newPeerTestTable(t)
 	fp, pub := peerTestKey(t)
@@ -331,7 +331,7 @@ func TestREQBrokerPairing034_ObserveAcceptorAddressesReplacesSource(t *testing.T
 	mustPut(t, table, entry)
 
 	p := &Pairing{peers: table}
-	p.ObserveAcceptorAddresses(fp, []config.AdvertisedAddr{direct("new:3")})
+	p.ObservePeerAddresses(fp, []config.AdvertisedAddr{direct("new:3")})
 	got, _ := table.get(fp)
 	if len(got.obs.peer) != 1 || got.obs.peer[0].Addr != "new:3" {
 		t.Fatalf("acceptor source = %v, want [new:3]", got.obs.peer)
@@ -353,8 +353,8 @@ func TestREQBrokerPairing034_CandidatesUseUpdatedSource(t *testing.T) {
 	fp, pub := peerTestKey(t)
 	mustPut(t, table, peerTestEntry(fp, pub, "hostA", RoleDialer))
 	p := &Pairing{peers: table}
-	p.ObserveAcceptorAddresses(fp, []config.AdvertisedAddr{direct("one:1")})
-	p.ObserveAcceptorAddresses(fp, []config.AdvertisedAddr{direct("two:2")})
+	p.ObservePeerAddresses(fp, []config.AdvertisedAddr{direct("one:1")})
+	p.ObservePeerAddresses(fp, []config.AdvertisedAddr{direct("two:2")})
 	addrs, _ := p.Candidates(fp)
 	if len(addrs) != 1 || addrs[0] != "two:2" {
 		t.Fatalf("Candidates = %v, want only the latest source", addrs)
@@ -435,7 +435,7 @@ func TestAddressUpdatePersistenceFailureKeepsNewValue(t *testing.T) {
 
 	ops.set(true, false, false)
 	p := &Pairing{peers: table}
-	p.ObserveAcceptorAddresses(fp, []config.AdvertisedAddr{direct("new:2")})
+	p.ObservePeerAddresses(fp, []config.AdvertisedAddr{direct("new:2")})
 	got, _ := table.get(fp)
 	if len(got.obs.peer) != 1 || got.obs.peer[0].Addr != "new:2" {
 		t.Fatalf("observed page list after failed write = %v, want [new:2]", got.obs.peer)
@@ -466,7 +466,7 @@ func TestUpdateOnUnknownPeerIsIgnored(t *testing.T) {
 	table, _, _ := newPeerTestTable(t)
 	fp, _ := peerTestKey(t)
 	p := &Pairing{peers: table}
-	p.ObserveAcceptorAddresses(fp, []config.AdvertisedAddr{direct("a:1")})
+	p.ObservePeerAddresses(fp, []config.AdvertisedAddr{direct("a:1")})
 	p.UpdateCardAddresses(fp, []config.AdvertisedAddr{direct("b:2")})
 	p.ObserveConnected(fp, "c:3")
 	if _, ok := table.get(fp); ok {
@@ -756,10 +756,10 @@ func TestPairChallengeOverLimitNoMarkWhenPairingFails(t *testing.T) {
 	}
 }
 
-// TestObserveAcceptorAddressesOverLimitKeepsPrevious checks that an over-limit
+// TestObservePeerAddressesOverLimitKeepsPrevious checks that an over-limit
 // list leaves the adopted list in place, sets the mark, writes one event per call
 // and does not touch peers.json.
-func TestObserveAcceptorAddressesOverLimitKeepsPrevious(t *testing.T) {
+func TestObservePeerAddressesOverLimitKeepsPrevious(t *testing.T) {
 	table, path, _ := newPeerTestTable(t)
 	fp, pub := peerTestKey(t)
 	entry := peerTestEntry(fp, pub, "hostA", RoleDialer)
@@ -772,8 +772,8 @@ func TestObserveAcceptorAddressesOverLimitKeepsPrevious(t *testing.T) {
 
 	s := &peerTestSettings{alias: "hostA"}
 	p := &Pairing{peers: table, settings: s}
-	p.ObserveAcceptorAddresses(fp, directItems(9, "bad"))
-	p.ObserveAcceptorAddresses(fp, directItems(9, "worse"))
+	p.ObservePeerAddresses(fp, directItems(9, "bad"))
+	p.ObservePeerAddresses(fp, directItems(9, "worse"))
 
 	got, _ := table.get(fp)
 	want := directItems(2, "keep")
@@ -826,11 +826,11 @@ func TestRefusalMarkClearing(t *testing.T) {
 		mustPut(t, table, entry)
 		p := &Pairing{peers: table, settings: &peerTestSettings{}}
 
-		p.ObserveAcceptorAddresses(fp, directItems(9, "bad"))
+		p.ObservePeerAddresses(fp, directItems(9, "bad"))
 		if !refusedOf(t, table, fp) {
 			t.Fatal("the mark was not set")
 		}
-		p.ObserveAcceptorAddresses(fp, directItems(3, "new"))
+		p.ObservePeerAddresses(fp, directItems(3, "new"))
 		got, _ := table.get(fp)
 		if got.refused {
 			t.Fatal("an adopted list did not clear the mark")
@@ -848,8 +848,8 @@ func TestRefusalMarkClearing(t *testing.T) {
 		mustPut(t, table, entry)
 		p := &Pairing{peers: table, settings: &peerTestSettings{}}
 
-		p.ObserveAcceptorAddresses(fp, directItems(9, "bad"))
-		p.ObserveAcceptorAddresses(fp, directItems(2, "keep"))
+		p.ObservePeerAddresses(fp, directItems(9, "bad"))
+		p.ObservePeerAddresses(fp, directItems(2, "keep"))
 		got, _ := table.get(fp)
 		if got.refused {
 			t.Fatal("an adopted list equal to the stored one did not clear the mark")
@@ -867,7 +867,7 @@ func TestRefusalMarkClearing(t *testing.T) {
 		mustPut(t, table, entry)
 		p := &Pairing{peers: table, settings: &peerTestSettings{}}
 
-		p.ObserveAcceptorAddresses(fp, directItems(9, "bad"))
+		p.ObservePeerAddresses(fp, directItems(9, "bad"))
 		mustPut(t, table, peerTestEntry(fp, pub, "hostA", RoleDialer))
 		if refusedOf(t, table, fp) {
 			t.Fatal("pairing again did not clear the mark")
@@ -883,7 +883,7 @@ func TestRefusalMarkClearing(t *testing.T) {
 		mustPut(t, table, peerTestEntry(fp, pub, "hostA", RoleDialer))
 		p := &Pairing{peers: table, settings: &peerTestSettings{}}
 
-		p.ObserveAcceptorAddresses(fp, directItems(9, "bad"))
+		p.ObservePeerAddresses(fp, directItems(9, "bad"))
 		if err := p.Unpair(fp); err != nil {
 			t.Fatalf("Unpair: %v", err)
 		}
@@ -898,7 +898,7 @@ func TestRefusalMarkClearing(t *testing.T) {
 		mustPut(t, table, peerTestEntry(fp, pub, "hostA", RoleDialer))
 		p := &Pairing{peers: table, settings: &peerTestSettings{}}
 
-		p.ObserveAcceptorAddresses(fp, directItems(9, "bad"))
+		p.ObservePeerAddresses(fp, directItems(9, "bad"))
 		// A later content change persists the entry while the mark is set.
 		p.UpdateCardAddresses(fp, []config.AdvertisedAddr{direct("card:1")})
 		if !refusedOf(t, table, fp) {
@@ -940,7 +940,7 @@ func TestAdoptingListsAtTheDirectCap(t *testing.T) {
 			s := &peerTestSettings{}
 			p := &Pairing{peers: table, settings: s}
 
-			p.ObserveAcceptorAddresses(fp, tc.list)
+			p.ObservePeerAddresses(fp, tc.list)
 			got, _ := table.get(fp)
 			if got.refused {
 				t.Fatal("a list within the cap was refused")
@@ -962,7 +962,7 @@ func TestAdoptingListsAtTheDirectCap(t *testing.T) {
 		p := &Pairing{peers: table, settings: s}
 
 		list := append(directItems(8, "d"), direct("not-a-host"))
-		p.ObserveAcceptorAddresses(fp, list)
+		p.ObservePeerAddresses(fp, list)
 		got, _ := table.get(fp)
 		if !got.refused {
 			t.Fatal("nine direct items were not refused")
@@ -983,7 +983,7 @@ func TestAdoptingListsAtTheDirectCap(t *testing.T) {
 		p := &Pairing{peers: table, settings: s}
 
 		list := append(directItems(9, "d"), relayItems(4, "relay.example")...)
-		p.ObserveAcceptorAddresses(fp, list)
+		p.ObservePeerAddresses(fp, list)
 		got, _ := table.get(fp)
 		if !got.refused {
 			t.Fatal("a list over the direct cap was not refused")
@@ -1044,7 +1044,7 @@ func TestOverLimitListIgnoredForUnknownPeer(t *testing.T) {
 	s := &peerTestSettings{}
 	p := &Pairing{peers: table, settings: s}
 
-	p.ObserveAcceptorAddresses(unknownFP, directItems(9, "x"))
+	p.ObservePeerAddresses(unknownFP, directItems(9, "x"))
 	p.UpdateCardAddresses(unknownFP, directItems(9, "x"))
 	p.ObserveConnected(unknownFP, "192.0.2.1:1")
 
@@ -1083,7 +1083,7 @@ func TestAcceptorOverLimitListRefusedWhole(t *testing.T) {
 			s := &peerTestSettings{alias: "hostA"}
 			p := &Pairing{peers: table, settings: s}
 			p.UpdateCardAddresses(fp, []config.AdvertisedAddr{direct("card:1")})
-			p.ObserveAcceptorAddresses(fp, tc.list)
+			p.ObservePeerAddresses(fp, tc.list)
 
 			got, _ := table.get(fp)
 			if want := directItems(2, "keep"); !slices.Equal(got.obs.peer, want) {
@@ -1115,7 +1115,7 @@ func TestAcceptorOverLimitListRefusedWhole(t *testing.T) {
 				t.Fatal("a refused list rewrote peers.json")
 			}
 
-			p.ObserveAcceptorAddresses(fp, []config.AdvertisedAddr{direct("new:9")})
+			p.ObservePeerAddresses(fp, []config.AdvertisedAddr{direct("new:9")})
 			got, _ = table.get(fp)
 			if got.refused {
 				t.Fatal("an adopted list did not clear the refusal mark")
@@ -1154,7 +1154,7 @@ func TestRefusedListAuditOutsidePeerTableLock(t *testing.T) {
 	probe := &lockProbeSettings{settings: inner, table: table}
 	p := &Pairing{peers: table, settings: probe}
 
-	p.ObserveAcceptorAddresses(fp, directItems(9, "bad"))
+	p.ObservePeerAddresses(fp, directItems(9, "bad"))
 
 	if probe.locked {
 		t.Fatal("the audit event was written while the peer table lock was held")
@@ -1272,7 +1272,7 @@ func TestObserveAcceptorRelayItems(t *testing.T) {
 			p := &Pairing{peers: table, settings: s}
 
 			for i := 0; i < tc.calls; i++ {
-				p.ObserveAcceptorAddresses(fp, tc.list)
+				p.ObservePeerAddresses(fp, tc.list)
 			}
 
 			got, _ := table.get(fp)
@@ -1386,7 +1386,7 @@ func TestRelayItemsDifferingInCaseWriteNothing(t *testing.T) {
 
 	s := &peerTestSettings{}
 	p := &Pairing{peers: table, settings: s}
-	p.ObserveAcceptorAddresses(fp, upperRelayItems(4, "relay.example"))
+	p.ObservePeerAddresses(fp, upperRelayItems(4, "relay.example"))
 
 	after, err := os.ReadFile(table.statePath)
 	if err != nil {
@@ -1425,7 +1425,7 @@ func TestSelfReportedCandidateAddressLengthBound(t *testing.T) {
 	}
 
 	p := &Pairing{peers: table}
-	p.ObserveAcceptorAddresses(fp, []config.AdvertisedAddr{direct(tooLong), direct(longest)})
+	p.ObservePeerAddresses(fp, []config.AdvertisedAddr{direct(tooLong), direct(longest)})
 
 	got, _ := table.get(fp)
 	if len(got.obs.peer) != 1 || got.obs.peer[0].Addr != longest {
@@ -1499,7 +1499,7 @@ func TestSelfReportedCandidateAddressPortDigits(t *testing.T) {
 	addrs = append(addrs, direct(good))
 
 	p := &Pairing{peers: table}
-	p.ObserveAcceptorAddresses(fp, addrs)
+	p.ObservePeerAddresses(fp, addrs)
 
 	got, _ := table.get(fp)
 	if len(got.obs.peer) != 1 || got.obs.peer[0].Addr != good {
@@ -1524,7 +1524,7 @@ func TestSelfReportedCandidateAddressesValidated(t *testing.T) {
 		direct("example.com:70000"),
 	}
 	const good = "192.0.2.10:17443"
-	p.ObserveAcceptorAddresses(fp, append(append([]config.AdvertisedAddr(nil), bad...), direct(good)))
+	p.ObservePeerAddresses(fp, append(append([]config.AdvertisedAddr(nil), bad...), direct(good)))
 	p.UpdateCardAddresses(fp, append(append([]config.AdvertisedAddr(nil), bad...), direct("card.example:17443")))
 
 	got, _ := table.get(fp)
@@ -1628,7 +1628,7 @@ func TestAcceptorObservationCandidatesSourceOrder(t *testing.T) {
 
 	p := &Pairing{peers: table}
 	p.UpdateCardAddresses(fp, []config.AdvertisedAddr{direct("card.example:17443"), rCard})
-	p.ObserveAcceptorAddresses(fp, []config.AdvertisedAddr{direct("peer.example:17443"), rPeer})
+	p.ObservePeerAddresses(fp, []config.AdvertisedAddr{direct("peer.example:17443"), rPeer})
 	p.ObserveConnected(fp, "192.0.2.9:17443")
 
 	want := []Candidate{

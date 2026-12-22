@@ -5,7 +5,6 @@ import (
 	"sync"
 
 	"github.com/wangzw/peers/internal/link/linkpb"
-	"github.com/wangzw/peers/internal/pairing"
 )
 
 const (
@@ -230,9 +229,7 @@ func (l *Link) handlePeerInfo(c *conn, f *linkpb.Frame) {
 		return
 	}
 	l.peers.ObserveAlias(c.id.fp, info.GetAlias())
-	if c.role == pairing.RoleDialer {
-		l.peers.ObserveAcceptorAddresses(c.id.fp, addrsFromPB(info.GetAdvertisedAddresses()))
-	}
+	l.peers.ObservePeerAddresses(c.id.fp, addrsFromPB(info.GetAdvertisedAddresses()))
 }
 
 // stateQueue bounds the state frames of one connection by count and payload,

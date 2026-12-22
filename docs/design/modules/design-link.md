@@ -841,14 +841,14 @@ Link state transitions are protected by a lock on the link record. While holding
 | Frame size cap and merging sends by key | Implemented | `internal/link/transport.go` (`MaxMessageSize`, `frameExceedsLimit`), `internal/link/api.go` (`Send`, `SendLatest`, `SendLatestKey`, `Request`), `internal/link/conn.go` (`latestSlot`, `writeLoop`, `enqueueLatest`, `enqueueRequest`) |
 | Salt negotiation | Implemented | `internal/link/handshake.go`, `internal/link/frames.go` (`openerHandshake`, `serveInbound`, `encodeHello`) |
 | The rejected state | Implemented | `internal/link/record.go`, `internal/link/handshake.go` (`record`, `failFromReject`) |
-| Telling the advertised address list | Partially implemented | `internal/link/api.go`, `internal/link/handshake.go` (`AnnounceAlias`, `AnnounceAddresses`, `dialerHandshake`) |
+| Telling the advertised address list | Implemented | `internal/link/api.go`, `internal/link/handshake.go`, `internal/link/dispatch.go` (`AnnounceAlias`, `AnnounceAddresses`, `openerHandshake`, `serveInbound`, `handlePeerInfo`) |
 | File-transfer connections: `OpenData` over the current path with its per-peer attempt bucket, `HandleDataOpen`, `KindDataOpen`, `KindDataAccept`, `KindData`, the per-peer cap, `AdmitFile` and the connection type check | Implemented | `internal/link/data.go`, `internal/link/handshake.go`, `internal/link/relayaccept.go`, `internal/link/dial.go` (`OpenData`, `HandleDataOpen`, `serveDataOpen`, `serveInbound`, `AcceptRelayed`) |
 | `Track` for a peer added from a card | Implemented | `internal/link/track.go` (`Track`) |
 | The redial window, `link.redial_for` and the stopped state | Implemented | `internal/link/window.go`, `internal/link/dial.go`, `internal/link/record.go`, `internal/link/pairdial.go` (`beginWindowLocked`, `dialLoop`, `waitBackoff`, `stopLocked`, `KickRelay`), `internal/config/keys.go` |
 | The startup dial by both roles and the startup test at each round | Not implemented | |
 | Round slots for every round | Implemented | `internal/link/slots.go`, `internal/link/dial.go` (`acquireRoundSlot`, `dialRound`) |
 | `Redial` | Not implemented | |
-| Telling the dialer's advertised address list | Not implemented | |
+| Telling the dialer's advertised address list | Implemented | `internal/link/handshake.go`, `internal/link/dispatch.go` (`openerHandshake`, `serveInbound`, `handlePeerInfo`) |
 | Accepting the acceptor's opening `Hello`, `from_acceptor` and the both-acceptors refusal | Implemented | `internal/link/handshake.go`, `internal/link/frames.go`, `internal/link/dial.go`, `internal/link/record.go` (`openerHandshake`, `serveInbound`, `install`, `State`, `failFromReject`, `encodeHelloFrom`) |
 | The one-link rule for connections opened by different sides and the duplicate refusal | Not implemented | |
 | The direct probe and file-transfer connections by the opener | Not implemented | |

@@ -702,76 +702,52 @@ func TestSendDoesNotBlockUnderTopicLock(t *testing.T) {
 	}
 }
 
-// TestPeerInfoObservedByRole checks that a dialer records the peer's alias and
-// advertised addresses while an acceptor records only the alias.
-func TestPeerInfoObservedByRole(t *testing.T) {
+// TestPeerInfoObservedForBothRoles checks that a peer's alias and advertised
+// addresses are observed for both roles.
+func TestPeerInfoObservedForBothRoles(t *testing.T) {
 	addrs := []config.AdvertisedAddr{
 		{Kind: config.AdvertisedKindDirect, Addr: "x"},
 		{Kind: "future", Addr: "y"},
 		{Kind: config.AdvertisedKindRelay, Addr: relayTestAddr},
 	}
 
-	t.Run("dialer", func(t *testing.T) {
-		h := newDispatchHarness(t)
-		peer := Fingerprint{3}
-		dc := h.attach(peer, pairing.RoleDialer)
-		dc.awaitUp(t)
+	for _, role := range []pairing.Role{pairing.RoleDialer, pairing.RoleAcceptor} {
+		t.Run(role.String(), func(t *testing.T) {
+			h := newDispatchHarness(t)
+			peer := Fingerprint{3}
+			dc := h.attach(peer, role)
+			dc.awaitUp(t)
 
-		dc.sendPeer(t, encodePeerInfo("b2", addrs))
-		// handlePeerInfo records the alias and the addresses in separate calls,
-		// so wait for both.
-		h.peers.Wait(t, func() bool {
+			dc.sendPeer(t, encodePeerInfo("b2", addrs))
+			// handlePeerInfo records the alias and the addresses in separate calls,
+			// so wait for both.
+			h.peers.Wait(t, func() bool {
+				obs := h.peers.Observed(peer)
+				return len(obs.Aliases) == 1 && len(obs.PeerAddresses) == 1
+			})
+
 			obs := h.peers.Observed(peer)
-			return len(obs.Aliases) == 1 && len(obs.AcceptorAddresses) == 1
-		})
-
-		obs := h.peers.Observed(peer)
-		if len(obs.Aliases) != 1 || obs.Aliases[0] != "b2" {
-			t.Fatalf("observed aliases = %v, want [b2]", obs.Aliases)
-		}
-		if len(obs.AcceptorAddresses) != 1 {
-			t.Fatalf("observed address lists = %d, want 1", len(obs.AcceptorAddresses))
-		}
-		got := obs.AcceptorAddresses[0]
-		if len(got) != len(addrs) {
-			t.Fatalf("observed addresses = %+v, want %+v", got, addrs)
-		}
-		for i := range addrs {
-			if got[i] != addrs[i] {
+			if len(obs.Aliases) != 1 || obs.Aliases[0] != "b2" {
+				t.Fatalf("observed aliases = %v, want [b2]", obs.Aliases)
+			}
+			if len(obs.PeerAddresses) != 1 {
+				t.Fatalf("observed address lists = %d, want 1", len(obs.PeerAddresses))
+			}
+			got := obs.PeerAddresses[0]
+			if len(got) != len(addrs) {
 				t.Fatalf("observed addresses = %+v, want %+v", got, addrs)
 			}
-		}
-	})
-
-	t.Run("acceptor", func(t *testing.T) {
-		h := newDispatchHarness(t)
-		peer := Fingerprint{4}
-		// The marker state frame behind PeerInfo is the barrier: state frames of
-		// one connection are handled in arrival order.
-		processed := make(chan struct{})
-		h.l.HandleState(201, func(Fingerprint, Frame) { close(processed) })
-		dc := h.attach(peer, pairing.RoleAcceptor)
-		dc.awaitUp(t)
-
-		dc.sendPeer(t, encodePeerInfo("b2", addrs))
-		dc.sendPeer(t, &linkpb.Frame{Kind: 201})
-		select {
-		case <-processed:
-		case <-time.After(eventTimeout):
-			t.Fatal("state handler did not process the marker frame")
-		}
-		obs := h.peers.Observed(peer)
-		if len(obs.Aliases) != 1 || obs.Aliases[0] != "b2" {
-			t.Fatalf("observed aliases = %v, want [b2]", obs.Aliases)
-		}
-		if lists := obs.AcceptorAddresses; len(lists) != 0 {
-			t.Fatalf("acceptor recorded address lists: %+v", lists)
-		}
-	})
+			for i := range addrs {
+				if got[i] != addrs[i] {
+					t.Fatalf("observed addresses = %+v, want %+v", got, addrs)
+				}
+			}
+		})
+	}
 }
 
-// TestAnnounceAliasAndAddresses checks that AnnounceAlias reaches every
-// established link and AnnounceAddresses reaches only acceptors.
+// TestAnnounceAliasAndAddresses checks that AnnounceAlias and AnnounceAddresses
+// send the advertised address list on every established link.
 func TestAnnounceAliasAndAddresses(t *testing.T) {
 	h := newDispatchHarness(t)
 	addrs := []config.AdvertisedAddr{
@@ -787,40 +763,31 @@ func TestAnnounceAliasAndAddresses(t *testing.T) {
 	dial.awaitUp(t)
 
 	h.l.AnnounceAlias()
-	info, err := decodePeerInfo(acc.recvPeer(t))
-	if err != nil {
-		t.Fatalf("decode acceptor PeerInfo: %v", err)
-	}
-	if info.GetAlias() != "me" {
-		t.Fatalf("acceptor PeerInfo alias = %q, want me", info.GetAlias())
-	}
-	got := addrsFromPB(info.GetAdvertisedAddresses())
-	if len(got) != len(addrs) || got[0] != addrs[0] || got[1] != addrs[1] {
-		t.Fatalf("acceptor PeerInfo addresses = %+v, want %+v", got, addrs)
-	}
-
-	info, err = decodePeerInfo(dial.recvPeer(t))
-	if err != nil {
-		t.Fatalf("decode dialer PeerInfo: %v", err)
-	}
-	if info.GetAlias() != "me" || len(info.GetAdvertisedAddresses()) != 0 {
-		t.Fatalf("dialer PeerInfo = alias %q addresses %+v, want me and none", info.GetAlias(), info.GetAdvertisedAddresses())
+	for name, dc := range map[string]*dispatchConn{"acceptor": acc, "dialer": dial} {
+		info, err := decodePeerInfo(dc.recvPeer(t))
+		if err != nil {
+			t.Fatalf("decode %s PeerInfo: %v", name, err)
+		}
+		if info.GetAlias() != "me" {
+			t.Fatalf("%s PeerInfo alias = %q, want me", name, info.GetAlias())
+		}
+		got := addrsFromPB(info.GetAdvertisedAddresses())
+		if len(got) != len(addrs) || got[0] != addrs[0] || got[1] != addrs[1] {
+			t.Fatalf("%s PeerInfo addresses = %+v, want %+v", name, got, addrs)
+		}
 	}
 
 	h.l.AnnounceAddresses()
-	info, err = decodePeerInfo(acc.recvPeer(t))
-	if err != nil {
-		t.Fatalf("decode second acceptor PeerInfo: %v", err)
+	for name, dc := range map[string]*dispatchConn{"acceptor": acc, "dialer": dial} {
+		info, err := decodePeerInfo(dc.recvPeer(t))
+		if err != nil {
+			t.Fatalf("decode second %s PeerInfo: %v", name, err)
+		}
+		got := addrsFromPB(info.GetAdvertisedAddresses())
+		if len(got) != len(addrs) || got[0] != addrs[0] || got[1] != addrs[1] {
+			t.Fatalf("%s announced addresses = %+v, want %+v", name, got, addrs)
+		}
 	}
-	got = addrsFromPB(info.GetAdvertisedAddresses())
-	if len(got) != len(addrs) || got[0] != addrs[0] || got[1] != addrs[1] {
-		t.Fatalf("announced addresses = %+v, want %+v", got, addrs)
-	}
-	dispatchWait(t, "the dialer writer to drain", func() bool { return len(dial.c.out) == 0 })
-	if got := len(dial.link.sent()); got != 1 {
-		t.Fatalf("dialer wrote %d frames, want only the alias announcement", got)
-	}
-	dial.expectNoPeerFrame(t, 100*time.Millisecond)
 }
 
 // TestCloseWaitsForRequestHandler checks that Close returns only after every

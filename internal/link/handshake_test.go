@@ -279,7 +279,7 @@ func TestREQBrokerPairing015_UnknownFingerprintRejected(t *testing.T) {
 	if ev.Peer == nil || ev.Peer.Fingerprint != [32]byte(peer) {
 		t.Fatalf("audit Peer = %+v, want fingerprint %x", ev.Peer, peer)
 	}
-	if obs := h.peers.Observed(peer); len(obs.Aliases) != 0 || len(obs.AcceptorAddresses) != 0 || len(obs.Connected) != 0 {
+	if obs := h.peers.Observed(peer); len(obs.Aliases) != 0 || len(obs.PeerAddresses) != 0 || len(obs.Connected) != 0 {
 		t.Fatalf("unexpected observations of an unknown peer: %+v", obs)
 	}
 	if state := h.l.State(peer); state.Phase != PhaseNone {
@@ -473,7 +473,7 @@ func TestVersionMismatchRejected(t *testing.T) {
 }
 
 // TestREQBrokerConfig030_AcceptorHelloCarriesAddresses checks the acceptor's
-// Hello content and that it ignores the dialer's address list.
+// Hello content and that it hands the dialer's address list to the peer table.
 func TestREQBrokerConfig030_AcceptorHelloCarriesAddresses(t *testing.T) {
 	h := newHandshakeHarness(t)
 	peer := Fingerprint{0xA6}
@@ -510,8 +510,11 @@ func TestREQBrokerConfig030_AcceptorHelloCarriesAddresses(t *testing.T) {
 	if len(obs.Aliases) != 1 || obs.Aliases[0] != "peer-alias" {
 		t.Fatalf("observed aliases = %+v, want [peer-alias]", obs.Aliases)
 	}
-	if len(obs.AcceptorAddresses) != 0 {
-		t.Fatalf("accepting side recorded the dialer's addresses: %+v", obs.AcceptorAddresses)
+	dialerList := []config.AdvertisedAddr{
+		{Kind: config.AdvertisedKindDirect, Addr: "198.51.100.9:1"},
+	}
+	if len(obs.PeerAddresses) != 1 || !reflect.DeepEqual(obs.PeerAddresses[0], dialerList) {
+		t.Fatalf("observed peer addresses = %+v, want [%+v]", obs.PeerAddresses, dialerList)
 	}
 
 	r := waitHSResult(t, res)
@@ -821,14 +824,15 @@ func TestDialerHandshakeOutcomes(t *testing.T) {
 	}
 }
 
-// TestDialerHelloHasNoAddressesAndObservesBeforeReturn checks the dialer's
+// TestDialerHelloCarriesAddressesAndObservesBeforeReturn checks the dialer's
 // Hello content and that the acceptor's list reaches the peer table before the
 // handshake returns.
-func TestDialerHelloHasNoAddressesAndObservesBeforeReturn(t *testing.T) {
+func TestDialerHelloCarriesAddressesAndObservesBeforeReturn(t *testing.T) {
 	h := newHandshakeHarness(t)
-	h.settings.SetAdvertised([]config.AdvertisedAddr{
+	advertised := []config.AdvertisedAddr{
 		{Kind: config.AdvertisedKindDirect, Addr: "192.0.2.99:17443"},
-	})
+	}
+	h.settings.SetAdvertised(advertised)
 	peer := Fingerprint{0xD2}
 	c, _, p := h.newConn(t, peer)
 	results := hsDial(t, h.l, c)
@@ -837,8 +841,8 @@ func TestDialerHelloHasNoAddressesAndObservesBeforeReturn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode client hello: %v", err)
 	}
-	if len(hello.GetAdvertisedAddresses()) != 0 {
-		t.Fatalf("dialer advertised addresses: %+v", hello.GetAdvertisedAddresses())
+	if got := addrsFromPB(hello.GetAdvertisedAddresses()); !reflect.DeepEqual(got, advertised) {
+		t.Fatalf("dialer advertised addresses = %+v, want %+v", got, advertised)
 	}
 	if len(hello.GetNonce()) != nonceSize {
 		t.Fatalf("dialer nonce is %d bytes, want %d", len(hello.GetNonce()), nonceSize)
@@ -857,11 +861,11 @@ func TestDialerHelloHasNoAddressesAndObservesBeforeReturn(t *testing.T) {
 	}
 
 	obs := h.peers.Observed(peer)
-	if len(obs.AcceptorAddresses) != 1 {
-		t.Fatalf("acceptor address observations = %+v, want one", obs.AcceptorAddresses)
+	if len(obs.PeerAddresses) != 1 {
+		t.Fatalf("acceptor address observations = %+v, want one", obs.PeerAddresses)
 	}
-	if !reflect.DeepEqual(obs.AcceptorAddresses[0], want) {
-		t.Fatalf("observed acceptor addresses = %+v, want %+v", obs.AcceptorAddresses[0], want)
+	if !reflect.DeepEqual(obs.PeerAddresses[0], want) {
+		t.Fatalf("observed acceptor addresses = %+v, want %+v", obs.PeerAddresses[0], want)
 	}
 	if len(obs.Aliases) != 1 || obs.Aliases[0] != "acceptor" {
 		t.Fatalf("observed aliases = %+v, want [acceptor]", obs.Aliases)
@@ -1879,6 +1883,43 @@ func TestOpenerSaltIsOpenerNonceThenAnswererNonce(t *testing.T) {
 				t.Fatalf("salt = %x, want opener nonce then answerer nonce %x", r.salt, want)
 			}
 		})
+	}
+}
+
+// TestAcceptorOpenerHelloCarriesAddresses checks that the acceptor's opening
+// Hello carries its list, that the dialer hands it to the peer table, and that
+// the acceptor observes the dialer's list from the answer.
+func TestAcceptorOpenerHelloCarriesAddresses(t *testing.T) {
+	h := newHandshakeHarness(t)
+	own := []config.AdvertisedAddr{
+		{Kind: config.AdvertisedKindDirect, Addr: "198.51.100.14:17443"},
+	}
+	h.settings.SetAdvertised(own)
+	peer := Fingerprint{0x01, 0x65}
+	c, _, p := h.newConn(t, peer)
+	c.role = pairing.RoleAcceptor
+	results := hsDial(t, h.l, c)
+
+	hello, err := decodeHello(hsRecv(t, p))
+	if err != nil {
+		t.Fatalf("decode opener Hello: %v", err)
+	}
+	if !hello.GetFromAcceptor() {
+		t.Fatal("opening Hello did not set from_acceptor")
+	}
+	if got := addrsFromPB(hello.GetAdvertisedAddresses()); !reflect.DeepEqual(got, own) {
+		t.Fatalf("opening Hello addresses = %+v, want %+v", got, own)
+	}
+	peerList := []config.AdvertisedAddr{
+		{Kind: config.AdvertisedKindDirect, Addr: "198.51.100.15:17443"},
+	}
+	hsSend(t, p, encodeHello(linkpb.ProtocolVersion, "dialer", hsNonce(0x65), peerList))
+	if r := waitHSDial(t, results); r.failure != FailNone || r.err != nil {
+		t.Fatalf("handshake failed: %+v", r)
+	}
+	obs := h.peers.Observed(peer)
+	if len(obs.PeerAddresses) != 1 || !reflect.DeepEqual(obs.PeerAddresses[0], peerList) {
+		t.Fatalf("observed peer addresses = %+v, want [%+v]", obs.PeerAddresses, peerList)
 	}
 }
 

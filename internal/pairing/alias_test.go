@@ -162,7 +162,7 @@ func TestObserveBeforeOpenIgnored(t *testing.T) {
 	fp := aliasTestFingerprint(1)
 	p.ObserveAlias(fp, "x")
 	p.ObserveConnected(fp, "192.0.2.10:1")
-	p.ObserveAcceptorAddresses(fp, []config.AdvertisedAddr{{Kind: config.AdvertisedKindDirect, Addr: "192.0.2.10:1"}})
+	p.ObservePeerAddresses(fp, []config.AdvertisedAddr{{Kind: config.AdvertisedKindDirect, Addr: "192.0.2.10:1"}})
 	p.UpdateCardAddresses(fp, []config.AdvertisedAddr{{Kind: config.AdvertisedKindDirect, Addr: "192.0.2.10:1"}})
 }
 

@@ -415,6 +415,7 @@ func (l *Link) serveInbound(c *conn, t *trackedConn) (<-chan struct{}, bool) {
 	}
 
 	l.peers.ObserveAlias(fp, hello.GetAlias())
+	l.peers.ObservePeerAddresses(fp, addrsFromPB(hello.GetAdvertisedAddresses()))
 
 	nonce, err := l.nonce()
 	if err != nil {
@@ -461,7 +462,7 @@ func (l *Link) openerHandshake(c *conn) (salt []byte, failure FailReason, peerVe
 
 	ctx, release := l.timerCtx(l.helloTimeout)
 	defer release()
-	if sendErr := c.sendDirect(ctx, encodeHelloFrom(l.protocolVersion, l.settings.Alias(), nonce, nil, c.role == pairing.RoleAcceptor)); sendErr != nil {
+	if sendErr := c.sendDirect(ctx, encodeHelloFrom(l.protocolVersion, l.settings.Alias(), nonce, l.settings.Advertised(), c.role == pairing.RoleAcceptor)); sendErr != nil {
 		return nil, FailConnectionLost, 0, sendErr
 	}
 
@@ -492,10 +493,10 @@ func (l *Link) openerHandshake(c *conn) (salt []byte, failure FailReason, peerVe
 			return nil, FailVersionIncompatible, hello.GetProtocolVersion(),
 				fmt.Errorf("the peer protocol version is %d, want %d", hello.GetProtocolVersion(), l.protocolVersion)
 		}
-		// The acceptor's address list must reach the peer table before the
+		// The peer's address list must reach the peer table before the
 		// link-establishment notification, or a later dial uses the stale list.
 		l.peers.ObserveAlias(fp, hello.GetAlias())
-		l.peers.ObserveAcceptorAddresses(fp, addrsFromPB(hello.GetAdvertisedAddresses()))
+		l.peers.ObservePeerAddresses(fp, addrsFromPB(hello.GetAdvertisedAddresses()))
 		return joinSalt(nonce, hello.GetNonce()), FailNone, 0, nil
 
 	default:

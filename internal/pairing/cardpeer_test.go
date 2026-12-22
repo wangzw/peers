@@ -547,7 +547,7 @@ func TestAddFromCardReplacesDialerDropsObservations(t *testing.T) {
 	if _, err := env.p.AddFromCard(first, RoleDialer); err != nil {
 		t.Fatalf("first AddFromCard: %v", err)
 	}
-	env.p.ObserveAcceptorAddresses(first.Fingerprint, directed("peer.example:17443"))
+	env.p.ObservePeerAddresses(first.Fingerprint, directed("peer.example:17443"))
 	env.p.UpdateCardAddresses(first.Fingerprint, directed("card.example:17443"))
 	env.p.ObserveConnected(first.Fingerprint, "192.0.2.9:17443")
 	before, _ := env.table.get(first.Fingerprint)

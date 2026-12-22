@@ -82,7 +82,7 @@ func TestFakePeersCandidatesOrder(t *testing.T) {
 	validRelay := relayaddr.Format("r.example:17444", strings.Repeat("a", relayaddr.IDLength))
 
 	peers.Add(dialPeer, pairing.RoleDialer, "acceptor", "a", "b")
-	peers.ObserveAcceptorAddresses(dialPeer, []config.AdvertisedAddr{
+	peers.ObservePeerAddresses(dialPeer, []config.AdvertisedAddr{
 		{Kind: config.AdvertisedKindDirect, Addr: "c"},
 		{Kind: "future", Addr: "x"},
 		{Kind: config.AdvertisedKindDirect, Addr: "a"},

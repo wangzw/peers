@@ -304,9 +304,9 @@ func TestEphemeralObservationsWriteNoFile(t *testing.T) {
 		t.Fatalf("ObserveConnected performed %d file operations, want none", got-base)
 	}
 
-	p.ObserveAcceptorAddresses(fpEphemeral, []config.AdvertisedAddr{direct("198.51.100.7:17443")})
+	p.ObservePeerAddresses(fpEphemeral, []config.AdvertisedAddr{direct("198.51.100.7:17443")})
 	if got := ops.count(); got != base {
-		t.Fatalf("ObserveAcceptorAddresses performed %d file operations, want none", got-base)
+		t.Fatalf("ObservePeerAddresses performed %d file operations, want none", got-base)
 	}
 
 	p.UpdateCardAddresses(fpEphemeral, []config.AdvertisedAddr{direct("card.example:17443")})
@@ -340,7 +340,7 @@ func TestEphemeralAcceptorObservationsWriteNoFile(t *testing.T) {
 
 	p := &Pairing{peers: table, settings: &peerTestSettings{}}
 	base := ops.count()
-	p.ObserveAcceptorAddresses(fpEphemeral, []config.AdvertisedAddr{direct("198.51.100.7:17443")})
+	p.ObservePeerAddresses(fpEphemeral, []config.AdvertisedAddr{direct("198.51.100.7:17443")})
 	p.UpdateCardAddresses(fpEphemeral, []config.AdvertisedAddr{direct("card.example:17443")})
 	p.ObserveConnected(fpEphemeral, "203.0.113.5:17443")
 	if got := ops.count(); got != base {
@@ -1892,10 +1892,10 @@ func TestUnchangedSelfReportedFieldsSkipRewrite(t *testing.T) {
 
 	acceptor := []config.AdvertisedAddr{direct("192.0.2.10:17443")}
 	base = ops.writeCount()
-	p.ObserveAcceptorAddresses(fp, acceptor)
-	p.ObserveAcceptorAddresses(fp, acceptor)
+	p.ObservePeerAddresses(fp, acceptor)
+	p.ObservePeerAddresses(fp, acceptor)
 	if got := ops.writeCount() - base; got != 1 {
-		t.Errorf("ObserveAcceptorAddresses rewrote peers-observed.json %d times, want 1", got)
+		t.Errorf("ObservePeerAddresses rewrote peers-observed.json %d times, want 1", got)
 	}
 
 	card := []config.AdvertisedAddr{direct("card.example:17443")}
@@ -2167,7 +2167,7 @@ func TestUnpairRemovesPeerFromBothFiles(t *testing.T) {
 }
 
 // TestObservationGroupWritesOnlyObservations checks that ObserveAlias,
-// ObserveAcceptorAddresses, UpdateCardAddresses and ObserveConnected leave
+// ObservePeerAddresses, UpdateCardAddresses and ObserveConnected leave
 // peers.json byte for byte unchanged and change peers-observed.json.
 func TestObservationGroupWritesOnlyObservations(t *testing.T) {
 	t.Parallel()
@@ -2198,8 +2198,8 @@ func TestObservationGroupWritesOnlyObservations(t *testing.T) {
 		call func()
 	}{
 		{"ObserveAlias", func() { p.ObserveAlias(fp, "new") }},
-		{"ObserveAcceptorAddresses", func() {
-			p.ObserveAcceptorAddresses(fp, []config.AdvertisedAddr{direct("peer.example:17443")})
+		{"ObservePeerAddresses", func() {
+			p.ObservePeerAddresses(fp, []config.AdvertisedAddr{direct("peer.example:17443")})
 		}},
 		{"UpdateCardAddresses", func() {
 			p.UpdateCardAddresses(fp, []config.AdvertisedAddr{direct("card.example:17443")})
@@ -2378,9 +2378,9 @@ func TestEnsureStateDirOutsideTableLock(t *testing.T) {
 		t.Fatalf("EnsureStateDir calls = %d, want at least 2", settings.ensureCalls)
 	}
 
-	p.ObserveAcceptorAddresses(fp, []config.AdvertisedAddr{direct("peer.example:17443")})
+	p.ObservePeerAddresses(fp, []config.AdvertisedAddr{direct("peer.example:17443")})
 	if settings.locked {
-		t.Fatal("StateDir or EnsureStateDir ran while the peer table lock was held by ObserveAcceptorAddresses")
+		t.Fatal("StateDir or EnsureStateDir ran while the peer table lock was held by ObservePeerAddresses")
 	}
 	p.UpdateCardAddresses(fp, []config.AdvertisedAddr{direct("card.example:17443")})
 	if settings.locked {

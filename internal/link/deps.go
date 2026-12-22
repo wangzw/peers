@@ -33,8 +33,10 @@ type Peers interface {
 	Candidates(fp pairing.Fingerprint) (addresses []string, last string)
 	// ObserveAlias records the alias fp reported for itself.
 	ObserveAlias(fp pairing.Fingerprint, alias string)
-	// ObserveAcceptorAddresses replaces the observed peer address list of fp.
-	ObserveAcceptorAddresses(fp pairing.Fingerprint, addresses []config.AdvertisedAddr)
+	// ObservePeerAddresses replaces the observed peer list of fp, the list the peer
+	// last told, with the list it told in Hello or PeerInfo, whichever this side's
+	// role, or refuses it as a whole when it exceeds a cap.
+	ObservePeerAddresses(fp pairing.Fingerprint, addresses []config.AdvertisedAddr)
 	// ObserveConnected records address as fp's last connected address. The link
 	// calls it on the dialing path, outside the lock, before installing the
 	// connection; it may write to disk when the address changes, and it must

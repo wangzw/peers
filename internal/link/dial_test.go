@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"reflect"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -282,6 +283,14 @@ func TestREQBrokerPairing085_AcceptorOpenerInstallsAndReportsOpenedHere(t *testi
 	responder.peers.Add(fpOpener, pairing.RoleDialer, "opener")
 	opener.peers.Add(fpResponder, pairing.RoleAcceptor, "responder")
 	opener.l.peers = &fixedCandidatePeers{FakePeers: opener.peers, addrs: []string{addr}}
+	openerList := []config.AdvertisedAddr{
+		{Kind: config.AdvertisedKindDirect, Addr: "198.51.100.16:17443"},
+	}
+	responderList := []config.AdvertisedAddr{
+		{Kind: config.AdvertisedKindDirect, Addr: "198.51.100.17:17443"},
+	}
+	opener.settings.SetAdvertised(openerList)
+	responder.settings.SetAdvertised(responderList)
 
 	responder.l.mu.Lock()
 	recR := responder.l.ensureRecord(fpOpener, pairing.RoleDialer, PhaseRejected)
@@ -320,6 +329,12 @@ func TestREQBrokerPairing085_AcceptorOpenerInstallsAndReportsOpenedHere(t *testi
 	}
 	if got := responder.peers.Observed(fpOpener).Connected; len(got) != 0 {
 		t.Fatalf("answering side observed connected addresses = %v, want none", got)
+	}
+	if lists := responder.peers.Observed(fpOpener).PeerAddresses; len(lists) != 1 || !reflect.DeepEqual(lists[0], openerList) {
+		t.Fatalf("answering side observed peer addresses = %+v, want [%+v]", lists, openerList)
+	}
+	if lists := opener.peers.Observed(fpResponder).PeerAddresses; len(lists) != 1 || !reflect.DeepEqual(lists[0], responderList) {
+		t.Fatalf("opener observed peer addresses = %+v, want [%+v]", lists, responderList)
 	}
 
 	opener.l.Drop(fpResponder)
