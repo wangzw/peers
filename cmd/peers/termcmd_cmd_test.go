@@ -292,7 +292,6 @@ type termcmdStub struct {
 	peerNames           []string
 	peerNamesErr        error
 	peerNamesCalls      int
-	findBroker          termcmd.Selector
 	cardExportCalls     []cardExportCall
 	cardExportErr       error
 	peerAddCalls        []peerAddCall
@@ -327,11 +326,11 @@ func (s *termcmdStub) deps() deps {
 			s.auditJSON = asJSON
 			return s.auditErr
 		},
-		runConfigGet: func(_ context.Context, key string, stdout io.Writer, asJSON bool) error {
+		runConfigGet: func(_ context.Context, _ termcmd.Selector, key string, stdout io.Writer, asJSON bool) error {
 			s.configGetCalls = append(s.configGetCalls, configGetCall{key: key, out: stdout, asJSON: asJSON})
 			return s.configGetErr
 		},
-		runConfigSet: func(_ context.Context, key, value string, stdout io.Writer) error {
+		runConfigSet: func(_ context.Context, _ termcmd.Selector, key, value string, stdout io.Writer) error {
 			s.configSetCalls = append(s.configSetCalls, configSetCall{key: key, value: value, out: stdout})
 			return s.configSetErr
 		},
@@ -345,7 +344,7 @@ func (s *termcmdStub) deps() deps {
 			s.pairingKeyLifetimes = append(s.pairingKeyLifetimes, lifetime)
 			return s.pairingKeyErr
 		},
-		runPeerList: func(_ context.Context, stdout io.Writer, asJSON bool) error {
+		runPeerList: func(_ context.Context, _ termcmd.Selector, stdout io.Writer, asJSON bool) error {
 			s.peerListCalls = append(s.peerListCalls, stdout)
 			s.peerListJSON = append(s.peerListJSON, asJSON)
 			return s.peerListErr
@@ -356,7 +355,7 @@ func (s *termcmdStub) deps() deps {
 			})
 			return s.peerConnectErr
 		},
-		runPeerDisconnect: func(_ context.Context, broker string, stdout io.Writer) error {
+		runPeerDisconnect: func(_ context.Context, _ termcmd.Selector, broker string, stdout io.Writer) error {
 			s.peerDisconnectCalls = append(s.peerDisconnectCalls, broker)
 			s.peerDisconnectOut = append(s.peerDisconnectOut, stdout)
 			return s.peerDisconnectErr
@@ -365,7 +364,6 @@ func (s *termcmdStub) deps() deps {
 			s.peerNamesCalls++
 			return s.peerNames, s.peerNamesErr
 		},
-		findBroker: s.findBroker,
 		runCardExport: func(_ context.Context, sel termcmd.Selector, stdout io.Writer, asJSON bool) error {
 			s.cardExportCalls = append(s.cardExportCalls, cardExportCall{sel: sel, out: stdout, json: asJSON})
 			return s.cardExportErr

@@ -98,6 +98,12 @@ func TestRealDepsAllWired(t *testing.T) {
 	if d.runAudit == nil {
 		t.Error("runAudit is nil")
 	}
+	if d.findBroker == nil {
+		t.Error("findBroker is nil")
+	}
+	if d.openDir == nil {
+		t.Error("openDir is nil")
+	}
 	if d.runConfigGet == nil {
 		t.Error("runConfigGet is nil")
 	}
@@ -303,11 +309,11 @@ func TestRealDepsCallTheirTermcmdFunction(t *testing.T) {
 	}{
 		{
 			name: "runConfigGet", method: "GetConfig", wantHead: "broker.alias = hostA\n",
-			run: func(w io.Writer) error { return d.runConfigGet(ctx, "broker.alias", w, false) },
+			run: func(w io.Writer) error { return d.runConfigGet(ctx, d.findBroker, "broker.alias", w, false) },
 		},
 		{
 			name: "runConfigSet", method: "SetConfig", wantHead: "Changed broker.alias on the Broker: old -> new\n",
-			run: func(w io.Writer) error { return d.runConfigSet(ctx, "broker.alias", "new", w) },
+			run: func(w io.Writer) error { return d.runConfigSet(ctx, d.findBroker, "broker.alias", "new", w) },
 		},
 		{
 			name: "runPairingKeyCreate", method: "CreatePairingKey", wantHead: "One-time pairing key of the Broker:\n",
@@ -319,11 +325,11 @@ func TestRealDepsCallTheirTermcmdFunction(t *testing.T) {
 		},
 		{
 			name: "runPeerList", method: "ListBrokers", wantHead: "Brokers: none\n",
-			run: func(w io.Writer) error { return d.runPeerList(ctx, w, false) },
+			run: func(w io.Writer) error { return d.runPeerList(ctx, d.findBroker, w, false) },
 		},
 		{
 			name: "runPeerList as JSON", method: "ListBrokers", wantHead: `{"format":1,"brokers":[]}`,
-			run: func(w io.Writer) error { return d.runPeerList(ctx, w, true) },
+			run: func(w io.Writer) error { return d.runPeerList(ctx, d.findBroker, w, true) },
 		},
 		{
 			name: "runPeerConnect", method: "Connect", wantHead: "Paired the Broker with hostB (",
@@ -339,7 +345,7 @@ func TestRealDepsCallTheirTermcmdFunction(t *testing.T) {
 		},
 		{
 			name: "runPeerDisconnect", method: "Disconnect", wantHead: "Unpaired the Broker from hostB.\n",
-			run: func(w io.Writer) error { return d.runPeerDisconnect(ctx, "hostB", w) },
+			run: func(w io.Writer) error { return d.runPeerDisconnect(ctx, d.findBroker, "hostB", w) },
 		},
 	}
 	for _, tt := range tests {
