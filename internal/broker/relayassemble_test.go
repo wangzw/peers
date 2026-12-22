@@ -569,6 +569,99 @@ func TestRelayAssemblerRegistersWithVersion(t *testing.T) {
 	t.Fatal("no registration request reached the relay")
 }
 
+// TestRelayAssemblerKicksChangedRelays checks that after Reconfigure, a relay
+// entry added or whose address or relay API key changed calls KickRelay with
+// its canonical host:port, while a removed entry or an unrelated field change
+// calls nothing and the initial Reconfigure calls nothing.
+func TestRelayAssemblerKicksChangedRelays(t *testing.T) {
+	base := []config.RelayEntry{
+		{Name: "home", Address: "relay.example.net:17444", APIKey: "k1", Register: true},
+		{Name: "kept", Address: "relay2.example.net:443", APIKey: "k2"},
+	}
+	cases := []struct {
+		name string
+		next []config.RelayEntry
+		want []string
+	}{
+		{
+			name: "added",
+			next: []config.RelayEntry{
+				base[0], base[1],
+				{Name: "new", Address: "NEW.example.net:443", APIKey: "k3"},
+			},
+			want: []string{"new.example.net:443"},
+		},
+		{
+			name: "address changed",
+			next: []config.RelayEntry{
+				{Name: "home", Address: "relay.example.net:17445", APIKey: "k1", Register: true},
+				base[1],
+			},
+			want: []string{"relay.example.net:17445"},
+		},
+		{
+			name: "api key changed",
+			next: []config.RelayEntry{
+				{Name: "home", Address: "relay.example.net:17444", APIKey: "k1b", Register: true},
+				base[1],
+			},
+			want: []string{"relay.example.net:17444"},
+		},
+		{
+			name: "removed",
+			next: []config.RelayEntry{base[1]},
+		},
+		{
+			name: "unrelated key changed",
+			next: []config.RelayEntry{
+				{Name: "home", Address: "relay.example.net:17444", APIKey: "k1", Register: false, TrustSelfSigned: true},
+				base[1],
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, deps, _, asm := relayAssemblerFixture(t)
+			cfg.setRelays(base)
+			a := newRelayAssembler()
+			a.identity = fakeRelayIdentity{fp: [32]byte{1}}
+			var (
+				client       *relayclient.Client
+				kicks        []string
+				statesAtKick []int
+			)
+			a.newClient = func(opts relayclient.Options) (*relayclient.Client, error) {
+				var err error
+				client, err = relayclient.New(opts)
+				return client, err
+			}
+			a.kickRelay = func(relay string) {
+				kicks = append(kicks, relay)
+				statesAtKick = append(statesAtKick, len(client.States()))
+			}
+			if _, err := a.Assemble(context.Background(), cfg, deps, asm); err != nil {
+				t.Fatalf("Assemble: %v", err)
+			}
+			if len(kicks) != 0 {
+				t.Fatalf("initial Reconfigure called KickRelay with %v, want none", kicks)
+			}
+
+			cfg.fireRelays(base, tc.next)
+			if !slices.Equal(kicks, tc.want) {
+				t.Fatalf("KickRelay calls = %v, want %v", kicks, tc.want)
+			}
+			for _, n := range statesAtKick {
+				if n != len(tc.next) {
+					t.Fatalf("KickRelay ran with %d relay states, want the %d applied by Reconfigure first", n, len(tc.next))
+				}
+			}
+			if got := len(client.States()); got != len(tc.next) {
+				t.Fatalf("relay client holds %d states after the change, want %d", got, len(tc.next))
+			}
+		})
+	}
+}
+
 // TestRelayAssemblerOnRegisteredKicksRelay checks that the assembler gives the
 // relay client an OnRegistered bound to the link's KickRelay: called with a
 // relay's canonical address, it ends after the kick's offset the backoff of a

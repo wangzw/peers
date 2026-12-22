@@ -9,6 +9,7 @@ import (
 	"github.com/wangzw/peers/internal/link"
 	"github.com/wangzw/peers/internal/pairing"
 	"github.com/wangzw/peers/internal/relayclient"
+	"github.com/wangzw/peers/pkg/relay/relayaddr"
 )
 
 // pairingSigner is the part of *pairing.Pairing the relay client's identity
@@ -62,6 +63,9 @@ type relayAssembler struct {
 	identity           relayclient.Identity
 	setRelayRegistered func(relayRegistrationSink, func() bool)
 	registrationSink   relayRegistrationSink // nil: asm.Pairing
+	// kickRelay receives KickRelay for each relay entry a change added or
+	// changed; nil means asm.Link.KickRelay.
+	kickRelay func(string)
 }
 
 var (
@@ -127,11 +131,39 @@ func (a *relayAssembler) Assemble(_ context.Context, cfg ConfigSource, deps *Dep
 	component := newRelayComponent(client)
 	asm.relayDialer.set(client)
 	a.setRelayRegistered(sink, component.AnyRegistered)
-	cfg.SubscribeRelays(func(_, entries []config.RelayEntry) {
+	kick := a.kickRelay
+	if kick == nil {
+		kick = asm.Link.KickRelay
+	}
+	cfg.SubscribeRelays(func(old, entries []config.RelayEntry) {
 		client.Reconfigure(entries)
+		kickChangedRelays(kick, old, entries)
 	})
 	// A reload between the constructor call and the subscription above reached
 	// no subscriber; apply the entries as they are now.
 	client.Reconfigure(cfg.Relays())
 	return []Component{component}, nil
+}
+
+// kickChangedRelays calls kick with the canonical host:port of each entry in
+// next that old did not hold or whose address or relay API key changed.
+func kickChangedRelays(kick func(string), old, next []config.RelayEntry) {
+	if kick == nil {
+		return
+	}
+	previous := make(map[string]config.RelayEntry, len(old))
+	for _, entry := range old {
+		previous[entry.Name] = entry
+	}
+	for _, entry := range next {
+		prev, existed := previous[entry.Name]
+		if existed && prev.Address == entry.Address && prev.APIKey == entry.APIKey {
+			continue
+		}
+		addr := entry.Address
+		if canonical, err := relayaddr.Canonical(addr); err == nil {
+			addr = canonical
+		}
+		kick(addr)
+	}
 }
