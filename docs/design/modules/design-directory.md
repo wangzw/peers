@@ -45,7 +45,7 @@ A signature proves only that a record came from the publisher it names, not that
 
 ## External Interface Contract
 
-Except for the two package-level constructors `NewIdentity` and `NewLinkTransport` and the package-level function `RecognizeRelay`, the functions below are methods of the main type `*Directory`, and the signatures are stable. `Fingerprint` is a type alias of `pairing.Fingerprint`.
+Except for the package-level functions `NewIdentity`, `NewLinkTransport`, `RecognizeRelay`, `ExportCard`, `ParseCard` and `CardAddrsWithinCaps`, the functions below are methods of the main type `*Directory`, and the signatures are stable. `Fingerprint` is a type alias of `pairing.Fingerprint`.
 
 ```go
 type Deps struct {
@@ -85,6 +85,11 @@ func ExportCard(id Identity, alias string, addresses []config.AdvertisedAddr, no
 // context, then the checks Accepting a Record makes for a card except the version and
 // the expiry; the error names the reason.
 func ParseCard(text string) (pairing.CardInfo, error)
+
+// CardAddrsWithinCaps keeps the items a card carries: at most
+// config.MaxDirectAdvertised direct items and config.MaxRelayAdvertised relay
+// items, other kinds kept.
+func CardAddrsWithinCaps(addrs []config.AdvertisedAddr) []config.AdvertisedAddr
 
 // RemoveStaleTemps removes the directory.json atomic-write temporary files in dir;
 // broker calls it for the state directory at startup.
@@ -331,9 +336,9 @@ The directory is protected by one read-write lock. The checks and writes of issu
 | Startup check | Implemented | `internal/directory/publish.go` (`startupCheck`), `internal/directory/start.go` (`Start`) |
 | Computing the status of a known Broker | Implemented | `internal/directory/views.go` (`Brokers`, `viewStatus`), `internal/directory/usable.go` (`UsableAddress`) |
 | KnownBroker advertised address list for peers of either role and card holders | Implemented | `internal/directory/views.go` (`Brokers`, `viewPeerAddresses`) |
-| Relay items in cards and their usability by relay API key | Implemented | `internal/directory/record.go` (`knownAddrs`), `internal/directory/views.go` (`Brokers`, `viewPeerAddresses`, `CardsByAddress`), `internal/directory/publish.go` (`issueCardLocked`, `cardAddrsWithinCaps`), `internal/directory/usable.go` (`UsableAddress`, `RecognizeRelay`) |
+| Relay items in cards and their usability by relay API key | Implemented | `internal/directory/record.go` (`knownAddrs`), `internal/directory/views.go` (`Brokers`, `viewPeerAddresses`, `CardsByAddress`), `internal/directory/publish.go` (`issueCardLocked`, `CardAddrsWithinCaps`), `internal/directory/usable.go` (`UsableAddress`, `RecognizeRelay`) |
 | Invalid cards over the direct cap and their audit | Implemented | `internal/directory/record.go` (`parseRecord`, `countDirectAddrs`), `internal/directory/reconcile.go` (`acceptBatch`, `auditInvalidCards`) |
-| Invalid cards over the relay cap | Implemented | `internal/directory/record.go` (`parseRecord`, `countRelayAddrs`), `internal/directory/errors.go` (`cardOverCapError`), `internal/directory/publish.go` (`issueCardLocked`, `cardAddrsWithinCaps`) |
+| Invalid cards over the relay cap | Implemented | `internal/directory/record.go` (`parseRecord`, `countRelayAddrs`), `internal/directory/errors.go` (`cardOverCapError`), `internal/directory/publish.go` (`issueCardLocked`, `CardAddrsWithinCaps`) |
 | Publishers of the cards listing an address | Implemented | `internal/directory/views.go` (`CardsByAddress`) |
 | Memory-only directory | Implemented | `internal/directory/settings.go` (`configSettings.DataDir`), `internal/directory/directory.go` (`openWith`, `persistIfDirty`) |
 | `directory.json` in the state directory | Not implemented | |

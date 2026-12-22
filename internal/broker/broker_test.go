@@ -1624,6 +1624,12 @@ func (f *fakePeerLinks) Drop(fp pairing.Fingerprint) {
 	f.calls = append(f.calls, "Drop "+fp.String()[:8])
 }
 
+func (f *fakePeerLinks) Track(fp pairing.Fingerprint) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, "Track "+fp.String()[:8])
+}
+
 func (f *fakePeerLinks) Kick(fp pairing.Fingerprint) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -1871,16 +1877,13 @@ func TestFileTransferCallsAnswer(t *testing.T) {
 	}
 }
 
-// TestCardCallsAnswerUnimplemented checks that an allowed caller reaches the
-// unimplemented card-call stubs and gets Unimplemented.
-func TestCardCallsAnswerUnimplemented(t *testing.T) {
+// TestAddPeerAnswersUnimplemented checks that an allowed caller reaches the
+// unimplemented AddPeer stub and gets Unimplemented.
+func TestAddPeerAnswersUnimplemented(t *testing.T) {
 	tb := newTestBroker(t)
 	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
 	defer cancel()
 
-	if _, err := tb.client.ExportCard(ctx, &localpb.ExportCardRequest{}); status.Code(err) != codes.Unimplemented {
-		t.Errorf("ExportCard code = %v, want Unimplemented (err %v)", status.Code(err), err)
-	}
 	if _, err := tb.client.AddPeer(ctx, &localpb.AddPeerRequest{}); status.Code(err) != codes.Unimplemented {
 		t.Errorf("AddPeer code = %v, want Unimplemented (err %v)", status.Code(err), err)
 	}

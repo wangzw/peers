@@ -351,7 +351,7 @@ func (d *Directory) revokeOwnLocked(now time.Time) []*directorypb.RecordVersion 
 
 // The caller must hold the write lock and broadcast the returned version.
 func (d *Directory) issueCardLocked(now time.Time) (*directorypb.RecordVersion, error) {
-	cardAddrs := cardAddrsWithinCaps(d.settings.Advertised())
+	cardAddrs := cardProtoAddrs(CardAddrsWithinCaps(d.settings.Advertised()))
 	return d.signOwnLocked(&directorypb.RecordBody{
 		Publisher: d.publisherBytes(),
 		PublicKey: d.id.PublicKey(),
@@ -365,9 +365,11 @@ func (d *Directory) issueCardLocked(now time.Time) (*directorypb.RecordVersion, 
 	})
 }
 
-// Items of any other kind are kept: no cap counts them.
-func cardAddrsWithinCaps(addrs []config.AdvertisedAddr) []*directorypb.AdvertisedAddress {
-	out := make([]*directorypb.AdvertisedAddress, 0, len(addrs))
+// CardAddrsWithinCaps keeps the items a card carries: at most
+// config.MaxDirectAdvertised direct items and config.MaxRelayAdvertised relay
+// items. Items of any other kind are kept: no cap counts them.
+func CardAddrsWithinCaps(addrs []config.AdvertisedAddr) []config.AdvertisedAddr {
+	out := make([]config.AdvertisedAddr, 0, len(addrs))
 	direct, relay := 0, 0
 	for _, a := range addrs {
 		switch a.Kind {
@@ -382,6 +384,14 @@ func cardAddrsWithinCaps(addrs []config.AdvertisedAddr) []*directorypb.Advertise
 			}
 			relay++
 		}
+		out = append(out, a)
+	}
+	return out
+}
+
+func cardProtoAddrs(addrs []config.AdvertisedAddr) []*directorypb.AdvertisedAddress {
+	out := make([]*directorypb.AdvertisedAddress, 0, len(addrs))
+	for _, a := range addrs {
 		out = append(out, &directorypb.AdvertisedAddress{Kind: a.Kind, Addr: a.Addr})
 	}
 	return out

@@ -39,7 +39,7 @@ func ExportCard(id Identity, alias string, addresses []config.AdvertisedAddr, no
 		Expires:   timestamppb.New(now.Add(recordTTL)),
 		Payload: &directorypb.RecordBody_BrokerCard{BrokerCard: &directorypb.BrokerCard{
 			Alias:     alias,
-			Addresses: cardAddrsWithinCaps(addresses),
+			Addresses: cardProtoAddrs(CardAddrsWithinCaps(addresses)),
 		}},
 	}
 	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(body)

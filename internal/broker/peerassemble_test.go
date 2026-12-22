@@ -11,21 +11,23 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/internal/directory"
 	"github.com/wangzw/peers/internal/link"
 	"github.com/wangzw/peers/internal/pairing"
 	"github.com/wangzw/peers/internal/runlog"
 )
 
 type assembleTest struct {
-	t      *testing.T
-	cfg    *fakeConfig
-	deps   *Deps
-	asm    *Assembly
-	store  *fakePairing
-	links  *fakePeerLinks
-	runner *fakeRunner
-	order  *orderLog
-	a      *peerAssembler
+	t        *testing.T
+	cfg      *fakeConfig
+	deps     *Deps
+	asm      *Assembly
+	store    *fakePairing
+	links    *fakePeerLinks
+	runner   *fakeRunner
+	order    *orderLog
+	a        *peerAssembler
+	identity *cardTestIdentity
 
 	transport  pairing.Transport // what the assembler handed openPairing
 	concrete   *pairing.Pairing
@@ -49,6 +51,7 @@ func newAssembleTest(t *testing.T) *assembleTest {
 		links:    &fakePeerLinks{status: map[pairing.Fingerprint]PeerLinkStatus{}},
 		runner:   newFakeRunner(order),
 		order:    order,
+		identity: newCardTestIdentity(t, 9),
 		concrete: new(pairing.Pairing),
 		linkPtr:  new(link.Link),
 	}
@@ -60,6 +63,9 @@ func newAssembleTest(t *testing.T) *assembleTest {
 				return nil, nil, at.openErr
 			}
 			return at.store, at.concrete, nil
+		},
+		newIdentity: func(*pairing.Pairing) (directory.Identity, error) {
+			return at.identity, nil
 		},
 		newLink: func(opts link.Options) (*link.Link, error) {
 			at.newLinkRan = true
@@ -128,12 +134,41 @@ func TestPeerAssemblerInjectsTransportBeforeLinkExists(t *testing.T) {
 	}
 }
 
+// TestPeerAssemblerIdentityErrorFailsAssembly checks that a failed card
+// identity keeps the assembler from filling Deps and fails assembly.
+func TestPeerAssemblerIdentityErrorFailsAssembly(t *testing.T) {
+	at := newAssembleTest(t)
+	at.a.newIdentity = func(*pairing.Pairing) (directory.Identity, error) {
+		return nil, directory.ErrNoIdentity
+	}
+	_, err := at.assemble()
+	if !errors.Is(err, directory.ErrNoIdentity) {
+		t.Fatalf("Assemble error = %v, want ErrNoIdentity", err)
+	}
+	if at.deps.DirectoryIdentity != nil {
+		t.Fatalf("Deps.DirectoryIdentity = %v, want nil", at.deps.DirectoryIdentity)
+	}
+}
+
+// TestPeerLinkAdapterForwardsTrack checks that the adapter passes the peer to
+// the link's Track unchanged.
+func TestPeerLinkAdapterForwardsTrack(t *testing.T) {
+	rec := &peerLinkRecorder{}
+	a := peerLinkAdapter{l: rec}
+	peer := fp(6)
+	a.Track(peer)
+	if !slices.Equal(rec.tracked, []pairing.Fingerprint{peer}) {
+		t.Fatalf("link Track got %v, want [%v]", rec.tracked, peer)
+	}
+}
+
 // peerLinkRecorder records what peerLinkAdapter forwards to its link.
 type peerLinkRecorder struct {
 	address  string
 	expect   []pairing.Fingerprint
 	openPeer pairing.Fingerprint
 	openID   string
+	tracked  []pairing.Fingerprint
 }
 
 func (r *peerLinkRecorder) PairDial(_ context.Context, address string, expect []pairing.Fingerprint, run func(pairing.PairConn) error) error {
@@ -149,6 +184,9 @@ func (r *peerLinkRecorder) OpenData(_ context.Context, peer pairing.Fingerprint,
 }
 
 func (r *peerLinkRecorder) Drop(pairing.Fingerprint) {}
+func (r *peerLinkRecorder) Track(fp pairing.Fingerprint) {
+	r.tracked = append(r.tracked, fp)
+}
 func (r *peerLinkRecorder) Kick(pairing.Fingerprint) {}
 func (r *peerLinkRecorder) State(pairing.Fingerprint) link.LinkState {
 	return link.LinkState{}
@@ -196,6 +234,9 @@ func TestPeerAssemblerFillsDepsAndAssembly(t *testing.T) {
 	}
 	if at.deps.PeerLinks != at.links {
 		t.Errorf("Deps.PeerLinks = %v, want the adapted links", at.deps.PeerLinks)
+	}
+	if at.deps.DirectoryIdentity != at.identity {
+		t.Errorf("Deps.DirectoryIdentity = %v, want the identity from NewIdentity", at.deps.DirectoryIdentity)
 	}
 	if at.asm.Pairing != at.concrete {
 		t.Errorf("Assembly.Pairing = %v, want the opened pairing", at.asm.Pairing)
