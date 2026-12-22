@@ -137,23 +137,26 @@ func TestREQRelay136(t *testing.T) {
 		t.Fatalf("A's relayed connection is not open")
 	}
 
-	// Remove the refusal: within one direct probe interval both listings show
-	// the link direct, the dial proxy records the direct connection as opened
-	// by A, and B makes no direct attempt.
+	// Remove the refusal. The direct probe is armed when the relayed link is
+	// installed, before removeAt, so it can fire anywhere in the interval
+	// after removeAt, near its end included, and the link needs its handshake
+	// and installation before a listing shows it direct. Judge the probe timer
+	// by the dial proxy: A's direct attempt must fall strictly within one
+	// interval of removeAt. Once the direct connection has opened, both
+	// listings must show the link direct within 5 seconds of its opening, with
+	// no tie to the interval's end. B makes no direct attempt.
 	proxyA.RemoveRule(ruleA)
 	proxyB.RemoveRule(ruleB)
 	removeAt := time.Now()
-	// The direct probe is armed when the relayed link is installed, before
-	// removeAt, so it can fire just before one interval after removeAt. Poll
-	// densely, and judge each side's list_brokers call by its own start: a
-	// call that starts before listDeadline is given a fixed 2-second bound
-	// for the local call, so the only margin beyond the interval is that
-	// call's own latency, not the product timer and not ToolPollBound. A call
-	// that would start after the deadline is not made. removeAt is taken
-	// after both refusal rules are removed, when the action completes, and
-	// the direct dial is compared with the interval strictly below.
-	const listCallBound = 2 * time.Second
-	listDeadline := removeAt.Add(time.Minute)
+	directConn := lsdWaitOpenLink(t, time.Minute+harness.EventTimeout, proxyA, bAddr, "")
+	if delay := directConn.At.Sub(removeAt); delay >= time.Minute {
+		t.Fatalf("A's direct connection was dialed %s after the refusal was removed, want strictly within one interval", delay)
+	}
+	const (
+		listCallBound = 2 * time.Second
+		listBound     = 5 * time.Second
+	)
+	listDeadline := directConn.ConnectedAt.Add(listBound)
 	var lastState string
 	for {
 		for _, attempt := range lsdProductAttemptsSince(proxyB, aAddr, removeAt) {
@@ -167,10 +170,14 @@ func TestREQRelay136(t *testing.T) {
 		}{{"A", opA, lsdAlias("hostB")}, {"B", opB, lsdAlias("hostA")}} {
 			callAt := time.Now()
 			if !callAt.Before(listDeadline) {
-				lastState = side.name + ": list_brokers call started after one interval"
+				lastState = side.name + ": list_brokers call started after the 5-second bound"
 				break
 			}
 			out, err := lsopListBrokersWithin(t, side.op, listCallBound)
+			if !time.Now().Before(listDeadline) {
+				lastState = side.name + ": list_brokers call returned after the 5-second bound"
+				break
+			}
 			if err != nil {
 				lastState = side.name + ": " + err.Error()
 				break
@@ -189,13 +196,9 @@ func TestREQRelay136(t *testing.T) {
 			break
 		}
 		if !time.Now().Before(listDeadline) {
-			t.Fatalf("both listings did not show the link direct within one interval: %s", lastState)
+			t.Fatalf("both listings did not show the link direct within 5 seconds of A's direct connection opening: %s", lastState)
 		}
 		time.Sleep(5 * time.Millisecond)
-	}
-	directConn := lsdWaitOpenLink(t, 5*time.Second, proxyA, bAddr, "")
-	if directConn.At.Sub(removeAt) > time.Minute {
-		t.Fatalf("A's direct connection was dialed %s after the refusal was removed, want within one interval", directConn.At.Sub(removeAt))
 	}
 	lsdAssertNoOpenLink(t, proxyB, aAddr, "")
 	lsdAssertNoOpenLink(t, proxyA, relay.Address(), lsdRelayDataPurpose)
