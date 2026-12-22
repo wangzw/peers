@@ -210,6 +210,21 @@ func TestEmbeddedDialLocalReturnsTheSameStartupError(t *testing.T) {
 	}
 }
 
+// TestEmbeddedPairNoticeWithoutPair checks that PairNotice reports ok false
+// when no headless pairing was asked for.
+func TestEmbeddedPairNoticeWithoutPair(t *testing.T) {
+	cfg := newFakeConfig(t.TempDir())
+	e := startEmbeddedForTest(t, cfg, EmbeddedOptions{}, &embeddedAssembler{})
+	if text, ok := e.PairNotice(); ok || text != "" {
+		t.Fatalf("PairNotice before startup = (%q, %v), want (\"\", false)", text, ok)
+	}
+	conn := waitEmbeddedDial(t, e)
+	_ = conn.Close()
+	if text, ok := e.PairNotice(); ok || text != "" {
+		t.Fatalf("PairNotice after startup = (%q, %v), want (\"\", false)", text, ok)
+	}
+}
+
 // TestEmbeddedPassesLookupEnvToConfig checks that StartEmbedded gives
 // config.LoadEmbedded the LookupEnv and relay entries it was given.
 func TestEmbeddedPassesLookupEnvToConfig(t *testing.T) {

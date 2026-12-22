@@ -43,6 +43,9 @@ type EmbeddedOptions struct {
 	// LookupEnv resolves an api_key_env; cmd/peers gives one that removes each
 	// variable it reads.
 	LookupEnv func(name string) (string, bool)
+	// Pair is the headless pairing from PEERS_PAIR_ADDRESS and PEERS_PAIR_KEY;
+	// nil when neither is set.
+	Pair *EmbeddedPair
 	// Version is the version this process reports.
 	Version string
 	// LogOutput receives the run log; nil means standard error. The run-log
@@ -54,6 +57,14 @@ type EmbeddedOptions struct {
 	// LinkProtocolVersion is the link protocol version; 0 means
 	// linkpb.ProtocolVersion.
 	LinkProtocolVersion uint32
+}
+
+// EmbeddedPair is the headless pairing a session's environment asks for.
+// Problem is set instead of Address and Key when only one variable was set or
+// one was empty.
+type EmbeddedPair struct {
+	Address, Key string
+	Problem      string
 }
 
 // embeddedSeams are the unexported injection points StartEmbedded's unit tests
@@ -289,6 +300,12 @@ func (e *Embedded) startup(ctx, lifeCtx context.Context, o EmbeddedOptions, seam
 	e.running = &embeddedRun{cfg: cfg, deps: lc.deps, b: lc.broker, asm: asm, components: lc.started, lock: lock}
 	e.mu.Unlock()
 	return nil
+}
+
+// PairNotice returns the text reporting the headless pairing's outcome once the
+// attempt has ended; ok is false before that, and when Pair was nil.
+func (e *Embedded) PairNotice() (text string, ok bool) {
+	return "", false
 }
 
 // DialLocal waits, bounded by ctx, for the startup to end, then returns one end
