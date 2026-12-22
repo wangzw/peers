@@ -49,11 +49,19 @@ func lsrAttemptsFor(proxy *harness.DialProxy, target string, since time.Time) []
 	return lsdProductAttemptsSince(proxy, target, since)
 }
 
+// lsrHoldSettle is how long an overlap must last to count attempts as held at
+// once. The dial proxy sets an abandoned attempt's ClosedAt when its goroutine
+// observes the client's close, which can trail the product's own close: the
+// next round, started on the freed slot, can reach the proxy first. A round
+// that really is held alongside four others stays held for seconds, until
+// link.dial_timeout.
+const lsrHoldSettle = time.Second
+
 // lsrPeakHeld returns the greatest number of attempts of attempts held at once
-// between from and to. A held attempt starts at its At and ends at its ClosedAt,
-// when the product abandoned it; one not yet closed is held until to. An
-// attempt whose At is before from or whose end is after to is clamped to the
-// window.
+// for at least lsrHoldSettle between from and to. A held attempt starts at its
+// At and ends at its ClosedAt, when the proxy observed the product abandon it;
+// one not yet closed is held until to. An attempt whose At is before from or
+// whose end is after to is clamped to the window.
 func lsrPeakHeld(attempts []harness.DialConn, from, to time.Time) int {
 	if !to.After(from) {
 		return 0
@@ -97,11 +105,13 @@ func lsrPeakHeld(attempts []harness.DialConn, from, to time.Time) int {
 		return events[i].at.Before(events[j].at)
 	})
 	cur, peak := 0, 0
-	for _, e := range events {
-		cur += e.delta
-		if cur > peak {
+	var segmentStart time.Time
+	for i, e := range events {
+		if i > 0 && cur > peak && e.at.Sub(segmentStart) >= lsrHoldSettle {
 			peak = cur
 		}
+		cur += e.delta
+		segmentStart = e.at
 	}
 	return peak
 }
@@ -261,119 +271,164 @@ func TestREQBrokerPairing087_Redial(t *testing.T) {
 	}
 }
 
+// lsrCountingIgnoresObservationLag checks how lsrPeakHeld treats a handoff
+// between rounds. The dial proxy records a held attempt's ClosedAt when its
+// goroutine observes the client's close, which can trail the product's own
+// close, after the next round's attempt on the freed slot has arrived at the
+// proxy. That short boundary overlap is not a fifth round. Five rounds that
+// really run at once stay held together for seconds, not milliseconds.
+func lsrCountingIgnoresObservationLag(t *testing.T) {
+	t.Helper()
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	deadline := base.Add(5 * time.Second)
+	var handoff []harness.DialConn
+	for i := 0; i < 4; i++ {
+		handoff = append(handoff, harness.DialConn{
+			Origin:   "product",
+			At:       base,
+			ClosedAt: deadline.Add(10 * time.Millisecond),
+		})
+	}
+	handoff = append(handoff, harness.DialConn{
+		Origin:   "product",
+		At:       deadline,
+		ClosedAt: deadline.Add(5 * time.Second),
+	})
+	if peak := lsrPeakHeld(handoff, base, deadline.Add(5*time.Second)); peak > 4 {
+		t.Fatalf("a handoff overlap of 10ms counted as %d attempts held at once, want at most 4", peak)
+	}
+	var concurrent []harness.DialConn
+	for i := 0; i < 5; i++ {
+		concurrent = append(concurrent, harness.DialConn{
+			Origin:   "product",
+			At:       base,
+			ClosedAt: deadline,
+		})
+	}
+	if peak := lsrPeakHeld(concurrent, base, deadline); peak != 5 {
+		t.Fatalf("5 attempts held together for 5s counted as %d, want 5", peak)
+	}
+}
+
 // TestREQBrokerPairing088 checks REQ-broker-pairing-088: at most 4 rounds are
 // in progress at once across A's peers, and each peer is attempted within 1
 // minute, both at startup and after link loss of the three A dials.
 func TestREQBrokerPairing088(t *testing.T) {
 	t.Parallel()
 
-	// REQ-broker-pairing-088's acceptance names seven nodes: A and six peers,
-	// each advertising one address on A's network.
-	c := harness.Up(t, harness.TopoFlat(7))
-	aNode := c.Node("hostA")
-	peers := []string{"hostB", "hostC", "hostD", "hostE", "hostF", "hostG"}
-	peerNodes := make([]*harness.Node, len(peers))
-	config := lsdConfig(lsdDefaultListen)
-	configA := lsdConfig(lsdDefaultListen, "link:\n  reconnect_min: 1s\n")
-
-	lsdStartBroker(t, aNode, configA)
-	opA := lsdOperator(t, aNode)
-	for i, name := range peers {
-		peerNodes[i] = c.Node(name)
-		lsdStartBroker(t, peerNodes[i], config)
+	if !t.Run("held count ignores close observation lag", lsrCountingIgnoresObservationLag) {
+		t.FailNow()
 	}
 
-	// A pairs as initiator with the first three peers and as acceptor with
-	// the last three.
-	for _, i := range []int{0, 1, 2} {
-		op := lsdOperator(t, peerNodes[i])
-		key := lsdCreateKey(t, op)
-		lsdConnect(t, opA, lsdShownAddress(t, c, peers[i], key.Addresses), key.Key).MustOK(t)
-		lsdWaitConnected(t, harness.EventTimeout, opA, lsdAlias(peers[i]))
-		lsdWaitConnected(t, harness.EventTimeout, op, lsdAlias("hostA"))
-		op.End(t)
-	}
-	for _, i := range []int{3, 4, 5} {
-		op := lsdOperator(t, peerNodes[i])
-		key := lsdCreateKey(t, opA)
-		lsdConnect(t, op, lsdShownAddress(t, c, "hostA", key.Addresses), key.Key).MustOK(t)
-		lsdWaitConnected(t, harness.EventTimeout, op, lsdAlias("hostA"))
-		lsdWaitConnected(t, harness.EventTimeout, opA, lsdAlias(peers[i]))
-		op.End(t)
-	}
-	for _, name := range peers {
-		lsdStopBroker(t, c.Node(name))
-	}
+	t.Run("at most four rounds and each peer within a minute", func(t *testing.T) {
+		// REQ-broker-pairing-088's acceptance names seven nodes: A and six peers,
+		// each advertising one address on A's network.
+		c := harness.Up(t, harness.TopoFlat(7))
+		aNode := c.Node("hostA")
+		peers := []string{"hostB", "hostC", "hostD", "hostE", "hostF", "hostG"}
+		peerNodes := make([]*harness.Node, len(peers))
+		config := lsdConfig(lsdDefaultListen)
+		configA := lsdConfig(lsdDefaultListen, "link:\n  reconnect_min: 1s\n  dial_timeout: 5s\n")
 
-	proxyA := c.DialProxy(t, "hostA")
-	targets := make([]string, 0, len(peers))
-	for _, name := range peers {
-		targets = append(targets, lsdAddr(c, name))
-	}
-	hold := proxyA.AddRule(harness.DialRule{Targets: targets, Action: "hold"})
+		lsdStartBroker(t, aNode, configA)
+		opA := lsdOperator(t, aNode)
+		for i, name := range peers {
+			peerNodes[i] = c.Node(name)
+			lsdStartBroker(t, peerNodes[i], config)
+		}
 
-	// Restart A with every attempt held: at no time more than 4 attempts are
-	// held, and within 1 minute each of the six peers receives an attempt.
-	opA.End(t)
-	lsdStopBroker(t, aNode)
-	startAt := time.Now()
-	lsdStartBroker(t, aNode, configA)
-	firstWindowEnd := startAt.Add(time.Minute)
-	for time.Now().Before(firstWindowEnd) {
-		if peak := lsrPeakHeld(proxyA.Attempts(), startAt, time.Now()); peak > 4 {
+		// A pairs as initiator with the first three peers and as acceptor with
+		// the last three.
+		for _, i := range []int{0, 1, 2} {
+			op := lsdOperator(t, peerNodes[i])
+			key := lsdCreateKey(t, op)
+			lsdConnect(t, opA, lsdShownAddress(t, c, peers[i], key.Addresses), key.Key).MustOK(t)
+			lsdWaitConnected(t, harness.EventTimeout, opA, lsdAlias(peers[i]))
+			lsdWaitConnected(t, harness.EventTimeout, op, lsdAlias("hostA"))
+			op.End(t)
+		}
+		for _, i := range []int{3, 4, 5} {
+			op := lsdOperator(t, peerNodes[i])
+			key := lsdCreateKey(t, opA)
+			lsdConnect(t, op, lsdShownAddress(t, c, "hostA", key.Addresses), key.Key).MustOK(t)
+			lsdWaitConnected(t, harness.EventTimeout, op, lsdAlias("hostA"))
+			lsdWaitConnected(t, harness.EventTimeout, opA, lsdAlias(peers[i]))
+			op.End(t)
+		}
+		for _, name := range peers {
+			lsdStopBroker(t, c.Node(name))
+		}
+
+		proxyA := c.DialProxy(t, "hostA")
+		targets := make([]string, 0, len(peers))
+		for _, name := range peers {
+			targets = append(targets, lsdAddr(c, name))
+		}
+		hold := proxyA.AddRule(harness.DialRule{Targets: targets, Action: "hold"})
+
+		// Restart A with every attempt held: at no time more than 4 attempts are
+		// held, and within 1 minute each of the six peers receives an attempt.
+		opA.End(t)
+		lsdStopBroker(t, aNode)
+		startAt := time.Now()
+		lsdStartBroker(t, aNode, configA)
+		firstWindowEnd := startAt.Add(time.Minute)
+		for time.Now().Before(firstWindowEnd) {
+			if peak := lsrPeakHeld(proxyA.Attempts(), startAt, time.Now()); peak > 4 {
+				t.Fatalf("A held %d attempts at once at startup, want at most 4", peak)
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+		if peak := lsrPeakHeld(proxyA.Attempts(), startAt, firstWindowEnd); peak > 4 {
 			t.Fatalf("A held %d attempts at once at startup, want at most 4", peak)
 		}
-		time.Sleep(200 * time.Millisecond)
-	}
-	if peak := lsrPeakHeld(proxyA.Attempts(), startAt, firstWindowEnd); peak > 4 {
-		t.Fatalf("A held %d attempts at once at startup, want at most 4", peak)
-	}
-	for _, target := range targets {
-		attempts := lsrAttemptsFor(proxyA, target, startAt)
-		if len(attempts) == 0 || attempts[0].At.After(firstWindowEnd) {
-			t.Fatalf("peer at %s received no attempt within 1 minute of A's start", target)
+		for _, target := range targets {
+			attempts := lsrAttemptsFor(proxyA, target, startAt)
+			if len(attempts) == 0 || attempts[0].At.After(firstWindowEnd) {
+				t.Fatalf("peer at %s received no attempt within 1 minute of A's start", target)
+			}
 		}
-	}
 
-	// Start the six Brokers and wait until all six links are established while
-	// A's own attempts stay held: the three peers A paired with as initiator
-	// are acceptors whose startup dial reaches A, and the other three peers
-	// are dialers that reach A.
-	for _, peer := range peerNodes {
-		lsdStartBroker(t, peer, config)
-	}
-	for _, name := range peers {
-		lsdWaitOracleConnected(t, 2*time.Minute, aNode, lsdAlias(name))
-	}
-	for _, peer := range peerNodes {
-		lsdWaitOracleConnected(t, 30*time.Second, peer, lsdAlias("hostA"))
-	}
+		// Start the six Brokers and wait until all six links are established while
+		// A's own attempts stay held: the three peers A paired with as initiator
+		// are acceptors whose startup dial reaches A, and the other three peers
+		// are dialers that reach A.
+		for _, peer := range peerNodes {
+			lsdStartBroker(t, peer, config)
+		}
+		for _, name := range peers {
+			lsdWaitOracleConnected(t, 2*time.Minute, aNode, lsdAlias(name))
+		}
+		for _, peer := range peerNodes {
+			lsdWaitOracleConnected(t, 30*time.Second, peer, lsdAlias("hostA"))
+		}
 
-	// Remove the hold, hold again, and stop the six Brokers at once: at no
-	// time more than 4 attempts are held, and each of the three peers A paired
-	// with as initiator receives an attempt within 1 minute.
-	proxyA.RemoveRule(hold)
-	hold2At := time.Now()
-	hold2 := proxyA.AddRule(harness.DialRule{Targets: targets, Action: "hold"})
-	for _, peer := range peerNodes {
-		lsdStopBroker(t, peer)
-	}
-	secondWindowEnd := hold2At.Add(time.Minute)
-	for time.Now().Before(secondWindowEnd) {
-		if peak := lsrPeakHeld(proxyA.Attempts(), hold2At, time.Now()); peak > 4 {
+		// Remove the hold, hold again, and stop the six Brokers at once: at no
+		// time more than 4 attempts are held, and each of the three peers A paired
+		// with as initiator receives an attempt within 1 minute.
+		proxyA.RemoveRule(hold)
+		hold2At := time.Now()
+		hold2 := proxyA.AddRule(harness.DialRule{Targets: targets, Action: "hold"})
+		for _, peer := range peerNodes {
+			lsdStopBroker(t, peer)
+		}
+		secondWindowEnd := hold2At.Add(time.Minute)
+		for time.Now().Before(secondWindowEnd) {
+			if peak := lsrPeakHeld(proxyA.Attempts(), hold2At, time.Now()); peak > 4 {
+				t.Fatalf("A held %d attempts at once after link loss, want at most 4", peak)
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+		if peak := lsrPeakHeld(proxyA.Attempts(), hold2At, secondWindowEnd); peak > 4 {
 			t.Fatalf("A held %d attempts at once after link loss, want at most 4", peak)
 		}
-		time.Sleep(200 * time.Millisecond)
-	}
-	if peak := lsrPeakHeld(proxyA.Attempts(), hold2At, secondWindowEnd); peak > 4 {
-		t.Fatalf("A held %d attempts at once after link loss, want at most 4", peak)
-	}
-	for _, i := range []int{0, 1, 2} {
-		target := targets[i]
-		attempts := lsrAttemptsFor(proxyA, target, hold2At)
-		if len(attempts) == 0 || attempts[0].At.After(secondWindowEnd) {
-			t.Fatalf("peer at %s received no attempt within 1 minute after link loss", target)
+		for _, i := range []int{0, 1, 2} {
+			target := targets[i]
+			attempts := lsrAttemptsFor(proxyA, target, hold2At)
+			if len(attempts) == 0 || attempts[0].At.After(secondWindowEnd) {
+				t.Fatalf("peer at %s received no attempt within 1 minute after link loss", target)
+			}
 		}
-	}
-	proxyA.RemoveRule(hold2)
+		proxyA.RemoveRule(hold2)
+	})
 }
