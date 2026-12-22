@@ -35,26 +35,32 @@ var (
 
 // RelayFiles names the files a relay entry command works with: the relays file
 // it reads and edits, and the configuration file whose owner, group and mode a
-// newly created relays file copies.
+// newly created relays file copies. KeyByVariableOnly is set for a persistence
+// directory: an Add or Change that would leave the entry with api_key fails
+// with ErrStoredRelayKey and writes nothing.
 type RelayFiles struct {
-	ConfigFile string
-	RelaysFile string
+	ConfigFile        string
+	RelaysFile        string
+	KeyByVariableOnly bool
 }
 
 // RelayEntries is the relay section of one relays file, as ReadRelayEntries
 // reads it and EditRelayEntries hands to its edit callback. It is opaque and
 // keeps the file order of the entries.
 type RelayEntries struct {
-	path    string
-	raw     []byte
-	doc     configDocument
-	entries []RelayEntry
+	path              string
+	raw               []byte
+	doc               configDocument
+	entries           []RelayEntry
+	keyByVariableOnly bool
 }
 
 // RelayChange is one change to a relay entry; a nil field keeps the value.
+// Setting APIKey removes api_key_env and setting APIKeyEnv removes api_key.
 type RelayChange struct {
 	Address         *string
 	APIKey          *string
+	APIKeyEnv       *string
 	Register        *bool
 	TrustSelfSigned *bool
 }
@@ -92,15 +98,79 @@ func ReadRelayEntries(f RelayFiles) (*RelayEntries, error) {
 	if err != nil {
 		return nil, err
 	}
-	return newRelayEntries(f.RelaysFile, data)
+	return newRelayEntries(f.RelaysFile, data, f.KeyByVariableOnly)
 }
 
-func newRelayEntries(path string, data []byte) (*RelayEntries, error) {
+func newRelayEntries(path string, data []byte, keyByVariableOnly bool) (*RelayEntries, error) {
 	doc, err := parseRelaysDocument(data)
 	if err != nil {
 		return nil, err
 	}
-	return &RelayEntries{path: path, raw: data, doc: doc, entries: copyRelays(doc.relays)}, nil
+	return &RelayEntries{
+		path:              path,
+		raw:               data,
+		doc:               doc,
+		entries:           copyRelays(doc.relays),
+		keyByVariableOnly: keyByVariableOnly,
+	}, nil
+}
+
+// storedRelayKeyError reports an edit that a persistence directory's
+// KeyByVariableOnly rule refuses. It matches ErrStoredRelayKey and
+// ErrInvalidValue.
+type storedRelayKeyError struct {
+	text string
+}
+
+func (e *storedRelayKeyError) Error() string { return e.text }
+
+func (e *storedRelayKeyError) Unwrap() []error { return []error{ErrStoredRelayKey, ErrInvalidValue} }
+
+// wouldStoreRelayKeyError reports an add or change that would leave the entry
+// with api_key in a KeyByVariableOnly file.
+func wouldStoreRelayKeyError(verb, name, address, path string) error {
+	dir := filepath.Dir(path)
+	var command string
+	if verb == "add" {
+		if address == "" {
+			address = "<host:port>"
+		}
+		command = fmt.Sprintf("peers relay add %s --address %s --dir %s --key-env <variable>", name, address, dir)
+	} else {
+		command = fmt.Sprintf("peers relay change %s --dir %s --key-env <variable>", name, dir)
+	}
+	return &storedRelayKeyError{text: fmt.Sprintf(
+		"relay entry %q in %s would store api_key: %s; give it api_key_env naming the variable that holds the key with %s",
+		name, path, ErrStoredRelayKey.Error(), command)}
+}
+
+// blockedByStoredRelayKeyError reports an edit refused because the entry named
+// name still stores api_key in a KeyByVariableOnly file.
+func blockedByStoredRelayKeyError(name, path string) error {
+	dir := filepath.Dir(path)
+	return &storedRelayKeyError{text: fmt.Sprintf(
+		"relay entry %q in %s stores its relay API key: %s; change it with peers relay change %s --dir %s --key-env <variable> or remove it with peers relay remove %s --dir %s",
+		name, path, ErrStoredRelayKey.Error(), name, dir, name, dir)}
+}
+
+// firstStoredRelayKey returns the first entry of entries that stores api_key.
+func firstStoredRelayKey(entries []RelayEntry) (RelayEntry, bool) {
+	for _, entry := range entries {
+		if entry.APIKey != "" {
+			return entry, true
+		}
+	}
+	return RelayEntry{}, false
+}
+
+// relayEntryNamedIn returns the entry of entries called name.
+func relayEntryNamedIn(entries []RelayEntry, name string) (RelayEntry, bool) {
+	for _, entry := range entries {
+		if entry.Name == name {
+			return entry, true
+		}
+	}
+	return RelayEntry{}, false
 }
 
 // readRelayFile reads path without following a symbolic link. A missing file
@@ -188,7 +258,7 @@ func EditRelayEntries(f RelayFiles, edit func(*RelayEntries) error) (digest stri
 		}
 	}
 
-	entries, err := newRelayEntries(path, data)
+	entries, err := newRelayEntries(path, data, f.KeyByVariableOnly)
 	if err != nil {
 		return "", err
 	}
@@ -305,11 +375,22 @@ func (r *RelayEntries) ObsoleteFields(name string) []string {
 }
 
 // Add appends entry e to the relays section with its address in canonical form,
-// its API key and the two controls.
+// its API key or api_key_env name, and the two controls.
 func (r *RelayEntries) Add(e RelayEntry) error {
 	return r.apply(func(doc *configDocument) error {
 		if _, _, ok := findRelayEntryNode(doc.root, e.Name); ok {
 			return &relayEntryExistsError{name: e.Name, path: r.path}
+		}
+		if e.APIKey != "" && e.APIKeyEnv != "" {
+			return wrapInvalid("relays."+e.Name, "the entry has both api_key and api_key_env; give exactly one")
+		}
+		if r.keyByVariableOnly {
+			if stored, ok := firstStoredRelayKey(doc.relays); ok {
+				return blockedByStoredRelayKeyError(stored.Name, r.path)
+			}
+			if e.APIKey != "" {
+				return wouldStoreRelayKeyError("add", e.Name, e.Address, r.path)
+			}
 		}
 		canonical, err := relayaddr.CanonicalInput(e.Address)
 		if err != nil {
@@ -321,7 +402,11 @@ func (r *RelayEntries) Add(e RelayEntry) error {
 		}
 		entry := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
 		appendRelayField(entry, e.Name, "address", stringValue(canonical))
-		appendRelayField(entry, e.Name, "api_key", secretValue(e.APIKey))
+		if e.APIKeyEnv != "" {
+			appendRelayField(entry, e.Name, "api_key_env", stringValue(e.APIKeyEnv))
+		} else {
+			appendRelayField(entry, e.Name, "api_key", secretValue(e.APIKey))
+		}
 		appendRelayField(entry, e.Name, "register", boolValue(e.Register))
 		appendRelayField(entry, e.Name, "trust_self_signed", boolValue(e.TrustSelfSigned))
 		key := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: e.Name}
@@ -338,6 +423,24 @@ func (r *RelayEntries) Change(name string, c RelayChange) error {
 		if !ok {
 			return &unknownRelayError{name: name, path: r.path}
 		}
+		if c.APIKey != nil && c.APIKeyEnv != nil {
+			return wrapInvalid("relays."+name, "cannot set both api_key and api_key_env; give exactly one")
+		}
+		if r.keyByVariableOnly {
+			stored, hasStored := firstStoredRelayKey(doc.relays)
+			if hasStored {
+				current, _ := relayEntryNamedIn(doc.relays, name)
+				if current.APIKey == "" || c.APIKeyEnv == nil {
+					naming := stored.Name
+					if current.APIKey != "" {
+						naming = name
+					}
+					return blockedByStoredRelayKeyError(naming, r.path)
+				}
+			} else if c.APIKey != nil {
+				return wouldStoreRelayKeyError("change", name, "", r.path)
+			}
+		}
 		removeObsoleteRelayFields(entry)
 		if c.Address != nil {
 			canonical, err := relayaddr.CanonicalInput(*c.Address)
@@ -348,6 +451,11 @@ func (r *RelayEntries) Change(name string, c RelayChange) error {
 		}
 		if c.APIKey != nil {
 			setRelayField(entry, name, "api_key", secretValue(*c.APIKey))
+			removeRelayField(entry, "api_key_env")
+		}
+		if c.APIKeyEnv != nil {
+			setRelayField(entry, name, "api_key_env", stringValue(*c.APIKeyEnv))
+			removeRelayField(entry, "api_key")
 		}
 		if c.Register != nil {
 			setRelayField(entry, name, "register", boolValue(*c.Register))
@@ -366,6 +474,13 @@ func (r *RelayEntries) Remove(name string) error {
 		if !ok {
 			return &unknownRelayError{name: name, path: r.path}
 		}
+		if r.keyByVariableOnly {
+			stored, hasStored := firstStoredRelayKey(doc.relays)
+			current, _ := relayEntryNamedIn(doc.relays, name)
+			if hasStored && current.APIKey == "" {
+				return blockedByStoredRelayKeyError(stored.Name, r.path)
+			}
+		}
 		for i := 0; i+1 < len(section.Content); i += 2 {
 			k := resolveAliasNode(section.Content[i])
 			if k != nil && k.Kind == yaml.ScalarNode && k.Value == name {
@@ -380,6 +495,16 @@ func (r *RelayEntries) Remove(name string) error {
 // ValidRelayAPIKey reports whether key has the form of a relay API key; the
 // form is defined once by relayproto.ValidAPIKey.
 func ValidRelayAPIKey(key string) bool { return relayproto.ValidAPIKey(key) }
+
+// RelayFilesForDir returns the relay entry files of persistence directory dir,
+// with KeyByVariableOnly set.
+func RelayFilesForDir(dir string) RelayFiles {
+	return RelayFiles{
+		ConfigFile:        filepath.Join(dir, "config.yaml"),
+		RelaysFile:        filepath.Join(dir, "relays.yaml"),
+		KeyByVariableOnly: true,
+	}
+}
 
 // RelayFilesFor returns the files a Broker of the mode uses for the calling
 // account, computed as Load computes PathSet.ConfigFile and PathSet.RelaysFile.
@@ -449,10 +574,14 @@ func setRelayField(entry *yaml.Node, name, field string, v Value) {
 }
 
 func removeObsoleteRelayFields(entry *yaml.Node) {
+	removeRelayField(entry, obsoleteRelayField)
+}
+
+func removeRelayField(entry *yaml.Node, field string) {
 	kept := entry.Content[:0]
 	for i := 0; i+1 < len(entry.Content); i += 2 {
 		k := resolveAliasNode(entry.Content[i])
-		if k != nil && k.Kind == yaml.ScalarNode && k.Value == obsoleteRelayField {
+		if k != nil && k.Kind == yaml.ScalarNode && k.Value == field {
 			continue
 		}
 		kept = append(kept, entry.Content[i], entry.Content[i+1])
