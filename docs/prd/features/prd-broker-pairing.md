@@ -742,8 +742,8 @@ When no link with a peer is established before, a Broker that is the peer's acce
 When `peers broker add` makes this side the acceptor of a Broker whose card holds no address this side can dial, it MUST state so, name each relay of the card's relay addresses for which this side has no relay entry, and state that the link then returns only when the other side dials this side.
 
 - **Acceptance**: B has no relay entry for relay R; adding with `--role acceptor` a card whose only address is a relay address at R records the peer, states that no address is usable, names R and states that the link returns only when the other side dials B; with `--json`, `usable` is false. With `--dir P`, for a P without a relay entry for R, the same. Adding with `--role acceptor` a card that lists a direct address, or a relay address at a relay for which B has a relay entry, prints no such line and gives `usable` true.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/card_exchange_test.go` `TestREQBrokerPairing095_AcceptorCardWithoutUsableAddress`
 
 ## Data Requirements
 

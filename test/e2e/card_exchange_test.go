@@ -503,3 +503,127 @@ func TestCardExchangeThroughRelay(t *testing.T) {
 	rcjWaitConnected(t, hostA, infoB.Alias)
 	rcjWaitConnected(t, hostB, infoA.Alias)
 }
+
+// TestREQBrokerPairing095_AcceptorCardWithoutUsableAddress covers adding as
+// acceptor a card whose only address is a relay address at a relay with no
+// relay entry here: the peer is recorded, the acceptor's line names that relay
+// and says the link returns only when the peer dials this side, and --json
+// reports usable false. A card with a direct address and a card whose relay
+// address is at a relay with an entry here print no such line and report
+// usable true.
+func TestREQBrokerPairing095_AcceptorCardWithoutUsableAddress(t *testing.T) {
+	t.Parallel()
+
+	const canonicalRelay = "relay1:17444"
+	const noUsablePrefix = "No address in the card is usable from this side:"
+
+	c := harness.Up(t, harness.TopoRelay(3, 1))
+	relay := c.StartRelayNode(t, "relay1", harness.RelayNodeSpec{Address: canonicalRelay})
+	ca := c.CA(t)
+	for _, name := range []string{"hostA", "hostB", "hostC"} {
+		c.TrustCA(t, name, ca.CertPEM())
+	}
+	relay.AddUser(t, "alice")
+	keyA, _ := rcaIssueKey(t, relay, "alice")
+	relay.AddUser(t, "bob")
+	keyB, _ := rcaIssueKey(t, relay, "bob")
+	rsWaitKeys(t, relay, 2)
+
+	hostA, hostB, hostC := c.Node("hostA"), c.Node("hostB"), c.Node("hostC")
+	rcjStartBroker(t, hostA,
+		harness.ConfigYAML(harness.FastTimers, "broker:\n  listen: \"\"\n  alias: card-095-a"),
+		harness.RelayEntriesYAML(harness.RelayEntry{Name: "r", Address: canonicalRelay, APIKey: keyA, Register: true}))
+	rcjStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers, "broker:\n  alias: card-095-b"))
+	rcjStartBroker(t, hostC,
+		harness.ConfigYAML(harness.FastTimers, "broker:\n  alias: card-095-c"),
+		harness.RelayEntriesYAML(harness.RelayEntry{Name: "r", Address: canonicalRelay, APIKey: keyB, Register: false}))
+	rsWaitRegistered(t, relay, 1)
+
+	exportCard := func(host *harness.Node, name string) (string, pairing.CardInfo) {
+		res := ceNodeRun(t, host, "broker", "card")
+		if res.ExitCode != 0 {
+			t.Fatalf("peers broker card on %s exited %d: %s%s", name, res.ExitCode, res.Stdout, res.Stderr)
+		}
+		text := strings.TrimSpace(res.Stdout)
+		return text, ceParseCard(t, text)
+	}
+	cardA, infoA := exportCard(hostA, "hostA")
+	if len(infoA.Addresses) != 1 || !strings.HasPrefix(infoA.Addresses[0].Addr, "relay://"+canonicalRelay+"/") {
+		t.Fatalf("hostA's card addresses = %+v, want only a relay address at %s", infoA.Addresses, canonicalRelay)
+	}
+	cardC, infoC := exportCard(hostC, "hostC")
+	hasDirect := false
+	for _, addr := range infoC.Addresses {
+		if !strings.HasPrefix(addr.Addr, "relay://") {
+			hasDirect = true
+		}
+	}
+	if !hasDirect {
+		t.Fatalf("hostC's card addresses = %+v, want a direct address", infoC.Addresses)
+	}
+
+	runAdd := func(host *harness.Node, name, card, role string, extra ...string) harness.ExecResult {
+		args := append([]string{"broker", "add", card, "--role", role}, extra...)
+		res := ceNodeRun(t, host, args...)
+		if res.ExitCode != 0 {
+			t.Fatalf("peers broker add on %s exited %d: %s%s", name, res.ExitCode, res.Stdout, res.Stderr)
+		}
+		return res
+	}
+
+	res := runAdd(hostB, "hostB", cardA, "acceptor")
+	wantLine := "No address in the card is usable from this side: its relay addresses are at relays this side has no relay entry for; add a relay entry for " +
+		canonicalRelay + ", or this side cannot dial " + infoA.Alias + " and the link returns only when " + infoA.Alias + " dials this side."
+	if !strings.Contains(res.Stdout, wantLine) {
+		t.Fatalf("peers broker add output = %q, want line %q", res.Stdout, wantLine)
+	}
+
+	list := ceNodeRun(t, hostB, "broker", "list", "--json")
+	if list.ExitCode != 0 {
+		t.Fatalf("peers broker list on hostB exited %d: %s%s", list.ExitCode, list.Stdout, list.Stderr)
+	}
+	listDoc := decodeOneLineJSON[brokerListJSONDoc](t, "peers broker list --json", list.Stdout)
+	entry, ok := findBrokerOut(listDoc.Brokers, infoA.Alias)
+	if !ok || !entry.IsPeer || entry.Fingerprint != infoA.Fingerprint.String() || entry.LocalRole != "acceptor" {
+		t.Fatalf("peers broker list on hostB = %+v, want %s as a peer with this side the acceptor", listDoc.Brokers, infoA.Alias)
+	}
+	listText := ceNodeRun(t, hostB, "broker", "list")
+	if listText.ExitCode != 0 {
+		t.Fatalf("peers broker list on hostB exited %d: %s%s", listText.ExitCode, listText.Stdout, listText.Stderr)
+	}
+	header, rows, tableOK := sdSplitTable(listText.Stdout)
+	if !tableOK {
+		t.Fatalf("peers broker list on hostB did not print a table:\n%s", listText.Stdout)
+	}
+	row := sdRowByAlias(header, rows, infoA.Alias)
+	peerColumn, directionColumn := sdColumnIndex(header, "PEER"), sdColumnIndex(header, "DIRECTION")
+	if row == nil || peerColumn < 0 || directionColumn < 0 || row[peerColumn] != "yes" || row[directionColumn] != "acceptor" {
+		t.Fatalf("peers broker list on hostB row for %s = %v, want PEER yes and DIRECTION acceptor:\n%s", infoA.Alias, row, listText.Stdout)
+	}
+
+	jsonRes := runAdd(hostB, "hostB", cardA, "acceptor", "--json")
+	doc := decodeOneLineJSON[cePeerAddJSON](t, "peers broker add --json", jsonRes.Stdout)
+	if doc.Role != "acceptor" || doc.OtherRole != "dialer" || !doc.Replaced || doc.Usable {
+		t.Fatalf("acceptor add JSON = %+v, want acceptor/dialer, replaced true, usable false", doc)
+	}
+
+	directRes := runAdd(hostB, "hostB", cardC, "acceptor")
+	if strings.Contains(directRes.Stdout, noUsablePrefix) {
+		t.Fatalf("peers broker add of a direct-address card output = %q, want no usable-address line", directRes.Stdout)
+	}
+	directJSON := runAdd(hostB, "hostB", cardC, "acceptor", "--json")
+	directDoc := decodeOneLineJSON[cePeerAddJSON](t, "peers broker add --json", directJSON.Stdout)
+	if directDoc.Role != "acceptor" || !directDoc.Usable {
+		t.Fatalf("acceptor add of a direct-address card JSON = %+v, want acceptor and usable true", directDoc)
+	}
+
+	entryRes := runAdd(hostC, "hostC", cardA, "acceptor")
+	if strings.Contains(entryRes.Stdout, noUsablePrefix) {
+		t.Fatalf("peers broker add of a relay card at a relay with an entry output = %q, want no usable-address line", entryRes.Stdout)
+	}
+	entryJSON := runAdd(hostC, "hostC", cardA, "acceptor", "--json")
+	entryDoc := decodeOneLineJSON[cePeerAddJSON](t, "peers broker add --json", entryJSON.Stdout)
+	if entryDoc.Role != "acceptor" || !entryDoc.Usable {
+		t.Fatalf("acceptor add of a relay card at a relay with an entry JSON = %+v, want acceptor and usable true", entryDoc)
+	}
+}
