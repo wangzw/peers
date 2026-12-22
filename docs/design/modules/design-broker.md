@@ -1003,7 +1003,7 @@ The reason is chosen from the latest teardown or failure report, in this order o
 | `FailQueueFull` | `the peer stopped reading and this Broker's send queue filled` |
 | `FailProtocol` | `the peer broke the link protocol` |
 | `FailInboundLimit` | `the peer sent more state frames than this Broker's inbound limit allows on one connection; the link was closed and will reconnect after a backoff; check the audit log for the link_down record` |
-| `FailVersionIncompatible` | `link protocol version incompatible with this peer; upgrade the older Broker`, continued on the accepting side by `: peer speaks link protocol version <N>` |
+| `FailVersionIncompatible` | `link protocol version incompatible with this peer; upgrade the older Broker`, continued on the side that accepted the connection by `: peer speaks link protocol version <N>` |
 | `FailRoleMismatch` | `both Brokers consider themselves the dialer for this pair; pair again to fix the roles` |
 | `FailBothAcceptors` | `both Brokers consider themselves the acceptor for this pair; pair again to fix the roles` |
 | `FailNotAPeer` | `the peer no longer recognizes this Broker as its peer (it was unpaired on that side); redialing has stopped; pair again to reconnect`; for a peer added from its card (`pairing`'s `Peer.FromCard`), `<alias> does not hold this Broker as its peer: it has not added this Broker's card, or it removed it; redialing has stopped; after it adds this Broker's card with --role acceptor, add its card here again or run peers broker connect <broker>`, `<broker>` as in the stopped text (`REQ-broker-pairing-035`, `REQ-broker-pairing-093`), `<alias>` being the peer's alias as `ListBrokers` gives it |
