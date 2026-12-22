@@ -225,7 +225,7 @@ github.com/wangzw/peers/test/e2e TestREQBrokerPairing082_RedialStoppedDialer 214
 github.com/wangzw/peers/test/e2e TestREQBrokerPairing083_RedialOutcomes 78.96
 github.com/wangzw/peers/test/e2e TestREQBrokerPairing084_RedialJSON 57.60
 github.com/wangzw/peers/test/e2e TestREQBrokerPairing093_RedialAfterRejection 82.42
-github.com/wangzw/peers/test/e2e TestREQBrokerPairing095_AcceptorCardWithoutUsableAddress 24.16
+github.com/wangzw/peers/test/e2e TestREQBrokerPairing095_AcceptorCardWithoutUsableAddress 27.78
 github.com/wangzw/peers/test/e2e/system TestREQBrokerPairing082_RedialNeedsConfigWritePermission 97.73
 github.com/wangzw/peers/test/e2e TestREQFileTransfer001_NoFileBeforeAccept 5.02
 github.com/wangzw/peers/test/e2e TestREQFileTransfer002_OfferContents 3.46

@@ -510,7 +510,8 @@ func TestCardExchangeThroughRelay(t *testing.T) {
 // and says the link returns only when the peer dials this side, and --json
 // reports usable false. A card with a direct address and a card whose relay
 // address is at a relay with an entry here print no such line and report
-// usable true.
+// usable true. With --dir P, a persistence directory without a relay entry
+// reports the same and records the peer.
 func TestREQBrokerPairing095_AcceptorCardWithoutUsableAddress(t *testing.T) {
 	t.Parallel()
 
@@ -625,5 +626,30 @@ func TestREQBrokerPairing095_AcceptorCardWithoutUsableAddress(t *testing.T) {
 	entryDoc := decodeOneLineJSON[cePeerAddJSON](t, "peers broker add --json", entryJSON.Stdout)
 	if entryDoc.Role != "acceptor" || !entryDoc.Usable {
 		t.Fatalf("acceptor add of a relay card at a relay with an entry JSON = %+v, want acceptor and usable true", entryDoc)
+	}
+
+	persist := filepath.Join(hostB.AccountHome(), "card-095-persist")
+	initRes := hostB.Exec(t, []string{"/usr/local/bin/peers-broker", "init", "--dir", persist, "--alias", "card-095-p"}, nil)
+	if initRes.ExitCode != 0 {
+		t.Fatalf("peers-broker init --dir %s exited %d: %s%s", persist, initRes.ExitCode, initRes.Stdout, initRes.Stderr)
+	}
+	dirRes := runAdd(hostB, "hostB", cardA, "acceptor", "--dir", persist)
+	wantDirHead := "Added " + infoA.Alias + " (" + infoA.Fingerprint.String() + ") as a peer of the Broker of persistence directory " + persist + "; this side is the acceptor.\n"
+	if !strings.HasPrefix(dirRes.Stdout, wantDirHead) || !strings.Contains(dirRes.Stdout, wantLine) {
+		t.Fatalf("peers broker add --dir %s output = %q, want first line %q and line %q", persist, dirRes.Stdout, wantDirHead, wantLine)
+	}
+	dirList := ceNodeRun(t, hostB, "broker", "list", "--dir", persist, "--json")
+	if dirList.ExitCode != 0 {
+		t.Fatalf("peers broker list --dir %s exited %d: %s%s", persist, dirList.ExitCode, dirList.Stdout, dirList.Stderr)
+	}
+	dirListDoc := decodeOneLineJSON[brokerListJSONDoc](t, "peers broker list --dir --json", dirList.Stdout)
+	dirEntry, ok := findBrokerOut(dirListDoc.Brokers, infoA.Alias)
+	if !ok || !dirEntry.IsPeer || dirEntry.Fingerprint != infoA.Fingerprint.String() || dirEntry.LocalRole != "acceptor" {
+		t.Fatalf("peers broker list --dir %s = %+v, want %s recorded as a peer with this side the acceptor", persist, dirListDoc.Brokers, infoA.Alias)
+	}
+	dirJSONRes := runAdd(hostB, "hostB", cardA, "acceptor", "--dir", persist, "--json")
+	dirDoc := decodeOneLineJSON[cePeerAddJSON](t, "peers broker add --dir --json", dirJSONRes.Stdout)
+	if dirDoc.Role != "acceptor" || dirDoc.OtherRole != "dialer" || !dirDoc.Replaced || dirDoc.Usable {
+		t.Fatalf("acceptor add --dir JSON = %+v, want acceptor/dialer, replaced true, usable false", dirDoc)
 	}
 }
