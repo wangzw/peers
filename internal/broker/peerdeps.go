@@ -39,6 +39,9 @@ type PairingOps interface {
 	// returns it with its expiry and the local addresses to show. A lifetime of
 	// zero selects the default.
 	CreateOneTimeKey(lifetime time.Duration) (key string, expires time.Time, shown []string, err error)
+	// AddFromCard commits c as a peer on which this side has role, replacing an
+	// entry with the same fingerprint, and reports whether it replaced one.
+	AddFromCard(c pairing.CardInfo, role pairing.Role) (replaced bool, err error)
 	// Unpair removes fp from the peer table and closes its link unless a new
 	// pairing replaced it.
 	Unpair(fp pairing.Fingerprint) error
