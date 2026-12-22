@@ -1511,7 +1511,10 @@ func TestStoppedDialerInboundLinkLossStartsWindow(t *testing.T) {
 	h := newHandshakeHarness(t)
 	h.settings.SetReconnect(time.Second, 10*time.Second)
 	h.settings.SetRedialFor(time.Minute)
-	SetTestKnobs(h.l, TestKnobs{Offset: zeroOffset})
+	// A non-zero offset keeps the first round waiting after the link loss; a
+	// zero offset runs its timer in another goroutine at once and can enter
+	// dialing before the state is read.
+	SetTestKnobs(h.l, TestKnobs{Offset: halfOffset})
 	peer := Fingerprint{0x01, 0x76}
 	h.peers.Add(peer, pairing.RoleDialer, "peer")
 	h.l.mu.Lock()
