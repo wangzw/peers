@@ -26,6 +26,7 @@ message PairConfirm {
   bytes proof = 1;
   string initiator_alias = 2;
   bool ephemeral = 3; // the initiator's declaration
+  repeated AdvertisedAddress advertised_addresses = 4;
 }
 
 message PairDone {}

@@ -5084,6 +5084,555 @@ func (c *challengeCaptureConn) addresses() []*pairingpb.AdvertisedAddress {
 	return c.challenge
 }
 
+// TestPairConfirmCarriesInitiatorAddressList checks that the initiator sends
+// its advertised address list, relay items included, in PairConfirm, and that
+// the acceptor records it as the recorded list and the observed peer list.
+func TestPairConfirmCarriesInitiatorAddressList(t *testing.T) {
+	clk := newHSClock()
+	initS := newHSSettings(t)
+	initS.alias = "alpha"
+	accS := newHSSettings(t)
+	accS.alias = "beta"
+	accS.staticKey = "STATIC-KEY"
+	want := []config.AdvertisedAddr{
+		direct("192.0.2.20:17443"),
+		relay("relay.example:17444", testRelayID),
+	}
+	setAdvertised(initS, want...)
+	initTr := &hsTransport{}
+	initP := hsNewPairing(t, initS, initTr, clk)
+	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+	initFP := initP.Fingerprint()
+
+	_, recA, _ := hsPairRecording(t, initP, accP, initTr)
+	confirmFrame, ok := recA.sentFrame(kindPairConfirm)
+	if !ok {
+		t.Fatal("initiator sent no PairConfirm")
+	}
+	var confirm pairingpb.PairConfirm
+	if err := proto.Unmarshal(confirmFrame.payload, &confirm); err != nil {
+		t.Fatalf("decode PairConfirm: %v", err)
+	}
+	if got := advertisedFromPB(confirm.GetAdvertisedAddresses()); !slices.Equal(got, want) {
+		t.Fatalf("PairConfirm advertised list = %v, want %v", got, want)
+	}
+
+	entry, ok := accP.peers.get(initFP)
+	if !ok {
+		t.Fatal("the acceptor committed no entry for the initiator")
+	}
+	if !slices.Equal(entry.rel.recorded, want) {
+		t.Fatalf("acceptor recorded list = %v, want %v", entry.rel.recorded, want)
+	}
+	if !slices.Equal(entry.obs.peer, want) {
+		t.Fatalf("acceptor observed peer list = %v, want %v", entry.obs.peer, want)
+	}
+	if entry.refused {
+		t.Fatal("an adopted list set the refusal mark")
+	}
+	wantAddrs := []string{want[0].Addr, want[1].Addr}
+	addrs, last := accP.Candidates(initFP)
+	if !slices.Equal(addrs, wantAddrs) || last != "" {
+		t.Fatalf("acceptor Candidates = %v, %q, want %v and empty last", addrs, last, wantAddrs)
+	}
+	peer, _ := accP.Peer(initFP)
+	if len(peer.Candidates) != 2 || peer.Candidates[0].Addr != want[0].Addr || peer.Candidates[1].Addr != want[1].Addr {
+		t.Fatalf("acceptor Peer.Candidates = %v, want %v", peer.Candidates, wantAddrs)
+	}
+	for _, c := range peer.Candidates {
+		if c.Source != SourcePeer {
+			t.Fatalf("candidate source = %v, want peer", c.Source)
+		}
+	}
+	if !slices.Equal(peer.Recorded, wantAddrs) {
+		t.Fatalf("acceptor Peer.Recorded = %v, want %v", peer.Recorded, wantAddrs)
+	}
+
+	rec := readPeerFileRecord(t, filepath.Join(accS.dataDir, peersFileName))
+	var stored struct {
+		Recorded []addrDoc `json:"recorded"`
+	}
+	if err := json.Unmarshal(rec["addresses"], &stored); err != nil {
+		t.Fatalf("decode peers.json addresses: %v", err)
+	}
+	if len(stored.Recorded) != 2 || stored.Recorded[0].Kind != want[0].Kind || stored.Recorded[0].Addr != want[0].Addr ||
+		stored.Recorded[1].Kind != want[1].Kind || stored.Recorded[1].Addr != want[1].Addr {
+		t.Fatalf("peers.json recorded = %+v, want %v", stored.Recorded, want)
+	}
+	obsRec := readObservedRecord(t, filepath.Join(accS.stateDir, peersObservedFileName), initFP)
+	var observed []addrDoc
+	if err := json.Unmarshal(obsRec["peer"], &observed); err != nil {
+		t.Fatalf("decode peers-observed.json peer list: %v", err)
+	}
+	if len(observed) != 2 || observed[0].Kind != want[0].Kind || observed[0].Addr != want[0].Addr ||
+		observed[1].Kind != want[1].Kind || observed[1].Addr != want[1].Addr {
+		t.Fatalf("peers-observed.json peer = %+v, want %v", observed, want)
+	}
+	if string(obsRec["last_connected"]) != `""` {
+		t.Fatalf("peers-observed.json last_connected = %s, want empty", obsRec["last_connected"])
+	}
+}
+
+// TestPairConfirmOverLimitRefusedWhole pairs with an initiator whose advertised
+// list is over a cap: the pairing succeeds, both lists stay empty, the peer
+// carries the refusal mark and one address_list_refused record names the
+// committed alias.
+func TestPairConfirmOverLimitRefusedWhole(t *testing.T) {
+	cases := []struct {
+		name string
+		list []config.AdvertisedAddr
+	}{
+		{"nine direct", directItems(9, "adv")},
+		{"eight direct one malformed", append(directItems(8, "adv"), direct("not-a-host"))},
+		{"five relay", relayItems(5, "relay.example")},
+		{"five relay one malformed", append(relayItems(4, "relay.example"), malformedRelayItem())},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clk := newHSClock()
+			initS := newHSSettings(t)
+			initS.alias = "alpha"
+			setAdvertised(initS, tc.list...)
+			accS := newHSSettings(t)
+			accS.alias = "beta"
+			accS.staticKey = "STATIC-KEY"
+			initTr := &hsTransport{}
+			initP := hsNewPairing(t, initS, initTr, clk)
+			accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+			initFP := initP.Fingerprint()
+
+			prior := peerTestEntry(initFP, initP.identity.publicKey(), "old", RoleAcceptor)
+			prior.rel.recorded = directItems(2, "old")
+			prior.obs.peer = directItems(2, "old")
+			if _, err := accP.peers.put(prior); err != nil {
+				t.Fatalf("seed the earlier entry: %v", err)
+			}
+
+			if _, _, connectErr, acceptErr := hsPair(t, initP, accP, initTr, "STATIC-KEY", func(ctx context.Context, raw PairConn) error {
+				return hsSendHello(raw)
+			}); connectErr != nil || acceptErr != nil {
+				t.Fatalf("pairing: Connect=%v Accept=%v", connectErr, acceptErr)
+			}
+
+			entry, ok := accP.peers.get(initFP)
+			if !ok {
+				t.Fatal("the paired peer is missing from the acceptor table")
+			}
+			if !entry.refused {
+				t.Fatal("the acceptor entry does not carry the refusal mark")
+			}
+			if len(entry.rel.recorded) != 0 || len(entry.obs.peer) != 0 {
+				t.Fatalf("recorded/observed lists = %v / %v, want both empty", entry.rel.recorded, entry.obs.peer)
+			}
+			if peer, ok := accP.Peer(initFP); !ok || !peer.AddressListRefused {
+				t.Fatalf("acceptor Peer = %+v, %v, want AddressListRefused true", peer, ok)
+			}
+			events := addressListRefusedEvents(accS.recorded())
+			if len(events) != 1 {
+				t.Fatalf("acceptor recorded %d address_list_refused events, want 1", len(events))
+			}
+			e := events[0]
+			if e.Peer == nil || e.Peer.Fingerprint != [32]byte(initFP) || e.Peer.Alias != "alpha" {
+				t.Fatalf("Peer = %+v, want %s as alpha", e.Peer, initFP)
+			}
+			if e.Detail != refusedDetail || e.MergeKey != "peer:"+initFP.String() {
+				t.Fatalf("Detail/MergeKey = %q/%q", e.Detail, e.MergeKey)
+			}
+			if e.Actor != "" || e.Account != "" {
+				t.Fatalf("Actor/Account = %q/%q, want empty", e.Actor, e.Account)
+			}
+			rec := readPeerFileRecord(t, filepath.Join(accS.dataDir, peersFileName))
+			if _, present := rec["addresses"]; present {
+				t.Fatalf("peers.json holds addresses for a refused list: %s", rec["addresses"])
+			}
+			obsRec := readObservedRecord(t, filepath.Join(accS.stateDir, peersObservedFileName), initFP)
+			if string(obsRec["peer"]) != `[]` || string(obsRec["card"]) != `[]` || string(obsRec["last_connected"]) != `""` {
+				t.Fatalf("observed record = peer %s card %s last %s, want empty", obsRec["peer"], obsRec["card"], obsRec["last_connected"])
+			}
+		})
+	}
+}
+
+// TestPairConfirmAtTheCapsAdoptedWhole checks that eight direct items and four
+// relay items in PairConfirm are adopted whole and stored in canonical form,
+// and that unrecognized kinds are not counted.
+func TestPairConfirmAtTheCapsAdoptedWhole(t *testing.T) {
+	cases := []struct {
+		name string
+		list []config.AdvertisedAddr
+		want []config.AdvertisedAddr
+	}{
+		{"eight direct", directItems(8, "d"), directItems(8, "d")},
+		{
+			"eight direct four relay",
+			append(directItems(8, "d"), upperRelayItems(4, "relay.example")...),
+			append(directItems(8, "d"), relayItems(4, "relay.example")...),
+		},
+		{
+			"eight direct twenty future",
+			append(directItems(8, "d"), kindItems("future", 20, "f")...),
+			directItems(8, "d"),
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clk := newHSClock()
+			initS := newHSSettings(t)
+			initS.alias = "alpha"
+			setAdvertised(initS, tc.list...)
+			accS := newHSSettings(t)
+			accS.alias = "beta"
+			accS.staticKey = "STATIC-KEY"
+			initTr := &hsTransport{}
+			initP := hsNewPairing(t, initS, initTr, clk)
+			accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+			initFP := initP.Fingerprint()
+
+			if _, _, connectErr, acceptErr := hsPair(t, initP, accP, initTr, "STATIC-KEY", func(ctx context.Context, raw PairConn) error {
+				return hsSendHello(raw)
+			}); connectErr != nil || acceptErr != nil {
+				t.Fatalf("pairing: Connect=%v Accept=%v", connectErr, acceptErr)
+			}
+
+			entry, ok := accP.peers.get(initFP)
+			if !ok {
+				t.Fatal("the paired peer is missing from the acceptor table")
+			}
+			if entry.refused {
+				t.Fatal("a list within the caps carries the refusal mark")
+			}
+			if !slices.Equal(entry.rel.recorded, tc.want) {
+				t.Fatalf("recorded = %v, want %v", entry.rel.recorded, tc.want)
+			}
+			if !slices.Equal(entry.obs.peer, tc.want) {
+				t.Fatalf("observed peer list = %v, want %v", entry.obs.peer, tc.want)
+			}
+			wantAddrs := make([]string, len(tc.want))
+			for i := range tc.want {
+				wantAddrs[i] = tc.want[i].Addr
+			}
+			addrs, _ := accP.Candidates(initFP)
+			if !slices.Equal(addrs, wantAddrs) {
+				t.Fatalf("Candidates = %v, want %v", addrs, wantAddrs)
+			}
+			if events := addressListRefusedEvents(accS.recorded()); len(events) != 0 {
+				t.Fatalf("acceptor recorded %d address_list_refused events, want 0", len(events))
+			}
+		})
+	}
+}
+
+// TestPairConfirmRefusedAuditNamesNormalizedAlias checks that the
+// address_list_refused record of a refused PairConfirm names the stored,
+// normalized alias, or the fingerprint prefix when the initiator reports none.
+func TestPairConfirmRefusedAuditNamesNormalizedAlias(t *testing.T) {
+	cases := []struct {
+		name        string
+		rawAlias    string
+		storedAlias string
+		wantAudit   string
+	}{
+		{"empty alias uses fingerprint prefix", "", "", ""},
+		{"invalid characters normalized", "bad alias!", "bad-alias-", "bad-alias-"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clk := newHSClock()
+			initS := newHSSettings(t)
+			initS.alias = tc.rawAlias
+			setAdvertised(initS, directItems(9, "adv")...)
+			accS := newHSSettings(t)
+			accS.alias = "beta"
+			accS.staticKey = "STATIC-KEY"
+			initTr := &hsTransport{}
+			initP := hsNewPairing(t, initS, initTr, clk)
+			accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+			initFP := initP.Fingerprint()
+
+			if _, _, connectErr, acceptErr := hsPair(t, initP, accP, initTr, "STATIC-KEY", func(ctx context.Context, raw PairConn) error {
+				return hsSendHello(raw)
+			}); connectErr != nil || acceptErr != nil {
+				t.Fatalf("pairing: Connect=%v Accept=%v", connectErr, acceptErr)
+			}
+
+			wantAlias := tc.wantAudit
+			if wantAlias == "" {
+				wantAlias = initFP.String()[:renderedPrefixLen]
+			}
+			events := addressListRefusedEvents(accS.recorded())
+			if len(events) != 1 {
+				t.Fatalf("acceptor recorded %d address_list_refused events, want 1", len(events))
+			}
+			e := events[0]
+			if e.Peer == nil || e.Peer.Fingerprint != [32]byte(initFP) || e.Peer.Alias != wantAlias {
+				t.Fatalf("Peer = %+v, want %s as %q", e.Peer, initFP, wantAlias)
+			}
+			peer, ok := accP.Peer(initFP)
+			if !ok || peer.Alias != tc.storedAlias {
+				t.Fatalf("acceptor Peer alias = %q, %v, want stored alias %q", peer.Alias, ok, tc.storedAlias)
+			}
+		})
+	}
+}
+
+// TestPairConfirmWithoutAddressesPairsEmpty checks that a PairConfirm carrying
+// no advertised address field reads as an empty list and sets no refusal mark.
+func TestPairConfirmWithoutAddressesPairsEmpty(t *testing.T) {
+	clk := newHSClock()
+	initS := newHSSettings(t)
+	initS.alias = "alpha"
+	accS := newHSSettings(t)
+	accS.alias = "beta"
+	accS.staticKey = "STATIC-KEY"
+	initTr := &hsTransport{}
+	initP := hsNewPairing(t, initS, initTr, clk)
+	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+	initFP := initP.Fingerprint()
+
+	_, recA, _ := hsPairRecording(t, initP, accP, initTr)
+	confirmFrame, ok := recA.sentFrame(kindPairConfirm)
+	if !ok {
+		t.Fatal("initiator sent no PairConfirm")
+	}
+	if hsHasField(confirmFrame.payload, 4) {
+		t.Fatalf("PairConfirm carries field 4 for an empty list: %x", confirmFrame.payload)
+	}
+	entry, ok := accP.peers.get(initFP)
+	if !ok {
+		t.Fatal("the paired peer is missing from the acceptor table")
+	}
+	if entry.refused || len(entry.rel.recorded) != 0 || len(entry.obs.peer) != 0 {
+		t.Fatalf("acceptor entry = refused %v recorded %v peer %v, want empty lists and no mark", entry.refused, entry.rel.recorded, entry.obs.peer)
+	}
+	if events := addressListRefusedEvents(accS.recorded()); len(events) != 0 {
+		t.Fatalf("acceptor recorded %d address_list_refused events, want 0", len(events))
+	}
+}
+
+// TestPairConfirmUnverifiedMiRecordsNothing checks that an over-limit address
+// list in a PairConfirm whose mi does not verify records no peer, list, mark or
+// refusal audit.
+func TestPairConfirmUnverifiedMiRecordsNothing(t *testing.T) {
+	clk := newHSClock()
+	accS := newHSSettings(t)
+	accS.alias = "beta"
+	accS.staticKey = "STATIC-KEY"
+	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+
+	initiatorFP, initiatorPub := hsKey(t)
+	aConn, bConn := hsConnPairFor(initiatorFP, initiatorPub, accP.identity.fingerprint(), accP.identity.publicKey())
+	defer func() { _ = aConn.Close() }()
+
+	acceptErr := make(chan error, 1)
+	go func() { acceptErr <- accP.Accept(bConn) }()
+
+	ni := make([]byte, nonceLength)
+	if _, err := rand.Read(ni); err != nil {
+		t.Fatalf("random nonce: %v", err)
+	}
+	request := &pairingpb.PairRequest{
+		InitiatorNonce:  ni,
+		LookupTag:       computeHint([]byte("STATIC-KEY"), ni, initiatorFP),
+		ProtocolVersion: aConn.version,
+	}
+	if err := hsSendProto(aConn, kindPairRequest, request); err != nil {
+		t.Fatalf("send PairRequest: %v", err)
+	}
+	kind, _, err := receiveWithTimeout(aConn)
+	if err != nil || kind != kindPairChallenge {
+		t.Fatalf("frame after PairRequest: kind=%d err=%v, want PairChallenge", kind, err)
+	}
+
+	bad := &pairingpb.PairConfirm{
+		Proof:               make([]byte, proofLength),
+		InitiatorAlias:      "intruder",
+		AdvertisedAddresses: advertisedToPB(directItems(9, "adv")),
+	}
+	if err := hsSendProto(aConn, kindPairConfirm, bad); err != nil {
+		t.Fatalf("send PairConfirm: %v", err)
+	}
+	kind, payload, err := receiveWithTimeout(aConn)
+	if err != nil || kind != kindPairReject {
+		t.Fatalf("reply to unverified PairConfirm: kind=%d err=%v, want PairReject", kind, err)
+	}
+	var reject pairingpb.PairReject
+	if err := proto.Unmarshal(payload, &reject); err != nil {
+		t.Fatalf("decode PairReject: %v", err)
+	}
+	if reason, ok := rejectReasonFromPB(reject.GetReason()); !ok || reason != ReasonVerificationFailed {
+		t.Fatalf("reject reason = %v, want verification failed", reject.GetReason())
+	}
+	var pairErr *PairingError
+	if err := awaitAccept(acceptErr); !errors.As(err, &pairErr) || pairErr.Reason != ReasonVerificationFailed {
+		t.Fatalf("Accept error = %v, want a verification-failure PairingError", err)
+	}
+	if got := accP.Peers(); len(got) != 0 {
+		t.Fatalf("acceptor committed a peer after unverified PairConfirm: %+v", got)
+	}
+	if len(addressListRefusedEvents(accS.recorded())) != 0 {
+		t.Fatal("an unverified PairConfirm wrote an address_list_refused event")
+	}
+}
+
+// TestPairConfirmFailureBeforeCommitLeavesNoMark checks that a refused
+// PairConfirm whose pairing fails before the commit leaves no peer, flag, list
+// or refusal audit.
+func TestPairConfirmFailureBeforeCommitLeavesNoMark(t *testing.T) {
+	clk := newHSClock()
+	initS := newHSSettings(t)
+	initS.alias = "alpha"
+	setAdvertised(initS, directItems(9, "adv")...)
+	accS := newHSSettings(t)
+	accS.alias = "beta"
+	accS.staticKey = "STATIC-KEY"
+	initTr := &hsTransport{}
+	initP := hsNewPairing(t, initS, initTr, clk)
+	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+
+	aConn, bConn := hsConnPairFor(initP.identity.fingerprint(), initP.identity.publicKey(), accP.identity.fingerprint(), accP.identity.publicKey())
+	initTr.raw = aConn
+	initTr.afterRun = func(ctx context.Context, raw PairConn) error {
+		return raw.Close()
+	}
+	acceptErr := make(chan error, 1)
+	go func() { acceptErr <- accP.Accept(bConn) }()
+
+	if _, _, err := initP.Connect(context.Background(), "127.0.0.1:17443", "STATIC-KEY"); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	if err := awaitAccept(acceptErr); err == nil {
+		t.Fatal("Accept succeeded although the connection closed before the Hello")
+	}
+	if got := accP.Peers(); len(got) != 0 {
+		t.Fatalf("acceptor committed a peer after a failed pairing: %+v", got)
+	}
+	for _, e := range accS.recorded() {
+		if e.Event == config.EventAddressListRefused || e.Event == config.EventPairingSucceeded {
+			t.Fatalf("a failed pairing wrote %s: %+v", e.Event, e)
+		}
+	}
+}
+
+// TestPairAgainReplacesListsPerRole checks that pairing again as the acceptor
+// replaces the recorded and observed peer lists and clears the observed card
+// list and last connected address, while pairing again as the initiator keeps
+// the observed card list.
+func TestPairAgainReplacesListsPerRole(t *testing.T) {
+	t.Run("acceptor", func(t *testing.T) {
+		clk := newHSClock()
+		initS := newHSSettings(t)
+		initS.alias = "alpha"
+		setAdvertised(initS, direct("old.example:17443"))
+		accS := newHSSettings(t)
+		accS.alias = "beta"
+		accS.staticKey = "STATIC-KEY"
+		initTr := &hsTransport{}
+		initP := hsNewPairing(t, initS, initTr, clk)
+		accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+		if _, connectErr, acceptErr := pairWithHello(t, initP, accP, initTr, "STATIC-KEY"); connectErr != nil || acceptErr != nil {
+			t.Fatalf("first pairing: Connect=%v Accept=%v", connectErr, acceptErr)
+		}
+		initFP := initP.Fingerprint()
+		accP.UpdateCardAddresses(initFP, []config.AdvertisedAddr{direct("card.example:17443")})
+		accP.ObserveConnected(initFP, "old-last.example:17443")
+
+		want := []config.AdvertisedAddr{
+			direct("new.example:17443"),
+			relay("new-relay.example:17444", testRelayID),
+		}
+		setAdvertised(initS, want...)
+		if _, connectErr, acceptErr := pairWithHello(t, initP, accP, initTr, "STATIC-KEY"); connectErr != nil || acceptErr != nil {
+			t.Fatalf("second pairing: Connect=%v Accept=%v", connectErr, acceptErr)
+		}
+		entry, ok := accP.peers.get(initFP)
+		if !ok {
+			t.Fatal("the re-paired acceptor entry is missing")
+		}
+		if !slices.Equal(entry.rel.recorded, want) || !slices.Equal(entry.obs.peer, want) {
+			t.Fatalf("recorded/observed = %v / %v, want %v", entry.rel.recorded, entry.obs.peer, want)
+		}
+		if len(entry.obs.card) != 0 {
+			t.Fatalf("observed card list = %v, want empty after re-pairing as acceptor", entry.obs.card)
+		}
+		if entry.obs.lastConnected != "" {
+			t.Fatalf("last connected = %q, want empty after re-pairing as acceptor", entry.obs.lastConnected)
+		}
+		if entry.obs.alias != "alpha" {
+			t.Fatalf("alias = %q, want alpha", entry.obs.alias)
+		}
+		if entry.refused {
+			t.Fatal("the re-paired acceptor entry carries the refusal mark")
+		}
+		peer, _ := accP.Peer(initFP)
+		if wantRecorded := []string{want[0].Addr, want[1].Addr}; !slices.Equal(peer.Recorded, wantRecorded) {
+			t.Fatalf("re-paired acceptor Peer.Recorded = %v, want %v", peer.Recorded, wantRecorded)
+		}
+	})
+
+	t.Run("initiator", func(t *testing.T) {
+		clk := newHSClock()
+		initS := newHSSettings(t)
+		initS.alias = "alpha"
+		accS := newHSSettings(t)
+		accS.alias = "beta"
+		accS.staticKey = "STATIC-KEY"
+		setAdvertised(accS, direct("old-challenge.example:17443"))
+		initTr := &hsTransport{}
+		initP := hsNewPairing(t, initS, initTr, clk)
+		accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+		if _, connectErr, acceptErr := pairWithHello(t, initP, accP, initTr, "STATIC-KEY"); connectErr != nil || acceptErr != nil {
+			t.Fatalf("first pairing: Connect=%v Accept=%v", connectErr, acceptErr)
+		}
+		accFP := accP.Fingerprint()
+		card := []config.AdvertisedAddr{direct("card.example:17443")}
+		initP.UpdateCardAddresses(accFP, card)
+		initP.ObserveConnected(accFP, "old-last.example:17443")
+
+		setAdvertised(accS, direct("new-challenge.example:17443"))
+		if _, connectErr, acceptErr := pairWithHello(t, initP, accP, initTr, "STATIC-KEY"); connectErr != nil || acceptErr != nil {
+			t.Fatalf("second pairing: Connect=%v Accept=%v", connectErr, acceptErr)
+		}
+		entry, ok := initP.peers.get(accFP)
+		if !ok {
+			t.Fatal("the re-paired initiator entry is missing")
+		}
+		want := []config.AdvertisedAddr{direct("new-challenge.example:17443")}
+		if !slices.Equal(entry.rel.recorded, want) || !slices.Equal(entry.obs.peer, want) {
+			t.Fatalf("recorded/observed = %v / %v, want %v", entry.rel.recorded, entry.obs.peer, want)
+		}
+		if !slices.Equal(entry.obs.card, card) {
+			t.Fatalf("observed card list = %v, want the kept %v", entry.obs.card, card)
+		}
+		if entry.obs.lastConnected != "127.0.0.1:17443" || entry.rel.pairingAddr != "127.0.0.1:17443" {
+			t.Fatalf("last/pairing = %q/%q, want 127.0.0.1:17443", entry.obs.lastConnected, entry.rel.pairingAddr)
+		}
+		if entry.obs.alias != "beta" {
+			t.Fatalf("alias = %q, want beta", entry.obs.alias)
+		}
+		peer, _ := initP.Peer(accFP)
+		if wantRecorded := []string{want[0].Addr}; !slices.Equal(peer.Recorded, wantRecorded) {
+			t.Fatalf("re-paired initiator Peer.Recorded = %v, want %v", peer.Recorded, wantRecorded)
+		}
+	})
+}
+
+// TestConnectAdvertisedErrorSendsNothing checks that Connect fails with ErrStore
+// before dialing when the initiator cannot read its advertised address list.
+func TestConnectAdvertisedErrorSendsNothing(t *testing.T) {
+	t.Parallel()
+	clk := newHSClock()
+	base := newHSSettings(t)
+	tr := &hsTransport{}
+	p := hsNewPairing(t, base, tr, clk)
+	p.settings = &stubSettings{hsSettings: base, advErr: errors.New("advertised unavailable")}
+	if _, _, err := p.Connect(context.Background(), "127.0.0.1:17443", "key"); !errors.Is(err, ErrStore) {
+		t.Fatalf("Connect with an advertised-list error = %v, want ErrStore", err)
+	}
+	if tr.dials != 0 {
+		t.Fatalf("Connect dialed %d times without reading its advertised list", tr.dials)
+	}
+}
+
 type sendFailConn struct {
 	PairConn
 	err error

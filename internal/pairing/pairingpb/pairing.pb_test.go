@@ -8,8 +8,9 @@ import (
 )
 
 // TestPairingFrameDescriptor checks that PairChallenge and PairConfirm each
-// carry an ephemeral bool that is a plain field and decodes as false when
-// absent from the wire.
+// carry an ephemeral bool that is a plain field and decode as false when
+// absent from the wire, and that PairConfirm carries the initiator's advertised
+// address list in field 4.
 func TestPairingFrameDescriptor(t *testing.T) {
 	file := File_internal_pairing_pairingpb_pairing_proto
 
@@ -28,6 +29,7 @@ func TestPairingFrameDescriptor(t *testing.T) {
 			{1, "proof", protoreflect.BytesKind, false},
 			{2, "initiator_alias", protoreflect.StringKind, false},
 			{3, "ephemeral", protoreflect.BoolKind, false},
+			{4, "advertised_addresses", protoreflect.MessageKind, true},
 		})
 	})
 
@@ -56,6 +58,9 @@ func TestPairingFrameDescriptor(t *testing.T) {
 			}
 			if after.GetEphemeral() {
 				t.Fatal("PairConfirm without field 3 decoded with GetEphemeral() true")
+			}
+			if len(after.GetAdvertisedAddresses()) != 0 {
+				t.Fatalf("PairConfirm without field 4 decoded with %d addresses, want none", len(after.GetAdvertisedAddresses()))
 			}
 		})
 	})

@@ -217,12 +217,13 @@ func (x *PairChallenge) GetEphemeral() bool {
 }
 
 type PairConfirm struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	Proof          []byte                 `protobuf:"bytes,1,opt,name=proof,proto3" json:"proof,omitempty"`
-	InitiatorAlias string                 `protobuf:"bytes,2,opt,name=initiator_alias,json=initiatorAlias,proto3" json:"initiator_alias,omitempty"`
-	Ephemeral      bool                   `protobuf:"varint,3,opt,name=ephemeral,proto3" json:"ephemeral,omitempty"` // the initiator's declaration
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	state               protoimpl.MessageState `protogen:"open.v1"`
+	Proof               []byte                 `protobuf:"bytes,1,opt,name=proof,proto3" json:"proof,omitempty"`
+	InitiatorAlias      string                 `protobuf:"bytes,2,opt,name=initiator_alias,json=initiatorAlias,proto3" json:"initiator_alias,omitempty"`
+	Ephemeral           bool                   `protobuf:"varint,3,opt,name=ephemeral,proto3" json:"ephemeral,omitempty"` // the initiator's declaration
+	AdvertisedAddresses []*AdvertisedAddress   `protobuf:"bytes,4,rep,name=advertised_addresses,json=advertisedAddresses,proto3" json:"advertised_addresses,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *PairConfirm) Reset() {
@@ -274,6 +275,13 @@ func (x *PairConfirm) GetEphemeral() bool {
 		return x.Ephemeral
 	}
 	return false
+}
+
+func (x *PairConfirm) GetAdvertisedAddresses() []*AdvertisedAddress {
+	if x != nil {
+		return x.AdvertisedAddresses
+	}
+	return nil
 }
 
 type PairDone struct {
@@ -423,11 +431,12 @@ const file_internal_pairing_pairingpb_pairing_proto_rawDesc = "" +
 	"\x0fresponder_alias\x18\x02 \x01(\tR\x0eresponderAlias\x12`\n" +
 	"\x14advertised_addresses\x18\x03 \x03(\v2-.internal.pairing.pairingpb.AdvertisedAddressR\x13advertisedAddresses\x12\x14\n" +
 	"\x05proof\x18\x04 \x01(\fR\x05proof\x12\x1c\n" +
-	"\tephemeral\x18\x05 \x01(\bR\tephemeral\"j\n" +
+	"\tephemeral\x18\x05 \x01(\bR\tephemeral\"\xcc\x01\n" +
 	"\vPairConfirm\x12\x14\n" +
 	"\x05proof\x18\x01 \x01(\fR\x05proof\x12'\n" +
 	"\x0finitiator_alias\x18\x02 \x01(\tR\x0einitiatorAlias\x12\x1c\n" +
-	"\tephemeral\x18\x03 \x01(\bR\tephemeral\"\n" +
+	"\tephemeral\x18\x03 \x01(\bR\tephemeral\x12`\n" +
+	"\x14advertised_addresses\x18\x04 \x03(\v2-.internal.pairing.pairingpb.AdvertisedAddressR\x13advertisedAddresses\"\n" +
 	"\n" +
 	"\bPairDone\"U\n" +
 	"\n" +
@@ -469,12 +478,13 @@ var file_internal_pairing_pairingpb_pairing_proto_goTypes = []any{
 }
 var file_internal_pairing_pairingpb_pairing_proto_depIdxs = []int32{
 	6, // 0: internal.pairing.pairingpb.PairChallenge.advertised_addresses:type_name -> internal.pairing.pairingpb.AdvertisedAddress
-	0, // 1: internal.pairing.pairingpb.PairReject.reason:type_name -> internal.pairing.pairingpb.PairingRejectReason
-	2, // [2:2] is the sub-list for method output_type
-	2, // [2:2] is the sub-list for method input_type
-	2, // [2:2] is the sub-list for extension type_name
-	2, // [2:2] is the sub-list for extension extendee
-	0, // [0:2] is the sub-list for field type_name
+	6, // 1: internal.pairing.pairingpb.PairConfirm.advertised_addresses:type_name -> internal.pairing.pairingpb.AdvertisedAddress
+	0, // 2: internal.pairing.pairingpb.PairReject.reason:type_name -> internal.pairing.pairingpb.PairingRejectReason
+	3, // [3:3] is the sub-list for method output_type
+	3, // [3:3] is the sub-list for method input_type
+	3, // [3:3] is the sub-list for extension type_name
+	3, // [3:3] is the sub-list for extension extendee
+	0, // [0:3] is the sub-list for field type_name
 }
 
 func init() { file_internal_pairing_pairingpb_pairing_proto_init() }

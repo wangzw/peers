@@ -40,14 +40,16 @@ func (r Role) String() string { return roleName(r) }
 type AddressSource uint8
 
 const (
-	// SourcePeer is an address the peer told in Hello or PeerInfo.
+	// SourcePeer is the list the peer last told: at pairing in PairChallenge
+	// or PairConfirm, and later in Hello or PeerInfo.
 	SourcePeer AddressSource = iota + 1
 	// SourceCard is an address carried by the peer's directory card.
 	SourceCard
 	// SourcePairing is the address dialed during pairing.
 	SourcePairing
-	// SourceRecorded is an address recorded with the relationship: the
-	// acceptor's PairChallenge list or the card the peer was added from.
+	// SourceRecorded is the list the other side told at pairing, in
+	// PairChallenge or PairConfirm, or the list of the card the peer was added
+	// from.
 	SourceRecorded
 )
 

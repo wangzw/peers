@@ -60,6 +60,10 @@ func (p *Pairing) Connect(ctx context.Context, address, key string) (Peer, strin
 	if err != nil {
 		return Peer{}, "", err
 	}
+	advertised, err := p.settings.Advertised()
+	if err != nil {
+		return Peer{}, "", fmt.Errorf("%w: %v", ErrStore, err)
+	}
 	ni, err := p.nonce()
 	if err != nil {
 		return Peer{}, "", err
@@ -73,7 +77,7 @@ func (p *Pairing) Connect(ctx context.Context, address, key string) (Peer, strin
 		runCtx, cancel := withClockTimeout(ctx, p.clock, handshakeTimeout)
 		defer cancel()
 
-		peer, err := p.runInitiator(runCtx, ctx, conn, key, ni, hint, ownAlias, dialAddr)
+		peer, err := p.runInitiator(runCtx, ctx, conn, key, ni, hint, ownAlias, advertised, dialAddr)
 		if err != nil {
 			return err
 		}
@@ -111,9 +115,10 @@ func (p *Pairing) Connect(ctx context.Context, address, key string) (Peer, strin
 	return result, shownHost, nil
 }
 
-// runInitiator withholds the initiator's alias until the responder proof
-// verifies: the alias travels only in PairConfirm, sent after that check.
-func (p *Pairing) runInitiator(runCtx, parent context.Context, conn PairConn, key string, ni, hint []byte, ownAlias, dialAddr string) (Peer, error) {
+// runInitiator withholds the initiator's alias and advertised address list
+// until the responder proof verifies: both travel only in PairConfirm, sent
+// after that check.
+func (p *Pairing) runInitiator(runCtx, parent context.Context, conn PairConn, key string, ni, hint []byte, ownAlias string, ownAdvertised []config.AdvertisedAddr, dialAddr string) (Peer, error) {
 	acceptorFP := conn.PeerFingerprint()
 	acceptorPub := conn.PeerPublicKey()
 	if len(acceptorPub) != 32 || FingerprintOf(acceptorPub) != acceptorFP {
@@ -154,7 +159,12 @@ func (p *Pairing) runInitiator(runCtx, parent context.Context, conn PairConn, ke
 	}
 
 	proof := initiatorProof([]byte(key), ni, nr, p.identity.fingerprint(), acceptorFP)
-	confirm := &pairingpb.PairConfirm{Proof: proof, InitiatorAlias: ownAlias, Ephemeral: p.settings.Ephemeral()}
+	confirm := &pairingpb.PairConfirm{
+		Proof:               proof,
+		InitiatorAlias:      ownAlias,
+		Ephemeral:           p.settings.Ephemeral(),
+		AdvertisedAddresses: advertisedToPB(ownAdvertised),
+	}
 	if err := sendMessage(runCtx, conn, kindPairConfirm, confirm); err != nil {
 		return Peer{}, p.initiatorFrameError(conn, parent, runCtx, err)
 	}
@@ -378,6 +388,13 @@ func (p *Pairing) Accept(conn PairConn) error {
 		obs:       peerObservation{alias: initiatorAlias},
 		ephemeral: confirm.GetEphemeral(),
 	}
+	if advertised := advertisedFromPB(confirm.GetAdvertisedAddresses()); overAdvertisedCaps(advertised) {
+		pending.refused = true
+	} else {
+		recorded := adoptKnown(advertised)
+		pending.rel.recorded = recorded
+		pending.obs.peer = append([]config.AdvertisedAddr(nil), recorded...)
+	}
 
 	if err := sendMessage(ctx, conn, kindPairDone, &pairingpb.PairDone{}); err != nil {
 		return p.acceptFrameError(conn, ctx, initiatorFP, peerAlias, err)
@@ -395,7 +412,7 @@ func (p *Pairing) Accept(conn PairConn) error {
 	conn.Unread(kindHello, payload)
 
 	obsErr := p.prepareObservedWrite()
-	replaced, err := p.peers.putWith(pending, obsErr)
+	committed, replaced, err := p.peers.putCommittedWith(pending, obsErr)
 	if err != nil {
 		return closeWithError(conn, err)
 	}
@@ -404,7 +421,11 @@ func (p *Pairing) Accept(conn PairConn) error {
 	}
 
 	committedAt := p.clock.Now()
-	auditPairingSucceeded(p.settings, committedAt, initiatorFP, peerAlias, pending.ephemeral)
+	committedAlias := displayAliasFor(initiatorFP, committed.obs.alias)
+	auditPairingSucceeded(p.settings, committedAt, initiatorFP, committedAlias, committed.ephemeral)
+	if committed.refused {
+		auditAddressListRefused(p.settings, p.clock.Now(), initiatorFP, committedAlias)
+	}
 	return nil
 }
 
