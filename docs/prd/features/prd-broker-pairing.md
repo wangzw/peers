@@ -457,6 +457,14 @@ A Broker started on a peer table an earlier release wrote MUST ignore every memb
 - **Status**: Implemented
 - **E2E test**: `test/e2e/repeated_aliases_test.go` `TestRepeatedAliases/REQ-broker-pairing-058 and 059 the 0.6.3 round trip`
 
+### REQ-broker-pairing-096
+
+A Broker MUST record with each peer it pairs with or adds from its broker card the alias that the pairing handshake or the card carried, and replace it when the peer is paired again or its card is added again; while it holds no alias the peer reported over a link, it MUST show the peer under that recorded alias and find the peer by it wherever a peer is named by its alias, and an alias the peer reports over a link MUST take precedence over the recorded alias without changing `peers.json`.
+
+- **Acceptance**: B is a user Broker with the alias `b-side`, registered at relay R. Persistence directory P has an entry for R that does not register, with R's relay API key in `PEERS_RELAY_API_KEY_R`, and holds B as a peer added from B's card with `--role dialer`; B holds P as a peer added from P's card with `--role acceptor`, and B's `peers.json` records P's alias. Stop B and set its alias to `b-new`; move `P/state` aside and record `P/peers.json`: `peers broker list --dir P` lists B as `b-side`. Start a session with P while B is stopped: `list_brokers` lists B as `b-side`, and `connect_broker` with `broker` `b-side` returns B's fingerprint with the link not established instead of failing with `not_found`. Start B: once `connect_broker` with 12 hexadecimal digits of B's fingerprint has established the link, `list_brokers` lists B as `b-new` and `connect_broker` with `b-side` fails with `not_found`. End the session: `peers broker list --dir P` lists B as `b-new`, and `P/peers.json` is unchanged byte for byte. Unit tests of `internal/pairing` assert that a pairing records each side's alias on the other side and that adding a card again replaces the recorded alias.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
 ### REQ-broker-pairing-060
 
 When a pairing initiated through `connect_broker` or `peers broker connect` succeeds, the call MUST return as soon as the link with the new peer is established or has failed for a reason that retrying without user action cannot remove, and otherwise once a time limit counted from the end of the pairing has passed.
@@ -747,7 +755,7 @@ When `peers broker add` makes this side the acceptor of a Broker whose card hold
 
 ## Data Requirements
 
-The Broker's identity key, and for each peer its fingerprint, public key, this side's role, the pairing time and the addresses known when the peer was paired or added from its card, are stored in the Broker's data directory on the local disk and readable only by the account running the Broker. What the Broker learns about a peer afterwards, the alias the peer reports, the addresses it tells and the address last connected, is stored in the state directory (`REQ-broker-config-165`) and may be lost without losing the peer (`REQ-broker-config-167`). An embedded Broker without a persistence directory keeps all of them only in memory (`REQ-embedded-broker-010`), and an ephemeral peer is kept only in memory (`REQ-broker-pairing-066`). One-time pairing keys are kept only in memory. A pre-provisioned static key is stored in the Broker's configuration file, and any account that can read the configuration file can read it. A broker card is not secret.
+The Broker's identity key, and for each peer its fingerprint, public key, this side's role, the pairing time, the addresses known when the peer was paired or added from its card and the alias the pairing handshake or the card carried then, are stored in the Broker's data directory on the local disk and readable only by the account running the Broker. What the Broker learns about a peer afterwards, the alias the peer reports, the addresses it tells and the address last connected, is stored in the state directory (`REQ-broker-config-165`) and may be lost without losing the peer or the alias recorded with it (`REQ-broker-config-167`, `REQ-broker-pairing-096`). An embedded Broker without a persistence directory keeps all of them only in memory (`REQ-embedded-broker-010`), and an ephemeral peer is kept only in memory (`REQ-broker-pairing-066`). One-time pairing keys are kept only in memory. A pre-provisioned static key is stored in the Broker's configuration file, and any account that can read the configuration file can read it. A broker card is not secret.
 
 ## Assumptions and Dependencies
 
