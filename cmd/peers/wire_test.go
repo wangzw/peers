@@ -122,6 +122,9 @@ func TestRealDepsAllWired(t *testing.T) {
 	if d.runPeerConnect == nil {
 		t.Error("runPeerConnect is nil")
 	}
+	if d.runPeerRedial == nil {
+		t.Error("runPeerRedial is nil")
+	}
 	if d.runPeerDisconnect == nil {
 		t.Error("runPeerDisconnect is nil")
 	}

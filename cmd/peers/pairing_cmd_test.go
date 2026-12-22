@@ -28,7 +28,7 @@ import (
 
 func pairingCalls(s *termcmdStub) int {
 	return len(s.pairingKeyCalls) + len(s.peerListCalls) +
-		len(s.peerConnectCalls) + len(s.peerDisconnectCalls) +
+		len(s.peerConnectCalls) + len(s.peerRedialCalls) + len(s.peerDisconnectCalls) +
 		len(s.cardExportCalls) + len(s.peerAddCalls)
 }
 
@@ -225,6 +225,153 @@ func TestPeerConnectLinkNotEstablishedExitsOne(t *testing.T) {
 				t.Fatalf("stderr = %q, want empty", stderr.String())
 			}
 		})
+	}
+}
+
+// TestPeerConnectClassifiesAddressOrPeer checks that an argument that parses
+// as an address reaches the pairing form, while any other argument names a
+// paired peer and reaches the redial form.
+func TestPeerConnectClassifiesAddressOrPeer(t *testing.T) {
+	const relayAddress = "relay://relay.example:443/0123456789abcdefghjkmnpqrstvwxyz"
+	cases := []struct {
+		name       string
+		args       []string
+		want       *peerConnectCall
+		wantRedial *peerRedialCall
+	}{
+		{
+			name:       "alias reaches redial",
+			args:       []string{"broker", "connect", "hostB"},
+			wantRedial: &peerRedialCall{broker: "hostB"},
+		},
+		{
+			name:       "fingerprint prefix reaches redial",
+			args:       []string{"broker", "connect", "07070707"},
+			wantRedial: &peerRedialCall{broker: "07070707"},
+		},
+		{
+			name:       "peer with JSON",
+			args:       []string{"broker", "connect", "hostB", "--json"},
+			wantRedial: &peerRedialCall{broker: "hostB", json: true},
+		},
+		{
+			name:       "malformed host:port reaches redial",
+			args:       []string{"broker", "connect", "host:"},
+			wantRedial: &peerRedialCall{broker: "host:"},
+		},
+		{
+			name: "host:port reaches pairing",
+			args: []string{"broker", "connect", "peer.example:17443", "--key", "secret"},
+			want: &peerConnectCall{address: "peer.example:17443", key: "secret"},
+		},
+		{
+			name: "relay address reaches pairing",
+			args: []string{"broker", "connect", relayAddress, "--key", "secret"},
+			want: &peerConnectCall{address: relayAddress, key: "secret"},
+		},
+		{
+			name: "name(host:port) reaches pairing",
+			args: []string{"broker", "connect", "web(peer.example:17443)", "--key=secret"},
+			want: &peerConnectCall{address: "web(peer.example:17443)", key: "secret"},
+		},
+		{
+			name: "name(relay address) reaches pairing",
+			args: []string{"broker", "connect", "web(" + relayAddress + ")", "--key", "secret"},
+			want: &peerConnectCall{address: "web(" + relayAddress + ")", key: "secret"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &termcmdStub{}
+			a, stdout, stderr := newTermcmdApp(stub)
+
+			if got := a.runClient(context.Background(), tc.args); got != exitOK {
+				t.Fatalf("run(%q) = %d, want %d (stderr %q)", tc.args, got, exitOK, stderr.String())
+			}
+			if len(stub.peerConnectCalls) != (btoi(tc.want != nil)) {
+				t.Fatalf("runPeerConnect called %d times, want %d", len(stub.peerConnectCalls), btoi(tc.want != nil))
+			}
+			if len(stub.peerRedialCalls) != (btoi(tc.wantRedial != nil)) {
+				t.Fatalf("runPeerRedial called %d times, want %d", len(stub.peerRedialCalls), btoi(tc.wantRedial != nil))
+			}
+			if tc.want != nil {
+				got := stub.peerConnectCalls[0]
+				if got.address != tc.want.address || got.key != tc.want.key || got.json != tc.want.json {
+					t.Errorf("runPeerConnect got %+v, want %+v", got, *tc.want)
+				}
+				if got.out != stdout {
+					t.Errorf("runPeerConnect got writer %T, want app.stdout", got.out)
+				}
+			}
+			if tc.wantRedial != nil {
+				got := stub.peerRedialCalls[0]
+				if got.broker != tc.wantRedial.broker || got.json != tc.wantRedial.json {
+					t.Errorf("runPeerRedial got %+v, want %+v", got, *tc.wantRedial)
+				}
+				if got.out != stdout {
+					t.Errorf("runPeerRedial got writer %T, want app.stdout", got.out)
+				}
+			}
+			if stdout.Len() != 0 || stderr.Len() != 0 {
+				t.Fatalf("stdout = %q, stderr = %q, want both empty", stdout.String(), stderr.String())
+			}
+		})
+	}
+}
+
+func btoi(ok bool) int {
+	if ok {
+		return 1
+	}
+	return 0
+}
+
+// TestPeerRedialLinkNotEstablishedExitsOne checks that a redial whose link
+// failed or is not up yet exits 1 without repeating the written result on
+// standard error, with and without --json.
+func TestPeerRedialLinkNotEstablishedExitsOne(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"without --json", []string{"broker", "connect", "hostB"}},
+		{"with --json", []string{"broker", "connect", "hostB", "--json"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &termcmdStub{peerRedialErr: termcmd.ErrLinkNotEstablished}
+			a, stdout, stderr := newTermcmdApp(stub)
+
+			if got := a.runClient(context.Background(), tc.args); got != exitFailure {
+				t.Fatalf("run(%q) = %d, want %d", tc.args, got, exitFailure)
+			}
+			if stdout.Len() != 0 {
+				t.Fatalf("stdout = %q, want empty", stdout.String())
+			}
+			if stderr.Len() != 0 {
+				t.Fatalf("stderr = %q, want empty", stderr.String())
+			}
+		})
+	}
+}
+
+// TestPeerRedialErrorExitsOne checks that a redial error writes one line and
+// exits 1.
+func TestPeerRedialErrorExitsOne(t *testing.T) {
+	stub := &termcmdStub{peerRedialErr: errors.New("not_found: no peer Broker has the alias or fingerprint \"nosuchpeer\"")}
+	a, stdout, stderr := newTermcmdApp(stub)
+
+	if got := a.runClient(context.Background(), []string{"broker", "connect", "nosuchpeer"}); got != exitFailure {
+		t.Fatalf("run(broker connect nosuchpeer) = %d, want %d", got, exitFailure)
+	}
+	want := "peers broker connect: not_found: no peer Broker has the alias or fingerprint \"nosuchpeer\"\n"
+	if stderr.String() != want {
+		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("stdout = %q, want empty", stdout.String())
+	}
+	if len(stub.peerRedialCalls) != 1 || stub.peerRedialCalls[0].broker != "nosuchpeer" {
+		t.Fatalf("runPeerRedial calls = %+v, want one for nosuchpeer", stub.peerRedialCalls)
 	}
 }
 
@@ -439,17 +586,27 @@ func TestPairingUsageErrors(t *testing.T) {
 		{
 			name:       "broker connect missing address",
 			args:       []string{"broker", "connect", "--key", "k"},
-			wantStderr: usageDiagnostic("peers broker connect", "expected <address>"),
+			wantStderr: usageDiagnostic("peers broker connect", "expected <address> or <broker>"),
 		},
 		{
-			name:       "broker connect missing key",
+			name:       "broker connect address without key",
 			args:       []string{"broker", "connect", "a:1"},
-			wantStderr: usageDiagnostic("peers broker connect", "missing --key"),
+			wantStderr: usageDiagnostic("peers broker connect", "a pairing key is needed to pair with an address; pass --key <key>"),
 		},
 		{
-			name:       "broker connect empty key",
+			name:       "broker connect address with empty key",
 			args:       []string{"broker", "connect", "a:1", "--key="},
-			wantStderr: usageDiagnostic("peers broker connect", "missing --key"),
+			wantStderr: usageDiagnostic("peers broker connect", "a pairing key is needed to pair with an address; pass --key <key>"),
+		},
+		{
+			name:       "broker connect peer with key",
+			args:       []string{"broker", "connect", "hostB", "--key", "secret"},
+			wantStderr: usageDiagnostic("peers broker connect", "--key pairs with an address; run the command without --key to reach the paired peer hostB"),
+		},
+		{
+			name:       "broker connect peer with empty key flag",
+			args:       []string{"broker", "connect", "hostB", "--key="},
+			wantStderr: usageDiagnostic("peers broker connect", "--key pairs with an address; run the command without --key to reach the paired peer hostB"),
 		},
 		{
 			name:       "broker connect two addresses",
@@ -1588,7 +1745,7 @@ func TestBrokerAddWithDir(t *testing.T) {
 		t.Errorf("broker add --dir stderr = %q, want empty", stderr)
 	}
 	want := "Added add-peer (" + fpQ + ") as a peer of the Broker of persistence directory " + p + "; this side is the dialer.\n" +
-		"On the other side, add this side's card with --role acceptor before this side first dials it; a dial it refuses stops this side's dialing, and adding its card here again dials it again.\n"
+		"On the other side, add this side's card with --role acceptor before this side first dials it; a dial it refuses stops this side's dialing, and adding its card here again or running peers broker connect add-peer dials it again.\n"
 	if stdout != want {
 		t.Errorf("broker add --dir stdout =\n%q\nwant\n%q", stdout, want)
 	}

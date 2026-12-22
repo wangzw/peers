@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"path/filepath"
 	"strings"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/wangzw/peers/internal/mcpserver/termcmd"
+	"github.com/wangzw/peers/pkg/relay/relayaddr"
 )
 
 // maxCardInputBytes bounds the card `peers broker add -` reads from standard
@@ -133,21 +135,36 @@ func readCardStdin(r io.Reader) (string, error) {
 	return strings.TrimSpace(string(data)), nil
 }
 
-// The address may come before or after the flags.
+// The address or peer name may come before or after the flags.
 func (a *app) newBrokerConnectCommand() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "connect <address>",
-		Short: "Pair with another Broker",
-		Args:  oneArgument("<address>"),
+		Use:   "connect <address-or-broker>",
+		Short: "Pair with another Broker or reach a paired one at once",
+		Args:  oneArgument("<address> or <broker>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			key, _ := cmd.Flags().GetString("key")
-			if key == "" {
-				return usageErrorf("missing --key")
-			}
+			keySet := cmd.Flags().Changed("key")
 			asJSON, _ := cmd.Flags().GetBool("json")
-			if err := a.deps.runPeerConnect(cmd.Context(), args[0], key, a.stdout, asJSON); err != nil {
-				// The result lines already state the link's state, so a link
-				// that is not up fails without repeating them.
+			arg := args[0]
+
+			if isAddressArgument(arg) {
+				if key == "" {
+					return usageErrorf("a pairing key is needed to pair with an address; pass --key <key>")
+				}
+				if err := a.deps.runPeerConnect(cmd.Context(), arg, key, a.stdout, asJSON); err != nil {
+					// The result lines already state the link's state, so a link
+					// that is not up fails without repeating them.
+					if errors.Is(err, termcmd.ErrLinkNotEstablished) {
+						return commandResult(exitFailure)
+					}
+					return err
+				}
+				return nil
+			}
+			if keySet {
+				return usageErrorf("--key pairs with an address; run the command without --key to reach the paired peer %s", arg)
+			}
+			if err := a.deps.runPeerRedial(cmd.Context(), arg, a.stdout, asJSON); err != nil {
 				if errors.Is(err, termcmd.ErrLinkNotEstablished) {
 					return commandResult(exitFailure)
 				}
@@ -156,9 +173,24 @@ func (a *app) newBrokerConnectCommand() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().String("key", "", "one-time pairing key printed by the other Broker")
+	cmd.Flags().String("key", "", "one-time pairing key printed by the other Broker; needed with an address")
 	cmd.Flags().Bool("json", false, "print the result as one JSON document")
 	return cmd
+}
+
+// isAddressArgument reports whether arg is written as a pairing address: a
+// relay address or a host:port, with an optional hostname(...) wrapper reduced
+// to the part inside the parentheses.
+func isAddressArgument(arg string) bool {
+	candidate := arg
+	if open := strings.IndexByte(arg, '('); open > 0 && strings.HasSuffix(arg, ")") {
+		candidate = arg[open+1 : len(arg)-1]
+	}
+	if _, _, err := relayaddr.Parse(candidate); err == nil {
+		return true
+	}
+	host, port, err := net.SplitHostPort(candidate)
+	return err == nil && host != "" && port != ""
 }
 
 func (a *app) newBrokerDisconnectCommand() *cobra.Command {

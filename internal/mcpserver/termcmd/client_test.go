@@ -3,6 +3,7 @@ package termcmd
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -2327,6 +2328,10 @@ type stubLocalClient struct {
 	exportCall int
 	addCalls   int
 	addReqs    []*localpb.AddPeerRequest
+	redial     *localpb.RedialResponse
+	redialErr  error
+	redialFn   func(context.Context) (*localpb.RedialResponse, error)
+	redialReqs []*localpb.RedialRequest
 }
 
 func (c *stubLocalClient) Hello(context.Context, *localpb.HelloRequest, ...grpc.CallOption) (*localpb.HelloResponse, error) {
@@ -2342,6 +2347,14 @@ func (c *stubLocalClient) AddPeer(_ context.Context, req *localpb.AddPeerRequest
 	c.addCalls++
 	c.addReqs = append(c.addReqs, req)
 	return c.add, c.addErr
+}
+
+func (c *stubLocalClient) Redial(ctx context.Context, in *localpb.RedialRequest, _ ...grpc.CallOption) (*localpb.RedialResponse, error) {
+	c.redialReqs = append(c.redialReqs, in)
+	if c.redialFn != nil {
+		return c.redialFn(ctx)
+	}
+	return c.redial, c.redialErr
 }
 
 func (c *stubLocalClient) Status(context.Context, *localpb.StatusRequest, ...grpc.CallOption) (*localpb.StatusResponse, error) {
@@ -2392,6 +2405,9 @@ func TestRunCommandsSelectorError(t *testing.T) {
 		{"RunPeerList", func(w *bytes.Buffer) error { return RunPeerList(t.Context(), sel, w, false) }},
 		{"RunPeerConnect", func(w *bytes.Buffer) error {
 			return RunPeerConnect(t.Context(), sel, "a", "k", w, false)
+		}},
+		{"RunPeerRedial", func(w *bytes.Buffer) error {
+			return RunPeerRedial(t.Context(), sel, "b", w, false)
 		}},
 		{"RunPeerDisconnect", func(w *bytes.Buffer) error { return RunPeerDisconnect(t.Context(), sel, "b", w) }},
 		{"PeerNames", func(*bytes.Buffer) error {
@@ -2663,6 +2679,102 @@ func TestRunPeerAddRequestAndText(t *testing.T) {
 	}
 }
 
+// TestBrokerNameForAdd checks the dialer line's peer name: the alias when no
+// other peer reports it, the 12-digit fingerprint prefix when another peer
+// shares the alias, and the alias when ListBrokers fails.
+func TestBrokerNameForAdd(t *testing.T) {
+	otherFP := "abababababababababababababababababababababababababababababababab"
+	cases := []struct {
+		name    string
+		resp    *localpb.AddPeerResponse
+		list    *localpb.ListBrokersResponse
+		listErr error
+		want    string
+	}{
+		{
+			name: "unique alias",
+			resp: &localpb.AddPeerResponse{Fingerprint: cardTestFingerprint, Alias: "hostB"},
+			list: &localpb.ListBrokersResponse{Brokers: []*localpb.BrokerInfo{
+				{Alias: "hostB", Fingerprint: mustFPBytes(t), IsPeer: true},
+				{Alias: "hostC", Fingerprint: []byte{0xab}, IsPeer: true},
+			}},
+			want: "hostB",
+		},
+		{
+			name: "shared alias uses prefix",
+			resp: &localpb.AddPeerResponse{Fingerprint: cardTestFingerprint, Alias: "hostB"},
+			list: &localpb.ListBrokersResponse{Brokers: []*localpb.BrokerInfo{
+				{Alias: "hostB", Fingerprint: mustFPBytes(t), IsPeer: true},
+				{Alias: "hostB", Fingerprint: []byte(otherFP[:32]), IsPeer: true},
+			}},
+			want: "cdcdcdcdcdcd",
+		},
+		{
+			name: "directory entry with same alias does not collide",
+			resp: &localpb.AddPeerResponse{Fingerprint: cardTestFingerprint, Alias: "hostB"},
+			list: &localpb.ListBrokersResponse{Brokers: []*localpb.BrokerInfo{
+				{Alias: "hostB", Fingerprint: []byte{0xab}, IsPeer: false},
+			}},
+			want: "hostB",
+		},
+		{
+			name: "empty alias yields prefix",
+			resp: &localpb.AddPeerResponse{Fingerprint: cardTestFingerprint},
+			want: "cdcdcdcdcdcd",
+		},
+		{
+			name:    "list error falls back to alias",
+			resp:    &localpb.AddPeerResponse{Fingerprint: cardTestFingerprint, Alias: "hostB"},
+			listErr: errors.New("list failed"),
+			want:    "hostB",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &stubLocalClient{list: tc.list, listErr: tc.listErr}
+			if got := brokerNameForAdd(t.Context(), client, tc.resp); got != tc.want {
+				t.Fatalf("brokerNameForAdd = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// mustFPBytes returns the 32 fingerprint bytes of cardTestFingerprint.
+func mustFPBytes(t *testing.T) []byte {
+	t.Helper()
+	b, err := hex.DecodeString(cardTestFingerprint)
+	if err != nil {
+		t.Fatalf("decode %s: %v", cardTestFingerprint, err)
+	}
+	return b
+}
+
+// TestRunPeerAddDialerLineSharedAlias checks that RunPeerAdd names the added
+// peer by its fingerprint prefix in the dialer line when another peer reports
+// the same alias.
+func TestRunPeerAddDialerLineSharedAlias(t *testing.T) {
+	client := &stubLocalClient{
+		level: localpb.ServiceLevel_SERVICE_LEVEL_USER,
+		add: &localpb.AddPeerResponse{
+			Fingerprint: cardTestFingerprint,
+			Alias:       "hostB",
+			Role:        localpb.PeerRole_PEER_ROLE_DIALER,
+			Usable:      true,
+		},
+		list: &localpb.ListBrokersResponse{Brokers: []*localpb.BrokerInfo{
+			{Alias: "hostB", Fingerprint: []byte{0xab}, IsPeer: true},
+		}},
+	}
+	var got bytes.Buffer
+	if err := RunPeerAdd(t.Context(), stubSelector(t, client), "pcard1.card.sig", "dialer", &got, false); err != nil {
+		t.Fatalf("RunPeerAdd: %v", err)
+	}
+	want := "peers broker connect cdcdcdcdcdcd dials it again."
+	if !strings.Contains(got.String(), want) {
+		t.Fatalf("RunPeerAdd output = %q, want it to contain %q", got.String(), want)
+	}
+}
+
 // TestRunPeerAddJSON checks that RunPeerAdd with asJSON writes the document with
 // the derived other_role.
 func TestRunPeerAddJSON(t *testing.T) {
@@ -2756,4 +2868,338 @@ func TestRunPeerAddErrors(t *testing.T) {
 			t.Errorf("RunPeerAdd wrote %q, want nothing", got.String())
 		}
 	})
+}
+
+// TestRunPeerRedial checks that RunPeerRedial sends the peer name to the
+// Broker and writes the one line for each outcome and role, returning
+// ErrLinkNotEstablished when the link failed or is not up yet.
+func TestRunPeerRedial(t *testing.T) {
+	fingerprint := bytes.Repeat([]byte{0xcd}, 32)
+	cases := []struct {
+		name    string
+		resp    *localpb.RedialResponse
+		want    string
+		wantErr bool
+	}{
+		{
+			name: "established direct",
+			resp: &localpb.RedialResponse{
+				Alias:       "hostB",
+				Fingerprint: fingerprint,
+				LinkOutcome: localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_ESTABLISHED,
+				LinkPath:    localpb.LinkPath_LINK_PATH_DIRECT,
+				Role:        localpb.PeerRole_PEER_ROLE_DIALER,
+			},
+			want: "Link established, direct.\n",
+		},
+		{
+			name: "established through a relay",
+			resp: &localpb.RedialResponse{
+				Alias:        "hostB",
+				Fingerprint:  fingerprint,
+				LinkOutcome:  localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_ESTABLISHED,
+				LinkPath:     localpb.LinkPath_LINK_PATH_RELAYED,
+				RelayAddress: "relay.example.net:17444",
+				Role:         localpb.PeerRole_PEER_ROLE_ACCEPTOR,
+			},
+			want: "Link established through relay relay.example.net:17444.\n",
+		},
+		{
+			name: "established through a relay on the default port",
+			resp: &localpb.RedialResponse{
+				Alias:        "hostB",
+				Fingerprint:  fingerprint,
+				LinkOutcome:  localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_ESTABLISHED,
+				LinkPath:     localpb.LinkPath_LINK_PATH_RELAYED,
+				RelayAddress: "relay.example.net:443",
+			},
+			want: "Link established through relay relay.example.net.\n",
+		},
+		{
+			name: "failed with a detail",
+			resp: &localpb.RedialResponse{
+				LinkOutcome:  localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_FAILED,
+				StatusDetail: "both Brokers consider themselves the dialer for this pair; pair again to fix the roles",
+			},
+			want:    "Link failed: both Brokers consider themselves the dialer for this pair; pair again to fix the roles.\n",
+			wantErr: true,
+		},
+		{
+			name: "failed without a detail",
+			resp: &localpb.RedialResponse{
+				LinkOutcome: localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_FAILED,
+			},
+			want:    "Link failed.\n",
+			wantErr: true,
+		},
+		{
+			name: "not established dialer",
+			resp: &localpb.RedialResponse{
+				LinkOutcome:  localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_NOT_ESTABLISHED,
+				StatusDetail: "none of its addresses could be reached",
+				Role:         localpb.PeerRole_PEER_ROLE_DIALER,
+			},
+			want:    "Link not established yet: none of its addresses could be reached; this Broker keeps trying, and peers broker list shows when it is up.\n",
+			wantErr: true,
+		},
+		{
+			name: "not established dialer without a detail",
+			resp: &localpb.RedialResponse{
+				LinkOutcome: localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_NOT_ESTABLISHED,
+				Role:        localpb.PeerRole_PEER_ROLE_DIALER,
+			},
+			want:    "Link not established yet; this Broker keeps trying, and peers broker list shows when it is up.\n",
+			wantErr: true,
+		},
+		{
+			name: "not established acceptor",
+			resp: &localpb.RedialResponse{
+				LinkOutcome:  localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_NOT_ESTABLISHED,
+				StatusDetail: "none of its addresses could be reached",
+				Role:         localpb.PeerRole_PEER_ROLE_ACCEPTOR,
+			},
+			want:    "Link not established yet: none of its addresses could be reached; this Broker tries twice more within 2 minutes, and the link returns when the peer connects.\n",
+			wantErr: true,
+		},
+		{
+			name: "not established acceptor without a detail",
+			resp: &localpb.RedialResponse{
+				LinkOutcome: localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_NOT_ESTABLISHED,
+				Role:        localpb.PeerRole_PEER_ROLE_ACCEPTOR,
+			},
+			want:    "Link not established yet; this Broker tries twice more within 2 minutes, and the link returns when the peer connects.\n",
+			wantErr: true,
+		},
+		{
+			name: "not established unspecified role takes the dialer line",
+			resp: &localpb.RedialResponse{
+				LinkOutcome:  localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_NOT_ESTABLISHED,
+				StatusDetail: "none of its addresses could be reached",
+			},
+			want:    "Link not established yet: none of its addresses could be reached; this Broker keeps trying, and peers broker list shows when it is up.\n",
+			wantErr: true,
+		},
+		{
+			name: "unspecified outcome writes nothing",
+			resp: &localpb.RedialResponse{},
+			want: "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &stubLocalClient{redial: tc.resp}
+			var got bytes.Buffer
+			err := RunPeerRedial(t.Context(), stubSelector(t, client), "hostB", &got, false)
+			if tc.wantErr {
+				if !errors.Is(err, ErrLinkNotEstablished) {
+					t.Fatalf("RunPeerRedial error = %v, want ErrLinkNotEstablished", err)
+				}
+			} else if err != nil {
+				t.Fatalf("RunPeerRedial: %v", err)
+			}
+			if got.String() != tc.want {
+				t.Errorf("RunPeerRedial output = %q, want %q", got.String(), tc.want)
+			}
+			if len(client.redialReqs) != 1 {
+				t.Fatalf("Redial called %d times, want 1", len(client.redialReqs))
+			}
+			if req := client.redialReqs[0]; req.GetBroker() != "hostB" {
+				t.Errorf("Redial broker = %q, want hostB", req.GetBroker())
+			}
+		})
+	}
+}
+
+// TestRunPeerRedialNoUnaryTimeout checks that RunPeerRedial calls the Broker
+// without a deadline of its own.
+func TestRunPeerRedialNoUnaryTimeout(t *testing.T) {
+	hasDeadline := true
+	client := &stubLocalClient{redialFn: func(ctx context.Context) (*localpb.RedialResponse, error) {
+		_, hasDeadline = ctx.Deadline()
+		return &localpb.RedialResponse{
+			LinkOutcome: localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_ESTABLISHED,
+			LinkPath:    localpb.LinkPath_LINK_PATH_DIRECT,
+		}, nil
+	}}
+	var got bytes.Buffer
+	if err := RunPeerRedial(t.Context(), stubSelector(t, client), "hostB", &got, false); err != nil {
+		t.Fatalf("RunPeerRedial: %v", err)
+	}
+	if hasDeadline {
+		t.Fatal("RunPeerRedial gave the Redial call a deadline, want none")
+	}
+}
+
+// TestRunPeerRedialJSON checks that with asJSON RunPeerRedial writes the
+// connect_broker document without shown_host or role, keeping a relay port, and
+// returns ErrLinkNotEstablished after writing it when the link is not up.
+func TestRunPeerRedialJSON(t *testing.T) {
+	fingerprint := bytes.Repeat([]byte{0xcd}, 32)
+	cases := []struct {
+		name    string
+		resp    *localpb.RedialResponse
+		wantErr bool
+	}{
+		{
+			name: "established direct",
+			resp: &localpb.RedialResponse{
+				Alias:       "hostB",
+				Fingerprint: fingerprint,
+				LinkOutcome: localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_ESTABLISHED,
+				LinkPath:    localpb.LinkPath_LINK_PATH_DIRECT,
+				Role:        localpb.PeerRole_PEER_ROLE_DIALER,
+			},
+		},
+		{
+			name: "established relayed on 443",
+			resp: &localpb.RedialResponse{
+				Alias:        "hostB",
+				Fingerprint:  fingerprint,
+				LinkOutcome:  localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_ESTABLISHED,
+				LinkPath:     localpb.LinkPath_LINK_PATH_RELAYED,
+				RelayAddress: "relay.example:443",
+				Role:         localpb.PeerRole_PEER_ROLE_ACCEPTOR,
+			},
+		},
+		{
+			name: "not established",
+			resp: &localpb.RedialResponse{
+				Alias:        "hostB",
+				Fingerprint:  fingerprint,
+				LinkOutcome:  localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_NOT_ESTABLISHED,
+				StatusDetail: "none of its addresses could be reached",
+				Role:         localpb.PeerRole_PEER_ROLE_ACCEPTOR,
+			},
+			wantErr: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &stubLocalClient{level: localpb.ServiceLevel_SERVICE_LEVEL_USER, redial: tc.resp}
+			var got bytes.Buffer
+			err := RunPeerRedial(t.Context(), stubSelector(t, client), "hostB", &got, true)
+			if tc.wantErr {
+				if !errors.Is(err, ErrLinkNotEstablished) {
+					t.Fatalf("RunPeerRedial error = %v, want ErrLinkNotEstablished", err)
+				}
+			} else if err != nil {
+				t.Fatalf("RunPeerRedial: %v", err)
+			}
+			if n := strings.Count(got.String(), "\n"); n != 1 {
+				t.Fatalf("the document has %d newlines, want one: %q", n, got.String())
+			}
+			body := strings.TrimSuffix(got.String(), "\n")
+			var doc map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(body), &doc); err != nil {
+				t.Fatalf("the document does not parse: %v\n%s", err, body)
+			}
+			if string(doc["format"]) != "1" {
+				t.Errorf("format = %s, want 1", doc["format"])
+			}
+			if string(doc["level"]) != `"user"` {
+				t.Errorf("level = %s, want user", doc["level"])
+			}
+			if _, ok := doc["shown_host"]; ok {
+				t.Errorf("the document carries shown_host: %s", body)
+			}
+			if _, ok := doc["role"]; ok {
+				t.Errorf("the document carries role: %s", body)
+			}
+			want := mcpserver.RedialBrokerOutOf(tc.resp)
+			wantBytes, err := json.Marshal(want)
+			if err != nil {
+				t.Fatalf("marshal the tool result: %v", err)
+			}
+			var wantMap map[string]json.RawMessage
+			if err := json.Unmarshal(wantBytes, &wantMap); err != nil {
+				t.Fatalf("unmarshal the tool result: %v", err)
+			}
+			for k, v := range wantMap {
+				if string(doc[k]) != string(v) {
+					t.Errorf("member %q = %s, want %s", k, doc[k], v)
+				}
+			}
+			if len(doc) != len(wantMap)+2 {
+				t.Errorf("the document has %d members, want %d", len(doc), len(wantMap)+2)
+			}
+			if tc.resp.GetLinkPath() == localpb.LinkPath_LINK_PATH_RELAYED && !strings.Contains(body, `"relay_address":"relay.example:443"`) {
+				t.Errorf("the relayed document does not keep the relay port: %s", body)
+			}
+		})
+	}
+}
+
+// TestRunPeerRedialErrors checks that a Broker error is described with its code
+// name and writes nothing, and that an unimplemented Redial names the earlier
+// release.
+func TestRunPeerRedialErrors(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{
+			name: "not found",
+			err: peerstest.ErrorStatus(codes.NotFound, &localpb.ErrorDetail{
+				Code:    localpb.ErrorCode_ERROR_CODE_NOT_FOUND,
+				Message: `no peer Broker has the alias or fingerprint "nosuchpeer"`,
+			}),
+			want: `not_found: no peer Broker has the alias or fingerprint "nosuchpeer"`,
+		},
+		{
+			name: "ambiguous",
+			err: peerstest.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
+				Code:    localpb.ErrorCode_ERROR_CODE_AMBIGUOUS,
+				Message: "dup names several Brokers: dup (0303), dup (0404)",
+			}),
+			want: "ambiguous: dup names several Brokers: dup (0303), dup (0404)",
+		},
+		{
+			name: "peer unreachable",
+			err: peerstest.ErrorStatus(codes.Unavailable, &localpb.ErrorDetail{
+				Code:    localpb.ErrorCode_ERROR_CODE_PEER_UNREACHABLE,
+				Message: "no address of hostB is known to this Broker; the link returns when hostB connects to it",
+			}),
+			want: "peer_unreachable: no address of hostB is known to this Broker; the link returns when hostB connects to it",
+		},
+		{
+			name: "permission denied",
+			err: peerstest.ErrorStatus(codes.PermissionDenied, &localpb.ErrorDetail{
+				Code:    localpb.ErrorCode_ERROR_CODE_PERMISSION_DENIED,
+				Message: "permission denied: account alice cannot write the Broker configuration file /etc/peers/config.yaml",
+			}),
+			want: "permission_denied: permission denied: account alice cannot write the Broker configuration file /etc/peers/config.yaml",
+		},
+		{
+			name: "unimplemented",
+			err:  status.Error(codes.Unimplemented, "method Redial not implemented"),
+			want: "the running Broker is of an earlier release and cannot redial; update it with peers update and run the command again",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &stubLocalClient{redialErr: tc.err}
+			var got bytes.Buffer
+			err := RunPeerRedial(t.Context(), stubSelector(t, client), "hostB", &got, false)
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("RunPeerRedial error = %v, want %q", err, tc.want)
+			}
+			if got.Len() != 0 {
+				t.Errorf("RunPeerRedial wrote %q, want nothing", got.String())
+			}
+		})
+	}
+}
+
+// TestRunPeerRedialReturnsWriteError returns the writer's error for the result
+// line.
+func TestRunPeerRedialReturnsWriteError(t *testing.T) {
+	client := &stubLocalClient{redial: &localpb.RedialResponse{
+		LinkOutcome: localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_ESTABLISHED,
+		LinkPath:    localpb.LinkPath_LINK_PATH_DIRECT,
+	}}
+	err := RunPeerRedial(t.Context(), stubSelector(t, client), "hostB", &failWriter{allow: 0}, false)
+	if !errors.Is(err, errWriter) {
+		t.Fatalf("RunPeerRedial error = %v, want %v", err, errWriter)
+	}
 }

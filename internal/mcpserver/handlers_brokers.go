@@ -156,6 +156,23 @@ func ConnectBrokerOutOf(resp *localpb.ConnectResponse) ConnectBrokerOut {
 	return out
 }
 
+// RedialBrokerOutOf builds the connect_broker result for the peer form from the
+// Broker's Redial reply; it has no shown_host, and this Broker's role is not a
+// result member.
+func RedialBrokerOutOf(resp *localpb.RedialResponse) ConnectBrokerOut {
+	out := ConnectBrokerOut{
+		Alias:        resp.GetAlias(),
+		Fingerprint:  hex.EncodeToString(resp.GetFingerprint()),
+		LinkOutcome:  localpb.ConnectLinkOutcomeName(resp.GetLinkOutcome()),
+		LinkPath:     localpb.LinkPathName(resp.GetLinkPath()),
+		StatusDetail: resp.GetStatusDetail(),
+	}
+	if resp.GetLinkPath() == localpb.LinkPath_LINK_PATH_RELAYED {
+		out.RelayAddress = resp.GetRelayAddress()
+	}
+	return out
+}
+
 func (h *handlers) DisconnectBroker(ctx context.Context, in DisconnectBrokerIn) (DisconnectBrokerOut, error) {
 	ctx, cancel := withRPCTimeout(ctx, h.rpcTimeout, handlerRPCTimeout)
 	defer cancel()

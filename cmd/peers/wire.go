@@ -155,6 +155,9 @@ func realDeps(version string) deps {
 		runPeerConnect: func(ctx context.Context, address, key string, stdout io.Writer, asJSON bool) error {
 			return termcmd.RunPeerConnect(ctx, findBroker, address, key, stdout, asJSON)
 		},
+		runPeerRedial: func(ctx context.Context, broker string, stdout io.Writer, asJSON bool) error {
+			return termcmd.RunPeerRedial(ctx, findBroker, broker, stdout, asJSON)
+		},
 		runPeerDisconnect: func(ctx context.Context, sel termcmd.Selector, broker string, stdout io.Writer) error {
 			return termcmd.RunPeerDisconnect(ctx, sel, broker, stdout)
 		},

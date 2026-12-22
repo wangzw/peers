@@ -1494,6 +1494,103 @@ func TestWritePairingResultLink(t *testing.T) {
 	}
 }
 
+// TestWriteRedialResult checks the single line WriteRedialResult writes for
+// each outcome and role, including sanitizing the status detail.
+func TestWriteRedialResult(t *testing.T) {
+	cases := []struct {
+		name string
+		resp *localpb.RedialResponse
+		want string
+	}{
+		{
+			name: "nil response",
+			resp: nil,
+			want: "",
+		},
+		{
+			name: "established direct",
+			resp: &localpb.RedialResponse{
+				LinkOutcome: localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_ESTABLISHED,
+				LinkPath:    localpb.LinkPath_LINK_PATH_DIRECT,
+			},
+			want: "Link established, direct.\n",
+		},
+		{
+			name: "established through a relay",
+			resp: &localpb.RedialResponse{
+				LinkOutcome:  localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_ESTABLISHED,
+				LinkPath:     localpb.LinkPath_LINK_PATH_RELAYED,
+				RelayAddress: "relay.example.net:17444",
+			},
+			want: "Link established through relay relay.example.net:17444.\n",
+		},
+		{
+			name: "failed",
+			resp: &localpb.RedialResponse{
+				LinkOutcome:  localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_FAILED,
+				StatusDetail: "the peer no longer recognizes this Broker as its peer",
+			},
+			want: "Link failed: the peer no longer recognizes this Broker as its peer.\n",
+		},
+		{
+			name: "failed without a detail",
+			resp: &localpb.RedialResponse{
+				LinkOutcome: localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_FAILED,
+			},
+			want: "Link failed.\n",
+		},
+		{
+			name: "not established dialer",
+			resp: &localpb.RedialResponse{
+				LinkOutcome:  localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_NOT_ESTABLISHED,
+				StatusDetail: "none of its addresses could be reached",
+				Role:         localpb.PeerRole_PEER_ROLE_DIALER,
+			},
+			want: "Link not established yet: none of its addresses could be reached; this Broker keeps trying, and peers broker list shows when it is up.\n",
+		},
+		{
+			name: "not established acceptor",
+			resp: &localpb.RedialResponse{
+				LinkOutcome:  localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_NOT_ESTABLISHED,
+				StatusDetail: "none of its addresses could be reached",
+				Role:         localpb.PeerRole_PEER_ROLE_ACCEPTOR,
+			},
+			want: "Link not established yet: none of its addresses could be reached; this Broker tries twice more within 2 minutes, and the link returns when the peer connects.\n",
+		},
+		{
+			name: "not established unspecified role",
+			resp: &localpb.RedialResponse{
+				LinkOutcome: localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_NOT_ESTABLISHED,
+			},
+			want: "Link not established yet; this Broker keeps trying, and peers broker list shows when it is up.\n",
+		},
+		{
+			name: "control character in the detail",
+			resp: &localpb.RedialResponse{
+				LinkOutcome:  localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_FAILED,
+				StatusDetail: "bad\x1bdetail",
+			},
+			want: `Link failed: bad\x1bdetail.` + "\n",
+		},
+		{
+			name: "unspecified outcome",
+			resp: &localpb.RedialResponse{},
+			want: "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			if err := WriteRedialResult(&buf, tc.resp); err != nil {
+				t.Fatalf("WriteRedialResult: %v", err)
+			}
+			if got := buf.String(); got != tc.want {
+				t.Errorf("WriteRedialResult output = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // TestUnknownLevelNamesNoLevel checks that a level this binary does not know
 // names no level: every line is the one written for SERVICE_LEVEL_UNSPECIFIED.
 func TestUnknownLevelNamesNoLevel(t *testing.T) {
@@ -2026,7 +2123,7 @@ func TestWriteCardTextWritesOneLine(t *testing.T) {
 func TestWritePeerAddLines(t *testing.T) {
 	head := "Added hostB (" + cardTestFingerprint + ") as a peer of the user-level Broker; this side is the "
 	replacedHead := "Replaced the peer hostB (" + cardTestFingerprint + ") as a peer of the user-level Broker; this side is the "
-	dialerNext := "On the other side, add this side's card with --role acceptor before this side first dials it; a dial it refuses stops this side's dialing, and adding its card here again dials it again.\n"
+	dialerNext := "On the other side, add this side's card with --role acceptor before this side first dials it; a dial it refuses stops this side's dialing, and adding its card here again or running peers broker connect hostB dials it again.\n"
 	acceptorNext := "On the other side, add this side's card with --role dialer.\n"
 	noRelaysLine := "No address in the card is usable from this side: the card holds none; the link cannot be dialed until a card of that Broker with an address is added.\n"
 
@@ -2096,7 +2193,7 @@ func TestWritePeerAddLines(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var buf bytes.Buffer
-			if err := writePeerAdd(&buf, brokerLabel{level: tc.level}, tc.resp, tc.role); err != nil {
+			if err := writePeerAdd(&buf, brokerLabel{level: tc.level}, tc.resp, tc.role, "hostB"); err != nil {
 				t.Fatalf("writePeerAdd: %v", err)
 			}
 			if buf.String() != tc.want {
@@ -2113,7 +2210,7 @@ func TestWritePeerAddEmbeddedPhrase(t *testing.T) {
 	var buf bytes.Buffer
 	label := brokerLabel{level: localpb.ServiceLevel_SERVICE_LEVEL_EMBEDDED, socketPath: "/srv/peers-dir"}
 	resp := &localpb.AddPeerResponse{Fingerprint: cardTestFingerprint, Alias: "hostB", Usable: true}
-	if err := writePeerAdd(&buf, label, resp, "acceptor"); err != nil {
+	if err := writePeerAdd(&buf, label, resp, "acceptor", ""); err != nil {
 		t.Fatalf("writePeerAdd: %v", err)
 	}
 	first := "Added hostB (" + cardTestFingerprint + ") as a peer of the Broker of persistence directory /srv/peers-dir; this side is the acceptor.\n"

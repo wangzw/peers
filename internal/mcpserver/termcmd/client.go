@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strings"
 	"time"
 
 	"google.golang.org/grpc"
@@ -387,6 +388,44 @@ func RunPeerConnect(ctx context.Context, sel Selector, address, key string, w io
 	return nil
 }
 
+// RunPeerRedial connects to the selected Broker and makes it dial the paired
+// peer named broker at once, whichever side's role. The result line, or with
+// asJSON the JSON document, goes to w. The call is not bounded by UnaryTimeout,
+// as RunPeerConnect's is not. It returns ErrLinkNotEstablished after writing
+// the result when the reply says the link failed or is not up yet.
+func RunPeerRedial(ctx context.Context, sel Selector, broker string, w io.Writer, asJSON bool) error {
+	client, level, closeConn, err := dial(ctx, sel)
+	if err != nil {
+		return err
+	}
+	defer closeConn()
+
+	resp, err := client.Redial(ctx, &localpb.RedialRequest{Broker: broker})
+	if err != nil {
+		if st, ok := status.FromError(err); ok && st.Code() == codes.Unimplemented {
+			return errors.New("the running Broker is of an earlier release and cannot redial; update it with peers update and run the command again")
+		}
+		return errors.New(Describe(err))
+	}
+	if asJSON {
+		out := mcpserver.RedialBrokerOutOf(resp)
+		out.LinkOutcome = connectLinkOutcomeJSON(resp.GetLinkOutcome())
+		out.LinkPath = linkPathJSON(resp.GetLinkPath())
+		doc := brokerConnectJSON{Format: 1, Level: levelName(level), ConnectBrokerOut: out}
+		if err := WriteJSON(w, doc); err != nil {
+			return err
+		}
+	} else if err := WriteRedialResult(w, resp); err != nil {
+		return err
+	}
+	switch resp.GetLinkOutcome() {
+	case localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_FAILED,
+		localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_NOT_ESTABLISHED:
+		return ErrLinkNotEstablished
+	}
+	return nil
+}
+
 // brokerConnectJSON is the `peers broker connect --json` document: the
 // connect_broker result with this Broker's level in front of it.
 type brokerConnectJSON struct {
@@ -516,7 +555,40 @@ func RunPeerAdd(ctx context.Context, sel Selector, card, role string, w io.Write
 	if asJSON {
 		return writePeerAddJSON(w, resp, role)
 	}
-	return writePeerAdd(w, brokerLabel{level: level, socketPath: socketPath}, resp, role)
+	broker := ""
+	if role == peerRoleDialer {
+		broker = brokerNameForAdd(ctx, client, resp)
+	}
+	return writePeerAdd(w, brokerLabel{level: level, socketPath: socketPath}, resp, role, broker)
+}
+
+// brokerNameForAdd returns the name the dialer's add line uses for the added
+// peer: its alias when no other peer reports that alias, otherwise its 12-digit
+// fingerprint prefix. A response without an alias or fingerprint yields the
+// prefix of the fingerprint, empty when the response has none.
+func brokerNameForAdd(ctx context.Context, client localpb.LocalClient, resp *localpb.AddPeerResponse) string {
+	alias := resp.GetAlias()
+	fp := strings.ToLower(resp.GetFingerprint())
+	prefix := fp
+	if len(prefix) > 12 {
+		prefix = prefix[:12]
+	}
+	if alias == "" {
+		return prefix
+	}
+	list, err := listBrokers(ctx, client)
+	if err != nil {
+		return alias
+	}
+	for _, b := range list.GetBrokers() {
+		if !b.GetIsPeer() || b.GetAlias() != alias {
+			continue
+		}
+		if fingerprintHex(b.GetFingerprint()) != fp {
+			return prefix
+		}
+	}
+	return alias
 }
 
 // PeerNames returns the completion candidates of a broker argument: an alias

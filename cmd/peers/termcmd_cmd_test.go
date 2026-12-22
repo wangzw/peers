@@ -260,6 +260,12 @@ type peerAddCall struct {
 	json bool
 }
 
+type peerRedialCall struct {
+	broker string
+	out    io.Writer
+	json   bool
+}
+
 type termcmdStub struct {
 	euid func() int
 
@@ -299,6 +305,8 @@ type termcmdStub struct {
 	peerListErr         error
 	peerConnectCalls    []peerConnectCall
 	peerConnectErr      error
+	peerRedialCalls     []peerRedialCall
+	peerRedialErr       error
 	peerDisconnectCalls []string
 	peerDisconnectOut   []io.Writer
 	peerDisconnectSel   []termcmd.Selector
@@ -369,6 +377,12 @@ func (s *termcmdStub) deps() deps {
 				address: address, key: key, out: stdout, json: asJSON,
 			})
 			return s.peerConnectErr
+		},
+		runPeerRedial: func(_ context.Context, broker string, stdout io.Writer, asJSON bool) error {
+			s.peerRedialCalls = append(s.peerRedialCalls, peerRedialCall{
+				broker: broker, out: stdout, json: asJSON,
+			})
+			return s.peerRedialErr
 		},
 		runPeerDisconnect: func(_ context.Context, sel termcmd.Selector, broker string, stdout io.Writer) error {
 			s.peerDisconnectCalls = append(s.peerDisconnectCalls, broker)

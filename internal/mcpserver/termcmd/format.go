@@ -537,7 +537,7 @@ func WriteCardText(w io.Writer, card string) error {
 // The lines `peers broker add` prints after the first, built in one place so
 // each is extended in one spot.
 const (
-	peerAddDialerLine   = "On the other side, add this side's card with --role acceptor before this side first dials it; a dial it refuses stops this side's dialing, and adding its card here again dials it again."
+	peerAddDialerLine   = "On the other side, add this side's card with --role acceptor before this side first dials it; a dial it refuses stops this side's dialing, and adding its card here again or running peers broker connect %s dials it again."
 	peerAddAcceptorLine = "On the other side, add this side's card with --role dialer."
 	// peerAddNoUsableRelayReason names why no relay address is usable.
 	peerAddNoUsableRelayReason = "its relay addresses are at relays this side has no relay entry for"
@@ -550,7 +550,7 @@ const (
 // the second names the role the other side takes; and for a dialer whose reply
 // reports no usable address, a line stating so and naming the relays of the
 // card's relay addresses without a relay entry, or the card holding none.
-func writePeerAdd(w io.Writer, label brokerLabel, resp *localpb.AddPeerResponse, role string) error {
+func writePeerAdd(w io.Writer, label brokerLabel, resp *localpb.AddPeerResponse, role, broker string) error {
 	if resp == nil {
 		resp = &localpb.AddPeerResponse{}
 	}
@@ -568,9 +568,14 @@ func writePeerAdd(w io.Writer, label brokerLabel, resp *localpb.AddPeerResponse,
 			return err
 		}
 	}
-	next := peerAddDialerLine
+	var next string
 	if role == peerRoleAcceptor {
 		next = peerAddAcceptorLine
+	} else {
+		if broker == "" {
+			broker = resp.GetAlias()
+		}
+		next = fmt.Sprintf(peerAddDialerLine, sanitizeText(broker))
 	}
 	if _, err := fmt.Fprintln(w, next); err != nil {
 		return err
@@ -619,6 +624,48 @@ func writePairingResult(w io.Writer, label brokerLabel, resp *localpb.ConnectRes
 		}
 	case localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_NOT_ESTABLISHED:
 		if detail := sanitizeText(resp.GetStatusDetail()); detail != "" {
+			line = fmt.Sprintf("Link not established yet: %s; this Broker keeps trying, and peers broker list shows when it is up.", detail)
+		} else {
+			line = "Link not established yet; this Broker keeps trying, and peers broker list shows when it is up."
+		}
+	default:
+		return nil
+	}
+	_, err := fmt.Fprintln(w, line)
+	return err
+}
+
+// WriteRedialResult writes the line shown after a Redial reply: the pairing
+// result's link line, except that the not-established line names whether this
+// Broker is the dialer or the acceptor.
+func WriteRedialResult(w io.Writer, resp *localpb.RedialResponse) error {
+	if resp == nil {
+		resp = &localpb.RedialResponse{}
+	}
+
+	var line string
+	switch resp.GetLinkOutcome() {
+	case localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_ESTABLISHED:
+		if resp.GetLinkPath() == localpb.LinkPath_LINK_PATH_RELAYED {
+			line = fmt.Sprintf("Link established through relay %s.", cell(relayaddr.Display(resp.GetRelayAddress())))
+		} else {
+			line = "Link established, direct."
+		}
+	case localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_FAILED:
+		if detail := sanitizeText(resp.GetStatusDetail()); detail != "" {
+			line = fmt.Sprintf("Link failed: %s.", detail)
+		} else {
+			line = "Link failed."
+		}
+	case localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_NOT_ESTABLISHED:
+		detail := sanitizeText(resp.GetStatusDetail())
+		if resp.GetRole() == localpb.PeerRole_PEER_ROLE_ACCEPTOR {
+			if detail != "" {
+				line = fmt.Sprintf("Link not established yet: %s; this Broker tries twice more within 2 minutes, and the link returns when the peer connects.", detail)
+			} else {
+				line = "Link not established yet; this Broker tries twice more within 2 minutes, and the link returns when the peer connects."
+			}
+		} else if detail != "" {
 			line = fmt.Sprintf("Link not established yet: %s; this Broker keeps trying, and peers broker list shows when it is up.", detail)
 		} else {
 			line = "Link not established yet; this Broker keeps trying, and peers broker list shows when it is up."
