@@ -48,8 +48,11 @@ func classifyDataUnavailable(err error) (dataKind, config.PathSet, bool) {
 	var de *config.DataUnavailableError
 	if errors.As(err, &de) {
 		kind := dataKindDataDir
-		if de.Paths.AuditLog != "" && strings.Contains(err.Error(), de.Paths.AuditLog) {
+		switch {
+		case de.Paths.AuditLog != "" && strings.Contains(err.Error(), de.Paths.AuditLog):
 			kind = dataKindAudit
+		case de.Paths.StateDir != "" && strings.Contains(err.Error(), de.Paths.StateDir):
+			kind = dataKindDirectory
 		}
 		return kind, de.Paths, true
 	}

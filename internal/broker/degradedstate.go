@@ -119,7 +119,7 @@ func degradedStateFor(f *startupFailure) *localpb.DegradedState {
 		fix = listenFix(cause, f.paths, f.system)
 	} else {
 		kind, paths, ok := classifyDataUnavailable(f.err)
-		if paths.DataDir != "" || paths.ConfigFile != "" || paths.AuditLog != "" {
+		if paths.DataDir != "" || paths.StateDir != "" || paths.ConfigFile != "" || paths.AuditLog != "" {
 			f.paths = paths
 		}
 		switch {
@@ -152,7 +152,7 @@ func kindStep(kind dataKind) string {
 	case dataKindPeers:
 		return "peer table"
 	case dataKindDirectory:
-		return "directory"
+		return "state directory"
 	case dataKindAudit:
 		return "audit log"
 	case dataKindDataDir:
@@ -165,6 +165,13 @@ func kindStep(kind dataKind) string {
 // dataFix returns the repair hint for a data-directory failure; paths are not
 // configuration values, so naming them is allowed.
 func dataFix(kind dataKind, paths config.PathSet, system bool) string {
+	if kind == dataKindDirectory {
+		target := paths.StateDir
+		if target == "" {
+			target = "the state directory"
+		}
+		return "Check " + target + "'s owner and permission; when it is a symbolic link, not a directory or another account's, move it aside or remove it, and the next start creates a new one; then " + restartCommand(system) + "; without a restart it retries every minute"
+	}
 	target := paths.DataDir
 	if kind == dataKindAudit && paths.AuditLog != "" {
 		target = paths.AuditLog

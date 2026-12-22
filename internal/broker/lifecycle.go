@@ -2,9 +2,14 @@ package broker
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net"
+	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/wangzw/peers/internal/directory"
@@ -66,23 +71,83 @@ func newBrokerLifecycle(cfg ConfigSource, deps Deps, asm *Assembly) *brokerLifec
 	return &brokerLifecycle{cfg: cfg, deps: deps, asm: asm}
 }
 
+// warnStateFiles writes one Warn line state_file_ignored for each state file an
+// earlier release left directly in the data directory: directory.json and
+// name-owners.json at every level, and at the user level and in a persistence
+// directory audit.log and its generations. The files are neither read, moved
+// nor changed.
+func (l *brokerLifecycle) warnStateFiles() {
+	paths := l.cfg.Paths()
+	if paths.InMemory || paths.DataDir == "" {
+		return
+	}
+	auditInDataDir := paths.StateDir != "" && filepath.Dir(paths.AuditLog) == paths.StateDir
+	entries, err := os.ReadDir(paths.DataDir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		warn := name == "directory.json" || name == "name-owners.json" ||
+			(auditInDataDir && (name == "audit.log" || isStateAuditGeneration(name)))
+		if !warn {
+			continue
+		}
+		l.deps.Logger.Warn(EvStateFileIgnored,
+			"file", filepath.Join(paths.DataDir, name),
+			"state_dir", paths.StateDir)
+	}
+}
+
+// isStateAuditGeneration reports whether name is audit.log followed by a
+// positive decimal generation number without a leading zero.
+func isStateAuditGeneration(name string) bool {
+	const prefix = "audit.log."
+	if !strings.HasPrefix(name, prefix) {
+		return false
+	}
+	digits := name[len(prefix):]
+	if digits == "" || digits[0] < '1' || digits[0] > '9' {
+		return false
+	}
+	for i := 1; i < len(digits); i++ {
+		if digits[i] < '0' || digits[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 // sweepStaleTemps removes the temporary files an interrupted atomic write left
-// in the data directory. The caller holds the account lock or the
-// persistence-directory lock, so no other Broker owns them. A failure is logged
-// and does not fail the start, and an embedded Broker without a persistence
-// directory sweeps nothing.
+// in the data directory and in the state directory. The caller holds the
+// account lock or the persistence-directory lock, so no other Broker owns
+// them. A missing state directory is skipped, a failure is logged and does not
+// fail the start, and an embedded Broker without a persistence directory
+// sweeps nothing.
 func (l *brokerLifecycle) sweepStaleTemps() {
-	dir := l.cfg.Paths().DataDir
-	if dir == "" {
+	paths := l.cfg.Paths()
+	dataDir := paths.DataDir
+	stateDir := paths.StateDir
+	if dataDir == "" && stateDir == "" {
 		return
 	}
 	sweeps := l.staleTempSweeps
 	if sweeps == nil {
 		sweeps = staleTempSweeps
 	}
-	for _, s := range sweeps {
-		if err := s.remove(dir); err != nil {
-			l.deps.Logger.Warn(EvStaleTempsSweepFailed, "module", s.module, "dir", dir, "error", err)
+	sweep := func(dir string) {
+		for _, s := range sweeps {
+			if err := s.remove(dir); err != nil {
+				l.deps.Logger.Warn(EvStaleTempsSweepFailed, "module", s.module, "dir", dir, "error", err)
+			}
+		}
+	}
+	if dataDir != "" {
+		sweep(dataDir)
+	}
+	if stateDir != "" && stateDir != dataDir {
+		if _, err := os.Stat(stateDir); !errors.Is(err, fs.ErrNotExist) {
+			sweep(stateDir)
 		}
 	}
 }
