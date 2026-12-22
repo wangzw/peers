@@ -11,7 +11,13 @@ import (
 	"path/filepath"
 	"regexp"
 	"time"
+
+	"github.com/wangzw/peers/internal/config"
 )
+
+// ensureStateDir creates the state directory before the writer creates its
+// temporary file. Tests replace it when no configuration is loaded.
+var ensureStateDir = config.EnsureStateDir
 
 const fileName = "directory.json"
 
@@ -47,6 +53,9 @@ func saveFile(ops fileOps, dir string, highest uint64, recs []fileRecord) error 
 	})
 	if err != nil {
 		return fmt.Errorf("cannot encode the directory file: %w", err)
+	}
+	if err := ensureStateDir(); err != nil {
+		return fmt.Errorf("cannot ensure the state directory: %w", err)
 	}
 	return atomicWrite(ops, filepath.Join(dir, fileName), data)
 }
@@ -113,10 +122,10 @@ var staleTempPattern = regexp.MustCompile(
 	`^` + regexp.QuoteMeta(fileName+".tmp-") + `(?:[0-9a-f]{16}|[0-9]{18,19})$`)
 
 // RemoveStaleTemps removes the temporary files an interrupted atomic write of
-// directory.json left in dir. It removes only regular files whose whole name
-// matches the writer's pattern, never recursing, and returns the first removal
-// error other than not-exist after trying every match. A missing dir reports no
-// error.
+// directory.json left in dir; broker calls it for the state directory at
+// startup. It removes only regular files whose whole name matches the writer's
+// pattern, never recursing, and returns the first removal error other than
+// not-exist after trying every match. A missing dir reports no error.
 func RemoveStaleTemps(dir string) error {
 	return removeStaleTemps(dir, staleTempPattern)
 }

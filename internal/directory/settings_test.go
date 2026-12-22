@@ -20,8 +20,8 @@ func TestConfigSettingsDefaultsWhenNotLoaded(t *testing.T) {
 	if got := s.Advertised(); len(got) != 0 {
 		t.Errorf("Advertised() = %v, want empty before Load", got)
 	}
-	if got, err := s.DataDir(); err == nil || got != "" {
-		t.Errorf("DataDir() = %q, %v, want an error and an empty path before Load", got, err)
+	if got, err := s.StateDir(); err == nil || got != "" {
+		t.Errorf("StateDir() = %q, %v, want an error and an empty path before Load", got, err)
 	}
 	if got := s.ReconcileInterval(); got != 10*time.Minute {
 		t.Errorf("ReconcileInterval() = %v, want 10m", got)
@@ -40,18 +40,18 @@ func TestConfigSettingsDefaultsWhenNotLoaded(t *testing.T) {
 	}
 }
 
-// TestConfigSettingsDataDirInMemory checks that an in-memory path set reports an
-// empty data directory with a nil error, while an empty path set without it is
-// still an error.
-func TestConfigSettingsDataDirInMemory(t *testing.T) {
+// TestConfigSettingsStateDirInMemory checks that an in-memory path set reports
+// an empty state directory with a nil error, while an empty path set without it
+// is still an error.
+func TestConfigSettingsStateDirInMemory(t *testing.T) {
 	inMemory := configSettings{paths: func() config.PathSet { return config.PathSet{InMemory: true} }}
-	if dir, err := inMemory.DataDir(); err != nil || dir != "" {
-		t.Errorf("DataDir() = %q, %v, want an empty path and a nil error for an in-memory path set", dir, err)
+	if dir, err := inMemory.StateDir(); err != nil || dir != "" {
+		t.Errorf("StateDir() = %q, %v, want an empty path and a nil error for an in-memory path set", dir, err)
 	}
 
 	empty := configSettings{paths: func() config.PathSet { return config.PathSet{} }}
-	if dir, err := empty.DataDir(); err == nil || dir != "" {
-		t.Errorf("DataDir() = %q, %v, want an error and an empty path for an empty path set without InMemory", dir, err)
+	if dir, err := empty.StateDir(); err == nil || dir != "" {
+		t.Errorf("StateDir() = %q, %v, want an error and an empty path for an empty path set without InMemory", dir, err)
 	}
 }
 
@@ -148,12 +148,12 @@ func TestConfigSettingsReadsLiveValues(t *testing.T) {
 	}
 
 	emptyPaths := configSettings{paths: func() config.PathSet { return config.PathSet{} }}
-	if _, err := emptyPaths.DataDir(); err == nil {
-		t.Error("DataDir() with an empty DataDir path = nil error, want an error")
+	if _, err := emptyPaths.StateDir(); err == nil {
+		t.Error("StateDir() with an empty StateDir path = nil error, want an error")
 	}
 
-	withDir := configSettings{paths: func() config.PathSet { return config.PathSet{DataDir: "/var/lib/peers"} }}
-	if dir, err := withDir.DataDir(); err != nil || dir != "/var/lib/peers" {
-		t.Errorf("DataDir() = %q, %v, want /var/lib/peers", dir, err)
+	withDir := configSettings{paths: func() config.PathSet { return config.PathSet{StateDir: "/var/lib/peers/state"} }}
+	if dir, err := withDir.StateDir(); err != nil || dir != "/var/lib/peers/state" {
+		t.Errorf("StateDir() = %q, %v, want /var/lib/peers/state", dir, err)
 	}
 }

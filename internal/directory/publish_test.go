@@ -1076,7 +1076,7 @@ func TestPublishPersistsBeforeBroadcast(t *testing.T) {
 			return
 		}
 		checked = true
-		recs, _, err := loadFile(realFileOps{}, f.settings.dir)
+		recs, _, err := loadFile(realFileOps{}, f.settings.stateDir)
 		if err != nil {
 			t.Errorf("load directory file: %v", err)
 			return
