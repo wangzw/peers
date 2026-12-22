@@ -90,6 +90,40 @@ peers <latest> is available (this Broker runs <installed>). To update, the user 
 
 `<latest>` is the newest release and `<installed>` is the installed version. A session that uses the system Broker gets `sudo peers update` in place of `peers update`. A session shows the notice once for a given version; if a newer release appears while the session stays open, a later tool call carries the notice again. A tool call that ends in a tool error still carries it. The notice is omitted and the tool result is unchanged when the query fails or times out, or when `update.check` is off. A failed query is not counted, so the next tool call queries again.
 
+### Pairing notice
+
+A session started with `peers mcp --embedded-broker` given both `PEERS_PAIR_ADDRESS` and `PEERS_PAIR_KEY` makes one pairing attempt as the dialer after the embedded Broker starts, without a tool call. The first tool result after the attempt ends carries one more text block, once per process; a later tool result does not carry it again. When the result also carries the update notice, the pairing notice follows it. A tool call that ends in a tool error still carries it, and a failed or skipped pairing never becomes a tool error. The notice never contains the pairing key.
+
+When the pairing succeeds, the notice reads:
+
+```text
+peers: paired with <alias> (<fingerprint>) at <address> from PEERS_PAIR_ADDRESS; <link outcome as peers broker connect writes it>
+```
+
+`<alias>` and `<fingerprint>` are the peer's alias and its 64 lowercase hexadecimal digits, `<address>` is the value of `PEERS_PAIR_ADDRESS` as given, and the link outcome line is the second line `peers broker connect` writes for the pairing, with its status detail when there is one, for example `Link established, direct.` or `Link established through relay <relay>.`.
+
+When the persistence directory already holds a peer with which this directory paired at that address, the pairing key is not used and the notice reads:
+
+```text
+peers: this Broker is already paired at <address> with <alias> (<fingerprint>), so the pairing key in PEERS_PAIR_KEY was not used
+```
+
+When the pairing fails, the notice reads:
+
+```text
+peers: not paired with the Broker at <address> from PEERS_PAIR_ADDRESS: <the error's description>
+```
+
+The description is the local interface's status message for the failed call, such as `pairing key is invalid`. The embedded Broker keeps running and its tools work as before.
+
+When only one of `PEERS_PAIR_ADDRESS` and `PEERS_PAIR_KEY` is set or one of them is empty, no pairing is attempted and the notice reads:
+
+```text
+peers: no pairing was attempted from PEERS_PAIR_ADDRESS and PEERS_PAIR_KEY: <problem>
+```
+
+`<problem>` names each variable that is missing or empty, `PEERS_PAIR_ADDRESS` first, joined by ` and `: `PEERS_PAIR_ADDRESS is not set`, `PEERS_PAIR_ADDRESS is empty`, `PEERS_PAIR_KEY is not set` or `PEERS_PAIR_KEY is empty`.
+
 ## Embedded Broker
 
 A session started with `peers mcp --embedded-broker` runs a Broker inside the MCP server process instead of selecting this account's user or system Broker (see [`peers mcp`]({{< relref "/docs/reference/cli" >}}#peers-mcp)). The tools behave as they do on any Broker, with the differences below.

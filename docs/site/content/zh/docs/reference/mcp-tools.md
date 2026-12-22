@@ -90,6 +90,40 @@ peers <latest> is available (this Broker runs <installed>). To update, the user 
 
 `<latest>` 是最新版本，`<installed>` 是已安装版本。使用系统级 Broker 的会话，提示里写的是 `sudo peers update`。同一个版本在一个会话中只提示一次；会话开着期间出了新版本，之后的工具调用会再提示一次。以工具错误结束的调用同样附带。查询失败或超时，或 `update.check` 关闭时，不附提示，工具结果保持原样。查询失败不计入查询间隔，下一次工具调用会重新查询。
 
+### 配对提示
+
+以 `peers mcp --embedded-broker` 启动、同时给出 `PEERS_PAIR_ADDRESS` 与 `PEERS_PAIR_KEY` 的会话，在嵌入式 Broker 启动后以拨号方身份配对一次，不需要工具调用。尝试结束后第一次工具结果里会多出一段文本，每个进程只出现一次，之后的工具结果不再附带。工具结果同时带有更新提示时，配对提示排在更新提示之后。以工具错误结束的调用同样附带这段提示，配对失败或被跳过不会让工具调用失败。提示里从不包含配对密钥。
+
+配对成功时，提示为：
+
+```text
+peers: paired with <alias> (<fingerprint>) at <address> from PEERS_PAIR_ADDRESS; <link outcome as peers broker connect writes it>
+```
+
+`<alias>` 与 `<fingerprint>` 是对端的别名与 64 位小写十六进制指纹，`<address>` 是给出的 `PEERS_PAIR_ADDRESS` 的值，链路结果一行与 `peers broker connect` 在配对成功后打印的第二行相同，有状态详情时一并写出，例如 `Link established, direct.` 或 `Link established through relay <relay>.`。
+
+持久化目录已经持有本目录在该地址配对过的对端时，不使用配对密钥，提示为：
+
+```text
+peers: this Broker is already paired at <address> with <alias> (<fingerprint>), so the pairing key in PEERS_PAIR_KEY was not used
+```
+
+配对失败时，提示为：
+
+```text
+peers: not paired with the Broker at <address> from PEERS_PAIR_ADDRESS: <the error's description>
+```
+
+说明是本地接口为失败调用给出的状态消息，例如 `pairing key is invalid`。嵌入式 Broker 继续运行，它的工具照常工作。
+
+`PEERS_PAIR_ADDRESS` 与 `PEERS_PAIR_KEY` 只设置了其中一个，或其中一个为空时，不发起配对，提示为：
+
+```text
+peers: no pairing was attempted from PEERS_PAIR_ADDRESS and PEERS_PAIR_KEY: <problem>
+```
+
+`<problem>` 依次列出缺失或为空的变量，`PEERS_PAIR_ADDRESS` 在前，用 ` and ` 连接：`PEERS_PAIR_ADDRESS is not set`、`PEERS_PAIR_ADDRESS is empty`、`PEERS_PAIR_KEY is not set` 或 `PEERS_PAIR_KEY is empty`。
+
 ## 嵌入式 Broker
 
 以 `peers mcp --embedded-broker` 启动的会话在本 MCP 服务进程内运行一个 Broker，取代对本账户用户级或系统级 Broker 的选择（见 [`peers mcp`]({{< relref "/docs/reference/cli" >}}#peers-mcp)）。工具的行为与连到任何 Broker 时相同，差别如下。
