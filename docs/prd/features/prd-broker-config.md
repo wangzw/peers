@@ -1432,16 +1432,16 @@ On a system or user Broker, exporting its broker card MUST require read permissi
 The time for which a dialer keeps trying to establish a link before it stops (`REQ-broker-pairing-080`) MUST be configurable as `link.redial_for`, with a default of 10 minutes.
 
 - **Acceptance**: On a Broker with the default configuration, `get_config` and `peers-broker config get` read `link.redial_for` as 10 minutes. On dialer B set `link.reconnect_grace` to 20 seconds and `link.reconnect_max` to 10 seconds, set `link.redial_for` to 40 seconds through `set_config`, and stop acceptor A's Broker: B's attempts to A follow one another within 2 seconds during the first 20 seconds after the link went down, none starts later than 40 seconds plus `link.dial_timeout` after it, and none in the 60 seconds after that. Set `link.redial_for` to 60 seconds by editing B's configuration file, without restarting B, start A, wait for the link, and stop A's Broker again: none of B's attempts starts later than 60 seconds plus `link.dial_timeout` after the link went down, and one starts later than 45 seconds after it.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/link_redial_window_test.go` `TestLinkRedialForKey`
 
 ### REQ-broker-config-179
 
 A Broker MUST refuse a value of `link.redial_for` less than `link.reconnect_grace`, and a value of `link.reconnect_grace` greater than `link.redial_for`, keeping both keys' earlier values.
 
 - **Acceptance**: With `link.reconnect_grace` at its default of 2 minutes, setting `link.redial_for` to 1 minute through `set_config` and through `peers-broker config set` fails with an error naming both keys, and `get_config` reads both unchanged; setting `link.reconnect_grace` to 11 minutes with `link.redial_for` at its default fails the same way. Editing the running Broker's configuration file to `link.redial_for: 1m` is not adopted: `get_config` reads 10 minutes, and a dialer whose acceptor is stopped still starts an attempt later than 1 minute plus `link.dial_timeout` after the link went down.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/link_redial_window_test.go` `TestLinkRedialForKeyConstraint`
 
 ## Data Requirements
 
