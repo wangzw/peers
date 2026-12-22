@@ -472,7 +472,7 @@ The first-frame deadline is 10 seconds, counted from the TCP accept, or from `Ac
 
 ## UML Diagrams
 
-A link's state belongs to "the link with a peer", not to a connection, and the states it can take are decided by this side's role in the pair. The diagram below is the state change when this side is the [dialer](../../glossary.md). One round of dialing tries the direct candidate addresses and then the relay candidate addresses in turn, except that within `link.reconnect_grace` after the link went down it tries the address of the last link first and that a round of the window that began at `Start` tries only the addresses that pass the startup test at that round, and enters handshaking as soon as one attempt establishes TLS with the expected fingerprint checked inside the handshake. A round waits for one of the 4 round slots before its first attempt and stays in dialing while it waits. Moving a relayed link to a direct connection keeps the link established: the replacement is a pair of notifications, not a pass through backoff. An inbound connection from the peer moves the record to handshaking from any state, rejected and stopped included: a peer that opens a connection holds this side as its peer, so a rejected record that installs it leaves the rejected state. The dial loop of a record that gained a connection that way ends, and the next teardown starts a new one.
+A link's state belongs to "the link with a peer", not to a connection, and the states it can take are decided by this side's role in the pair. The diagram below is the state change when this side is the [dialer](../../glossary.md). One round of dialing tries the direct candidate addresses and then the relay candidate addresses in turn, except that within `link.reconnect_grace` after the link went down it tries the address of the last link first and that a round of the window that began at `Start` tries only the addresses that pass the startup test at that round, and enters handshaking as soon as one attempt establishes TLS with the expected fingerprint checked inside the handshake. A round waits for one of the 4 round slots before its first attempt and stays in dialing while it waits. Moving a relayed link to a direct connection keeps the link established: the replacement is a pair of notifications, not a pass through backoff. An inbound connection from the peer moves a record that holds no installed connection to handshaking from any state, rejected and stopped included; a failed or closed answer returns the record to the state it had. The dial loop of a record that gained a connection that way ends, and the next teardown starts a new one.
 
 ```mermaid
 stateDiagram-v2
@@ -481,10 +481,15 @@ stateDiagram-v2
     Dialing --> Handshaking: TLS established directly or through a relay, fingerprint checked in the handshake
     Dialing --> Backoff: every attempt failed, or no candidate passed the startup test; the window is open
     Dialing --> Stopped: the round ended without a link after the window ended, or the window ended while waiting for a slot
+    Dialing --> Handshaking: the peer connects in
     Handshaking --> Established: Hello exchange complete
     Handshaking --> Backoff: version incompatible, role mismatch, duplicate or connection interrupted; the window is open
     Handshaking --> Stopped: the same failures after the window ended
     Handshaking --> Rejected: received Reject, reason not a peer
+    Handshaking --> Dialing: a failed or closed inbound answer returns to dialing
+    Handshaking --> Backoff: a failed or closed inbound answer returns to backoff
+    Handshaking --> Stopped: a failed or closed inbound answer returns to stopped
+    Handshaking --> Rejected: a failed or closed inbound answer returns to rejected
     Established --> Established: a connection the one-link rule keeps replaces the current one
     Established --> Backoff: stream interrupted, keepalive timeout or send queue full; a new window begins
     Backoff --> Dialing: interval expired, Kick or KickRelay
@@ -509,12 +514,16 @@ stateDiagram-v2
     Dialing --> Backoff: the round failed or no candidate passed the startup test, rounds remain
     Dialing --> Waiting: the last round failed
     Backoff --> Dialing: the next round is due
-    Backoff --> Handshaking: the other side connects in
-    Waiting --> Handshaking: the other side connects in, first frame is Hello
+    Dialing --> Handshaking: the peer connects in
+    Backoff --> Handshaking: the peer connects in
+    Waiting --> Handshaking: the peer connects in
     Waiting --> Dialing: Redial
     Handshaking --> Established: Hello exchange complete
     Handshaking --> Backoff: version incompatible, both acceptors, duplicate or connection interrupted, rounds remain
     Handshaking --> Waiting: the same failures with no round left, or role mismatch from a dialer of an earlier release
+    Handshaking --> Dialing: a failed or closed inbound answer returns to dialing
+    Handshaking --> Backoff: a failed or closed inbound answer returns to backoff
+    Handshaking --> Waiting: a failed or closed inbound answer returns to waiting
     Established --> Established: a connection the one-link rule keeps replaces the current one
     Established --> Waiting: stream interrupted, keepalive timeout or send queue full
 ```
@@ -830,7 +839,7 @@ Link state transitions are protected by a lock on the link record. While holding
 | Keepalive | Implemented | `internal/link/transport.go` (`serverOptions`, `newGRPCServer`, `clientKeepalive`) |
 | Ordered sending, serial state-frame handling and request/reply | Implemented | `internal/link/conn.go`, `internal/link/dispatch.go`, `internal/link/api.go` (`conn`, `runConn`, `Send`, `SendLatest`, `SendLatestKey`, `Request`, `enqueueLatest`) |
 | Frame size cap and merging sends by key | Implemented | `internal/link/transport.go` (`MaxMessageSize`, `frameExceedsLimit`), `internal/link/api.go` (`Send`, `SendLatest`, `SendLatestKey`, `Request`), `internal/link/conn.go` (`latestSlot`, `writeLoop`, `enqueueLatest`, `enqueueRequest`) |
-| Salt negotiation | Implemented | `internal/link/handshake.go`, `internal/link/frames.go` (`dialerHandshake`, `serveInbound`, `encodeHello`) |
+| Salt negotiation | Implemented | `internal/link/handshake.go`, `internal/link/frames.go` (`openerHandshake`, `serveInbound`, `encodeHello`) |
 | The rejected state | Implemented | `internal/link/record.go`, `internal/link/handshake.go` (`record`, `failFromReject`) |
 | Telling the advertised address list | Partially implemented | `internal/link/api.go`, `internal/link/handshake.go` (`AnnounceAlias`, `AnnounceAddresses`, `dialerHandshake`) |
 | File-transfer connections: `OpenData` over the current path with its per-peer attempt bucket, `HandleDataOpen`, `KindDataOpen`, `KindDataAccept`, `KindData`, the per-peer cap, `AdmitFile` and the connection type check | Implemented | `internal/link/data.go`, `internal/link/handshake.go`, `internal/link/relayaccept.go`, `internal/link/dial.go` (`OpenData`, `HandleDataOpen`, `serveDataOpen`, `serveInbound`, `AcceptRelayed`) |
@@ -840,6 +849,6 @@ Link state transitions are protected by a lock on the link record. While holding
 | Round slots for every round | Implemented | `internal/link/slots.go`, `internal/link/dial.go` (`acquireRoundSlot`, `dialRound`) |
 | `Redial` | Not implemented | |
 | Telling the dialer's advertised address list | Not implemented | |
-| Accepting the acceptor's opening `Hello`, `from_acceptor` and the both-acceptors refusal | Not implemented | |
+| Accepting the acceptor's opening `Hello`, `from_acceptor` and the both-acceptors refusal | Implemented | `internal/link/handshake.go`, `internal/link/frames.go`, `internal/link/dial.go`, `internal/link/record.go` (`openerHandshake`, `serveInbound`, `install`, `State`, `failFromReject`, `encodeHelloFrom`) |
 | The one-link rule for connections opened by different sides and the duplicate refusal | Not implemented | |
 | The direct probe and file-transfer connections by the opener | Not implemented | |

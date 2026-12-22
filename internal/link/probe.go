@@ -9,7 +9,7 @@ import (
 
 // failMovedToDirect is the teardown reason reported for a relayed connection
 // that a direct probe's replacement closed; a link state never carries it.
-const failMovedToDirect FailReason = 9
+const failMovedToDirect FailReason = 64
 
 // armDirectProbe arms the one-shot direct probe of rec for conn, reading
 // link.direct_probe_interval now so a configuration change applies at the next
@@ -87,7 +87,7 @@ func (l *Link) directProbe(ctx context.Context, rec *record, relayed *conn) {
 			c.closeAsync(FailConnectionLost)
 			return
 		}
-		salt, failure, _, handshakeErr := l.dialerHandshake(c)
+		salt, failure, _, handshakeErr := l.openerHandshake(c)
 		if handshakeErr != nil || failure != FailNone {
 			l.setProbeConn(rec, nil)
 			c.closeAfterFailedHandshake(failedHandshakeReason(failure))

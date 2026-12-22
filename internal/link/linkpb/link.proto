@@ -23,6 +23,7 @@ message Hello {
   string alias = 2;
   bytes nonce = 3;
   repeated AdvertisedAddress advertised_addresses = 4;
+  bool from_acceptor = 5;
 }
 
 message PeerInfo {
@@ -32,6 +33,7 @@ message PeerInfo {
 
 message Reject {
   RejectReason reason = 1;
+  bool from_acceptor = 2;
 }
 
 enum RejectReason {
@@ -41,6 +43,7 @@ enum RejectReason {
   REJECT_REASON_ROLE_MISMATCH = 3;
   REJECT_REASON_REFUSED = 4;
   REJECT_REASON_BUSY = 5;
+  REJECT_REASON_DUPLICATE = 6;
 }
 
 message Unsupported {

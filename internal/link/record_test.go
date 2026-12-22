@@ -366,6 +366,100 @@ func TestTeardownSetsWaitingOrBackoff(t *testing.T) {
 	}
 }
 
+// TestAcceptorTeardownReturnsToWaiting checks that an acceptor whose installed
+// connection ends, whichever side opened it and whether it was lost normally,
+// by a full send queue or by the inbound limit, returns to waiting with no next
+// dial and no dial loop.
+func TestAcceptorTeardownReturnsToWaiting(t *testing.T) {
+	cases := []struct {
+		name       string
+		openedHere bool
+		reason     FailReason
+	}{
+		{"peer opened, connection lost", false, FailConnectionLost},
+		{"opened here, connection lost", true, FailConnectionLost},
+		{"peer opened, send queue full", false, FailQueueFull},
+		{"opened here, send queue full", true, FailQueueFull},
+		{"peer opened, inbound limit", false, FailInboundLimit},
+		{"opened here, inbound limit", true, FailInboundLimit},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newRecordHarness(t)
+			peer := Fingerprint{33}
+			c := newRecordConn(t, peer, pairing.RoleAcceptor)
+			c.openedHere = tc.openedHere
+			delivered, ok := h.l.install(peer, pairing.RoleAcceptor, c, []byte("salt"), h.l.dropGeneration(peer))
+			if !ok {
+				t.Fatal("install returned false")
+			}
+			<-delivered
+			c.markStateDone()
+			c.closeAsync(tc.reason)
+			c.markStateDone()
+			h.l.teardown(c)
+
+			st := h.l.State(peer)
+			if st.Phase != PhaseWaiting {
+				t.Fatalf("phase = %v, want waiting", st.Phase)
+			}
+			if !st.NextDial.IsZero() {
+				t.Fatalf("next dial = %v, want none", st.NextDial)
+			}
+			if st.OpenedHere {
+				t.Fatal("OpenedHere is true after teardown")
+			}
+			if st.LastFailure != tc.reason {
+				t.Fatalf("last failure = %v, want %v", st.LastFailure, tc.reason)
+			}
+			h.l.mu.Lock()
+			rec := h.l.records[peer]
+			cancel := rec.cancelLoop
+			h.l.mu.Unlock()
+			if cancel != nil {
+				t.Fatal("an acceptor teardown started a dial loop")
+			}
+			if n := h.clock.Pending(); n != 0 {
+				t.Fatalf("%d timers pending after the acceptor teardown, want none", n)
+			}
+		})
+	}
+}
+
+// TestTeardownStartsDialLoopForDialer checks that a dialer record whose
+// installed connection ends without a running loop starts its dial loop at
+// teardown as after an interruption.
+func TestTeardownStartsDialLoopForDialer(t *testing.T) {
+	h := newRecordHarness(t)
+	SetTestKnobs(h.l, TestKnobs{Offset: zeroOffset})
+	peer := Fingerprint{31}
+	h.peers.Add(peer, pairing.RoleDialer, "peer", unreachableAddr)
+	var dials atomic.Int32
+	h.l.onDial = func(string) { dials.Add(1) }
+
+	c := newRecordConn(t, peer, pairing.RoleDialer)
+	d, ok := h.l.install(peer, pairing.RoleDialer, c, []byte("s"), h.l.dropGeneration(peer))
+	if !ok {
+		t.Fatal("install returned false")
+	}
+	<-d
+	c.closeAsync(FailConnectionLost)
+	c.markStateDone()
+	h.l.teardown(c)
+
+	waitFor(t, func() bool { return dials.Load() >= 1 })
+	waitFor(t, func() bool {
+		st := h.l.State(peer)
+		return st.Phase == PhaseBackoff && !st.NextDial.IsZero()
+	})
+	h.l.mu.Lock()
+	if rec := h.l.records[peer]; rec != nil && rec.cancelLoop != nil {
+		rec.cancelLoop()
+	}
+	h.l.mu.Unlock()
+	waitLinkWorkers(t, h.l)
+}
+
 // TestDropIsAsyncAndOrdered checks that Drop returns without waiting and the
 // down event precedes a later install's up event.
 func TestDropIsAsyncAndOrdered(t *testing.T) {

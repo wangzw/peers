@@ -59,8 +59,14 @@ func (r FailReason) String() string {
 		return "protocol"
 	case FailInboundLimit:
 		return "inbound_limit"
+	case FailBothAcceptors:
+		return "both_acceptors"
 	case failMovedToDirect:
 		return "moved_to_direct"
+	case failDuplicate:
+		return "duplicate"
+	case failOldDialerRoleMismatch:
+		return "old_dialer_role_mismatch"
 	default:
 		return "unknown"
 	}

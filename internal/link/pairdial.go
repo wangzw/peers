@@ -105,7 +105,7 @@ func (l *Link) PairDial(ctx context.Context, address string, expect []pairing.Fi
 	}
 
 	c.role = pairing.RoleDialer
-	salt, failure, peerVersion, handshakeErr := l.dialerHandshake(c)
+	salt, failure, peerVersion, handshakeErr := l.openerHandshake(c)
 	if handshakeErr != nil || failure != FailNone {
 		c.closeAfterFailedHandshake(failedHandshakeReason(failure))
 

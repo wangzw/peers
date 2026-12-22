@@ -79,8 +79,13 @@ func (l *Link) lingerAfterSend(c *conn, send func(context.Context) error) error 
 // rejectAndLinger sends a Reject through the linger: a send returns once the
 // frame is buffered, so closing right away can drop it.
 func (l *Link) rejectAndLinger(c *conn, reason linkpb.RejectReason) {
+	l.rejectAndLingerFrom(c, reason, false)
+}
+
+// rejectAndLingerFrom sends a Reject carrying fromAcceptor through the linger.
+func (l *Link) rejectAndLingerFrom(c *conn, reason linkpb.RejectReason, fromAcceptor bool) {
 	_ = l.lingerAfterSend(c, func(ctx context.Context) error {
-		return c.sendDirect(ctx, encodeReject(reason))
+		return c.sendDirect(ctx, encodeRejectFrom(reason, fromAcceptor))
 	})
 }
 
@@ -128,24 +133,119 @@ func failedHandshakeReason(failure FailReason) FailReason {
 	return failure
 }
 
-func failFromReject(r linkpb.RejectReason) FailReason {
+// failFromReject maps a Reject received by an opener with role openerRole and
+// the Reject's from_acceptor flag to the opener's failure reason.
+func failFromReject(r linkpb.RejectReason, fromAcceptor bool, openerRole pairing.Role) FailReason {
 	switch r {
 	case linkpb.RejectReason_REJECT_REASON_NOT_A_PEER:
 		return FailNotAPeer
 	case linkpb.RejectReason_REJECT_REASON_ROLE_MISMATCH:
+		if openerRole == pairing.RoleAcceptor {
+			if fromAcceptor {
+				return FailBothAcceptors
+			}
+			return failOldDialerRoleMismatch
+		}
 		return FailRoleMismatch
 	case linkpb.RejectReason_REJECT_REASON_PROTOCOL_VERSION_INCOMPATIBLE:
 		return FailVersionIncompatible
+	case linkpb.RejectReason_REJECT_REASON_DUPLICATE:
+		return failDuplicate
 	default:
 		return FailProtocol
 	}
 }
 
-func (l *Link) noteHandshaking(fp Fingerprint) {
+// inboundHandshakeMark remembers the phase an inbound answer changed to
+// handshaking, so a failed or closed answer can return the record to it.
+type inboundHandshakeMark struct {
+	rec  *record
+	prev Phase
+	set  bool
+}
+
+// checkInboundOneLink runs the one-link rule for an inbound opening Hello and,
+// in the same critical section, moves a record that holds no installed
+// connection and is not being replaced to handshaking. It reports duplicate
+// when the installed connection is kept. The caller must restore the mark when
+// the answer fails or closes without installing.
+func (l *Link) checkInboundOneLink(fp Fingerprint, openedHere bool) (duplicate bool, mark inboundHandshakeMark) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if rec := l.records[fp]; rec != nil {
+	rec := l.records[fp]
+	if rec == nil {
+		return false, mark
+	}
+	if rec.conn != nil {
+		return l.oneLinkKeepsInstalledLocked(rec, openedHere), mark
+	}
+	if !rec.replacing {
+		mark = inboundHandshakeMark{rec: rec, prev: rec.phase, set: true}
+		rec.inboundAnswers++
 		rec.phase = PhaseHandshaking
+	}
+	return false, mark
+}
+
+// restoreInboundHandshake returns a record marked by checkInboundOneLink to
+// the phase it had when the answer did not install a connection, clears a kick
+// token queued for a stopped record meanwhile, and acts on a KickRelay that
+// arrived during the answer.
+func (l *Link) restoreInboundHandshake(fp Fingerprint, mark inboundHandshakeMark) {
+	if !mark.set {
+		return
+	}
+	cfg := l.readWindowConfig()
+	min := l.settings.ReconnectMin()
+	var kickRec *record
+	l.mu.Lock()
+	rec := l.records[fp]
+	if rec == mark.rec {
+		if rec.inboundAnswers > 0 {
+			rec.inboundAnswers--
+		}
+		if rec.conn == nil && rec.phase == PhaseHandshaking {
+			rec.phase = mark.prev
+		}
+		if rec.phase == PhaseStopped {
+			select {
+			case <-rec.kick:
+			default:
+			}
+		}
+		if rec.inboundAnswers == 0 && rec.pendingKickRelay {
+			rec.pendingKickRelay = false
+			switch rec.phase {
+			case PhaseStopped:
+				l.beginWindowLocked(rec, l.clock.Now(), windowKickRelay, cfg)
+			case PhaseBackoff:
+				kickRec = rec
+			}
+		}
+	}
+	l.mu.Unlock()
+	if kickRec != nil {
+		l.armRelayKick(kickRec, l.randomOffset(min/2))
+	}
+}
+
+// finishInboundHandshake clears the mark of an inbound answer that installed a
+// connection.
+func (l *Link) finishInboundHandshake(fp Fingerprint, mark inboundHandshakeMark) {
+	if !mark.set {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	rec := l.records[fp]
+	if rec != mark.rec {
+		return
+	}
+	if rec.inboundAnswers > 0 {
+		rec.inboundAnswers--
+	}
+	if rec.inboundAnswers == 0 {
+		rec.pendingKickRelay = false
 	}
 }
 
@@ -166,10 +266,10 @@ func (l *Link) noteVersionFailure(fp Fingerprint, peerVersion uint32) {
 	l.postFailure(fp, failureReportLocked(rec))
 }
 
-func joinSalt(dialerNonce, acceptorNonce []byte) []byte {
-	salt := make([]byte, 0, len(dialerNonce)+len(acceptorNonce))
-	salt = append(salt, dialerNonce...)
-	return append(salt, acceptorNonce...)
+func joinSalt(openerNonce, answererNonce []byte) []byte {
+	salt := make([]byte, 0, len(openerNonce)+len(answererNonce))
+	salt = append(salt, openerNonce...)
+	return append(salt, answererNonce...)
 }
 
 // serveInbound reads and judges the first frame of an accepted connection. On
@@ -269,13 +369,19 @@ func (l *Link) serveInbound(c *conn, t *trackedConn) (<-chan struct{}, bool) {
 		return nil, false
 	}
 
-	switch role {
-	case pairing.RoleUnknown:
+	if role == pairing.RoleUnknown {
 		l.rejectUnknown(c, fp)
 		return nil, false
-	case pairing.RoleDialer:
-		l.logger.Warn("link: inbound connection from a peer this Broker dials", "peer", fp)
-		l.rejectAndLinger(c, linkpb.RejectReason_REJECT_REASON_ROLE_MISMATCH)
+	}
+
+	openerRole := pairing.RoleDialer
+	if hello.GetFromAcceptor() {
+		openerRole = pairing.RoleAcceptor
+	}
+	if openerRole == role {
+		l.logger.Warn("link: inbound connection claims this side's role",
+			"peer", fp, "role", role.String(), "opener_acceptor", hello.GetFromAcceptor())
+		l.rejectAndLingerFrom(c, linkpb.RejectReason_REJECT_REASON_ROLE_MISMATCH, role == pairing.RoleAcceptor)
 		return nil, false
 	}
 
@@ -286,6 +392,21 @@ func (l *Link) serveInbound(c *conn, t *trackedConn) (<-chan struct{}, bool) {
 		return nil, false
 	}
 
+	// The one-link rule and the handshaking phase run under the record lock
+	// before answering, reading only the installed connection, its opener and
+	// the two fingerprints.
+	duplicate, mark := l.checkInboundOneLink(fp, c.openedHere)
+	if duplicate {
+		l.rejectAndLinger(c, linkpb.RejectReason_REJECT_REASON_DUPLICATE)
+		return nil, false
+	}
+	restorePhase := true
+	defer func() {
+		if restorePhase {
+			l.restoreInboundHandshake(fp, mark)
+		}
+	}()
+
 	// Leave the unauthenticated registry before answering, so the frames the
 	// peer sends after it reads our Hello are not charged to the pre-authentication
 	// read budget.
@@ -293,7 +414,6 @@ func (l *Link) serveInbound(c *conn, t *trackedConn) (<-chan struct{}, bool) {
 		t.authenticated()
 	}
 
-	l.noteHandshaking(fp)
 	l.peers.ObserveAlias(fp, hello.GetAlias())
 
 	nonce, err := l.nonce()
@@ -316,20 +436,22 @@ func (l *Link) serveInbound(c *conn, t *trackedConn) (<-chan struct{}, bool) {
 
 	salt := joinSalt(hello.GetNonce(), nonce)
 
-	c.role = pairing.RoleAcceptor
-	delivered, ok := l.install(fp, pairing.RoleAcceptor, c, salt, gen)
+	c.role = role
+	delivered, ok := l.install(fp, role, c, salt, gen)
 	if !ok {
 		c.closeAsync(FailConnectionLost)
 		return nil, false
 	}
+	restorePhase = false
+	l.finishInboundHandshake(fp, mark)
 	return delivered, true
 }
 
-// dialerHandshake exchanges Hello frames on a dialed connection whose
-// fingerprint was already checked. On a version mismatch it sends Reject
-// through rejectAndLinger, which owns the close; on every other failure the
-// caller closes the connection.
-func (l *Link) dialerHandshake(c *conn) (salt []byte, failure FailReason, peerVersion uint32, err error) {
+// openerHandshake exchanges Hello frames on a connection this side opened
+// whose fingerprint was already checked, whichever this side's role. On a
+// version mismatch it sends Reject through rejectAndLinger, which owns the
+// close; on every other failure the caller closes the connection.
+func (l *Link) openerHandshake(c *conn) (salt []byte, failure FailReason, peerVersion uint32, err error) {
 	fp := c.id.fp
 
 	nonce, err := l.nonce()
@@ -339,7 +461,7 @@ func (l *Link) dialerHandshake(c *conn) (salt []byte, failure FailReason, peerVe
 
 	ctx, release := l.timerCtx(l.helloTimeout)
 	defer release()
-	if sendErr := c.sendDirect(ctx, encodeHello(l.protocolVersion, l.settings.Alias(), nonce, nil)); sendErr != nil {
+	if sendErr := c.sendDirect(ctx, encodeHelloFrom(l.protocolVersion, l.settings.Alias(), nonce, nil, c.role == pairing.RoleAcceptor)); sendErr != nil {
 		return nil, FailConnectionLost, 0, sendErr
 	}
 
@@ -350,11 +472,11 @@ func (l *Link) dialerHandshake(c *conn) (salt []byte, failure FailReason, peerVe
 
 	switch f.GetKind() {
 	case linkpb.KindReject:
-		reason, decodeErr := decodeReject(f)
+		reason, fromAcceptor, decodeErr := decodeRejectFrame(f)
 		if decodeErr != nil {
 			return nil, FailProtocol, 0, decodeErr
 		}
-		return nil, failFromReject(reason), 0, fmt.Errorf("the peer rejected the link: %v", reason)
+		return nil, failFromReject(reason, fromAcceptor, c.role), 0, fmt.Errorf("the peer rejected the link: %v", reason)
 
 	case linkpb.KindHello:
 		hello, decodeErr := decodeHello(f)

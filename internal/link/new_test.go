@@ -159,16 +159,20 @@ func TestPhaseAndFailReasonStrings(t *testing.T) {
 	}
 
 	reasons := map[FailReason]string{
-		FailNone:                "none",
-		FailUnreachable:         "unreachable",
-		FailRoleMismatch:        "role_mismatch",
-		FailVersionIncompatible: "version_incompatible",
-		FailNotAPeer:            "not_a_peer",
-		FailQueueFull:           "queue_full",
-		FailConnectionLost:      "connection_lost",
-		FailProtocol:            "protocol",
-		FailInboundLimit:        "inbound_limit",
-		FailReason(200):         "unknown",
+		FailNone:                  "none",
+		FailUnreachable:           "unreachable",
+		FailRoleMismatch:          "role_mismatch",
+		FailVersionIncompatible:   "version_incompatible",
+		FailNotAPeer:              "not_a_peer",
+		FailQueueFull:             "queue_full",
+		FailConnectionLost:        "connection_lost",
+		FailProtocol:              "protocol",
+		FailInboundLimit:          "inbound_limit",
+		FailBothAcceptors:         "both_acceptors",
+		failMovedToDirect:         "moved_to_direct",
+		failDuplicate:             "duplicate",
+		failOldDialerRoleMismatch: "old_dialer_role_mismatch",
+		FailReason(200):           "unknown",
 	}
 	for r, want := range reasons {
 		if got := r.String(); got != want {

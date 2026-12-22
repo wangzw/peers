@@ -20,11 +20,16 @@ var errMalformed = errors.New("malformed frame")
 const nonceSize = 32
 
 func encodeHello(version uint32, alias string, nonce []byte, addrs []config.AdvertisedAddr) *linkpb.Frame {
+	return encodeHelloFrom(version, alias, nonce, addrs, false)
+}
+
+func encodeHelloFrom(version uint32, alias string, nonce []byte, addrs []config.AdvertisedAddr, fromAcceptor bool) *linkpb.Frame {
 	return marshalFrame(linkpb.KindHello, &linkpb.Hello{
 		ProtocolVersion:     version,
 		Alias:               alias,
 		Nonce:               nonce,
 		AdvertisedAddresses: addrsToPB(addrs),
+		FromAcceptor:        fromAcceptor,
 	})
 }
 
@@ -55,24 +60,34 @@ func decodePeerInfo(f *linkpb.Frame) (*linkpb.PeerInfo, error) {
 }
 
 func encodeReject(reason linkpb.RejectReason) *linkpb.Frame {
-	return marshalFrame(linkpb.KindReject, &linkpb.Reject{Reason: reason})
+	return encodeRejectFrom(reason, false)
+}
+
+func encodeRejectFrom(reason linkpb.RejectReason, fromAcceptor bool) *linkpb.Frame {
+	return marshalFrame(linkpb.KindReject, &linkpb.Reject{Reason: reason, FromAcceptor: fromAcceptor})
 }
 
 // decodeReject checks the kind and decodes the Reject payload; an unspecified
 // or unknown reason is malformed, because the receiver cannot act on it.
 func decodeReject(f *linkpb.Frame) (linkpb.RejectReason, error) {
+	reason, _, err := decodeRejectFrame(f)
+	return reason, err
+}
+
+// decodeRejectFrame is decodeReject with the sender's from_acceptor flag.
+func decodeRejectFrame(f *linkpb.Frame) (linkpb.RejectReason, bool, error) {
 	msg := new(linkpb.Reject)
 	if err := unmarshalFrame(f, linkpb.KindReject, msg); err != nil {
-		return linkpb.RejectReason_REJECT_REASON_UNSPECIFIED, err
+		return linkpb.RejectReason_REJECT_REASON_UNSPECIFIED, false, err
 	}
 	reason := msg.GetReason()
 	if reason == linkpb.RejectReason_REJECT_REASON_UNSPECIFIED {
-		return linkpb.RejectReason_REJECT_REASON_UNSPECIFIED, fmt.Errorf("%w: reject reason is unspecified", errMalformed)
+		return linkpb.RejectReason_REJECT_REASON_UNSPECIFIED, false, fmt.Errorf("%w: reject reason is unspecified", errMalformed)
 	}
 	if _, known := linkpb.RejectReason_name[int32(reason)]; !known {
-		return linkpb.RejectReason_REJECT_REASON_UNSPECIFIED, fmt.Errorf("%w: unknown reject reason %d", errMalformed, reason)
+		return linkpb.RejectReason_REJECT_REASON_UNSPECIFIED, false, fmt.Errorf("%w: unknown reject reason %d", errMalformed, reason)
 	}
-	return reason, nil
+	return reason, msg.GetFromAcceptor(), nil
 }
 
 // unsupportedReply builds the reply to a request whose kind the receiver does

@@ -150,6 +150,7 @@ func (l *Link) openClientStream(tc *tls.Conn, id peerIdentity, address string) (
 		return nil, err
 	}
 	c := newConn(stream, abort, id, l.sendQueueSize)
+	c.openedHere = true
 	c.start()
 	return c, nil
 }

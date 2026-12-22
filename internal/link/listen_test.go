@@ -164,7 +164,7 @@ func dialOnce(t *testing.T, from *Link, addr string) *conn {
 		t.Fatalf("openClientStream %s: %v", addr, err)
 	}
 	c.role = pairing.RoleDialer
-	if _, failure, _, err := from.dialerHandshake(c); err != nil || failure != FailNone {
+	if _, failure, _, err := from.openerHandshake(c); err != nil || failure != FailNone {
 		c.closeAsync(FailConnectionLost)
 		t.Fatalf("dialer handshake with %s: failure=%v err=%v", addr, failure, err)
 	}

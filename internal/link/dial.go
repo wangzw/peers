@@ -365,9 +365,9 @@ func (l *Link) dialRound(ctx context.Context, rec *record) dialOutcome {
 			// openClientStream closed the transport; try the next address.
 			continue
 		}
-		c.role = pairing.RoleDialer
+		c.role = rec.role
 
-		salt, failure, peerVersion, handshakeErr := l.dialerHandshake(c)
+		salt, failure, peerVersion, handshakeErr := l.openerHandshake(c)
 		if handshakeErr != nil || failure != FailNone {
 			c.closeAfterFailedHandshake(failedHandshakeReason(failure))
 
@@ -387,6 +387,16 @@ func (l *Link) dialRound(ctx context.Context, rec *record) dialOutcome {
 				l.auditPeerRejected(fp)
 				return roundRejected
 			}
+			if failure == failOldDialerRoleMismatch {
+				// The peer's dialer runs a release that refuses its acceptor's
+				// connection; this acceptor's rounds end with nothing recorded.
+				l.mu.Lock()
+				if l.recordLiveLocked(rec) && rec.role == pairing.RoleAcceptor {
+					rec.phase = PhaseWaiting
+				}
+				l.mu.Unlock()
+				return roundRejected
+			}
 
 			l.mu.Lock()
 			info, stopped := l.roundFailureLocked(ctx, rec, failure, peerVersion, nil)
@@ -399,7 +409,7 @@ func (l *Link) dialRound(ctx context.Context, rec *record) dialOutcome {
 		}
 
 		l.peers.ObserveConnected(fp, addr)
-		delivered, ok := l.install(fp, pairing.RoleDialer, c, salt, gen)
+		delivered, ok := l.install(fp, rec.role, c, salt, gen)
 		if !ok {
 			c.closeAsync(FailConnectionLost)
 			return roundRejected
@@ -622,7 +632,7 @@ func (l *Link) waitBackoff(ctx context.Context, rec *record) bool {
 	case <-signal:
 		if atWindowEnd {
 			l.mu.Lock()
-			if l.staleLocked(rec) || rec.phase != PhaseBackoff {
+			if l.staleLocked(rec) || (rec.phase != PhaseBackoff && rec.phase != PhaseHandshaking) {
 				l.mu.Unlock()
 				return false
 			}

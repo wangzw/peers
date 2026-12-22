@@ -30,6 +30,7 @@ const (
 	RejectReason_REJECT_REASON_ROLE_MISMATCH                 RejectReason = 3
 	RejectReason_REJECT_REASON_REFUSED                       RejectReason = 4
 	RejectReason_REJECT_REASON_BUSY                          RejectReason = 5
+	RejectReason_REJECT_REASON_DUPLICATE                     RejectReason = 6
 )
 
 // Enum value maps for RejectReason.
@@ -41,6 +42,7 @@ var (
 		3: "REJECT_REASON_ROLE_MISMATCH",
 		4: "REJECT_REASON_REFUSED",
 		5: "REJECT_REASON_BUSY",
+		6: "REJECT_REASON_DUPLICATE",
 	}
 	RejectReason_value = map[string]int32{
 		"REJECT_REASON_UNSPECIFIED":                   0,
@@ -49,6 +51,7 @@ var (
 		"REJECT_REASON_ROLE_MISMATCH":                 3,
 		"REJECT_REASON_REFUSED":                       4,
 		"REJECT_REASON_BUSY":                          5,
+		"REJECT_REASON_DUPLICATE":                     6,
 	}
 )
 
@@ -153,6 +156,7 @@ type Hello struct {
 	Alias               string                 `protobuf:"bytes,2,opt,name=alias,proto3" json:"alias,omitempty"`
 	Nonce               []byte                 `protobuf:"bytes,3,opt,name=nonce,proto3" json:"nonce,omitempty"`
 	AdvertisedAddresses []*AdvertisedAddress   `protobuf:"bytes,4,rep,name=advertised_addresses,json=advertisedAddresses,proto3" json:"advertised_addresses,omitempty"`
+	FromAcceptor        bool                   `protobuf:"varint,5,opt,name=from_acceptor,json=fromAcceptor,proto3" json:"from_acceptor,omitempty"`
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
 }
@@ -215,6 +219,13 @@ func (x *Hello) GetAdvertisedAddresses() []*AdvertisedAddress {
 	return nil
 }
 
+func (x *Hello) GetFromAcceptor() bool {
+	if x != nil {
+		return x.FromAcceptor
+	}
+	return false
+}
+
 type PeerInfo struct {
 	state               protoimpl.MessageState `protogen:"open.v1"`
 	Alias               string                 `protobuf:"bytes,1,opt,name=alias,proto3" json:"alias,omitempty"`
@@ -270,6 +281,7 @@ func (x *PeerInfo) GetAdvertisedAddresses() []*AdvertisedAddress {
 type Reject struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Reason        RejectReason           `protobuf:"varint,1,opt,name=reason,proto3,enum=internal.link.linkpb.RejectReason" json:"reason,omitempty"`
+	FromAcceptor  bool                   `protobuf:"varint,2,opt,name=from_acceptor,json=fromAcceptor,proto3" json:"from_acceptor,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -309,6 +321,13 @@ func (x *Reject) GetReason() RejectReason {
 		return x.Reason
 	}
 	return RejectReason_REJECT_REASON_UNSPECIFIED
+}
+
+func (x *Reject) GetFromAcceptor() bool {
+	if x != nil {
+		return x.FromAcceptor
+	}
+	return false
 }
 
 type Unsupported struct {
@@ -461,31 +480,34 @@ const file_internal_link_linkpb_link_proto_rawDesc = "" +
 	"\n" +
 	"request_id\x18\x02 \x01(\x04R\trequestId\x12\x19\n" +
 	"\bis_reply\x18\x03 \x01(\bR\aisReply\x12\x18\n" +
-	"\apayload\x18\x04 \x01(\fR\apayload\"\xba\x01\n" +
+	"\apayload\x18\x04 \x01(\fR\apayload\"\xdf\x01\n" +
 	"\x05Hello\x12)\n" +
 	"\x10protocol_version\x18\x01 \x01(\rR\x0fprotocolVersion\x12\x14\n" +
 	"\x05alias\x18\x02 \x01(\tR\x05alias\x12\x14\n" +
 	"\x05nonce\x18\x03 \x01(\fR\x05nonce\x12Z\n" +
-	"\x14advertised_addresses\x18\x04 \x03(\v2'.internal.link.linkpb.AdvertisedAddressR\x13advertisedAddresses\"|\n" +
+	"\x14advertised_addresses\x18\x04 \x03(\v2'.internal.link.linkpb.AdvertisedAddressR\x13advertisedAddresses\x12#\n" +
+	"\rfrom_acceptor\x18\x05 \x01(\bR\ffromAcceptor\"|\n" +
 	"\bPeerInfo\x12\x14\n" +
 	"\x05alias\x18\x01 \x01(\tR\x05alias\x12Z\n" +
-	"\x14advertised_addresses\x18\x02 \x03(\v2'.internal.link.linkpb.AdvertisedAddressR\x13advertisedAddresses\"D\n" +
+	"\x14advertised_addresses\x18\x02 \x03(\v2'.internal.link.linkpb.AdvertisedAddressR\x13advertisedAddresses\"i\n" +
 	"\x06Reject\x12:\n" +
-	"\x06reason\x18\x01 \x01(\x0e2\".internal.link.linkpb.RejectReasonR\x06reason\"0\n" +
+	"\x06reason\x18\x01 \x01(\x0e2\".internal.link.linkpb.RejectReasonR\x06reason\x12#\n" +
+	"\rfrom_acceptor\x18\x02 \x01(\bR\ffromAcceptor\"0\n" +
 	"\vUnsupported\x12!\n" +
 	"\frequest_kind\x18\x01 \x01(\rR\vrequestKind\"%\n" +
 	"\bDataOpen\x12\x19\n" +
 	"\boffer_id\x18\x01 \x01(\tR\aofferId\";\n" +
 	"\x11AdvertisedAddress\x12\x12\n" +
 	"\x04kind\x18\x01 \x01(\tR\x04kind\x12\x12\n" +
-	"\x04addr\x18\x02 \x01(\tR\x04addr*\xd0\x01\n" +
+	"\x04addr\x18\x02 \x01(\tR\x04addr*\xed\x01\n" +
 	"\fRejectReason\x12\x1d\n" +
 	"\x19REJECT_REASON_UNSPECIFIED\x10\x00\x12/\n" +
 	"+REJECT_REASON_PROTOCOL_VERSION_INCOMPATIBLE\x10\x01\x12\x1c\n" +
 	"\x18REJECT_REASON_NOT_A_PEER\x10\x02\x12\x1f\n" +
 	"\x1bREJECT_REASON_ROLE_MISMATCH\x10\x03\x12\x19\n" +
 	"\x15REJECT_REASON_REFUSED\x10\x04\x12\x16\n" +
-	"\x12REJECT_REASON_BUSY\x10\x052O\n" +
+	"\x12REJECT_REASON_BUSY\x10\x05\x12\x1b\n" +
+	"\x17REJECT_REASON_DUPLICATE\x10\x062O\n" +
 	"\x04Link\x12G\n" +
 	"\aConnect\x12\x1b.internal.link.linkpb.Frame\x1a\x1b.internal.link.linkpb.Frame(\x010\x01B5Z3github.com/wangzw/peers/internal/link/linkpb;linkpbb\x06proto3"
 

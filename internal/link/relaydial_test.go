@@ -349,23 +349,61 @@ func TestRecordTracksViaAndRelayFailure(t *testing.T) {
 		}
 	})
 
-	t.Run("acceptor record reports no relay failure", func(t *testing.T) {
+	t.Run("acceptor record reports relay failure", func(t *testing.T) {
 		h := newRecordHarness(t)
 		peer := Fingerprint{25}
+		want := RelayFailure{Reason: RelayFailUserLimit, Relay: "r.example:17444"}
 		h.l.mu.Lock()
 		rec := h.l.ensureRecord(peer, pairing.RoleAcceptor, PhaseWaiting)
-		rec.lastRelayFailure = RelayFailure{Reason: RelayFailUserLimit, Relay: "r.example:17444"}
+		rec.lastRelayFailure = want
 		h.l.mu.Unlock()
 
-		if got := h.l.State(peer).LastRelayFailure; got != (RelayFailure{}) {
-			t.Fatalf("LastRelayFailure = %+v, want none", got)
+		if got := h.l.State(peer).LastRelayFailure; got != want {
+			t.Fatalf("LastRelayFailure = %+v, want %+v", got, want)
 		}
 	})
 }
 
-// TestRelayedLinkQuotaCloseSetsFailure checks that a relayed dialer link the
-// relay closes with code 4003 keeps a quota-exhausted failure with no reset
-// time, and that other codes and the acceptor leave no failure.
+// newAcceptorOpenedRelayedPairWith builds a relayed pair whose connection the
+// acceptor opened through its round, wrapping both ends of the connection in
+// relays.
+func newAcceptorOpenedRelayedPairWith(t *testing.T, relays *closingRelays) (acceptor, dialer *acceptTestLink, fpDialer, fpAcceptor Fingerprint, done <-chan dialOutcome) {
+	t.Helper()
+	acceptor = newAcceptTestLink(t, "a", relays)
+	dialer = newAcceptTestLink(t, "b", relays)
+	fpAcceptor = acceptor.peers.Fingerprint()
+	fpDialer = dialer.peers.Fingerprint()
+	acceptor.peers.Add(fpDialer, pairing.RoleAcceptor, "dialer")
+	dialer.peers.Add(fpAcceptor, pairing.RoleDialer, "acceptor")
+	relayAddr := relayCandidateFor(t, roundRelayOne, fpDialer)
+	acceptor.Link.peers = &fixedCandidatePeers{FakePeers: acceptor.peers, addrs: []string{relayAddr}}
+	id := relayIDFor(t, roundRelayOne, fpDialer)
+	relays.Register(roundRelayOne, id, func(c net.Conn) {
+		dialer.AcceptRelayed(relays.wrap(c), relayclient.PurposeLink)
+	})
+	acceptor.notifier.start()
+	dialer.notifier.start()
+	acceptor.mu.Lock()
+	rec := acceptor.ensureRecord(fpDialer, pairing.RoleAcceptor, PhaseWaiting)
+	acceptor.mu.Unlock()
+	dialer.mu.Lock()
+	dialer.ensureRecord(fpAcceptor, pairing.RoleDialer, PhaseWaiting)
+	dialer.mu.Unlock()
+	ch := make(chan dialOutcome, 1)
+	go func() {
+		ch <- acceptor.dialRound(context.Background(), rec)
+	}()
+	waitFor(t, func() bool {
+		return acceptor.State(fpDialer).Phase == PhaseEstablished &&
+			dialer.State(fpAcceptor).Phase == PhaseEstablished
+	})
+	return acceptor, dialer, fpDialer, fpAcceptor, ch
+}
+
+// TestRelayedLinkQuotaCloseSetsFailure checks that a relayed link the relay
+// closes with code 4003 keeps a quota-exhausted failure with no reset time on
+// the side that opened the connection, whichever its role, and leaves no
+// failure on the side that did not open it or for other codes.
 func TestRelayedLinkQuotaCloseSetsFailure(t *testing.T) {
 	t.Run("code 4003", func(t *testing.T) {
 		relays := newClosingRelays(4003)
@@ -392,7 +430,7 @@ func TestRelayedLinkQuotaCloseSetsFailure(t *testing.T) {
 		}
 	})
 
-	t.Run("acceptor record", func(t *testing.T) {
+	t.Run("peer-opened acceptor record records none", func(t *testing.T) {
 		relays := newClosingRelays(4003)
 		_, acceptor, fpDialer, _ := newRelayedPairWith(t, relays)
 		relays.SetUsable(roundRelayOne, false)
@@ -401,6 +439,27 @@ func TestRelayedLinkQuotaCloseSetsFailure(t *testing.T) {
 		waitFor(t, func() bool { return acceptor.State(fpDialer).Phase != PhaseEstablished })
 		if got := acceptor.State(fpDialer).LastRelayFailure; got != (RelayFailure{}) {
 			t.Fatalf("acceptor LastRelayFailure = %+v, want none", got)
+		}
+	})
+
+	t.Run("acceptor opened code 4003", func(t *testing.T) {
+		relays := newClosingRelays(4003)
+		acceptor, dialer, fpDialer, fpAcceptor, done := newAcceptorOpenedRelayedPairWith(t, relays)
+		relays.SetUsable(roundRelayOne, false)
+		relays.closeAll()
+
+		want := RelayFailure{Reason: RelayFailQuotaExhausted, Relay: roundRelayOne}
+		waitFor(t, func() bool { return acceptor.State(fpDialer).LastRelayFailure == want })
+		if got := acceptor.State(fpDialer); got.Phase != PhaseWaiting || !got.NextDial.IsZero() {
+			t.Fatalf("acceptor state = %+v, want waiting with no next dial", got)
+		}
+		if got := dialer.State(fpAcceptor).LastRelayFailure; got != (RelayFailure{}) {
+			t.Fatalf("dialer LastRelayFailure = %+v, want none for the peer-opened connection", got)
+		}
+		select {
+		case <-done:
+		case <-time.After(eventTimeout):
+			t.Fatal("the acceptor's dialRound did not return after the link closed")
 		}
 	})
 }

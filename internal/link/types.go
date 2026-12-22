@@ -54,6 +54,14 @@ const (
 	FailConnectionLost
 	FailProtocol
 	FailInboundLimit
+	FailBothAcceptors
+)
+
+// Unexported failure reasons start at 64 so they never collide with an
+// exported FailReason value.
+const (
+	failDuplicate             FailReason = 65
+	failOldDialerRoleMismatch FailReason = 66
 )
 
 // RelayFailReason is the outcome of the latest dial attempt through a relay;
@@ -107,7 +115,8 @@ type RelayFailure struct {
 type FailureReport struct {
 	// LastFailure is the record's most recent failure.
 	LastFailure FailReason
-	// LastRelayFailure is the dialer record's latest relay attempt outcome.
+	// LastRelayFailure is this side's latest relay attempt outcome, whichever
+	// its role.
 	LastRelayFailure RelayFailure
 	// NotRegisteredOnly is true when every attempt of the round failed and
 	// every relay tried said the peer is not registered there while this
@@ -128,9 +137,12 @@ type LinkState struct {
 	// Via is the relay's canonical host:port when the link is established
 	// through a relay; PhaseEstablished only, empty when direct.
 	Via string
-	// LastRelayFailure is the outcome of the latest dial attempt through a
-	// relay; only a dialer record has one, and establishment resets it.
+	// LastRelayFailure is this side's latest attempt through a relay, whichever
+	// its role; establishment resets it.
 	LastRelayFailure RelayFailure
+	// OpenedHere is true in PhaseEstablished when this side opened the
+	// current connection.
+	OpenedHere bool
 	// RedialUntil is the end of the current redial window for a dialer in
 	// PhaseDialing, PhaseHandshaking or PhaseBackoff; zero otherwise.
 	RedialUntil time.Time

@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -221,7 +222,7 @@ func hsDial(t *testing.T, l *Link, c *conn) <-chan hsDialResult {
 	t.Helper()
 	ch := make(chan hsDialResult, 1)
 	go func() {
-		salt, failure, peerVersion, err := l.dialerHandshake(c)
+		salt, failure, peerVersion, err := l.openerHandshake(c)
 		ch <- hsDialResult{salt: salt, failure: failure, peerVersion: peerVersion, err: err}
 	}()
 	return ch
@@ -233,7 +234,7 @@ func waitHSDial(t *testing.T, ch <-chan hsDialResult) hsDialResult {
 	case r := <-ch:
 		return r
 	case <-time.After(eventTimeout):
-		t.Fatal("dialerHandshake did not return")
+		t.Fatal("openerHandshake did not return")
 		return hsDialResult{}
 	}
 }
@@ -1226,5 +1227,684 @@ func TestRoleMismatchStillRejectsKnownDialer(t *testing.T) {
 	}
 	if evs := h.settings.Events(); len(evs) != 0 {
 		t.Fatalf("role mismatch wrote audit events: %+v", evs)
+	}
+}
+
+// TestOpeningHelloWithoutFromAcceptorIsFromDialer checks that an opening Hello
+// without from_acceptor reads as sent by the dialer.
+func TestOpeningHelloWithoutFromAcceptorIsFromDialer(t *testing.T) {
+	t.Run("acceptor accepts it", func(t *testing.T) {
+		h := newHandshakeHarness(t)
+		peer := Fingerprint{0x01, 0x41}
+		hsAddAcceptor(h.peers, peer, "peer")
+		c, _, p := h.newConn(t, peer)
+		res := h.serve(c, nil)
+
+		hsSend(t, p, encodeHello(linkpb.ProtocolVersion, "peer", hsNonce(0x51), nil))
+		answer, err := decodeHello(hsRecv(t, p))
+		if err != nil {
+			t.Fatalf("decode answer: %v", err)
+		}
+		if answer.GetFromAcceptor() {
+			t.Fatal("the answering Hello set from_acceptor")
+		}
+		r := waitHSResult(t, res)
+		if !r.ok {
+			t.Fatal("dialer's opening Hello without from_acceptor was refused by the acceptor")
+		}
+		<-r.delivered
+	})
+	t.Run("dialer refuses it as its own role", func(t *testing.T) {
+		h := newHandshakeHarness(t)
+		peer := Fingerprint{0x01, 0x42}
+		h.peers.Add(peer, pairing.RoleDialer, "peer")
+		c, _, p := h.newConn(t, peer)
+		res := h.serve(c, nil)
+
+		hsSend(t, p, encodeHello(linkpb.ProtocolVersion, "peer", hsNonce(0x52), nil))
+		rej := hsRecv(t, p)
+		reason, fromAcceptor, err := decodeRejectFrame(rej)
+		if err != nil {
+			t.Fatalf("decode reject: %v", err)
+		}
+		if reason != linkpb.RejectReason_REJECT_REASON_ROLE_MISMATCH {
+			t.Fatalf("reject reason = %v, want role mismatch", reason)
+		}
+		if fromAcceptor {
+			t.Fatal("the dialer's role-mismatch Reject set from_acceptor")
+		}
+		if r := waitHSResult(t, res); r.ok {
+			t.Fatal("same-role connection was installed")
+		}
+	})
+}
+
+// TestInboundHelloFromAcceptorAnsweredByDialerRecord checks that a dialer
+// record, including a rejected one, accepts an acceptor's opening Hello and
+// records the connection as opened by the peer.
+func TestInboundHelloFromAcceptorAnsweredByDialerRecord(t *testing.T) {
+	for _, rejected := range []bool{false, true} {
+		name := "waiting record"
+		if rejected {
+			name = "rejected record"
+		}
+		t.Run(name, func(t *testing.T) {
+			h := newHandshakeHarness(t)
+			peer := Fingerprint{0x01, 0x51}
+			h.peers.Add(peer, pairing.RoleDialer, "peer")
+			if rejected {
+				h.l.mu.Lock()
+				rec := h.l.ensureRecord(peer, pairing.RoleDialer, PhaseRejected)
+				rec.lastFailure = FailNotAPeer
+				h.l.mu.Unlock()
+			}
+			c, _, p := h.newConn(t, peer)
+			res := h.serve(c, nil)
+
+			hsSend(t, p, encodeHelloFrom(linkpb.ProtocolVersion, "peer", hsNonce(0x53), nil, true))
+			answer, err := decodeHello(hsRecv(t, p))
+			if err != nil {
+				t.Fatalf("decode answer: %v", err)
+			}
+			if answer.GetFromAcceptor() {
+				t.Fatal("the answering Hello set from_acceptor")
+			}
+			r := waitHSResult(t, res)
+			if !r.ok {
+				t.Fatal("acceptor's opening Hello was refused by the dialer")
+			}
+			<-r.delivered
+
+			st := h.l.State(peer)
+			if st.Phase != PhaseEstablished {
+				t.Fatalf("phase = %v, want established", st.Phase)
+			}
+			if st.OpenedHere {
+				t.Fatal("the answering side reported the connection as opened here")
+			}
+			if st.LastFailure != FailNone {
+				t.Fatalf("last failure = %v, want none", st.LastFailure)
+			}
+			evs := h.waitEvents(t, 1)
+			if !evs[0].up || evs[0].peer != peer {
+				t.Fatalf("unexpected events: %+v", evs)
+			}
+		})
+	}
+}
+
+// TestInboundAnswerOnEstablishedKeepsStateAndSend checks that an established
+// record answering an opening Hello that replaces its connection keeps
+// reporting Established, and Send succeeds, until the replacement installs.
+func TestInboundAnswerOnEstablishedKeepsStateAndSend(t *testing.T) {
+	h := newHandshakeHarness(t)
+	self := h.peers.Fingerprint()
+	peer := Fingerprint{}
+	if bytes.Compare(self[:], peer[:]) <= 0 {
+		t.Fatal("test fingerprint is not larger than the peer's")
+	}
+	h.peers.Add(peer, pairing.RoleDialer, "peer")
+	installed := newRecordConn(t, peer, pairing.RoleDialer)
+	installed.openedHere = true
+	delivered, ok := h.l.install(peer, pairing.RoleDialer, installed, []byte("installed"), h.l.dropGeneration(peer))
+	if !ok {
+		t.Fatal("install returned false")
+	}
+	<-delivered
+	installed.markStateDone()
+	h.waitEvents(t, 1)
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	defer unblock()
+	SetTestKnobs(h.l, TestKnobs{AfterHelloSent: func() {
+		close(entered)
+		<-release
+	}})
+
+	c, _, p := h.newConn(t, peer)
+	res := h.serve(c, nil)
+	hsSend(t, p, encodeHelloFrom(linkpb.ProtocolVersion, "peer", hsNonce(0x73), nil, true))
+	if answer := hsRecv(t, p); answer.GetKind() != linkpb.KindHello {
+		t.Fatalf("answer kind = %d, want hello", answer.GetKind())
+	}
+	select {
+	case <-entered:
+	case <-time.After(eventTimeout):
+		t.Fatal("the answering side never sent its Hello")
+	}
+	if st := h.l.State(peer); st.Phase != PhaseEstablished || !st.OpenedHere {
+		t.Fatalf("state while answering = %+v, want the installed established link", st)
+	}
+	if err := h.l.Send(peer, Frame{Kind: 200, Payload: []byte("during-answer")}); err != nil {
+		t.Fatalf("Send while answering = %v, want success", err)
+	}
+	unblock()
+	r := waitHSResult(t, res)
+	if !r.ok {
+		t.Fatal("the smaller peer-opened connection did not replace the installed one")
+	}
+	<-r.delivered
+	if st := h.l.State(peer); st.Phase != PhaseEstablished || st.OpenedHere {
+		t.Fatalf("state after replacement = %+v, want established opened by the peer", st)
+	}
+	c.markStateDone()
+}
+
+// TestInboundAnswerFailureRestoresStoppedDialer checks that a stopped dialer
+// record whose inbound answer fails returns to stopped, and KickRelay can then
+// begin a new redial window.
+func TestInboundAnswerFailureRestoresStoppedDialer(t *testing.T) {
+	h := newHandshakeHarness(t)
+	h.settings.SetReconnect(time.Second, 10*time.Second)
+	h.settings.SetRedialFor(time.Minute)
+	SetTestKnobs(h.l, TestKnobs{Offset: zeroOffset})
+	peer := Fingerprint{0x01, 0x74}
+	h.peers.Add(peer, pairing.RoleDialer, "peer", relayCandidateFor(t, testRelayOne, peer))
+	stoppedAt := h.clock.Now()
+	h.l.mu.Lock()
+	rec := h.l.ensureRecord(peer, pairing.RoleDialer, PhaseStopped)
+	rec.stoppedSince = stoppedAt
+	h.l.mu.Unlock()
+
+	c, local, p := h.newConn(t, peer)
+	local.blockSend = make(chan struct{})
+	res := h.serve(c, nil)
+	hsSend(t, p, encodeHelloFrom(linkpb.ProtocolVersion, "peer", hsNonce(0x74), nil, true))
+	waitFor(t, func() bool { return h.l.State(peer).Phase == PhaseHandshaking })
+	p.closeBoth()
+
+	if r := waitHSResult(t, res); r.ok {
+		t.Fatal("a closed opening connection was installed")
+	}
+	st := h.l.State(peer)
+	if st.Phase != PhaseStopped || !st.StoppedSince.Equal(stoppedAt) || !st.RedialUntil.IsZero() {
+		t.Fatalf("state after failed answer = %+v, want the stopped record unchanged", st)
+	}
+
+	h.l.KickRelay(testRelayOne)
+	waitFor(t, func() bool {
+		st := h.l.State(peer)
+		return st.Phase == PhaseBackoff && !st.RedialUntil.IsZero()
+	})
+	st = h.l.State(peer)
+	if !st.StoppedSince.IsZero() {
+		t.Fatalf("restarted state keeps StoppedSince = %v, want zero", st.StoppedSince)
+	}
+	h.l.mu.Lock()
+	if rec := h.l.records[peer]; rec != nil && rec.cancelLoop != nil {
+		rec.cancelLoop()
+	}
+	h.l.mu.Unlock()
+	waitLinkWorkers(t, h.l)
+}
+
+// TestInboundAnswerInterleavedWithOwnInstallKeepsEstablished checks that an own
+// connection installed after the inbound duplicate check and before the answer
+// leaves one link and no stuck handshaking phase when the inbound connection
+// loses the one-link rule.
+func TestInboundAnswerInterleavedWithOwnInstallKeepsEstablished(t *testing.T) {
+	h := newHandshakeHarness(t)
+	self := h.peers.Fingerprint()
+	peer := hsAllFF()
+	if bytes.Compare(self[:], peer[:]) >= 0 {
+		t.Fatal("test fingerprint is not smaller than the peer's")
+	}
+	h.peers.Add(peer, pairing.RoleDialer, "peer")
+	h.l.mu.Lock()
+	h.l.ensureRecord(peer, pairing.RoleDialer, PhaseWaiting)
+	h.l.mu.Unlock()
+
+	c, local, p := h.newConn(t, peer)
+	block := make(chan struct{})
+	local.blockSend = block
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(block) }) }
+	defer unblock()
+	res := h.serve(c, nil)
+	hsSend(t, p, encodeHelloFrom(linkpb.ProtocolVersion, "peer", hsNonce(0x75), nil, true))
+	waitFor(t, func() bool { return h.l.State(peer).Phase == PhaseHandshaking })
+
+	own := newRecordConn(t, peer, pairing.RoleDialer)
+	own.openedHere = true
+	delivered, ok := h.l.install(peer, pairing.RoleDialer, own, []byte("own"), h.l.dropGeneration(peer))
+	if !ok {
+		t.Fatal("own connection was refused")
+	}
+	<-delivered
+	own.markStateDone()
+	if st := h.l.State(peer); st.Phase != PhaseEstablished || !st.OpenedHere {
+		t.Fatalf("state after own install = %+v, want established opened here", st)
+	}
+	unblock()
+	r := waitHSResult(t, res)
+	if r.ok {
+		t.Fatal("the larger peer-opened connection replaced the kept own connection")
+	}
+	hsWaitClosed(t, c)
+	st := h.l.State(peer)
+	if st.Phase != PhaseEstablished || !st.OpenedHere {
+		t.Fatalf("state after losing inbound answer = %+v, want established opened here", st)
+	}
+	h.l.mu.Lock()
+	got := h.l.records[peer].conn
+	h.l.mu.Unlock()
+	if got != own {
+		t.Fatal("the losing inbound connection was installed")
+	}
+	time.Sleep(20 * time.Millisecond)
+	if evs := h.waitEvents(t, 1); len(evs) != 1 || !evs[0].up {
+		t.Fatalf("events = %+v, want only the own connection's up", evs)
+	}
+}
+
+// TestStoppedDialerInboundLinkLossStartsWindow checks that a stopped dialer
+// record that accepts an opening Hello clears stopped and starts a new window
+// when the installed connection later ends.
+func TestStoppedDialerInboundLinkLossStartsWindow(t *testing.T) {
+	h := newHandshakeHarness(t)
+	h.settings.SetReconnect(time.Second, 10*time.Second)
+	h.settings.SetRedialFor(time.Minute)
+	SetTestKnobs(h.l, TestKnobs{Offset: zeroOffset})
+	peer := Fingerprint{0x01, 0x76}
+	h.peers.Add(peer, pairing.RoleDialer, "peer")
+	h.l.mu.Lock()
+	rec := h.l.ensureRecord(peer, pairing.RoleDialer, PhaseStopped)
+	rec.stoppedSince = h.clock.Now()
+	h.l.mu.Unlock()
+
+	c, _, p := h.newConn(t, peer)
+	res := h.serve(c, nil)
+	hsSend(t, p, encodeHelloFrom(linkpb.ProtocolVersion, "peer", hsNonce(0x76), nil, true))
+	if answer := hsRecv(t, p); answer.GetKind() != linkpb.KindHello {
+		t.Fatalf("answer kind = %d, want hello", answer.GetKind())
+	}
+	r := waitHSResult(t, res)
+	if !r.ok {
+		t.Fatal("the opening connection from the acceptor was refused")
+	}
+	<-r.delivered
+	st := h.l.State(peer)
+	if st.Phase != PhaseEstablished || !st.StoppedSince.IsZero() || !st.RedialUntil.IsZero() {
+		t.Fatalf("state after install = %+v, want established with cleared stopped and window", st)
+	}
+	c.markStateDone()
+	c.closeAsync(FailConnectionLost)
+	h.l.teardown(c)
+	st = h.l.State(peer)
+	if st.Phase != PhaseBackoff || st.RedialUntil.IsZero() {
+		t.Fatalf("state after link loss = %+v, want backoff with a new window", st)
+	}
+	h.l.mu.Lock()
+	if rec := h.l.records[peer]; rec != nil && rec.cancelLoop != nil {
+		rec.cancelLoop()
+	}
+	h.l.mu.Unlock()
+	waitLinkWorkers(t, h.l)
+}
+
+// TestInboundAnswerDuringBackoffWindowEndStopsRecord checks that a backoff
+// record whose window ends while an inbound answer is pending enters stopped
+// and stays stopped when the answer fails, rather than losing its dial loop.
+func TestInboundAnswerDuringBackoffWindowEndStopsRecord(t *testing.T) {
+	h := newDialHarness(t)
+	h.settings.SetReconnect(time.Second, 10*time.Second)
+	h.settings.SetRedialFor(time.Second)
+	SetTestKnobs(h.l, TestKnobs{Offset: zeroOffset})
+	peer := Fingerprint{0x01, 0x79}
+	h.peers.Add(peer, pairing.RoleDialer, "peer", unreachableAddr)
+	start := h.clock.Now()
+	h.start()
+	waitFor(t, func() bool {
+		st := h.l.State(peer)
+		return st.Phase == PhaseBackoff && st.NextDial.Equal(start.Add(time.Second))
+	})
+
+	local, remote := newPipe(t)
+	c := newConn(local, func() {}, peerIdentity{fp: peer, pub: make([]byte, 32), remote: "127.0.0.1:1"}, 8)
+	c.start()
+	local.blockSend = make(chan struct{})
+	res := make(chan hsResult, 1)
+	go func() {
+		delivered, ok := h.l.serveInbound(c, nil)
+		res <- hsResult{delivered: delivered, ok: ok}
+	}()
+	hsSend(t, remote, encodeHelloFrom(linkpb.ProtocolVersion, "peer", hsNonce(0x79), nil, true))
+	waitFor(t, func() bool { return h.l.State(peer).Phase == PhaseHandshaking })
+
+	h.clock.Advance(time.Second)
+	waitFor(t, func() bool { return h.l.State(peer).Phase == PhaseStopped })
+	remote.closeBoth()
+	if r := waitHSResult(t, res); r.ok {
+		t.Fatal("a closed inbound connection was installed")
+	}
+	st := h.l.State(peer)
+	if st.Phase != PhaseStopped || !st.StoppedSince.Equal(start.Add(time.Second)) {
+		t.Fatalf("state after failed answer = %+v, want stopped at the window end", st)
+	}
+	if !st.RedialUntil.IsZero() || !st.NextDial.IsZero() {
+		t.Fatalf("stopped state keeps %+v, want zero RedialUntil and NextDial", st)
+	}
+	h.waitWorkers(t)
+}
+
+// TestStoppedInboundAnswerClearsKickToken checks that a Kick queued while a
+// stopped record is marked for an inbound answer does not remain for a later
+// window.
+func TestStoppedInboundAnswerClearsKickToken(t *testing.T) {
+	h := newHandshakeHarness(t)
+	peer := Fingerprint{0x01, 0x7a}
+	h.peers.Add(peer, pairing.RoleDialer, "peer")
+	stoppedAt := h.clock.Now()
+	h.l.mu.Lock()
+	rec := h.l.ensureRecord(peer, pairing.RoleDialer, PhaseStopped)
+	rec.stoppedSince = stoppedAt
+	h.l.mu.Unlock()
+
+	c, local, p := h.newConn(t, peer)
+	local.blockSend = make(chan struct{})
+	res := h.serve(c, nil)
+	hsSend(t, p, encodeHelloFrom(linkpb.ProtocolVersion, "peer", hsNonce(0x7a), nil, true))
+	waitFor(t, func() bool { return h.l.State(peer).Phase == PhaseHandshaking })
+	h.l.Kick(peer)
+	h.l.mu.Lock()
+	queued := len(h.l.records[peer].kick)
+	h.l.mu.Unlock()
+	if queued != 1 {
+		t.Fatalf("kick tokens during the answer = %d, want 1", queued)
+	}
+
+	p.closeBoth()
+	if r := waitHSResult(t, res); r.ok {
+		t.Fatal("a closed inbound connection was installed")
+	}
+	st := h.l.State(peer)
+	if st.Phase != PhaseStopped || !st.StoppedSince.Equal(stoppedAt) {
+		t.Fatalf("state after failed answer = %+v, want the stopped record unchanged", st)
+	}
+	h.l.mu.Lock()
+	queued = len(h.l.records[peer].kick)
+	h.l.mu.Unlock()
+	if queued != 0 {
+		t.Fatalf("kick tokens kept after restoring stopped = %d, want 0", queued)
+	}
+}
+
+// TestStoppedInboundAnswerKeepsKickRelay checks that a KickRelay for a
+// candidate relay that arrives while a stopped record is marked for an inbound
+// answer starts a new window after the failed answer, without a stale Kick
+// token skipping its first staggered wait.
+func TestStoppedInboundAnswerKeepsKickRelay(t *testing.T) {
+	h := newHandshakeHarness(t)
+	h.settings.SetReconnect(time.Second, 10*time.Second)
+	h.settings.SetRedialFor(time.Minute)
+	SetTestKnobs(h.l, TestKnobs{Offset: halfOffset})
+	peer := Fingerprint{0x01, 0x7b}
+	h.peers.Add(peer, pairing.RoleDialer, "peer", relayCandidateFor(t, testRelayOne, peer))
+	stoppedAt := h.clock.Now()
+	h.l.mu.Lock()
+	rec := h.l.ensureRecord(peer, pairing.RoleDialer, PhaseStopped)
+	rec.stoppedSince = stoppedAt
+	h.l.mu.Unlock()
+	var dials atomic.Int32
+	h.l.onDial = func(string) { dials.Add(1) }
+
+	c, local, p := h.newConn(t, peer)
+	local.blockSend = make(chan struct{})
+	res := h.serve(c, nil)
+	hsSend(t, p, encodeHelloFrom(linkpb.ProtocolVersion, "peer", hsNonce(0x7b), nil, true))
+	waitFor(t, func() bool { return h.l.State(peer).Phase == PhaseHandshaking })
+	h.l.Kick(peer)
+	h.l.KickRelay(testRelayOne)
+
+	p.closeBoth()
+	if r := waitHSResult(t, res); r.ok {
+		t.Fatal("a closed inbound connection was installed")
+	}
+	waitFor(t, func() bool {
+		st := h.l.State(peer)
+		return st.Phase == PhaseBackoff && !st.RedialUntil.IsZero()
+	})
+	st := h.l.State(peer)
+	if !st.StoppedSince.IsZero() {
+		t.Fatalf("restarted state keeps StoppedSince = %v, want zero", st.StoppedSince)
+	}
+	if !st.RedialUntil.After(stoppedAt) {
+		t.Fatalf("RedialUntil = %v, want a new window after %v", st.RedialUntil, stoppedAt)
+	}
+	time.Sleep(20 * time.Millisecond)
+	if n := dials.Load(); n != 0 {
+		t.Fatalf("dial attempts before the staggered wait = %d, want 0", n)
+	}
+	h.l.mu.Lock()
+	if rec := h.l.records[peer]; rec != nil && rec.cancelLoop != nil {
+		rec.cancelLoop()
+	}
+	h.l.mu.Unlock()
+	waitLinkWorkers(t, h.l)
+}
+
+// TestServeInboundSameRoleRejectedWithFromAcceptor checks that a connection
+// claiming this side's own role is refused with role mismatch, with
+// from_acceptor set when this side is the acceptor.
+func TestServeInboundSameRoleRejectedWithFromAcceptor(t *testing.T) {
+	t.Run("acceptor refuses another acceptor", func(t *testing.T) {
+		h := newHandshakeHarness(t)
+		peer := Fingerprint{0x01, 0x52}
+		hsAddAcceptor(h.peers, peer, "peer")
+		c, _, p := h.newConn(t, peer)
+		res := h.serve(c, nil)
+
+		hsSend(t, p, encodeHelloFrom(linkpb.ProtocolVersion, "peer", hsNonce(0x54), nil, true))
+		rej := hsRecv(t, p)
+		reason, fromAcceptor, err := decodeRejectFrame(rej)
+		if err != nil {
+			t.Fatalf("decode reject: %v", err)
+		}
+		if reason != linkpb.RejectReason_REJECT_REASON_ROLE_MISMATCH {
+			t.Fatalf("reject reason = %v, want role mismatch", reason)
+		}
+		if !fromAcceptor {
+			t.Fatal("acceptor's role-mismatch Reject did not set from_acceptor")
+		}
+		if r := waitHSResult(t, res); r.ok {
+			t.Fatal("same-role acceptor connection was installed")
+		}
+	})
+	t.Run("dialer refuses another dialer", func(t *testing.T) {
+		h := newHandshakeHarness(t)
+		peer := Fingerprint{0x01, 0x53}
+		h.peers.Add(peer, pairing.RoleDialer, "peer")
+		c, _, p := h.newConn(t, peer)
+		res := h.serve(c, nil)
+
+		hsSend(t, p, encodeHello(linkpb.ProtocolVersion, "peer", hsNonce(0x55), nil))
+		rej := hsRecv(t, p)
+		reason, fromAcceptor, err := decodeRejectFrame(rej)
+		if err != nil {
+			t.Fatalf("decode reject: %v", err)
+		}
+		if reason != linkpb.RejectReason_REJECT_REASON_ROLE_MISMATCH {
+			t.Fatalf("reject reason = %v, want role mismatch", reason)
+		}
+		if fromAcceptor {
+			t.Fatal("dialer's role-mismatch Reject set from_acceptor")
+		}
+		if r := waitHSResult(t, res); r.ok {
+			t.Fatal("same-role dialer connection was installed")
+		}
+	})
+}
+
+// TestOpenerHandshakeRoleOutcomes checks the failure reason for every Reject
+// received by an opener of either role and the from_acceptor bit it sends.
+func TestOpenerHandshakeRoleOutcomes(t *testing.T) {
+	cases := []struct {
+		name               string
+		openerRole         pairing.Role
+		respond            *linkpb.Frame
+		wantFailure        FailReason
+		wantFromAcceptor   bool
+		wantAnswerAccepted bool
+	}{
+		{
+			name:             "dialer hello",
+			openerRole:       pairing.RoleDialer,
+			respond:          encodeHello(linkpb.ProtocolVersion, "acceptor", hsNonce(0x61), nil),
+			wantFailure:      FailNone,
+			wantFromAcceptor: false,
+		},
+		{
+			name:             "acceptor hello",
+			openerRole:       pairing.RoleAcceptor,
+			respond:          encodeHello(linkpb.ProtocolVersion, "dialer", hsNonce(0x62), nil),
+			wantFailure:      FailNone,
+			wantFromAcceptor: true,
+		},
+		{
+			name:             "dialer role mismatch",
+			openerRole:       pairing.RoleDialer,
+			respond:          encodeReject(linkpb.RejectReason_REJECT_REASON_ROLE_MISMATCH),
+			wantFailure:      FailRoleMismatch,
+			wantFromAcceptor: false,
+		},
+		{
+			name:             "dialer role mismatch from acceptor",
+			openerRole:       pairing.RoleDialer,
+			respond:          encodeRejectFrom(linkpb.RejectReason_REJECT_REASON_ROLE_MISMATCH, true),
+			wantFailure:      FailRoleMismatch,
+			wantFromAcceptor: false,
+		},
+		{
+			name:             "acceptor both acceptors",
+			openerRole:       pairing.RoleAcceptor,
+			respond:          encodeRejectFrom(linkpb.RejectReason_REJECT_REASON_ROLE_MISMATCH, true),
+			wantFailure:      FailBothAcceptors,
+			wantFromAcceptor: true,
+		},
+		{
+			name:             "acceptor old dialer role mismatch",
+			openerRole:       pairing.RoleAcceptor,
+			respond:          encodeReject(linkpb.RejectReason_REJECT_REASON_ROLE_MISMATCH),
+			wantFailure:      failOldDialerRoleMismatch,
+			wantFromAcceptor: true,
+		},
+		{
+			name:             "dialer duplicate",
+			openerRole:       pairing.RoleDialer,
+			respond:          encodeReject(linkpb.RejectReason_REJECT_REASON_DUPLICATE),
+			wantFailure:      failDuplicate,
+			wantFromAcceptor: false,
+		},
+		{
+			name:             "acceptor duplicate",
+			openerRole:       pairing.RoleAcceptor,
+			respond:          encodeReject(linkpb.RejectReason_REJECT_REASON_DUPLICATE),
+			wantFailure:      failDuplicate,
+			wantFromAcceptor: true,
+		},
+		{
+			name:             "acceptor not a peer",
+			openerRole:       pairing.RoleAcceptor,
+			respond:          encodeReject(linkpb.RejectReason_REJECT_REASON_NOT_A_PEER),
+			wantFailure:      FailNotAPeer,
+			wantFromAcceptor: true,
+		},
+		{
+			name:             "acceptor version incompatible",
+			openerRole:       pairing.RoleAcceptor,
+			respond:          encodeReject(linkpb.RejectReason_REJECT_REASON_PROTOCOL_VERSION_INCOMPATIBLE),
+			wantFailure:      FailVersionIncompatible,
+			wantFromAcceptor: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHandshakeHarness(t)
+			peer := Fingerprint{0x01, 0x61}
+			c, _, p := h.newConn(t, peer)
+			c.role = tc.openerRole
+			results := hsDial(t, h.l, c)
+
+			hello, err := decodeHello(hsRecv(t, p))
+			if err != nil {
+				t.Fatalf("decode opener Hello: %v", err)
+			}
+			if got := hello.GetFromAcceptor(); got != tc.wantFromAcceptor {
+				t.Fatalf("opening Hello from_acceptor = %v, want %v", got, tc.wantFromAcceptor)
+			}
+			hsSend(t, p, tc.respond)
+
+			r := waitHSDial(t, results)
+			if r.failure != tc.wantFailure {
+				t.Fatalf("failure = %v, want %v (err %v)", r.failure, tc.wantFailure, r.err)
+			}
+			if tc.wantFailure == FailNone {
+				if r.err != nil {
+					t.Fatalf("successful handshake returned %v", r.err)
+				}
+			} else if r.err == nil {
+				t.Fatal("failed handshake returned no error")
+			}
+		})
+	}
+}
+
+// TestOpenerSaltIsOpenerNonceThenAnswererNonce checks the salt order on the
+// opener for both opener roles.
+func TestOpenerSaltIsOpenerNonceThenAnswererNonce(t *testing.T) {
+	for _, role := range []pairing.Role{pairing.RoleDialer, pairing.RoleAcceptor} {
+		t.Run(role.String(), func(t *testing.T) {
+			h := newHandshakeHarness(t)
+			peer := Fingerprint{0x01, 0x62}
+			c, _, p := h.newConn(t, peer)
+			c.role = role
+			results := hsDial(t, h.l, c)
+
+			hello, err := decodeHello(hsRecv(t, p))
+			if err != nil {
+				t.Fatalf("decode opener Hello: %v", err)
+			}
+			answererNonce := hsNonce(0x63)
+			hsSend(t, p, encodeHello(linkpb.ProtocolVersion, "peer", answererNonce, nil))
+
+			r := waitHSDial(t, results)
+			if r.failure != FailNone || r.err != nil {
+				t.Fatalf("handshake failed: %+v", r)
+			}
+			want := append(append([]byte(nil), hello.GetNonce()...), answererNonce...)
+			if !bytes.Equal(r.salt, want) {
+				t.Fatalf("salt = %x, want opener nonce then answerer nonce %x", r.salt, want)
+			}
+		})
+	}
+}
+
+// TestAnswererSaltForAcceptorOpenerIsOpenerNonceThenOwn checks the salt order
+// on the answering side of an acceptor's opening Hello.
+func TestAnswererSaltForAcceptorOpenerIsOpenerNonceThenOwn(t *testing.T) {
+	h := newHandshakeHarness(t)
+	peer := Fingerprint{0x01, 0x63}
+	h.peers.Add(peer, pairing.RoleDialer, "peer")
+	c, _, p := h.newConn(t, peer)
+	res := h.serve(c, nil)
+
+	openerNonce := hsNonce(0x64)
+	hsSend(t, p, encodeHelloFrom(linkpb.ProtocolVersion, "peer", openerNonce, nil, true))
+	answer, err := decodeHello(hsRecv(t, p))
+	if err != nil {
+		t.Fatalf("decode answer: %v", err)
+	}
+	r := waitHSResult(t, res)
+	if !r.ok {
+		t.Fatal("handshake failed")
+	}
+	<-r.delivered
+	evs := h.waitEvents(t, 1)
+	want := append(append([]byte(nil), openerNonce...), answer.GetNonce()...)
+	if !bytes.Equal(evs[0].salt, want) {
+		t.Fatalf("salt = %x, want opener nonce then answerer nonce %x", evs[0].salt, want)
 	}
 }

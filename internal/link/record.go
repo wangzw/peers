@@ -42,6 +42,8 @@ type record struct {
 
 	conn *conn
 	salt []byte
+	// openedHere reports that this side opened the current connection.
+	openedHere bool
 	// relay is the canonical host:port of the relay the current connection was
 	// established through; empty when direct or with no connection.
 	relay string
@@ -51,6 +53,11 @@ type record struct {
 	// same path.
 	address          string
 	lastRelayFailure RelayFailure
+	// inboundAnswers counts inbound answers that marked this record
+	// handshaking; pendingKickRelay records a KickRelay for a candidate relay
+	// that arrived while one marked it.
+	inboundAnswers   int
+	pendingKickRelay bool
 
 	// kick signals the dial loop to end a backoff early; its capacity one keeps
 	// Kick from blocking.
@@ -121,9 +128,10 @@ func (l *Link) State(peer Fingerprint) LinkState {
 	}
 	if rec.phase == PhaseEstablished {
 		state.Via = rec.relay
+		state.OpenedHere = rec.openedHere
 	}
+	state.LastRelayFailure = rec.lastRelayFailure
 	if rec.role == pairing.RoleDialer {
-		state.LastRelayFailure = rec.lastRelayFailure
 		switch rec.phase {
 		case PhaseDialing, PhaseHandshaking, PhaseBackoff:
 			state.RedialUntil = rec.redialUntil
@@ -137,11 +145,7 @@ func (l *Link) State(peer Fingerprint) LinkState {
 
 // failureReportLocked builds the report for rec; the caller must hold Link.mu.
 func failureReportLocked(rec *record) FailureReport {
-	r := FailureReport{LastFailure: rec.lastFailure}
-	if rec.role == pairing.RoleDialer {
-		r.LastRelayFailure = rec.lastRelayFailure
-	}
-	return r
+	return FailureReport{LastFailure: rec.lastFailure, LastRelayFailure: rec.lastRelayFailure}
 }
 
 // Drop forgets the peer and closes its connection without waiting; the down
@@ -235,7 +239,8 @@ func (l *Link) KickRelay(relay string) {
 	}
 	var peers []*record
 	for _, rec := range l.records {
-		if rec.role == pairing.RoleDialer && (rec.phase == PhaseBackoff || rec.phase == PhaseStopped) {
+		if rec.role == pairing.RoleDialer && (rec.phase == PhaseBackoff || rec.phase == PhaseStopped ||
+			(rec.phase == PhaseHandshaking && rec.inboundAnswers > 0)) {
 			peers = append(peers, rec)
 		}
 	}
@@ -260,6 +265,11 @@ func (l *Link) KickRelay(relay string) {
 		case PhaseBackoff:
 			l.mu.Unlock()
 			l.armRelayKick(rec, l.randomOffset(min/2))
+		case PhaseHandshaking:
+			if rec.inboundAnswers > 0 {
+				rec.pendingKickRelay = true
+			}
+			l.mu.Unlock()
 		default:
 			l.mu.Unlock()
 		}
@@ -407,6 +417,7 @@ func (l *Link) install(peer Fingerprint, role pairing.Role, c *conn, salt []byte
 
 		rec.conn = c
 		rec.salt = append([]byte(nil), salt...)
+		rec.openedHere = c.openedHere
 		rec.relay = connectionRelay(c.id.remote)
 		rec.address = c.id.remote
 		rec.phase = PhaseEstablished
@@ -463,9 +474,9 @@ func (l *Link) teardown(c *conn) {
 	now := l.clock.Now()
 	cfg := l.readWindowConfig()
 	l.mu.Lock()
-	defer l.mu.Unlock()
 	rec := l.records[c.id.fp]
 	if rec == nil || rec.conn != c {
+		l.mu.Unlock()
 		return
 	}
 	if rec.probeStop != nil {
@@ -484,23 +495,27 @@ func (l *Link) teardown(c *conn) {
 		if rec.role == pairing.RoleDialer {
 			l.beginWindowLocked(rec, now, windowLinkLoss, cfg)
 		}
+		l.mu.Unlock()
 		return
 	}
 	rec.conn = nil
 	rec.salt = nil
+	openedHere := rec.openedHere
+	rec.openedHere = false
 	relay := rec.relay
 	rec.relay = ""
 	rec.lastFailure = c.reason()
+	if openedHere && relay != "" && c.id.relayClose != nil && c.id.relayClose.quotaExhausted() {
+		rec.lastRelayFailure = RelayFailure{Reason: RelayFailQuotaExhausted, Relay: relay}
+	}
 	if rec.role == pairing.RoleDialer {
-		if relay != "" && c.id.relayClose != nil && c.id.relayClose.quotaExhausted() {
-			rec.lastRelayFailure = RelayFailure{Reason: RelayFailQuotaExhausted, Relay: relay}
-		}
 		rec.phase = PhaseBackoff
 		l.beginWindowLocked(rec, now, windowLinkLoss, cfg)
 	} else {
 		rec.phase = PhaseWaiting
 	}
 	l.notifier.post(event{peer: c.id.fp, reason: c.reason()})
+	l.mu.Unlock()
 }
 
 // ensureRecord returns the record of peer, creating it with role and phase when
@@ -525,12 +540,12 @@ func (l *Link) setPhase(rec *record, phase Phase, failure FailReason) {
 }
 
 // setLastRelayFailure records the outcome of the latest attempt through a relay
-// on rec; it does nothing unless rec still covers the peer as a dialer with no
-// connection installed.
+// on rec; it does nothing unless rec still covers the peer with no connection
+// installed.
 func (l *Link) setLastRelayFailure(rec *record, failure RelayFailure) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if rec.role != pairing.RoleDialer || !l.recordLiveLocked(rec) {
+	if !l.recordLiveLocked(rec) {
 		return
 	}
 	rec.lastRelayFailure = failure

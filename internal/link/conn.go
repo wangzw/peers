@@ -42,10 +42,13 @@ const (
 
 // conn is one transport connection: a single gRPC stream carrying link frames.
 type conn struct {
-	id     peerIdentity
-	role   pairing.Role // set by the handshake before install; read-only afterwards
-	stream frameStream
-	abort  func() // closes the transport; must not block; safe to call repeatedly
+	id   peerIdentity
+	role pairing.Role // set by the handshake before install; read-only afterwards
+	// openedHere reports that this side opened the connection; set before
+	// install and read-only afterwards.
+	openedHere bool
+	stream     frameStream
+	abort      func() // closes the transport; must not block; safe to call repeatedly
 
 	in       chan *linkpb.Frame
 	unreadMu sync.Mutex

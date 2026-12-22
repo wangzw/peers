@@ -256,6 +256,192 @@ func serveAcceptorOn(t *testing.T, h *dialHarness, raw net.Listener, onStream fu
 	})
 }
 
+// fixedCandidatePeers delegates the Peers interface to Peers and returns addrs
+// for every peer, so a test can drive an acceptor record through dialRound
+// before pairing gives acceptor records candidate addresses.
+type fixedCandidatePeers struct {
+	*linktest.FakePeers
+	addrs []string
+}
+
+func (p *fixedCandidatePeers) Candidates(pairing.Fingerprint) ([]string, string) {
+	return append([]string(nil), p.addrs...), ""
+}
+
+// TestREQBrokerPairing085_AcceptorOpenerInstallsAndReportsOpenedHere checks
+// that a dialer record, rejected before, answers an acceptor's opening Hello,
+// installs it as opened by the peer, and that the opener records it as opened
+// here and observes the connected address.
+func TestREQBrokerPairing085_AcceptorOpenerInstallsAndReportsOpenedHere(t *testing.T) {
+	responder := newDialHarness(t)
+	opener := newDialHarness(t)
+	addr := serveAcceptor(t, responder)
+
+	fpResponder := responder.peers.Fingerprint()
+	fpOpener := opener.peers.Fingerprint()
+	responder.peers.Add(fpOpener, pairing.RoleDialer, "opener")
+	opener.peers.Add(fpResponder, pairing.RoleAcceptor, "responder")
+	opener.l.peers = &fixedCandidatePeers{FakePeers: opener.peers, addrs: []string{addr}}
+
+	responder.l.mu.Lock()
+	recR := responder.l.ensureRecord(fpOpener, pairing.RoleDialer, PhaseRejected)
+	recR.lastFailure = FailNotAPeer
+	responder.l.mu.Unlock()
+	opener.l.mu.Lock()
+	recO := opener.l.ensureRecord(fpResponder, pairing.RoleAcceptor, PhaseWaiting)
+	opener.l.mu.Unlock()
+
+	done := make(chan dialOutcome, 1)
+	go func() {
+		done <- opener.l.dialRound(context.Background(), recO)
+	}()
+	waitFor(t, func() bool {
+		return responder.l.State(fpOpener).Phase == PhaseEstablished &&
+			opener.l.State(fpResponder).Phase == PhaseEstablished
+	})
+
+	respState := responder.l.State(fpOpener)
+	if respState.OpenedHere {
+		t.Fatalf("answering side state = %+v, want OpenedHere false", respState)
+	}
+	if respState.Role != pairing.RoleDialer {
+		t.Fatalf("answering side role = %v, want dialer", respState.Role)
+	}
+	openState := opener.l.State(fpResponder)
+	if !openState.OpenedHere {
+		t.Fatalf("opener state = %+v, want OpenedHere true", openState)
+	}
+	if openState.Role != pairing.RoleAcceptor {
+		t.Fatalf("opener role = %v, want acceptor", openState.Role)
+	}
+	connected := opener.peers.Observed(fpResponder).Connected
+	if len(connected) != 1 || connected[0] != addr {
+		t.Fatalf("opener observed connected addresses = %v, want [%s]", connected, addr)
+	}
+	if got := responder.peers.Observed(fpOpener).Connected; len(got) != 0 {
+		t.Fatalf("answering side observed connected addresses = %v, want none", got)
+	}
+
+	opener.l.Drop(fpResponder)
+	responder.l.Drop(fpOpener)
+	select {
+	case <-done:
+	case <-time.After(eventTimeout):
+		t.Fatal("dialRound did not return after the link closed")
+	}
+}
+
+// TestOpenedHereFollowsOpener checks that a dialer-opened link reports
+// OpenedHere true on the dialer and false on the acceptor.
+func TestOpenedHereFollowsOpener(t *testing.T) {
+	dialer := newDialHarness(t)
+	acceptor := newDialHarness(t)
+	addr := serveAcceptor(t, acceptor)
+
+	dialerFP := dialer.peers.Fingerprint()
+	acceptorFP := acceptor.peers.Fingerprint()
+	linktest.Introduce(dialer.peers, acceptor.peers, "dialer", "acceptor", addr)
+	dialer.start()
+	dialer.waitUp(t, acceptorFP)
+	acceptor.waitUp(t, dialerFP)
+
+	if st := dialer.state(acceptorFP); !st.OpenedHere {
+		t.Fatalf("dialer state = %+v, want OpenedHere true", st)
+	}
+	if st := acceptor.state(dialerFP); st.OpenedHere {
+		t.Fatalf("acceptor state = %+v, want OpenedHere false", st)
+	}
+}
+
+// TestREQBrokerPairing091_BothAcceptorsRefused checks that two acceptors end
+// with no link and the opener records FailBothAcceptors.
+func TestREQBrokerPairing091_BothAcceptorsRefused(t *testing.T) {
+	responder := newDialHarness(t)
+	opener := newDialHarness(t)
+	addr := serveAcceptor(t, responder)
+
+	fpResponder := responder.peers.Fingerprint()
+	fpOpener := opener.peers.Fingerprint()
+	responder.peers.Add(fpOpener, pairing.RoleAcceptor, "opener")
+	opener.peers.Add(fpResponder, pairing.RoleAcceptor, "responder")
+	opener.l.peers = &fixedCandidatePeers{FakePeers: opener.peers, addrs: []string{addr}}
+	rec := newFailureRecorder()
+	opener.l.OnFailure(rec.onFailure)
+	opener.l.notifier.start()
+
+	opener.l.mu.Lock()
+	recO := opener.l.ensureRecord(fpResponder, pairing.RoleAcceptor, PhaseWaiting)
+	opener.l.mu.Unlock()
+
+	if outcome := opener.l.dialRound(context.Background(), recO); outcome != roundFailed {
+		t.Fatalf("dialRound outcome = %v, want roundFailed", outcome)
+	}
+	if st := opener.l.State(fpResponder); st.LastFailure != FailBothAcceptors {
+		t.Fatalf("opener state = %+v, want LastFailure FailBothAcceptors", st)
+	}
+	got := rec.next(t)
+	if got.report.LastFailure != FailBothAcceptors {
+		t.Fatalf("failure report = %+v, want FailBothAcceptors", got.report)
+	}
+	if st := responder.l.State(fpOpener); st.Phase == PhaseEstablished {
+		t.Fatalf("answering acceptor installed the link: %+v", st)
+	}
+}
+
+// TestAcceptorOpenerOldDialerRoleMismatchRecordsNoFailure checks that an
+// acceptor's opening Hello refused with role mismatch without from_acceptor
+// by an earlier-release dialer ends the round with nothing recorded.
+func TestAcceptorOpenerOldDialerRoleMismatchRecordsNoFailure(t *testing.T) {
+	oldPeer := newDialHarness(t)
+	opener := newDialHarness(t)
+	helloFromAcceptor := make(chan bool, 1)
+	addr := serveAcceptorWith(t, oldPeer, func(c *conn, tr *trackedConn) {
+		f, err := c.recv(context.Background())
+		if err != nil {
+			return
+		}
+		hello, err := decodeHello(f)
+		if err != nil {
+			return
+		}
+		helloFromAcceptor <- hello.GetFromAcceptor()
+		if err := c.sendDirect(context.Background(), encodeReject(linkpb.RejectReason_REJECT_REASON_ROLE_MISMATCH)); err != nil {
+			return
+		}
+		<-c.done()
+	})
+
+	fpOld := oldPeer.peers.Fingerprint()
+	fpOpener := opener.peers.Fingerprint()
+	oldPeer.peers.Add(fpOpener, pairing.RoleDialer, "opener")
+	opener.peers.Add(fpOld, pairing.RoleAcceptor, "old")
+	opener.l.peers = &fixedCandidatePeers{FakePeers: opener.peers, addrs: []string{addr}}
+	recorder := newFailureRecorder()
+	opener.l.OnFailure(recorder.onFailure)
+	opener.l.notifier.start()
+
+	opener.l.mu.Lock()
+	recO := opener.l.ensureRecord(fpOld, pairing.RoleAcceptor, PhaseWaiting)
+	opener.l.mu.Unlock()
+
+	if outcome := opener.l.dialRound(context.Background(), recO); outcome != roundRejected {
+		t.Fatalf("dialRound outcome = %v, want roundRejected", outcome)
+	}
+	select {
+	case got := <-helloFromAcceptor:
+		if !got {
+			t.Fatal("acceptor's opening Hello did not set from_acceptor")
+		}
+	case <-time.After(eventTimeout):
+		t.Fatal("the peer never received the opening Hello")
+	}
+	st := opener.l.State(fpOld)
+	if st.Phase != PhaseWaiting || st.LastFailure != FailNone {
+		t.Fatalf("opener state = %+v, want waiting with no failure", st)
+	}
+	assertNoFailureReported(t, opener.l, recorder, fpOld)
+}
+
 // TestREQBrokerPairing019_StartDialsDialerPeersImmediately checks that Start
 // dials every peer this side is the dialer of and never dials an
 // acceptor-side peer.
