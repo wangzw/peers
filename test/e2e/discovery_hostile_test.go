@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"math"
@@ -143,6 +144,65 @@ func TestDirectoryRejectsTamperedCards(t *testing.T) {
 	for _, node := range []*discNode{b, c} {
 		hostileAbsent(t, node, discQuietBound(2), node.name+" rejects the tampered and impersonated cards", fpTampered, fpImpersonated, fpClaimed)
 	}
+}
+
+// TestDirectoryRejectsExportedCards checks that both forms of a card exported
+// for card exchange, offered through a fake peer's record set, never enter B's
+// directory or reach C, while peers broker add of the same card text succeeds.
+func TestDirectoryRejectsExportedCards(t *testing.T) {
+	t.Parallel()
+
+	a := discNewNode(t, "export-a", "", false)
+	b := discNewNode(t, "export-b", "", true)
+	c := discNewNode(t, "export-c", "", false)
+	discPair(t, b, c)
+
+	cardText := ceExportCard(t, a)
+	info := ceParseCard(t, cardText)
+	_, rawEnc, sigEnc := ceCardParts(t, cardText)
+	raw, err := base64.RawURLEncoding.DecodeString(rawEnc)
+	if err != nil {
+		t.Fatalf("decoding card raw bytes: %v", err)
+	}
+	sig, err := base64.RawURLEncoding.DecodeString(sigEnc)
+	if err != nil {
+		t.Fatalf("decoding card signature: %v", err)
+	}
+	form1 := &directorypb.Record{Raw: raw, Signature: sig}
+	signed := append([]byte(nil), []byte("\x00peers card exchange v1")...)
+	signed = append(signed, raw...)
+	form2 := &directorypb.Record{Raw: signed, Signature: sig}
+	fp := info.Fingerprint.String()
+
+	f := startFakePeer(t)
+	f.Pair(t, b.addr, hostilePairKey(t, b))
+	f.WaitLinked(t, harness.EventTimeout)
+	f.RecordsWithMetadata(t,
+		fakePeerListedRecord{record: form1},
+		fakePeerListedRecord{record: form2, publisher: fp, kind: "card", object: "", version: 1},
+	)
+	harness.Eventually(t, time.Minute, "the fake peer serves both exported card forms", func() (bool, string) {
+		if n := f.ServedCount(t, fp); n < 2 {
+			return false, fmt.Sprintf("served %d records", n)
+		}
+		return true, ""
+	})
+
+	for _, node := range []*discNode{b, c} {
+		hostileAbsent(t, node, discQuietBound(2), node.name+" rejects the exported card forms", fp)
+	}
+
+	res := sdRun(t, b, "broker", "add", cardText, "--role", "acceptor")
+	if res.ExitCode != 0 {
+		t.Fatalf("peers broker add of the exported card text on B exited %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
+	}
+	discWaitBroker(t, b, fp, discBound(1), func(broker *localpb.BrokerInfo) string {
+		if !broker.GetIsPeer() {
+			return "the added Broker is not listed as a peer"
+		}
+		return ""
+	})
+	hostileAbsent(t, c, discQuietBound(1), "C lists nothing about A after B adds its card", fp)
 }
 
 // TestDirectoryRejectsUnpairedSource checks that records pushed over a stream

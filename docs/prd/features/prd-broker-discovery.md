@@ -342,8 +342,8 @@ For a peer that is reconnecting or unreachable, `status_detail` in `list_brokers
 A Broker MUST NOT accept into its directory, or pass on, a broker card exported for card exchange.
 
 - **Acceptance**: B is public and linked with C. Offer B's directory, as records from C, two forms of a card that private Broker A exported with `peers broker card`: the card's record bytes with its signature, and the signed bytes, the card signing context followed by the record bytes, with the same signature: B's directory never lists A, B passes nothing about A to its other peers, and `peers broker add` of the same card text on B still succeeds. Covered by a unit test of `internal/directory` that feeds both forms to the record check and sees each refused.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `internal/directory/record_test.go` `TestParseRecordRejectsExportedCardForms`; `test/e2e/discovery_hostile_test.go` `TestDirectoryRejectsExportedCards`
 
 ## Data Requirements
 
