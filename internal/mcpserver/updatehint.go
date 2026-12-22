@@ -75,8 +75,8 @@ func (u *updateHint) middleware(next mcp.MethodHandler) mcp.MethodHandler {
 		if !ok {
 			return res, err
 		}
-		// A receiver notice comes before the update hint, which stays the last
-		// content the session reads.
+		// A receiver notice comes before the update hint; a startup notice, when
+		// one is present, follows the update hint.
 		if u.notice != nil {
 			if text, ok := u.notice(ctx); ok {
 				call.Content = append(call.Content, &mcp.TextContent{Text: text})
