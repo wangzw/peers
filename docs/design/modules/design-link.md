@@ -835,9 +835,9 @@ Link state transitions are protected by a lock on the link record. While holding
 | Telling the advertised address list | Partially implemented | `internal/link/api.go`, `internal/link/handshake.go` (`AnnounceAlias`, `AnnounceAddresses`, `dialerHandshake`) |
 | File-transfer connections: `OpenData` over the current path with its per-peer attempt bucket, `HandleDataOpen`, `KindDataOpen`, `KindDataAccept`, `KindData`, the per-peer cap, `AdmitFile` and the connection type check | Implemented | `internal/link/data.go`, `internal/link/handshake.go`, `internal/link/relayaccept.go`, `internal/link/dial.go` (`OpenData`, `HandleDataOpen`, `serveDataOpen`, `serveInbound`, `AcceptRelayed`) |
 | `Track` for a peer added from a card | Implemented | `internal/link/track.go` (`Track`) |
-| The redial window, `link.redial_for` and the stopped state | Not implemented | |
+| The redial window, `link.redial_for` and the stopped state | Implemented | `internal/link/window.go`, `internal/link/dial.go`, `internal/link/record.go`, `internal/link/pairdial.go` (`beginWindowLocked`, `dialLoop`, `waitBackoff`, `stopLocked`, `KickRelay`), `internal/config/keys.go` |
 | The startup dial by both roles and the startup test at each round | Not implemented | |
-| Round slots for every round | Not implemented | |
+| Round slots for every round | Implemented | `internal/link/slots.go`, `internal/link/dial.go` (`acquireRoundSlot`, `dialRound`) |
 | `Redial` | Not implemented | |
 | Telling the dialer's advertised address list | Not implemented | |
 | Accepting the acceptor's opening `Hello`, `from_acceptor` and the both-acceptors refusal | Not implemented | |

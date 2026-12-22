@@ -1468,8 +1468,8 @@ How a message reaches an agent not on the local host is a second extension point
 | `peers address` command | Implemented | `cmd/peers/address_cmd.go` (`newAddressCommand`), `cmd/peers/groups.go` (`addClientCommands`), `cmd/peers/wire.go` (`realDeps`), `internal/mcpserver/termcmd/address.go` (`LocalAddressBroker`, `PairedAddressBrokers`) |
 | `InitDir`, `OpenDir` and the `--dir` commands | Not implemented | |
 | `ExportCard` and `AddPeer` | Implemented | `internal/broker/card_rpc.go` (`ExportCard`, `AddPeer`), `internal/broker/peerassemble.go` (`DirectoryIdentity`), `internal/broker/peerlinkadapter.go` (`peerLinkAdapter.Track`) |
-| `Redial`, the peer form of `peers broker connect` and the stopped status texts | Not implemented | |
-| `LINK_STATE_STOPPED` and `FailBothAcceptors` in listings | Not implemented | |
-| `KickRelay` after a change of relay entries | Not implemented | |
+| `Redial`, the peer form of `peers broker connect` and the stopped status texts | Partially implemented | The stopped status texts: `internal/broker/peerinfo.go` (`stoppedRedialingText`, `stoppedSendSuffix`, `peerNameForCommand`), `internal/broker/sendpeer.go` (`unreachableError`) |
+| `LINK_STATE_STOPPED` and `FailBothAcceptors` in listings | Partially implemented | The stopped half: `pkg/peers/localpb/local.proto` (`LINK_STATE_STOPPED`), `pkg/peers/localpb/display.go` (`LinkStateName`), `internal/broker/peerinfo.go` (`linkStateToProto`, `stoppedRedialingText`, `peerNameForCommand`), `internal/broker/peerlinkadapter.go` (`mapLinkPhase`, `peerLinkStatus`) |
+| `KickRelay` after a change of relay entries | Implemented | `internal/broker/relayassemble.go` (`kickChangedRelays`, `Assemble`) |
 | Headless pairing of an embedded Broker | Not implemented | |
 | Warning about state files left in the data directory | Not implemented | |

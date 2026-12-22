@@ -155,6 +155,13 @@ github.com/wangzw/peers/test/e2e TestLinkEncrypted 3.95
 github.com/wangzw/peers/test/e2e TestLinkGraceRedial 156.21
 github.com/wangzw/peers/test/e2e TestLinkGraceRedialNotInStep 0.00
 github.com/wangzw/peers/test/e2e TestLinkGraceRedialWaitBound 0.00
+github.com/wangzw/peers/test/e2e TestLinkRedialForKey 216.07
+github.com/wangzw/peers/test/e2e TestLinkRedialForKeyConstraint 104.10
+github.com/wangzw/peers/test/e2e TestLinkRedialRelayWindow 146.90
+github.com/wangzw/peers/test/e2e TestLinkRedialWindowRestart 144.33
+github.com/wangzw/peers/test/e2e TestLinkRedialWindowStops 161.58
+github.com/wangzw/peers/test/e2e TestLinkRelayRegistrationRestartsStopped 226.43
+github.com/wangzw/peers/test/e2e TestLinkRelayStartsStoppedDialer 83.69
 github.com/wangzw/peers/test/e2e TestLinkVersionMismatchAndRecovery 0.32
 github.com/wangzw/peers/test/e2e TestLinks 9.39
 github.com/wangzw/peers/test/e2e TestLinksRestartWithTwoPeers 7.68
@@ -1449,6 +1456,7 @@ fixed system-b 1.0
 fixed system-relay 6.6
 fixed top-a 1.5
 fixed top-b 1.7
+fixed top-link 1.7
 fixed top-relay 2.3
 fixed top-relay-b 1.3
 serial github.com/wangzw/peers/test/e2e TestLinkGraceRedial

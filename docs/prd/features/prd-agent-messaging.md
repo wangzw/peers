@@ -1252,8 +1252,8 @@ An agent whose adapter reports no session for it, that is an agent of the Codex 
 When the target's Broker is a peer this Broker has stopped trying to link with (`REQ-broker-pairing-080`), the error of a send that fails because that Broker is unreachable MUST state that this Broker stopped redialing and name `peers broker connect <broker>`.
 
 - **Acceptance**: In the stopped case of `REQ-broker-pairing-080`, a send from B to an agent of A returns an error starting `Not sent: Broker <alias> has been unreachable since` (`REQ-agent-messaging-105`) that states that B stopped redialing and names `peers broker connect <broker>` with A's alias. Before B stops, the error states that B keeps trying to reconnect.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/link_redial_window_test.go` `TestLinkRedialWindowStops`
 
 ## Data Requirements
 

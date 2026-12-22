@@ -622,8 +622,8 @@ When `peers broker add` makes this side the dialer of a Broker whose card holds 
 A dialer MUST stop trying to establish the link with a peer once `link.redial_for` (`REQ-broker-config-178`) has passed without a link since its current trying began: when the link went down, when this Broker started, when a pairing left the link down, when the peer's card was added with this side as the dialer (`REQ-broker-pairing-076`), when a user asked for a redial (`REQ-broker-pairing-082`), or when `REQ-broker-pairing-092` began it again. It keeps the peer, with this side as its dialer, and starts no attempt with it after that until one of those begins its trying again.
 
 - **Acceptance**: Set on dialer B `link.reconnect_grace` to 20 seconds, `link.redial_for` to 1 minute and `link.reconnect_max` to 10 seconds, keeping the other settings at their defaults; A is B's acceptor and they reach each other directly. Stop A's Broker and record B's attempts at the test's dial proxy: B's attempts to A's address follow one another within 2 seconds during the first 20 seconds after the link went down, one starts between 30 seconds and 1 minute after it, none starts later than 1 minute plus `link.dial_timeout` after it, and none in the 60 seconds after that; a send from B to an agent of A during those 60 seconds fails as `REQ-agent-messaging-017` specifies and starts no attempt; B lists A throughout, with B as the dialer. Restart B with A still stopped: B's attempts to A start within 1 second of B's start and stop in the same way 1 minute after it. With A not listening and registered only at relay R, and the link relayed through R, stop A's Broker: B's attempts to A's relay address reach R during the first minute and none in the 60 seconds after.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/link_redial_window_test.go` `TestLinkRedialWindowStops`, `test/e2e/link_redial_window_test.go` `TestLinkRedialWindowRestart`, `test/e2e/link_redial_window_test.go` `TestLinkRedialRelayWindow`
 
 ### REQ-broker-pairing-081
 
@@ -718,8 +718,8 @@ When a peer refuses this Broker's attempt because both Brokers consider themselv
 A dialer that stopped under `REQ-broker-pairing-080` MUST begin trying again, for another `link.redial_for`, when a relay at which the peer has a relay address becomes usable to it: a relay entry for that relay is added or its address or relay API key changes, or this Broker's registration at that relay becomes live.
 
 - **Acceptance**: Set on B `link.reconnect_grace` to 20 seconds, `link.redial_for` to 1 minute and `link.reconnect_max` to 10 seconds. (a) B is A's dialer, A's only address is its relay address at relay R, A runs and is registered at R, and B has no relay entry for R; B lists A as `stopped` once its trying ends. Add a relay entry for R on B that does not register: within 10 seconds an attempt of B reaches A through R and the link is established. (b) B has a relay entry for R that registers, A is stopped, and B lists A as `stopped`. Restart R: after B's registration at R is live again, B's attempts to A's relay address reach R for 1 minute and none in the 60 seconds after.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/link_redial_window_test.go` `TestLinkRelayStartsStoppedDialer`, `test/e2e/link_redial_window_test.go` `TestLinkRelayRegistrationRestartsStopped`
 
 ### REQ-broker-pairing-093
 
