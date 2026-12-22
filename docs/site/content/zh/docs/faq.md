@@ -89,7 +89,7 @@ opencode 会话只在第一次调用 `peers` 的任一工具时登记。在模�
 
 ## 更新之后两台已配对的主机为什么互相看不见？
 
-两个已配对的 Broker 只有使用同一个链路协议版本才能建立链路，而更新可能改变这个版本。配对关系仍然保存，但链路建不起来，两台主机上的 Agent 互相看不见。`peers broker list` 在 `DETAIL` 列给出原因，`list_brokers` 在 `status_detail` 里给出同样的文字：`link protocol version incompatible with this peer; upgrade the older Broker`；本方是接受方时，后面还有 `: peer speaks link protocol version <N>`。拨号方以 `backoff` 状态持续重试，接受方停在 `waiting`。把较旧的一台更新到与另一台相同的版本，配对关系保留，拨号方会自动重新建立链路，不用重新配对。
+两个已配对的 Broker 只有使用同一个链路协议版本才能建立链路，而更新可能改变这个版本。配对关系仍然保存，但链路建不起来，两台主机上的 Agent 互相看不见。`peers broker list` 在 `DETAIL` 列给出原因，`list_brokers` 在 `status_detail` 里给出同样的文字：`link protocol version incompatible with this peer; upgrade the older Broker`；本方是接受方时，后面还有 `: peer speaks link protocol version <N>`。拨号方在 `link.redial_for` 内以 `backoff` 状态重试，之后显示 `stopped`；接受方停在 `waiting`，它刚启动时先做完启动时的几轮尝试。把较旧的一台更新到与另一台相同的版本。配对关系保留：更新后的 Broker 重启并连上对方时，或在任一方运行 `peers broker connect <broker>` 后，链路恢复，不用重新配对。
 
 ## 能关闭更新检查吗？
 

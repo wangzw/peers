@@ -131,7 +131,7 @@ NO_PROXY=localhost,127.0.0.1,.internal
 --relay <name>=<address>[,register=<true|false>][,trust_self_signed=<true|false>]
 ```
 
-设为 register 的条目在中继上持有中继注册，并在那里发布嵌入式 Broker 的中继地址，因而对方 Broker 能到达它并发起配对；`register` 默认为 true。持久化目录的名片在条目设为注册的每台中继上列出它的中继地址，添加这张名片的拨号方需要为那台中继配置一个中继条目；缺少时 `peers broker add` 会说明。只发起配对的会话可以把条目的 `register` 设为 false，因为在中继地址上配对只需要这个条目和它的密钥，不需要注册。最多四个条目可以设为 register。
+设为 register 的条目在中继上持有中继注册，并在那里发布嵌入式 Broker 的中继地址，因而对方 Broker 能到达它并发起配对；`register` 默认为 true。持久化目录的名片在条目设为注册的每台中继上列出它的中继地址，添加这张名片的 Broker 要拨号就需要为那台中继配置一个中继条目：拨号方总要拨号，接受方在启动时和运行 `peers broker connect <broker>` 时拨号；名片里没有本方能用的地址时，`peers broker add` 会说明。只发起配对的会话可以把条目的 `register` 设为 false，因为在中继地址上配对只需要这个条目和它的密钥，不需要注册。最多四个条目可以设为 register。
 
 条目在启动时失败，会让每个需要 Broker 的工具调用都失败，直到会话重启：密钥变量未设置或为空、密钥格式不对、存的条目带有 `api_key`、条目名重复、地址无法规范化，或者设为 register 的条目超过四个。没有会话持有目录时，带 `--dir` 的 `peers relay add`、`change`、`remove` 修改目录里的 `relays.yaml`；`peers relay change <name> --key-env <variable> --dir <P>` 修复存有密钥的条目。启动失败及其报错原文、密钥环境变量，以及嵌入式 Broker 中继处理的其余内容，见[运行嵌入式 Broker]({{< relref "embedded-broker.md" >}}#启动失败时)。
 
@@ -174,7 +174,7 @@ peers broker connect relay://relay.example.net:443/<rendezvous id> --key <key>
 
 ## 回到直接连接
 
-链路经中继期间，拨号方按 `link.direct_probe_interval` 做直连探测（direct probe）：默认每 5 分钟一次，设为 `0` 则关闭。某次尝试成功时，链路无需用户操作就转到直接连接（direct connection），两位用户会看到 PATH 从 `relay <host:port>` 变为 `direct`。直连探测找不到可达的直接地址时不改变任何状态，链路保持经中继。中继链路（relayed link）断开时，拨号方会自行重拨：在 `link.reconnect_grace`（默认 2 分钟）内，大约每隔 `link.reconnect_min` 重拨一次，并先试链路经过的那个中继，再试对端的直接地址；此后每一轮都先试对端的直接地址，再试中继，两轮之间的等待逐渐变长。
+链路经中继期间，建立这条连接的一方按 `link.direct_probe_interval` 做直连探测（direct probe）：默认每 5 分钟一次，设为 `0` 则关闭。某次尝试成功时，链路无需用户操作就转到直接连接（direct connection），两位用户会看到 PATH 从 `relay <host:port>` 变为 `direct`。直连探测找不到可达的直接地址时不改变任何状态，链路保持经中继。中继链路（relayed link）断开时，拨号方会自行重拨：在 `link.reconnect_grace`（默认 2 分钟）内，大约每隔 `link.reconnect_min` 重拨一次，并先试链路经过的那个中继，再试对端的直接地址；此后每一轮都先试对端的直接地址，再试中继，两轮之间的等待逐渐变长。断开后拨号方在 `link.redial_for`（默认 10 分钟）内重拨；Broker 重启时，只要对方在该中继上注册，就会经中继拨号对方；已停止重拨的拨号方，在该中继的条目被添加或其地址或中继 API 密钥被修改，或者它在该中继上的注册恢复时，会重新开始重拨。
 
 ## 配对失败时
 
