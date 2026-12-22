@@ -55,6 +55,8 @@ UNARY_METHODS = (
     "Connect",
     "Disconnect",
     "CreatePairingKey",
+    "ExportCard",
+    "AddPeer",
     "GetConfig",
     "SetConfig",
     "Status",
@@ -760,6 +762,14 @@ class Handlers:
         ]
         | None
     ) = None
+    export_card: (
+        Callable[[local_pb2.ExportCardRequest], Awaitable[local_pb2.ExportCardResponse]]
+        | None
+    ) = None
+    add_peer: (
+        Callable[[local_pb2.AddPeerRequest], Awaitable[local_pb2.AddPeerResponse]]
+        | None
+    ) = None
     get_config: (
         Callable[[local_pb2.GetConfigRequest], Awaitable[local_pb2.GetConfigResponse]]
         | None
@@ -1202,6 +1212,8 @@ _METHOD_TYPES: dict[str, tuple[Any, Any]] = {
         local_pb2.CreatePairingKeyRequest,
         local_pb2.CreatePairingKeyResponse,
     ),
+    "ExportCard": (local_pb2.ExportCardRequest, local_pb2.ExportCardResponse),
+    "AddPeer": (local_pb2.AddPeerRequest, local_pb2.AddPeerResponse),
     "GetConfig": (local_pb2.GetConfigRequest, local_pb2.GetConfigResponse),
     "SetConfig": (local_pb2.SetConfigRequest, local_pb2.SetConfigResponse),
     "Status": (local_pb2.StatusRequest, local_pb2.StatusResponse),
@@ -1382,6 +1394,8 @@ _HANDLER_ATTR = {
     "Connect": "connect",
     "Disconnect": "disconnect",
     "CreatePairingKey": "create_pairing_key",
+    "ExportCard": "export_card",
+    "AddPeer": "add_peer",
     "GetConfig": "get_config",
     "SetConfig": "set_config",
     "Status": "status",

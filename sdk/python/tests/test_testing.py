@@ -28,6 +28,7 @@ from peers import Client, FileEvent, FileEventKind, Message, Outcome, TransferSt
 from peers._localclient import PROTOCOL_VERSION
 from peers._localpb import local_grpc, local_pb2
 from peers.testing import (
+    UNARY_METHODS,
     FakeBroker,
     Handlers,
     broker_refusal,
@@ -172,6 +173,96 @@ async def test_an_unset_method_answers_unimplemented(
         assert raised.value.status is Status.UNIMPLEMENTED
         assert raised.value.message == "peerstest: ListTopics not implemented"
         assert fake.calls[-1].method == "ListTopics"
+
+
+def test_unary_methods_match_the_local_service_descriptor() -> None:
+    service = local_pb2.DESCRIPTOR.services_by_name["Local"]
+    unary = {
+        method.name
+        for method in service.methods
+        if not method.client_streaming and not method.server_streaming
+    }
+    assert set(UNARY_METHODS) == unary
+    assert len(UNARY_METHODS) == len(unary)
+
+
+async def test_card_calls_answer_unimplemented_when_unset(
+    channel_factory: Callable[[str], grpclib.client.Channel],
+) -> None:
+    async with FakeBroker() as fake:
+        stub = local_grpc.LocalStub(channel_factory(fake.socket_path))
+        with pytest.raises(GRPCError) as raised:
+            await stub.ExportCard(local_pb2.ExportCardRequest())
+        assert raised.value.status is Status.UNIMPLEMENTED
+        assert raised.value.message == "peerstest: ExportCard not implemented"
+
+        with pytest.raises(GRPCError) as raised:
+            await stub.AddPeer(
+                local_pb2.AddPeerRequest(
+                    card="card", role=local_pb2.PEER_ROLE_DIALER, agent_id="a"
+                )
+            )
+        assert raised.value.status is Status.UNIMPLEMENTED
+        assert raised.value.message == "peerstest: AddPeer not implemented"
+        assert [call.method for call in fake.calls] == ["ExportCard", "AddPeer"]
+
+
+async def test_card_call_handlers_answer_and_are_recorded(
+    channel_factory: Callable[[str], grpclib.client.Channel],
+) -> None:
+    async def export_card(
+        request: local_pb2.ExportCardRequest,
+    ) -> local_pb2.ExportCardResponse:
+        assert isinstance(request, local_pb2.ExportCardRequest)
+        return local_pb2.ExportCardResponse(
+            card="pcard1.raw.sig",
+            fingerprint="f" * 64,
+            alias="hostA",
+            addresses=[
+                local_pb2.AdvertisedAddress(kind="direct", addr="192.0.2.1:17443")
+            ],
+        )
+
+    async def add_peer(request: local_pb2.AddPeerRequest) -> local_pb2.AddPeerResponse:
+        assert request.card == "pcard1.raw.sig"
+        assert request.role == local_pb2.PEER_ROLE_DIALER
+        assert request.agent_id == "agent-1"
+        return local_pb2.AddPeerResponse(
+            fingerprint="f" * 64,
+            alias="hostB",
+            role=request.role,
+            replaced=True,
+            usable=True,
+            relays_without_entry=["relay.example:443"],
+        )
+
+    async with FakeBroker(Handlers(export_card=export_card, add_peer=add_peer)) as fake:
+        stub = local_grpc.LocalStub(channel_factory(fake.socket_path))
+        card = await stub.ExportCard(local_pb2.ExportCardRequest(), timeout=5)
+        assert card.card == "pcard1.raw.sig"
+        assert card.fingerprint == "f" * 64
+        assert card.alias == "hostA"
+        assert [(a.kind, a.addr) for a in card.addresses] == [
+            ("direct", "192.0.2.1:17443")
+        ]
+
+        added = await stub.AddPeer(
+            local_pb2.AddPeerRequest(
+                card="pcard1.raw.sig",
+                role=local_pb2.PEER_ROLE_DIALER,
+                agent_id="agent-1",
+            ),
+            timeout=5,
+        )
+        assert added.fingerprint == "f" * 64
+        assert added.alias == "hostB"
+        assert added.role == local_pb2.PEER_ROLE_DIALER
+        assert added.replaced is True
+        assert added.usable is True
+        assert list(added.relays_without_entry) == ["relay.example:443"]
+        assert [call.method for call in fake.calls] == ["ExportCard", "AddPeer"]
+        assert isinstance(fake.calls[0].request, local_pb2.ExportCardRequest)
+        assert isinstance(fake.calls[1].request, local_pb2.AddPeerRequest)
 
 
 async def test_a_registration_stream_reads_and_writes_in_order(
