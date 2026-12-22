@@ -130,20 +130,25 @@ func isStateAuditGeneration(name string) bool {
 // fail the start, and an embedded Broker without a persistence directory
 // sweeps nothing.
 func (l *brokerLifecycle) sweepStaleTemps() {
-	paths := l.cfg.Paths()
+	sweepStaleTempsIn(l.cfg.Paths(), l.deps.Logger, l.staleTempSweeps)
+}
+
+// sweepStaleTempsIn removes the stale atomic-write temporary files from the
+// data directory and state directory of paths, logging failures to logger.
+// sweeps nil selects the default module sweeps.
+func sweepStaleTempsIn(paths config.PathSet, logger *slog.Logger, sweeps []staleTempSweep) {
 	dataDir := paths.DataDir
 	stateDir := paths.StateDir
 	if dataDir == "" && stateDir == "" {
 		return
 	}
-	sweeps := l.staleTempSweeps
 	if sweeps == nil {
 		sweeps = staleTempSweeps
 	}
 	sweep := func(dir string) {
 		for _, s := range sweeps {
 			if err := s.remove(dir); err != nil {
-				l.deps.Logger.Warn(EvStaleTempsSweepFailed, "module", s.module, "dir", dir, "error", err)
+				logger.Warn(EvStaleTempsSweepFailed, "module", s.module, "dir", dir, "error", err)
 			}
 		}
 	}

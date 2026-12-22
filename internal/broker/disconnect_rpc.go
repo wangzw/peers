@@ -51,7 +51,7 @@ func (b *Broker) Disconnect(ctx context.Context, req *localpb.DisconnectRequest)
 	if err != nil {
 		return nil, toStatus(err)
 	}
-	if b.deps.Pairing == nil || b.deps.PeerLinks == nil {
+	if b.deps.Pairing == nil {
 		return nil, toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_INTERNAL,
 			"peer management is not available in this Broker"))
 	}
