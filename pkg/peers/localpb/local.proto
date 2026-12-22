@@ -19,6 +19,7 @@ service Local {
   rpc ListTopics(ListTopicsRequest) returns (ListTopicsResponse);
   rpc ListBrokers(ListBrokersRequest) returns (ListBrokersResponse);
   rpc Connect(ConnectRequest) returns (ConnectResponse);
+  rpc Redial(RedialRequest) returns (RedialResponse);
   rpc Disconnect(DisconnectRequest) returns (DisconnectResponse);
   rpc CreatePairingKey(CreatePairingKeyRequest) returns (CreatePairingKeyResponse);
   rpc ExportCard(ExportCardRequest) returns (ExportCardResponse);   // this Broker's card text, alias, fingerprint and addresses
@@ -550,6 +551,32 @@ enum ConnectLinkOutcome {
   CONNECT_LINK_OUTCOME_ESTABLISHED = 1;
   CONNECT_LINK_OUTCOME_FAILED = 2;
   CONNECT_LINK_OUTCOME_NOT_ESTABLISHED = 3;
+}
+
+message RedialRequest {
+  // broker names a peer Broker: its alias when no other peer reports it, or 8
+  // or more hex digits of its fingerprint, matched as DisconnectRequest.broker.
+  string broker = 1;
+  string agent_id = 2;
+}
+
+message RedialResponse {
+  // alias is the peer Broker's own alias.
+  string alias = 1;
+  bytes fingerprint = 2;
+  // link_outcome is how the link with the peer stands when the reply is
+  // written.
+  ConnectLinkOutcome link_outcome = 3;
+  // link_path is set only for an established link.
+  LinkPath link_path = 4;
+  // relay_address is the relay's host:port, set only when link_path is
+  // LINK_PATH_RELAYED.
+  string relay_address = 5;
+  // status_detail is the text ListBrokers gives the peer, for people; empty
+  // when there is none.
+  string status_detail = 6;
+  // role is this Broker's role in the pair, as BrokerInfo.role.
+  PeerRole role = 7;
 }
 
 message DisconnectRequest {

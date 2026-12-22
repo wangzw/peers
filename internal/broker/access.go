@@ -62,6 +62,7 @@ var methodAccess = map[string]accessRule{
 	localpb.Local_CreatePairingKey_FullMethodName:   {need: AccessWrite},
 	localpb.Local_AddPeer_FullMethodName:            {need: AccessWrite},
 	localpb.Local_Connect_FullMethodName:            {need: AccessWrite},
+	localpb.Local_Redial_FullMethodName:             {need: AccessWrite},
 	localpb.Local_Disconnect_FullMethodName:         {need: AccessWrite},
 	localpb.Local_Transfer_FullMethodName:           {need: AccessNone},
 	localpb.Local_GetFilePolicy_FullMethodName:      {need: AccessNone},

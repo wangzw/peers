@@ -57,6 +57,10 @@ class LocalBase(abc.ABC):
         pass
 
     @abc.abstractmethod
+    async def Redial(self, stream: 'grpclib.server.Stream[local_pb2.RedialRequest, local_pb2.RedialResponse]') -> None:
+        pass
+
+    @abc.abstractmethod
     async def Disconnect(self, stream: 'grpclib.server.Stream[local_pb2.DisconnectRequest, local_pb2.DisconnectResponse]') -> None:
         pass
 
@@ -169,6 +173,12 @@ class LocalBase(abc.ABC):
                 grpclib.const.Cardinality.UNARY_UNARY,
                 local_pb2.ConnectRequest,
                 local_pb2.ConnectResponse,
+            ),
+            '/internal.broker.localpb.Local/Redial': grpclib.const.Handler(
+                self.Redial,
+                grpclib.const.Cardinality.UNARY_UNARY,
+                local_pb2.RedialRequest,
+                local_pb2.RedialResponse,
             ),
             '/internal.broker.localpb.Local/Disconnect': grpclib.const.Handler(
                 self.Disconnect,
@@ -313,6 +323,12 @@ class LocalStub:
             '/internal.broker.localpb.Local/Connect',
             local_pb2.ConnectRequest,
             local_pb2.ConnectResponse,
+        )
+        self.Redial = grpclib.client.UnaryUnaryMethod(
+            channel,
+            '/internal.broker.localpb.Local/Redial',
+            local_pb2.RedialRequest,
+            local_pb2.RedialResponse,
         )
         self.Disconnect = grpclib.client.UnaryUnaryMethod(
             channel,

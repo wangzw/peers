@@ -751,6 +751,32 @@ class ConnectResponse(_message.Message):
     status_detail: str
     def __init__(self, alias: _Optional[str] = ..., fingerprint: _Optional[bytes] = ..., shown_host: _Optional[str] = ..., link_outcome: _Optional[_Union[ConnectLinkOutcome, str]] = ..., link_path: _Optional[_Union[LinkPath, str]] = ..., relay_address: _Optional[str] = ..., status_detail: _Optional[str] = ...) -> None: ...
 
+class RedialRequest(_message.Message):
+    __slots__ = ("broker", "agent_id")
+    BROKER_FIELD_NUMBER: _ClassVar[int]
+    AGENT_ID_FIELD_NUMBER: _ClassVar[int]
+    broker: str
+    agent_id: str
+    def __init__(self, broker: _Optional[str] = ..., agent_id: _Optional[str] = ...) -> None: ...
+
+class RedialResponse(_message.Message):
+    __slots__ = ("alias", "fingerprint", "link_outcome", "link_path", "relay_address", "status_detail", "role")
+    ALIAS_FIELD_NUMBER: _ClassVar[int]
+    FINGERPRINT_FIELD_NUMBER: _ClassVar[int]
+    LINK_OUTCOME_FIELD_NUMBER: _ClassVar[int]
+    LINK_PATH_FIELD_NUMBER: _ClassVar[int]
+    RELAY_ADDRESS_FIELD_NUMBER: _ClassVar[int]
+    STATUS_DETAIL_FIELD_NUMBER: _ClassVar[int]
+    ROLE_FIELD_NUMBER: _ClassVar[int]
+    alias: str
+    fingerprint: bytes
+    link_outcome: ConnectLinkOutcome
+    link_path: LinkPath
+    relay_address: str
+    status_detail: str
+    role: PeerRole
+    def __init__(self, alias: _Optional[str] = ..., fingerprint: _Optional[bytes] = ..., link_outcome: _Optional[_Union[ConnectLinkOutcome, str]] = ..., link_path: _Optional[_Union[LinkPath, str]] = ..., relay_address: _Optional[str] = ..., status_detail: _Optional[str] = ..., role: _Optional[_Union[PeerRole, str]] = ...) -> None: ...
+
 class DisconnectRequest(_message.Message):
     __slots__ = ("broker", "agent_id")
     BROKER_FIELD_NUMBER: _ClassVar[int]

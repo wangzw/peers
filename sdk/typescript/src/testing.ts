@@ -54,6 +54,7 @@ import {
   ListBrokersResponseSchema,
   ListTopicsResponseSchema,
   Local,
+  RedialResponseSchema,
   ReportFileProgressResponseSchema,
   SendResponseSchema,
   SetConfigResponseSchema,
@@ -79,6 +80,7 @@ import {
   type ListBrokersRequest,
   type ListTopicsRequest,
   type NotRegisteredReason,
+  type RedialRequest,
   type ReportFileProgressRequest,
   type SendRequest,
   type SessionReport as SessionReportMessage,
@@ -182,6 +184,8 @@ export interface Handlers {
   listBrokers?: Handler<ListBrokersRequest, typeof ListBrokersResponseSchema>;
   /** Answers Connect. */
   connect?: Handler<ConnectRequest, typeof ConnectResponseSchema>;
+  /** Answers Redial. */
+  redial?: Handler<RedialRequest, typeof RedialResponseSchema>;
   /** Answers Disconnect. */
   disconnect?: Handler<DisconnectRequest, typeof DisconnectResponseSchema>;
   /** Answers CreatePairingKey. */
@@ -548,6 +552,8 @@ export class FakeBroker {
         ),
       connect: (request, context) =>
         this.answer<typeof ConnectResponseSchema>("Connect", "connect", request, context),
+      redial: (request, context) =>
+        this.answer<typeof RedialResponseSchema>("Redial", "redial", request, context),
       disconnect: (request, context) =>
         this.answer<typeof DisconnectResponseSchema>("Disconnect", "disconnect", request, context),
       createPairingKey: (request, context) =>

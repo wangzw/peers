@@ -960,6 +960,111 @@ func TestFileTransferDescriptor(t *testing.T) {
 	})
 }
 
+// TestRedialDescriptor pins the Redial contract of the local interface: the
+// request and response field numbers, kinds and types, the unary Redial method,
+// and that ProtocolVersion stays 1.
+func TestRedialDescriptor(t *testing.T) {
+	file := File_pkg_peers_localpb_local_proto
+
+	type field struct {
+		name     protoreflect.Name
+		number   protoreflect.FieldNumber
+		kind     protoreflect.Kind
+		typeName protoreflect.FullName
+	}
+	messages := []struct {
+		message protoreflect.FullName
+		fields  []field
+	}{
+		{
+			"internal.broker.localpb.RedialRequest",
+			[]field{
+				{"broker", 1, protoreflect.StringKind, ""},
+				{"agent_id", 2, protoreflect.StringKind, ""},
+			},
+		},
+		{
+			"internal.broker.localpb.RedialResponse",
+			[]field{
+				{"alias", 1, protoreflect.StringKind, ""},
+				{"fingerprint", 2, protoreflect.BytesKind, ""},
+				{"link_outcome", 3, protoreflect.EnumKind, "internal.broker.localpb.ConnectLinkOutcome"},
+				{"link_path", 4, protoreflect.EnumKind, "internal.broker.localpb.LinkPath"},
+				{"relay_address", 5, protoreflect.StringKind, ""},
+				{"status_detail", 6, protoreflect.StringKind, ""},
+				{"role", 7, protoreflect.EnumKind, "internal.broker.localpb.PeerRole"},
+			},
+		},
+	}
+	for _, tc := range messages {
+		t.Run(string(tc.message.Name()), func(t *testing.T) {
+			md := file.Messages().ByName(tc.message.Name())
+			if md == nil {
+				t.Fatalf("message %s not found", tc.message)
+			}
+			fields := md.Fields()
+			if got, want := fields.Len(), len(tc.fields); got != want {
+				t.Fatalf("field count = %d, want %d", got, want)
+			}
+			for _, want := range tc.fields {
+				fd := fields.ByName(want.name)
+				if fd == nil {
+					t.Errorf("field %s not found", want.name)
+					continue
+				}
+				if got := fd.Number(); got != want.number {
+					t.Errorf("%s number = %d, want %d", want.name, got, want.number)
+				}
+				if got := fd.Kind(); got != want.kind {
+					t.Errorf("%s kind = %s, want %s", want.name, got, want.kind)
+				}
+				if fd.IsList() || fd.IsMap() {
+					t.Errorf("%s should not be repeated or a map", want.name)
+				}
+				switch want.kind {
+				case protoreflect.EnumKind:
+					if got := fd.Enum().FullName(); got != want.typeName {
+						t.Errorf("%s enum type = %s, want %s", want.name, got, want.typeName)
+					}
+				case protoreflect.MessageKind:
+					if got := fd.Message().FullName(); got != want.typeName {
+						t.Errorf("%s message type = %s, want %s", want.name, got, want.typeName)
+					}
+				}
+				if oneof := fd.ContainingOneof(); oneof != nil {
+					t.Errorf("%s belongs to oneof %s, want none", want.name, oneof.Name())
+				}
+			}
+		})
+	}
+
+	t.Run("method", func(t *testing.T) {
+		svc := file.Services().ByName("Local")
+		if svc == nil {
+			t.Fatal("service Local not found")
+		}
+		md := svc.Methods().ByName("Redial")
+		if md == nil {
+			t.Fatal("method Redial not found")
+		}
+		if md.IsStreamingClient() || md.IsStreamingServer() {
+			t.Error("Redial should not stream")
+		}
+		if got, want := md.Input().FullName(), protoreflect.FullName("internal.broker.localpb.RedialRequest"); got != want {
+			t.Errorf("Redial input = %s, want %s", got, want)
+		}
+		if got, want := md.Output().FullName(), protoreflect.FullName("internal.broker.localpb.RedialResponse"); got != want {
+			t.Errorf("Redial output = %s, want %s", got, want)
+		}
+	})
+
+	t.Run("protocol_version", func(t *testing.T) {
+		if ProtocolVersion != 1 {
+			t.Fatalf("ProtocolVersion = %d, want 1", ProtocolVersion)
+		}
+	})
+}
+
 // TestCardCallsDescriptor pins the card-call contract of the local interface:
 // the four messages and their field numbers, kinds and repeated fields, the
 // ExportCard and AddPeer unary methods, and that ProtocolVersion stays 1.

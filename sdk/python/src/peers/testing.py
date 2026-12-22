@@ -53,6 +53,7 @@ UNARY_METHODS = (
     "ListTopics",
     "ListBrokers",
     "Connect",
+    "Redial",
     "Disconnect",
     "CreatePairingKey",
     "ExportCard",
@@ -751,6 +752,9 @@ class Handlers:
         Callable[[local_pb2.ConnectRequest], Awaitable[local_pb2.ConnectResponse]]
         | None
     ) = None
+    redial: (
+        Callable[[local_pb2.RedialRequest], Awaitable[local_pb2.RedialResponse]] | None
+    ) = None
     disconnect: (
         Callable[[local_pb2.DisconnectRequest], Awaitable[local_pb2.DisconnectResponse]]
         | None
@@ -1207,6 +1211,7 @@ _METHOD_TYPES: dict[str, tuple[Any, Any]] = {
     "ListTopics": (local_pb2.ListTopicsRequest, local_pb2.ListTopicsResponse),
     "ListBrokers": (local_pb2.ListBrokersRequest, local_pb2.ListBrokersResponse),
     "Connect": (local_pb2.ConnectRequest, local_pb2.ConnectResponse),
+    "Redial": (local_pb2.RedialRequest, local_pb2.RedialResponse),
     "Disconnect": (local_pb2.DisconnectRequest, local_pb2.DisconnectResponse),
     "CreatePairingKey": (
         local_pb2.CreatePairingKeyRequest,
@@ -1392,6 +1397,7 @@ _HANDLER_ATTR = {
     "ListTopics": "list_topics",
     "ListBrokers": "list_brokers",
     "Connect": "connect",
+    "Redial": "redial",
     "Disconnect": "disconnect",
     "CreatePairingKey": "create_pairing_key",
     "ExportCard": "export_card",

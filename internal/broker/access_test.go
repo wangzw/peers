@@ -142,6 +142,7 @@ func TestAccessRulesMatchDesign(t *testing.T) {
 		localpb.Local_CreatePairingKey_FullMethodName:   {need: AccessWrite},
 		localpb.Local_AddPeer_FullMethodName:            {need: AccessWrite},
 		localpb.Local_Connect_FullMethodName:            {need: AccessWrite},
+		localpb.Local_Redial_FullMethodName:             {need: AccessWrite},
 		localpb.Local_Disconnect_FullMethodName:         {need: AccessWrite},
 		localpb.Local_Transfer_FullMethodName:           {need: AccessNone},
 		localpb.Local_GetFilePolicy_FullMethodName:      {need: AccessNone},
@@ -226,6 +227,7 @@ func TestWriteDeniedDoesNotReachHandler(t *testing.T) {
 		localpb.Local_SetConfig_FullMethodName,
 		localpb.Local_CreatePairingKey_FullMethodName,
 		localpb.Local_Connect_FullMethodName,
+		localpb.Local_Redial_FullMethodName,
 		localpb.Local_Disconnect_FullMethodName,
 		localpb.Local_AddPeer_FullMethodName,
 	}
@@ -272,6 +274,29 @@ func TestWriteDeniedDoesNotReachHandler(t *testing.T) {
 		if call.path != accessTestConfigPath {
 			t.Errorf("%s: checker saw path %q, want %q", method, call.path, accessTestConfigPath)
 		}
+	}
+}
+
+// TestRedialAllowedWithWritePermission checks that a writer reaches the Redial
+// handler after the checker grants write access.
+func TestRedialAllowedWithWritePermission(t *testing.T) {
+	checker := &fakeAccessChecker{granted: true}
+	handled := 0
+	err := runAccessUnary(accessUnaryInterceptor(checker, accessPath),
+		accessCallerContext(1000, "alice"),
+		localpb.Local_Redial_FullMethodName,
+		func(context.Context, any) (any, error) {
+			handled++
+			return &localpb.RedialResponse{}, nil
+		})
+	if err != nil {
+		t.Fatalf("Redial was rejected with write permission: %v", err)
+	}
+	if handled != 1 {
+		t.Fatalf("Redial handler called %d times, want 1", handled)
+	}
+	if len(checker.calls) != 1 || checker.calls[0].need != AccessWrite {
+		t.Fatalf("checker calls = %+v, want one AccessWrite check", checker.calls)
 	}
 }
 

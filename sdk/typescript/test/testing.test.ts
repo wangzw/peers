@@ -308,6 +308,27 @@ describe("the fake Local server", () => {
     }
   });
 
+  it("answers from a redial handler and records the call", async () => {
+    const fake = await FakeBroker.start({
+      redial: (request) => ({
+        alias: "hostB",
+        fingerprint: new Uint8Array([0xde, 0xad]),
+        role: request.broker === "hostB" ? PeerRole.DIALER : PeerRole.ACCEPTOR,
+      }),
+    });
+    try {
+      const client = clientFor(fake.socketPath);
+      const response = await client.redial({ broker: "hostB" });
+      expect(response.alias).toBe("hostB");
+      expect(Array.from(response.fingerprint)).toEqual([0xde, 0xad]);
+      expect(response.role).toBe(PeerRole.DIALER);
+      expect(fake.calls.map((call) => call.method)).toEqual(["Redial"]);
+      expect(fake.calls[0]?.request).toMatchObject({ broker: "hostB" });
+    } finally {
+      await fake.close();
+    }
+  });
+
   it("answers a method with no handler as unimplemented", async () => {
     const fake = await FakeBroker.start();
     try {
@@ -335,6 +356,7 @@ describe("the fake Local server", () => {
         ["LeaveTopic", () => client.leaveTopic({ agentId: "a", name: "t" })],
         ["ListBrokers", () => client.listBrokers({})],
         ["Connect", () => client.connect({ address: "peer.example" })],
+        ["Redial", () => client.redial({ broker: "hostB" })],
         ["Disconnect", () => client.disconnect({ broker: "hostB", agentId: "a" })],
         ["CreatePairingKey", () => client.createPairingKey({ agentId: "a" })],
         ["ExportCard", () => client.exportCard({})],

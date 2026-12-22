@@ -265,6 +265,40 @@ async def test_card_call_handlers_answer_and_are_recorded(
         assert isinstance(fake.calls[1].request, local_pb2.AddPeerRequest)
 
 
+async def test_redial_answers_unimplemented_when_unset(
+    channel_factory: Callable[[str], grpclib.client.Channel],
+) -> None:
+    async with FakeBroker() as fake:
+        stub = local_grpc.LocalStub(channel_factory(fake.socket_path))
+        with pytest.raises(GRPCError) as raised:
+            await stub.Redial(local_pb2.RedialRequest(broker="hostB"))
+        assert raised.value.status is Status.UNIMPLEMENTED
+        assert raised.value.message == "peerstest: Redial not implemented"
+        assert [call.method for call in fake.calls] == ["Redial"]
+
+
+async def test_redial_handler_answers_and_is_recorded(
+    channel_factory: Callable[[str], grpclib.client.Channel],
+) -> None:
+    async def redial(request: local_pb2.RedialRequest) -> local_pb2.RedialResponse:
+        assert isinstance(request, local_pb2.RedialRequest)
+        assert request.broker == "hostB"
+        return local_pb2.RedialResponse(
+            alias="hostB",
+            fingerprint=b"\xde\xad",
+            role=local_pb2.PEER_ROLE_DIALER,
+        )
+
+    async with FakeBroker(Handlers(redial=redial)) as fake:
+        stub = local_grpc.LocalStub(channel_factory(fake.socket_path))
+        response = await stub.Redial(local_pb2.RedialRequest(broker="hostB"), timeout=5)
+        assert response.alias == "hostB"
+        assert response.fingerprint == b"\xde\xad"
+        assert response.role == local_pb2.PEER_ROLE_DIALER
+        assert [call.method for call in fake.calls] == ["Redial"]
+        assert isinstance(fake.calls[0].request, local_pb2.RedialRequest)
+
+
 async def test_a_registration_stream_reads_and_writes_in_order(
     channel_factory: Callable[[str], grpclib.client.Channel],
 ) -> None:

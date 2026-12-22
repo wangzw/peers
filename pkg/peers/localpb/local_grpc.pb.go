@@ -29,6 +29,7 @@ const (
 	Local_ListTopics_FullMethodName         = "/internal.broker.localpb.Local/ListTopics"
 	Local_ListBrokers_FullMethodName        = "/internal.broker.localpb.Local/ListBrokers"
 	Local_Connect_FullMethodName            = "/internal.broker.localpb.Local/Connect"
+	Local_Redial_FullMethodName             = "/internal.broker.localpb.Local/Redial"
 	Local_Disconnect_FullMethodName         = "/internal.broker.localpb.Local/Disconnect"
 	Local_CreatePairingKey_FullMethodName   = "/internal.broker.localpb.Local/CreatePairingKey"
 	Local_ExportCard_FullMethodName         = "/internal.broker.localpb.Local/ExportCard"
@@ -59,6 +60,7 @@ type LocalClient interface {
 	ListTopics(ctx context.Context, in *ListTopicsRequest, opts ...grpc.CallOption) (*ListTopicsResponse, error)
 	ListBrokers(ctx context.Context, in *ListBrokersRequest, opts ...grpc.CallOption) (*ListBrokersResponse, error)
 	Connect(ctx context.Context, in *ConnectRequest, opts ...grpc.CallOption) (*ConnectResponse, error)
+	Redial(ctx context.Context, in *RedialRequest, opts ...grpc.CallOption) (*RedialResponse, error)
 	Disconnect(ctx context.Context, in *DisconnectRequest, opts ...grpc.CallOption) (*DisconnectResponse, error)
 	CreatePairingKey(ctx context.Context, in *CreatePairingKeyRequest, opts ...grpc.CallOption) (*CreatePairingKeyResponse, error)
 	ExportCard(ctx context.Context, in *ExportCardRequest, opts ...grpc.CallOption) (*ExportCardResponse, error)
@@ -189,6 +191,16 @@ func (c *localClient) Connect(ctx context.Context, in *ConnectRequest, opts ...g
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ConnectResponse)
 	err := c.cc.Invoke(ctx, Local_Connect_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *localClient) Redial(ctx context.Context, in *RedialRequest, opts ...grpc.CallOption) (*RedialResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RedialResponse)
+	err := c.cc.Invoke(ctx, Local_Redial_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -352,6 +364,7 @@ type LocalServer interface {
 	ListTopics(context.Context, *ListTopicsRequest) (*ListTopicsResponse, error)
 	ListBrokers(context.Context, *ListBrokersRequest) (*ListBrokersResponse, error)
 	Connect(context.Context, *ConnectRequest) (*ConnectResponse, error)
+	Redial(context.Context, *RedialRequest) (*RedialResponse, error)
 	Disconnect(context.Context, *DisconnectRequest) (*DisconnectResponse, error)
 	CreatePairingKey(context.Context, *CreatePairingKeyRequest) (*CreatePairingKeyResponse, error)
 	ExportCard(context.Context, *ExportCardRequest) (*ExportCardResponse, error)
@@ -411,6 +424,9 @@ func (UnimplementedLocalServer) ListBrokers(context.Context, *ListBrokersRequest
 }
 func (UnimplementedLocalServer) Connect(context.Context, *ConnectRequest) (*ConnectResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method Connect not implemented")
+}
+func (UnimplementedLocalServer) Redial(context.Context, *RedialRequest) (*RedialResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method Redial not implemented")
 }
 func (UnimplementedLocalServer) Disconnect(context.Context, *DisconnectRequest) (*DisconnectResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method Disconnect not implemented")
@@ -626,6 +642,24 @@ func _Local_Connect_Handler(srv interface{}, ctx context.Context, dec func(inter
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(LocalServer).Connect(ctx, req.(*ConnectRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Local_Redial_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RedialRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(LocalServer).Redial(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Local_Redial_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(LocalServer).Redial(ctx, req.(*RedialRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -884,6 +918,10 @@ var Local_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Connect",
 			Handler:    _Local_Connect_Handler,
+		},
+		{
+			MethodName: "Redial",
+			Handler:    _Local_Redial_Handler,
 		},
 		{
 			MethodName: "Disconnect",
