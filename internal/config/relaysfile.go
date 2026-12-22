@@ -69,11 +69,19 @@ func (c *core) loadRelaysFile() error {
 	return nil
 }
 
-// writeEmbeddedRelays writes entries to an embedded Broker's relays.yaml. A
-// write failure is a data availability error.
+// writeEmbeddedRelays writes entries to an embedded Broker's relays.yaml with
+// api_key_env and never a key. A write failure is a data availability error.
 func (c *core) writeEmbeddedRelays(entries []RelayEntry) error {
+	safe := make([]RelayEntry, len(entries))
+	copy(safe, entries)
+	for i := range safe {
+		if safe[i].APIKeyEnv == "" {
+			safe[i].APIKeyEnv = RelayKeyVariable(safe[i].Name)
+		}
+		safe[i].APIKey = ""
+	}
 	doc := emptyDocument()
-	doc.setRelays(entries)
+	doc.setRelays(safe)
 	data, err := doc.bytes()
 	if err != nil {
 		return err

@@ -129,10 +129,19 @@ type EmbeddedOptions struct {
 	// PersistDir is empty or an absolute path that broker has already created,
 	// checked and locked.
 	PersistDir string
-	// Relays are the session's --relay entries in option order, with their API
-	// keys. Address is as given on the command line; LoadEmbedded canonicalizes
-	// it. A non-empty Relays replaces the stored entries as a whole.
+	// Relays are the session's --relay entries in option order, each with
+	// APIKeyEnv set and APIKey empty. Address is as given on the command line;
+	// LoadEmbedded canonicalizes it and sets APIKeyEnv to
+	// RelayKeyVariable(name). A non-empty Relays replaces the stored entries as
+	// a whole.
 	Relays []RelayEntry
+	// LookupEnv resolves an api_key_env; nil fails any load with an entry to
+	// resolve. cmd/peers gives one that removes each variable it reads.
+	LookupEnv func(name string) (value string, ok bool)
+	// Offline loads for the --dir commands: no variable is resolved, no entry
+	// needs a key, and an entry of P/relays.yaml that stores api_key is
+	// accepted and its value never used.
+	Offline bool
 	// Logger receives every run-log line and, without PersistDir, every audit
 	// record of this instance; required.
 	Logger *slog.Logger

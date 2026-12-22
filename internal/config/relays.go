@@ -370,9 +370,9 @@ func normalizeRelayField(name, field string, v Value) (Value, error) {
 }
 
 // normalizeStartupRelayEntries checks the relay entries a session's --relay
-// options give an embedded Broker and returns them with canonical addresses in
-// option order. A failure names the offending --relay entry and never carries
-// the API key's value.
+// options give an embedded Broker and returns them with canonical addresses and
+// their api_key_env variable in option order. It checks no key; the caller
+// resolves each variable.
 func normalizeStartupRelayEntries(in []RelayEntry) ([]RelayEntry, error) {
 	entries := make([]RelayEntry, 0, len(in))
 	names := make(map[string]bool, len(in))
@@ -386,9 +386,8 @@ func normalizeStartupRelayEntries(in []RelayEntry) ([]RelayEntry, error) {
 			return nil, fmt.Errorf("%w: --relay %s: the name is given by more than one --relay option", ErrInvalidValue, entry.Name)
 		}
 		names[entry.Name] = true
-		if !ValidRelayAPIKey(entry.APIKey) {
-			return nil, fmt.Errorf("%w: --relay %s: the relay API key in %s %s", ErrInvalidValue, entry.Name, RelayKeyVariable(entry.Name), relayAPIKeyForm)
-		}
+		entry.APIKeyEnv = RelayKeyVariable(entry.Name)
+		entry.APIKey = ""
 		canonical, err := relayaddr.CanonicalInput(entry.Address)
 		if err != nil {
 			return nil, fmt.Errorf("%w: --relay %s: %v", ErrInvalidValue, entry.Name, err)

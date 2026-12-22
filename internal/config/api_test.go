@@ -915,10 +915,12 @@ func TestEmbeddedAuditCarriesNoRelayAPIKey(t *testing.T) {
 
 	p := t.TempDir()
 	apiKey := testRelayKey("home")
+	variable := RelayKeyVariable("home")
 	rec := &recordHandler{}
 	err := LoadEmbedded(EmbeddedOptions{
 		PersistDir: p,
-		Relays:     []RelayEntry{{Name: "home", Address: "relay.example.net", APIKey: apiKey, Register: true}},
+		Relays:     []RelayEntry{{Name: "home", Address: "relay.example.net", Register: true}},
+		LookupEnv:  embeddedLookupEnv(map[string]string{variable: apiKey}),
 		Logger:     slog.New(rec),
 	})
 	if err != nil {
