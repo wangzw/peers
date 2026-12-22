@@ -17,12 +17,13 @@ type mcpEmbeddedOptions struct {
 	Enabled bool
 	// PersistDir is --persist-dir, empty when the option was not given.
 	PersistDir string
-	// Relays are the --relay entries in option order, with the API keys read
-	// from their environment variables.
+	// Relays are the --relay entries in option order, each with APIKeyEnv set
+	// and APIKey empty.
 	Relays []config.RelayEntry
-	// Invalid is the startup failure a missing or empty relay API key variable
-	// causes, nil when every entry's key is present.
-	Invalid error
+	// LookupEnv resolves an api_key_env from the relay API key variables read
+	// and removed at start, or for any other name from the process environment,
+	// removing the variable it reads.
+	LookupEnv func(name string) (string, bool)
 }
 
 // mcpEnv is the process environment the embedded Broker options read and
@@ -67,9 +68,10 @@ func (v *relaySpecValue) Set(s string) error {
 // parseMCPEmbedded validates the embedded Broker options and builds the
 // configuration. A usage error names the option and, for --relay, its position
 // and the field at fault, and never quotes a value. With enabled set, it reads
-// every relay API key variable and removes every PEERS_RELAY_API_KEY_*
-// variable from env; a missing or empty key becomes Invalid rather than a
-// usage error.
+// every relay API key variable and removes every PEERS_RELAY_API_KEY_* variable
+// from env; LookupEnv resolves the entries from the values it removed and, for
+// any other name, reads the process variable and removes it. A missing or empty
+// variable is a config startup failure, not a usage error.
 func parseMCPEmbedded(enabled bool, persistDir persistDirValue, specs []string, env mcpEnv) (*mcpEmbeddedOptions, error) {
 	if !enabled {
 		if persistDir.count > 0 {
@@ -94,12 +96,11 @@ func parseMCPEmbedded(enabled bool, persistDir persistDirValue, specs []string, 
 		}
 		relays = append(relays, entry)
 	}
-	relays, invalid := assignRelayKeys(relays, env)
 	return &mcpEmbeddedOptions{
 		Enabled:    true,
 		PersistDir: persistDir.value,
 		Relays:     relays,
-		Invalid:    invalid,
+		LookupEnv:  relayVariableLookup(env),
 	}, nil
 }
 
@@ -115,7 +116,7 @@ func parseRelaySpec(position int, spec string) (config.RelayEntry, error) {
 		return config.RelayEntry{}, fmt.Errorf("%sinvalid entry name", prefix)
 	}
 	address, fields, hasFields := strings.Cut(rest, ",")
-	entry := config.RelayEntry{Name: name, Address: address, Register: true}
+	entry := config.RelayEntry{Name: name, Address: address, APIKeyEnv: config.RelayKeyVariable(name), Register: true}
 	if hasFields {
 		for _, field := range strings.Split(fields, ",") {
 			fieldName, fieldValue, hasValue := strings.Cut(field, "=")
@@ -157,11 +158,12 @@ func parseRelayFieldBool(s string) (bool, bool) {
 	return false, false
 }
 
-// assignRelayKeys gives each entry the API key its PEERS_RELAY_API_KEY_<NAME>
-// variable holds, removes every PEERS_RELAY_API_KEY_* variable from env, and
-// returns the first missing or empty key as a startup failure. A variable that
-// names no entry is removed and otherwise ignored.
-func assignRelayKeys(entries []config.RelayEntry, env mcpEnv) ([]config.RelayEntry, error) {
+// relayVariableLookup removes every PEERS_RELAY_API_KEY_* variable from env and
+// returns the LookupEnv the embedded Broker's configuration reads: a name among
+// the removed relay API key variables answers from the value it had, including
+// an empty value, and any other name is read from the process variable and
+// removed. A variable that names no entry is removed and otherwise ignored.
+func relayVariableLookup(env mcpEnv) func(string) (string, bool) {
 	const prefix = "PEERS_RELAY_API_KEY_"
 	values := make(map[string]string)
 	var names []string
@@ -173,22 +175,21 @@ func assignRelayKeys(entries []config.RelayEntry, env mcpEnv) ([]config.RelayEnt
 		values[name] = value
 		names = append(names, name)
 	}
-	out := make([]config.RelayEntry, len(entries))
-	copy(out, entries)
-	var invalid error
-	for i := range out {
-		variable := config.RelayKeyVariable(out[i].Name)
-		value, ok := values[variable]
-		if !ok || value == "" {
-			if invalid == nil {
-				invalid = fmt.Errorf("the relay API key variable %s of --relay %s is unset or empty", variable, out[i].Name)
-			}
-			continue
-		}
-		out[i].APIKey = value
-	}
 	for _, name := range names {
 		_ = env.unset(name)
 	}
-	return out, invalid
+	return func(name string) (string, bool) {
+		if value, ok := values[name]; ok {
+			return value, true
+		}
+		for _, kv := range env.environ() {
+			k, value, ok := strings.Cut(kv, "=")
+			if ok && k == name {
+				values[name] = value
+				_ = env.unset(name)
+				return value, true
+			}
+		}
+		return "", false
+	}
 }

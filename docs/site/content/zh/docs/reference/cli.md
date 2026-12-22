@@ -617,9 +617,9 @@ peers mcp --agent-type <claude-code|codex|opencode> [--embedded-broker [--persis
 - `--persist-dir` 指定嵌入式 Broker 的持久化目录，必须是绝对路径。不给出时，嵌入式 Broker 把所有记录都留在内存里。运行嵌入式 Broker 的会话从不发送持久化目录下的文件，无论 `files.never_send` 怎么写。
 - `--relay` 为嵌入式 Broker 添加一个中继条目，写作 `<name>=<address>`，后面可选跟 `[,register=<true|false>]` 与 `[,trust_self_signed=<true|false>]`。这个选项可以重复给出；选项顺序就是条目顺序，`register` 默认为 true，`trust_self_signed` 默认为 false。
 
-嵌入式 Broker 从中继 API 密钥环境变量 `PEERS_RELAY_API_KEY_<NAME>` 读取条目的密钥，其中 `<NAME>` 是条目名的大写形式，`-` 换成 `_`：条目 `ci-relay` 读取 `PEERS_RELAY_API_KEY_CI_RELAY`。这些变量在启动时读取一次，随后从进程环境里删除，子进程不会继承它们；密钥也绝不出现在命令行上，因为主机上每个账户都能在进程列表里看到命令行。不带 `--embedded-broker` 时，不读取也不删除任何这类变量。
+嵌入式 Broker 只从自身进程的环境变量读取条目的中继 API 密钥：`--relay` 选项给出的条目读取 `PEERS_RELAY_API_KEY_<NAME>`，其中 `<NAME>` 是条目名的大写形式，`-` 换成 `_`（条目 `ci-relay` 读取 `PEERS_RELAY_API_KEY_CI_RELAY`）；持久化目录里保存的条目读取其 `api_key_env` 命名的变量，由 `--relay` 选项保存的条目这个名字相同。给出持久化目录时，条目以该 `api_key_env` 保存在那里，永不保存密钥，而且只在条目发生变化时才写文件。这些变量在启动时读取一次，随后从进程环境里删除，子进程不会继承它们；密钥也绝不出现在命令行上，因为主机上每个账户都能在进程列表里看到命令行。不带 `--embedded-broker` 时，不读取也不删除任何这类变量。
 
-不带 `--embedded-broker` 或带 `--embedded-broker=false` 却给出 `--persist-dir` 或 `--relay`，`--persist-dir` 是相对路径或重复给出，`--relay` 规格格式不对，都属于用法错误。嵌入式 Broker 启动失败则不然，这类失败会出现在每次工具调用里，会话的模型与用户都能读到，包括中继 API 密钥变量未设置或为空、密钥不符合中继 API 密钥格式、条目名重复、地址无法规范化，以及设为 register 的条目超过四个。
+不带 `--embedded-broker` 或带 `--embedded-broker=false` 却给出 `--persist-dir` 或 `--relay`，`--persist-dir` 是相对路径或重复给出，`--relay` 规格格式不对，都属于用法错误。嵌入式 Broker 启动失败则不然，这类失败会出现在每次工具调用里，会话的模型与用户都能读到，包括条目命名的变量未设置、为空或取值不符合格式（无论条目来自 `--relay` 选项还是已保存）、密钥不符合中继 API 密钥格式、条目名重复、地址无法规范化、设为 register 的条目超过四个，以及持久化目录的 `relays.yaml` 保存了中继 API 密钥。
 
 用法错误以退出码 2 结束；运行服务失败以退出码 1 结束。
 

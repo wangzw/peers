@@ -37,8 +37,12 @@ var errEmbeddedStartupEnded = errors.New("the embedded Broker's startup ended be
 type EmbeddedOptions struct {
 	// PersistDir is an absolute path; empty keeps every record in memory.
 	PersistDir string
-	// Relays are the --relay entries and their API keys; addresses as typed.
+	// Relays are the --relay entries, each with APIKeyEnv set and APIKey empty;
+	// addresses as typed.
 	Relays []config.RelayEntry
+	// LookupEnv resolves an api_key_env; cmd/peers gives one that removes each
+	// variable it reads.
+	LookupEnv func(name string) (string, bool)
 	// Version is the version this process reports.
 	Version string
 	// LogOutput receives the run log; nil means standard error. The run-log
@@ -50,9 +54,6 @@ type EmbeddedOptions struct {
 	// LinkProtocolVersion is the link protocol version; 0 means
 	// linkpb.ProtocolVersion.
 	LinkProtocolVersion uint32
-	// Invalid is a failure cmd/peers found; the startup fails with it before
-	// touching the persistence directory.
-	Invalid error
 }
 
 // embeddedSeams are the unexported injection points StartEmbedded's unit tests
@@ -163,10 +164,6 @@ func (e *Embedded) run(ctx, lifeCtx context.Context, o EmbeddedOptions, seams em
 // and starts the Broker, and returns nil once it serves its in-process listener;
 // every failure has already unwound what it acquired.
 func (e *Embedded) startup(ctx, lifeCtx context.Context, o EmbeddedOptions, seams embeddedSeams, logger *slog.Logger, level *slog.LevelVar) error {
-	if o.Invalid != nil {
-		return o.Invalid
-	}
-
 	cfg := e.cfg
 	var lock *persistDirLock
 	if o.PersistDir != "" {
@@ -195,6 +192,7 @@ func (e *Embedded) startup(ctx, lifeCtx context.Context, o EmbeddedOptions, seam
 	if err := cfg.LoadEmbedded(config.EmbeddedOptions{
 		PersistDir: o.PersistDir,
 		Relays:     o.Relays,
+		LookupEnv:  o.LookupEnv,
 		Logger:     logger,
 	}); err != nil {
 		releaseLock()

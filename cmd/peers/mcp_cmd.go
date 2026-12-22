@@ -90,10 +90,10 @@ func (a *app) mcpCmd(ctx context.Context, args []string) int {
 		embedded = a.deps.startEmbedded(ctx, broker.EmbeddedOptions{
 			PersistDir:           embeddedOpts.PersistDir,
 			Relays:               embeddedOpts.Relays,
+			LookupEnv:            embeddedOpts.LookupEnv,
 			Version:              a.version,
 			LocalProtocolVersion: local,
 			LinkProtocolVersion:  link,
-			Invalid:              embeddedOpts.Invalid,
 		})
 		// The Broker outlives every tool call but not the server: Stop runs
 		// after Run returns, whether or not it returned an error.

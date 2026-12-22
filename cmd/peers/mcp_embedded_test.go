@@ -153,7 +153,7 @@ func TestParseMCPEmbeddedUsageErrors(t *testing.T) {
 }
 
 // TestParseMCPEmbeddedEntries checks the entries and their defaults in option
-// order, with the address as typed and each key read from its variable.
+// order, with the address as typed and each entry naming its API key variable.
 func TestParseMCPEmbeddedEntries(t *testing.T) {
 	env := newFakeMCPEnv(map[string]string{
 		"PEERS_RELAY_API_KEY_CI_RELAY": "prk_ci",
@@ -172,12 +172,9 @@ func TestParseMCPEmbeddedEntries(t *testing.T) {
 	if opts.PersistDir != "/persist" {
 		t.Errorf("PersistDir = %q, want /persist", opts.PersistDir)
 	}
-	if opts.Invalid != nil {
-		t.Errorf("Invalid = %v, want nil", opts.Invalid)
-	}
 	want := []config.RelayEntry{
-		{Name: "ci-relay", Address: "relay.example.com:7443", APIKey: "prk_ci", Register: true},
-		{Name: "b", Address: "10.0.0.1", APIKey: "prk_b", Register: false, TrustSelfSigned: true},
+		{Name: "ci-relay", Address: "relay.example.com:7443", APIKeyEnv: "PEERS_RELAY_API_KEY_CI_RELAY", Register: true},
+		{Name: "b", Address: "10.0.0.1", APIKeyEnv: "PEERS_RELAY_API_KEY_B", Register: false, TrustSelfSigned: true},
 	}
 	if len(opts.Relays) != len(want) {
 		t.Fatalf("len(Relays) = %d, want %d (%+v)", len(opts.Relays), len(want), opts.Relays)
@@ -187,17 +184,23 @@ func TestParseMCPEmbeddedEntries(t *testing.T) {
 			t.Errorf("Relays[%d] = %+v, want %+v", i, opts.Relays[i], want[i])
 		}
 	}
+	if got, ok := opts.LookupEnv("PEERS_RELAY_API_KEY_CI_RELAY"); !ok || got != "prk_ci" {
+		t.Errorf("LookupEnv(CI_RELAY) = %q, %v; want prk_ci, true", got, ok)
+	}
 }
 
-// TestParseMCPEmbeddedMissingKey checks that an unset or empty key variable
-// becomes Invalid and names the variable and the option.
-func TestParseMCPEmbeddedMissingKey(t *testing.T) {
+// TestParseMCPEmbeddedLookupEnv checks that an unset or empty key variable is
+// returned to config as it is, not as a parse error, and that a variable of a
+// stored entry is read from the process environment and removed.
+func TestParseMCPEmbeddedLookupEnv(t *testing.T) {
 	for _, tt := range []struct {
-		name string
-		vars map[string]string
+		name   string
+		vars   map[string]string
+		want   string
+		wantOK bool
 	}{
-		{"unset", nil},
-		{"empty", map[string]string{"PEERS_RELAY_API_KEY_CI_RELAY": ""}},
+		{"unset", nil, "", false},
+		{"empty", map[string]string{"PEERS_RELAY_API_KEY_CI_RELAY": ""}, "", true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			env := newFakeMCPEnv(tt.vars)
@@ -205,34 +208,58 @@ func TestParseMCPEmbeddedMissingKey(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parseMCPEmbedded: %v", err)
 			}
-			if opts.Invalid == nil {
-				t.Fatal("Invalid = nil, want a startup failure")
-			}
-			for _, want := range []string{"PEERS_RELAY_API_KEY_CI_RELAY", "--relay ci-relay"} {
-				if !strings.Contains(opts.Invalid.Error(), want) {
-					t.Errorf("Invalid %q does not contain %q", opts.Invalid.Error(), want)
-				}
+			got, ok := opts.LookupEnv("PEERS_RELAY_API_KEY_CI_RELAY")
+			if got != tt.want || ok != tt.wantOK {
+				t.Errorf("LookupEnv = %q, %v; want %q, %v", got, ok, tt.want, tt.wantOK)
 			}
 		})
+	}
+
+	env := newFakeMCPEnv(map[string]string{"CI_RELAY_KEY": "prk_stored", "PEERS_OTHER": "keep"})
+	opts, err := parseMCPEmbedded(true, persistDirValue{}, nil, env.mcpEnv())
+	if err != nil {
+		t.Fatalf("parseMCPEmbedded: %v", err)
+	}
+	if got, ok := opts.LookupEnv("CI_RELAY_KEY"); !ok || got != "prk_stored" {
+		t.Errorf("LookupEnv(CI_RELAY_KEY) = %q, %v; want prk_stored, true", got, ok)
+	}
+	if _, ok := env.vars["CI_RELAY_KEY"]; ok {
+		t.Error("CI_RELAY_KEY was not removed after LookupEnv read it")
+	}
+	// A second entry naming the same variable gets the value read once.
+	if got, ok := opts.LookupEnv("CI_RELAY_KEY"); !ok || got != "prk_stored" {
+		t.Errorf("second LookupEnv(CI_RELAY_KEY) = %q, %v; want prk_stored, true", got, ok)
+	}
+	if got := env.vars["PEERS_OTHER"]; got != "keep" {
+		t.Errorf("PEERS_OTHER = %q, want it untouched", got)
 	}
 }
 
 // TestParseMCPEmbeddedRemovesVariables checks that every
 // PEERS_RELAY_API_KEY_* variable is removed, including one that names no entry,
-// and that other variables stay.
+// that a stored entry's variable is removed when LookupEnv reads it, and that
+// other variables stay.
 func TestParseMCPEmbeddedRemovesVariables(t *testing.T) {
 	env := newFakeMCPEnv(map[string]string{
 		"PEERS_RELAY_API_KEY_CI_RELAY": "prk_ci",
 		"PEERS_RELAY_API_KEY_UNUSED":   "prk_unused",
+		"CI_RELAY_KEY":                 "prk_stored",
 		"PEERS_OTHER":                  "keep",
 	})
-	if _, err := parseMCPEmbedded(true, persistDirValue{}, []string{"ci-relay=h"}, env.mcpEnv()); err != nil {
+	opts, err := parseMCPEmbedded(true, persistDirValue{}, []string{"ci-relay=h"}, env.mcpEnv())
+	if err != nil {
 		t.Fatalf("parseMCPEmbedded: %v", err)
 	}
 	for _, name := range []string{"PEERS_RELAY_API_KEY_CI_RELAY", "PEERS_RELAY_API_KEY_UNUSED"} {
 		if _, ok := env.vars[name]; ok {
 			t.Errorf("%s was not removed", name)
 		}
+	}
+	if got, ok := opts.LookupEnv("CI_RELAY_KEY"); !ok || got != "prk_stored" {
+		t.Errorf("LookupEnv(CI_RELAY_KEY) = %q, %v; want prk_stored, true", got, ok)
+	}
+	if _, ok := env.vars["CI_RELAY_KEY"]; ok {
+		t.Error("CI_RELAY_KEY was not removed")
 	}
 	if got := env.vars["PEERS_OTHER"]; got != "keep" {
 		t.Errorf("PEERS_OTHER = %q, want it untouched", got)
@@ -247,8 +274,8 @@ func TestParseMCPEmbeddedRemovesVariablesOnMissingKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parseMCPEmbedded: %v", err)
 	}
-	if opts.Invalid == nil {
-		t.Fatal("Invalid = nil, want a startup failure")
+	if got, ok := opts.LookupEnv("PEERS_RELAY_API_KEY_CI_RELAY"); got != "" || ok {
+		t.Errorf("LookupEnv(missing) = %q, %v; want the unset answer", got, ok)
 	}
 	if _, ok := env.vars["PEERS_RELAY_API_KEY_UNUSED"]; ok {
 		t.Error("PEERS_RELAY_API_KEY_UNUSED was not removed")
@@ -263,7 +290,7 @@ func TestParseMCPEmbeddedWithoutFlag(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parseMCPEmbedded: %v", err)
 	}
-	if opts.Enabled || opts.PersistDir != "" || len(opts.Relays) != 0 || opts.Invalid != nil {
+	if opts.Enabled || opts.PersistDir != "" || len(opts.Relays) != 0 || opts.LookupEnv != nil {
 		t.Errorf("opts = %+v, want the zero options", opts)
 	}
 	if len(env.removed) != 0 {

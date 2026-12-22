@@ -209,22 +209,70 @@ func TestEmbeddedDialLocalReturnsTheSameStartupError(t *testing.T) {
 	}
 }
 
-// TestEmbeddedInvalidFailsBeforePersistDir checks that Invalid fails the startup
-// before the persistence directory is touched.
-func TestEmbeddedInvalidFailsBeforePersistDir(t *testing.T) {
+// TestEmbeddedPassesLookupEnvToConfig checks that StartEmbedded gives
+// config.LoadEmbedded the LookupEnv and relay entries it was given.
+func TestEmbeddedPassesLookupEnvToConfig(t *testing.T) {
 	cfg := newFakeConfig(t.TempDir())
-	invalid := errors.New("PEERS_RELAY_API_KEY_CI is not set")
-	persist := filepath.Join(t.TempDir(), "persist")
-	e := startEmbeddedForTest(t, cfg, EmbeddedOptions{PersistDir: persist, Invalid: invalid})
+	cfg.loadErr = errors.New("config failure")
+	lookup := func(name string) (string, bool) {
+		if name == "PEERS_RELAY_API_KEY_CI" {
+			return "prk_ci", true
+		}
+		return "", false
+	}
+	relays := []config.RelayEntry{{Name: "ci", Address: "relay.example.net:443", APIKeyEnv: "PEERS_RELAY_API_KEY_CI", Register: true}}
+	e := startEmbeddedForTest(t, cfg, EmbeddedOptions{Relays: relays, LookupEnv: lookup})
+	if _, err := e.DialLocal(context.Background()); err == nil {
+		t.Fatal("DialLocal succeeded after a LoadEmbedded failure")
+	}
+	calls := cfg.embeddedLoadCalls()
+	if len(calls) != 1 {
+		t.Fatalf("LoadEmbedded called %d times, want 1", len(calls))
+	}
+	if got, ok := calls[0].LookupEnv("PEERS_RELAY_API_KEY_CI"); !ok || got != "prk_ci" {
+		t.Errorf("LookupEnv passed to LoadEmbedded = %q, %v; want prk_ci, true", got, ok)
+	}
+	if !relaysEqualForTest(calls[0].Relays, relays) {
+		t.Errorf("Relays passed to LoadEmbedded = %+v, want %+v", calls[0].Relays, relays)
+	}
+}
 
-	if _, err := e.DialLocal(context.Background()); err != invalid {
-		t.Fatalf("DialLocal = %v, want Invalid unchanged", err)
+// relaysEqualForTest compares relay entries in order.
+func relaysEqualForTest(a, b []config.RelayEntry) bool {
+	if len(a) != len(b) {
+		return false
 	}
-	if _, err := os.Stat(persist); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("the persistence directory was touched: stat error = %v", err)
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
 	}
-	if len(cfg.embeddedLoadCalls()) != 0 {
-		t.Error("LoadEmbedded ran for an invalid startup")
+	return true
+}
+
+// TestEmbeddedUnsetVariableGetsConfigText checks that an embedded Broker in
+// memory with a relay entry whose variable is unset fails with the config
+// package's error naming the entry and the variable.
+func TestEmbeddedUnsetVariableGetsConfigText(t *testing.T) {
+	config.Close()
+	t.Cleanup(config.Close)
+	variable := config.RelayKeyVariable("home")
+	e := startEmbedded(context.Background(), EmbeddedOptions{
+		Relays:    []config.RelayEntry{{Name: "home", Address: "relay.example.net", Register: true}},
+		LookupEnv: func(string) (string, bool) { return "", false },
+	}, embeddedSeams{Config: PackageConfig()})
+	t.Cleanup(e.Stop)
+	_, err := e.DialLocal(context.Background())
+	if err == nil {
+		t.Fatal("DialLocal succeeded, want the config startup failure")
+	}
+	if !errors.Is(err, config.ErrRelayKeyVariable) || !errors.Is(err, config.ErrInvalidValue) {
+		t.Fatalf("DialLocal error = %v, want config's ErrRelayKeyVariable and ErrInvalidValue", err)
+	}
+	for _, want := range []string{"relays.home", variable} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not name %q", err.Error(), want)
+		}
 	}
 }
 
