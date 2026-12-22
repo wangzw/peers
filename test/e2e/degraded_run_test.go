@@ -28,7 +28,7 @@ func TestDegradedRun(t *testing.T) {
 	brokerBin := progname.Path("/usr/local/bin/peers", progname.Broker)
 
 	identity := filepath.Join(host.AccountHome(), ".peers", "identity.key")
-	audit := filepath.Join(host.AccountHome(), ".peers", "audit.log")
+	audit := filepath.Join(host.AccountHome(), ".peers", "state", "audit.log")
 
 	drConfig := func(listen string) string {
 		return harness.ConfigYAML("broker:\n  listen: \"" + listen + "\"")
@@ -187,6 +187,9 @@ func TestDegradedRun(t *testing.T) {
 
 	t.Run("REQ-broker-config-059 diagnostics from the audit log", func(t *testing.T) {
 		t.Cleanup(func() { host.ReleaseBroker(t) })
+		if res := host.Exec(t, []string{"mkdir", "-m", "700", "-p", filepath.Dir(audit)}, nil); res.ExitCode != 0 {
+			t.Fatalf("creating the state directory: %s", res.Stderr)
+		}
 		if res := host.Exec(t, []string{"rm", "-f", audit}, nil); res.ExitCode != 0 {
 			t.Fatalf("removing the audit log: %s", res.Stderr)
 		}

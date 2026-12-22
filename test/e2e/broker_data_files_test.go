@@ -144,6 +144,7 @@ func TestBrokerKeepsThreeNewestNameOwnerSetAsides(t *testing.T) {
 	c := harness.Up(t, harness.TopoSingle)
 	host := c.Node("hostA")
 	dir := bdBrokerDataDir(host)
+	stateDir := filepath.Join(dir, "state")
 
 	older := []string{
 		"name-owners.json.corrupt-20200101T000000.000000000Z",
@@ -151,11 +152,11 @@ func TestBrokerKeepsThreeNewestNameOwnerSetAsides(t *testing.T) {
 		"name-owners.json.corrupt-20200103T000000.000000000Z",
 		"name-owners.json.corrupt-20200104T000000.000000000Z",
 	}
-	bdWriteFiles(t, host, dir, older, "x")
-	bdWriteFiles(t, host, dir, []string{"name-owners.json"}, "not json")
+	bdWriteFiles(t, host, stateDir, older, "x")
+	bdWriteFiles(t, host, stateDir, []string{"name-owners.json"}, "not json")
 	// A matching directory whose name is newer than every planted file must be
 	// neither counted among the three set-asides nor removed.
-	dirAsSetAside := filepath.Join(dir, "name-owners.json.corrupt-20250101T000000.000000000Z")
+	dirAsSetAside := filepath.Join(stateDir, "name-owners.json.corrupt-20250101T000000.000000000Z")
 	bdMakeDir(t, host, dirAsSetAside)
 
 	start := host.StartBroker(t, harness.BrokerSpec{})
@@ -168,12 +169,12 @@ func TestBrokerKeepsThreeNewestNameOwnerSetAsides(t *testing.T) {
 	harness.EventuallyPoll(t, brokerDataFilesWait, "the corrupt table is set aside and pruned", func(time.Time) (bool, string) {
 		// name-owners.json is the flush's last write: a valid file means the
 		// rename and the prune before it are done, so one listing is stable.
-		data, ok := bdReadMaybe(t, host, filepath.Join(dir, "name-owners.json"))
+		data, ok := bdReadMaybe(t, host, filepath.Join(stateDir, "name-owners.json"))
 		if !ok || !json.Valid(data) {
 			return false, "name-owners.json is not valid JSON yet"
 		}
 		var setAsides []string
-		for _, name := range bdListRegularNames(t, host, dir) {
+		for _, name := range bdListRegularNames(t, host, stateDir) {
 			if strings.HasPrefix(name, "name-owners.json.corrupt-") {
 				setAsides = append(setAsides, name)
 			}
@@ -217,6 +218,7 @@ func TestBrokerSweepsStaleTemporariesAtStart(t *testing.T) {
 	host := c.Node("hostA")
 	peer := c.Node("hostB")
 	dir := bdBrokerDataDir(host)
+	stateDir := filepath.Join(dir, "state")
 
 	first := host.StartBroker(t, harness.BrokerSpec{})
 	if !first.Running {
@@ -247,38 +249,55 @@ func TestBrokerSweepsStaleTemporariesAtStart(t *testing.T) {
 		t.Fatalf("the Broker exited %d on SIGTERM, want 0", code)
 	}
 
-	stale := []string{
-		"directory.json.tmp-0123456789abcdef",
+	dataStale := []string{
 		".peers.json.tmp-0123456789abcdef",
 		".identity.key-123456",
 		".identity.crt-123456",
+	}
+	stateStale := []string{
+		"directory.json.tmp-0123456789abcdef",
 		".name-owners.json.tmp-123456",
 	}
-	kept := []string{
-		"directory.json.tmp-0123456789abcdeZ",
-		"directory.json.tmp-0123",
+	dataKept := []string{
 		".peers-config-123456",
 		".peers-install-123456",
 		".session-abc.json",
+	}
+	stateKept := []string{
+		"directory.json.tmp-0123456789abcdeZ",
+		"directory.json.tmp-0123",
 		".name-owners.json.tmp-",
 	}
-	bdWriteFiles(t, host, dir, stale, "x")
-	bdWriteFiles(t, host, dir, kept, "x")
+	bdWriteFiles(t, host, dir, dataStale, "x")
+	bdWriteFiles(t, host, dir, dataKept, "x")
+	bdWriteFiles(t, host, stateDir, stateStale, "x")
+	bdWriteFiles(t, host, stateDir, stateKept, "x")
 
 	second := host.StartBroker(t, harness.BrokerSpec{})
 	if !second.Running {
 		t.Fatalf("the Broker did not restart: exit code %d: %s", second.ExitCode, strings.TrimSpace(second.StderrLast))
 	}
 
-	names := bdListNames(t, host, dir)
-	for _, name := range stale {
-		if bdHasName(names, name) {
+	dataNames := bdListNames(t, host, dir)
+	for _, name := range dataStale {
+		if bdHasName(dataNames, name) {
 			t.Errorf("the start sweep left the stale temporary %s", name)
 		}
 	}
-	for _, name := range kept {
-		if !bdHasName(names, name) {
+	for _, name := range dataKept {
+		if !bdHasName(dataNames, name) {
 			t.Errorf("the start sweep removed the near-miss %s", name)
+		}
+	}
+	stateNames := bdListNames(t, host, stateDir)
+	for _, name := range stateStale {
+		if bdHasName(stateNames, name) {
+			t.Errorf("the start sweep left the stale temporary %s in the state directory", name)
+		}
+	}
+	for _, name := range stateKept {
+		if !bdHasName(stateNames, name) {
+			t.Errorf("the start sweep removed the near-miss %s from the state directory", name)
 		}
 	}
 	if after := host.ReadFile(t, filepath.Join(dir, "identity.crt")); !bytes.Equal(after, identityBefore) {

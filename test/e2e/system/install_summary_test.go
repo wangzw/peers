@@ -99,7 +99,7 @@ func TestREQBrokerConfig050_UserServiceInstallPrintsSummary(t *testing.T) {
 		"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/" + uid + "/bus",
 	}
 	configPath := "/home/peer/.peers/config.yaml"
-	auditPath := "/home/peer/.peers/audit.log"
+	auditPath := "/home/peer/.peers/state/audit.log"
 	socket := "/tmp/peers-" + uid + "/broker.sock"
 
 	waitUserManager(t, peerUID)

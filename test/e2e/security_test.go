@@ -345,7 +345,7 @@ func TestPrivateTopicNamesStayHome(t *testing.T) {
 		}
 		secAssertAbsent(t, "hostB status output", status.Stdout+status.Stderr, secretTopic, workerName)
 		secAssertAbsent(t, "hostB Broker log", string(brokerLog), secretTopic, workerName)
-		secAssertAbsent(t, "hostB audit log", string(secReadIfExists(t, bNode, "/home/peer/.peers/audit.log")), secretTopic, workerName)
+		secAssertAbsent(t, "hostB audit log", string(secReadIfExists(t, bNode, "/home/peer/.peers/state/audit.log")), secretTopic, workerName)
 	})
 
 	t.Run("REQ-topics-014 member list", func(t *testing.T) {
@@ -441,7 +441,7 @@ func TestEchoedTopicDigestsRevealNothing(t *testing.T) {
 		}
 
 		secAssertAbsent(t, "hostA Broker log", string(a.BrokerLog(t)[logStart:]), secretTopic, forgedName)
-		audit := secReadIfExists(t, a.Node, filepath.Join(a.AccountHome(), ".peers", "audit.log"))
+		audit := secReadIfExists(t, a.Node, filepath.Join(a.AccountHome(), ".peers", "state", "audit.log"))
 		secAssertAbsent(t, "hostA audit log", string(audit), secretTopic, forgedName)
 	})
 }

@@ -563,7 +563,7 @@ func ctcGetConfigTool(t *testing.T, s *harness.Session, key string) string {
 }
 
 func ctcAuditLogPath(n *harness.Node) string {
-	return filepath.Join(n.AccountHome(), ".peers", "audit.log")
+	return filepath.Join(n.AccountHome(), ".peers", "state", "audit.log")
 }
 
 func ctcWaitAuditFileContains(t *testing.T, n *harness.Node, needle string) {
