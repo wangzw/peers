@@ -190,14 +190,30 @@ func relayWaitText(f RelayFailure, now time.Time) string {
 	return "dials through this relay wait until " + until + tail
 }
 
+// unpairedNotAPeerDetail is the detail of a peer that was unpaired on the other
+// side.
+const unpairedNotAPeerDetail = "the peer no longer recognizes this Broker as its peer (it was unpaired on that side); redialing has stopped; pair again to reconnect"
+
+// notHeldDetail returns the status detail and failure text of a peer added from
+// its card, on which this side is the dialer, that does not hold this Broker as
+// its peer. alias is the peer's alias as ListBrokers gives it.
+func notHeldDetail(alias string) string {
+	return alias + " does not hold this Broker as its peer: it has not added this Broker's card, or it removed it; redialing has stopped; after it adds this Broker's card with --role acceptor, add its card here again"
+}
+
 // peerStatusTexts returns the detail texts of a peer's link status, in the order
 // the detail lists them: the failure, the relay failure, then the refused
 // address list. wait, when not empty, directly follows the relay failure text.
-func peerStatusTexts(st PeerLinkStatus, refused bool, wait string) []string {
+// notHeld, when not empty, is the text of a peer added from its card rejected as
+// not a peer, in place of the unpaired text.
+func peerStatusTexts(st PeerLinkStatus, refused bool, wait, notHeld string) []string {
 	var detail string
 	switch st.Failure {
 	case FailureNotAPeer:
-		detail = "the peer no longer recognizes this Broker as its peer (it was unpaired on that side); redialing has stopped; pair again to reconnect"
+		detail = unpairedNotAPeerDetail
+		if notHeld != "" {
+			detail = notHeld
+		}
 	case FailureRoleMismatch:
 		detail = "both Brokers consider themselves the dialer for this pair; pair again to fix the roles"
 	case FailureVersionIncompatible:
@@ -225,7 +241,13 @@ func peerStatusTexts(st PeerLinkStatus, refused bool, wait string) []string {
 }
 
 func peerStatusDetail(st PeerLinkStatus, refused bool) string {
-	return strings.Join(peerStatusTexts(st, refused, ""), "; ")
+	return peerStatusDetailFor(st, refused, "")
+}
+
+// peerStatusDetailFor is peerStatusDetail with notHeld, the text of a peer added
+// from its card rejected as not a peer, or empty.
+func peerStatusDetailFor(st PeerLinkStatus, refused bool, notHeld string) string {
+	return strings.Join(peerStatusTexts(st, refused, "", notHeld), "; ")
 }
 
 // peerStatusDetailWithReachability composes the detail ListBrokers and the
@@ -235,8 +257,14 @@ func peerStatusDetail(st PeerLinkStatus, refused bool) string {
 // the filled text stands in the reason's place and is not repeated; the wait
 // text directly follows it, as it does the failure text.
 func peerStatusDetailWithReachability(st PeerLinkStatus, refused bool, rec Reachability, ok bool, now time.Time) string {
+	return peerStatusDetailWithReachabilityFor(st, refused, "", rec, ok, now)
+}
+
+// peerStatusDetailWithReachabilityFor is peerStatusDetailWithReachability with
+// notHeld, the not-held text of a peer added from its card, or empty.
+func peerStatusDetailWithReachabilityFor(st PeerLinkStatus, refused bool, notHeld string, rec Reachability, ok bool, now time.Time) string {
 	wait := relayWaitText(st.RelayFailure, now)
-	texts := peerStatusTexts(st, refused, wait)
+	texts := peerStatusTexts(st, refused, wait, notHeld)
 	if !ok || rec.State == ReachConnected || rec.Reason == "" {
 		return strings.Join(texts, "; ")
 	}
@@ -330,6 +358,10 @@ func peerBrokerInfo(p pairing.Peer, st PeerLinkStatus, dirAddrs []config.Adverti
 		}
 	}
 
+	notHeld := ""
+	if p.FromCard {
+		notHeld = notHeldDetail(alias)
+	}
 	info := &localpb.BrokerInfo{
 		Alias:               alias,
 		Fingerprint:         fp,
@@ -337,7 +369,7 @@ func peerBrokerInfo(p pairing.Peer, st PeerLinkStatus, dirAddrs []config.Adverti
 		IsPeer:              true,
 		Status:              status,
 		Role:                role,
-		StatusDetail:        peerStatusDetailWithReachability(st, p.AddressListRefused, rec, reachOK, now),
+		StatusDetail:        peerStatusDetailWithReachabilityFor(st, p.AddressListRefused, notHeld, rec, reachOK, now),
 		LinkState:           linkStateToProto(st.Phase),
 		LinkPath:            linkPath,
 		RelayAddress:        relayAddress,
