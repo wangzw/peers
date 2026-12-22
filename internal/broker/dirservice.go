@@ -16,6 +16,7 @@ import (
 	"google.golang.org/grpc"
 
 	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/internal/directory"
 	"github.com/wangzw/peers/internal/pairing"
 	"github.com/wangzw/peers/internal/runlog"
 	"github.com/wangzw/peers/pkg/peers/localpb"
@@ -39,6 +40,8 @@ var dirServedMethods = map[string]bool{
 	localpb.Local_SetConfig_FullMethodName:   true,
 	localpb.Local_ListBrokers_FullMethodName: true,
 	localpb.Local_Disconnect_FullMethodName:  true,
+	localpb.Local_ExportCard_FullMethodName:  true,
+	localpb.Local_AddPeer_FullMethodName:     true,
 }
 
 // dirPairingOpen opens pairing for the directory service; a test replaces it
@@ -256,9 +259,22 @@ func OpenDir(dir string, logOutput io.Writer) (*Dir, error) {
 	warnStateFilesIn(cfg.Paths(), true, logger)
 	sweepStaleTempsIn(cfg.Paths(), logger, nil)
 
-	b := newDirBroker(cfg, p, logger)
+	identity, err := directory.NewIdentity(p)
+	if err != nil {
+		cfg.Close()
+		lock.Release()
+		return nil, err
+	}
+	b := newDirBroker(cfg, p, identity, logger)
 	listener := newEmbeddedListener()
-	service := &dirService{b: b, dir: dir}
+	service := &dirService{
+		b:   b,
+		dir: dir,
+		src: cardSource{
+			Addresses: dirCardAddresses,
+			Usable:    dirCardUsable,
+		},
+	}
 	srv := newDirGRPCServer(dir, logger, service)
 	d := &Dir{
 		dir:      dir,
@@ -282,12 +298,13 @@ func OpenDir(dir string, logOutput io.Writer) (*Dir, error) {
 // newDirBroker builds the minimal Broker the directory service serves its
 // calls through. It starts no link, relay client, update check or name-owner
 // scan.
-func newDirBroker(cfg ConfigSource, p *pairing.Pairing, logger *slog.Logger) *Broker {
+func newDirBroker(cfg ConfigSource, p *pairing.Pairing, identity directory.Identity, logger *slog.Logger) *Broker {
 	ctx, cancel := context.WithCancel(context.Background())
 	b := &Broker{
 		deps: Deps{
 			Config:               cfg,
 			Pairing:              p,
+			DirectoryIdentity:    identity,
 			Clock:                SystemClock(),
 			Logger:               logger,
 			Geteuid:              os.Geteuid,
@@ -355,6 +372,7 @@ type dirService struct {
 	localpb.UnimplementedLocalServer
 	b   *Broker
 	dir string
+	src cardSource
 }
 
 func (s *dirService) Hello(ctx context.Context, req *localpb.HelloRequest) (*localpb.HelloResponse, error) {
@@ -385,6 +403,14 @@ func (s *dirService) ListBrokers(_ context.Context, _ *localpb.ListBrokersReques
 
 func (s *dirService) Disconnect(ctx context.Context, req *localpb.DisconnectRequest) (*localpb.DisconnectResponse, error) {
 	return s.b.Disconnect(ctx, req)
+}
+
+func (s *dirService) ExportCard(ctx context.Context, req *localpb.ExportCardRequest) (*localpb.ExportCardResponse, error) {
+	return s.b.exportCard(s.src)
+}
+
+func (s *dirService) AddPeer(ctx context.Context, req *localpb.AddPeerRequest) (*localpb.AddPeerResponse, error) {
+	return s.b.addPeer(ctx, req, s.src)
 }
 
 // DialLocal returns an in-process connection to the directory's local service.

@@ -18,6 +18,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 	"google.golang.org/grpc"
@@ -25,6 +26,8 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 
+	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/internal/directory"
 	"github.com/wangzw/peers/internal/pairing"
 	"github.com/wangzw/peers/pkg/peers/localpb"
 )
@@ -714,10 +717,6 @@ func TestOpenDirService(t *testing.T) {
 			_, err := client.Connect(ctx, &localpb.ConnectRequest{Address: "hostb.example:17443", Key: "k"})
 			return err
 		}},
-		{"ExportCard", func() error {
-			_, err := client.ExportCard(ctx, &localpb.ExportCardRequest{})
-			return err
-		}},
 	}
 	wantUnserved := "no Broker runs on persistence directory " + p + "; this command needs a running Broker"
 	for _, tc := range unserved {
@@ -992,5 +991,456 @@ func TestOpenDirListBrokers(t *testing.T) {
 	}
 	if len(resp.GetBrokers()) != 0 {
 		t.Errorf("an empty directory listed %d brokers", len(resp.GetBrokers()))
+	}
+}
+
+func dirServiceLoopbackRelay(t *testing.T) (string, *net.TCPListener) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	return ln.Addr().String(), ln.(*net.TCPListener)
+}
+
+func dirServiceAssertNoConnection(t *testing.T, ln *net.TCPListener) {
+	t.Helper()
+	if err := ln.SetDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
+		t.Fatalf("SetDeadline: %v", err)
+	}
+	conn, err := ln.Accept()
+	if err == nil {
+		_ = conn.Close()
+		t.Fatal("the loopback relay accepted a connection")
+	}
+	if ne, ok := err.(net.Error); !ok || !ne.Timeout() {
+		t.Fatalf("Accept error = %v, want a timeout", err)
+	}
+}
+
+const dirServiceRelayKeyEnv = "PEERS_RELAY_API_KEY_LOOP"
+
+func writeDirServiceRelayEntry(t *testing.T, p, relay string) {
+	t.Helper()
+	body := fmt.Sprintf("relays:\n  loop:\n    address: %q\n    api_key_env: %s\n    register: true\n", relay, dirServiceRelayKeyEnv)
+	if err := os.WriteFile(filepath.Join(p, "relays.yaml"), []byte(body), 0o600); err != nil {
+		t.Fatalf("write relays.yaml: %v", err)
+	}
+}
+
+func openDirServiceForTest(t *testing.T, p string) (*Dir, localpb.LocalClient, context.Context) {
+	t.Helper()
+	d, err := OpenDir(p, io.Discard)
+	if err != nil {
+		t.Fatalf("OpenDir: %v", err)
+	}
+	t.Cleanup(d.Close)
+	client := dialDirClient(t, d)
+	ctx, cancel := context.WithTimeout(context.Background(), embeddedWait)
+	t.Cleanup(cancel)
+	return d, client, ctx
+}
+
+func dirCardFilesSnapshot(t *testing.T, p string) map[string]string {
+	t.Helper()
+	out := make(map[string]string)
+	for _, rel := range []string{"peers.json", filepath.Join("state", "peers-observed.json"), filepath.Join("state", "audit.log")} {
+		data, err := os.ReadFile(filepath.Join(p, rel))
+		if errors.Is(err, fs.ErrNotExist) {
+			out[rel] = "<absent>"
+			continue
+		}
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		out[rel] = fmt.Sprintf("%x", data)
+	}
+	return out
+}
+
+type dirStoredPeer struct {
+	Fingerprint string `json:"fingerprint"`
+	PublicKey   string `json:"public_key"`
+	Role        string `json:"role"`
+	PairedAt    string `json:"paired_at"`
+	Addresses   *struct {
+		Pairing  string `json:"pairing"`
+		Recorded []struct {
+			Kind string `json:"kind"`
+			Addr string `json:"addr"`
+		} `json:"recorded"`
+	} `json:"addresses"`
+}
+
+type dirStoredPeers struct {
+	Version int             `json:"version"`
+	Peers   []dirStoredPeer `json:"peers"`
+}
+
+func readDirServicePeers(t *testing.T, p string) dirStoredPeers {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(p, "peers.json"))
+	if err != nil {
+		t.Fatalf("read peers.json: %v", err)
+	}
+	var doc dirStoredPeers
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatalf("parse peers.json: %v", err)
+	}
+	return doc
+}
+
+type dirStoredObserved struct {
+	Format int `json:"format"`
+	Peers  []struct {
+		Fingerprint string `json:"fingerprint"`
+		Alias       string `json:"alias"`
+	} `json:"peers"`
+}
+
+func readDirServiceObserved(t *testing.T, p string) dirStoredObserved {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(p, "state", "peers-observed.json"))
+	if err != nil {
+		t.Fatalf("read peers-observed.json: %v", err)
+	}
+	var doc dirStoredObserved
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatalf("parse peers-observed.json: %v", err)
+	}
+	return doc
+}
+
+func dirPeerAddedRecords(t *testing.T, p string) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	for _, rec := range readDirAudit(t, p) {
+		if rec["event"] == "peer_added" {
+			out = append(out, rec)
+		}
+	}
+	return out
+}
+
+func assertDirPeerAddedRecord(t *testing.T, p string, fp pairing.Fingerprint, alias, role string) {
+	t.Helper()
+	recs := dirPeerAddedRecords(t, p)
+	if len(recs) != 1 {
+		t.Fatalf("peer_added records = %d, want 1", len(recs))
+	}
+	rec := recs[0]
+	peer, _ := rec["peer"].(map[string]any)
+	if peer == nil {
+		t.Fatalf("peer_added peer = %v, want a peer object", rec["peer"])
+	}
+	if got := peer["fingerprint"]; got != fp.String() {
+		t.Errorf("peer_added fingerprint = %v, want %s", got, fp)
+	}
+	if got := peer["alias"]; got != alias {
+		t.Errorf("peer_added alias = %v, want %s", got, alias)
+	}
+	if got := rec["detail"]; got != role {
+		t.Errorf("peer_added detail = %v, want %s", got, role)
+	}
+	if got, want := rec["account"], usernameFor(uint32(os.Geteuid())); got != want {
+		t.Errorf("peer_added account = %v, want %s", got, want)
+	}
+	if got := rec["actor"]; got != nil && got != "" {
+		t.Errorf("peer_added actor = %v, want empty", got)
+	}
+}
+
+// TestDirServiceExportCard checks that ExportCard through DialLocal returns a
+// signed card with the directory's fingerprint, alias and relay address, and
+// contacts no relay.
+func TestDirServiceExportCard(t *testing.T) {
+	relay, ln := dirServiceLoopbackRelay(t)
+	p := filepath.Join(t.TempDir(), "persist")
+	fpStr, err := InitDir(p, "dir-card")
+	if err != nil {
+		t.Fatalf("InitDir: %v", err)
+	}
+	writeDirServiceRelayEntry(t, p, relay)
+	d, client, ctx := openDirServiceForTest(t, p)
+
+	resp, err := client.ExportCard(ctx, &localpb.ExportCardRequest{})
+	if err != nil {
+		t.Fatalf("ExportCard: %v", err)
+	}
+	info, err := directory.ParseCard(resp.GetCard())
+	if err != nil {
+		t.Fatalf("ParseCard: %v", err)
+	}
+	fp := d.pairing.Fingerprint()
+	wantAddrs := []config.AdvertisedAddr{dirCardWantRelay(t, relay, [32]byte(fp))}
+	if info.Fingerprint.String() != fpStr || info.Fingerprint != fp {
+		t.Errorf("parsed fingerprint = %s, want %s", info.Fingerprint, fpStr)
+	}
+	if info.Alias != "dir-card" {
+		t.Errorf("parsed alias = %q, want dir-card", info.Alias)
+	}
+	if !reflect.DeepEqual(info.Addresses, wantAddrs) {
+		t.Errorf("parsed addresses = %+v, want %+v", info.Addresses, wantAddrs)
+	}
+	if resp.GetFingerprint() != fpStr {
+		t.Errorf("response fingerprint = %q, want %s", resp.GetFingerprint(), fpStr)
+	}
+	if resp.GetAlias() != "dir-card" {
+		t.Errorf("response alias = %q, want dir-card", resp.GetAlias())
+	}
+	if len(resp.GetAddresses()) != 1 ||
+		resp.GetAddresses()[0].GetKind() != wantAddrs[0].Kind ||
+		resp.GetAddresses()[0].GetAddr() != wantAddrs[0].Addr {
+		t.Errorf("response addresses = %v, want %+v", resp.GetAddresses(), wantAddrs)
+	}
+	dirServiceAssertNoConnection(t, ln)
+}
+
+// TestDirServiceAddPeer checks AddPeer on a persistence directory for both
+// roles, with and without a relay entry, with an empty card and when replacing
+// the same card.
+func TestDirServiceAddPeer(t *testing.T) {
+	t.Run("dialer with relay entry", func(t *testing.T) {
+		relay, ln := dirServiceLoopbackRelay(t)
+		p := initTestDir(t, "dir-add-dialer")
+		writeDirServiceRelayEntry(t, p, relay)
+		d, client, ctx := openDirServiceForTest(t, p)
+		peerID := newCardTestIdentity(t, 51)
+		item := dirCardWantRelay(t, relay, [32]byte(peerID.Fingerprint()))
+		card := cardTextFor(t, peerID, "hostB", []config.AdvertisedAddr{item})
+
+		resp, err := client.AddPeer(ctx, &localpb.AddPeerRequest{
+			Card: card,
+			Role: localpb.PeerRole_PEER_ROLE_DIALER,
+		})
+		if err != nil {
+			t.Fatalf("AddPeer: %v", err)
+		}
+		if resp.GetFingerprint() != peerID.Fingerprint().String() || resp.GetAlias() != "hostB" ||
+			resp.GetRole() != localpb.PeerRole_PEER_ROLE_DIALER || resp.GetReplaced() {
+			t.Errorf("response = %v, want hostB dialer not replaced", resp)
+		}
+		if !resp.GetUsable() {
+			t.Error("Usable = false, want true")
+		}
+		if len(resp.GetRelaysWithoutEntry()) != 0 {
+			t.Errorf("RelaysWithoutEntry = %v, want empty", resp.GetRelaysWithoutEntry())
+		}
+		peers := readDirServicePeers(t, p)
+		if len(peers.Peers) != 1 {
+			t.Fatalf("peers.json peers = %d, want 1", len(peers.Peers))
+		}
+		rec := peers.Peers[0]
+		if rec.Fingerprint != peerID.Fingerprint().String() || rec.Role != "dialer" || rec.Addresses == nil ||
+			len(rec.Addresses.Recorded) != 1 ||
+			rec.Addresses.Recorded[0].Kind != item.Kind || rec.Addresses.Recorded[0].Addr != item.Addr {
+			t.Errorf("peers.json record = %+v, want the relay item recorded", rec)
+		}
+		observed := readDirServiceObserved(t, p)
+		if len(observed.Peers) != 1 || observed.Peers[0].Fingerprint != peerID.Fingerprint().String() ||
+			observed.Peers[0].Alias != "hostB" {
+			t.Errorf("observations = %+v, want hostB", observed)
+		}
+		if peer, ok := d.pairing.Peer(peerID.Fingerprint()); !ok || peer.Role != pairing.RoleDialer ||
+			len(peer.Candidates) != 1 || peer.Candidates[0].Addr != item.Addr ||
+			peer.Candidates[0].Source != pairing.SourceRecorded {
+			t.Errorf("pairing peer = %+v, want only the recorded relay item", peer)
+		}
+		assertDirPeerAddedRecord(t, p, peerID.Fingerprint(), "hostB", "dialer")
+		dirServiceAssertNoConnection(t, ln)
+	})
+
+	t.Run("dialer without relay entry", func(t *testing.T) {
+		relay, ln := dirServiceLoopbackRelay(t)
+		p := initTestDir(t, "dir-add-noentry")
+		_, client, ctx := openDirServiceForTest(t, p)
+		peerID := newCardTestIdentity(t, 52)
+		item := dirCardWantRelay(t, relay, [32]byte(peerID.Fingerprint()))
+		card := cardTextFor(t, peerID, "hostC", []config.AdvertisedAddr{item})
+
+		resp, err := client.AddPeer(ctx, &localpb.AddPeerRequest{
+			Card: card,
+			Role: localpb.PeerRole_PEER_ROLE_DIALER,
+		})
+		if err != nil {
+			t.Fatalf("AddPeer: %v", err)
+		}
+		if resp.GetUsable() {
+			t.Error("Usable = true, want false")
+		}
+		if got := resp.GetRelaysWithoutEntry(); len(got) != 1 || got[0] != relay {
+			t.Errorf("RelaysWithoutEntry = %v, want [%s]", got, relay)
+		}
+		peers := readDirServicePeers(t, p)
+		if len(peers.Peers) != 1 || peers.Peers[0].Addresses == nil ||
+			len(peers.Peers[0].Addresses.Recorded) != 1 ||
+			peers.Peers[0].Addresses.Recorded[0].Addr != item.Addr {
+			t.Errorf("peers.json = %+v, want the card address recorded", peers)
+		}
+		assertDirPeerAddedRecord(t, p, peerID.Fingerprint(), "hostC", "dialer")
+		dirServiceAssertNoConnection(t, ln)
+	})
+
+	t.Run("acceptor", func(t *testing.T) {
+		relay, ln := dirServiceLoopbackRelay(t)
+		p := initTestDir(t, "dir-add-acceptor")
+		writeDirServiceRelayEntry(t, p, relay)
+		_, client, ctx := openDirServiceForTest(t, p)
+		peerID := newCardTestIdentity(t, 53)
+		item := dirCardWantRelay(t, relay, [32]byte(peerID.Fingerprint()))
+		card := cardTextFor(t, peerID, "hostD", []config.AdvertisedAddr{item})
+
+		resp, err := client.AddPeer(ctx, &localpb.AddPeerRequest{
+			Card: card,
+			Role: localpb.PeerRole_PEER_ROLE_ACCEPTOR,
+		})
+		if err != nil {
+			t.Fatalf("AddPeer: %v", err)
+		}
+		if resp.GetRole() != localpb.PeerRole_PEER_ROLE_ACCEPTOR || !resp.GetUsable() {
+			t.Errorf("response = %v, want acceptor with a usable address", resp)
+		}
+		peers := readDirServicePeers(t, p)
+		if len(peers.Peers) != 1 || peers.Peers[0].Role != "acceptor" ||
+			peers.Peers[0].Addresses == nil || len(peers.Peers[0].Addresses.Recorded) != 1 ||
+			peers.Peers[0].Addresses.Recorded[0].Addr != item.Addr {
+			t.Errorf("peers.json = %+v, want acceptor with the card address recorded", peers)
+		}
+		assertDirPeerAddedRecord(t, p, peerID.Fingerprint(), "hostD", "acceptor")
+		dirServiceAssertNoConnection(t, ln)
+	})
+
+	for _, tc := range []struct {
+		name string
+		role localpb.PeerRole
+		word string
+		seed byte
+	}{
+		{"empty card as dialer", localpb.PeerRole_PEER_ROLE_DIALER, "dialer", 54},
+		{"empty card as acceptor", localpb.PeerRole_PEER_ROLE_ACCEPTOR, "acceptor", 55},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := initTestDir(t, "dir-add-empty")
+			d, client, ctx := openDirServiceForTest(t, p)
+			peerID := newCardTestIdentity(t, tc.seed)
+			card := cardTextFor(t, peerID, "hostE", nil)
+
+			resp, err := client.AddPeer(ctx, &localpb.AddPeerRequest{Card: card, Role: tc.role})
+			if err != nil {
+				t.Fatalf("AddPeer: %v", err)
+			}
+			if resp.GetUsable() {
+				t.Error("Usable = true, want false")
+			}
+			if len(resp.GetRelaysWithoutEntry()) != 0 {
+				t.Errorf("RelaysWithoutEntry = %v, want empty", resp.GetRelaysWithoutEntry())
+			}
+			peers := readDirServicePeers(t, p)
+			if len(peers.Peers) != 1 || peers.Peers[0].Role != tc.word {
+				t.Fatalf("peers.json = %+v, want one %s peer", peers, tc.word)
+			}
+			if a := peers.Peers[0].Addresses; a != nil && len(a.Recorded) != 0 {
+				t.Errorf("recorded addresses = %+v, want none", a.Recorded)
+			}
+			if peer, ok := d.pairing.Peer(peerID.Fingerprint()); !ok || len(peer.Recorded) != 0 || len(peer.Candidates) != 0 {
+				t.Errorf("pairing peer = %+v, want no addresses", peer)
+			}
+			assertDirPeerAddedRecord(t, p, peerID.Fingerprint(), "hostE", tc.word)
+		})
+	}
+
+	t.Run("same card replaced", func(t *testing.T) {
+		p := initTestDir(t, "dir-add-replace")
+		_, client, ctx := openDirServiceForTest(t, p)
+		peerID := newCardTestIdentity(t, 56)
+		card := cardTextFor(t, peerID, "hostF", []config.AdvertisedAddr{
+			{Kind: config.AdvertisedKindDirect, Addr: "198.51.100.4:17443"},
+		})
+		req := &localpb.AddPeerRequest{Card: card, Role: localpb.PeerRole_PEER_ROLE_DIALER}
+		first, err := client.AddPeer(ctx, req)
+		if err != nil {
+			t.Fatalf("first AddPeer: %v", err)
+		}
+		if first.GetReplaced() {
+			t.Error("first AddPeer Replaced = true, want false")
+		}
+		second, err := client.AddPeer(ctx, req)
+		if err != nil {
+			t.Fatalf("second AddPeer: %v", err)
+		}
+		if !second.GetReplaced() {
+			t.Error("second AddPeer Replaced = false, want true")
+		}
+		if peers := readDirServicePeers(t, p); len(peers.Peers) != 1 {
+			t.Errorf("peers.json peers = %d, want 1", len(peers.Peers))
+		}
+	})
+}
+
+// TestDirServiceAddPeerRefusals checks that each refused AddPeer returns
+// invalid_argument naming the reason and leaves the peer files and audit log
+// byte for byte unchanged.
+func TestDirServiceAddPeerRefusals(t *testing.T) {
+	p := initTestDir(t, "dir-refuse")
+	_, client, ctx := openDirServiceForTest(t, p)
+	own, err := client.ExportCard(ctx, &localpb.ExportCardRequest{})
+	if err != nil {
+		t.Fatalf("ExportCard: %v", err)
+	}
+	peerID := newCardTestIdentity(t, 60)
+	goodCard := cardTextFor(t, peerID, "hostB", []config.AdvertisedAddr{
+		{Kind: config.AdvertisedKindDirect, Addr: "198.51.100.4:17443"},
+	})
+	last := goodCard[len(goodCard)-1]
+	flipped := byte('A')
+	if last == 'A' {
+		flipped = 'B'
+	}
+	badCard := goodCard[:len(goodCard)-1] + string(flipped)
+
+	cases := []struct {
+		name     string
+		card     string
+		role     localpb.PeerRole
+		wantText string
+	}{
+		{"malformed card", "not a card", localpb.PeerRole_PEER_ROLE_DIALER, "prefix"},
+		{"unverifiable card", badCard, localpb.PeerRole_PEER_ROLE_DIALER, "signature"},
+		{"own card", own.GetCard(), localpb.PeerRole_PEER_ROLE_DIALER, "own card"},
+		{"unspecified role", goodCard, localpb.PeerRole_PEER_ROLE_UNSPECIFIED, "role"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			before := dirCardFilesSnapshot(t, p)
+			_, err := client.AddPeer(ctx, &localpb.AddPeerRequest{Card: tc.card, Role: tc.role})
+			if status.Code(err) != codes.InvalidArgument {
+				t.Fatalf("AddPeer code = %v, want InvalidArgument (%v)", status.Code(err), err)
+			}
+			detail := wantErrorDetail(t, err, localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT)
+			if !strings.Contains(detail.GetMessage(), tc.wantText) {
+				t.Errorf("message = %q, want it to contain %q", detail.GetMessage(), tc.wantText)
+			}
+			after := dirCardFilesSnapshot(t, p)
+			if !reflect.DeepEqual(before, after) {
+				t.Errorf("files changed:\nbefore: %v\nafter:  %v", before, after)
+			}
+		})
+	}
+}
+
+// TestDirServedMethodsIncludeCardCalls checks that the persistence directory
+// service serves ExportCard and AddPeer.
+func TestDirServedMethodsIncludeCardCalls(t *testing.T) {
+	for _, method := range []string{
+		localpb.Local_ExportCard_FullMethodName,
+		localpb.Local_AddPeer_FullMethodName,
+	} {
+		if !dirServedMethods[method] {
+			t.Errorf("dirServedMethods[%s] = false, want true", method)
+		}
+	}
+	if dirServedMethods[localpb.Local_Status_FullMethodName] {
+		t.Error("dirServedMethods[Status] = true, want false")
 	}
 }
