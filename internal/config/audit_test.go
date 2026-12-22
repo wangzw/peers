@@ -1405,7 +1405,7 @@ func TestConfigAuditFileMode(t *testing.T) {
 }
 
 // TestConfigAuditPreservesExistingFileMode checks that opening an existing
-// audit file keeps its mode.
+// system-style audit file outside a state directory keeps its mode.
 func TestConfigAuditPreservesExistingFileMode(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "audit.log")
@@ -1426,6 +1426,209 @@ func TestConfigAuditPreservesExistingFileMode(t *testing.T) {
 	}
 	if got := info.Mode().Perm(); got != 0o640 {
 		t.Errorf("existing audit file mode = %04o, want 0640", got)
+	}
+}
+
+// TestAuditLogRepairedWhenOpenedFromStateDirectory checks that a 0644 audit
+// file in the state directory is tightened to 0600 at Load with one
+// mode_repaired line.
+func TestAuditLogRepairedWhenOpenedFromStateDirectory(t *testing.T) {
+	home := t.TempDir()
+	dataDir := filepath.Join(home, ".peers")
+	mkdir(t, dataDir, 0o700)
+	stateDir := filepath.Join(dataDir, "state")
+	mkdir(t, stateDir, 0o700)
+	auditPath := filepath.Join(stateDir, "audit.log")
+	if err := os.WriteFile(auditPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(auditPath, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rec := &recordHandler{}
+	c := newLoadTestCore(t, home, oneRoute(t, "192.0.2.20"))
+	c.logger = slog.New(rec)
+	if err := c.load(ModeUser, ""); err != nil {
+		t.Fatalf("load() error = %v", err)
+	}
+	if c.paths.AuditLog != auditPath {
+		t.Fatalf("AuditLog = %q, want %q", c.paths.AuditLog, auditPath)
+	}
+	assertFilePerm(t, auditPath, 0o600)
+	repairs := ownedModeRepairedRecords(rec.snapshot())
+	if len(repairs) != 1 {
+		t.Fatalf("mode_repaired records = %d, want 1 for the audit log", len(repairs))
+	}
+	attrs := ownedRecordAttrs(repairs[0])
+	if attrs["path"] != auditPath || attrs["old_mode"] != "0644" || attrs["new_mode"] != "0600" {
+		t.Errorf("mode_repaired attrs = %v, want the audit log tightened from 0644 to 0600", attrs)
+	}
+}
+
+// TestAuditLogRecreatesRemovedStateDirectoryOnWrite checks that a state
+// directory removed between two writes is recreated with mode 0700 by the next
+// write, which goes to a new audit.log, and nothing is written to the removed
+// file.
+func TestAuditLogRecreatesRemovedStateDirectoryOnWrite(t *testing.T) {
+	home := t.TempDir()
+	dataDir := filepath.Join(home, ".peers")
+	mkdir(t, dataDir, 0o700)
+	rec := &recordHandler{}
+	c := newLoadTestCore(t, home, oneRoute(t, "192.0.2.20"))
+	c.logger = slog.New(rec)
+	if err := c.load(ModeUser, ""); err != nil {
+		t.Fatalf("load() error = %v", err)
+	}
+	stateDir := c.paths.StateDir
+	base := auditTestClock(t)
+	c.auditAppend(Event{Time: base, Event: EventLinkUp, Detail: "first"})
+	if got := auditFileRecords(t, c.paths.AuditLog); len(got) != 1 || got[0].Detail != "first" {
+		t.Fatalf("audit.log before removal holds %+v, want the first record", got)
+	}
+
+	moved := filepath.Join(home, "state-removed")
+	if err := os.Rename(stateDir, moved); err != nil {
+		t.Fatalf("removing the state directory: %v", err)
+	}
+	if _, err := os.Lstat(stateDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("state directory after removal = %v, want not exist", err)
+	}
+
+	c.auditAppend(Event{Time: base.Add(time.Second), Event: EventLinkUp, Detail: "second"})
+
+	assertDirMode(t, stateDir, 0o700)
+	if got := auditFileRecords(t, filepath.Join(stateDir, "audit.log")); len(got) != 1 || got[0].Detail != "second" {
+		t.Fatalf("recreated audit.log holds %+v, want only the second record", got)
+	}
+	if got := auditFileRecords(t, filepath.Join(moved, "audit.log")); len(got) != 1 || got[0].Detail != "first" {
+		t.Fatalf("removed audit.log holds %+v, want only the first record", got)
+	}
+}
+
+// TestAuditLogRecreatesStateDirectoryDuringFailedRotation checks that when
+// a rotation failed its create and the state directory is then removed, the
+// next record recreates the state directory and a new audit.log instead of
+// writing to the unlinked file.
+func TestAuditLogRecreatesStateDirectoryDuringFailedRotation(t *testing.T) {
+	parent := t.TempDir()
+	stateDir := filepath.Join(parent, "state")
+	paths := PathSet{
+		DataDir:  parent,
+		StateDir: stateDir,
+		AuditLog: filepath.Join(stateDir, "audit.log"),
+	}
+	clock := &auditTestClockControl{now: auditTestClock(t)}
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	log, err := openAuditForPaths(paths, clock.Now, logger)
+	if err != nil {
+		t.Fatalf("open audit log: %v", err)
+	}
+	t.Cleanup(func() { _ = log.close() })
+	log.limits = func() auditLimits { return auditLimits{maxBytes: 300, keep: 1} }
+
+	original := auditRotateOpenFile
+	failCreate := true
+	auditRotateOpenFile = func(name string, mode os.FileMode, logger *slog.Logger, repair bool) (*os.File, error) {
+		if failCreate {
+			return nil, errors.New("injected create failure")
+		}
+		return original(name, mode, logger, repair)
+	}
+	t.Cleanup(func() { auditRotateOpenFile = original })
+
+	base := auditTestClock(t)
+	next := 0
+	write := func() {
+		t.Helper()
+		if err := log.append(Event{
+			Time:   base.Add(time.Duration(next) * time.Second),
+			Event:  EventLinkUp,
+			Detail: rotationDetail(next),
+		}); err != nil {
+			t.Fatalf("append %d: %v", next, err)
+		}
+		next++
+	}
+	rotated := false
+	for i := 0; i < 20; i++ {
+		write()
+		if _, err := os.Stat(paths.AuditLog); errors.Is(err, os.ErrNotExist) {
+			rotated = true
+			break
+		}
+	}
+	if !rotated {
+		t.Fatal("rotation did not fail its create")
+	}
+	if got := strings.Count(logs.String(), "config_audit_rotate_failed"); got != 1 {
+		t.Fatalf("rotation failures logged %d times, want 1", got)
+	}
+	if err := os.Remove(filepath.Join(stateDir, "audit.log.1")); err != nil {
+		t.Fatalf("removing the renamed audit log: %v", err)
+	}
+	if err := os.Remove(stateDir); err != nil {
+		t.Fatalf("removing the state directory: %v", err)
+	}
+	failCreate = false
+	write()
+
+	assertDirMode(t, stateDir, 0o700)
+	records := auditFileRecords(t, paths.AuditLog)
+	if len(records) != 1 || records[0].Detail != rotationDetail(next-1) {
+		t.Fatalf("recreated audit.log holds %+v, want only the newest record", records)
+	}
+	if log.rotateStage != rotateIdle {
+		t.Errorf("rotateStage = %v after reopening, want idle", log.rotateStage)
+	}
+	if got := strings.Count(logs.String(), "config_audit_rotate_failed"); got != 1 {
+		t.Errorf("rotation failures logged %d times, want 1", got)
+	}
+}
+
+// TestAuditLogWriteFailsWhenStateDirectoryIsAFile checks that replacing the
+// state directory with a regular file makes the write complete without
+// writing anything and logs the error.
+func TestAuditLogWriteFailsWhenStateDirectoryIsAFile(t *testing.T) {
+	home := t.TempDir()
+	dataDir := filepath.Join(home, ".peers")
+	mkdir(t, dataDir, 0o700)
+	rec := &recordHandler{}
+	c := newLoadTestCore(t, home, oneRoute(t, "192.0.2.20"))
+	c.logger = slog.New(rec)
+	if err := c.load(ModeUser, ""); err != nil {
+		t.Fatalf("load() error = %v", err)
+	}
+	stateDir := c.paths.StateDir
+	base := auditTestClock(t)
+	c.auditAppend(Event{Time: base, Event: EventLinkUp, Detail: "first"})
+	moved := filepath.Join(home, "state-removed")
+	if err := os.Rename(stateDir, moved); err != nil {
+		t.Fatalf("removing the state directory: %v", err)
+	}
+	if err := os.WriteFile(stateDir, []byte("blocked"), 0o600); err != nil {
+		t.Fatalf("replacing the state directory with a file: %v", err)
+	}
+
+	c.auditAppend(Event{Time: base.Add(time.Second), Event: EventLinkUp, Detail: "second"})
+
+	if got := auditFileRecords(t, filepath.Join(moved, "audit.log")); len(got) != 1 || got[0].Detail != "first" {
+		t.Fatalf("the old audit.log holds %+v, want only the first record", got)
+	}
+	if data, err := os.ReadFile(stateDir); err != nil || string(data) != "blocked" {
+		t.Fatalf("the file at the state directory = %q, %v; want it unchanged", data, err)
+	}
+	logged := false
+	for _, r := range rec.snapshot() {
+		if r.Level != slog.LevelError {
+			continue
+		}
+		if path, ok := recordStringAttr(r, "path"); ok && path == c.paths.AuditLog {
+			logged = true
+		}
+	}
+	if !logged {
+		t.Fatalf("the run log holds no error for %s: %v", c.paths.AuditLog, rec.snapshot())
 	}
 }
 
@@ -2867,7 +3070,7 @@ func TestOpenAuditReportsRepairFailures(t *testing.T) {
 	if err := closedFile.Close(); err != nil {
 		t.Fatalf("close scratch file: %v", err)
 	}
-	auditCreateFile = func(string) (*os.File, error) { return closedFile, nil }
+	auditCreateFile = func(string, *slog.Logger, bool) (*os.File, error) { return closedFile, nil }
 	if _, err := openAudit(path, time.Now, testLogger()); err == nil {
 		t.Fatal("opening an audit log whose file cannot be statted succeeded")
 	} else if !strings.Contains(err.Error(), "cannot repair the audit log") {
@@ -2883,7 +3086,7 @@ func TestOpenAuditReportsRepairFailures(t *testing.T) {
 		t.Fatalf("open scratch file write-only: %v", err)
 	}
 	t.Cleanup(func() { _ = writeOnly.Close() })
-	auditCreateFile = func(string) (*os.File, error) { return writeOnly, nil }
+	auditCreateFile = func(string, *slog.Logger, bool) (*os.File, error) { return writeOnly, nil }
 	if _, err := openAudit(path, time.Now, testLogger()); err == nil {
 		t.Fatal("opening an audit log whose tail cannot be read succeeded")
 	} else if !strings.Contains(err.Error(), "cannot repair the audit log") {
@@ -2920,7 +3123,7 @@ func TestAuditReadReportsReadFailure(t *testing.T) {
 	t.Cleanup(func() { _ = writeOnly.Close() })
 
 	previous := auditCreateFile
-	auditCreateFile = func(string) (*os.File, error) { return writeOnly, nil }
+	auditCreateFile = func(string, *slog.Logger, bool) (*os.File, error) { return writeOnly, nil }
 	t.Cleanup(func() { auditCreateFile = previous })
 
 	log, err := openAudit(filepath.Join(dir, "audit.log"), time.Now, testLogger())
@@ -3168,18 +3371,41 @@ func TestConfigAuditRotationPreservesMode(t *testing.T) {
 	if got := info.Mode().Perm(); got != 0o666 {
 		t.Errorf("rotated audit file mode = %04o, want 0666", got)
 	}
+	genPath := filepath.Join(dir, "audit.log.1")
+	genInfo, err := os.Stat(genPath)
+	if err != nil {
+		t.Fatalf("stat rotated audit.log.1: %v", err)
+	}
+	if got := genInfo.Mode().Perm(); got != 0o666 {
+		t.Errorf("rotated audit.log.1 mode = %04o, want 0666", got)
+	}
+	if _, err := log.read(time.Time{}, 0); err != nil {
+		t.Fatalf("read audit log: %v", err)
+	}
+	if got := auditFileModeOf(t, genPath); got != 0o666 {
+		t.Errorf("audit.log.1 mode after read = %04o, want 0666", got)
+	}
+}
+
+func auditFileModeOf(t *testing.T, path string) os.FileMode {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat %s: %v", path, err)
+	}
+	return info.Mode().Perm()
 }
 
 // TestConfigAuditRotationPreservesOwner checks that the new file keeps the
-// replaced file's owner and group. The seed belongs to another account, which
-// only root can do, so removing the chown leaves the new file owned by the
-// creating account and fails this test.
+// replaced file's owner and group. The seed belongs to root with another group,
+// which only root can give, so removing the chown leaves the new file with the
+// creating account's group and fails this test.
 func TestConfigAuditRotationPreservesOwner(t *testing.T) {
-	//rootreq:allow REQ-broker-config-138 a system Broker runs as root, so only root can give the seed another owner and observe that the new file keeps it
+	//rootreq:allow REQ-broker-config-138 a system Broker runs as root, so only root can give the seed another group and observe that the new file keeps it
 	if os.Geteuid() != 0 {
-		t.Skip("giving the seed another owner needs root; run as root to check that the new file keeps the owner")
+		t.Skip("giving the seed another group needs root; run as root to check that the new file keeps it")
 	}
-	const uid, gid = 65534, 65534
+	const uid, gid = 0, 65534
 	dir := t.TempDir()
 	path := filepath.Join(dir, "audit.log")
 	if err := os.WriteFile(path, nil, 0o600); err != nil {
@@ -3317,6 +3543,74 @@ func TestConfigAuditRotationFailureLogsOnceAMinute(t *testing.T) {
 	}
 }
 
+// TestConfigAuditRotationPersistentCreateFailureKeepsWritingHeldFile checks
+// that when rotation creates a new audit.log and the create keeps failing,
+// every later record is written to the renamed audit.log.1 and the failure is
+// logged at most once a minute.
+func TestConfigAuditRotationPersistentCreateFailureKeepsWritingHeldFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "audit.log")
+	clock := &auditTestClockControl{now: auditTestClock(t)}
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	log, err := openAudit(path, clock.Now, logger)
+	if err != nil {
+		t.Fatalf("open audit log: %v", err)
+	}
+	t.Cleanup(func() { _ = log.close() })
+	log.limits = func() auditLimits { return auditLimits{maxBytes: 300, keep: 1} }
+
+	original := auditRotateOpenFile
+	auditRotateOpenFile = func(name string, mode os.FileMode, logger *slog.Logger, repair bool) (*os.File, error) {
+		return nil, errors.New("injected persistent create failure")
+	}
+	t.Cleanup(func() { auditRotateOpenFile = original })
+
+	base := auditTestClock(t)
+	next := 0
+	write := func() {
+		t.Helper()
+		if err := log.append(Event{
+			Time:   base.Add(time.Duration(next) * time.Second),
+			Event:  EventLinkUp,
+			Detail: rotationDetail(next),
+		}); err != nil {
+			t.Fatalf("append %d: %v", next, err)
+		}
+		next++
+	}
+	for i := 0; i < 8; i++ {
+		write()
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("audit.log after persistent create failure = %v, want missing", err)
+	}
+	if got := strings.Count(logs.String(), "config_audit_rotate_failed"); got != 1 {
+		t.Fatalf("rotation failures logged %d times, want 1", got)
+	}
+
+	clock.Advance(61 * time.Second)
+	write()
+	if got := strings.Count(logs.String(), "config_audit_rotate_failed"); got != 2 {
+		t.Fatalf("rotation failures logged %d times after a minute, want 2", got)
+	}
+	clock.Advance(10 * time.Second)
+	write()
+	if got := strings.Count(logs.String(), "config_audit_rotate_failed"); got != 2 {
+		t.Fatalf("rotation failures logged %d times within a minute, want 2", got)
+	}
+
+	records := auditFileRecords(t, filepath.Join(dir, "audit.log.1"))
+	if len(records) != next {
+		t.Fatalf("audit.log.1 holds %d records, want all %d", len(records), next)
+	}
+	for i, event := range records {
+		if got := rotationDetailIndex(t, event.Detail); got != i {
+			t.Fatalf("audit.log.1 record %d is %d, want %d", i, got, i)
+		}
+	}
+}
+
 // TestConfigAuditRotationFailedCreateRetriesOnlyCreate checks that after a
 // failed create the next write creates the file without shifting the
 // generations again.
@@ -3343,12 +3637,12 @@ func TestConfigAuditRotationFailedCreateRetriesOnlyCreate(t *testing.T) {
 
 	original := auditRotateOpenFile
 	failNext := true
-	auditRotateOpenFile = func(name string, mode os.FileMode) (*os.File, error) {
+	auditRotateOpenFile = func(name string, mode os.FileMode, logger *slog.Logger, repair bool) (*os.File, error) {
 		if failNext {
 			failNext = false
 			return nil, errors.New("injected create failure")
 		}
-		return original(name, mode)
+		return original(name, mode, logger, repair)
 	}
 	t.Cleanup(func() { auditRotateOpenFile = original })
 
@@ -3609,9 +3903,9 @@ func TestConfigAuditReadStopsBeforeOlderGenerations(t *testing.T) {
 
 	original := auditOpenGeneration
 	opened := 0
-	auditOpenGeneration = func(name string) (*os.File, error) {
+	auditOpenGeneration = func(name string, logger *slog.Logger, repair bool) (*os.File, error) {
 		opened++
-		return original(name)
+		return original(name, logger, repair)
 	}
 	t.Cleanup(func() { auditOpenGeneration = original })
 
@@ -3694,12 +3988,12 @@ func TestConfigAuditReadAfterFailedCreateCountsEachRecordOnce(t *testing.T) {
 
 	original := auditRotateOpenFile
 	failNext := true
-	auditRotateOpenFile = func(name string, mode os.FileMode) (*os.File, error) {
+	auditRotateOpenFile = func(name string, mode os.FileMode, logger *slog.Logger, repair bool) (*os.File, error) {
 		if failNext {
 			failNext = false
 			return nil, errors.New("injected create failure")
 		}
-		return original(name, mode)
+		return original(name, mode, logger, repair)
 	}
 	t.Cleanup(func() { auditRotateOpenFile = original })
 
@@ -4012,7 +4306,7 @@ func TestConfigAuditAppendCreatesFileRemovedByRotation(t *testing.T) {
 	}
 	original := auditOpenExistingFile
 	fired := false
-	auditOpenExistingFile = func(name string) (*os.File, error) {
+	auditOpenExistingFile = func(name string, logger *slog.Logger, repair bool) (*os.File, error) {
 		if !fired {
 			fired = true
 			// A rotation renames the current file away between the exclusive
@@ -4021,7 +4315,7 @@ func TestConfigAuditAppendCreatesFileRemovedByRotation(t *testing.T) {
 				return nil, err
 			}
 		}
-		return original(name)
+		return original(name, logger, repair)
 	}
 	t.Cleanup(func() { auditOpenExistingFile = original })
 

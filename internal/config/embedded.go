@@ -105,7 +105,7 @@ func (c *core) loadEmbedded(o EmbeddedOptions) error {
 	}
 
 	if !paths.InMemory {
-		audit, err := openAudit(paths.AuditLog, c.now, c.logger)
+		audit, err := openAuditForPaths(paths, c.now, c.logger)
 		if err != nil {
 			return c.dataUnavailable(paths, err)
 		}
