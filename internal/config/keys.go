@@ -396,7 +396,7 @@ var keyTable = map[string]*keySpec{
 	},
 	"link.direct_probe_interval": {
 		Name: "link.direct_probe_interval", Kind: keyDuration,
-		Doc:     "Interval at which the dialer of a relayed link tries the peer's direct addresses; 0 turns the probe off, and a negative value is invalid.",
+		Doc:     "Interval at which the side that opened a relayed link's current connection tries the peer's direct addresses; 0 turns the probe off, and a negative value is invalid.",
 		Default: durationValue(5 * time.Minute), Validate: nonNegativeDuration(),
 	},
 	"link.reconnect_min": {
