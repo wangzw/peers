@@ -1121,7 +1121,9 @@ func TestEmbeddedBroker(t *testing.T) {
 		if got := ebConfigValue(t, second, "relays.r.api_key"); got != "(set)" {
 			t.Fatalf("relays.r.api_key = %q after the restart, want (set)", got)
 		}
-		ebWaitRelayed(t, second, bAlias, relay.Address())
+		// The restarted embedded Broker dials B at startup as well as B
+		// redialing through R, so the link may come up on either path.
+		ebWaitPeerStatus(t, second, bAlias, "connected")
 		if got := ebWaitPeers(t, bop, 1)[0]; got != fingerprint {
 			t.Fatalf("the peer fingerprint changed from %s to %s", ebShort(fingerprint), ebShort(got))
 		}
