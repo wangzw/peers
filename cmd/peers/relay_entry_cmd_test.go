@@ -23,6 +23,7 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
+	"github.com/wangzw/peers/internal/broker"
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/mcpserver/termcmd"
 	"github.com/wangzw/peers/internal/service"
@@ -2311,5 +2312,444 @@ func TestConfigRelayListKeyEnv(t *testing.T) {
 	}
 	if strings.Contains(jsonEnv.stdout.String(), relayCmdSecret) {
 		t.Error("the JSON document shows the API key")
+	}
+}
+
+// relayDirEnv drives the relay entry commands with --dir through a fake
+// selector and a real relays file in a temporary persistence directory.
+type relayDirEnv struct {
+	env       *relayCmdEnv
+	dir       string
+	opened    int
+	done      int
+	find      int
+	gotDir    string
+	gotStderr io.Writer
+}
+
+func newRelayDirEnv(t *testing.T, body string) *relayDirEnv {
+	t.Helper()
+	env := newRelayCmdEnv(t, "", nil)
+	dir := filepath.Join(t.TempDir(), "persist")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("broker:\n  alias: box\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if body != "" {
+		if err := os.WriteFile(filepath.Join(dir, "relays.yaml"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rt := &relayDirEnv{env: env, dir: dir}
+	env.app.deps.openDir = func(_ context.Context, d string, w io.Writer) (termcmd.Selector, func(), error) {
+		rt.opened++
+		rt.gotDir = d
+		rt.gotStderr = w
+		sel := termcmd.Selector(func(context.Context) (string, termcmd.Dialer, error) {
+			return d, nil, nil
+		})
+		return sel, func() { rt.done++ }, nil
+	}
+	env.app.deps.findBroker = termcmd.Selector(func(context.Context) (string, termcmd.Dialer, error) {
+		rt.find++
+		return "", nil, errors.New("findBroker called")
+	})
+	return rt
+}
+
+func snapshotRelayDir(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	out := make(map[string]string)
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			out[rel] = fmt.Sprintf("dir:%04o", info.Mode().Perm())
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		out[rel] = fmt.Sprintf("file:%04o:%x", info.Mode().Perm(), data)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("snapshot %s: %v", dir, err)
+	}
+	return out
+}
+
+func relayEntriesInDir(t *testing.T, dir string) map[string]config.RelayEntry {
+	t.Helper()
+	entries, err := config.ReadRelayEntries(config.RelayFilesForDir(dir))
+	if err != nil {
+		t.Fatalf("ReadRelayEntries(%s): %v", dir, err)
+	}
+	out := make(map[string]config.RelayEntry)
+	for _, e := range entries.Entries() {
+		out[e.Name] = e
+	}
+	return out
+}
+
+// TestConfigRelayDirFlagShared checks that every relay entry command carries
+// the shared --dir flag help text.
+func TestConfigRelayDirFlagShared(t *testing.T) {
+	env := newRelayCmdEnv(t, "", nil)
+	for _, path := range []struct {
+		name string
+		args []string
+	}{
+		{"add", []string{"relay", "add"}},
+		{"change", []string{"relay", "change"}},
+		{"remove", []string{"relay", "remove"}},
+		{"list", []string{"relay", "list"}},
+	} {
+		cmd := findCommand(t, env.app, path.args...)
+		flag := cmd.Flags().Lookup("dir")
+		if flag == nil {
+			t.Errorf("relay %s has no --dir flag", path.name)
+			continue
+		}
+		if flag.Usage != dirFlagHelp {
+			t.Errorf("relay %s --dir help = %q, want %q", path.name, flag.Usage, dirFlagHelp)
+		}
+	}
+}
+
+// TestConfigRelayAddWithDir checks that relay add --dir holds and releases the
+// directory, writes api_key_env defaulting to PEERS_RELAY_API_KEY_<NAME>, prints
+// the directory's Broker phrase and the second line, and reads no Broker status
+// or account-level file.
+func TestConfigRelayAddWithDir(t *testing.T) {
+	rt := newRelayDirEnv(t, "")
+	if code := rt.env.run("add", "r", "--address", "relay.example.net:17444", "--dir", rt.dir); code != exitOK {
+		t.Fatalf("relay add --dir returned %d, want %d (stderr %q)", code, exitOK, rt.env.stderr.String())
+	}
+	if rt.opened != 1 || rt.done != 1 || rt.gotDir != rt.dir || rt.gotStderr != rt.env.app.stderr {
+		t.Errorf("openDir opened=%d done=%d dir=%q stderr=%v", rt.opened, rt.done, rt.gotDir, rt.gotStderr)
+	}
+	if rt.env.statusCalls != 0 || rt.env.modeCalls != 0 || len(rt.env.installCalls) != 0 || rt.find != 0 {
+		t.Errorf("--dir read Broker or account state: status=%d mode=%d installs=%d findBroker=%d",
+			rt.env.statusCalls, rt.env.modeCalls, len(rt.env.installCalls), rt.find)
+	}
+	first := fmt.Sprintf("Added relay entry r (relay.example.net:17444) to the Broker of persistence directory %s's relay entries file %s.",
+		rt.dir, filepath.Join(rt.dir, "relays.yaml"))
+	requireRelayCmdLine(t, rt.env.stdout.String(), first)
+	requireRelayCmdLine(t, rt.env.stdout.String(), "No Broker runs on this directory; the change applies when an embedded Broker next starts with it.")
+	data := readRelayCmdFile(t, filepath.Join(rt.dir, "relays.yaml"))
+	if !strings.Contains(data, "api_key_env: PEERS_RELAY_API_KEY_R") || strings.Contains(data, "api_key:") {
+		t.Errorf("relays.yaml = %q, want api_key_env PEERS_RELAY_API_KEY_R and no api_key", data)
+	}
+	if strings.Contains(rt.env.stdout.String(), relayCmdSecret) || strings.Contains(rt.env.stderr.String(), relayCmdSecret) {
+		t.Error("the key reached the output")
+	}
+	if rt.env.stderr.Len() != 0 {
+		t.Errorf("stderr = %q, want empty", rt.env.stderr.String())
+	}
+}
+
+// TestConfigRelayDirRefusesKeyFile checks that add and change with --dir refuse
+// --key-file before opening the directory, leave it unchanged and name
+// --key-env.
+func TestConfigRelayDirRefusesKeyFile(t *testing.T) {
+	keyPath := filepath.Join(t.TempDir(), "key")
+	if err := os.WriteFile(keyPath, []byte(relayCmdSecret+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("add", func(t *testing.T) {
+		rt := newRelayDirEnv(t, "")
+		before := snapshotRelayDir(t, rt.dir)
+		code := rt.env.run("add", "s", "--address", "s.example.net:17444", "--key-file", keyPath, "--dir", rt.dir)
+		if code != exitFailure {
+			t.Fatalf("relay add --key-file --dir exit = %d, want %d", code, exitFailure)
+		}
+		if rt.env.stdout.Len() != 0 {
+			t.Errorf("stdout = %q, want empty", rt.env.stdout.String())
+		}
+		stderr := rt.env.stderr.String()
+		if !strings.Contains(stderr, "a persistence directory stores no relay API key") || !strings.Contains(stderr, "--key-env") {
+			t.Errorf("stderr = %q, want the stored-key refusal naming --key-env", stderr)
+		}
+		if !reflect.DeepEqual(before, snapshotRelayDir(t, rt.dir)) {
+			t.Errorf("the directory changed:\nbefore: %v\nafter:  %v", before, snapshotRelayDir(t, rt.dir))
+		}
+		if rt.opened != 0 || rt.done != 0 || rt.env.statusCalls != 0 || rt.find != 0 {
+			t.Errorf("refused add opened=%d done=%d status=%d find=%d, want all 0", rt.opened, rt.done, rt.env.statusCalls, rt.find)
+		}
+	})
+	t.Run("change", func(t *testing.T) {
+		rt := newRelayDirEnv(t, "relays:\n  r:\n    address: relay.example.net:17444\n    api_key_env: PEERS_RELAY_API_KEY_R\n")
+		before := snapshotRelayDir(t, rt.dir)
+		code := rt.env.run("change", "r", "--key-file", keyPath, "--dir", rt.dir)
+		if code != exitFailure {
+			t.Fatalf("relay change --key-file --dir exit = %d, want %d", code, exitFailure)
+		}
+		if rt.env.stdout.Len() != 0 {
+			t.Errorf("stdout = %q, want empty", rt.env.stdout.String())
+		}
+		stderr := rt.env.stderr.String()
+		if !strings.Contains(stderr, "a persistence directory stores no relay API key") || !strings.Contains(stderr, "--key-env") {
+			t.Errorf("stderr = %q, want the stored-key refusal naming --key-env", stderr)
+		}
+		if !reflect.DeepEqual(before, snapshotRelayDir(t, rt.dir)) {
+			t.Errorf("the directory changed:\nbefore: %v\nafter:  %v", before, snapshotRelayDir(t, rt.dir))
+		}
+		if rt.opened != 0 || rt.done != 0 || rt.env.statusCalls != 0 || rt.find != 0 {
+			t.Errorf("refused change opened=%d done=%d status=%d find=%d, want all 0", rt.opened, rt.done, rt.env.statusCalls, rt.find)
+		}
+	})
+}
+
+// TestConfigRelayDirUsageRelative checks that a relative --dir is a usage
+// error before the directory is opened.
+func TestConfigRelayDirUsageRelative(t *testing.T) {
+	rt := newRelayDirEnv(t, "")
+	code := rt.env.run("add", "r", "--address", "relay.example.net:17444", "--dir", "relative/persist")
+	if code != exitUsage {
+		t.Fatalf("relay add relative --dir exit = %d, want %d", code, exitUsage)
+	}
+	if !strings.Contains(rt.env.stderr.String(), "--dir: must be an absolute path") {
+		t.Errorf("stderr = %q, want the relative --dir usage error", rt.env.stderr.String())
+	}
+	if rt.opened != 0 || rt.done != 0 {
+		t.Errorf("openDir opened=%d done=%d, want 0", rt.opened, rt.done)
+	}
+}
+
+// TestConfigRelayDirListChangeRemove checks list (text and JSON), change and
+// remove with --dir on a directory whose relays.yaml holds a stored key: list
+// shows the entries without live state, edits of the stored-key entry are
+// refused until --key-env replaces the key, remove succeeds, and no relay or
+// Broker status is read.
+func TestConfigRelayDirListChangeRemove(t *testing.T) {
+	body := "relays:\n  r:\n    address: relay.example.net:17444\n    api_key_env: PEERS_RELAY_API_KEY_R\n"
+	rt := newRelayDirEnv(t, body)
+	relaysPath := filepath.Join(rt.dir, "relays.yaml")
+
+	if code := rt.env.run("list", "--dir", rt.dir); code != exitOK {
+		t.Fatalf("relay list --dir returned %d, want %d (stderr %q)", code, exitOK, rt.env.stderr.String())
+	}
+	if rt.env.statusCalls != 0 || rt.env.modeCalls != 0 || len(rt.env.installCalls) != 0 || rt.find != 0 {
+		t.Errorf("list --dir read Broker or account state: status=%d mode=%d installs=%d find=%d",
+			rt.env.statusCalls, rt.env.modeCalls, len(rt.env.installCalls), rt.find)
+	}
+	if rt.opened != 1 || rt.done != 1 {
+		t.Errorf("list --dir opened=%d done=%d, want 1 and 1", rt.opened, rt.done)
+	}
+	out := rt.env.stdout.String()
+	if strings.Contains(out, relayCmdSecret) {
+		t.Error("relay list --dir shows the API key")
+	}
+	if row := relayCmdRow(t, out, "r"); row[4] != "env:PEERS_RELAY_API_KEY_R" {
+		t.Errorf("r API-KEY cell = %q, want env:PEERS_RELAY_API_KEY_R", row[4])
+	}
+	requireRelayCmdLine(t, out, "No Broker is running; the relay entries are shown with no state.")
+
+	rt.env.stdout.Reset()
+	rt.env.stderr.Reset()
+	if code := rt.env.run("list", "--json", "--dir", rt.dir); code != exitOK {
+		t.Fatalf("relay list --json --dir returned %d, want %d (stderr %q)", code, exitOK, rt.env.stderr.String())
+	}
+	var doc struct {
+		Format  int              `json:"format"`
+		Level   string           `json:"level"`
+		File    string           `json:"file"`
+		Entries []map[string]any `json:"entries"`
+	}
+	if err := json.Unmarshal(rt.env.stdout.Bytes(), &doc); err != nil {
+		t.Fatalf("decode relay list --json --dir: %v\n%s", err, rt.env.stdout.String())
+	}
+	if doc.Format != 1 || doc.Level != "embedded" || doc.File != relaysPath {
+		t.Errorf("document = format %d level %q file %q, want 1, embedded, %s", doc.Format, doc.Level, doc.File, relaysPath)
+	}
+	if len(doc.Entries) != 1 {
+		t.Fatalf("entries = %d, want 1", len(doc.Entries))
+	}
+	entry := doc.Entries[0]
+	for _, key := range []string{"user", "connections", "connection_limit"} {
+		if _, ok := entry[key]; ok {
+			t.Errorf("JSON carries live member %s: %v", key, entry)
+		}
+	}
+	if entry["state"] != "" || entry["detail"] != "" {
+		t.Errorf("JSON state/detail = %v/%v, want empty", entry["state"], entry["detail"])
+	}
+	if entry["api_key_env"] != "PEERS_RELAY_API_KEY_R" {
+		t.Errorf("api_key_env = %v, want PEERS_RELAY_API_KEY_R", entry["api_key_env"])
+	}
+
+	rt.env.stdout.Reset()
+	rt.env.stderr.Reset()
+	if code := rt.env.run("change", "r", "--register=false", "--dir", rt.dir); code != exitOK {
+		t.Fatalf("relay change --dir returned %d, want %d (stderr %q)", code, exitOK, rt.env.stderr.String())
+	}
+	first := fmt.Sprintf("Changed relay entry r (relay.example.net:17444) in the Broker of persistence directory %s's relay entries file %s.",
+		rt.dir, relaysPath)
+	requireRelayCmdLine(t, rt.env.stdout.String(), first)
+	requireRelayCmdLine(t, rt.env.stdout.String(), "No Broker runs on this directory; the change applies when an embedded Broker next starts with it.")
+	if rt.env.statusCalls != 0 || rt.env.modeCalls != 0 || rt.find != 0 {
+		t.Errorf("change --dir read Broker state: status=%d mode=%d find=%d", rt.env.statusCalls, rt.env.modeCalls, rt.find)
+	}
+	entries := relayEntriesInDir(t, rt.dir)
+	if entries["r"].Register {
+		t.Errorf("r register = true after change --register=false")
+	}
+
+	rt.env.stdout.Reset()
+	rt.env.stderr.Reset()
+	if code := rt.env.run("remove", "r", "--dir", rt.dir); code != exitOK {
+		t.Fatalf("relay remove --dir returned %d, want %d (stderr %q)", code, exitOK, rt.env.stderr.String())
+	}
+	first = fmt.Sprintf("Removed relay entry r (relay.example.net:17444) from the Broker of persistence directory %s's relay entries file %s.",
+		rt.dir, relaysPath)
+	requireRelayCmdLine(t, rt.env.stdout.String(), first)
+	requireRelayCmdLine(t, rt.env.stdout.String(), "No Broker runs on this directory; the change applies when an embedded Broker next starts with it.")
+	if entries = relayEntriesInDir(t, rt.dir); len(entries) != 0 {
+		t.Errorf("entries after remove = %v, want none", entries)
+	}
+	if rt.env.statusCalls != 0 || rt.env.modeCalls != 0 || rt.find != 0 {
+		t.Errorf("remove --dir read Broker state: status=%d mode=%d find=%d", rt.env.statusCalls, rt.env.modeCalls, rt.find)
+	}
+}
+
+// TestConfigRelayDirStoredKey checks list, change and remove --dir on a
+// directory whose entry stores api_key: list and JSON show it as set, any edit
+// but --key-env or remove is refused naming the entry, --key-env replaces the
+// key, and remove deletes the entry, on a repaired directory and directly.
+func TestConfigRelayDirStoredKey(t *testing.T) {
+	body := "relays:\n  stored:\n    address: stored.example.net:17444\n    api_key: " + relayCmdSecret + "\n"
+	rt := newRelayDirEnv(t, body)
+	relaysPath := filepath.Join(rt.dir, "relays.yaml")
+	if code := rt.env.run("list", "--dir", rt.dir); code != exitOK {
+		t.Fatalf("relay list --dir on stored key returned %d: %s", code, rt.env.stderr.String())
+	}
+	if row := relayCmdRow(t, rt.env.stdout.String(), "stored"); row[4] != "set" {
+		t.Errorf("stored API-KEY cell = %q, want set", row[4])
+	}
+	if strings.Contains(rt.env.stdout.String(), relayCmdSecret) {
+		t.Error("relay list --dir shows the stored API key")
+	}
+	rt.env.stdout.Reset()
+	rt.env.stderr.Reset()
+	if code := rt.env.run("list", "--json", "--dir", rt.dir); code != exitOK {
+		t.Fatalf("relay list --json --dir on stored key returned %d: %s", code, rt.env.stderr.String())
+	}
+	var doc struct {
+		Entries []map[string]any `json:"entries"`
+	}
+	if err := json.Unmarshal(rt.env.stdout.Bytes(), &doc); err != nil {
+		t.Fatalf("decode stored-key JSON: %v\n%s", err, rt.env.stdout.String())
+	}
+	if len(doc.Entries) != 1 || doc.Entries[0]["api_key_set"] != true {
+		t.Errorf("stored-key JSON entries = %v, want one with api_key_set true", doc.Entries)
+	}
+	if strings.Contains(rt.env.stdout.String(), relayCmdSecret) {
+		t.Error("relay list --json --dir shows the stored API key")
+	}
+	rt.env.stdout.Reset()
+	rt.env.stderr.Reset()
+
+	before := snapshotRelayDir(t, rt.dir)
+	code := rt.env.run("change", "stored", "--register=false", "--dir", rt.dir)
+	if code != exitFailure {
+		t.Fatalf("changing stored-key entry exit = %d, want %d", code, exitFailure)
+	}
+	stderr := rt.env.stderr.String()
+	if !strings.Contains(stderr, "stores its relay API key") || !strings.Contains(stderr, "stored") || !strings.Contains(stderr, "--key-env") {
+		t.Errorf("change stored-key stderr = %q, want refusal naming stored and --key-env", stderr)
+	}
+	if !reflect.DeepEqual(before, snapshotRelayDir(t, rt.dir)) {
+		t.Errorf("the directory changed after refused change")
+	}
+	if strings.Contains(stderr, relayCmdSecret) {
+		t.Error("the refusal repeats the stored API key")
+	}
+	if rt.env.statusCalls != 0 || rt.env.modeCalls != 0 || rt.find != 0 {
+		t.Errorf("refused change read Broker state: status=%d mode=%d find=%d", rt.env.statusCalls, rt.env.modeCalls, rt.find)
+	}
+
+	rt.env.stdout.Reset()
+	rt.env.stderr.Reset()
+	if code := rt.env.run("change", "stored", "--key-env", "PEERS_RELAY_API_KEY_S", "--dir", rt.dir); code != exitOK {
+		t.Fatalf("change stored --key-env --dir returned %d, want %d (stderr %q)", code, exitOK, rt.env.stderr.String())
+	}
+	requireRelayCmdLine(t, rt.env.stdout.String(), "No Broker runs on this directory; the change applies when an embedded Broker next starts with it.")
+	entries := relayEntriesInDir(t, rt.dir)
+	if got := entries["stored"]; got.APIKeyEnv != "PEERS_RELAY_API_KEY_S" || got.APIKey != "" {
+		t.Errorf("stored after --key-env = %+v, want api_key_env PEERS_RELAY_API_KEY_S and no api_key", got)
+	}
+	if data := readRelayCmdFile(t, relaysPath); strings.Contains(data, "api_key:") {
+		t.Errorf("relays.yaml still stores a key:\n%s", data)
+	}
+
+	rt.env.stdout.Reset()
+	rt.env.stderr.Reset()
+	if code := rt.env.run("remove", "stored", "--dir", rt.dir); code != exitOK {
+		t.Fatalf("relay remove --dir returned %d, want %d (stderr %q)", code, exitOK, rt.env.stderr.String())
+	}
+	requireRelayCmdLine(t, rt.env.stdout.String(), "No Broker runs on this directory; the change applies when an embedded Broker next starts with it.")
+	if entries = relayEntriesInDir(t, rt.dir); len(entries) != 0 {
+		t.Errorf("entries after remove = %v, want none", entries)
+	}
+
+	t.Run("remove stored key directly", func(t *testing.T) {
+		direct := newRelayDirEnv(t, body)
+		if code := direct.env.run("remove", "stored", "--dir", direct.dir); code != exitOK {
+			t.Fatalf("relay remove --dir on a stored key returned %d, want %d (stderr %q)", code, exitOK, direct.env.stderr.String())
+		}
+		if entries := relayEntriesInDir(t, direct.dir); len(entries) != 0 {
+			t.Errorf("entries after direct remove = %v, want none", entries)
+		}
+	})
+}
+
+// TestConfigRelayDirHeldDirectory checks that relay list, add, change and
+// remove with --dir on a held persistence directory fail naming the holder and
+// leave P unchanged.
+func TestConfigRelayDirHeldDirectory(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "persist")
+	if _, err := broker.InitDir(p, "relay-held"); err != nil {
+		t.Fatalf("InitDir: %v", err)
+	}
+	held, err := broker.OpenDir(p, io.Discard)
+	if err != nil {
+		t.Fatalf("holding P: %v", err)
+	}
+	defer held.Close()
+	commands := [][]string{
+		{"relay", "list", "--dir", p},
+		{"relay", "add", "r", "--address", "relay.example.net:17444", "--dir", p},
+		{"relay", "change", "r", "--address", "relay.example.net:17445", "--dir", p},
+		{"relay", "remove", "r", "--dir", p},
+	}
+	for _, args := range commands {
+		t.Run(strings.Join(args[1:2], " "), func(t *testing.T) {
+			before := snapshotRelayDir(t, p)
+			stdout, stderr := new(bytes.Buffer), new(bytes.Buffer)
+			a := &app{stdin: strings.NewReader(""), stdout: stdout, stderr: stderr, deps: realDeps("test")}
+			code := a.runClient(context.Background(), args)
+			if code != exitFailure || stdout.Len() != 0 {
+				t.Fatalf("%v on held P = code %d, stdout %q, want 1 and empty", args, code, stdout.String())
+			}
+			if !strings.Contains(stderr.String(), "is in use by a peers command given --dir") || !strings.Contains(stderr.String(), p) {
+				t.Errorf("%v stderr = %q, want the holder text naming P", args, stderr.String())
+			}
+			if after := snapshotRelayDir(t, p); !reflect.DeepEqual(before, after) {
+				t.Errorf("%v changed P:\nbefore: %v\nafter:  %v", args, before, after)
+			}
+		})
 	}
 }
