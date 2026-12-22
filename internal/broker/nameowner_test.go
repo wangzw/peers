@@ -28,12 +28,12 @@ type nameOwnerTest struct {
 
 type nameOwnerConfig struct {
 	*fakeConfig
-	dataDir string
+	stateDir string
 }
 
 func (c nameOwnerConfig) Paths() config.PathSet {
 	p := c.fakeConfig.Paths()
-	p.DataDir = c.dataDir
+	p.StateDir = c.stateDir
 	return p
 }
 
@@ -50,7 +50,7 @@ func newNameOwnerTestAt(t *testing.T, dataDir string, now time.Time) *nameOwnerT
 	level.Set(slog.LevelDebug)
 	cfg := newFakeConfig(t.TempDir())
 	b, err := New(Deps{
-		Config: nameOwnerConfig{fakeConfig: cfg, dataDir: dataDir},
+		Config: nameOwnerConfig{fakeConfig: cfg, stateDir: dataDir},
 		Topics: newFakeTopics(),
 		Clock:  clock,
 		Logger: runlog.NewLogger(logs, level),
@@ -549,6 +549,106 @@ func TestNameOwnerPersistsAndReloads(t *testing.T) {
 	}
 }
 
+// TestNameOwnerFileLivesInStateDirectory checks that name-owners.json is written
+// in the state directory and not in the data directory.
+func TestNameOwnerFileLivesInStateDirectory(t *testing.T) {
+	dataDir := t.TempDir()
+	stateDir := filepath.Join(dataDir, "state")
+	if err := os.Mkdir(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	nb := newNameOwnerTest(t, stateDir)
+	seedNameOwner(nb.b, "worker", 1001, nb.clock.Now())
+	nb.b.Stop()
+
+	checkNameOwnersFile(t, filepath.Join(stateDir, nameOwnersFileName))
+	if _, err := os.Stat(filepath.Join(dataDir, nameOwnersFileName)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("data directory holds name-owners.json: %v", err)
+	}
+}
+
+// TestNameOwnerDataDirectoryFileNotRead checks that a name-owners.json left in
+// the data directory is not read and the table starts empty.
+func TestNameOwnerDataDirectoryFileNotRead(t *testing.T) {
+	dataDir := t.TempDir()
+	stateDir := filepath.Join(dataDir, "state")
+	if err := os.Mkdir(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := `{"format":1,"records":[{"name":"worker","uid":1001,"last_held":"2026-01-01T00:00:00Z"}]}`
+	if err := os.WriteFile(filepath.Join(dataDir, nameOwnersFileName), []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	nb := newNameOwnerTest(t, stateDir)
+	if n := len(nb.b.nameOwners.records); n != 0 {
+		t.Fatalf("records = %d, want an empty table when the table is left only in the data directory", n)
+	}
+}
+
+// TestNameOwnerSymlinkRefused checks that a symbolic link at the state path
+// fails New as data unavailable wrapping ErrNotOwned.
+func TestNameOwnerSymlinkRefused(t *testing.T) {
+	stateDir := t.TempDir()
+	target := filepath.Join(t.TempDir(), "target.json")
+	if err := os.WriteFile(target, []byte(`{"format":1,"records":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(stateDir, nameOwnersFileName)); err != nil {
+		t.Fatal(err)
+	}
+	cfg := nameOwnerConfig{fakeConfig: newFakeConfig(t.TempDir()), stateDir: stateDir}
+	b, err := New(Deps{
+		Config: cfg,
+		Topics: newFakeTopics(),
+		Clock:  newFakeClock(time.Now()),
+		Logger: runlog.NewLogger(&syncBuffer{}, new(slog.LevelVar)),
+	})
+	if err == nil {
+		b.Stop()
+		t.Fatal("New accepted a symbolic link at the state path")
+	}
+	if !errors.Is(err, config.ErrDataUnavailable) {
+		t.Fatalf("error = %v, want data unavailable", err)
+	}
+	if !errors.Is(err, config.ErrNotOwned) {
+		t.Fatalf("error = %v, want ErrNotOwned", err)
+	}
+}
+
+// TestNameOwnerRecreatesRemovedStateDirectory checks that a state directory
+// removed while the Broker runs is recreated with mode 0700 at the next save.
+func TestNameOwnerRecreatesRemovedStateDirectory(t *testing.T) {
+	parent := t.TempDir()
+	logger := runlog.NewLogger(&syncBuffer{}, new(slog.LevelVar))
+	if err := config.LoadEmbedded(config.EmbeddedOptions{PersistDir: parent, Logger: logger}); err != nil {
+		t.Fatalf("LoadEmbedded: %v", err)
+	}
+	t.Cleanup(config.Close)
+	stateDir := filepath.Join(parent, "state")
+	nb := newNameOwnerTest(t, stateDir)
+
+	if err := os.Remove(filepath.Join(stateDir, "audit.log")); err != nil {
+		t.Fatalf("removing the audit log: %v", err)
+	}
+	if err := os.Remove(stateDir); err != nil {
+		t.Fatalf("removing the state directory: %v", err)
+	}
+	nb.b.mu.Lock()
+	nb.b.nameOwners.records["worker"] = nameOwnerRecord{uid: 1001, key: 1001, lastHeld: nb.clock.Now()}
+	nb.b.nameOwners.dirty = true
+	nb.b.mu.Unlock()
+	nb.b.flushNameOwners()
+
+	info, err := os.Stat(stateDir)
+	if err != nil {
+		t.Fatalf("state directory after save: %v", err)
+	}
+	if got := info.Mode().Perm(); got != 0o700 {
+		t.Errorf("recreated state directory mode = %04o, want 0700", got)
+	}
+	checkNameOwnersFile(t, filepath.Join(stateDir, nameOwnersFileName))
+}
+
 // TestNameOwnerUnreadableFileStartsEmpty covers a file that parses to nothing
 // usable: the Broker logs a warning and starts with an empty table.
 func TestNameOwnerUnreadableFileStartsEmpty(t *testing.T) {
@@ -638,7 +738,7 @@ func TestNameOwnerReadFailureIsDataUnavailable(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(dataDir, nameOwnersFileName), 0o700); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
-	cfg := nameOwnerConfig{fakeConfig: newFakeConfig(t.TempDir()), dataDir: dataDir}
+	cfg := nameOwnerConfig{fakeConfig: newFakeConfig(t.TempDir()), stateDir: dataDir}
 	b, err := New(Deps{
 		Config: cfg,
 		Topics: newFakeTopics(),
