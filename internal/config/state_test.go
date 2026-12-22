@@ -474,6 +474,28 @@ func TestConfigReloadKeepsReconnectPairTogether(t *testing.T) {
 	}
 }
 
+// TestConfigReloadKeepsRedialPairTogether checks that a reload whose
+// link.redial_for is below link.reconnect_grace leaves both members at their
+// old values and writes no audit record.
+func TestConfigReloadKeepsRedialPairTogether(t *testing.T) {
+	c, path := newWatchCore(t, "link:\n  reconnect_grace: 2m\n  redial_for: 10m\n", false, nil)
+	writeConfigBody(t, path, "link:\n  reconnect_grace: 5m\n  redial_for: 3m\n")
+	c.rescanOnce()
+
+	c.mu.Lock()
+	grace := c.values["link.reconnect_grace"].Duration
+	redial := c.values["link.redial_for"].Duration
+	c.mu.Unlock()
+	if grace != 2*time.Minute || redial != 10*time.Minute {
+		t.Fatalf("redial pair = %s/%s after an invalid reload, want 10m/2m", redial, grace)
+	}
+	for _, key := range []string{"link.redial_for", "link.reconnect_grace"} {
+		if n := countEvent(t, c, EventConfigFileChanged, key); n != 0 {
+			t.Errorf("config_file_changed records for %s = %d, want 0", key, n)
+		}
+	}
+}
+
 // TestConfigReloadStopsOldAddressTicker checks that reloading a changed
 // address_check_interval stops the previous ticker, lets its goroutine exit and
 // starts one with the new interval.
@@ -1182,6 +1204,56 @@ func TestConfigCrossKeySetRejected(t *testing.T) {
 	}
 	if v, _ := Get("link.reconnect_max"); v.Duration != time.Minute {
 		t.Fatalf("reconnect_max = %s, want 1m", v.Duration)
+	}
+}
+
+// TestConfigRedialForKeyAndCrossKeySet checks link.redial_for's default and
+// that Set refuses a value violating link.redial_for >= link.reconnect_grace on
+// whichever key of the pair is set, naming both keys and keeping the old value.
+func TestConfigRedialForKeyAndCrossKeySet(t *testing.T) {
+	c, _ := newValueCore(t, "", "")
+	installCoreForTest(t, c)
+	if v, err := Get("link.redial_for"); err != nil || v.Kind != KindDuration || v.Duration != 10*time.Minute {
+		t.Fatalf("default link.redial_for = %+v, %v, want 10m", v, err)
+	}
+
+	_, err := Set(Actor{}, "link.redial_for", durationValue(time.Minute))
+	if !errors.Is(err, ErrInvalidValue) {
+		t.Fatalf("Set(link.redial_for, 1m) error = %v, want ErrInvalidValue", err)
+	}
+	for _, want := range []string{"link.redial_for", "link.reconnect_grace"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("Set(link.redial_for) error %q does not name %s", err, want)
+		}
+	}
+	if !strings.HasPrefix(err.Error(), "invalid value: link.redial_for:") {
+		t.Errorf("Set(link.redial_for) error = %q, want it raised on link.redial_for", err)
+	}
+	if v, _ := Get("link.redial_for"); v.Duration != 10*time.Minute {
+		t.Fatalf("link.redial_for = %s after a refused Set, want 10m", v.Duration)
+	}
+
+	_, err = Set(Actor{}, "link.reconnect_grace", durationValue(15*time.Minute))
+	if !errors.Is(err, ErrInvalidValue) {
+		t.Fatalf("Set(link.reconnect_grace, 15m) error = %v, want ErrInvalidValue", err)
+	}
+	for _, want := range []string{"link.redial_for", "link.reconnect_grace"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("Set(link.reconnect_grace) error %q does not name %s", err, want)
+		}
+	}
+	if !strings.HasPrefix(err.Error(), "invalid value: link.reconnect_grace:") {
+		t.Errorf("Set(link.reconnect_grace) error = %q, want it raised on link.reconnect_grace", err)
+	}
+	if v, _ := Get("link.reconnect_grace"); v.Duration != 2*time.Minute {
+		t.Fatalf("link.reconnect_grace = %s after a refused Set, want 2m", v.Duration)
+	}
+
+	if _, err := Set(Actor{}, "link.redial_for", durationValue(3*time.Minute)); err != nil {
+		t.Fatalf("Set(link.redial_for, 3m): %v", err)
+	}
+	if _, err := Set(Actor{}, "link.reconnect_grace", durationValue(3*time.Minute)); err != nil {
+		t.Fatalf("Set(link.reconnect_grace, 3m): %v", err)
 	}
 }
 

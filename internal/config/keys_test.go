@@ -19,7 +19,7 @@ import (
 // TestKeyTableCompleteAndDefaults checks that every key's type and default
 // match the table and that no entry is missing.
 func TestKeyTableCompleteAndDefaults(t *testing.T) {
-	if got, want := len(keyTable), 48; got != want {
+	if got, want := len(keyTable), 49; got != want {
 		t.Fatalf("key table has %d keys, want %d", got, want)
 	}
 	type expectation struct {
@@ -58,6 +58,7 @@ func TestKeyTableCompleteAndDefaults(t *testing.T) {
 		"link.reconnect_min":                 {keyDuration, durationValue(time.Second)},
 		"link.reconnect_max":                 {keyDuration, durationValue(time.Minute)},
 		"link.reconnect_grace":               {keyDuration, durationValue(2 * time.Minute)},
+		"link.redial_for":                    {keyDuration, durationValue(10 * time.Minute)},
 		"link.keepalive_interval":            {keyDuration, durationValue(15 * time.Second)},
 		"link.keepalive_timeout":             {keyDuration, durationValue(10 * time.Second)},
 		"log.level":                          {keyString, stringValue("info")},
@@ -271,6 +272,9 @@ func TestValidateValueBoundaries(t *testing.T) {
 		{"link.reconnect_grace", durationValue(0), false},
 		{"link.reconnect_grace", durationValue(-time.Second), false},
 		{"link.reconnect_grace", durationValue(2 * time.Minute), true},
+		{"link.redial_for", durationValue(0), false},
+		{"link.redial_for", durationValue(-time.Second), false},
+		{"link.redial_for", durationValue(10 * time.Minute), true},
 		{"files.receive_quota_mib", intValue(1), true},
 		{"files.receive_quota_mib", intValue(1048576), true},
 		{"files.receive_quota_mib", intValue(0), false},

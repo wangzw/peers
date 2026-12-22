@@ -149,6 +149,7 @@ func TestPhaseAndFailReasonStrings(t *testing.T) {
 		PhaseEstablished: "established",
 		PhaseBackoff:     "backoff",
 		PhaseRejected:    "rejected",
+		PhaseStopped:     "stopped",
 		Phase(200):       "unknown",
 	}
 	for p, want := range phases {

@@ -86,6 +86,8 @@ link:
   reconnect_max: 1m
   # Initial backoff for re-establishing a link.
   reconnect_min: 1s
+  # How long the dialer redials a peer without a link before it stops: from the loss of the link, from startup, from adding the peer's card, from a pairing that left the link down, from a redial asked for, or from a relay among the peer's candidates becoming usable while stopped; a stopped peer stays paired, is listed with link state stopped, and reconnects when it connects in, on peers broker connect <broker> or when such a relay becomes usable. Not less than link.reconnect_grace. Read when a redial window begins.
+  redial_for: 10m
 
 update:
   # Periodically check GitHub for a newer release.

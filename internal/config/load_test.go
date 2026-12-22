@@ -232,6 +232,11 @@ func TestLoadRejectsCrossKeyRules(t *testing.T) {
 			body: "link:\n  keepalive_timeout: 15s\n",
 			key:  "link.keepalive_timeout",
 		},
+		{
+			name: "redial_for below reconnect_grace",
+			body: "link:\n  redial_for: 30s\n",
+			key:  "link.redial_for",
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

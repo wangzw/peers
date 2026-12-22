@@ -37,6 +37,7 @@ const (
 	PhaseEstablished
 	PhaseBackoff
 	PhaseRejected
+	PhaseStopped // dialer only: the redial window ended without a link
 )
 
 // FailReason is the reason a link attempt or an established link failed.
@@ -129,7 +130,25 @@ type LinkState struct {
 	// LastRelayFailure is the outcome of the latest dial attempt through a
 	// relay; only a dialer record has one, and establishment resets it.
 	LastRelayFailure RelayFailure
+	// RedialUntil is the end of the current redial window for a dialer in
+	// PhaseDialing, PhaseHandshaking or PhaseBackoff; zero otherwise.
+	RedialUntil time.Time
+	// StoppedSince is set only in PhaseStopped.
+	StoppedSince time.Time
 }
+
+// windowKind names what began a redial window. Only windowLinkLoss has the
+// reconnect grace period; the others double their waits from link.reconnect_min.
+type windowKind uint8
+
+const (
+	windowLinkLoss  windowKind = iota // the installed connection ended
+	windowStart                       // Start, for a dialer record
+	windowPairing                     // a pairing committed without an established link
+	windowKickRelay                   // KickRelay on a stopped record
+	windowTrack                       // Track, for a dialer record (link-startup-dial-and-redial)
+	windowRedial                      // Redial, for a dialer record (link-startup-dial-and-redial)
+)
 
 var (
 	// ErrNotEstablished reports that no link to the peer is established. The
