@@ -968,7 +968,11 @@ func TestEmbeddedBroker(t *testing.T) {
 		end(first)
 		ebWaitRegistrations(t, relayR, 0)
 
-		second := ebStartReady(t, host, ebSpec{Name: "persist-second", Args: []string{"--persist-dir", p1}})
+		second := ebStartReady(t, host, ebSpec{
+			Name: "persist-second",
+			Args: []string{"--persist-dir", p1},
+			Env:  map[string]string{ebRelayKeyEnv(ebRelayName): keyR},
+		})
 		rsWaitRegistered(t, relayR, 1)
 		for key, want := range map[string]string{
 			"relays.r.address": relayR.Address(),
@@ -1102,7 +1106,11 @@ func TestEmbeddedBroker(t *testing.T) {
 		first.StopMCP(t, syscall.SIGTERM)
 		ebWaitRegistrations(t, relay, 0)
 
-		second := ebStartReady(t, hostA, ebSpec{Name: "persist-again", Args: []string{"--persist-dir", persistDir}})
+		second := ebStartReady(t, hostA, ebSpec{
+			Name: "persist-again",
+			Args: []string{"--persist-dir", persistDir},
+			Env:  map[string]string{ebRelayKeyEnv(ebRelayName): keyEmb},
+		})
 		rsWaitRegistered(t, relay, 1)
 		if got := ebConfigValue(t, second, "broker.alias"); got != "persisted" {
 			t.Fatalf("broker.alias = %q after the restart, want persisted", got)
@@ -1586,6 +1594,255 @@ func TestEmbeddedBroker(t *testing.T) {
 			t.Fatalf("the audit record does not carry the old and new alias: %s", record)
 		}
 	})
+
+	t.Run("REQ-embedded-broker-033 options equal stored entries keep relays.yaml", func(t *testing.T) {
+		t.Parallel()
+		c := ebRelayTopo(t, 2, 2)
+		host := c.Node("hostA")
+		relayR := c.StartRelayNode(t, "relay1", harness.RelayNodeSpec{})
+		relayS := c.StartRelayNode(t, "relay2", harness.RelayNodeSpec{})
+		ebTrust(t, c, "hostA")
+		relayR.AddUser(t, "emb")
+		keyR, _ := relayR.IssueKey(t, "emb")
+		relayS.AddUser(t, "emb")
+		keyS, _ := relayS.IssueKey(t, "emb")
+		rsWaitKeys(t, relayR, 1)
+		rsWaitKeys(t, relayS, 1)
+
+		p := ebPersistDir(t, host, "eb-keep")
+		args := []string{"--persist-dir", p, "--relay", ebRelayOption("r", relayR.Address(), true), "--relay", ebRelayOption("s", relayS.Address(), true)}
+		env := map[string]string{ebRelayKeyEnv("r"): keyR, ebRelayKeyEnv("s"): keyS}
+		first := ebStartReady(t, host, ebSpec{Name: "keep-first", Args: args, Env: env})
+		rsWaitRegistered(t, relayR, 1)
+		rsWaitRegistered(t, relayS, 1)
+		first.StopMCP(t, syscall.SIGTERM)
+		ebWaitRegistrations(t, relayR, 0)
+		ebWaitRegistrations(t, relayS, 0)
+
+		path := p + "/relays.yaml"
+		contentBefore := string(host.ReadFile(t, path))
+		for _, want := range []string{"api_key_env: " + ebRelayKeyEnv("r"), "api_key_env: " + ebRelayKeyEnv("s")} {
+			if !strings.Contains(contentBefore, want) {
+				t.Fatalf("P/relays.yaml does not hold %q:\n%s", want, contentBefore)
+			}
+		}
+		ebRequireNoRelayKey(t, "P/relays.yaml", contentBefore, keyR, keyS)
+		stat := func() string {
+			res := host.Exec(t, []string{"stat", "-c", "%i %y", path}, nil)
+			if res.ExitCode != 0 {
+				t.Fatalf("stat %s: exit %d: %s", path, res.ExitCode, res.Stderr)
+			}
+			return strings.TrimSpace(res.Stdout)
+		}
+		statBefore := stat()
+
+		second := ebStartReady(t, host, ebSpec{Name: "keep-second", Args: args, Env: env})
+		rsWaitRegistered(t, relayR, 1)
+		rsWaitRegistered(t, relayS, 1)
+		second.StopMCP(t, syscall.SIGTERM)
+		ebWaitRegistrations(t, relayR, 0)
+		ebWaitRegistrations(t, relayS, 0)
+		if got := string(host.ReadFile(t, path)); got != contentBefore {
+			t.Fatalf("an equal second load changed P/relays.yaml:\nbefore:\n%s\nafter:\n%s", contentBefore, got)
+		}
+		if got := stat(); got != statBefore {
+			t.Fatalf("an equal second load changed P/relays.yaml's inode or modification time: before %q, after %q", statBefore, got)
+		}
+
+		rOnly := ebStartReady(t, host, ebSpec{
+			Name: "keep-r-only",
+			Args: []string{"--persist-dir", p, "--relay", ebRelayOption("r", relayR.Address(), true)},
+			Env:  map[string]string{ebRelayKeyEnv("r"): keyR},
+		})
+		rsWaitRegistered(t, relayR, 1)
+		rOnly.StopMCP(t, syscall.SIGTERM)
+		got := string(host.ReadFile(t, path))
+		if !strings.Contains(got, "  r:") || strings.Contains(got, "  s:") {
+			t.Fatalf("a session with only R did not leave P/relays.yaml listing R only:\n%s", got)
+		}
+		ebRequireNoRelayKey(t, "P/relays.yaml after the R-only session", got, keyR)
+	})
+
+	t.Run("REQ-embedded-broker-041 relay keys only from the entry's variable", func(t *testing.T) {
+		t.Parallel()
+		c := ebRelayTopo(t, 2, 1)
+		host := c.Node("hostA")
+		relay := c.StartRelayNode(t, "relay1", harness.RelayNodeSpec{})
+		ebTrust(t, c, "hostA")
+		relay.AddUser(t, "emb")
+		key, _ := relay.IssueKey(t, "emb")
+		rsWaitKeys(t, relay, 1)
+
+		emb := ebStartReady(t, host, ebSpec{
+			Name: "env-only",
+			Args: []string{"--relay", ebRelayOption(ebRelayName, relay.Address(), true)},
+			Env:  map[string]string{ebRelayKeyEnv(ebRelayName): key},
+		})
+		rsWaitRegistered(t, relay, 1)
+		entries := ebConfigEntries(t, emb)
+		if got := entries["relays.r.api_key"]; got != "(set)" {
+			t.Fatalf("relays.r.api_key = %q, want (set)", got)
+		}
+		if got := entries["relays.r.api_key_env"]; got != ebRelayKeyEnv(ebRelayName) {
+			t.Fatalf("relays.r.api_key_env = %q, want %q", got, ebRelayKeyEnv(ebRelayName))
+		}
+		for k, v := range entries {
+			if strings.Contains(v, key) {
+				t.Fatalf("get_config %s returned the relay API key's value", k)
+			}
+		}
+		emb.StopMCP(t, syscall.SIGTERM)
+		ebWaitRegistrations(t, relay, 0)
+
+		// A --relay option carrying a key is a usage error whose standard error
+		// does not carry the key.
+		const hidden = "prk_thehiddenvalue041"
+		res := host.Exec(t, []string{ebMCPBinary, "mcp", "--agent-type", "claude-code", "--embedded-broker",
+			"--relay", ebRelayOption(ebRelayName, relay.Address(), true) + ",api_key=" + hidden}, nil)
+		if res.ExitCode != 2 {
+			t.Fatalf("peers mcp with a key in --relay exited %d, want 2: %s", res.ExitCode, res.Stderr)
+		}
+		if !strings.Contains(res.Stderr, "--relay") {
+			t.Errorf("the usage error does not name --relay: %s", res.Stderr)
+		}
+		if strings.Contains(res.Stdout+res.Stderr, hidden) {
+			t.Error("the usage error repeats the key value")
+		}
+
+		// A stored entry reads the variable its api_key_env names.
+		p := ebPersistDir(t, host, "eb-ci-key")
+		body := "relays:\n  r:\n    address: " + relay.Address() + "\n    api_key_env: CI_RELAY_KEY\n"
+		host.WriteFile(t, p+"/relays.yaml", []byte(body), 0o600)
+		stored := ebStartReady(t, host, ebSpec{
+			Name: "stored-ci-key",
+			Args: []string{"--persist-dir", p},
+			Env:  map[string]string{"CI_RELAY_KEY": key},
+		})
+		rsWaitRegistered(t, relay, 1)
+		entries = ebConfigEntries(t, stored)
+		if got := entries["relays.r.api_key"]; got != "(set)" {
+			t.Fatalf("stored entry relays.r.api_key = %q, want (set)", got)
+		}
+		if got := entries["relays.r.api_key_env"]; got != "CI_RELAY_KEY" {
+			t.Fatalf("stored entry relays.r.api_key_env = %q, want CI_RELAY_KEY", got)
+		}
+		for k, v := range entries {
+			if strings.Contains(v, key) {
+				t.Fatalf("stored entry get_config %s returned the relay API key's value", k)
+			}
+		}
+		ebRequireNoRelayKey(t, "P/relays.yaml", string(host.ReadFile(t, p+"/relays.yaml")), key)
+		ebRequireNoRelayKey(t, "the MCP server log", ebMCPLog(t, host, stored), key)
+		stored.StopMCP(t, syscall.SIGTERM)
+		ebWaitRegistrations(t, relay, 0)
+	})
+
+	t.Run("REQ-broker-config-170 stored entry naming CI_RELAY_KEY registers", func(t *testing.T) {
+		t.Parallel()
+		c := ebRelayTopo(t, 2, 1)
+		host := c.Node("hostA")
+		relay := c.StartRelayNode(t, "relay1", harness.RelayNodeSpec{})
+		ebTrust(t, c, "hostA")
+		relay.AddUser(t, "emb")
+		key, _ := relay.IssueKey(t, "emb")
+		rsWaitKeys(t, relay, 1)
+
+		p := ebPersistDir(t, host, "eb-ci-relay-key")
+		body := "relays:\n  r:\n    address: " + relay.Address() + "\n    api_key_env: CI_RELAY_KEY\n"
+		host.WriteFile(t, p+"/relays.yaml", []byte(body), 0o600)
+		emb := ebStartReady(t, host, ebSpec{
+			Name: "stored-ci-relay-key",
+			Args: []string{"--persist-dir", p},
+			Env:  map[string]string{"CI_RELAY_KEY": key},
+		})
+		rsWaitRegistered(t, relay, 1)
+		if got := ebConfigValue(t, emb, "relays.r.api_key_env"); got != "CI_RELAY_KEY" {
+			t.Fatalf("relays.r.api_key_env = %q, want CI_RELAY_KEY", got)
+		}
+		if got := ebConfigValue(t, emb, "relays.r.api_key"); got != "(set)" {
+			t.Fatalf("relays.r.api_key = %q, want (set)", got)
+		}
+		ebRequireNoRelayKey(t, "P/relays.yaml", string(host.ReadFile(t, p+"/relays.yaml")), key)
+		emb.StopMCP(t, syscall.SIGTERM)
+		ebWaitRegistrations(t, relay, 0)
+	})
+
+	t.Run("REQ-broker-config-171 stored entry variable error reaches tool calls", func(t *testing.T) {
+		t.Parallel()
+		c := ebRelayTopo(t, 2, 1)
+		host := c.Node("hostA")
+		relay := c.StartRelayNode(t, "relay1", harness.RelayNodeSpec{})
+
+		p := ebPersistDir(t, host, "eb-missing-var")
+		body := "relays:\n  r:\n    address: " + relay.Address() + "\n    api_key_env: PEERS_RELAY_API_KEY_R\n"
+		host.WriteFile(t, p+"/relays.yaml", []byte(body), 0o600)
+		sess := ebStart(t, host, ebSpec{Name: "missing-variable", Args: []string{"--persist-dir", p}})
+		t.Cleanup(func() { sess.StopMCP(t, syscall.SIGTERM) })
+		for _, tc := range []struct {
+			tool string
+			args map[string]any
+		}{
+			{"get_config", map[string]any{"key": "relays.r.address"}},
+			{"list_agents", nil},
+			{"create_pairing_key", map[string]any{}},
+		} {
+			harness.EventuallyPoll(t, harness.EventTimeout, tc.tool+" reports the missing variable", func(deadline time.Time) (bool, string) {
+				var r harness.Result
+				var err error
+				switch tc.tool {
+				case "get_config":
+					r, err = sess.PollCall(t, deadline, "get_config", tc.args)
+				case "list_agents":
+					r, err = sess.PollCall(t, deadline, "list_agents", tc.args)
+				case "create_pairing_key":
+					r, err = sess.PollCall(t, deadline, "create_pairing_key", tc.args)
+				default:
+					return false, "unexpected tool " + tc.tool
+				}
+				if err != nil {
+					return false, err.Error()
+				}
+				if !r.IsError {
+					return false, tc.tool + " succeeded"
+				}
+				for _, want := range []string{"relays.r", "PEERS_RELAY_API_KEY_R"} {
+					if !strings.Contains(r.Text, want) {
+						return false, r.Text
+					}
+				}
+				return true, ""
+			})
+		}
+
+		for _, tc := range []struct {
+			name   string
+			dir    string
+			fields string
+		}{
+			{"both forms", "eb-both", "    api_key: " + relayKeyOf("both") + "\n    api_key_env: PEERS_KEY_HOME\n"},
+			{"malformed variable name", "eb-badname", "    api_key_env: PEERS-KEY\n"},
+			{"too long variable name", "eb-longname", "    api_key_env: \"" + strings.Repeat("A", 129) + "\"\n"},
+		} {
+			p := ebPersistDir(t, host, tc.dir)
+			body := "relays:\n  r:\n    address: " + relay.Address() + "\n" + tc.fields
+			host.WriteFile(t, p+"/relays.yaml", []byte(body), 0o600)
+			s := ebStart(t, host, ebSpec{Name: tc.dir, Args: []string{"--persist-dir", p}})
+			harness.EventuallyPoll(t, harness.EventTimeout, tc.name+" fails the startup naming the entry", func(deadline time.Time) (bool, string) {
+				r, err := s.PollCall(t, deadline, "list_agents", nil)
+				if err != nil {
+					return false, err.Error()
+				}
+				if !r.IsError {
+					return false, "list_agents succeeded"
+				}
+				if !strings.Contains(r.Text, "relays.r") {
+					return false, r.Text
+				}
+				return true, ""
+			})
+			s.StopMCP(t, syscall.SIGTERM)
+		}
+	})
 }
 
 // ebRelayWithForwarder starts relay1 with its canonical address at a forwarder
@@ -1711,6 +1968,16 @@ func ebWaitHint(t *testing.T, s *harness.Session, version string) {
 		}
 		return false, "no update hint yet"
 	})
+}
+
+// ebRequireNoRelayKey fails when text carries one of the keys.
+func ebRequireNoRelayKey(t *testing.T, what, text string, keys ...string) {
+	t.Helper()
+	for _, key := range keys {
+		if strings.Contains(text, key) {
+			t.Fatalf("%s contains a relay API key", what)
+		}
+	}
 }
 
 // ebPersistDir creates an embedded Broker persistence directory under the

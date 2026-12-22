@@ -220,7 +220,11 @@ func TestJourneyPairEmbeddedBrokerThroughRelay(t *testing.T) {
 
 		// A new session with P has the same identity, and its link to B is
 		// established without a pairing key.
-		second := ebStartReady(t, hostA, ebSpec{Name: "persist-again", Args: []string{"--persist-dir", persistDir}})
+		second := ebStartReady(t, hostA, ebSpec{
+			Name: "persist-again",
+			Args: []string{"--persist-dir", persistDir},
+			Env:  map[string]string{ebRelayKeyEnv(ebRelayName): keyEmb},
+		})
 		ebWaitPeerStatus(t, bop, embAlias, "connected")
 		out, state := ebListBrokers(t, bop)
 		if state != "" {
@@ -235,7 +239,11 @@ func TestJourneyPairEmbeddedBrokerThroughRelay(t *testing.T) {
 		// A second session started with P while the first runs reports P and the
 		// first session's MCP server process on every tool call.
 		pid := ebEmbeddedPID(t, c, "hostA", persistDir)
-		lock := ebStart(t, hostA, ebSpec{Name: "persist-lock", Args: []string{"--persist-dir", persistDir}})
+		lock := ebStart(t, hostA, ebSpec{
+			Name: "persist-lock",
+			Args: []string{"--persist-dir", persistDir},
+			Env:  map[string]string{ebRelayKeyEnv(ebRelayName): keyEmb},
+		})
 		want := []string{persistDir, strconv.Itoa(pid)}
 		harness.EventuallyPoll(t, harness.EventTimeout, "the second session reports the directory in use", func(deadline time.Time) (bool, string) {
 			r, err := lock.PollCall(t, deadline, "list_brokers", nil)

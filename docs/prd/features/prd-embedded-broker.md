@@ -287,8 +287,8 @@ An embedded Broker MUST NOT start with a persistence directory whose relays.yaml
 An embedded Broker started with `--relay` options and a persistence directory MUST leave that directory's relays.yaml unchanged when the entries of the options equal the entries it stores.
 
 - **Acceptance**: Start a session with P and `--relay` options giving R and S, end it, record the content, inode number and modification time of `P/relays.yaml`, and start and end a session with the same options: all three are unchanged. A session whose options give R only leaves `P/relays.yaml` listing R only.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/embedded_broker_test.go` `TestEmbeddedBroker/REQ-embedded-broker-033 options equal stored entries keep relays.yaml`
 
 ### REQ-embedded-broker-034
 
@@ -351,8 +351,8 @@ An embedded Broker MUST make at most one pairing attempt from `PEERS_PAIR_ADDRES
 An embedded Broker MUST take each relay API key only from the environment variable of its MCP server process that its relay entry names, which for an entry from a `--relay` option is `PEERS_RELAY_API_KEY_<NAME>` of the entry's name, and MUST NOT accept a relay API key as a startup parameter.
 
 - **Acceptance**: Start an embedded Broker with relay R given through a `--relay` option, R's relay API key given only through `PEERS_RELAY_API_KEY_R`, and no persistence directory: `get_config` lists R's entry with its relay API key shown as set and without its value, and the Broker registers at R. A session started with a persistence directory whose stored entry r names `CI_RELAY_KEY`, with that variable holding R's key and no `--relay` option, registers at R. A `--relay` option that carries a relay API key ends the MCP server process with a usage error, and its standard error does not contain the key.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/embedded_broker_test.go` `TestEmbeddedBroker/REQ-embedded-broker-041 relay keys only from the entry's variable`
 
 ### REQ-embedded-broker-042
 

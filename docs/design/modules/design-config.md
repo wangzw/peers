@@ -877,5 +877,5 @@ No validation function of `config` calls `pairing`, and while holding its own lo
 | The `files.*` keys and the `file_*` audit events with their merging and the `target` member | Implemented | `internal/config/keys.go` (`keyTable`), `internal/config/api.go` (the five `EventKind` constants, `Event.Target`, `TargetRef`), `internal/config/audit.go` (`auditMergeKey`, `isFileEventKind`, `cutAuditDetail`) |
 | The state directory and the layout of the three levels | Not implemented | |
 | Mode repair of the data and state directories and their files | Not implemented | |
-| `api_key_env` and writing an embedded Broker's `relays.yaml` only on change | Not implemented | |
+| `api_key_env` and writing an embedded Broker's `relays.yaml` only on change | Implemented | `internal/config/relays.go` (`parseRelayEntry`, `resolveRelayKeyVariables`, `RelayKeyVariable`), `internal/config/relaysfile.go` (`loadRelaysFile`, `writeEmbeddedRelays`), `internal/config/state.go` (`reloadRelaysLocked`), `internal/config/relayedit.go` (`RelayEntries`, `RelayFilesForDir`), `internal/config/embedded.go` (`applyEmbeddedRelays`, `LoadEmbedded`) |
 | The `link.redial_for` configuration key and its constraint with `link.reconnect_grace` | Not implemented | |
