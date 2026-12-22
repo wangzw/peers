@@ -15,6 +15,7 @@ const (
 	defaultReconnectMin      = time.Second
 	defaultReconnectMax      = 60 * time.Second
 	defaultReconnectGrace    = 2 * time.Minute
+	defaultRedialFor         = 10 * time.Minute
 	defaultKeepaliveInterval = 15 * time.Second
 	defaultKeepaliveTimeout  = 10 * time.Second
 	defaultDirectProbe       = 5 * time.Minute
@@ -30,6 +31,7 @@ type FakeSettings struct {
 	reconnectMin      time.Duration
 	reconnectMax      time.Duration
 	reconnectGrace    time.Duration
+	redialFor         time.Duration
 	keepaliveInterval time.Duration
 	keepaliveTimeout  time.Duration
 	directProbe       time.Duration
@@ -46,6 +48,7 @@ func NewFakeSettings(alias string) *FakeSettings {
 		reconnectMin:      defaultReconnectMin,
 		reconnectMax:      defaultReconnectMax,
 		reconnectGrace:    defaultReconnectGrace,
+		redialFor:         defaultRedialFor,
 		keepaliveInterval: defaultKeepaliveInterval,
 		keepaliveTimeout:  defaultKeepaliveTimeout,
 		directProbe:       defaultDirectProbe,
@@ -91,6 +94,15 @@ func (s *FakeSettings) SetReconnectGrace(d time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.reconnectGrace = d
+	s.notifyLocked()
+}
+
+// SetRedialFor replaces link.redial_for, how long a dialer redials a peer without
+// a link before it stops.
+func (s *FakeSettings) SetRedialFor(d time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.redialFor = d
 	s.notifyLocked()
 }
 
@@ -152,6 +164,13 @@ func (s *FakeSettings) ReconnectGrace() time.Duration {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.reconnectGrace
+}
+
+// RedialFor implements Settings.
+func (s *FakeSettings) RedialFor() time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.redialFor
 }
 
 // KeepaliveInterval implements Settings.

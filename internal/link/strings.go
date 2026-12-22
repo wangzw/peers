@@ -17,6 +17,8 @@ func (p Phase) String() string {
 		return "backoff"
 	case PhaseRejected:
 		return "rejected"
+	case PhaseStopped:
+		return "stopped"
 	default:
 		return "unknown"
 	}

@@ -31,6 +31,14 @@ type record struct {
 	// backoffStep counts the waits of the current doubling sequence outside a
 	// grace period.
 	backoffStep int
+	// redialUntil is the end of the current redial window of a dialer record;
+	// zero when no window is open.
+	redialUntil time.Time
+	// stoppedSince is when the record entered PhaseStopped; zero otherwise.
+	stoppedSince time.Time
+	// windowFor is the link.redial_for value read when the current redial window
+	// began, carried so the run log names the window that ended.
+	windowFor time.Duration
 
 	conn *conn
 	salt []byte
@@ -110,6 +118,13 @@ func (l *Link) State(peer Fingerprint) LinkState {
 	}
 	if rec.role == pairing.RoleDialer {
 		state.LastRelayFailure = rec.lastRelayFailure
+		switch rec.phase {
+		case PhaseDialing, PhaseHandshaking, PhaseBackoff:
+			state.RedialUntil = rec.redialUntil
+		}
+	}
+	if rec.phase == PhaseStopped {
+		state.StoppedSince = rec.stoppedSince
 	}
 	return state
 }

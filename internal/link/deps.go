@@ -61,6 +61,9 @@ type Settings interface {
 	// ReconnectGrace returns link.reconnect_grace, how long after a link goes
 	// down the dialer redials every link.reconnect_min.
 	ReconnectGrace() time.Duration
+	// RedialFor returns link.redial_for, how long a dialer redials a peer without a
+	// link before it stops.
+	RedialFor() time.Duration
 	// KeepaliveInterval returns link.keepalive_interval.
 	KeepaliveInterval() time.Duration
 	// KeepaliveTimeout returns link.keepalive_timeout.

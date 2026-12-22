@@ -128,6 +128,11 @@ func (s configSettings) ReconnectGrace() time.Duration {
 	return s.duration("link.reconnect_grace", 2*time.Minute)
 }
 
+// RedialFor returns link.redial_for, or 10m.
+func (s configSettings) RedialFor() time.Duration {
+	return s.duration("link.redial_for", 10*time.Minute)
+}
+
 // KeepaliveInterval returns link.keepalive_interval, or 15s.
 func (s configSettings) KeepaliveInterval() time.Duration {
 	return s.duration("link.keepalive_interval", 15*time.Second)

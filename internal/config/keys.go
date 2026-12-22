@@ -414,6 +414,11 @@ var keyTable = map[string]*keySpec{
 		Doc:     "How long a peer whose link went down stays reconnecting: its agents stay listed and addressable, a send to it waits for the link within send.request_timeout, and the dialer redials every link.reconnect_min. During it, the dialer tries the address of the last link first; after the period the backoff grows up to link.reconnect_max. After the period, a send to the peer fails at once until a link is established again.",
 		Default: durationValue(2 * time.Minute), Validate: positiveDuration(),
 	},
+	"link.redial_for": {
+		Name: "link.redial_for", Kind: keyDuration,
+		Doc:     "How long the dialer redials a peer without a link before it stops: from the loss of the link, from startup, from adding the peer's card, from a pairing that left the link down, from a redial asked for, or from a relay among the peer's candidates becoming usable while stopped; a stopped peer stays paired, is listed with link state stopped, and reconnects when it connects in, on peers broker connect <broker> or when such a relay becomes usable. Not less than link.reconnect_grace. Read when a redial window begins.",
+		Default: durationValue(10 * time.Minute), Validate: positiveDuration(),
+	},
 	"link.keepalive_interval": {
 		Name: "link.keepalive_interval", Kind: keyDuration,
 		Doc:     "Keepalive probe interval; the gRPC client probes at least every 10 seconds.",
@@ -609,6 +614,7 @@ func validSocketMode(s string) error {
 var crossKeyGroups = [][]string{
 	{"link.reconnect_min", "link.reconnect_max"},
 	{"link.keepalive_interval", "link.keepalive_timeout"},
+	{"link.redial_for", "link.reconnect_grace"},
 }
 
 var addressGroupKeys = []string{"broker.listen", "broker.advertise", "broker.advertise_extra"}
@@ -636,6 +642,13 @@ func groupForKey(key string) []string {
 }
 
 func validateCrossKeys(values map[string]Value) error {
+	return validateCrossKeysOn(values, "")
+}
+
+// validateCrossKeysOn checks the cross-key groups in values. When key names the
+// key being set, a violation of the redial_for/reconnect_grace pair is reported
+// on that key; its message still names both keys.
+func validateCrossKeysOn(values map[string]Value, key string) error {
 	minV, okMin := values["link.reconnect_min"]
 	maxV, okMax := values["link.reconnect_max"]
 	if okMin && okMax && maxV.Duration < minV.Duration {
@@ -646,6 +659,14 @@ func validateCrossKeys(values map[string]Value) error {
 	if okInterval && okTimeout && timeout.Duration >= interval.Duration {
 		return wrapInvalid("link.keepalive_timeout", "must be less than link.keepalive_interval")
 	}
+	redialFor, okRedial := values["link.redial_for"]
+	grace, okGrace := values["link.reconnect_grace"]
+	if okRedial && okGrace && redialFor.Duration < grace.Duration {
+		if key == "link.reconnect_grace" {
+			return wrapInvalid("link.reconnect_grace", "must not be greater than link.redial_for")
+		}
+		return wrapInvalid("link.redial_for", "must be greater than or equal to link.reconnect_grace")
+	}
 	return nil
 }
 
@@ -653,7 +674,7 @@ func crossKeyError(values map[string]Value, key string) error {
 	if groupForKey(key) == nil {
 		return nil
 	}
-	return validateCrossKeys(values)
+	return validateCrossKeysOn(values, key)
 }
 
 func parseListen(s string) (listenAddr, error) {
