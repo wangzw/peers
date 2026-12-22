@@ -8,10 +8,11 @@ import (
 // AddFromCard commits c as a peer on which this side has role, with c.Addresses
 // as its recorded addresses whichever the role, replacing an entry with the
 // same fingerprint, writes peers.json, and records c.Alias as the observed
-// alias. replaced reports a replaced entry; broker then closes its link. It
-// returns ErrOwnCard for this Broker's own fingerprint. A card with no direct or
-// relay item is committed as any other, with an empty recorded list, whichever
-// the role. In an in-memory configuration it commits in memory only.
+// alias and, when it meets the alias rules, with the relationship as the alias
+// when added. replaced reports a replaced entry; broker then closes its link.
+// It returns ErrOwnCard for this Broker's own fingerprint. A card with no direct
+// or relay item is committed as any other, with an empty recorded list,
+// whichever the role. In an in-memory configuration it commits in memory only.
 func (p *Pairing) AddFromCard(c CardInfo, role Role) (replaced bool, err error) {
 	if p == nil || p.peers == nil || p.identity == nil {
 		return false, ErrNotOpen
@@ -34,6 +35,9 @@ func (p *Pairing) AddFromCard(c CardInfo, role Role) (replaced bool, err error) 
 			recorded:    adoptKnown(c.Addresses),
 		},
 		obs: peerObservation{alias: normalizeAlias(c.Alias)},
+	}
+	if validAlias(c.Alias) {
+		entry.rel.aliasWhenAdded = c.Alias
 	}
 	obsErr := p.prepareObservedWrite()
 	return p.peers.putWith(entry, obsErr)

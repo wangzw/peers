@@ -178,8 +178,9 @@ func TestAddFromCardEmptyAndUnrecognizedCards(t *testing.T) {
 					t.Fatalf("recorded = %v, want empty", entry.rel.recorded)
 				}
 				if rec := readPeerFileRecord(t, env.dataPath); string(rec["role"]) != `"`+role.String()+`"` ||
-					len(rec) != 4 || rec["fingerprint"] == nil || rec["public_key"] == nil || rec["paired_at"] == nil {
-					t.Fatalf("peers.json record = %v, want only fingerprint, public_key, role and paired_at", recordKeySet(t, rec))
+					len(rec) != 5 || rec["fingerprint"] == nil || rec["public_key"] == nil || rec["paired_at"] == nil ||
+					string(rec["alias_when_added"]) != `"hostB"` {
+					t.Fatalf("peers.json record = %v, want only fingerprint, public_key, role, paired_at and alias_when_added", recordKeySet(t, rec))
 				}
 				if rec := readObservedRecord(t, env.statePath, card.Fingerprint); string(rec["alias"]) != `"hostB"` {
 					t.Fatalf("observed alias = %s, want hostB", rec["alias"])
@@ -209,7 +210,7 @@ func TestAddFromCardWritesRecordedForBothRoles(t *testing.T) {
 				t.Fatalf("AddFromCard: %v", err)
 			}
 			rec := readPeerFileRecord(t, env.dataPath)
-			requireKeys(t, rec, "fingerprint", "public_key", "role", "paired_at", "addresses")
+			requireKeys(t, rec, "fingerprint", "public_key", "role", "paired_at", "alias_when_added", "addresses")
 			var addresses map[string]json.RawMessage
 			if err := json.Unmarshal(rec["addresses"], &addresses); err != nil {
 				t.Fatalf("decode addresses: %v", err)
@@ -525,7 +526,7 @@ func TestAddFromCardEmptyCardStoredBytes(t *testing.T) {
 			if _, err := env.p.AddFromCard(card, role); err != nil {
 				t.Fatalf("AddFromCard: %v", err)
 			}
-			want := fmt.Sprintf("{\n  \"version\": 1,\n  \"peers\": [\n    {\n      \"fingerprint\": %q,\n      \"public_key\": %q,\n      \"role\": %q,\n      \"paired_at\": \"2026-11-18T12:00:00Z\"\n    }\n  ]\n}",
+			want := fmt.Sprintf("{\n  \"version\": 1,\n  \"peers\": [\n    {\n      \"fingerprint\": %q,\n      \"public_key\": %q,\n      \"role\": %q,\n      \"paired_at\": \"2026-11-18T12:00:00Z\",\n      \"alias_when_added\": \"hostB\"\n    }\n  ]\n}",
 				card.Fingerprint.String(), base64.StdEncoding.EncodeToString(card.PublicKey), role.String())
 			data, err := os.ReadFile(env.dataPath)
 			if err != nil {
@@ -610,5 +611,53 @@ func TestPeerRecordedForCardRoles(t *testing.T) {
 		if !slices.Equal(peer.Recorded, want) {
 			t.Fatalf("%s Peer.Recorded = %v, want stored order %v", role, peer.Recorded, want)
 		}
+	}
+}
+
+// TestAddFromCardReplacesAliasWhenAdded checks that adding a card records its
+// alias in peers.json as alias_when_added, that adding a card of the same
+// Broker again replaces it, and that an alias failing the alias rules removes
+// it, for both roles.
+func TestAddFromCardReplacesAliasWhenAdded(t *testing.T) {
+	for _, role := range []Role{RoleDialer, RoleAcceptor} {
+		t.Run(role.String(), func(t *testing.T) {
+			env := newCardTestEnv(t)
+			card := newTestCard(t, "first", direct("192.0.2.1:17443"))
+			if _, err := env.p.AddFromCard(card, role); err != nil {
+				t.Fatalf("first AddFromCard: %v", err)
+			}
+			rec := readPeerFileRecord(t, env.dataPath)
+			if string(rec["alias_when_added"]) != `"first"` {
+				t.Fatalf("alias_when_added after first add = %s, want first", rec["alias_when_added"])
+			}
+			if peer, ok := env.p.Peer(card.Fingerprint); !ok || peer.Alias != "first" || peer.DisplayAlias() != "first" {
+				t.Fatalf("peer after first add = %+v, %v, want alias first", peer, ok)
+			}
+
+			card.Alias = "second"
+			if _, err := env.p.AddFromCard(card, role); err != nil {
+				t.Fatalf("second AddFromCard: %v", err)
+			}
+			rec = readPeerFileRecord(t, env.dataPath)
+			if string(rec["alias_when_added"]) != `"second"` {
+				t.Fatalf("alias_when_added after second add = %s, want second", rec["alias_when_added"])
+			}
+			if peer, ok := env.p.Peer(card.Fingerprint); !ok || peer.Alias != "second" || peer.DisplayAlias() != "second" {
+				t.Fatalf("peer after second add = %+v, %v, want alias second", peer, ok)
+			}
+
+			card.Alias = "bad alias!"
+			if _, err := env.p.AddFromCard(card, role); err != nil {
+				t.Fatalf("third AddFromCard: %v", err)
+			}
+			rec = readPeerFileRecord(t, env.dataPath)
+			if rec["alias_when_added"] != nil {
+				t.Fatalf("alias_when_added after an invalid alias = %s, want the member absent", rec["alias_when_added"])
+			}
+			obsRec := readObservedRecord(t, env.statePath, card.Fingerprint)
+			if string(obsRec["alias"]) != `"bad-alias-"` {
+				t.Fatalf("observed alias after an invalid alias = %s, want bad-alias-", obsRec["alias"])
+			}
+		})
 	}
 }

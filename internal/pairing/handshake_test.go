@@ -5903,9 +5903,12 @@ func TestStoredFormatsOfPairingCommits(t *testing.T) {
 
 	initPeersPath := filepath.Join(initS.dataDir, peersFileName)
 	initRec := readRecord(initPeersPath)
-	requireKeys(t, initRec, "fingerprint", "public_key", "role", "paired_at", "addresses")
+	requireKeys(t, initRec, "fingerprint", "public_key", "role", "paired_at", "alias_when_added", "addresses")
 	if string(initRec["role"]) != `"dialer"` {
 		t.Fatalf("initiator role = %s, want dialer", initRec["role"])
+	}
+	if string(initRec["alias_when_added"]) != `"beta"` {
+		t.Fatalf("initiator alias_when_added = %s, want beta", initRec["alias_when_added"])
 	}
 	if string(initRec["fingerprint"]) != `"`+accFP.String()+`"` {
 		t.Fatalf("initiator peer fingerprint = %s, want %s", initRec["fingerprint"], accFP)
@@ -5949,9 +5952,12 @@ func TestStoredFormatsOfPairingCommits(t *testing.T) {
 	}
 
 	accRec := readRecord(filepath.Join(accS.dataDir, peersFileName))
-	requireKeys(t, accRec, "fingerprint", "public_key", "role", "paired_at")
+	requireKeys(t, accRec, "fingerprint", "public_key", "role", "paired_at", "alias_when_added")
 	if string(accRec["role"]) != `"acceptor"` {
 		t.Fatalf("acceptor role = %s, want acceptor", accRec["role"])
+	}
+	if string(accRec["alias_when_added"]) != `"alpha"` {
+		t.Fatalf("acceptor alias_when_added = %s, want alpha", accRec["alias_when_added"])
 	}
 	if string(accRec["fingerprint"]) != `"`+initFP.String()+`"` {
 		t.Fatalf("acceptor peer fingerprint = %s, want %s", accRec["fingerprint"], initFP)
@@ -5967,4 +5973,122 @@ func TestStoredFormatsOfPairingCommits(t *testing.T) {
 	if string(accObs["peer"]) != `[]` || string(accObs["card"]) != `[]` || string(accObs["last_connected"]) != `""` {
 		t.Fatalf("acceptor observations = peer %s card %s last %s, want empty lists and empty last", accObs["peer"], accObs["card"], accObs["last_connected"])
 	}
+}
+
+// TestAliasWhenAddedRecordedByPairing checks that a pairing records each side's
+// alias in the other side's peers.json as alias_when_added, that pairing again
+// replaces it or removes it when the new alias fails the alias rules, and that
+// an alias that fails the alias rules is not recorded while the observed alias
+// is its normalized form.
+func TestAliasWhenAddedRecordedByPairing(t *testing.T) {
+	t.Run("each side records the other alias", func(t *testing.T) {
+		clk := newHSClock()
+		initS := newHSSettings(t)
+		initS.alias = "alpha"
+		accS := newHSSettings(t)
+		accS.alias = "beta"
+		accS.staticKey = "STATIC-KEY"
+		initTr := &hsTransport{}
+		initP := hsNewPairing(t, initS, initTr, clk)
+		accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+		if _, _, connectErr, acceptErr := hsPair(t, initP, accP, initTr, "STATIC-KEY", func(ctx context.Context, raw PairConn) error {
+			return hsSendHello(raw)
+		}); connectErr != nil || acceptErr != nil {
+			t.Fatalf("pairing: Connect=%v Accept=%v", connectErr, acceptErr)
+		}
+		initRec := readPeerFileRecord(t, filepath.Join(initS.dataDir, peersFileName))
+		if string(initRec["alias_when_added"]) != `"beta"` {
+			t.Fatalf("initiator alias_when_added = %s, want beta", initRec["alias_when_added"])
+		}
+		accRec := readPeerFileRecord(t, filepath.Join(accS.dataDir, peersFileName))
+		if string(accRec["alias_when_added"]) != `"alpha"` {
+			t.Fatalf("acceptor alias_when_added = %s, want alpha", accRec["alias_when_added"])
+		}
+	})
+
+	t.Run("an alias that fails the alias rules is not recorded", func(t *testing.T) {
+		clk := newHSClock()
+		initS := newHSSettings(t)
+		initS.alias = "bad alias!"
+		accS := newHSSettings(t)
+		accS.alias = "also bad!"
+		accS.staticKey = "STATIC-KEY"
+		initTr := &hsTransport{}
+		initP := hsNewPairing(t, initS, initTr, clk)
+		accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+		if _, _, connectErr, acceptErr := hsPair(t, initP, accP, initTr, "STATIC-KEY", func(ctx context.Context, raw PairConn) error {
+			return hsSendHello(raw)
+		}); connectErr != nil || acceptErr != nil {
+			t.Fatalf("pairing: Connect=%v Accept=%v", connectErr, acceptErr)
+		}
+		if initRec := readPeerFileRecord(t, filepath.Join(initS.dataDir, peersFileName)); initRec["alias_when_added"] != nil {
+			t.Fatalf("initiator recorded alias_when_added = %s, want the member absent", initRec["alias_when_added"])
+		}
+		if accRec := readPeerFileRecord(t, filepath.Join(accS.dataDir, peersFileName)); accRec["alias_when_added"] != nil {
+			t.Fatalf("acceptor recorded alias_when_added = %s, want the member absent", accRec["alias_when_added"])
+		}
+		initObs := readObservedRecord(t, filepath.Join(initS.stateDir, peersObservedFileName), accP.Fingerprint())
+		if string(initObs["alias"]) != `"also-bad-"` {
+			t.Fatalf("initiator observed alias = %s, want also-bad-", initObs["alias"])
+		}
+		accObs := readObservedRecord(t, filepath.Join(accS.stateDir, peersObservedFileName), initP.Fingerprint())
+		if string(accObs["alias"]) != `"bad-alias-"` {
+			t.Fatalf("acceptor observed alias = %s, want bad-alias-", accObs["alias"])
+		}
+	})
+
+	t.Run("pairing again replaces or removes the recorded alias", func(t *testing.T) {
+		clk := newHSClock()
+		initS := newHSSettings(t)
+		initS.alias = "alpha"
+		accS := newHSSettings(t)
+		accS.alias = "beta"
+		accS.staticKey = "STATIC-KEY"
+		initTr := &hsTransport{}
+		initP := hsNewPairing(t, initS, initTr, clk)
+		accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+
+		pair := func() {
+			t.Helper()
+			if _, connectErr, acceptErr := pairWithHello(t, initP, accP, initTr, "STATIC-KEY"); connectErr != nil || acceptErr != nil {
+				t.Fatalf("pairing: Connect=%v Accept=%v", connectErr, acceptErr)
+			}
+		}
+		assertRecorded := func(initWant, accWant string) {
+			t.Helper()
+			for _, tc := range []struct {
+				side, path, want string
+			}{
+				{"initiator", filepath.Join(initS.dataDir, peersFileName), initWant},
+				{"acceptor", filepath.Join(accS.dataDir, peersFileName), accWant},
+			} {
+				rec := readPeerFileRecord(t, tc.path)
+				if tc.want == "" {
+					if rec["alias_when_added"] != nil {
+						t.Fatalf("%s alias_when_added = %s, want the member absent", tc.side, rec["alias_when_added"])
+					}
+					continue
+				}
+				if string(rec["alias_when_added"]) != `"`+tc.want+`"` {
+					t.Fatalf("%s alias_when_added = %s, want %s", tc.side, rec["alias_when_added"], tc.want)
+				}
+			}
+		}
+
+		pair()
+		assertRecorded("beta", "alpha")
+
+		setHSAlias(accS, "gamma")
+		pair()
+		assertRecorded("gamma", "alpha")
+
+		setHSAlias(initS, "delta")
+		pair()
+		assertRecorded("gamma", "delta")
+
+		setHSAlias(accS, "bad alias!")
+		setHSAlias(initS, "also bad!")
+		pair()
+		assertRecorded("", "")
+	})
 }

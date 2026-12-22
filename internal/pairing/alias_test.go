@@ -114,18 +114,21 @@ func TestObserveAliasPersistenceFailureKeepsNewValue(t *testing.T) {
 
 // TestObserveAliasWritesOnlyObservations checks that changing a peer's reported
 // alias changes peers-observed.json and leaves peers.json byte for byte
-// unchanged.
+// unchanged, even when the peer holds an alias recorded when it was added.
 func TestObserveAliasWritesOnlyObservations(t *testing.T) {
 	t.Parallel()
 	table, path, _ := newPeerTestTable(t)
 	fp, pub := peerTestKey(t)
-	mustPut(t, table, peerTestEntry(fp, pub, "hostA", RoleAcceptor))
+	entry := peerTestEntry(fp, pub, "hostA", RoleAcceptor)
+	entry.rel.aliasWhenAdded = "recorded"
+	mustPut(t, table, entry)
 	before, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read peers.json: %v", err)
 	}
 
-	(&Pairing{peers: table}).ObserveAlias(fp, "renamed")
+	p := &Pairing{peers: table}
+	p.ObserveAlias(fp, "renamed")
 
 	got, ok := table.get(fp)
 	if !ok {
@@ -133,6 +136,12 @@ func TestObserveAliasWritesOnlyObservations(t *testing.T) {
 	}
 	if got.obs.alias != "renamed" {
 		t.Fatalf("stored alias = %q, want renamed", got.obs.alias)
+	}
+	if got.rel.aliasWhenAdded != "recorded" {
+		t.Fatalf("alias when added = %q, want recorded", got.rel.aliasWhenAdded)
+	}
+	if alias, ok := p.Alias(fp); !ok || alias != "renamed" {
+		t.Fatalf("Alias = %q, %v, want renamed, true", alias, ok)
 	}
 	after, err := os.ReadFile(path)
 	if err != nil {
@@ -274,4 +283,115 @@ func TestTruncatePartRuneBoundary(t *testing.T) {
 	if got := truncatePart("aé", 2); got != "a" {
 		t.Fatalf("truncatePart(\"aé\", 2) = %q, want \"a\"", got)
 	}
+}
+
+// TestEffectiveAliasPrecedence checks that the effective alias is the observed
+// alias when not empty, otherwise the alias recorded when added, otherwise the
+// fingerprint prefix, through Alias, PeersWithAlias, Peers and DisplayAlias.
+func TestEffectiveAliasPrecedence(t *testing.T) {
+	t.Parallel()
+
+	t.Run("recorded then observed then empty observation", func(t *testing.T) {
+		t.Parallel()
+		env := newCardTestEnv(t)
+		card := newTestCard(t, "recorded", direct("192.0.2.10:17443"))
+		if _, err := env.p.AddFromCard(card, RoleDialer); err != nil {
+			t.Fatalf("AddFromCard: %v", err)
+		}
+		fp := card.Fingerprint
+
+		// Move the state file aside and reopen: with no observation the recorded
+		// alias is shown and resolved.
+		if err := os.Rename(env.statePath, env.statePath+".aside"); err != nil {
+			t.Fatalf("move state file aside: %v", err)
+		}
+		reopened, err := loadPeerTable(env.dataPath, env.statePath, realFileOps{})
+		if err != nil {
+			t.Fatalf("reopen: %v", err)
+		}
+		p := &Pairing{peers: reopened, settings: &peerTestSettings{stateDir: env.stateDir}}
+
+		peers := p.Peers()
+		if len(peers) != 1 || peers[0].Alias != "recorded" || peers[0].DisplayAlias() != "recorded" {
+			t.Fatalf("Peers = %+v, want Alias and DisplayAlias recorded", peers)
+		}
+		if got, ok := p.Alias(fp); !ok || got != "recorded" {
+			t.Fatalf("Alias = %q, %v, want recorded, true", got, ok)
+		}
+		if got := p.PeersWithAlias("recorded"); len(got) != 1 || got[0] != fp {
+			t.Fatalf("PeersWithAlias(recorded) = %v, want the peer", got)
+		}
+
+		// An observed alias that differs takes precedence, and the recorded one
+		// no longer matches.
+		p.ObserveAlias(fp, "observed")
+		peers = p.Peers()
+		if len(peers) != 1 || peers[0].Alias != "observed" || peers[0].DisplayAlias() != "observed" {
+			t.Fatalf("Peers = %+v, want Alias and DisplayAlias observed", peers)
+		}
+		if got, ok := p.Alias(fp); !ok || got != "observed" {
+			t.Fatalf("Alias = %q, %v, want observed, true", got, ok)
+		}
+		if got := p.PeersWithAlias("observed"); len(got) != 1 || got[0] != fp {
+			t.Fatalf("PeersWithAlias(observed) = %v, want the peer", got)
+		}
+		if got := p.PeersWithAlias("recorded"); len(got) != 0 {
+			t.Fatalf("PeersWithAlias(recorded) = %v, want no match", got)
+		}
+
+		// An observed empty alias counts as not reported, so the recorded alias is
+		// used again.
+		p.ObserveAlias(fp, "")
+		peers = p.Peers()
+		if len(peers) != 1 || peers[0].Alias != "recorded" || peers[0].DisplayAlias() != "recorded" {
+			t.Fatalf("Peers after an empty observation = %+v, want Alias and DisplayAlias recorded", peers)
+		}
+		if got, ok := p.Alias(fp); !ok || got != "recorded" {
+			t.Fatalf("Alias after an empty observation = %q, %v, want recorded, true", got, ok)
+		}
+
+		// A state file holding an empty observed alias also counts as not reported.
+		emptyObs := fmt.Sprintf(`{"format":1,"peers":[{"fingerprint":%q,"alias":"","peer":[],"card":[],"last_connected":""}]}`,
+			fp.String())
+		if err := os.WriteFile(env.statePath, []byte(emptyObs), 0o600); err != nil {
+			t.Fatalf("write empty observation: %v", err)
+		}
+		loadedEmpty, err := loadPeerTable(env.dataPath, env.statePath, realFileOps{})
+		if err != nil {
+			t.Fatalf("reload with empty observed alias: %v", err)
+		}
+		pe := &Pairing{peers: loadedEmpty}
+		if got, ok := pe.Alias(fp); !ok || got != "recorded" {
+			t.Fatalf("Alias after loading an empty observed alias = %q, %v, want recorded, true", got, ok)
+		}
+	})
+
+	t.Run("no recorded and no observed alias uses the prefix", func(t *testing.T) {
+		t.Parallel()
+		env := newCardTestEnv(t)
+		card := newTestCard(t, "", direct("192.0.2.11:17443"))
+		if _, err := env.p.AddFromCard(card, RoleDialer); err != nil {
+			t.Fatalf("AddFromCard: %v", err)
+		}
+		fp := card.Fingerprint
+		if err := os.Rename(env.statePath, env.statePath+".aside"); err != nil {
+			t.Fatalf("move state file aside: %v", err)
+		}
+		table, err := loadPeerTable(env.dataPath, env.statePath, realFileOps{})
+		if err != nil {
+			t.Fatalf("reopen: %v", err)
+		}
+		p := &Pairing{peers: table}
+		prefix := fingerprintHex(fp)[:renderedPrefixLen]
+		peers := p.Peers()
+		if len(peers) != 1 || peers[0].Alias != "" || peers[0].DisplayAlias() != prefix {
+			t.Fatalf("Peers = %+v, want empty Alias and DisplayAlias %q", peers, prefix)
+		}
+		if got, ok := p.Alias(fp); !ok || got != prefix {
+			t.Fatalf("Alias = %q, %v, want %q, true", got, ok, prefix)
+		}
+		if got := p.PeersWithAlias(prefix); len(got) != 1 || got[0] != fp {
+			t.Fatalf("PeersWithAlias(%q) = %v, want the peer", prefix, got)
+		}
+	})
 }

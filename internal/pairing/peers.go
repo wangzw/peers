@@ -18,7 +18,7 @@ import (
 )
 
 // renderedPrefixLen is the number of fingerprint hex digits a peer address
-// renders; an empty self-reported alias is shown and matched under it.
+// renders; an empty effective alias is shown and matched under it.
 const renderedPrefixLen = 12
 
 const (
@@ -30,12 +30,13 @@ const (
 // directory: what a management operation decides and only a management
 // operation changes.
 type peerRelationship struct {
-	fingerprint Fingerprint
-	publicKey   []byte
-	role        Role
-	pairedAt    time.Time
-	pairingAddr string
-	recorded    []config.AdvertisedAddr
+	fingerprint    Fingerprint
+	publicKey      []byte
+	role           Role
+	pairedAt       time.Time
+	aliasWhenAdded string
+	pairingAddr    string
+	recorded       []config.AdvertisedAddr
 }
 
 // peerObservation is the part of a peer entry kept in peers-observed.json in
@@ -73,6 +74,7 @@ func sameRelationship(a, b *peerRelationship) bool {
 		bytes.Equal(a.publicKey, b.publicKey) &&
 		a.role == b.role &&
 		a.pairedAt.Equal(b.pairedAt) &&
+		a.aliasWhenAdded == b.aliasWhenAdded &&
 		a.pairingAddr == b.pairingAddr &&
 		slices.Equal(a.recorded, b.recorded)
 }
@@ -100,11 +102,18 @@ func clonePeerMap(peers map[Fingerprint]*peerEntry) map[Fingerprint]*peerEntry {
 	return out
 }
 
+func (e *peerEntry) effectiveAlias() string {
+	if e.obs.alias != "" {
+		return e.obs.alias
+	}
+	return e.rel.aliasWhenAdded
+}
+
 func (e *peerEntry) toPeer() Peer {
 	p := Peer{
 		Fingerprint:        e.rel.fingerprint,
 		PublicKey:          append([]byte(nil), e.rel.publicKey...),
-		Alias:              e.obs.alias,
+		Alias:              e.effectiveAlias(),
 		Role:               e.rel.role,
 		PairedAt:           e.rel.pairedAt,
 		AddressListRefused: e.refused,
@@ -256,6 +265,9 @@ func (t *peerTable) putLocked(e peerEntry, obsErr error) (committed peerEntry, r
 	if e.rel.role != RoleDialer && e.rel.role != RoleAcceptor {
 		return peerEntry{}, false, nil, fmt.Errorf("%w: invalid role %d", ErrStore, e.rel.role)
 	}
+	if !validAlias(e.rel.aliasWhenAdded) {
+		e.rel.aliasWhenAdded = ""
+	}
 	e.obs.alias = normalizeAlias(e.obs.alias)
 
 	_, replaced = t.peers[e.rel.fingerprint]
@@ -331,11 +343,11 @@ func (t *peerTable) entrySuperseded(fp Fingerprint, removed *peerEntry) bool {
 	return ok && current != removed
 }
 
-// displayAlias is the alias a peer shows and is matched under: its normalized
-// self-reported alias, or the rendered fingerprint prefix when that is empty.
+// displayAlias is the alias a peer shows and is matched under: its effective
+// alias, or the rendered fingerprint prefix when that is empty.
 func (e *peerEntry) displayAlias() string {
-	if e.obs.alias != "" {
-		return e.obs.alias
+	if a := e.effectiveAlias(); a != "" {
+		return a
 	}
 	return fingerprintHex(e.rel.fingerprint)[:renderedPrefixLen]
 }
@@ -397,20 +409,13 @@ func (t *peerTable) snapshot() []Peer {
 		out = append(out, e.toPeer())
 	}
 	sort.Slice(out, func(i, j int) bool {
-		ai, aj := peerDisplayAlias(out[i]), peerDisplayAlias(out[j])
+		ai, aj := out[i].DisplayAlias(), out[j].DisplayAlias()
 		if ai != aj {
 			return ai < aj
 		}
 		return bytes.Compare(out[i].Fingerprint[:], out[j].Fingerprint[:]) < 0
 	})
 	return out
-}
-
-func peerDisplayAlias(p Peer) string {
-	if p.Alias != "" {
-		return p.Alias
-	}
-	return fingerprintHex(p.Fingerprint)[:renderedPrefixLen]
 }
 
 // IsPeer reports whether fp is in the peer table. A zero Pairing has an empty
@@ -729,11 +734,12 @@ type peersFile struct {
 }
 
 type peerRecord struct {
-	Fingerprint string        `json:"fingerprint"`
-	PublicKey   string        `json:"public_key"`
-	Role        string        `json:"role"`
-	PairedAt    string        `json:"paired_at"`
-	Addresses   *addressesDoc `json:"addresses,omitempty"`
+	Fingerprint    string        `json:"fingerprint"`
+	PublicKey      string        `json:"public_key"`
+	Role           string        `json:"role"`
+	PairedAt       string        `json:"paired_at"`
+	AliasWhenAdded string        `json:"alias_when_added,omitempty"`
+	Addresses      *addressesDoc `json:"addresses,omitempty"`
 }
 
 type addressesDoc struct {
@@ -774,10 +780,11 @@ func marshalPeers(peers map[Fingerprint]*peerEntry) ([]byte, error) {
 // present for a dialer and for an acceptor that holds recorded addresses.
 func (e *peerEntry) toRecord() peerRecord {
 	r := peerRecord{
-		Fingerprint: fingerprintHex(e.rel.fingerprint),
-		PublicKey:   base64.StdEncoding.EncodeToString(e.rel.publicKey),
-		Role:        roleName(e.rel.role),
-		PairedAt:    e.rel.pairedAt.UTC().Format(time.RFC3339Nano),
+		Fingerprint:    fingerprintHex(e.rel.fingerprint),
+		PublicKey:      base64.StdEncoding.EncodeToString(e.rel.publicKey),
+		Role:           roleName(e.rel.role),
+		PairedAt:       e.rel.pairedAt.UTC().Format(time.RFC3339Nano),
+		AliasWhenAdded: e.rel.aliasWhenAdded,
 	}
 	if e.rel.pairingAddr != "" || len(e.rel.recorded) > 0 {
 		r.Addresses = &addressesDoc{
@@ -820,12 +827,17 @@ func (r *peerRecord) toEntry() (*peerEntry, error) {
 		return nil, fmt.Errorf("paired_at is not RFC 3339: %v", err)
 	}
 
+	aliasWhenAdded := ""
+	if validAlias(r.AliasWhenAdded) {
+		aliasWhenAdded = r.AliasWhenAdded
+	}
 	e := &peerEntry{
 		rel: peerRelationship{
-			fingerprint: fp,
-			publicKey:   pub,
-			role:        role,
-			pairedAt:    pairedAt.UTC(),
+			fingerprint:    fp,
+			publicKey:      pub,
+			role:           role,
+			pairedAt:       pairedAt.UTC(),
+			aliasWhenAdded: aliasWhenAdded,
 		},
 	}
 	if role == RoleDialer && r.Addresses != nil {

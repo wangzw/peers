@@ -234,6 +234,35 @@ func TestPeerEntryEphemeralInMemory(t *testing.T) {
 	}
 }
 
+// TestEphemeralAliasWhenAddedNotPersisted checks that an ephemeral entry keeps
+// its alias when added in memory only and peers.json never holds it.
+func TestEphemeralAliasWhenAddedNotPersisted(t *testing.T) {
+	t.Parallel()
+	table, path, _ := newPeerTestTable(t)
+	fpPersisted, pubPersisted := peerTestKey(t)
+	mustPut(t, table, peerTestEntry(fpPersisted, pubPersisted, "hostP", RoleAcceptor))
+	fp, pub := peerTestKey(t)
+	entry := peerTestEntry(fp, pub, "", RoleDialer)
+	entry.ephemeral = true
+	entry.rel.aliasWhenAdded = "ghost-recorded"
+	mustPut(t, table, entry)
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read peers.json: %v", err)
+	}
+	if bytes.Contains(data, []byte("alias_when_added")) || bytes.Contains(data, []byte("ghost-recorded")) {
+		t.Fatalf("peers.json holds the ephemeral alias when added:\n%s", data)
+	}
+	if got := len(readPeersFile(t, path).Peers); got != 1 {
+		t.Fatalf("persisted records = %d, want 1", got)
+	}
+	peer, ok := (&Pairing{peers: table}).Peer(fp)
+	if !ok || peer.Alias != "ghost-recorded" || peer.DisplayAlias() != "ghost-recorded" {
+		t.Fatalf("ephemeral peer = %+v, %v, want alias ghost-recorded in memory", peer, ok)
+	}
+}
+
 // TestEphemeralEntryNotPersisted checks that an ephemeral entry lives only in
 // memory: peers.json holds the persisted entry alone, and a reopened instance
 // lists only the persisted peer and does not recognise the ephemeral one
@@ -549,6 +578,84 @@ func TestLoadIgnoresEarlierAliasMembers(t *testing.T) {
 			}
 			if got := p.Role(fp); got != RoleAcceptor {
 				t.Fatalf("Role = %v, want acceptor", got)
+			}
+		})
+	}
+}
+
+// TestAliasWhenAddedDecoding checks that a record with a valid
+// alias_when_added loads it, one with an invalid value loads without it and is
+// not ErrStore, and that the next management write leaves an ignored value out.
+func TestAliasWhenAddedDecoding(t *testing.T) {
+	t.Parallel()
+	fp, pub := peerTestKey(t)
+	pairedAt := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC).Format(time.RFC3339Nano)
+	cases := []struct {
+		name    string
+		value   string
+		want    string
+		present bool
+	}{
+		{"valid alias loads", "recorded-1", "recorded-1", true},
+		{"invalid alias is ignored", "bad alias!", "", false},
+		{"empty value is ignored", "", "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			path := filepath.Join(dir, peersFileName)
+			doc := fmt.Sprintf(`{"version":1,"peers":[{"fingerprint":%q,"public_key":%q,"role":"acceptor","paired_at":%q,"alias_when_added":%q}]}`,
+				fingerprintHex(fp), base64Std(pub), pairedAt, tc.value)
+			if err := os.WriteFile(path, []byte(doc), peersFileMode); err != nil {
+				t.Fatalf("write fixture: %v", err)
+			}
+			table, err := loadPeerTable(path, "", realFileOps{})
+			if err != nil {
+				t.Fatalf("load: %v", err)
+			}
+			p := &Pairing{peers: table}
+			wantAlias := tc.want
+			if wantAlias == "" {
+				wantAlias = fingerprintHex(fp)[:renderedPrefixLen]
+			}
+			if got, ok := p.Alias(fp); !ok || got != wantAlias {
+				t.Fatalf("Alias = %q, %v, want %q, true", got, ok, wantAlias)
+			}
+			peers := p.Peers()
+			if len(peers) != 1 || peers[0].Alias != tc.want || peers[0].DisplayAlias() != wantAlias {
+				t.Fatalf("Peers = %+v, want Alias %q and DisplayAlias %q", peers, tc.want, wantAlias)
+			}
+
+			otherFP, otherPub := peerTestKey(t)
+			if _, err := table.put(peerTestEntry(otherFP, otherPub, "other", RoleAcceptor)); err != nil {
+				t.Fatalf("put second peer: %v", err)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("read rewritten peers.json: %v", err)
+			}
+			var rewritten struct {
+				Peers []map[string]json.RawMessage `json:"peers"`
+			}
+			if err := json.Unmarshal(data, &rewritten); err != nil {
+				t.Fatalf("parse rewritten peers.json: %v", err)
+			}
+			found := false
+			for _, rec := range rewritten.Peers {
+				if string(rec["fingerprint"]) != `"`+fingerprintHex(fp)+`"` {
+					continue
+				}
+				found = true
+				if tc.present && string(rec["alias_when_added"]) != `"`+tc.want+`"` {
+					t.Fatalf("rewritten alias_when_added = %s, want %q", rec["alias_when_added"], tc.want)
+				}
+				if !tc.present && rec["alias_when_added"] != nil {
+					t.Fatalf("rewritten record kept ignored alias_when_added = %s", rec["alias_when_added"])
+				}
+			}
+			if !found {
+				t.Fatal("rewritten peers.json does not hold the peer")
 			}
 		})
 	}

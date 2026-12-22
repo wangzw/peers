@@ -193,10 +193,10 @@ func (p *Pairing) runInitiator(runCtx, parent context.Context, conn PairConn, ke
 	}
 	// A list refused in PairChallenge is marked and audited only once the pairing
 	// commits; a failed pairing leaves no mark and writes nothing. The record
-	// names the committed alias from the entry, not a later table lookup: an
-	// Unpair may remove the entry before this line.
-	if entry.refused {
-		auditAddressListRefused(p.settings, p.clock.Now(), acceptorFP, displayAliasFor(acceptorFP, entry.obs.alias))
+	// names the committed alias from the committed entry, not a later table
+	// lookup: an Unpair may remove the entry before this line.
+	if committed.refused {
+		auditAddressListRefused(p.settings, p.clock.Now(), acceptorFP, committed.displayAlias())
 	}
 	return committed.toPeer(), nil
 }
@@ -373,10 +373,6 @@ func (p *Pairing) Accept(conn PairConn) error {
 	}
 
 	initiatorAlias = confirm.GetInitiatorAlias()
-	// The frame errors after this point name the alias the peer will be shown
-	// under: its normalized alias, or the fingerprint prefix when it reports
-	// none.
-	peerAlias := displayAliasFor(initiatorFP, initiatorAlias)
 
 	pending := peerEntry{
 		rel: peerRelationship{
@@ -385,9 +381,13 @@ func (p *Pairing) Accept(conn PairConn) error {
 			role:        RoleAcceptor,
 			pairedAt:    p.clock.Now(),
 		},
-		obs:       peerObservation{alias: initiatorAlias},
+		obs:       peerObservation{alias: normalizeAlias(initiatorAlias)},
 		ephemeral: confirm.GetEphemeral(),
 	}
+	if validAlias(initiatorAlias) {
+		pending.rel.aliasWhenAdded = initiatorAlias
+	}
+	peerAlias := pending.displayAlias()
 	if advertised := advertisedFromPB(confirm.GetAdvertisedAddresses()); overAdvertisedCaps(advertised) {
 		pending.refused = true
 	} else {
@@ -421,7 +421,7 @@ func (p *Pairing) Accept(conn PairConn) error {
 	}
 
 	committedAt := p.clock.Now()
-	committedAlias := displayAliasFor(initiatorFP, committed.obs.alias)
+	committedAlias := committed.displayAlias()
 	auditPairingSucceeded(p.settings, committedAt, initiatorFP, committedAlias, committed.ephemeral)
 	if committed.refused {
 		auditAddressListRefused(p.settings, p.clock.Now(), initiatorFP, committedAlias)
@@ -499,20 +499,11 @@ func closeWithError(conn PairConn, err error) error {
 	return err
 }
 
-// displayAliasFor returns the alias a peer is shown under: its normalized
-// reported alias, or the fingerprint prefix when that is empty.
-func displayAliasFor(fp Fingerprint, alias string) string {
-	if a := normalizeAlias(alias); a != "" {
-		return a
-	}
-	return fingerprintHex(fp)[:renderedPrefixLen]
-}
-
 // dialerEntry builds the committed entry for an initiator, refusing the
-// acceptor's list whole when it is over a cap. The pairing address and the
-// adopted list are recorded with the relationship; the observed peer list
-// starts as that same list and the last connected address is the dialed one.
-// ephemeral is the acceptor's declaration.
+// acceptor's list whole when it is over a cap. The pairing address, the adopted
+// list and the alias when it meets the alias rules are recorded with the
+// relationship; the observed peer list starts as that same list and the last
+// connected address is the dialed one. ephemeral is the acceptor's declaration.
 func (p *Pairing) dialerEntry(fp Fingerprint, pub []byte, alias, dialAddr string, advertised []config.AdvertisedAddr, ephemeral bool) peerEntry {
 	entry := peerEntry{
 		rel: peerRelationship{
@@ -527,6 +518,9 @@ func (p *Pairing) dialerEntry(fp Fingerprint, pub []byte, alias, dialAddr string
 			lastConnected: dialAddr,
 		},
 		ephemeral: ephemeral,
+	}
+	if validAlias(alias) {
+		entry.rel.aliasWhenAdded = alias
 	}
 	if prior, ok := p.peers.get(fp); ok {
 		entry.obs.card = append([]config.AdvertisedAddr(nil), prior.obs.card...)

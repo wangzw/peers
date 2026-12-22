@@ -88,9 +88,12 @@ type CardInfo struct {
 type Peer struct {
 	Fingerprint Fingerprint // identifies the peer
 	PublicKey   []byte      // raw 32-byte Ed25519 public key
-	Alias       string      // self-reported alias
-	Role        Role        // this Broker's role in the pair
-	PairedAt    time.Time   // when this side's handshake succeeded
+	// Alias is the peer's effective alias without the fingerprint-prefix
+	// fallback: the alias it last reported when that is not empty, otherwise the
+	// alias recorded when it was added, otherwise empty.
+	Alias    string
+	Role     Role      // this Broker's role in the pair
+	PairedAt time.Time // when this side's handshake succeeded
 	// Candidates holds the candidate addresses of every peer in dial order.
 	Candidates    []Candidate
 	LastConnected string // last address this side opened a link over, for every peer
@@ -106,6 +109,15 @@ type Peer struct {
 	// FromCard reports that this side is the dialer and the relationship holds
 	// no pairing address, so the peer was added from its card.
 	FromCard bool
+}
+
+// DisplayAlias returns the alias a peer is shown and matched under: its
+// effective alias, or its rendered fingerprint prefix when that is empty.
+func (p Peer) DisplayAlias() string {
+	if p.Alias != "" {
+		return p.Alias
+	}
+	return fingerprintHex(p.Fingerprint)[:renderedPrefixLen]
 }
 
 // Sentinel errors. Callers match them with errors.Is.
@@ -236,9 +248,10 @@ func Verify(pub, data, sig []byte) bool {
 // DER SubjectPublicKeyInfo. Any other length yields the zero Fingerprint.
 func FingerprintOf(pub []byte) Fingerprint { return fingerprintOfPublicKey(pub) }
 
-// Alias returns the alias fp reports for itself, normalized, or its rendered
-// fingerprint prefix when that alias is empty. ok is false when fp is not a
-// committed peer.
+// Alias returns a committed peer's effective alias: the alias it last reported,
+// normalized as stored, when that is not empty, otherwise the alias recorded
+// when it was added, otherwise its rendered fingerprint prefix; ok is false
+// when fp is not a committed peer.
 func (p *Pairing) Alias(fp Fingerprint) (string, bool) {
 	if p == nil || p.peers == nil {
 		return "", false
@@ -246,9 +259,8 @@ func (p *Pairing) Alias(fp Fingerprint) (string, bool) {
 	return p.peers.alias(fp)
 }
 
-// PeersWithAlias returns the fingerprints of the committed peers that report
-// alias, or whose rendered fingerprint prefix equals alias when they report
-// none, sorted by fingerprint.
+// PeersWithAlias returns the fingerprints of the committed peers whose
+// effective alias equals alias, sorted by fingerprint.
 func (p *Pairing) PeersWithAlias(alias string) []Fingerprint {
 	if p == nil || p.peers == nil {
 		return []Fingerprint{}
