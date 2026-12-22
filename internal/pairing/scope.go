@@ -25,7 +25,7 @@ func checkedPairingAddress(dialAddr string) bool {
 		// not identify one host from every network is not checked.
 		return !localHostName(host)
 	}
-	return globallyRoutable(ip)
+	return GloballyRoutable(ip)
 }
 
 // localHostName reports whether host is a host name that does not identify one
@@ -45,10 +45,11 @@ func localHostName(host string) bool {
 	return false
 }
 
-// globallyRoutable reports whether ip names one host from every network.
+// GloballyRoutable reports whether ip names one host from every network.
 // Unspecified, loopback, link-local, multicast, private (RFC 1918),
-// unique-local (RFC 4193) and shared-address-space addresses do not.
-func globallyRoutable(ip netip.Addr) bool {
+// unique-local (RFC 4193) and shared-address-space addresses do not. An
+// IPv4-mapped IPv6 address is judged by the IPv4 address it unmaps to.
+func GloballyRoutable(ip netip.Addr) bool {
 	ip = ip.Unmap()
 	return !ip.IsUnspecified() && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() &&
 		!ip.IsMulticast() && !ip.IsPrivate() && !sharedAddressSpace.Contains(ip)
