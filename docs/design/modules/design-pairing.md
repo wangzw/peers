@@ -481,7 +481,7 @@ Between deleting or replacing the pre-provisioned static key and an in-progress 
 
 | Capability | Status | Code |
 |---|---|---|
-| Identity generation and loading | Implemented | `internal/pairing/identity.go` (`loadIdentity`, `generateIdentity`) |
+| Identity generation and loading | Implemented | `internal/pairing/identity.go` (`loadIdentity`, `generateIdentity`, `readIdentityFile`) |
 | Creating, showing and invalidating a one-time pairing key with a chosen validity | Implemented | `internal/pairing/pairkey.go` (`CreateOneTimeKey`, `keyTable`, `expireLocked`, `expiredKey`) |
 | Creating a pairing key while not listening and holding a relay registration, and showing relay addresses | Implemented | `internal/pairing/pairkey.go` (`CreateOneTimeKey`), `internal/pairing/relayreg.go` (`SetRelayRegistered`, `relayRegistered`) |
 | Showing relay addresses first when no shown direct address is directly reachable | Implemented | `internal/pairing/pairkey.go` (`CreateOneTimeKey`), `internal/pairing/scope.go` (`checkedPairingAddress`) |
@@ -491,20 +491,20 @@ Between deleting or replacing the pre-provisioned static key and an in-progress 
 | Card check inside the TLS handshake | Implemented | `internal/pairing/handshake.go` (`Connect`, `heldCards`, `cardFingerprints`, `cardMismatchError`), `internal/pairing/scope.go` (`checkedPairingAddress`), `internal/link/pairdial.go` (`PairDial`) |
 | Limiting pairing attempts | Implemented | `internal/pairing/pairkey.go` (`attemptWindow`, `lookupAtRequest`, `undoAttempt`) |
 | Counting the connections through a relay per relay and dialer tag under a limit per relay | Implemented | `internal/pairing/audit.go`, `internal/pairing/pairkey.go` (`sourcePrefix`, `auditSourceMergeKey`, `lookupAtRequest`, `relayOfSource`) |
-| Persisting the peer table and roles | Implemented | `internal/pairing/peers.go`, `internal/pairing/store.go` (`peerTable`, `atomicWrite`) |
-| Sweeping the peer table's and identity's stale atomic-write temporary files | Implemented | `internal/pairing/store.go` (`RemoveStaleTemps`), `internal/pairing/identity.go` (`identityKeyTempPattern`, `identityCertTempPattern`) |
-| Recording direct candidate addresses | Implemented | `internal/pairing/addresses.go` (`adoptKnown`, `mergeCandidates`) |
+| Persisting the peer table and roles | Implemented | `internal/pairing/peers.go` (`peerTable`, `loadPeerTable`, `commitLocked`, `writeRelationshipsLocked`), `internal/pairing/observed.go` (`marshalObserved`, `loadObserved`), `internal/pairing/store.go` (`atomicWrite`) |
+| Sweeping the peer table's and identity's stale atomic-write temporary files | Implemented | `internal/pairing/store.go` (`RemoveStaleTemps`, `peersTempPattern`, `observedTempPattern`), `internal/pairing/identity.go` (`identityKeyTempPattern`, `identityCertTempPattern`) |
+| Recording direct candidate addresses | Implemented | `internal/pairing/addresses.go` (`adoptKnown`, `mergeCandidates`, `mergeCandidateList`) |
 | Recording relay candidate addresses | Implemented | `internal/pairing/addresses.go` (`filterKnown`, `adoptKnown`, `mergeCandidateList`) |
-| Refusing an advertised address list over the direct cap, its flag and its audit | Implemented | `internal/pairing/addresses.go` (`overAdvertisedCaps`, `adoptKnown`), `internal/pairing/handshake.go` (`dialerEntry`), `internal/pairing/peers.go` (`(*peerTable).updateSource`, `toPeer`), `internal/pairing/audit.go` (`auditAddressListRefused`) |
-| Refusing an advertised address list over the relay cap | Implemented | `internal/pairing/addresses.go` (`overAdvertisedCaps`, `adoptKnown`), `internal/pairing/handshake.go` (`dialerEntry`), `internal/pairing/peers.go` (`(*peerTable).updateSource`), `internal/pairing/audit.go` (`auditAddressListRefused`) |
+| Refusing an advertised address list over the direct cap, its flag and its audit | Implemented | `internal/pairing/addresses.go` (`overAdvertisedCaps`, `adoptKnown`), `internal/pairing/handshake.go` (`dialerEntry`), `internal/pairing/peers.go` (`(*peerTable).updateSourceWith`, `toPeer`), `internal/pairing/audit.go` (`auditAddressListRefused`) |
+| Refusing an advertised address list over the relay cap | Implemented | `internal/pairing/addresses.go` (`overAdvertisedCaps`, `adoptKnown`), `internal/pairing/handshake.go` (`dialerEntry`), `internal/pairing/peers.go` (`(*peerTable).updateSourceWith`), `internal/pairing/audit.go` (`auditAddressListRefused`) |
 | The reported alias of a committed peer, and the peers reporting an alias or a fingerprint prefix | Implemented | `internal/pairing/api.go` (`Alias`, `PeersWithAlias`, `PeersWithPrefix`) |
-| Recording each peer's reported alias, with no local aliases | Implemented | `internal/pairing/peers.go` (`peerTable.alias`, `(*peerTable).observeAlias`, `(*peerEntry).toRecord`), `internal/pairing/api.go` (`Alias`) |
+| Recording each peer's reported alias, with no local aliases | Implemented | `internal/pairing/peers.go` (`peerTable.alias`, `(*peerTable).observeAliasWith`), `internal/pairing/observed.go` (`(*peerEntry).toObservedRecord`), `internal/pairing/api.go` (`Alias`) |
 | Unpairing | Implemented | `internal/pairing/peers.go` (`Unpair`) |
 | Signing and verification | Implemented | `internal/pairing/queries.go`, `internal/pairing/api.go` (`PublicKey`, `Sign`, `Verify`, `FingerprintOf`) |
 | Ephemeral declaration | Implemented | `internal/pairing/settings.go` (`Ephemeral`), `internal/pairing/handshake.go` (`Connect`, `runInitiator`, `Accept`), `internal/pairing/audit.go` (`auditPairingSucceeded`) |
-| Memory-only ephemeral peers and `RemoveEphemeral` | Implemented | `internal/pairing/peers.go` (`Peer`, `RemoveEphemeral`, `removeEphemeral`, `marshalPeers`, `writeLocked`) |
+| Memory-only ephemeral peers and `RemoveEphemeral` | Implemented | `internal/pairing/peers.go` (`Peer`, `RemoveEphemeral`, `removeEphemeral`, `marshalPeers`, `writeRelationshipsLocked`, `writeObservationsLocked`) |
 | Memory-only identity and peer table | Implemented | `internal/pairing/settings.go` (`DataDir`), `internal/pairing/open.go` (`newPairing`), `internal/pairing/identity.go` (`generateIdentityInMemory`), `internal/pairing/store.go` (`newMemoryPeerTable`) |
-| Peer relationships in the data directory and observations in the state directory | Not implemented | |
-| Adding a peer from a card and the lookup by pairing address | Not implemented | |
+| Peer relationships in the data directory and observations in the state directory | Implemented | `internal/pairing/peers.go` (`peerRelationship`, `peerObservation`, `toRecord`, `putLocked`, `commitLocked`, `writeObservationsLocked`, `prepareObservedWrite`, `loadPeerTable`), `internal/pairing/observed.go` (`toObservedRecord`, `marshalObserved`, `loadObserved`), `internal/pairing/store.go` (`RemoveStaleTemps`), `internal/pairing/open.go` (`newPairing`), `internal/pairing/settings.go` (`StateDir`, `EnsureStateDir`) |
+| Adding a peer from a card and the lookup by pairing address | Implemented | `internal/pairing/cardpeer.go` (`AddFromCard`, `PeerAtPairingAddress`, `checkCardPublicKey`), `internal/pairing/api.go` (`Peer.FromCard`, `ErrOwnCard`) |
 | The initiator's advertised address list in `PairConfirm`, candidate addresses for both roles, and the relationship addresses `Candidates` gives | Not implemented | |
-| Tightening the identity and peer files' modes | Not implemented | |
+| Tightening the identity and peer files' modes | Implemented | `internal/pairing/identity.go` (`readIdentityFile`), `internal/pairing/store.go` (`readFileOrNotExist`), `internal/config/owned.go` (`OpenOwned`) |

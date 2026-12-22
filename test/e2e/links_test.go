@@ -330,6 +330,71 @@ func TestLinks(t *testing.T) {
 		}
 		undo()
 	})
+
+	t.Run("REQ-broker-pairing-034 recorded list after empty state directory", func(t *testing.T) {
+		c := harness.Up(t, harness.TopoNAT)
+		aNode, bNode := c.Node("hostA"), c.Node("hostB")
+		first := c.PublicAddr("hostA", "17443")
+		second := c.PublicAddr2("hostA", "17443")
+		extra, _, err := net.SplitHostPort(second)
+		if err != nil {
+			t.Fatalf("splitting %q: %v", second, err)
+		}
+		// A advertises both addresses at pairing, so B's recorded list holds both.
+		lkStartBroker(t, aNode, lkConfig("broker:\n  advertise_extra: ["+extra+"]\n"))
+		lkStartBroker(t, bNode, lkConfig())
+		opA, opB := lkOperator(t, aNode), lkOperator(t, bNode)
+
+		key := lkCreateKey(t, opA)
+		lkConnect(t, opB, first, key.Key).MustOK(t)
+		lkWaitConnected(t, bNode, "hostA.peer", lkRelinkBound)
+		lkWaitConnected(t, aNode, "hostB.peer", lkRelinkBound)
+		harness.Eventually(t, lkWaitBound, "B sees both of A's recorded addresses", func() (bool, string) {
+			peer, ok := lkFindPeer(lkPeers(t, bNode), "hostA.peer")
+			if !ok {
+				return false, "A is not listed"
+			}
+			got := lkAddressStrings(peer.GetAdvertisedAddresses())
+			want := []string{"direct " + first, "direct " + second}
+			if strings.Join(got, ",") != strings.Join(want, ",") {
+				return false, fmt.Sprintf("addresses are %v, want %v", got, want)
+			}
+			return true, ""
+		})
+
+		// Stop B, remove its state directory, and move A's current list to a third
+		// address that only a fresh list can reveal.
+		opB.End(t)
+		bNode.StopBroker(t, syscall.SIGTERM)
+		lkRemoveStateDir(t, bNode)
+		aNode.WriteConfig(t, lkConfig("broker:\n  advertise_extra: ["+extra+", a3.example]\n"))
+
+		// Every recorded direct address except the second is blocked, so the link
+		// can come back only over the second address from B's recorded list.
+		undo := c.Block(t, "hostB", first)
+		t.Cleanup(undo)
+		secondDials := c.DialCounter(t, "hostB", second)
+		before := secondDials()
+		lkStartBroker(t, bNode, lkConfig())
+		lkWaitConnected(t, bNode, "hostA.peer", lkRelinkBound+lkRelinkSlack)
+		lkWaitConnected(t, aNode, "hostB.peer", lkRelinkBound+lkRelinkSlack)
+		if got := secondDials(); got <= before {
+			t.Fatalf("B never dialed A's second recorded address: %d dials, want more than %d", got, before)
+		}
+		third := net.JoinHostPort("a3.example", "17443")
+		harness.Eventually(t, lkWaitBound, "B lists A's current address list", func() (bool, string) {
+			peer, ok := lkFindPeer(lkPeers(t, bNode), "hostA.peer")
+			if !ok {
+				return false, "A is not listed"
+			}
+			got := lkAddressStrings(peer.GetAdvertisedAddresses())
+			want := []string{"direct " + first, "direct " + second, "direct " + third}
+			if strings.Join(got, ",") != strings.Join(want, ",") {
+				return false, fmt.Sprintf("addresses are %v, want %v", got, want)
+			}
+			return true, ""
+		})
+	})
 }
 
 // TestLinksRestartWithTwoPeers restarts a Broker that is the dialer for one
@@ -436,6 +501,28 @@ func TestLinksSourceFlood(t *testing.T) {
 		lkWaitConnected(t, cNode, "hostB.peer", lkWaitBound)
 		lkWaitConnected(t, bNode, "hostC.peer", lkWaitBound)
 	})
+}
+
+// lkRemoveStateDir removes the user Broker's state directory and every file in
+// it, without recursing, running as the node's account.
+func lkRemoveStateDir(t *testing.T, node *harness.Node) {
+	t.Helper()
+	dir := filepath.Join(node.AccountHome(), ".peers", "state")
+	script := "set -e\n" +
+		"d=" + bdQuotePath(dir) + "\n" +
+		"if [ -d \"$d\" ]; then\n" +
+		"  for f in \"$d\"/* \"$d\"/.[!.]* \"$d\"/..?*; do\n" +
+		"    [ -e \"$f\" ] || continue\n" +
+		"    rm -f -- \"$f\"\n" +
+		"  done\n" +
+		"  rmdir \"$d\"\n" +
+		"fi\n"
+	if res := node.Exec(t, []string{"sh", "-c", script}, nil); res.ExitCode != 0 {
+		t.Fatalf("removing the state directory %s: exit %d: %s", dir, res.ExitCode, res.Stderr)
+	}
+	if res := node.Exec(t, []string{"sh", "-c", "test ! -e " + bdQuotePath(dir)}, nil); res.ExitCode != 0 {
+		t.Fatalf("state directory %s still exists after removal", dir)
+	}
 }
 
 func lkConfig(parts ...string) string {

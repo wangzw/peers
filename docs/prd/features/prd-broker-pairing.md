@@ -270,8 +270,8 @@ After the pre-provisioned static key in the configuration file is changed to ano
 After the acceptor's advertised address list changes while the link is up, the dialer MUST re-establish the link after a disconnect using the changed list. A dialer whose state directory has started empty since then, after an upgrade from a release that kept every file in the data directory or after the state directory was lost, uses instead the addresses recorded with the relationship until the acceptor tells its list again (`REQ-broker-config-167`, `REQ-broker-config-173`).
 
 - **Acceptance**: B initiates pairing with A's address and a pairing key A generated, and A's advertised address list has only `192.0.2.10:17443`. While the link is up, add the advertised address `198.51.100.7` to A, and A's advertised address list in B's result of listing Brokers now contains both; then have B's dials towards `192.0.2.10` refused by the test's dial proxy, disconnect and restore the network between the two hosts, and with no user action the link is re-established over `198.51.100.7:17443`.
-- **Status**: Not implemented
-- **E2E test**: `test/e2e/links_test.go` `TestLinks/REQ-broker-pairing-034 acceptor addresses change`
+- **Status**: Implemented
+- **E2E test**: `test/e2e/links_test.go` `TestLinks/REQ-broker-pairing-034 acceptor addresses change`, `TestLinks/REQ-broker-pairing-034 recorded list after empty state directory`
 
 ### REQ-broker-pairing-035
 
@@ -350,8 +350,8 @@ The result of generating a one-time pairing key and its connection prompt (`REQ-
 A dialer MUST keep as candidates for re-establishing the link with a peer every direct item and every relay item of that peer's advertised address list. Until the peer tells its list after the dialer's state directory started empty, after an upgrade from a release that kept every file in the data directory or after the state directory was lost, the candidates are the addresses recorded with the relationship (`REQ-broker-config-167`, `REQ-broker-config-173`).
 
 - **Acceptance**: B is the dialer of acceptor A, whose advertised address list has 8 direct items and 4 relay items, and B has the four relays configured. In B's `list_brokers` result, A's advertised address list has all 12 items. Block every direct item of A but the eighth and cut the link: with no user action it is re-established over the eighth direct item. Block every direct item of A and make the first three relays unreachable from B, then cut the link: with no user action it is re-established as a relayed link through the fourth relay.
-- **Status**: Not implemented
-- **E2E test**: `test/e2e/relay_candidates_test.go` `TestRelayCandidates`
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relay_candidates_test.go` `TestRelayCandidates`, `TestRelayCandidates/REQ-broker-pairing-045 recorded list after empty state directory`
 
 ### REQ-broker-pairing-046
 
@@ -454,8 +454,8 @@ When a Broker starts on a data directory whose peer table holds the aliases a 0.
 A Broker started on a peer table an earlier release wrote MUST ignore every member of a peer's entry other than those `REQ-broker-config-173` reads: the alias a 0.6 Broker assigned to the peer in place of the alias it reports (`local_alias`), the aliases 0.6 recorded as ones the peer used before and retired (`retired_aliases`), and the members that recorded what the Broker observed of the peer (`alias`, `last_connected`, `addresses.acceptor` and `addresses.card`). It MUST leave the file unchanged until a management operation next writes it, and that write MUST leave those members out.
 
 - **Acceptance**: Continue the case of `REQ-broker-pairing-058`: after A has run as the Broker under test with no management operation, A's `peers.json` is unchanged byte for byte. Pair A with a further peer D: the `peers.json` written holds B and C with neither `local_alias`, `retired_aliases`, `alias`, `last_connected`, `addresses.acceptor` nor `addresses.card`, and A still lists B and C, both as `hostB`, with both links established.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/repeated_aliases_test.go` `TestRepeatedAliases/REQ-broker-pairing-058 and 059 the 0.6.3 round trip`
 
 ### REQ-broker-pairing-060
 
