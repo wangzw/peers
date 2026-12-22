@@ -208,12 +208,12 @@ func TestErrorTextStartupOption(t *testing.T) {
 		{
 			name: "stopped after a key refusal",
 			err:  &Error{Reason: KeyRejected, Stopped: StoppedKeyRejected, Name: entryName, Relay: relayAddr, KeyRefusal: KeyUnknown, source: EntryFromStartupOption},
-			want: "relay rejected the API key: " + relayText + ": the relay does not know this key; this relay is not used until the session restarts with a --relay option for it and a new key in PEERS_RELAY_API_KEY_HOME" + replace,
+			want: "relay rejected the API key: " + relayText + ": the relay does not know this key; this relay is not used until the session restarts with a new key in PEERS_RELAY_API_KEY_HOME or a new --relay option for it" + replace,
 		},
 		{
 			name: "stopped after a revocation names the entry's key variable",
 			err:  &Error{Reason: KeyRejected, Stopped: StoppedKeyRejected, Name: "office-relay", Relay: relayAddr, KeyRefusal: KeyRevoked, source: EntryFromStartupOption},
-			want: "relay rejected the API key: relay office-relay (relay.example.net:17444): the key was revoked; this relay is not used until the session restarts with a --relay option for it and a new key in PEERS_RELAY_API_KEY_OFFICE_RELAY" + replace,
+			want: "relay rejected the API key: relay office-relay (relay.example.net:17444): the key was revoked; this relay is not used until the session restarts with a new key in PEERS_RELAY_API_KEY_OFFICE_RELAY or a new --relay option for it" + replace,
 		},
 		{
 			name: "stopped after a supersession",
@@ -235,6 +235,61 @@ func TestErrorTextStartupOption(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := tt.err.Error(); got != tt.want {
 				t.Errorf("Error() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestErrorTextStartupOptionWithPersistDir checks the persistence-directory
+// endings: an entry's remedies name peers relay change with --dir and the
+// entry's persistence directory, the No entry text names peers relay add, and
+// a key refusal names the variable the entry's api_key_env gives rather than
+// the default variable.
+func TestErrorTextStartupOptionWithPersistDir(t *testing.T) {
+	const (
+		relayAddr  = "relay.example.net:17444"
+		persistDir = "/checkout/persist"
+	)
+	tests := []struct {
+		name string
+		err  *Error
+		want string
+		not  []string
+	}{
+		{
+			name: "stopped after a key refusal names the entry's variable and the change command",
+			err: &Error{Reason: KeyRejected, Stopped: StoppedKeyRejected, Name: "r", Relay: relayAddr, KeyRefusal: KeyRevoked,
+				apiKeyEnv: "CI_RELAY_KEY", source: EntryFromStartupOption, persistDir: persistDir},
+			want: "relay rejected the API key: relay r (relay.example.net:17444): the key was revoked; this relay is not used until the session restarts with a new key in CI_RELAY_KEY or a new --relay option for it; between sessions, peers relay change r --dir /checkout/persist changes the stored entry",
+			not:  []string{"PEERS_RELAY_API_KEY_R", "a --relay option replaces every relay entry stored"},
+		},
+		{
+			name: "no entry names the add command",
+			err:  &Error{Reason: NoKey, Relay: relayAddr, source: EntryFromStartupOption, persistDir: persistDir},
+			want: "no API key for the relay named in the address: " + relayAddr + " has no --relay option in the session's MCP server configuration; add one, with its key in its PEERS_RELAY_API_KEY_<NAME> variable, and restart the session; between sessions, peers relay add <entry name> --address <host:port> --dir /checkout/persist adds a stored entry, its key in PEERS_RELAY_API_KEY_<NAME>",
+			not:  []string{"peers relay change", "a --relay option replaces every relay entry stored"},
+		},
+		{
+			name: "no key but another spelling names the change command",
+			err:  &Error{Reason: NoKey, Name: "work", Relay: relayAddr, noKeyEntry: "203.0.113.9:17444", source: EntryFromStartupOption, persistDir: persistDir},
+			want: "no API key for the relay named in the address: " + relayAddr + " has no --relay option in the session's MCP server configuration; the relay of entry work (203.0.113.9:17444) states that its address is " + relayAddr + ", and the addresses must match; between sessions, peers relay change work --dir /checkout/persist changes the stored entry",
+			not:  []string{"peers relay add", "a --relay option replaces every relay entry stored"},
+		},
+		{
+			name: "supersession has no --relay ending",
+			err:  &Error{Stopped: StoppedSuperseded, Name: "r", Relay: relayAddr, source: EntryFromStartupOption, persistDir: persistDir},
+			want: "relay r (relay.example.net:17444) is not used: its registration was superseded by another registration under the same identity; it is used again when the session restarts",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.err.Error(); got != tt.want {
+				t.Errorf("Error() = %q, want %q", got, tt.want)
+			}
+			for _, forbidden := range tt.not {
+				if strings.Contains(tt.err.Error(), forbidden) {
+					t.Errorf("Error() = %q contains %q", tt.err.Error(), forbidden)
+				}
 			}
 		})
 	}

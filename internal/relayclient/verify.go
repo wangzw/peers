@@ -29,7 +29,7 @@ func (e *certificateSentenceError) Error() string { return e.sentence }
 // verification's cause. With the control on a self-issued leaf signed by its own
 // key is accepted when it names the host and is within its validity period;
 // nothing about it is pinned, recorded or compared between connections.
-func verifyRelayCertificate(peerCerts []*x509.Certificate, name, host string, trustSelfSigned bool, roots *x509.CertPool, source EntrySource) error {
+func verifyRelayCertificate(peerCerts []*x509.Certificate, name, host string, trustSelfSigned bool, roots *x509.CertPool, source EntrySource, persistDir string) error {
 	if len(peerCerts) == 0 {
 		return &certificateSentenceError{sentence: "the certificate could not be verified"}
 	}
@@ -41,7 +41,7 @@ func verifyRelayCertificate(peerCerts []*x509.Certificate, name, host string, tr
 	selfIssued := isSelfSignedLeaf(leaf)
 	if !trustSelfSigned {
 		if selfIssued {
-			return &certificateSentenceError{sentence: selfSignedRefusalSentence(name, source)}
+			return &certificateSentenceError{sentence: selfSignedRefusalSentence(name, source, persistDir)}
 		}
 		return &certificateSentenceError{sentence: certificateCauseSentence(chainErr)}
 	}
@@ -61,9 +61,9 @@ func verifyRelayCertificate(peerCerts []*x509.Certificate, name, host string, tr
 // selfSignedRefusalSentence returns the remedy for a self-signed relay whose
 // trust control is off, naming the option that sets the control where the
 // entries came from.
-func selfSignedRefusalSentence(name string, source EntrySource) string {
+func selfSignedRefusalSentence(name string, source EntrySource, persistDir string) string {
 	if source == EntryFromStartupOption {
-		return "the relay presents a self-signed certificate; if this relay is yours, add trust_self_signed=true to its --relay option in the session's MCP server configuration and restart the session" + replacementEnd
+		return "the relay presents a self-signed certificate; if this relay is yours, add trust_self_signed=true to its --relay option in the session's MCP server configuration and restart the session" + startupEnding(persistDir, name)
 	}
 	return "the relay presents a self-signed certificate; if this relay is yours, trust it with peers relay change " + name + " --trust-self-signed, or set relays." + name + ".trust_self_signed: true in relays.yaml"
 }

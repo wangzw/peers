@@ -71,6 +71,7 @@ func refusalError(entry config.RelayEntry, obj relayproto.ErrorObject, facts *Re
 	e := &Error{
 		Name:       entry.Name,
 		Relay:      entry.Address,
+		apiKeyEnv:  entry.APIKeyEnv,
 		Code:       string(obj.Code),
 		RetryAfter: retryWait(obj),
 		statedRaw:  rawStatedWait(obj),
@@ -246,14 +247,14 @@ func stopDetail(e *Error) string { return e.text("") }
 // addressMismatchDetail returns the registration-failed detail for a relay that
 // states a canonical address other than the entry's, with the remedy that fits
 // where the entries came from.
-func addressMismatchDetail(name, entryAddress, canonical string, source EntrySource) string {
+func addressMismatchDetail(name, entryAddress, canonical string, source EntrySource, persistDir string) string {
 	entryDisplay := relayaddr.Display(entryAddress)
 	canonicalDisplay := relayaddr.Display(canonical)
 	text := "the relay states that its address is " + canonicalDisplay +
 		"; relay entry " + name + " names it " + entryDisplay + ", and the two must match" +
 		"; check that " + canonicalDisplay + " is the relay you intend, and only then change "
 	if source == EntryFromStartupOption {
-		return text + "the address in its --relay option and restart the session" + replacementEnd
+		return text + "the address in its --relay option and restart the session" + startupEnding(persistDir, name)
 	}
 	return text + "the entry with peers relay change " + name + " --address " + canonicalDisplay
 }

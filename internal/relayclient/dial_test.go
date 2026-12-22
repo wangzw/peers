@@ -1005,6 +1005,77 @@ func TestDialNoKeyRecordsEntrySource(t *testing.T) {
 	}
 }
 
+// TestDialStartupOptionPersistDirTexts checks the texts a client with a
+// persistence directory gives: NoKey names the between-sessions add command,
+// and a key-refused stored entry whose api_key_env is not the default variable
+// names that variable and the between-sessions change command in Dial and in
+// the status detail.
+func TestDialStartupOptionPersistDirTexts(t *testing.T) {
+	const persistDir = "/checkout/persist"
+	c, err := New(Options{
+		Identity:    relaytest.NewIdentity(t),
+		Settings:    &fakeSettings{},
+		OnAccepted:  func(net.Conn, Purpose) {},
+		EntrySource: EntryFromStartupOption,
+		PersistDir:  persistDir,
+		LookupEnv:   emptyEnv,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(c.Close)
+	_, derr := c.Dial(context.Background(), "relay.example.test:443", "id", PurposeLink)
+	e := asRelayError(t, derr)
+	wantNoKey := "no API key for the relay named in the address: relay.example.test has no --relay option in the session's MCP server configuration; " +
+		"add one, with its key in its PEERS_RELAY_API_KEY_<NAME> variable, and restart the session; " +
+		"between sessions, peers relay add <entry name> --address <host:port> --dir " + persistDir + " adds a stored entry, its key in PEERS_RELAY_API_KEY_<NAME>"
+	if got := e.Error(); got != wantNoKey {
+		t.Errorf("NoKey text = %q, want %q", got, wantNoKey)
+	}
+
+	r := relaytest.New(t, relaytest.Options{})
+	entry := config.RelayEntry{Name: "ci", Address: r.Addr(), APIKey: validKey("a"), APIKeyEnv: "CI_RELAY_KEY", Register: true}
+	settings := &fakeSettings{
+		relays: []config.RelayEntry{entry},
+		min:    40 * time.Millisecond,
+		max:    80 * time.Millisecond,
+		grace:  200 * time.Millisecond,
+		dial:   2 * time.Second,
+	}
+	c2, err := New(Options{
+		Identity:    relaytest.NewIdentity(t),
+		Settings:    settings,
+		OnAccepted:  func(net.Conn, Purpose) {},
+		RootCAs:     r.RootCAs(),
+		EntrySource: EntryFromStartupOption,
+		PersistDir:  persistDir,
+		LookupEnv:   emptyEnv,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(c2.Close)
+	registerOnce(t, c2)
+	if !r.InjectEvent(relayproto.EventKeyInvalid, relayproto.KeyInvalid{Code: relayproto.CodeKeyRevoked}) {
+		t.Fatal("no open stream to inject key_invalid on")
+	}
+	waitFor(t, 5*time.Second, "registration failed", func() bool { return stateOf(c2) == RegistrationFailed })
+	_, derr = c2.Dial(context.Background(), r.Addr(), "id", PurposeLink)
+	e = asRelayError(t, derr)
+	tail := "; this relay is not used until the session restarts with a new key in CI_RELAY_KEY or a new --relay option for it; " +
+		"between sessions, peers relay change ci --dir " + persistDir + " changes the stored entry"
+	want := "relay rejected the API key: relay ci (" + relayaddr.Display(r.Addr()) + "): the key was revoked" + tail
+	if got := e.Error(); got != want {
+		t.Errorf("Dial text = %q, want %q", got, want)
+	}
+	if got := c2.States()[0].Detail; got != "relay rejected the API key: the key was revoked"+tail {
+		t.Errorf("status detail = %q, want the same tail with CI_RELAY_KEY", got)
+	}
+	if strings.Contains(e.Error(), "PEERS_RELAY_API_KEY_CI") {
+		t.Errorf("Dial text %q names the default variable instead of CI_RELAY_KEY", e.Error())
+	}
+}
+
 // TestDialStoppedRecordRecordsEntrySource checks that a key-rejected stop
 // records where the entries came from, and that Dial and the status detail give
 // that source's text.
@@ -1030,7 +1101,7 @@ func TestDialStoppedRecordRecordsEntrySource(t *testing.T) {
 			label := "relay home (" + relayaddr.Display(r.Addr()) + ")"
 			tail := map[EntrySource]string{
 				EntryFromConfigFile:    "; this relay is not used until its entry changes, with peers relay change home or in relays.yaml, or the Broker restarts",
-				EntryFromStartupOption: "; this relay is not used until the session restarts with a --relay option for it and a new key in PEERS_RELAY_API_KEY_HOME; a --relay option replaces every relay entry stored in the session's persistence directory",
+				EntryFromStartupOption: "; this relay is not used until the session restarts with a new key in PEERS_RELAY_API_KEY_HOME or a new --relay option for it; a --relay option replaces every relay entry stored in the session's persistence directory",
 			}[tt.source]
 			if got, want := e.Error(), "relay rejected the API key: "+label+": the key was revoked"+tail; got != want {
 				t.Errorf("Dial text = %q, want %q", got, want)

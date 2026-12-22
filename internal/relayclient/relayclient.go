@@ -235,10 +235,46 @@ type Error struct {
 	// noKeyEntry is the address of the entry that reaches Relay by another
 	// spelling, for the "no API key" text; empty otherwise.
 	noKeyEntry string
+	// apiKeyEnv is the api_key_env of the entry whose key was refused, so the
+	// remedy names the variable that holds the key.
+	apiKeyEnv string
 	// source is where the client's entries came from, so the texts give the
 	// remedy that fits; the zero value is EntryFromConfigFile, which an *Error
 	// built outside the client keeps.
 	source EntrySource
+	// persistDir is the session's persistence directory, when the client keeps
+	// one, so a startup-option remedy names the between-sessions --dir command.
+	persistDir string
+}
+
+// keyVariable returns the variable that holds the refused entry's key.
+func (e *Error) keyVariable() string {
+	if e.apiKeyEnv != "" {
+		return e.apiKeyEnv
+	}
+	return config.RelayKeyVariable(e.Name)
+}
+
+// startupEnd returns the ending of a startup-option text that names a --relay
+// option: the null persistence directory sentence, or the between-sessions
+// peers relay command that changes or adds the stored entry.
+func (e *Error) startupEnd() string {
+	return startupEnding(e.persistDir, e.Name)
+}
+
+// startupEnding returns the ending of an embedded Broker's remedy text that
+// names a --relay option: with no persistence directory, the sentence stating
+// that a --relay option replaces the stored entries; with one, the
+// between-sessions peers relay command naming the entry (or adding one when
+// name is empty).
+func startupEnding(persistDir, name string) string {
+	if persistDir == "" {
+		return replacementEnd
+	}
+	if name == "" {
+		return "; between sessions, peers relay add <entry name> --address <host:port> --dir " + persistDir + " adds a stored entry, its key in PEERS_RELAY_API_KEY_<NAME>"
+	}
+	return "; between sessions, peers relay change " + name + " --dir " + persistDir + " changes the stored entry"
 }
 
 // Error returns the failure's text: the reason of REQ-relay-016, then the
@@ -264,8 +300,8 @@ func (e *Error) text(label string) string {
 	case StoppedKeyRejected:
 		if startup {
 			return join("relay rejected the API key", label, keyRefusalText(e.KeyRefusal)) +
-				"; this relay is not used until the session restarts with a --relay option for it and a new key in " +
-				config.RelayKeyVariable(e.Name) + replacementEnd
+				"; this relay is not used until the session restarts with a new key in " +
+				e.keyVariable() + " or a new --relay option for it" + e.startupEnd()
 		}
 		return join("relay rejected the API key", label, keyRefusalText(e.KeyRefusal)) + keyStopTail + e.Name + relaysFileEnd
 	case StoppedSuperseded:
@@ -294,9 +330,9 @@ func (e *Error) text(label string) string {
 			text := "no API key for the relay named in the address: " + relayaddr.Display(e.Relay) +
 				" has no --relay option in the session's MCP server configuration"
 			if e.noKeyEntry != "" {
-				return text + "; the relay of entry " + e.Name + " (" + relayaddr.Display(e.noKeyEntry) + ") states that its address is " + relayaddr.Display(e.Relay) + ", and the addresses must match" + replacementEnd
+				return text + "; the relay of entry " + e.Name + " (" + relayaddr.Display(e.noKeyEntry) + ") states that its address is " + relayaddr.Display(e.Relay) + ", and the addresses must match" + e.startupEnd()
 			}
-			return text + "; add one, with its key in its PEERS_RELAY_API_KEY_<NAME> variable, and restart the session" + replacementEnd
+			return text + "; add one, with its key in its PEERS_RELAY_API_KEY_<NAME> variable, and restart the session" + e.startupEnd()
 		}
 		text := "no API key for the relay named in the address: " + relayaddr.Display(e.Relay) + " has no entry in relays.yaml"
 		if e.noKeyEntry != "" {
@@ -425,6 +461,10 @@ type Options struct {
 	// EntrySource selects the remedy texts; the zero value keeps the
 	// configuration-file texts.
 	EntrySource EntrySource
+	// PersistDir is the session's persistence directory; when set, a
+	// startup-option remedy that names a --relay option ends by naming the
+	// between-sessions peers relay command that changes the stored entry.
+	PersistDir string
 	// OnRegistered is called with the entry's address each time a record
 	// becomes live; nil means no call.
 	OnRegistered func(relay string)

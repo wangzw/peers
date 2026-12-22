@@ -74,7 +74,7 @@ Broker 在运行时的两种拒绝各有自己的报错。Broker 拒绝本会话
 
 ### 配置
 
-`get_config` 返回 `entries`，每项有 `key` 和 `value`。密钥类键的值只显示 `(set)` 或 `(not set)`。`set_config` 返回该键的 `old_value` 和 `new_value`。
+`get_config` 返回 `entries`，每项有 `key` 和 `value`。密钥类键的值只显示 `(set)` 或 `(not set)`。命名了变量的中继条目，其 `relays.<name>.api_key_env` 返回值是那个变量的名字，它不属于密钥。`set_config` 返回该键的 `old_value` 和 `new_value`。
 
 ### 文件
 
@@ -94,7 +94,7 @@ peers <latest> is available (this Broker runs <installed>). To update, the user 
 
 以 `peers mcp --embedded-broker` 启动的会话在本 MCP 服务进程内运行一个 Broker，取代对本账户用户级或系统级 Broker 的选择（见 [`peers mcp`]({{< relref "/docs/reference/cli" >}}#peers-mcp)）。工具的行为与连到任何 Broker 时相同，差别如下。
 
-嵌入式 Broker 在 MCP 握手进行的同时于后台启动，所以第一次工具调用可能在它准备好之前到达。启动尚未结束时到达的调用返回 `<tool> failed: the embedded Broker is still starting; retry shortly (code: internal)`；启动完成后，之后的调用就能连上它。需要本会话 Agent 身份的工具调用（例如 `list_agents`、`send_message`）则可能返回 `<tool> failed: the connection to the Broker is still being set up; retry shortly (code: internal)`，因为本会话的注册要等嵌入式 Broker 就绪。启动失败时，需要 Broker 的每个工具都返回 `<tool> failed: the embedded Broker did not start: <cause> (code: internal)`，其中 `<cause>` 说明失败原因，例如中继 API 密钥变量未设置、持久化目录已被占用、证书无法验证；这类失败在会话重启之前不会消失。嵌入式 Broker 接受过连接、随后连接丢失时，返回 `<tool> failed: the embedded Broker is stopping (code: internal)`。与别处一样，`send_message` 用 `Not sent`、`connect_broker` 用 `Not connected` 开头，代替 `<tool> failed`。
+嵌入式 Broker 在 MCP 握手进行的同时于后台启动，所以第一次工具调用可能在它准备好之前到达。启动尚未结束时到达的调用返回 `<tool> failed: the embedded Broker is still starting; retry shortly (code: internal)`；启动完成后，之后的调用就能连上它。需要本会话 Agent 身份的工具调用（例如 `list_agents`、`send_message`）则可能返回 `<tool> failed: the connection to the Broker is still being set up; retry shortly (code: internal)`，因为本会话的注册要等嵌入式 Broker 就绪。启动失败时，需要 Broker 的每个工具都返回 `<tool> failed: the embedded Broker did not start: <cause> (code: internal)`，其中 `<cause>` 说明失败原因，例如 `--relay` 选项或已保存条目的中继 API 密钥变量未设置或为空、持久化目录的 `relays.yaml` 保存了中继 API 密钥、持久化目录已被占用、证书无法验证；这类失败在会话重启之前不会消失。嵌入式 Broker 接受过连接、随后连接丢失时，返回 `<tool> failed: the embedded Broker is stopping (code: internal)`。与别处一样，`send_message` 用 `Not sent`、`connect_broker` 用 `Not connected` 开头，代替 `<tool> failed`。
 
 嵌入式 Broker 没有中继注册时，`create_pairing_key` 返回错误码 `invalid_argument`，因为对方 Broker 没有能到达它的地址。说明为 `this embedded Broker holds no relay registration, so the other Broker cannot reach it`，随后是照例提示用户向对方主机的用户要一个密钥，再接 `To let the other Broker reach this session, start the session with a relay set to register (--relay).` 设为 register 的中继要等嵌入式 Broker 在中继上完成注册，对方才能经它到达。
 
@@ -102,11 +102,11 @@ peers <latest> is available (this Broker runs <installed>). To update, the user 
 
 嵌入式 Broker 的任何工具都不做配置文件权限检查，因为只有本会话自己的 Agent 能到达它。
 
-中继失败给出补救办法时，嵌入式 Broker 用会话 MCP 服务配置里的 `--relay` 选项，以及密钥对应的变量 `PEERS_RELAY_API_KEY_<NAME>`，取代 `peers relay` 与 `relays.yaml`，下文的 `<variable>` 就是这个变量。这些文字中，提到 `--relay` 选项的都以 `; a --relay option replaces every relay entry stored in the session's persistence directory` 结尾，条目是从持久化目录读出而非由 `--relay` 选项给出时也一样。具体情形如下：
+中继失败给出补救办法时，嵌入式 Broker 用会话 MCP 服务配置里的 `--relay` 选项，以及密钥对应的变量 `PEERS_RELAY_API_KEY_<NAME>`，取代 `peers relay` 与 `relays.yaml`；下文的 `<variable>` 是条目 `api_key_env` 命名的变量。这些文字中，提到 `--relay` 选项的都以 `; a --relay option replaces every relay entry stored in the session's persistence directory` 结尾，条目是从持久化目录读出而非由 `--relay` 选项给出时也一样。会话有持久化目录 `P` 时，这些文字改为以 `; between sessions, peers relay change <name> --dir P changes the stored entry` 结尾，`<name>` 是文字所说的条目；地址完全没有条目的那段文字则改为以 `; between sessions, peers relay add <entry name> --address <host:port> --dir P adds a stored entry, its key in PEERS_RELAY_API_KEY_<NAME>` 结尾。具体情形如下：
 
 - 中继使用自签名证书而本 Broker 不信任它：`the relay presents a self-signed certificate; if this relay is yours, add trust_self_signed=true to its --relay option in the session's MCP server configuration and restart the session; a --relay option replaces every relay entry stored in the session's persistence directory`。
 - 地址写明了某个中继，却没有对应的 `--relay` 条目：`no API key for the relay named in the address: <host:port> has no --relay option in the session's MCP server configuration; add one, with its key in its PEERS_RELAY_API_KEY_<NAME> variable, and restart the session; a --relay option replaces every relay entry stored in the session's persistence directory`；另一个条目的地址就是同一个中继时，改为说明这一点：`no API key for the relay named in the address: <host:port> has no --relay option in the session's MCP server configuration; the relay of entry <name> (<entry address>) states that its address is <host:port>, and the addresses must match; a --relay option replaces every relay entry stored in the session's persistence directory`。
-- 中继拒绝了条目的密钥：`relay rejected the API key: relay <name> (<host:port>): <the refusal's sentence>; this relay is not used until the session restarts with a --relay option for it and a new key in <variable>; a --relay option replaces every relay entry stored in the session's persistence directory`。
+- 中继拒绝了条目的密钥：`relay rejected the API key: relay <name> (<host:port>): <the refusal's sentence>; this relay is not used until the session restarts with a new key in <variable> or a new --relay option for it; a --relay option replaces every relay entry stored in the session's persistence directory`。
 - 中继上的登记被同一身份下的另一次登记取代：`relay <name> (<host:port>) is not used: its registration was superseded by another registration under the same identity; it is used again when the session restarts`。
 - 中继自报的地址与条目不同：`the relay states that its address is <canonical>; relay entry <name> names it <address>, and the two must match; check that <canonical> is the relay you intend, and only then change the address in its --relay option and restart the session; a --relay option replaces every relay entry stored in the session's persistence directory`。
 
