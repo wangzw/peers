@@ -130,6 +130,13 @@ func (l *Link) State(peer Fingerprint) LinkState
 // interval; it has no effect when this side is peer's acceptor.
 func (l *Link) Kick(peer Fingerprint)
 
+// Track creates or rebuilds the link record for peer from the role the peer table
+// gives, closing an existing connection with it and clearing a rejected state. With
+// role dialer it begins dialing at once, as after the loss of a link; with role
+// acceptor it records the peer and dials nothing. Called by broker after a peer is
+// added from a card on a running Broker.
+func (l *Link) Track(peer Fingerprint)
+
 // KickRelay starts a round, after an offset drawn uniformly from
 // [0, link.reconnect_min/2), for every peer on which this side is the dialer,
 // in backoff, whose candidates include a relay address at relay (canonical
@@ -517,7 +524,7 @@ A never initiates a connection to B and does not know any of B's addresses. At s
 
 ### Worked Example: a Relayed Link and Its Return to Direct
 
-Broker A listens on `198.51.100.7:17443` and is set to register at relay `relay.example.net:17444`, so its advertised address list is `198.51.100.7:17443` and `relay://relay.example.net:17444/<A's rendezvous id>`. B is A's dialer, holds a relay API key for that relay, and has both items as A's candidate addresses from source `acceptor`. `link.direct_probe_interval` is `5m`. A firewall between the two hosts drops B's connections to `198.51.100.7:17443`.
+Broker A listens on `198.51.100.7:17443` and is set to register at relay `relay.example.net:17444`, so its advertised address list is `198.51.100.7:17443` and `relay://relay.example.net:17444/<A's rendezvous id>`. B is A's dialer, holds a relay API key for that relay, and has both items as A's candidate addresses from the observed `peer` source. `link.direct_probe_interval` is `5m`. A firewall between the two hosts drops B's connections to `198.51.100.7:17443`.
 
 | Step | Event | B's link record for A |
 |---|---|---|
@@ -601,13 +608,15 @@ For a peer on which this side is the acceptor, this side never dials and stays w
 
 When this side is the acceptor, the advertised address list in `Hello` and `PeerInfo` is this side's list from `config`, relay items included; when this side is the dialer this item is empty, and the dialer does not report its own address to the acceptor. `broker` calls `AnnounceAddresses` when this side's advertised address list changes, including a change of relay entries that adds or removes a relay item, making each established link on which this side is the acceptor receive `PeerInfo`.
 
-When this side is the dialer, on receiving the list in the other side's `Hello` or `PeerInfo` it hands it to `pairing` as candidate addresses from the acceptor source; `pairing` adopts it in place of that source's previous list, or refuses it as a whole when it holds more than 8 direct or more than 4 relay items, and dialing after the link goes down follows the adopted list (`REQ-broker-pairing-034`, `REQ-broker-pairing-048`). An item of an unrecognized kind in the list is skipped by `pairing` when recording, while the rest of `Hello` and `PeerInfo` such as the alias and nonce are handled as usual; the list in `Hello` is delivered before the link-establishment notification. When this side is the acceptor, it ignores this item in the other side's frame. This package does not verify whether the addresses in the list are reachable; the identity check during the handshake makes a wrong address only fail to connect.
+When this side is the dialer, on receiving the list in the other side's `Hello` or `PeerInfo` it hands it to `pairing` as candidate addresses from the observed `peer` source; `pairing` adopts it in place of that source's previous list, or refuses it as a whole when it holds more than 8 direct or more than 4 relay items, and dialing after the link goes down follows the adopted list (`REQ-broker-pairing-034`, `REQ-broker-pairing-048`). An item of an unrecognized kind in the list is skipped by `pairing` when recording, while the rest of `Hello` and `PeerInfo` such as the alias and nonce are handled as usual; the list in `Hello` is delivered before the link-establishment notification. When this side is the acceptor, it ignores this item in the other side's frame. This package does not verify whether the addresses in the list are reachable; the identity check during the handshake makes a wrong address only fail to connect.
 
 ### A New Connection from the Same Peer
 
 When this side is the acceptor, a new connection from the same peer completes the `Hello` exchange while there is already an established link, and the new one is adopted and the old one closed. This situation arises after the dialer restarts and reconnects while this side has not yet found the old connection stale, and when the dialer's direct probe moves a relayed link to a direct connection. The dialer dials only while the link is not established, or for a direct probe, and does not otherwise create a second connection.
 
 When the pairing handshake succeeds and the connection carrying the handshake becomes a link, if the same peer already has a link record, the record is rebuilt by the new role in the peer table and the original connection is closed.
+
+A peer added from a card has no connection to carry: `broker` calls `Track`, which rebuilds the record by the role in the peer table as a pairing commit does. A dialer's record begins its first round at once and then redials as after the loss of a link, whatever state the earlier record was in, rejected included (`REQ-broker-pairing-076`); an acceptor's record waits for the dialer (`REQ-broker-pairing-073`).
 
 A closed connection does not trigger a teardown notification; when the kept connection is not the same one as before, the teardown notification comes first and then the establishment notification, so the upper layer re-exchanges with the new salt.
 
@@ -709,3 +718,4 @@ Link state transitions are protected by a lock on the link record. While holding
 | The rejected state | Implemented | `internal/link/record.go`, `internal/link/handshake.go` (`record`, `failFromReject`) |
 | Telling the advertised address list | Implemented | `internal/link/api.go`, `internal/link/handshake.go` (`AnnounceAlias`, `AnnounceAddresses`, `dialerHandshake`) |
 | File-transfer connections: `OpenData` over the current path with its per-peer attempt bucket, `HandleDataOpen`, `KindDataOpen`, `KindDataAccept`, `KindData`, the per-peer cap, `AdmitFile` and the connection type check | Implemented | `internal/link/data.go`, `internal/link/handshake.go`, `internal/link/relayaccept.go`, `internal/link/dial.go` (`OpenData`, `HandleDataOpen`, `serveDataOpen`, `serveInbound`, `AcceptRelayed`) |
+| `Track` for a peer added from a card | Not implemented | |

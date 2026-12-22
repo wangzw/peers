@@ -2,7 +2,7 @@
 
 ## Context
 
-A system or user Broker appends every audit record to `audit.log` and holds the file open with `O_APPEND`, writing one complete line per call; an embedded Broker with a persistence directory writes `P/audit.log` the same way. On macOS the run log of an installed service is the file launchd gives the process as its standard error and output, and launchd keeps the process writing into the file it opened at start.
+A system or user Broker appends every audit record to `audit.log` and holds the file open with `O_APPEND`, writing one complete line per call; an embedded Broker with a persistence directory writes `P/state/audit.log` the same way. On macOS the run log of an installed service is the file launchd gives the process as its standard error and output, and launchd keeps the process writing into the file it opened at start.
 
 Both files grow without bound. The audit log's records are evidence and must not be rewritten, while an operator needs a bounded file with a chosen retention; the run log is diagnostic and needs only a recent window. On Linux the run log is the journal's and is bounded elsewhere.
 

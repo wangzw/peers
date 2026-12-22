@@ -6,7 +6,7 @@ Before the [Brokers](../../glossary.md) on two hosts communicate, each user need
 
 ## Scope
 
-This document covers a Broker's identity and alias, the generation and use of pairing keys, pairing, keeping and restoring links, unpairing, and how a Broker keeps and removes an [ephemeral peer](../../glossary.md), including pairing and links through a [relay](../../glossary.md) as a Broker takes part in them, and the machine-readable `--json` output of `peers broker connect` and `peers key create`. The relay itself is specified in [Relay](prd-relay.md).
+This document covers a Broker's identity and alias, the generation and use of pairing keys, pairing, adding a peer from its [broker card](../../glossary.md), keeping and restoring links, unpairing, and how a Broker keeps and removes an [ephemeral peer](../../glossary.md), including pairing and links through a [relay](../../glossary.md) as a Broker takes part in them, and the machine-readable `--json` output of `peers broker connect`, `peers key create`, `peers broker card` and `peers broker add`. The relay itself is specified in [Relay](prd-relay.md).
 
 ### Out of Scope
 
@@ -19,7 +19,7 @@ This document covers a Broker's identity and alias, the generation and use of pa
 
 | Actor | Authority |
 |---|---|
-| User | Decides which Broker to pair with, hands the local Broker's address and pairing key to the other user through a channel outside the system, and approves operations an agent initiates through Claude Code's permission confirmation. |
+| User | Decides which Broker to pair with, hands the local Broker's address and pairing key, or its broker card, to the other user through a channel outside the system, and approves operations an agent initiates through Claude Code's permission confirmation. |
 | agent | On the user's request, generates pairing keys, initiates pairing and unpairs. These operations require that the agent's account has write permission on the Broker's configuration file, as `REQ-broker-config-021` specifies, except on an embedded Broker, which checks no permission (`REQ-embedded-broker-009`). |
 | Peer | After pairing, keeps a link with this Broker. |
 
@@ -123,7 +123,7 @@ Everything transmitted between Brokers MUST be encrypted.
 
 ### REQ-broker-pairing-014
 
-The system MUST NOT initiate a connection to a Broker it has not paired with, unless this connection is directly triggered by an agent's pairing call.
+The system MUST NOT initiate a connection to a Broker that is not its peer, unless this connection is directly triggered by an agent's pairing call.
 
 - **Acceptance**: After a Broker learns a public Broker's card, with no pairing call, it makes no connection to that Broker's advertised addresses.
 - **Status**: Implemented
@@ -267,18 +267,18 @@ After the pre-provisioned static key in the configuration file is changed to ano
 
 ### REQ-broker-pairing-034
 
-After the acceptor's advertised address list changes while the link is up, the dialer MUST re-establish the link after a disconnect using the changed list.
+After the acceptor's advertised address list changes while the link is up, the dialer MUST re-establish the link after a disconnect using the changed list. A dialer whose state directory has started empty since then, after an upgrade from a release that kept every file in the data directory or after the state directory was lost, uses instead the addresses recorded with the relationship until the acceptor tells its list again (`REQ-broker-config-167`, `REQ-broker-config-173`).
 
 - **Acceptance**: B initiates pairing with A's address and a pairing key A generated, and A's advertised address list has only `192.0.2.10:17443`. While the link is up, add the advertised address `198.51.100.7` to A, and A's advertised address list in B's result of listing Brokers now contains both; then have B's dials towards `192.0.2.10` refused by the test's dial proxy, disconnect and restore the network between the two hosts, and with no user action the link is re-established over `198.51.100.7:17443`.
-- **Status**: Implemented
+- **Status**: Not implemented
 - **E2E test**: `test/e2e/links_test.go` `TestLinks/REQ-broker-pairing-034 acceptor addresses change`
 
 ### REQ-broker-pairing-035
 
-A dialer unpaired by its peer MUST, after the peer rejects an attempt to re-establish the link, stop re-establishing the link and, when listing Brokers, mark that the peer has unpaired. The peer's record is kept until this side unpairs or pairs again, or, for an ephemeral peer, until it is removed as `REQ-broker-pairing-067` specifies.
+A dialer unpaired by its peer MUST, after the peer rejects an attempt to re-establish the link, stop re-establishing the link and, when listing Brokers, mark that the peer has unpaired, or, for a peer added from its broker card, that the peer does not hold this Broker as its peer, which it does not until it has added this Broker's card, and that adding that peer's card here again retries. The peer's record is kept until this side unpairs or pairs again, or, for an ephemeral peer, until it is removed as `REQ-broker-pairing-067` specifies.
 
-- **Acceptance**: B initiates pairing with A's address and pairing key. After A unpairs from B, B's next attempt to re-establish the link is rejected by A; within the next 10 minutes B initiates no further connection to A, and in B's result of listing Brokers the entry for A marks that the peer has unpaired, and A stays listed until B unpairs from A.
-- **Status**: Implemented
+- **Acceptance**: B initiates pairing with A's address and pairing key. After A unpairs from B, B's next attempt to re-establish the link is rejected by A; within the next 10 minutes B initiates no further connection to A, and in B's result of listing Brokers the entry for A marks that the peer has unpaired, and A stays listed until B unpairs from A. B adds C's card with `--role dialer` while C has not added B's card: B's attempt is rejected, and B's entry for C states that C does not hold B as its peer and that adding C's card again on B retries, and does not state that C unpaired.
+- **Status**: Not implemented
 - **E2E test**: `test/e2e/links_test.go` `TestLinks/REQ-broker-pairing-035 rejected dialer stops`; "initiates no further connection within 10 minutes" is covered by `TestREQBrokerPairing035_RejectedStopsRedialing` in `internal/link/dial_test.go`
 
 ### REQ-broker-pairing-036
@@ -347,10 +347,10 @@ The result of generating a one-time pairing key and its connection prompt (`REQ-
 
 ### REQ-broker-pairing-045
 
-A dialer MUST keep as candidates for re-establishing the link with a peer every direct item and every relay item of that peer's advertised address list.
+A dialer MUST keep as candidates for re-establishing the link with a peer every direct item and every relay item of that peer's advertised address list. Until the peer tells its list after the dialer's state directory started empty, after an upgrade from a release that kept every file in the data directory or after the state directory was lost, the candidates are the addresses recorded with the relationship (`REQ-broker-config-167`, `REQ-broker-config-173`).
 
 - **Acceptance**: B is the dialer of acceptor A, whose advertised address list has 8 direct items and 4 relay items, and B has the four relays configured. In B's `list_brokers` result, A's advertised address list has all 12 items. Block every direct item of A but the eighth and cut the link: with no user action it is re-established over the eighth direct item. Block every direct item of A and make the first three relays unreachable from B, then cut the link: with no user action it is re-established as a relayed link through the fourth relay.
-- **Status**: Implemented
+- **Status**: Not implemented
 - **E2E test**: `test/e2e/relay_candidates_test.go` `TestRelayCandidates`
 
 ### REQ-broker-pairing-046
@@ -451,11 +451,11 @@ When a Broker starts on a data directory whose peer table holds the aliases a 0.
 
 ### REQ-broker-pairing-059
 
-A Broker MUST leave unchanged on disk, for peers that stay paired, the aliases a 0.6 Broker assigned to them in place of the aliases they report, so that a 0.6 release started again on the same data shows those peers under them. A 0.6 release refuses a peer table in which two peers resolve to the same alias, its stored assigned alias or else the peer's reported one, or in which a current alias equals an alias 0.6 recorded as one that peer used before and retired; because a rename under this release writes no such recorded alias, renaming a peer back to an alias the table still records as used-before also makes a 0.6 release refuse the table. To downgrade, unpair such a peer first.
+A Broker started on a peer table an earlier release wrote MUST ignore every member of a peer's entry other than those `REQ-broker-config-173` reads: the alias a 0.6 Broker assigned to the peer in place of the alias it reports (`local_alias`), the aliases 0.6 recorded as ones the peer used before and retired (`retired_aliases`), and the members that recorded what the Broker observed of the peer (`alias`, `last_connected`, `addresses.acceptor` and `addresses.card`). It MUST leave the file unchanged until a management operation next writes it, and that write MUST leave those members out.
 
-- **Acceptance**: Continue the case of `REQ-broker-pairing-058`: after A has run as the Broker under test, start it again under the release tagged `v0.6.3`: A's `list_brokers` shows B as `hostB` and C as `hostB-2`, both links are established, and a send to `<agent>@hostB-2` reaches C's agent. Pair under the Broker under test a peer D whose alias is `hostB`, so B and D share `hostB` and D's entry holds no assigned alias: starting `v0.6.3` on the same data refuses the peer table. Under `v0.6.3`, rename a peer E from `hostX` to `hostY`, upgrade to the Broker under test and rename E back to `hostX`: starting `v0.6.3` on the same data refuses the peer table, because E's entry still records `hostX` as an alias E used before and retired.
-- **Status**: Implemented
-- **E2E test**: `test/e2e/repeated_aliases_test.go` `TestRepeatedAliases/REQ-broker-pairing-058 and 059 the 0.6.3 round trip`, `TestRepeatedAliases/REQ-broker-pairing-059 a shared reported alias refuses the 0.6.3 table`, `TestRepeatedAliases/REQ-broker-pairing-059 a retired alias refuses the 0.6.3 table`
+- **Acceptance**: Continue the case of `REQ-broker-pairing-058`: after A has run as the Broker under test with no management operation, A's `peers.json` is unchanged byte for byte. Pair A with a further peer D: the `peers.json` written holds B and C with neither `local_alias`, `retired_aliases`, `alias`, `last_connected`, `addresses.acceptor` nor `addresses.card`, and A still lists B and C, both as `hostB`, with both links established.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
 
 ### REQ-broker-pairing-060
 
@@ -545,9 +545,81 @@ A Broker MUST remove an ephemeral peer whose link has been down for longer than 
 - **Status**: Implemented
 - **E2E test**: `test/e2e/json_output_test.go` `TestJSONOutputPairing/REQ-broker-pairing-070 broker connect --json` (a direct pairing and a refused key) and `test/e2e/json_output_relay_test.go` `TestRelayPairingJSONOutput/REQ-broker-pairing-070 relayed pairing` (a relayed pairing keeping `:443`) and `internal/mcpserver/termcmd/client_test.go` `TestRunPeerConnectJSON` (a link that is not established writes the document) and `cmd/peers/pairing_cmd_test.go` `TestPeerConnectLinkNotEstablishedExitsOne` (exit 1 with nothing on standard error)
 
+### REQ-broker-pairing-071
+
+`peers broker card` MUST print, as one line of text, a broker card signed by the Broker it acts on, stating its fingerprint, alias and advertised address list; given `--dir <dir>`, the card is that of the persistence directory's identity and lists its relay address at each relay the directory's relay entries set to register.
+
+- **Acceptance**: On a running user Broker that listens, is not public and is registered at relay R, `peers broker card` prints one line that `peers broker add` on another Broker accepts as that Broker's card, with its fingerprint, alias, direct address and relay address at R. On a host where no Broker runs, `peers broker card --dir P`, for a P whose relay entry r is set to register, prints a card with P's fingerprint and alias and P's relay address at r, which is the relay address a session started with P registers under, and r receives no request from the command.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-pairing-072
+
+`peers broker add <card> --role dialer|acceptor`, on a running Broker or given `--dir <dir>` on a persistence directory, MUST record the Broker the card describes as a peer that is not ephemeral and on which this side takes the given role, with the card's address list as the addresses known for that peer whichever the role, without a pairing key. The command itself MUST make no handshake or any other exchange with that Broker; on a running Broker that takes the dialer role, the Broker then begins establishing the link as `REQ-broker-pairing-076` specifies, which is not part of the command.
+
+- **Acceptance**: On host H, where no Broker is installed or running and Claude Code is not installed, initialise P with `peers-broker init`, add a relay entry for relay R with `peers relay add --dir P`, print P's card with `peers broker card --dir P`, add user Broker B's card with `peers broker add <B's card> --role dialer --dir P`, and add P's card on B with `--role acceptor`; neither `add` connects anywhere, and `peers broker list --dir P` lists B as a peer with this side as the dialer and the addresses of B's card. Start a session with P and R's key in `PEERS_RELAY_API_KEY_R`: with no pairing key and no tool call, B lists the embedded Broker as a connected peer that is not ephemeral, with B as the acceptor, and the agents exchange messages. Repeat with a directory P2 given an entry set to register at R and B's card with `--role acceptor --dir P2`, after which `peers broker list --dir P2` lists B with this side as the acceptor and the addresses of B's card, and P2's card added on B with `--role dialer`, and start a session with P2 within one minute: with no pairing key and no tool call, B lists the embedded Broker as connected, with B as the dialer. B still lists both after B restarts.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-pairing-073
+
+`peers broker add` MUST replace an existing peer whose fingerprint is the card's with the card's Broker on which this side takes the given role.
+
+- **Acceptance**: B has A as a peer with B as the dialer; `peers broker add <A's card> --role acceptor` on B: B lists A once, with B as the acceptor, and B makes no further connection to A. B has ephemeral peer E; adding E's card on B makes E a peer that is not ephemeral, which B still lists after a restart.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-pairing-074
+
+`peers broker add` MUST refuse, changing no peer, text that is not a broker card, a card whose signature does not verify against the identity its fingerprint names, and this Broker's own card.
+
+- **Acceptance**: A card with one character of its signature changed, a card whose alias was altered after signing, a truncated card, arbitrary text and the Broker's own card are each refused with exit 1 and a reason, and `peers broker list` is unchanged after each.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-pairing-075
+
+`peers broker add` MUST state the role the other side must take when it adds this side's card and, when this side is the dialer, that the other side must have added this side's card before this side first dials it and how this side's dialing resumes after the other side refuses it.
+
+- **Acceptance**: Adding a card with `--role acceptor` states that the other side adds this side's card with `--role dialer`. Adding a card with `--role dialer`, on a running Broker and with `--dir`, states that the other side adds this side's card with `--role acceptor` before this side first dials it, that a dial the other side refuses stops this side's dialing, and that adding the other side's card here again dials it again.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-pairing-076
+
+When a peer's card is added on a running Broker with this side as the dialer, the Broker MUST begin establishing the link with that peer at once, without user action and without a pairing key, whatever state its earlier attempts with that peer were in.
+
+- **Acceptance**: C runs and holds B's card as the acceptor; add C's card on B with `--role dialer`: the link is established with no further action and no pairing key. Add A's card on B with `--role dialer` while A has not added B's card, so that B's attempt is refused and B stops as `REQ-broker-pairing-035` specifies; A then adds B's card with `--role acceptor`, B's user adds A's card on B again, and the link is established with no further action and no pairing key.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-pairing-077
+
+When `peers broker add` makes this side the dialer of a Broker whose card holds no address this side can use, it MUST state so and name each relay of the card's relay addresses for which this side has no relay entry.
+
+- **Acceptance**: B has no relay entry for relay R; adding with `--role dialer` a card whose only address is a relay address at R records the peer, states that no address is usable and names R. After `peers relay add` for R on B, B establishes the link with no further `peers broker add`.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-pairing-078
+
+`peers broker card --json` MUST write one document giving `format`, `card`, `fingerprint`, `alias` and `addresses`, the address list written as `peers broker list --json` writes a Broker's advertised address list.
+
+- **Acceptance**: `card` is the line the text output prints, `peers broker add` accepts it, and `fingerprint`, `alias` and `addresses` agree with what that `add` records. With `--dir`, the same for the persistence directory.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-pairing-079
+
+`peers broker add --json` MUST write one document giving `format`, `fingerprint`, `alias`, `role`, `other_role`, `replaced` and `usable`, and a refused card MUST write nothing to standard output.
+
+- **Acceptance**: Adding a new card as dialer gives `role` `dialer`, `other_role` `acceptor` and `replaced` false; adding it again as acceptor gives `replaced` true; a card with no usable address for a dialer gives `usable` false. A refused card exits 1 with empty standard output and its standard-error line.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
 ## Data Requirements
 
-The Broker's identity key, peers' fingerprints and aliases, this side's role in each peer pair, and the advertised addresses of peers this side paired with are stored on the local disk and readable only by the account running the Broker; an embedded Broker without a persistence directory keeps all of them only in memory (`REQ-embedded-broker-010`), and an ephemeral peer is kept only in memory (`REQ-broker-pairing-066`). One-time pairing keys are kept only in memory. A pre-provisioned static key is stored in the Broker's configuration file, and any account that can read the configuration file can read it.
+The Broker's identity key, and for each peer its fingerprint, public key, this side's role, the pairing time and the addresses known when the peer was paired or added from its card, are stored in the Broker's data directory on the local disk and readable only by the account running the Broker. What the Broker learns about a peer afterwards, the alias the peer reports, the addresses it tells and the address last connected, is stored in the state directory (`REQ-broker-config-165`) and may be lost without losing the peer (`REQ-broker-config-167`). An embedded Broker without a persistence directory keeps all of them only in memory (`REQ-embedded-broker-010`), and an ephemeral peer is kept only in memory (`REQ-broker-pairing-066`). One-time pairing keys are kept only in memory. A pre-provisioned static key is stored in the Broker's configuration file, and any account that can read the configuration file can read it. A broker card is not secret.
 
 ## Assumptions and Dependencies
 
@@ -560,3 +632,6 @@ The Broker's identity key, peers' fingerprints and aliases, this side's role in 
 - Pairing with a Broker means trusting its statements about the names and topic memberships of agents under it. The system does not verify facts on the peer host.
 - Other processes under the account running the Broker can read the data the Broker keeps on disk.
 - When the dialer unpairs, it only closes the link; the acceptor is not notified and sees only that the peer is not connected, and the record is kept; the acceptor's user removes this record themselves, unless the dialer is an ephemeral peer, which the acceptor removes as `REQ-broker-pairing-067` specifies.
+- A broker card that `peers broker add` accepts proves that its alias and addresses come from the holder of the identity its fingerprint names; that this identity is the Broker the user intends rests on the channel that carried the card, as a pairing key's secrecy rests on the channel that carried the key.
+- Each side of a card exchange adds the other's card once, with complementary roles; when both Brokers run, the acceptor's side adds first, because the dialer dials as soon as it adds (`REQ-broker-pairing-075`, `REQ-broker-pairing-076`). Two sides that both take the dialer role fail to link as `REQ-broker-pairing-061` reports, and two acceptors never link.
+- An exported broker card gives whoever holds the text the Broker's advertised address list, relay addresses included; it cannot be published in the directory (`REQ-broker-discovery-040`).

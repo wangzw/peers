@@ -337,12 +337,20 @@ For a peer that is reconnecting or unreachable, `status_detail` in `list_brokers
 - **Status**: Implemented
 - **E2E test**: `test/e2e/system/relay_list_permission_test.go` `TestREQBrokerDiscovery039_RelayListByPermission`; `test/e2e/relayreg/relaysfile_test.go` `TestREQBrokerConfig154_RelaysFile`; `test/e2e/json_config_audit_test.go` `TestJSONOutputConfigAndAudit`; `cmd/peers/relay_entry_cmd_test.go` `TestConfigRelayListNoBroker`, `TestConfigRelayListUnreadableFile`
 
+### REQ-broker-discovery-040
+
+A Broker MUST NOT accept into its directory, or pass on, a broker card exported for card exchange.
+
+- **Acceptance**: B is public and linked with C. Offer B's directory, as records from C, two forms of a card that private Broker A exported with `peers broker card`: the card's record bytes with its signature, and the signed bytes, the card signing context followed by the record bytes, with the same signature: B's directory never lists A, B passes nothing about A to its other peers, and `peers broker add` of the same card text on B still succeeds. Covered by a unit test of `internal/directory` that feeds both forms to the record check and sees each refused.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
 ## Data Requirements
 
-The directory is stored on the local disk and can still be listed after the Broker restarts; an embedded Broker keeps it in its persistence directory, or only in memory when it has none (`REQ-embedded-broker-010`). A card carries only a fingerprint, an alias and an advertised address list, and no agents, topic membership or configuration.
+The directory is stored on the local disk, in the Broker's state directory (`REQ-broker-config-165`), and can still be listed after the Broker restarts; an embedded Broker keeps it in its persistence directory's state directory, or only in memory when it has none (`REQ-embedded-broker-010`). A card carries only a fingerprint, an alias and an advertised address list, and no agents, topic membership or configuration.
 
 ## Assumptions and Dependencies
 
 - A public Broker's card publishes its advertised address list to every Broker in the connected network.
 - Whether a Broker is connectable is decided by whether this Broker knows a usable advertised address for it (`REQ-broker-discovery-013`, `REQ-broker-discovery-021`), and knowing one does not guarantee that the Broker can actually be reached.
-- After the local address changes and before the new card reaches everywhere, other Brokers hold the old advertised address list. A card is not a basis for trust, and pairing with a public Broker still needs its pairing key.
+- After the local address changes and before the new card reaches everywhere, other Brokers hold the old advertised address list. A card learned from the directory is not a basis for trust, and pairing with a public Broker still needs its pairing key; a card is a basis for adding a peer only when a user carries it to `peers broker add` (`REQ-broker-pairing-072`).

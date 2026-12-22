@@ -18,6 +18,7 @@ This documentation set describes the behavior peers must have as seen from outsi
 | Pair two hosts through a relay | [Pair two hosts through a relay](journeys/journey-pair-through-relay.md) |
 | Message agents as a human | [Message agents as a human](journeys/journey-message-agents-as-human.md) |
 | Pair a session's embedded Broker through a relay | [Pair a session's embedded Broker through a relay](journeys/journey-pair-embedded-broker-through-relay.md) |
+| Run a CI session from a pre-paired persistence directory | [Run a CI session from a pre-paired persistence directory](journeys/journey-ci-session-with-paired-directory.md) |
 
 ### Capabilities
 

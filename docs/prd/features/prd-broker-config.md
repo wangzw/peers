@@ -109,9 +109,9 @@ A user whose account has read permission on the configuration file of a system o
 
 ### REQ-broker-config-138
 
-A Broker that writes an audit file, an embedded Broker's `P/audit.log` included, MUST NOT let that file grow past `log.audit_max_mib` MiB. Before appending a record that would, it MUST rotate: remove the rotated generations at or beyond `log.audit_keep`, rename each kept `audit.log.<k>` to `audit.log.<k+1>` from the highest down, rename the current file to `audit.log.1`, and continue in a new `audit.log` with the replaced file's mode, owner and group, without losing or splitting a record. A system Broker runs as root and so gives a new audit.log the owner and group of the root-owned file it replaces. At most `log.audit_keep` rotated generations remain, so with `log.audit_keep: 2` the directory holds `audit.log`, `audit.log.1` and `audit.log.2`. A single record larger than the limit is written whole, and when a rotation step fails the writer keeps writing to the file it holds. `log.audit_max_mib` defaults to 10 and accepts 0 to 1024, where 0 never rotates. `log.audit_keep` defaults to 5 and accepts 1 to 100. Both keys apply at the next write without a restart. An embedded Broker without a persistence directory accepts both keys and they have no effect.
+A Broker that writes an audit file, an embedded Broker with a persistence directory included, MUST NOT let that file grow past `log.audit_max_mib` MiB. Before appending a record that would, it MUST rotate: remove the rotated generations at or beyond `log.audit_keep`, rename each kept `audit.log.<k>` to `audit.log.<k+1>` from the highest down, rename the current file to `audit.log.1`, and continue in a new `audit.log` with the replaced file's mode, owner and group, without losing or splitting a record. A system Broker runs as root and so gives a new audit.log the owner and group of the root-owned file it replaces. At most `log.audit_keep` rotated generations remain, so with `log.audit_keep: 2` the directory holds `audit.log`, `audit.log.1` and `audit.log.2`. A single record larger than the limit is written whole, and when a rotation step fails the writer keeps writing to the file it holds. `log.audit_max_mib` defaults to 10 and accepts 0 to 1024, where 0 never rotates. `log.audit_keep` defaults to 5 and accepts 1 to 100. Both keys apply at the next write without a restart. An embedded Broker without a persistence directory accepts both keys and they have no effect.
 
-- **Acceptance**: With `log.audit_max_mib: 1` and `log.audit_keep: 2`, make changes until the file has rotated at least four times: the directory holds exactly `audit.log`, `audit.log.1` and `audit.log.2`; each is at most 1 MiB and every line parses; together they hold the newest records with no gap, ending at the last change; `peers-broker audit` lists those records, oldest first, and none older; and `--limit 10` gives the newest ten. The new `audit.log` has the mode and owner of the file it replaced. The same holds for an embedded Broker's `P/audit.log`, its files inspected, and an embedded Broker without a persistence directory accepts both keys and writes no file. With `log.audit_max_mib: 0` the file passes 1 MiB and no `audit.log.1` appears. The end-to-end test runs these checks against a `peers_testenv` build, whose size unit is scaled down so that the same thresholds are reached quickly.
+- **Acceptance**: With `log.audit_max_mib: 1` and `log.audit_keep: 2`, make changes until the file has rotated at least four times: the directory holds exactly `audit.log`, `audit.log.1` and `audit.log.2`; each is at most 1 MiB and every line parses; together they hold the newest records with no gap, ending at the last change; `peers-broker audit` lists those records, oldest first, and none older; and `--limit 10` gives the newest ten. The new `audit.log` has the mode and owner of the file it replaced. The same holds for the audit file of an embedded Broker with a persistence directory, its files inspected, and an embedded Broker without a persistence directory accepts both keys and writes no file. With `log.audit_max_mib: 0` the file passes 1 MiB and no `audit.log.1` appears. The end-to-end test runs these checks against a `peers_testenv` build, whose size unit is scaled down so that the same thresholds are reached quickly.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/audit_rotation_test.go` `TestREQBrokerConfig138_AuditRotation`
 
@@ -733,7 +733,7 @@ The direct probe interval, at which the dialer of a [relayed link](../../glossar
 
 ### REQ-broker-config-075
 
-On a system or user Broker, a relay API key MUST be settable only by editing relays.yaml or through the terminal commands that add and change a relay entry (`REQ-broker-config-134`), and setting, changing or deleting it through a tool or through `peers-broker config set` MUST fail with an error stating where it can be set, and MUST change neither the file nor the key the Broker uses. An embedded Broker takes its relay entries and their relay API keys as `REQ-embedded-broker-006` specifies: with `--relay` options, the relay entries come only from those options and their relay API keys only from the environment variables of its MCP server process; with a persistence directory and no `--relay` option, the relay entries and their relay API keys come from the relays.yaml stored in that directory. A tool call that sets, changes or deletes an embedded Broker's relay API key fails as `REQ-embedded-broker-019` specifies.
+On a system or user Broker, setting, changing or deleting a relay API key through a tool or through `peers-broker config set` MUST fail with an error stating where it can be set, and MUST change neither the file nor the key the Broker uses. The key is set by editing relays.yaml, through the terminal commands that add and change a relay entry (`REQ-broker-config-134`), or, for an entry that names an environment variable in its place, in that variable of the Broker's process (`REQ-broker-config-170`). An embedded Broker takes its relay entries as `REQ-embedded-broker-006` specifies and each relay API key as `REQ-embedded-broker-041` specifies, and a tool call that sets, changes or deletes an embedded Broker's relay API key fails as `REQ-embedded-broker-019` specifies.
 
 - **Acceptance**: An account with write permission on relays.yaml sets, changes and deletes a relay API key of entry R through `set_config` in a session and through `peers-broker config set`: each attempt returns an error naming `peers relay change R` and relays.yaml, and relays.yaml's content and the key the Broker authenticates with are unchanged.
 - **Status**: Implemented
@@ -805,7 +805,7 @@ The install script MUST register the MCP server in Claude Code with `--agent-typ
 
 ### REQ-broker-config-086
 
-A Broker MUST treat a relay entry without a relay API key as invalid configuration: it refuses to start with such an entry and points out the relay option, and does not adopt such an entry when the configuration changes during operation.
+A Broker MUST treat a relay entry that gives neither a relay API key nor the environment variable that holds one as invalid configuration: it refuses to start with such an entry and points out the relay option, and does not adopt such an entry when the configuration changes during operation.
 
 - **Acceptance**: Configure a relay entry without a relay API key, then start the Broker: startup fails and the error points out the relay option, as for any invalid value (`REQ-broker-config-056`). While a Broker runs with a valid relay list, remove the relay API key of one entry in relays.yaml: the Broker does not adopt the change (`REQ-broker-config-017`), and reading configuration still gives the original relay list.
 - **Status**: Implemented
@@ -1181,11 +1181,11 @@ After setting aside an unreadable name-owner table as `name-owners.json.corrupt-
 
 ### REQ-broker-config-141
 
-After taking its account lock, or for an embedded Broker the lock of its persistence directory, and before loading its data, a Broker MUST remove the temporary files an interrupted write of `directory.json`, `peers.json`, `name-owners.json`, the identity key or the identity certificate leaves in the data directory. It MUST NOT remove any other file and MUST NOT remove recursively.
+After taking its account lock, or for an embedded Broker the lock of its persistence directory, and before loading its data, a Broker MUST remove the temporary files an interrupted write of `directory.json`, `peers.json`, `peers-observed.json`, `name-owners.json`, the identity key or the identity certificate leaves beside that file, in the data directory or the state directory. It MUST NOT remove any other file and MUST NOT remove recursively.
 
-- **Acceptance**: Plant a temporary file of each kind an interrupted write leaves: `directory.json.tmp-<hex>`, `.peers.json.tmp-<hex>`, `.name-owners.json.tmp-<digits>`, `.identity.key-<digits>` and `.identity.crt-<digits>`, plus files whose names differ by one character. After start the five temporary files are gone, the others remain, and the fingerprint and peers are unchanged.
-- **Status**: Implemented
-- **E2E test**: `test/e2e/broker_data_files_test.go` `TestBrokerSweepsStaleTemporariesAtStart`
+- **Acceptance**: Plant, beside the file each belongs to, a temporary file of each kind an interrupted write leaves: in the data directory `.peers.json.tmp-<hex>`, `.identity.key-<digits>` and `.identity.crt-<digits>`, and in the state directory `directory.json.tmp-<hex>`, `.peers-observed.json.tmp-<hex>` and `.name-owners.json.tmp-<digits>`, plus files whose names differ by one character. After start the six temporary files are gone, the others remain, and the fingerprint and peers are unchanged.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
 
 ### REQ-broker-config-142
 
@@ -1323,9 +1323,117 @@ A Broker MUST accept `broker.session_scan_interval`, the interval at which the M
 - **Status**: Implemented
 - **E2E test**: `test/conformance/session_bound_test.go` `TestConformanceSession`
 
+### REQ-broker-config-165
+
+A Broker MUST keep what it records while it runs, other than its configuration file, its relay entries file, its identity key and certificate and its peer relationships, in the `state` subdirectory of its data directory: `<dir>/state` for an embedded Broker with persistence directory `<dir>`, `~/.peers/state` for a user Broker and `/var/lib/peers/state` for a system Broker, which runs as root, except that a system Broker keeps its audit log in `/var/log/peers`.
+
+- **Acceptance**: Run a user Broker, an embedded Broker with persistence directory P and, in a container, a system Broker; on each, pair with a peer, register an agent, change the alias, exchange messages and stop. Of the files each Broker created or changed during the run, those outside the state directory are only `config.yaml`, `relays.yaml`, `identity.key`, `identity.crt` and `peers.json`, the system Broker's audit log excepted; the audit records are in `~/.peers/state/audit.log`, `P/state/audit.log` and `/var/log/peers/audit.log`; the embedded Broker's holder record is `P/state/lock`, and the user and system Brokers write no lock in their data directories.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-166
+
+A Broker MUST change its configuration file, its relay entries file and the files of its data directory outside the state directory only through a management operation, initialising a persistence directory, pairing, adding a peer from its broker card, unpairing, changing configuration or changing relay entries, or by generating its identity key and certificate when it starts on a data directory that holds neither, or its certificate when the directory holds only the key.
+
+- **Acceptance**: Persistence directory P is paired with Broker B and its `P/state` is empty; record the content of every file in P outside `P/state`. Start a session with P and the `--relay` options P's entries were stored from, exchange messages with an agent on B, change B's alias and B's advertised address list while linked, restart B so that the link drops and returns, and end the session. Do the same again with `P/state` replaced by an empty directory. After both runs every recorded file is unchanged byte for byte and no file outside `P/state` was added or removed, and `git status` in a repository holding P reports no change. A user Broker through the same events leaves `~/.peers/config.yaml`, `relays.yaml`, `identity.key`, `identity.crt` and `peers.json` unchanged, while `set_config`, `peers broker add` and `disconnect_broker` each change the file they act on.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-167
+
+A Broker whose state directory is missing or empty at start MUST create it, start with the fingerprint, alias, configuration, relay addresses, peers and roles it had, establish without a pairing key its links with the peers for which it is the dialer and an address recorded with the relationship still reaches the peer, and accept without a pairing key the links the peers for which it is the acceptor open to it; a Broker whose state directory is removed while it runs MUST create it again at its next write there and go on running.
+
+- **Acceptance**: Persistence directory P is set to register at relay R, is the dialer of Broker B, recorded with B's relay address at R, and the acceptor of Broker C through R. Start a session with P and an empty `P/state`, exchange messages with agents on B and C, and end it; within one minute, start again with `P/state` removed. Both runs report the same fingerprint, alias and configuration and the same relay address at R, list B and C with the same roles, and establish both links without a pairing key; B and C list the embedded Broker under the same fingerprint as one peer that is not ephemeral, and their agents exchange messages with its agent. During the second run remove `P/state` and call `set_config` to change the alias: the call succeeds, `P/state` exists again with mode `0700`, it holds `audit.log` with the record of that change, and the links with B and C stay connected. A user Broker started after `~/.peers/state` is removed keeps its fingerprint, alias, peers and roles and re-establishes its links the same way. A user Broker D that is the dialer of E, paired at E's direct address A1, learned E's later address A2 from E's `Hello`, and lost its state directory while E moved from A1 to A2 lists E with its role and makes its attempts to A1 only; after `peers broker add` of E's fresh card with `--role dialer` on D, the link is established without a pairing key.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-168
+
+At start, a Broker MUST set to mode `0700` its data directory and state directory, and to mode `0600` the files it keeps in them and the configuration and relay entries files that lie in its data directory, when they belong to the account running it and grant the group or others any permission, writing a warning that names each path it changed. The paths this repair covers do not include `/etc/peers` and its files, whose group and mode a system Broker, which runs as root, keeps as configured.
+
+- **Acceptance**: Clone a repository holding an initialised persistence directory P, so that its directories have mode `0755` and its files `0644`, and start a session with P: the Broker starts and registers, P and `P/state` have mode `0700`, every file the Broker keeps there has `0600`, the run log has one warning per changed path giving its old and new mode, `git status` reports no change, and P's `.git` directory and an untracked file `README` keep their modes. Set `~/.peers` to `0755` and `~/.peers/identity.key` to `0644` and start a user Broker: it starts and both are repaired, each with a warning. A system Broker started in a container with `/etc/peers/config.yaml` owned by root with the admin group and mode `0660` leaves both unchanged.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-169
+
+A Broker MUST NOT start its service when its data directory, its state directory or a file it keeps in them is a symbolic link, is not a directory or a regular file as expected, or belongs to an account other than the one running it, or when its state directory is missing and cannot be created; the error MUST name the path and what to do. An embedded Broker's startup then fails; a system or user Broker exits, or with `--allow-degraded` runs diagnostics only, as `REQ-broker-config-057` and `REQ-broker-config-059` specify for an unavailable data directory.
+
+- **Acceptance**: Make in turn `P/state` a symbolic link to a directory of the account, `P/state` a regular file, `P/peers.json` a symbolic link to a file of the account, and `P/identity.key` a file owned by another account that the test image provides: each time, every tool call of a session started with P returns an error naming that path and saying to move it aside or remove it, that path is left as it is, and no file in P outside `P/state` is added, removed or changed. A user Broker whose `~/.peers/state` is a symbolic link exits with an error naming the path; started with `--allow-degraded`, it runs diagnostics only, `peers-broker status` gives the path and the fix, and a session's tool calls return `broker_degraded` with that reason.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-170
+
+A relay entry of a system, user or embedded Broker MUST be able to give, in place of a relay API key, the name of an environment variable of the Broker's process that holds the key, and the Broker MUST then authenticate to that relay with the variable's value.
+
+- **Acceptance**: A user Broker started with `PEERS_KEY_HOME` holding a valid relay API key and a relays.yaml entry home that names `PEERS_KEY_HOME` registers at home; relays.yaml does not contain the key; `get_config` gives the variable's name and shows the key as set. An embedded Broker whose stored entry names `CI_RELAY_KEY` registers when that variable is set.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-171
+
+A Broker MUST NOT start with a relay entry that gives both a relay API key and an environment variable, that names a variable whose name is not an ASCII letter or `_` followed by at most 127 ASCII letters, digits or `_`, or that names a variable that is unset, empty or not of the form of a relay API key, and MUST NOT adopt such an entry when its relays.yaml changes while it runs; its error MUST name the entry and the variable and MUST NOT contain the variable's value.
+
+- **Acceptance**: Start a user Broker whose entry home names `PEERS_KEY_HOME` with the variable unset, then set to an empty string, then to a malformed value: each start fails with an error naming `home` and `PEERS_KEY_HOME` that does not contain the value. An entry that gives both `api_key` and `api_key_env`, and one whose `api_key_env` is `PEERS-KEY` or 129 characters long, each make the start fail naming the entry. Start a session with persistence directory P whose entry r names `PEERS_RELAY_API_KEY_R` without that variable: every tool call that needs the Broker returns an error naming r and `PEERS_RELAY_API_KEY_R`. While a user Broker runs, change relays.yaml so that an entry names an unset variable: the Broker keeps every current entry and logs the refusal, as `REQ-broker-config-156` specifies for an invalid file.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-172
+
+`peers relay add` and `peers relay change` MUST accept `--key-env <variable>` in place of a key file, writing the entry with the variable's name and neither reading nor writing a key, and `peers relay list` MUST show for such an entry the variable's name in place of whether a key is set.
+
+- **Acceptance**: With `PEERS_KEY_HOME` in a running user Broker's environment, `peers relay add home --address <R> --key-env PEERS_KEY_HOME` writes an entry naming `PEERS_KEY_HOME`, and the Broker adopts it and registers at R; `peers relay list` shows `env:PEERS_KEY_HOME` for it. `--key-env` together with `--key-file` is a usage error that writes nothing. `peers relay change home --key-file <path>` replaces the variable with the key from the file, and `peers relay change home --key-env PEERS_KEY_HOME` replaces the key with the variable.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-173
+
+A Broker started on a data directory whose `peers.json` an earlier release wrote MUST keep every peer with its role, reading for a peer on which it is the dialer only the address it paired at, MUST establish without a pairing key its links with the peers for which it is the dialer and that address still reaches the peer, and MUST accept without a pairing key the links the peers for which it is the acceptor open to it.
+
+- **Acceptance**: Under the release tagged `v0.16.1`, A is the dialer of B and the acceptor of C, and C keeps running. Stop A and, within one minute, start the Broker under test on A's data directory: A lists B and C with their roles, both links are established with no user action and no pairing key, and A's `peers.json` is unchanged until a management operation. Under `v0.16.1`, A is also the dialer of D, paired at D's address A1, and holds D's later address A2 that D told after pairing; D moves from A1 to A2 and A is upgraded: A lists D with its role and makes its attempts to A1 only, and after A pairs again with a pairing key D generates, the link is established.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-174
+
+A Broker started on a data directory that holds a state file an earlier release kept there, `directory.json`, `name-owners.json` or, at the user level and in a persistence directory, `audit.log` and its rotated generations, and in a persistence directory `lock`, MUST start without reading it, leave it in place and write a warning naming it; its name-owner table then starts empty, so that the first account whose agent registers a name owns it from then on, until the name is released as `REQ-agent-messaging-049` specifies.
+
+- **Acceptance**: Start a user Broker and an embedded Broker on data directories a `v0.16.1` Broker used: each starts, its run log has one warning per such file naming the file and the state directory, the files are unchanged, and new audit records go to the state directory. On a system Broker under `v0.16.1`, account U1's agent registers the name `builder` and disconnects; upgrade the system Broker and have account U2's agent register `builder` first: U2's agent is listed as `builder` with no disambiguator, and U1's agent registering afterwards gets one.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-175
+
+Adding a peer from its broker card MUST be written to the audit log, recording the card's fingerprint and alias, this side's role, the time and the account that ran the command.
+
+- **Acceptance**: `peers broker add <card> --role acceptor` on a user Broker, and `peers broker add <card> --role dialer --dir P`: `peers-broker audit` on the user Broker, and `P/state/audit.log`, each gain one record of the addition naming the card's fingerprint and alias, the role and the account; neither record contains the card text.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-176
+
+On a system or user Broker, adding a peer from its broker card MUST require write permission on the Broker's configuration file, as `REQ-broker-config-021` requires for pairing, and without it MUST return insufficient permission and change no peer.
+
+- **Acceptance**: On a system Broker, an account without write permission on the configuration file runs `peers broker add <card> --role acceptor`: it fails with insufficient permission, and the Broker's peers are unchanged; after the administrator grants that account's group write permission on the configuration file, the same command succeeds.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-177
+
+On a system or user Broker, exporting its broker card MUST require read permission on the Broker's configuration file, as `REQ-broker-config-022` requires for reading configuration, and without it MUST return insufficient permission and no card.
+
+- **Acceptance**: On a system Broker, an account without read permission on the configuration file runs `peers broker card`: it fails with insufficient permission and prints no card; an account with read permission gets the card.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
 ## Data Requirements
 
-A Broker's configuration and audit log are stored on the local disk, and who can read and who can change them is decided by their file permissions. A user Broker's configuration file and audit log belong to the account running it, and only that account can read and write them. A system Broker's configuration file by default can be read and written only by root and the admin group. The audit log is append-only and no record is rewritten; the system removes records only by dropping the oldest rotated generation beyond `log.audit_keep`, so `log.audit_keep: 2` leaves `audit.log`, `audit.log.1` and `audit.log.2` (`REQ-broker-config-138`), or by an uninstallation that removes the data. A relay API key is stored in the Broker's relays.yaml, beside the configuration file and with the configuration file's owner, group and mode, and any account that can read relays.yaml can read it. An embedded Broker without a persistence directory keeps its configuration and relay entries, relay API keys included, only in memory and writes its audit records to its run log; one with a persistence directory keeps them there, the relay entries in its relays.yaml, readable only by the account running the session (`REQ-embedded-broker-010`, `REQ-embedded-broker-015`). An embedded Broker decides no permission by these files (`REQ-embedded-broker-009`).
+A Broker's configuration and audit log are stored on the local disk, and who can read and who can change them is decided by their file permissions. A user Broker's configuration file and audit log belong to the account running it, and only that account can read and write them. A system Broker's configuration file by default can be read and written only by root and the admin group. The audit log is append-only and no record is rewritten; the system removes records only by dropping the oldest rotated generation beyond `log.audit_keep`, so `log.audit_keep: 2` leaves `audit.log`, `audit.log.1` and `audit.log.2` (`REQ-broker-config-138`), or by an uninstallation that removes the data. A relay API key is stored in the Broker's relays.yaml, beside the configuration file and with the configuration file's owner, group and mode, and any account that can read relays.yaml can read it, unless the relay entry names the environment variable that holds it: relays.yaml then holds only the variable's name, and the key is in the environment of the Broker's process (`REQ-broker-config-170`). An embedded Broker without a persistence directory keeps its configuration and relay entries, relay API keys included, only in memory and writes its audit records to its run log; one with a persistence directory keeps its configuration and relay entries there, each relay entry naming the variable that holds its relay API key (`REQ-embedded-broker-031`), and its audit log in the state directory, readable only by the account running the session (`REQ-embedded-broker-010`, `REQ-embedded-broker-015`). An embedded Broker decides no permission by these files (`REQ-embedded-broker-009`).
+
+A Broker's files are of three kinds (`REQ-broker-config-165`). Configuration is the configuration file and relays.yaml. Data is the identity key and certificate and the peer relationships, in the data directory. State is everything else the Broker records while it runs, in the `state` subdirectory of the data directory, except the system Broker's audit log, which stays in `/var/log/peers`. Configuration and data change only through a management operation, or when a Broker generates its missing identity, or only its missing certificate, at start (`REQ-broker-config-166`). The state directory may be lost: the Broker then keeps its identity, configuration, relay addresses, peers and roles (`REQ-broker-config-167`), and loses the aliases and addresses it learned from peers until it learns them again, so that a dialer reaches a peer only at the addresses recorded when the peer was paired or added from its card, the directory records until it receives them again, the name-owner table, which starts empty so that the first account whose agent registers a name owns it from then on (`REQ-agent-messaging-049`), and the audit records. For `REQ-broker-config-057` and `REQ-broker-config-059`, a state directory that cannot be used is an unavailable data directory (`REQ-broker-config-169`).
+
+A Broker upgraded from a release that kept every file in the data directory moves no file. It reads of an earlier `peers.json` only each peer's fingerprint, public key, role, pairing time and pairing address, so a dialer whose pairing address no longer reaches the peer must add the peer's current card or pair again (`REQ-broker-config-173`), and it reads none of the state files left in the data directory, so its name-owner table starts empty (`REQ-broker-config-174`).
 
 An account's peers data directory is `~/.peers` in that account's home directory. It holds the data of that account's user-level peers services and, under `~/.peers/chat/`, its chat sessions, whether or not the account has a user-level installation.
 

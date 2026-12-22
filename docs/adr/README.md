@@ -68,6 +68,7 @@ This directory records the architecture decisions in force in peers whose reason
 |---|
 | [Establish trust between self-signed certificates with a pairing key](adr-pairing-key-trust.md) |
 | [Take the pre-provisioned static key from the configuration file](adr-static-pairing-key.md) |
+| [Make two Brokers peers without a pairing key by exchanging signed broker cards](adr-pre-pairing-by-card-exchange.md) |
 | [Carry links over a gRPC bidirectional stream](adr-grpc-stream-links.md) |
 | [Default the advertised address to the default route's interface address](adr-advertised-address.md) |
 | [Fail a pairing whose endpoint matches no held card for a globally unique address](adr-card-mismatch-fails-pairing.md) |
@@ -114,6 +115,8 @@ This directory records the architecture decisions in force in peers whose reason
 | [Gate management operations on the caller's permission on the configuration file](adr-management-by-config-file-permission.md) |
 | [Delegate system Broker administration to a group](adr-admin-group.md) |
 | [Keep relay entries in their own file](adr-relay-entries-file.md) |
+| [Keep configuration and data apart from state, in a state subdirectory of the data directory](adr-data-and-state-directories.md) |
+| [Let a relay entry name the environment variable that holds its key](adr-relay-key-by-variable.md) |
 | [Bound the audit log and the macOS run logs by rotating them in the process that writes them](adr-rotate-logs-in-writing-process.md) |
 
 ## Updates

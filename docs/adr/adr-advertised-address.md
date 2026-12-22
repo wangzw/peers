@@ -51,7 +51,7 @@ Each item in the advertised address list carries a kind. There are two: direct, 
 - The address on the default route's interface is unreachable outside a network that translates addresses; in that case the advertised address has to be configured as a given address, or addresses have to be appended.
 - The card of a public Broker publishes its whole set of advertised addresses to every Broker in the connected network, including which relays it registers at and its rendezvous id at each.
 - After a local address changes and before the new card reaches everywhere, other Brokers hold the old address.
-- On the first pairing there is no card to use, and the user tells the other side the connection address.
+- On the first pairing with a pairing key there is no card to use, and the user tells the other side the connection address. A peer added from its broker card takes its addresses from that card, as they were when the card was exported ([ADR-pre-pairing-by-card-exchange](adr-pre-pairing-by-card-exchange.md)).
 
 ## Invalidation Conditions
 

@@ -425,7 +425,7 @@ An address without a disambiguator MUST be delivered only to the agent of the ac
 
 ### REQ-agent-messaging-049
 
-A name MUST be released 7 days after the owning account no longer holds it, after which the account that registers the name takes ownership; it is not released while the owning account still holds it.
+A name MUST be released 7 days after the owning account no longer holds it, after which the account that registers the name takes ownership; it is not released while the owning account still holds it. A Broker that starts with no stored name ownership owns no name for any account: the first account whose agent then registers a name owns it from then on, under the same release.
 
 - **Acceptance**: Account A's agent registers `worker` and leaves; at 7 days minus 1 second the owner is still A; after a full 7 days and one expiry scan, account B, which currently holds `worker`, takes ownership. While A still has an agent named `worker`, no amount of time releases it.
 - **Status**: Implemented
@@ -1249,7 +1249,7 @@ An agent whose adapter reports no session for it, that is an agent of the Codex 
 
 ## Data Requirements
 
-A message body exists in a Broker's memory only during delivery; neither the Broker nor a [relay](../../glossary.md) writes it to disk. The [command-line client](../../glossary.md) keeps a [chat session](../../glossary.md)'s message record (`REQ-human-channel-021`). An agent's registration is kept only while its adapter holds it. Name ownership is kept in the Broker's data directory until the name is released; an embedded Broker without a persistence directory keeps it only in memory.
+A message body exists in a Broker's memory only during delivery; neither the Broker nor a [relay](../../glossary.md) writes it to disk. The [command-line client](../../glossary.md) keeps a [chat session](../../glossary.md)'s message record (`REQ-human-channel-021`). An agent's registration is kept only while its adapter holds it. Name ownership is kept in the Broker's state directory until the name is released, and is lost with that directory (`REQ-broker-config-174`); an embedded Broker without a persistence directory keeps it only in memory.
 
 ## External Interface Requirements
 

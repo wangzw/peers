@@ -16,7 +16,7 @@ Each Broker holds a certificate issued by a team certificate authority, and on c
 
 The acceptor gives the dialer the full certificate fingerprint together with a 128-bit key. The dialer verifies the other side's certificate directly by the fingerprint, and the key serves only to prove the dialer's own identity to the other side.
 
-**Rejected**: what has to be passed is too long to copy and paste easily.
+**Rejected**: what has to be passed on the spot, from a session, is too long to copy and paste easily. Where the trust is prepared ahead of time at a terminal, a whole broker card is passed instead ([ADR-pre-pairing-by-card-exchange](adr-pre-pairing-by-card-exchange.md)).
 
 ### A short code plus a password-authenticated key exchange
 
@@ -34,7 +34,7 @@ Each Broker uses a self-signed certificate and takes the public key fingerprint 
 
 A Broker uses a self-signed certificate and takes its fingerprint as its identity; the first connection uses the pairing key for mutual proof that binds both sides' fingerprints, and after that each side recognizes only the saved fingerprint.
 
-For the pre-provisioned static key among pairing keys, which can be reused, see [ADR-static-pairing-key](adr-static-pairing-key.md).
+For the pre-provisioned static key among pairing keys, which can be reused, see [ADR-static-pairing-key](adr-static-pairing-key.md). A Broker also saves another Broker's fingerprint, without a pairing key and without a handshake, when its user adds that Broker's signed broker card, and from then on recognizes it by that fingerprint in the same way ([ADR-pre-pairing-by-card-exchange](adr-pre-pairing-by-card-exchange.md)).
 
 ## Consequences
 
