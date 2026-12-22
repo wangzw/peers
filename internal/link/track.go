@@ -4,10 +4,11 @@ import "github.com/wangzw/peers/internal/pairing"
 
 // Track creates or rebuilds the link record for peer from the role the peer
 // table gives, closing an existing connection with it and clearing a rejected
-// state. With role dialer it begins dialing at once; with role acceptor it
-// records the peer and dials nothing; a peer not in the peer table removes any
-// record and dials nothing. It does nothing before Start or after Close, and is
-// safe for concurrent use like Kick and Drop.
+// or stopped state. With role dialer it begins a redial window of
+// link.redial_for with a round at once and no reconnect grace period; with role
+// acceptor it records the peer and dials nothing; a peer not in the peer table
+// removes any record and dials nothing. It does nothing before Start or after
+// Close, and is safe for concurrent use like Kick and Drop.
 func (l *Link) Track(peer Fingerprint) {
 	for {
 		l.mu.Lock()
@@ -23,6 +24,7 @@ func (l *Link) Track(peer Fingerprint) {
 		l.Drop(peer)
 
 		role := l.peers.Role(peer)
+		cfg := l.readWindowConfig()
 
 		l.mu.Lock()
 		if !l.started || l.closed {
@@ -37,15 +39,13 @@ func (l *Link) Track(peer Fingerprint) {
 		}
 		switch role {
 		case pairing.RoleDialer:
-			l.records[peer] = &record{fp: peer, role: role, phase: PhaseDialing, kick: make(chan struct{}, 1)}
+			rec := &record{fp: peer, role: role, phase: PhaseDialing, kick: make(chan struct{}, 1)}
+			l.records[peer] = rec
+			l.beginWindowLocked(rec, l.clock.Now(), windowPairing, cfg)
 		case pairing.RoleAcceptor:
 			l.records[peer] = &record{fp: peer, role: role, phase: PhaseWaiting, kick: make(chan struct{}, 1)}
 		}
 		l.mu.Unlock()
-
-		if role == pairing.RoleDialer {
-			l.startDialLoop(peer, nil, nil, false)
-		}
 		return
 	}
 }

@@ -56,6 +56,12 @@ type record struct {
 	// Kick from blocking.
 	kick       chan struct{}
 	cancelLoop context.CancelFunc
+	// loopGen identifies the current dial loop, so an exiting loop clears only
+	// its own cancelLoop.
+	loopGen uint64
+	// loopExiting reports that the current dial loop has ended and is clearing
+	// its cancelLoop; a new window must start a fresh loop rather than kick it.
+	loopExiting bool
 
 	// direct probe state: whether a probe runs, the connection it is
 	// authenticating, whether it may replace the connection, and the marks that
@@ -193,8 +199,9 @@ func (l *Link) Drop(peer Fingerprint) {
 }
 
 // Kick ends the backoff of a dialer peer early, and keeps the prompt for the
-// wait after a round in progress; it does nothing for accept-side records, other
-// phases, or while a kick is already queued.
+// wait after a round in progress; it does nothing for accept-side records, a
+// stopped or rejected record, other phases, or while a kick is already queued,
+// and it never extends the redial window.
 func (l *Link) Kick(peer Fingerprint) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -213,10 +220,12 @@ func (l *Link) Kick(peer Fingerprint) {
 	}
 }
 
-// KickRelay starts a round, after an offset drawn uniformly from
-// [0, link.reconnect_min/2), for every peer on which this side is the dialer,
-// in backoff, whose candidates include a relay address at relay (canonical
-// host:port).
+// KickRelay acts on every dialer record whose candidates include a relay
+// address at relay (canonical host:port): a record waiting between rounds of its
+// redial window starts a round after an offset drawn uniformly from
+// [0, link.reconnect_min/2), and a stopped record begins a new redial window,
+// with no reconnect grace period, with such a round. It does not touch an
+// acceptor's startup rounds.
 func (l *Link) KickRelay(relay string) {
 	l.mu.Lock()
 	if l.closed {
@@ -225,19 +234,34 @@ func (l *Link) KickRelay(relay string) {
 	}
 	var peers []*record
 	for _, rec := range l.records {
-		if rec.role == pairing.RoleDialer && rec.phase == PhaseBackoff {
+		if rec.role == pairing.RoleDialer && (rec.phase == PhaseBackoff || rec.phase == PhaseStopped) {
 			peers = append(peers, rec)
 		}
 	}
 	l.mu.Unlock()
 
 	min := l.settings.ReconnectMin()
+	cfg := l.readWindowConfig()
 	for _, rec := range peers {
 		addrs, _ := l.peers.Candidates(rec.fp)
 		if !candidatesRelayAt(addrs, relay) {
 			continue
 		}
-		l.armRelayKick(rec, l.randomOffset(min/2))
+		l.mu.Lock()
+		if l.closed || l.records[rec.fp] != rec || rec.role != pairing.RoleDialer {
+			l.mu.Unlock()
+			continue
+		}
+		switch rec.phase {
+		case PhaseStopped:
+			l.beginWindowLocked(rec, l.clock.Now(), windowKickRelay, cfg)
+			l.mu.Unlock()
+		case PhaseBackoff:
+			l.mu.Unlock()
+			l.armRelayKick(rec, l.randomOffset(min/2))
+		default:
+			l.mu.Unlock()
+		}
 	}
 }
 
@@ -398,6 +422,9 @@ func (l *Link) install(peer Fingerprint, role pairing.Role, c *conn, salt []byte
 		rec.interruptedAt = time.Time{}
 		rec.interrupted = false
 		rec.backoffStep = 0
+		rec.redialUntil = time.Time{}
+		rec.stoppedSince = time.Time{}
+		rec.windowFor = 0
 		// A next dial left over from an earlier backoff would outlive the timer
 		// that was armed for it. Only waitBackoff publishes a non-zero NextDial,
 		// and it does so together with the timer.
@@ -431,10 +458,8 @@ func (r *record) startReconnectGraceLocked(now time.Time, grace time.Duration) {
 // teardown records that c finished; the caller must have closed c.done() and
 // c.stateDone, and a connection since replaced or dropped is ignored.
 func (l *Link) teardown(c *conn) {
-	// Settings is read outside Link.mu: an interruption applies the grace value
-	// in force when it happens.
 	now := l.clock.Now()
-	grace := l.settings.ReconnectGrace()
+	cfg := l.readWindowConfig()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	rec := l.records[c.id.fp]
@@ -455,7 +480,7 @@ func (l *Link) teardown(c *conn) {
 		rec.replacedFailure = c.reason()
 		rec.replacedEnded = true
 		if rec.role == pairing.RoleDialer {
-			rec.startReconnectGraceLocked(now, grace)
+			l.beginWindowLocked(rec, now, windowLinkLoss, cfg)
 		}
 		return
 	}
@@ -469,7 +494,7 @@ func (l *Link) teardown(c *conn) {
 			rec.lastRelayFailure = RelayFailure{Reason: RelayFailQuotaExhausted, Relay: relay}
 		}
 		rec.phase = PhaseBackoff
-		rec.startReconnectGraceLocked(now, grace)
+		l.beginWindowLocked(rec, now, windowLinkLoss, cfg)
 	} else {
 		rec.phase = PhaseWaiting
 	}

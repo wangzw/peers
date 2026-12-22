@@ -302,6 +302,70 @@ func TestTrackDialerBackoffDoublesFromMin(t *testing.T) {
 	}
 }
 
+// TestTrackBeginsBoundedWindowAndStops checks that a dialer record Track builds
+// begins a no-grace redial window whose waits double and whose end stops the
+// record, and that Track on a stopped record begins a new window.
+func TestTrackBeginsBoundedWindowAndStops(t *testing.T) {
+	h := newDialHarness(t)
+	SetTestKnobs(h.l, TestKnobs{Offset: zeroOffset})
+	h.settings.SetReconnect(time.Second, 10*time.Second)
+	h.settings.SetRedialFor(5 * time.Second)
+	fp := linktest.NewIdentity(t).Fingerprint
+	h.start()
+	h.peers.Add(fp, pairing.RoleDialer, "peer", unreachableAddr)
+
+	start := h.clock.Now()
+	h.l.Track(fp)
+	for i, step := range []struct {
+		next time.Time
+		wait time.Duration
+	}{
+		{start.Add(time.Second), time.Second},
+		{start.Add(3 * time.Second), 2 * time.Second},
+		{start.Add(5 * time.Second), 2 * time.Second},
+	} {
+		waitFor(t, func() bool {
+			st := h.state(fp)
+			return st.Phase == PhaseBackoff && st.NextDial.Equal(step.next)
+		})
+		st := h.state(fp)
+		if !st.RedialUntil.Equal(start.Add(5 * time.Second)) {
+			t.Fatalf("wait %d RedialUntil = %v, want %v", i+1, st.RedialUntil, start.Add(5*time.Second))
+		}
+		if got := st.NextDial.Sub(h.clock.Now()); got != step.wait {
+			t.Fatalf("wait %d after Track = %v, want %v", i+1, got, step.wait)
+		}
+		h.clock.Advance(step.wait)
+	}
+	waitFor(t, func() bool { return h.state(fp).Phase == PhaseStopped })
+	st := h.state(fp)
+	if !st.StoppedSince.Equal(start.Add(5 * time.Second)) {
+		t.Fatalf("StoppedSince = %v, want %v", st.StoppedSince, start.Add(5*time.Second))
+	}
+	if !st.RedialUntil.IsZero() {
+		t.Fatalf("stopped record RedialUntil = %v, want zero", st.RedialUntil)
+	}
+	dials := h.dialCount()
+	h.clock.Advance(30 * time.Second)
+	if got := h.dialCount(); got != dials {
+		t.Fatalf("dial attempts after stopping = %d, want %d", got, dials)
+	}
+
+	again := h.clock.Now()
+	h.l.Track(fp)
+	waitFor(t, func() bool {
+		st := h.state(fp)
+		return st.Phase == PhaseBackoff && h.dialCount() > dials && st.NextDial.After(again)
+	})
+	st = h.state(fp)
+	if !st.RedialUntil.Equal(again.Add(5 * time.Second)) {
+		t.Fatalf("new window RedialUntil = %v, want %v", st.RedialUntil, again.Add(5*time.Second))
+	}
+	if !st.StoppedSince.IsZero() {
+		t.Fatalf("StoppedSince after Track = %v, want zero", st.StoppedSince)
+	}
+}
+
 func TestTrackConcurrentOperationsLeaveConsistentRecord(t *testing.T) {
 	local := newDialHarness(t)
 	remote := newDialHarness(t)
