@@ -22,24 +22,101 @@ import (
 // connect_broker tool's time limit.
 const headlessPairTimeout = 50 * time.Second
 
+// headlessPairWaitFallback is the link.dial_timeout WaitPairOutcome uses when
+// the value cannot be read or is not positive.
+const headlessPairWaitFallback = 5 * time.Second
+
+// newPairWaitTimer builds the timer WaitPairOutcome waits on; tests replace it
+// to record the duration.
+var newPairWaitTimer = time.NewTimer
+
+// PairPending reports whether the headless pairing attempt is in progress, and
+// the in-progress notice for it. text is empty when pending is false.
+func (e *Embedded) PairPending() (text string, pending bool) {
+	e.pairMu.Lock()
+	defer e.pairMu.Unlock()
+	return e.pairPendingText, e.pairPending
+}
+
+// WaitPairOutcome returns once no attempt is in progress, ctx ends, or
+// link.dial_timeout, read when it is called, has elapsed. It uses 5 seconds
+// when that value cannot be read or is not positive.
+func (e *Embedded) WaitPairOutcome(ctx context.Context) {
+	e.pairMu.Lock()
+	pending := e.pairPending
+	done := e.pairDone
+	e.pairMu.Unlock()
+	if !pending {
+		return
+	}
+	timer := newPairWaitTimer(e.linkDialTimeout())
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	case <-timer.C:
+	}
+}
+
+// linkDialTimeout returns the current link.dial_timeout value, or the fallback
+// when it cannot be read or is not positive.
+func (e *Embedded) linkDialTimeout() time.Duration {
+	if e.cfg != nil {
+		if v, err := e.cfg.Get("link.dial_timeout"); err == nil && v.Duration > 0 {
+			return v.Duration
+		}
+	}
+	return headlessPairWaitFallback
+}
+
 // startHeadlessPairing runs the headless pairing in its own goroutine once the
 // startup has succeeded. It does nothing when pair is nil.
 func (e *Embedded) startHeadlessPairing(lifeCtx context.Context, pair *EmbeddedPair, pairing PairingOps, logger *slog.Logger) {
 	if pair == nil {
 		return
 	}
+	if pair.Problem == "" {
+		// Mark the attempt in progress before starting the goroutine: a call
+		// arriving as soon as startup succeeds must find it.
+		e.pairMu.Lock()
+		e.pairPending = true
+		e.pairPendingText = fmt.Sprintf("peers: pairing with the Broker at %s from PEERS_PAIR_ADDRESS is still in progress; its outcome comes with a later tool result", pair.Address)
+		e.pairDone = make(chan struct{})
+		e.pairMu.Unlock()
+	}
 	e.pairWG.Add(1)
 	go func() {
 		defer e.pairWG.Done()
+		defer e.finishHeadlessPairing()
 		e.runHeadlessPairing(lifeCtx, pair, pairing, logger)
 	}()
 }
 
 func (e *Embedded) setPairNotice(text string) {
+	// Setting the notice and ending the in-progress state share one hold of
+	// pairMu so no reader sees neither.
 	e.pairMu.Lock()
 	e.pairNotice = text
 	e.pairNoticeOK = true
+	e.finishHeadlessPairingLocked()
 	e.pairMu.Unlock()
+}
+
+// finishHeadlessPairing ends the in-progress state of an attempt that has
+// ended, with or without a notice.
+func (e *Embedded) finishHeadlessPairing() {
+	e.pairMu.Lock()
+	e.finishHeadlessPairingLocked()
+	e.pairMu.Unlock()
+}
+
+func (e *Embedded) finishHeadlessPairingLocked() {
+	e.pairPending = false
+	e.pairPendingText = ""
+	if e.pairDone != nil {
+		close(e.pairDone)
+		e.pairDone = nil
+	}
 }
 
 // runHeadlessPairing makes the one pairing attempt the startup's environment

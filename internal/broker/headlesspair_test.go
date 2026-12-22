@@ -306,6 +306,9 @@ func TestHeadlessPairingNotAttemptedWhenStartupFails(t *testing.T) {
 	if text, ok := e.PairNotice(); ok || text != "" {
 		t.Errorf("PairNotice after a failed startup = (%q, %v), want (\"\", false)", text, ok)
 	}
+	if text, pending := e.PairPending(); pending || text != "" {
+		t.Errorf("PairPending after a failed startup = (%q, %v), want (\"\", false)", text, pending)
+	}
 	if n := countPairingLookupCalls(p); n != 0 {
 		t.Errorf("PeerAtPairingAddress calls after a failed startup = %d, want 0", n)
 	}
@@ -666,6 +669,9 @@ func TestHeadlessPairingStopEndsAttempt(t *testing.T) {
 	if text, ok := e.PairNotice(); ok || text != "" {
 		t.Errorf("PairNotice after Stop ended the attempt = (%q, %v), want (\"\", false)", text, ok)
 	}
+	if text, pending := e.PairPending(); pending || text != "" {
+		t.Errorf("PairPending after Stop ended the attempt = (%q, %v), want (\"\", false)", text, pending)
+	}
 }
 
 // TestHeadlessPairingPairNoticeConcurrentReads checks that PairNotice is safe
@@ -701,6 +707,516 @@ func TestHeadlessPairingPairNoticeConcurrentReads(t *testing.T) {
 			}
 		}()
 	}
+	close(release)
+	_ = waitHeadlessPairNotice(t, e)
+	close(stop)
+	wg.Wait()
+}
+
+// heldConnect returns a fakePairing whose Connect blocks until release is closed
+// or its context ends, and the entered channel closed when Connect is entered.
+func heldConnect() (*fakePairing, chan struct{}, chan struct{}) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	p := &fakePairing{connectFn: func(ctx context.Context, _, _ string) (pairing.Peer, string, error) {
+		once.Do(func() { close(entered) })
+		select {
+		case <-release:
+			return connectSuccessPeer(), "", nil
+		case <-ctx.Done():
+			return pairing.Peer{}, "", ctx.Err()
+		}
+	}}
+	return p, entered, release
+}
+
+// wantHeadlessInProgressText is the exact in-progress notice for address.
+func wantHeadlessInProgressText(address string) string {
+	return fmt.Sprintf("peers: pairing with the Broker at %s from PEERS_PAIR_ADDRESS is still in progress; its outcome comes with a later tool result", address)
+}
+
+// startHeldHeadlessTestBroker starts an embedded Broker whose pairing attempt
+// holds Connect, and returns once Connect is entered.
+func startHeldHeadlessTestBroker(t *testing.T, cfg ConfigSource, p *fakePairing, entered <-chan struct{}, address, key string) *Embedded {
+	t.Helper()
+	links := &fakePeerLinks{statusFn: fixedStatus(PeerLinkStatus{Phase: LinkEstablished})}
+	e := startHeadlessTestBrokerWithConfig(t, cfg, &EmbeddedPair{Address: address, Key: key}, p, links, nil)
+	conn := waitEmbeddedDial(t, e)
+	_ = conn.Close()
+	select {
+	case <-entered:
+	case <-time.After(embeddedWait):
+		t.Fatal("the pairing attempt did not reach Connect")
+	}
+	return e
+}
+
+// TestHeadlessPairingNotPendingWithoutAttempt checks that PairPending reports no
+// attempt for a nil Pair and for a Pair with a Problem while the not-attempted
+// notice still arrives.
+func TestHeadlessPairingNotPendingWithoutAttempt(t *testing.T) {
+	const address = "192.0.2.10:17443"
+	t.Run("nil pair", func(t *testing.T) {
+		e, _ := startHeadlessTestBroker(t, nil, &fakePairing{}, &fakePeerLinks{}, nil)
+		conn := waitEmbeddedDial(t, e)
+		_ = conn.Close()
+		if text, pending := e.PairPending(); pending || text != "" {
+			t.Errorf("PairPending = (%q, %v), want (\"\", false)", text, pending)
+		}
+	})
+	t.Run("problem set", func(t *testing.T) {
+		const problem = "PEERS_PAIR_KEY is not set"
+		e, _ := startHeadlessTestBroker(t, &EmbeddedPair{Address: address, Problem: problem}, &fakePairing{}, &fakePeerLinks{}, nil)
+		conn := waitEmbeddedDial(t, e)
+		_ = conn.Close()
+		if text, pending := e.PairPending(); pending || text != "" {
+			t.Errorf("PairPending with a Problem = (%q, %v), want (\"\", false)", text, pending)
+		}
+		want := "peers: no pairing was attempted from PEERS_PAIR_ADDRESS and PEERS_PAIR_KEY: " + problem
+		if got := waitHeadlessPairNotice(t, e); got != want {
+			t.Errorf("PairNotice = %q, want %q", got, want)
+		}
+	})
+}
+
+// TestHeadlessPairingPendingDuringAttempt checks that PairPending reports the
+// in-progress notice naming the address while Connect is held, without the key,
+// and reports no attempt once it ends.
+func TestHeadlessPairingPendingDuringAttempt(t *testing.T) {
+	const (
+		address = "192.0.2.10:17443"
+		key     = "K7QF-2M9X-HT4C-PWZ3"
+	)
+	p, entered, release := heldConnect()
+	cfg := newFakeConfig(t.TempDir())
+	e := startHeldHeadlessTestBroker(t, cfg, p, entered, address, key)
+
+	want := wantHeadlessInProgressText(address)
+	text, pending := e.PairPending()
+	if !pending || text != want {
+		t.Fatalf("PairPending while Connect is held = (%q, %v), want (%q, true)", text, pending, want)
+	}
+	if !strings.Contains(text, address) || strings.Contains(text, key) {
+		t.Errorf("PairPending text = %q, want the address and not the key", text)
+	}
+	if notice, ok := e.PairNotice(); ok || notice != "" {
+		t.Errorf("PairNotice while Connect is held = (%q, %v), want (\"\", false)", notice, ok)
+	}
+
+	close(release)
+	if got := waitHeadlessPairNotice(t, e); !strings.HasPrefix(got, "peers: paired with hostA") {
+		t.Errorf("PairNotice after the attempt = %q, want the paired notice", got)
+	}
+	if text, pending := e.PairPending(); pending || text != "" {
+		t.Errorf("PairPending after the attempt = (%q, %v), want (\"\", false)", text, pending)
+	}
+}
+
+// TestHeadlessPairingPendingEndsWithOutcome checks that PairPending is false and
+// PairNotice reports ok once an attempt ends paired, failed or skipped.
+func TestHeadlessPairingPendingEndsWithOutcome(t *testing.T) {
+	const (
+		address = "192.0.2.10:17443"
+		key     = "K7QF-2M9X-HT4C-PWZ3"
+	)
+	tests := []struct {
+		name       string
+		pairing    *fakePairing
+		wantPrefix string
+	}{
+		{
+			name:       "paired",
+			pairing:    &fakePairing{connectFn: connectFunc(connectSuccessPeer(), "", nil)},
+			wantPrefix: "peers: paired with hostA",
+		},
+		{
+			name: "failed",
+			pairing: &fakePairing{connectFn: connectFunc(pairing.Peer{}, "",
+				&pairing.PairingError{Reason: pairing.ReasonKeyInvalid, Detail: "pairing key is invalid"})},
+			wantPrefix: "peers: not paired with the Broker at " + address,
+		},
+		{
+			name: "skipped",
+			pairing: &fakePairing{peerAtAddress: map[string]pairing.Peer{
+				address: {Fingerprint: fp(7), Alias: "hostA"},
+			}},
+			wantPrefix: "peers: this Broker is already paired at " + address,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			links := &fakePeerLinks{statusFn: fixedStatus(PeerLinkStatus{Phase: LinkEstablished})}
+			e := startHeadlessTestBrokerWithConfig(t, newFakeConfig(t.TempDir()), &EmbeddedPair{Address: address, Key: key}, tt.pairing, links, nil)
+			conn := waitEmbeddedDial(t, e)
+			_ = conn.Close()
+			notice := waitHeadlessPairNotice(t, e)
+			if !strings.HasPrefix(notice, tt.wantPrefix) {
+				t.Errorf("PairNotice = %q, want prefix %q", notice, tt.wantPrefix)
+			}
+			if text, pending := e.PairPending(); pending || text != "" {
+				t.Errorf("PairPending after %s = (%q, %v), want (\"\", false)", tt.name, text, pending)
+			}
+			if got, ok := e.PairNotice(); !ok || got != notice {
+				t.Errorf("PairNotice = (%q, %v), want (%q, true)", got, ok, notice)
+			}
+		})
+	}
+}
+
+// pairWaitTimers records the durations WaitPairOutcome passes to
+// newPairWaitTimer.
+type pairWaitTimers struct {
+	mu        sync.Mutex
+	durations []time.Duration
+}
+
+// recordPairWaitTimers replaces newPairWaitTimer with one that records its
+// duration and returns the real timer, restoring it when the test ends.
+func recordPairWaitTimers(t *testing.T) *pairWaitTimers {
+	t.Helper()
+	recorded := &pairWaitTimers{}
+	previous := newPairWaitTimer
+	newPairWaitTimer = func(d time.Duration) *time.Timer {
+		recorded.mu.Lock()
+		recorded.durations = append(recorded.durations, d)
+		recorded.mu.Unlock()
+		return time.NewTimer(d)
+	}
+	t.Cleanup(func() { newPairWaitTimer = previous })
+	return recorded
+}
+
+func (r *pairWaitTimers) snapshot() []time.Duration {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]time.Duration(nil), r.durations...)
+}
+
+// waitPairOutcomeWithin calls WaitPairOutcome and fails the test if it does not
+// return within limit.
+func waitPairOutcomeWithin(t *testing.T, e *Embedded, limit time.Duration) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		e.WaitPairOutcome(context.Background())
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(limit):
+		t.Fatalf("WaitPairOutcome did not return within %s", limit)
+	}
+}
+
+// TestHeadlessPairWaitReturnsAtOnce checks that WaitPairOutcome returns at once
+// when no pairing attempt is in progress.
+func TestHeadlessPairWaitReturnsAtOnce(t *testing.T) {
+	const address = "192.0.2.10:17443"
+	t.Run("nil pair", func(t *testing.T) {
+		e, _ := startHeadlessTestBroker(t, nil, &fakePairing{}, &fakePeerLinks{}, nil)
+		conn := waitEmbeddedDial(t, e)
+		_ = conn.Close()
+		waitPairOutcomeWithin(t, e, time.Second)
+	})
+	t.Run("after outcome", func(t *testing.T) {
+		p := &fakePairing{connectFn: connectFunc(connectSuccessPeer(), "", nil)}
+		links := &fakePeerLinks{statusFn: fixedStatus(PeerLinkStatus{Phase: LinkEstablished})}
+		e := startHeadlessTestBrokerWithConfig(t, newFakeConfig(t.TempDir()), &EmbeddedPair{Address: address, Key: "K"}, p, links, nil)
+		conn := waitEmbeddedDial(t, e)
+		_ = conn.Close()
+		_ = waitHeadlessPairNotice(t, e)
+		waitPairOutcomeWithin(t, e, time.Second)
+	})
+}
+
+// TestHeadlessPairWaitEndsOnOutcome checks that WaitPairOutcome returns when the
+// attempt ends before the bound, with the outcome notice readable afterwards.
+func TestHeadlessPairWaitEndsOnOutcome(t *testing.T) {
+	const address = "192.0.2.10:17443"
+	cfg := newFakeConfig(t.TempDir())
+	cfg.setValue("link.dial_timeout", config.Value{Kind: config.KindDuration, Duration: 10 * time.Second})
+	p, entered, release := heldConnect()
+	e := startHeldHeadlessTestBroker(t, cfg, p, entered, address, "K")
+
+	done := make(chan struct{})
+	go func() {
+		e.WaitPairOutcome(context.Background())
+		close(done)
+	}()
+	select {
+	case <-done:
+		t.Fatal("WaitPairOutcome returned while Connect was held")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case <-done:
+	case <-time.After(embeddedWait):
+		t.Fatal("WaitPairOutcome did not return after the attempt ended")
+	}
+	if notice, ok := e.PairNotice(); !ok || !strings.HasPrefix(notice, "peers: paired with hostA") {
+		t.Errorf("PairNotice after WaitPairOutcome = (%q, %v), want the paired notice", notice, ok)
+	}
+	if text, pending := e.PairPending(); pending || text != "" {
+		t.Errorf("PairPending after WaitPairOutcome = (%q, %v), want (\"\", false)", text, pending)
+	}
+}
+
+// TestHeadlessPairWaitTimeout checks that WaitPairOutcome returns after the
+// configured link.dial_timeout while Connect stays held.
+func TestHeadlessPairWaitTimeout(t *testing.T) {
+	const address = "192.0.2.10:17443"
+	const timeout = 100 * time.Millisecond
+	timers := recordPairWaitTimers(t)
+	cfg := newFakeConfig(t.TempDir())
+	cfg.setValue("link.dial_timeout", config.Value{Kind: config.KindDuration, Duration: timeout})
+	p, entered, release := heldConnect()
+	e := startHeldHeadlessTestBroker(t, cfg, p, entered, address, "K")
+	defer close(release)
+
+	start := time.Now()
+	e.WaitPairOutcome(context.Background())
+	elapsed := time.Since(start)
+	if got := timers.snapshot(); len(got) != 1 || got[0] != timeout {
+		t.Errorf("WaitPairOutcome timer durations = %v, want [%s]", got, timeout)
+	}
+	if elapsed < timeout {
+		t.Errorf("WaitPairOutcome returned after %s, want at least %s", elapsed, timeout)
+	}
+	if text, pending := e.PairPending(); !pending || text != wantHeadlessInProgressText(address) {
+		t.Errorf("PairPending after the wait = (%q, %v), want the in-progress notice", text, pending)
+	}
+}
+
+// TestHeadlessPairWaitContextCancel checks that cancelling the context ends
+// WaitPairOutcome while the attempt stays in progress.
+func TestHeadlessPairWaitContextCancel(t *testing.T) {
+	const address = "192.0.2.10:17443"
+	cfg := newFakeConfig(t.TempDir())
+	cfg.setValue("link.dial_timeout", config.Value{Kind: config.KindDuration, Duration: 10 * time.Second})
+	p, entered, release := heldConnect()
+	e := startHeldHeadlessTestBroker(t, cfg, p, entered, address, "K")
+	defer close(release)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		e.WaitPairOutcome(ctx)
+		close(done)
+	}()
+	select {
+	case <-done:
+		t.Fatal("WaitPairOutcome returned before its context ended")
+	case <-time.After(50 * time.Millisecond):
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(embeddedWait):
+		t.Fatal("WaitPairOutcome did not return after its context ended")
+	}
+	if text, pending := e.PairPending(); !pending || text != wantHeadlessInProgressText(address) {
+		t.Errorf("PairPending after the cancelled wait = (%q, %v), want the in-progress notice", text, pending)
+	}
+	if notice, ok := e.PairNotice(); ok || notice != "" {
+		t.Errorf("PairNotice after the cancelled wait = (%q, %v), want (\"\", false)", notice, ok)
+	}
+}
+
+// TestHeadlessPairWaitReadsTimeoutPerCall checks that a link.dial_timeout change
+// between two waits applies to the second.
+func TestHeadlessPairWaitReadsTimeoutPerCall(t *testing.T) {
+	const address = "192.0.2.10:17443"
+	const (
+		firstTimeout  = 60 * time.Millisecond
+		secondTimeout = 250 * time.Millisecond
+	)
+	timers := recordPairWaitTimers(t)
+	cfg := newFakeConfig(t.TempDir())
+	cfg.setValue("link.dial_timeout", config.Value{Kind: config.KindDuration, Duration: firstTimeout})
+	p, entered, release := heldConnect()
+	e := startHeldHeadlessTestBroker(t, cfg, p, entered, address, "K")
+	defer close(release)
+
+	first := time.Now()
+	e.WaitPairOutcome(context.Background())
+	firstElapsed := time.Since(first)
+	if got := timers.snapshot(); len(got) != 1 || got[0] != firstTimeout {
+		t.Errorf("first WaitPairOutcome timer durations = %v, want [%s]", got, firstTimeout)
+	}
+	if firstElapsed < firstTimeout {
+		t.Errorf("first WaitPairOutcome returned after %s, want at least %s", firstElapsed, firstTimeout)
+	}
+
+	cfg.setValue("link.dial_timeout", config.Value{Kind: config.KindDuration, Duration: secondTimeout})
+	if got := e.linkDialTimeout(); got != secondTimeout {
+		t.Fatalf("linkDialTimeout after the change = %s, want %s", got, secondTimeout)
+	}
+	second := time.Now()
+	e.WaitPairOutcome(context.Background())
+	secondElapsed := time.Since(second)
+	if got := timers.snapshot(); len(got) != 2 || got[0] != firstTimeout || got[1] != secondTimeout {
+		t.Errorf("WaitPairOutcome timer durations = %v, want [%s %s]", got, firstTimeout, secondTimeout)
+	}
+	if secondElapsed < secondTimeout {
+		t.Errorf("second WaitPairOutcome returned after %s, want at least %s", secondElapsed, secondTimeout)
+	}
+	if _, pending := e.PairPending(); !pending {
+		t.Errorf("PairPending after the waits = false, want true while Connect is held")
+	}
+}
+
+// TestHeadlessPairWaitTimeoutFallback checks the link.dial_timeout fallback when
+// the configuration cannot be read or is not positive.
+func TestHeadlessPairWaitTimeoutFallback(t *testing.T) {
+	tests := []struct {
+		name string
+		cfg  func(t *testing.T) *fakeConfig
+	}{
+		{
+			name: "unreadable",
+			cfg: func(t *testing.T) *fakeConfig {
+				cfg := newFakeConfig(t.TempDir())
+				cfg.getErrs["link.dial_timeout"] = errors.New("config read failed")
+				return cfg
+			},
+		},
+		{
+			name: "non-positive",
+			cfg: func(t *testing.T) *fakeConfig {
+				cfg := newFakeConfig(t.TempDir())
+				cfg.setValue("link.dial_timeout", config.Value{Kind: config.KindDuration, Duration: 0})
+				return cfg
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			timers := recordPairWaitTimers(t)
+			e := &Embedded{
+				cfg:         tt.cfg(t),
+				pairPending: true,
+				pairDone:    make(chan struct{}),
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			e.WaitPairOutcome(ctx)
+			if got := e.linkDialTimeout(); got != 5*time.Second {
+				t.Errorf("linkDialTimeout = %s, want 5s", got)
+			}
+			if got := timers.snapshot(); len(got) != 1 || got[0] != 5*time.Second {
+				t.Errorf("WaitPairOutcome timer durations = %v, want [5s]", got)
+			}
+		})
+	}
+}
+
+// TestHeadlessPairWaitStopEndsWait checks that Stop ends a held attempt and
+// releases every waiter.
+func TestHeadlessPairWaitStopEndsWait(t *testing.T) {
+	const address = "192.0.2.10:17443"
+	cfg := newFakeConfig(t.TempDir())
+	cfg.setValue("link.dial_timeout", config.Value{Kind: config.KindDuration, Duration: 10 * time.Second})
+	p, entered, _ := heldConnect()
+	e := startHeldHeadlessTestBroker(t, cfg, p, entered, address, "K")
+
+	done := make([]chan struct{}, 3)
+	for i := range done {
+		done[i] = make(chan struct{})
+		go func(ch chan struct{}) {
+			e.WaitPairOutcome(context.Background())
+			close(ch)
+		}(done[i])
+	}
+	time.Sleep(30 * time.Millisecond)
+	e.Stop()
+	for i, ch := range done {
+		select {
+		case <-ch:
+		case <-time.After(embeddedWait):
+			t.Fatalf("waiter %d did not return after Stop", i)
+		}
+	}
+	if text, pending := e.PairPending(); pending || text != "" {
+		t.Errorf("PairPending after Stop = (%q, %v), want (\"\", false)", text, pending)
+	}
+	if notice, ok := e.PairNotice(); ok || notice != "" {
+		t.Errorf("PairNotice after Stop = (%q, %v), want (\"\", false)", notice, ok)
+	}
+}
+
+// TestHeadlessPairSetPairNoticeEndsPendingInOneHold checks that setPairNotice
+// ends the in-progress state and publishes the notice together, closing the
+// wait channel.
+func TestHeadlessPairSetPairNoticeEndsPendingInOneHold(t *testing.T) {
+	done := make(chan struct{})
+	e := &Embedded{
+		pairPending:     true,
+		pairPendingText: "peers: pairing in progress",
+		pairDone:        done,
+	}
+	e.setPairNotice("peers: paired with hostA")
+	if text, pending := e.PairPending(); pending || text != "" {
+		t.Errorf("PairPending after setPairNotice = (%q, %v), want (\"\", false)", text, pending)
+	}
+	if notice, ok := e.PairNotice(); !ok || notice != "peers: paired with hostA" {
+		t.Errorf("PairNotice after setPairNotice = (%q, %v), want the notice", notice, ok)
+	}
+	select {
+	case <-done:
+	default:
+		t.Error("pairDone was not closed by setPairNotice")
+	}
+}
+
+// TestHeadlessPairNoticePendingConcurrentReads checks that concurrent readers of
+// PairNotice and PairPending never see an attempt that ends with a notice as
+// neither pending nor having one.
+func TestHeadlessPairNoticePendingConcurrentReads(t *testing.T) {
+	const address = "192.0.2.10:17443"
+	p, entered, release := heldConnect()
+	cfg := newFakeConfig(t.TempDir())
+	e := startHeldHeadlessTestBroker(t, cfg, p, entered, address, "K")
+	if _, pending := e.PairPending(); !pending {
+		t.Fatal("PairPending = false while Connect is held")
+	}
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				if text, pending := e.PairPending(); !pending {
+					if text != "" {
+						t.Errorf("PairPending = (%q, false), want empty text", text)
+					}
+					if notice, ok := e.PairNotice(); !ok || notice == "" {
+						t.Errorf("PairPending is false while PairNotice = (%q, %v)", notice, ok)
+					}
+				} else if text == "" {
+					t.Errorf("PairPending reported pending with empty text")
+				}
+				if notice, ok := e.PairNotice(); ok {
+					if notice == "" {
+						t.Errorf("PairNotice reported ok with empty text")
+					}
+					if _, pending := e.PairPending(); pending {
+						t.Errorf("PairNotice reported ok while PairPending is still true")
+					}
+				}
+			}
+		}()
+	}
+	time.Sleep(20 * time.Millisecond)
 	close(release)
 	_ = waitHeadlessPairNotice(t, e)
 	close(stop)

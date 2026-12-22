@@ -113,10 +113,13 @@ type Embedded struct {
 
 	// pairWG tracks the headless pairing goroutine Stop waits for.
 	pairWG sync.WaitGroup
-	// pairMu protects the headless pairing's notice.
-	pairMu       sync.Mutex
-	pairNotice   string
-	pairNoticeOK bool
+	// pairMu protects the headless pairing's notice and in-progress state.
+	pairMu          sync.Mutex
+	pairNotice      string
+	pairNoticeOK    bool
+	pairPending     bool
+	pairPendingText string
+	pairDone        chan struct{}
 }
 
 // StartEmbedded starts an embedded Broker in its own goroutine and returns at
