@@ -137,6 +137,7 @@ func peerLinkStatus(st link.LinkState) PeerLinkStatus {
 		Failure:      mapLinkFailure(st.LastFailure),
 		Via:          st.Via,
 		RelayFailure: mapRelayFailure(st.LastRelayFailure),
+		OpenedHere:   st.OpenedHere,
 		StoppedSince: st.StoppedSince,
 	}
 	if out.Failure == FailureVersionIncompatible && st.PeerVersion != 0 {

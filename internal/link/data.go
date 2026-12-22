@@ -101,11 +101,11 @@ func dataRefusalOf(err error) (DataRefusal, bool) {
 }
 
 // HandleDataOpen registers h for inbound file-transfer connections whose
-// KindDataOpen came from a peer on which this side is the acceptor. h runs on
-// the connection's own goroutine with a context that expires 10 seconds after
-// KindDataOpen arrived and decides without writing: a nil error makes link
-// answer KindDataAccept, after running AdmitFile on a relayed connection, and h
-// then owns c, while an error makes link answer Reject with the error's
+// KindDataOpen came from the peer that opened the link's current connection. h
+// runs on the connection's own goroutine with a context that expires 10 seconds
+// after KindDataOpen arrived and decides without writing: a nil error makes
+// link answer KindDataAccept, after running AdmitFile on a relayed connection,
+// and h then owns c, while an error makes link answer Reject with the error's
 // DataRefusal reason (refused when it carries none) and close c. A Send on c
 // blocks until the answer is written, so no record precedes it. When AdmitFile
 // or the answer fails, link closes c and h sees a connection that ended. A nil
@@ -475,14 +475,19 @@ func rejectToDataRefusal(r linkpb.RejectReason) DataRefusal {
 }
 
 // OpenData opens a file-transfer connection to peer for the offer offerID over
-// the link's current path; peer must be a peer on which this side is the dialer,
-// with an established link. It returns once the other side answered
-// KindDataAccept; a Reject returns *DataRefusedError with its reason, and
-// ErrDataRateLimited when the peer's attempts are used up. Calls for one peer run
-// their handshakes one at a time.
+// the link's current path; this side must have opened the established link's
+// current connection. It returns once the other side answered KindDataAccept; a
+// Reject returns *DataRefusedError with its reason, and ErrDataRateLimited when
+// the peer's attempts are used up. It returns ErrNotEstablished without a link
+// and ErrNotOpener when the peer opened the link's current connection, both
+// without dialing. Calls for one peer run their handshakes one at a time.
 func (l *Link) OpenData(ctx context.Context, peer Fingerprint, offerID string) (DataConn, error) {
-	if _, _, ok := l.dataPath(peer); !ok {
+	_, _, openedHere, ok := l.dataPath(peer)
+	if !ok {
 		return nil, ErrNotEstablished
+	}
+	if !openedHere {
+		return nil, ErrNotOpener
 	}
 	if !l.takeDataAttempt(peer, l.clock.Now()) {
 		return nil, ErrDataRateLimited
@@ -501,9 +506,12 @@ func (l *Link) OpenData(ctx context.Context, peer Fingerprint, offerID string) (
 	}
 
 	// The link may have moved or gone while the handshake waited for its turn.
-	via, addr, ok := l.dataPath(peer)
+	via, addr, openedHere, ok := l.dataPath(peer)
 	if !ok {
 		return nil, ErrNotEstablished
+	}
+	if !openedHere {
+		return nil, ErrNotOpener
 	}
 
 	check := func(presented Fingerprint) bool { return presented == peer }
@@ -600,16 +608,25 @@ func (l *Link) OpenData(ctx context.Context, peer Fingerprint, offerID string) (
 	}
 }
 
-// dataPath returns the link's current path to peer, or reports false when no
-// link on which this side is the dialer is established.
-func (l *Link) dataPath(peer Fingerprint) (via, addr string, ok bool) {
+// dataPath returns the link's current path to peer and whether this side
+// opened its current connection, or reports false when no link is established.
+func (l *Link) dataPath(peer Fingerprint) (via, addr string, openedHere, ok bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	rec := l.records[peer]
-	if l.closed || rec == nil || rec.phase != PhaseEstablished || rec.role != pairing.RoleDialer {
-		return "", "", false
+	if l.closed || rec == nil || rec.phase != PhaseEstablished || rec.conn == nil {
+		return "", "", false, false
 	}
-	return rec.relay, rec.address, true
+	return rec.relay, rec.address, rec.openedHere, true
+}
+
+// peerOpenedCurrentLink reports whether a link with peer is established and
+// the peer opened its current connection.
+func (l *Link) peerOpenedCurrentLink(peer Fingerprint) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	rec := l.records[peer]
+	return !l.closed && rec != nil && rec.phase == PhaseEstablished && rec.conn != nil && !rec.openedHere
 }
 
 // auditFileTransferRefused writes one file_transfer_refused record naming fp
@@ -625,11 +642,11 @@ func (l *Link) auditFileTransferRefused(fp Fingerprint, detail string) {
 	})
 }
 
-// serveDataOpen routes a first frame KindDataOpen from a known peer: from a
-// peer on which this side is the dialer it is refused as a role mismatch; from
-// a peer on which this side is the acceptor it goes to the registered handler,
-// or is refused. It never touches the link record.
-func (l *Link) serveDataOpen(c *conn, t *trackedConn, f *linkpb.Frame, role pairing.Role, gen uint64) {
+// serveDataOpen routes a first frame KindDataOpen from a known peer: from the
+// peer that opened the link's current connection it goes to the registered
+// handler, or is refused; from any other peer, or when no link is established,
+// it is refused as a role mismatch. It never touches the link record.
+func (l *Link) serveDataOpen(c *conn, t *trackedConn, f *linkpb.Frame, gen uint64) {
 	fp := c.id.fp
 	open, err := decodeDataOpen(f)
 	if err != nil {
@@ -637,11 +654,12 @@ func (l *Link) serveDataOpen(c *conn, t *trackedConn, f *linkpb.Frame, role pair
 		return
 	}
 
-	if role == pairing.RoleDialer {
-		l.logger.Warn("link: inbound file-transfer connection from a peer this Broker dials",
+	if !l.peerOpenedCurrentLink(fp) {
+		l.logger.Warn("link: inbound file-transfer connection from a peer that did not open the link's current connection",
 			"peer", fp)
 		l.auditFileTransferRefused(fp, detailRoleMismatch)
-		l.rejectAndLinger(c, linkpb.RejectReason_REJECT_REASON_ROLE_MISMATCH)
+		fromAcceptor := l.peers.Role(fp) == pairing.RoleAcceptor
+		l.rejectAndLingerFrom(c, linkpb.RejectReason_REJECT_REASON_ROLE_MISMATCH, fromAcceptor)
 		return
 	}
 

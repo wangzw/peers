@@ -180,6 +180,10 @@ var (
 	// ErrFrameTooLarge reports a frame whose encoded form exceeds
 	// MaxMessageSize; it is refused before queueing, so the link stays up.
 	ErrFrameTooLarge = errors.New("frame is larger than the message limit")
+	// ErrNotOpener reports that the peer opened the link's current connection;
+	// OpenData returns it without dialing, and broker waits for the peer's
+	// file-transfer connection instead.
+	ErrNotOpener = errors.New("link: the peer opened the link's current connection")
 )
 
 // UnsupportedError reports that the peer does not support the request kind.

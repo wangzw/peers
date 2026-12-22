@@ -155,6 +155,9 @@ type PeerLinkStatus struct {
 	Via string
 	// RelayFailure is the outcome of the peer's latest attempt through a relay.
 	RelayFailure RelayFailure
+	// OpenedHere is true in PhaseEstablished when this side opened the link's
+	// current connection.
+	OpenedHere bool
 	// StoppedSince is when the record entered the stopped state; set only in
 	// LinkStopped.
 	StoppedSince time.Time

@@ -451,6 +451,127 @@ func TestFileConnHandleDataOpenDeliversToStream(t *testing.T) {
 	}
 }
 
+// openDataPeerLinks adds an OpenData call to the fake peer links, so a test can
+// see whether beginPeerTransfer chose to open or to wait.
+type openDataPeerLinks struct {
+	*fakePeerLinks
+	openDataFn func(ctx context.Context, peer pairing.Fingerprint, offerID string) (link.DataConn, error)
+}
+
+func (f *openDataPeerLinks) OpenData(ctx context.Context, peer pairing.Fingerprint, offerID string) (link.DataConn, error) {
+	return f.openDataFn(ctx, peer, offerID)
+}
+
+// TestFileConnBeginPeerTransferChoosesByOpenedHere checks that the peer's
+// OpenedHere chooses whether the Broker opens the file-transfer connection or
+// waits, whichever the pair's role and whichever way the file flows.
+func TestFileConnBeginPeerTransferChoosesByOpenedHere(t *testing.T) {
+	peerFP := fp(7)
+	t.Run("opened here opens for both directions", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			dir  offerDir
+		}{
+			{"outgoing", outgoing},
+			{"incoming", incoming},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				calls := make(chan string, 1)
+				links := &openDataPeerLinks{
+					fakePeerLinks: &fakePeerLinks{status: map[pairing.Fingerprint]PeerLinkStatus{
+						peerFP: {Phase: LinkEstablished, OpenedHere: true},
+					}},
+					openDataFn: func(_ context.Context, peer pairing.Fingerprint, offerID string) (link.DataConn, error) {
+						if peer != peerFP {
+							t.Errorf("OpenData peer = %s, want %s", peer, peerFP)
+						}
+						calls <- offerID
+						return nil, errors.New("open data called")
+					},
+				}
+				tb := newTransferBroker(t, func(d *Deps) {
+					// The pairing role is the acceptor, the role that used to wait.
+					d.Pairing = &fakePairing{peers: []pairing.Peer{{Fingerprint: peerFP, Role: pairing.RoleAcceptor}}, fingerprint: fp(0x0a)}
+					d.PeerLinks = links
+				})
+				entry := acceptPeerEntry(t, tb.b, offerSide(peerFP.String()), tc.dir, "agent-a", "a@peer", "b@peer", transferTestOffer)
+				err := tb.b.beginPeerTransfer(context.Background(), nil, entry)
+				if err == nil || !strings.Contains(err.Error(), "open data called") {
+					t.Fatalf("beginPeerTransfer = %v, want the OpenData error", err)
+				}
+				select {
+				case got := <-calls:
+					if got != transferTestOffer {
+						t.Fatalf("OpenData offer = %q, want %q", got, transferTestOffer)
+					}
+				default:
+					t.Fatal("beginPeerTransfer did not call OpenData")
+				}
+			})
+		}
+	})
+
+	t.Run("opened here but OpenData reports ErrNotOpener waits", func(t *testing.T) {
+		called := false
+		links := &openDataPeerLinks{
+			fakePeerLinks: &fakePeerLinks{status: map[pairing.Fingerprint]PeerLinkStatus{
+				peerFP: {Phase: LinkEstablished, OpenedHere: true},
+			}},
+			openDataFn: func(context.Context, pairing.Fingerprint, string) (link.DataConn, error) {
+				called = true
+				return nil, link.ErrNotOpener
+			},
+		}
+		tb := newTransferBroker(t, func(d *Deps) {
+			d.Pairing = &fakePairing{peers: []pairing.Peer{{Fingerprint: peerFP, Role: pairing.RoleAcceptor}}, fingerprint: fp(0x0a)}
+			d.PeerLinks = links
+		})
+		entry := acceptPeerEntry(t, tb.b, offerSide(peerFP.String()), outgoing, "agent-a", "a@peer", "b@peer", transferTestOffer)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		err := tb.b.beginPeerTransfer(ctx, nil, entry)
+		if code := status.Code(err); code != codes.Unavailable {
+			t.Fatalf("beginPeerTransfer = %v, code %v, want Unavailable", err, code)
+		}
+		if !called {
+			t.Fatal("beginPeerTransfer did not call OpenData")
+		}
+		if err == nil || strings.Contains(err.Error(), "opening the file-transfer connection failed") {
+			t.Fatalf("beginPeerTransfer error = %v, want the wait path rather than the OpenData failure", err)
+		}
+		assertRegistryEmpty(t, tb.b)
+	})
+
+	t.Run("opened by peer waits without OpenData", func(t *testing.T) {
+		called := false
+		links := &openDataPeerLinks{
+			fakePeerLinks: &fakePeerLinks{status: map[pairing.Fingerprint]PeerLinkStatus{
+				peerFP: {Phase: LinkEstablished, OpenedHere: false},
+			}},
+			openDataFn: func(context.Context, pairing.Fingerprint, string) (link.DataConn, error) {
+				called = true
+				return nil, errors.New("unexpected OpenData")
+			},
+		}
+		tb := newTransferBroker(t, func(d *Deps) {
+			// The pairing role is the dialer, the role that used to open.
+			d.Pairing = &fakePairing{peers: []pairing.Peer{{Fingerprint: peerFP, Role: pairing.RoleDialer}}, fingerprint: fp(0x0a)}
+			d.PeerLinks = links
+		})
+		entry := acceptPeerEntry(t, tb.b, offerSide(peerFP.String()), outgoing, "agent-a", "a@peer", "b@peer", transferTestOffer)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		err := tb.b.beginPeerTransfer(ctx, nil, entry)
+		if code := status.Code(err); code != codes.Unavailable {
+			t.Fatalf("beginPeerTransfer = %v, code %v, want Unavailable", err, code)
+		}
+		if called {
+			t.Fatal("beginPeerTransfer called OpenData while the peer opened the link")
+		}
+		assertRegistryEmpty(t, tb.b)
+	})
+}
+
 // TestFileConnPeerRecordsFlowDirect checks the peer path end to end over a real
 // link: both directions' records pass one to one, TransferOpened names the
 // direct path, and the acceptor sends at once on TransferOpened without a
@@ -1013,6 +1134,9 @@ func TestFileConnRegistryEmptyAfterCancelledHandler(t *testing.T) {
 func TestFileConnPeerAcceptorWaitTimesOut(t *testing.T) {
 	tb := newTransferBroker(t, func(d *Deps) {
 		d.Pairing = &fakePairing{peers: []pairing.Peer{{Fingerprint: fp(7), Role: pairing.RoleAcceptor}}}
+		d.PeerLinks = &fakePeerLinks{status: map[pairing.Fingerprint]PeerLinkStatus{
+			fp(7): {Phase: LinkEstablished, OpenedHere: false},
+		}}
 	})
 	tb.cfg.setValue("link.dial_timeout", config.Value{Kind: config.KindDuration, Duration: 5 * time.Second})
 	a := registerAgentAs(t, tb, nil, "alice")
@@ -1746,6 +1870,9 @@ func TestFileTransferEndedEntryAtJoin(t *testing.T) {
 	t.Run("peer wait", func(t *testing.T) {
 		tb := newTransferBroker(t, func(d *Deps) {
 			d.Pairing = &fakePairing{peers: []pairing.Peer{{Fingerprint: fp(7), Role: pairing.RoleAcceptor}}}
+			d.PeerLinks = &fakePeerLinks{status: map[pairing.Fingerprint]PeerLinkStatus{
+				fp(7): {Phase: LinkEstablished, OpenedHere: false},
+			}}
 		})
 		a := registerAgentAs(t, tb, nil, "alice")
 		other := peerAddress(t, tb, fp(7), "bob", "bbbbbb")
@@ -1835,6 +1962,9 @@ func TestFileTransferEndedEntryAtJoin(t *testing.T) {
 func TestFileConnAcceptedFailureEndsStream(t *testing.T) {
 	tb := newTransferBroker(t, func(d *Deps) {
 		d.Pairing = &fakePairing{peers: []pairing.Peer{{Fingerprint: fp(7), Role: pairing.RoleAcceptor}}}
+		d.PeerLinks = &fakePeerLinks{status: map[pairing.Fingerprint]PeerLinkStatus{
+			fp(7): {Phase: LinkEstablished, OpenedHere: false},
+		}}
 	})
 	a := registerAgentAs(t, tb, nil, "alice")
 	other := peerAddress(t, tb, fp(7), "bob", "bbbbbb")

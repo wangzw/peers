@@ -1215,14 +1215,17 @@ func (b *Broker) beginPeerTransfer(ctx context.Context, stream transferStream, e
 	if !ok || b.deps.Pairing == nil {
 		return toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_PEER_UNREACHABLE, "the other agent's Broker is not known"))
 	}
-	switch b.deps.Pairing.Role(fp) {
-	case pairing.RoleDialer:
-		return b.dialPeerTransfer(ctx, stream, entry, fp)
-	case pairing.RoleAcceptor:
-		return b.waitPeerTransfer(ctx, stream, entry)
-	default:
+	if b.deps.PeerLinks == nil {
 		return toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_PEER_UNREACHABLE, "no link to the other agent's Broker"))
 	}
+	status := b.deps.PeerLinks.Status(fp)
+	if status.Phase != LinkEstablished {
+		return toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_PEER_UNREACHABLE, "no link to the other agent's Broker"))
+	}
+	if status.OpenedHere {
+		return b.dialPeerTransfer(ctx, stream, entry, fp)
+	}
+	return b.waitPeerTransfer(ctx, stream, entry)
 }
 
 // dialPeerTransfer opens the file-transfer connection over the link's current
@@ -1234,6 +1237,9 @@ func (b *Broker) dialPeerTransfer(ctx context.Context, stream transferStream, en
 	}
 	dc, err := links.OpenData(ctx, fp, entry.key.offerID)
 	if err != nil {
+		if errors.Is(err, link.ErrNotOpener) {
+			return b.waitPeerTransfer(ctx, stream, entry)
+		}
 		return toStatus(b.fileOpenError(err))
 	}
 	return b.runPeerTransfer(stream, entry, dc)

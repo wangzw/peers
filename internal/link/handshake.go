@@ -340,7 +340,7 @@ func (l *Link) serveInbound(c *conn, t *trackedConn) (<-chan struct{}, bool) {
 		}
 
 		if f.GetKind() == linkpb.KindDataOpen {
-			l.serveDataOpen(c, t, f, role, gen)
+			l.serveDataOpen(c, t, f, gen)
 			return nil, false
 		}
 	}

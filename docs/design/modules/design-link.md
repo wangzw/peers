@@ -851,4 +851,4 @@ Link state transitions are protected by a lock on the link record. While holding
 | Telling the dialer's advertised address list | Implemented | `internal/link/handshake.go`, `internal/link/dispatch.go` (`openerHandshake`, `serveInbound`, `handlePeerInfo`) |
 | Accepting the acceptor's opening `Hello`, `from_acceptor` and the both-acceptors refusal | Implemented | `internal/link/handshake.go`, `internal/link/frames.go`, `internal/link/dial.go`, `internal/link/record.go` (`openerHandshake`, `serveInbound`, `install`, `State`, `failFromReject`, `encodeHelloFrom`) |
 | The one-link rule for connections opened by different sides and the duplicate refusal | Implemented | `internal/link/record.go`, `internal/link/handshake.go`, `internal/link/dial.go` (`install`, `oneLinkKeepsInstalledLocked`, `serveInbound`, `dialRound`) |
-| The direct probe and file-transfer connections by the opener | Not implemented | |
+| The direct probe and file-transfer connections by the opener | Implemented | `internal/link/probe.go`, `internal/link/data.go`, `internal/link/record.go` (`armDirectProbe`, `directProbe`, `OpenData`, `dataPath`, `serveDataOpen`, `peerOpenedCurrentLink`) |

@@ -110,6 +110,19 @@ func (l *acceptTestLink) relaysFake() *relaylinktest.FakeRelays {
 	return fake
 }
 
+// installLinkWithOpener installs an established link record on l for peer with
+// the given opener, so a test can route KindDataOpen by the link's opener
+// without running a full handshake.
+func installLinkWithOpener(t *testing.T, l *acceptTestLink, peer Fingerprint, role pairing.Role, openedHere bool) {
+	t.Helper()
+	c := newRecordConn(t, peer, role)
+	c.openedHere = openedHere
+	if _, ok := l.install(peer, role, c, []byte("installed"), l.dropGeneration(peer)); !ok {
+		t.Fatal("install returned false")
+	}
+	c.markStateDone()
+}
+
 // rawServe starts serveInbound on a connection built over a new pipe whose
 // remote is the given fingerprint, and returns the peer end.
 func serveRaw(t *testing.T, l *acceptTestLink, fp Fingerprint, tr *trackedConn) (*conn, *pipeEnd, <-chan hsResult) {
@@ -150,6 +163,69 @@ func TestOpenDataNotEstablished(t *testing.T) {
 	l.peers.Add(peer, pairing.RoleDialer, "b")
 	if _, err := l.OpenData(context.Background(), peer, "offer"); !errors.Is(err, ErrNotEstablished) {
 		t.Fatalf("OpenData without an established link = %v, want ErrNotEstablished", err)
+	}
+}
+
+// TestOpenDataOnAcceptorOpenedLink checks that both directions of a transfer
+// work over a link the acceptor opened, and that the dialer's OpenData returns
+// ErrNotOpener without dialing.
+func TestOpenDataOnAcceptorOpenedLink(t *testing.T) {
+	acceptor := newAcceptTestLink(t, "a", nil)
+	dialer := newAcceptTestLink(t, "b", nil)
+	if err := dialer.Listen("127.0.0.1:0"); err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	addr := dialer.Addr().String()
+	fpAcceptor := acceptor.peers.Fingerprint()
+	fpDialer := dialer.peers.Fingerprint()
+	acceptor.peers.Add(fpDialer, pairing.RoleAcceptor, "dialer")
+	dialer.peers.Add(fpAcceptor, pairing.RoleDialer, "acceptor")
+	acceptor.Link.peers = &fixedCandidatePeers{FakePeers: acceptor.peers, addrs: []string{addr}}
+	acceptor.notifier.start()
+	dialer.notifier.start()
+
+	acceptor.mu.Lock()
+	rec := acceptor.ensureRecord(fpDialer, pairing.RoleAcceptor, PhaseWaiting)
+	acceptor.mu.Unlock()
+	dialer.mu.Lock()
+	dialer.ensureRecord(fpAcceptor, pairing.RoleDialer, PhaseWaiting)
+	dialer.mu.Unlock()
+	done := make(chan dialOutcome, 1)
+	go func() {
+		done <- acceptor.dialRound(context.Background(), rec)
+	}()
+	waitFor(t, func() bool {
+		return acceptor.State(fpDialer).Phase == PhaseEstablished &&
+			dialer.State(fpAcceptor).Phase == PhaseEstablished
+	})
+	if !acceptor.State(fpDialer).OpenedHere || dialer.State(fpAcceptor).OpenedHere {
+		t.Fatalf("opened flags: acceptor %+v, dialer %+v", acceptor.State(fpDialer), dialer.State(fpAcceptor))
+	}
+
+	inbox := newDataInbox()
+	inbox.register(dialer.Link)
+	var dialerDials atomic.Int32
+	dialer.onDial = func(string) { dialerDials.Add(1) }
+	if _, err := dialer.OpenData(context.Background(), fpAcceptor, "offer"); !errors.Is(err, ErrNotOpener) {
+		t.Fatalf("dialer.OpenData = %v, want ErrNotOpener", err)
+	}
+	if n := dialerDials.Load(); n != 0 {
+		t.Fatalf("dialer.OpenData dialed %d addresses, want none", n)
+	}
+
+	dc, err := acceptor.OpenData(context.Background(), fpDialer, "offer")
+	if err != nil {
+		t.Fatalf("acceptor.OpenData: %v", err)
+	}
+	t.Cleanup(func() { _ = dc.Close() })
+	remote := inbox.acceptNow(t)
+	assertRecords(t, dc, remote)
+
+	acceptor.Drop(fpDialer)
+	select {
+	case <-done:
+	case <-time.After(eventTimeout):
+		t.Fatal("dialRound did not return after the link closed")
 	}
 }
 
@@ -362,6 +438,55 @@ func TestOpenDataHandshakesSerialize(t *testing.T) {
 	}
 }
 
+// TestOpenDataQueuedCheckNotOpener checks that an OpenData that waited for its
+// turn returns ErrNotOpener without dialing when the link moved to a
+// peer-opened connection while it waited.
+func TestOpenDataQueuedCheckNotOpener(t *testing.T) {
+	l := newAcceptTestLink(t, "a", nil)
+	peer := Fingerprint{0x01, 0x77}
+	installLinkWithOpener(t, l, peer, pairing.RoleAcceptor, true)
+	var dials atomic.Int32
+	l.onDial = func(string) { dials.Add(1) }
+
+	dp, _ := l.dataPeerState(peer)
+	dp.handshake <- struct{}{}
+	l.dataMu.Lock()
+	before := dp.tokens
+	l.dataMu.Unlock()
+	done := make(chan error, 1)
+	go func() {
+		dc, err := l.OpenData(context.Background(), peer, "offer")
+		if dc != nil {
+			_ = dc.Close()
+		}
+		done <- err
+	}()
+	waitFor(t, func() bool {
+		l.dataMu.Lock()
+		defer l.dataMu.Unlock()
+		return dp.tokens < before
+	})
+	l.mu.Lock()
+	rec := l.records[peer]
+	rec.openedHere = false
+	if rec.conn != nil {
+		rec.conn.openedHere = false
+	}
+	l.mu.Unlock()
+	<-dp.handshake
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrNotOpener) {
+			t.Fatalf("OpenData after queued opener change = %v, want ErrNotOpener", err)
+		}
+	case <-time.After(eventTimeout):
+		t.Fatal("queued OpenData did not return")
+	}
+	if n := dials.Load(); n != 0 {
+		t.Fatalf("queued OpenData dialed %d addresses, want none", n)
+	}
+}
+
 func TestOpenDataRecordLimit(t *testing.T) {
 	acceptor := newAcceptTestLink(t, "a", nil)
 	dialer := newAcceptTestLink(t, "b", nil)
@@ -476,6 +601,7 @@ func TestServeDataOpenAccepted(t *testing.T) {
 	l := newAcceptTestLink(t, "a", relaylinktest.NewFakeRelays())
 	peer := Fingerprint{0x21}
 	l.peers.Add(peer, pairing.RoleAcceptor, "b")
+	installLinkWithOpener(t, l, peer, pairing.RoleAcceptor, false)
 	inbox := newDataInbox()
 	inbox.register(l.Link)
 
@@ -504,6 +630,7 @@ func TestServeDataOpenNoHandler(t *testing.T) {
 	l := newAcceptTestLink(t, "a", relaylinktest.NewFakeRelays())
 	peer := Fingerprint{0x22}
 	l.peers.Add(peer, pairing.RoleAcceptor, "b")
+	installLinkWithOpener(t, l, peer, pairing.RoleAcceptor, false)
 
 	_, p, ch := serveRaw(t, l, peer, nil)
 	hsSend(t, p, encodeDataOpen("offer"))
@@ -518,25 +645,58 @@ func TestServeDataOpenNoHandler(t *testing.T) {
 }
 
 func TestServeDataOpenRoleMismatch(t *testing.T) {
-	l := newAcceptTestLink(t, "a", relaylinktest.NewFakeRelays())
-	peer := Fingerprint{0x23}
-	l.peers.Add(peer, pairing.RoleDialer, "b")
+	t.Run("no established link", func(t *testing.T) {
+		l := newAcceptTestLink(t, "a", relaylinktest.NewFakeRelays())
+		peer := Fingerprint{0x23}
+		l.peers.Add(peer, pairing.RoleDialer, "b")
 
-	_, p, ch := serveRaw(t, l, peer, nil)
-	hsSend(t, p, encodeDataOpen("offer"))
-	reason, err := decodeReject(hsRecv(t, p))
-	if err != nil || reason != linkpb.RejectReason_REJECT_REASON_ROLE_MISMATCH {
-		t.Fatalf("reject = %v, %v, want role mismatch", reason, err)
-	}
-	waitHSResult(t, ch)
+		_, p, ch := serveRaw(t, l, peer, nil)
+		hsSend(t, p, encodeDataOpen("offer"))
+		f := hsRecv(t, p)
+		reason, fromAcceptor, err := decodeRejectFrame(f)
+		if err != nil || reason != linkpb.RejectReason_REJECT_REASON_ROLE_MISMATCH {
+			t.Fatalf("reject = %v, %v, want role mismatch", reason, err)
+		}
+		if fromAcceptor {
+			t.Fatal("dialer's role-mismatch Reject set from_acceptor")
+		}
+		waitHSResult(t, ch)
 
-	ev := l.settings.WaitEvent(t, config.EventFileTransferRefused)
-	if ev.Detail != detailRoleMismatch || ev.MergeKey != detailRoleMismatch {
-		t.Fatalf("audit = %q/%q, want %q", ev.Detail, ev.MergeKey, detailRoleMismatch)
-	}
-	if ev.Peer == nil || ev.Peer.Fingerprint != peer {
-		t.Fatalf("audit peer = %+v", ev.Peer)
-	}
+		ev := l.settings.WaitEvent(t, config.EventFileTransferRefused)
+		if ev.Detail != detailRoleMismatch || ev.MergeKey != detailRoleMismatch {
+			t.Fatalf("audit = %q/%q, want %q", ev.Detail, ev.MergeKey, detailRoleMismatch)
+		}
+		if ev.Peer == nil || ev.Peer.Fingerprint != peer {
+			t.Fatalf("audit peer = %+v", ev.Peer)
+		}
+	})
+
+	t.Run("this side opened the current connection", func(t *testing.T) {
+		l := newAcceptTestLink(t, "a", relaylinktest.NewFakeRelays())
+		peer := Fingerprint{0x2e}
+		l.peers.Add(peer, pairing.RoleAcceptor, "b")
+		installLinkWithOpener(t, l, peer, pairing.RoleAcceptor, true)
+
+		_, p, ch := serveRaw(t, l, peer, nil)
+		hsSend(t, p, encodeDataOpen("offer"))
+		f := hsRecv(t, p)
+		reason, fromAcceptor, err := decodeRejectFrame(f)
+		if err != nil || reason != linkpb.RejectReason_REJECT_REASON_ROLE_MISMATCH {
+			t.Fatalf("reject = %v, %v, want role mismatch", reason, err)
+		}
+		if !fromAcceptor {
+			t.Fatal("acceptor's role-mismatch Reject did not set from_acceptor")
+		}
+		waitHSResult(t, ch)
+
+		ev := l.settings.WaitEvent(t, config.EventFileTransferRefused)
+		if ev.Detail != detailRoleMismatch || ev.MergeKey != detailRoleMismatch {
+			t.Fatalf("audit = %q/%q, want %q", ev.Detail, ev.MergeKey, detailRoleMismatch)
+		}
+		if ev.Peer == nil || ev.Peer.Fingerprint != peer {
+			t.Fatalf("audit peer = %+v", ev.Peer)
+		}
+	})
 }
 
 func TestServeDataOpenHandlerRefuses(t *testing.T) {
@@ -554,6 +714,7 @@ func TestServeDataOpenHandlerRefuses(t *testing.T) {
 			l := newAcceptTestLink(t, "a", relaylinktest.NewFakeRelays())
 			peer := Fingerprint{0x24}
 			l.peers.Add(peer, pairing.RoleAcceptor, "b")
+			installLinkWithOpener(t, l, peer, pairing.RoleAcceptor, false)
 			l.HandleDataOpen(func(context.Context, DataConn) error { return tc.err })
 
 			_, p, ch := serveRaw(t, l, peer, nil)
@@ -647,6 +808,7 @@ func TestServeDataOpenAdmitFileFails(t *testing.T) {
 	l := newAcceptTestLink(t, "a", relays)
 	peer := Fingerprint{0x28}
 	l.peers.Add(peer, pairing.RoleAcceptor, "b")
+	installLinkWithOpener(t, l, peer, pairing.RoleAcceptor, false)
 	inbox := newDataInbox()
 	inbox.register(l.Link)
 	// A failure after the handler accepted still hands the connection to the
@@ -694,6 +856,7 @@ func TestServeDataOpenDropDuringHandlerHandsOff(t *testing.T) {
 	l := newAcceptTestLink(t, "a", relaylinktest.NewFakeRelays())
 	peer := Fingerprint{0x2c}
 	l.peers.Add(peer, pairing.RoleAcceptor, "b")
+	installLinkWithOpener(t, l, peer, pairing.RoleAcceptor, false)
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	l.HandleDataOpen(func(context.Context, DataConn) error {
@@ -726,6 +889,7 @@ func TestServeDataOpenAnswerWriteFails(t *testing.T) {
 	l := newAcceptTestLink(t, "a", relaylinktest.NewFakeRelays())
 	peer := Fingerprint{0x2d}
 	l.peers.Add(peer, pairing.RoleAcceptor, "b")
+	installLinkWithOpener(t, l, peer, pairing.RoleAcceptor, false)
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	l.HandleDataOpen(func(context.Context, DataConn) error {
@@ -757,6 +921,7 @@ func TestServeDataOpenCapOfEight(t *testing.T) {
 	l := newAcceptTestLink(t, "a", relaylinktest.NewFakeRelays())
 	peer := Fingerprint{0x29}
 	l.peers.Add(peer, pairing.RoleAcceptor, "b")
+	installLinkWithOpener(t, l, peer, pairing.RoleAcceptor, false)
 
 	release := make(chan struct{})
 	var mu sync.Mutex
@@ -1069,6 +1234,7 @@ func TestServeDataOpenRefusalReleasesSlot(t *testing.T) {
 	l := newAcceptTestLink(t, "a", relaylinktest.NewFakeRelays())
 	peer := Fingerprint{0x41}
 	l.peers.Add(peer, pairing.RoleAcceptor, "b")
+	installLinkWithOpener(t, l, peer, pairing.RoleAcceptor, false)
 	l.HandleDataOpen(func(context.Context, DataConn) error { return RefuseData(DataRefused) })
 
 	for i := 0; i < maxDataConnsPerPeer+2; i++ {
@@ -1098,6 +1264,7 @@ func TestServeDataOpenAdmitFileFailureReleasesSlot(t *testing.T) {
 	l := newAcceptTestLink(t, "a", relays)
 	peer := Fingerprint{0x42}
 	l.peers.Add(peer, pairing.RoleAcceptor, "b")
+	installLinkWithOpener(t, l, peer, pairing.RoleAcceptor, false)
 	inbox := newDataInbox()
 	inbox.register(l.Link)
 
@@ -1129,6 +1296,7 @@ func TestServeDataOpenRefusedAfterDrop(t *testing.T) {
 	l := newAcceptTestLink(t, "a", relaylinktest.NewFakeRelays())
 	peer := Fingerprint{0x43}
 	l.peers.Add(peer, pairing.RoleAcceptor, "b")
+	installLinkWithOpener(t, l, peer, pairing.RoleAcceptor, false)
 	ran := make(chan struct{}, 1)
 	l.HandleDataOpen(func(context.Context, DataConn) error {
 		ran <- struct{}{}
@@ -1139,8 +1307,8 @@ func TestServeDataOpenRefusedAfterDrop(t *testing.T) {
 	_, p, ch := serveRaw(t, l, peer, nil)
 	hsSend(t, p, encodeDataOpen("offer"))
 	reason, err := decodeReject(hsRecv(t, p))
-	if err != nil || reason != linkpb.RejectReason_REJECT_REASON_REFUSED {
-		t.Fatalf("after Drop the answer = %v, %v, want refused", reason, err)
+	if err != nil || reason != linkpb.RejectReason_REJECT_REASON_ROLE_MISMATCH {
+		t.Fatalf("after Drop the answer = %v, %v, want role mismatch", reason, err)
 	}
 	waitHSResult(t, ch)
 	select {

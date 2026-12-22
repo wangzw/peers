@@ -85,6 +85,11 @@ func TestPeerLinkStatusLinkPath(t *testing.T) {
 			want: PeerLinkStatus{Phase: LinkEstablished, Via: "relay.example.net:17444"},
 		},
 		{
+			name: "established opened here",
+			in:   link.LinkState{Phase: link.PhaseEstablished, OpenedHere: true},
+			want: PeerLinkStatus{Phase: LinkEstablished, OpenedHere: true},
+		},
+		{
 			name: "wrong endpoint",
 			in: link.LinkState{
 				Phase:            link.PhaseBackoff,
