@@ -197,7 +197,7 @@ func TestCardExchange(t *testing.T) {
 
 			ceMustAdd(t, b, cardA, "dialer")
 
-			wantDetail := infoA.Alias + " does not hold this Broker as its peer: it has not added this Broker's card, or it removed it; redialing has stopped; after it adds this Broker's card with --role acceptor, add its card here again"
+			wantDetail := infoA.Alias + " does not hold this Broker as its peer: it has not added this Broker's card, or it removed it; redialing has stopped; after it adds this Broker's card with --role acceptor, add its card here again or run peers broker connect " + infoA.Alias
 			discWaitBroker(t, b, infoA.Fingerprint.String(), time.Minute, func(broker *localpb.BrokerInfo) string {
 				if !broker.GetIsPeer() {
 					return "the peer is not listed as a peer"

@@ -278,8 +278,8 @@ After the acceptor's advertised address list changes while the link is up, the d
 A dialer unpaired by its peer MUST, after the peer rejects an attempt to re-establish the link, stop re-establishing the link until this Broker restarts, pairs with that peer again, has that peer's card added again, is asked by a user for a redial (`REQ-broker-pairing-093`) or is connected to by that peer, and, when listing Brokers, mark that the peer has unpaired, or, for a peer added from its broker card, that the peer does not hold this Broker as its peer, which it does not until it has added this Broker's card, and that adding that peer's card here again, or a redial, retries. The peer's record is kept until this side unpairs or pairs again, or, for an ephemeral peer, until it is removed as `REQ-broker-pairing-067` specifies.
 
 - **Acceptance**: Set on B `link.reconnect_max` to 10 seconds, keeping `link.reconnect_grace` and `link.redial_for` at their defaults. B initiates pairing with A's address and pairing key. After A unpairs from B, B's next attempt to re-establish the link is rejected by A; in the next 60 seconds B initiates no further connection to A, and in B's result of listing Brokers the entry for A marks that the peer has unpaired, and A stays listed until B unpairs from A. B adds C's card with `--role dialer` while C has not added B's card: B's attempt is rejected, and B's entry for C states that C does not hold B as its peer and that adding C's card again on B, or `peers broker connect <broker>` on B, retries, and does not state that C unpaired.
-- **Status**: Not implemented
-- **E2E test**: `test/e2e/links_test.go` `TestLinks/REQ-broker-pairing-035 rejected dialer stops`; "initiates no further connection within 10 minutes" is covered by `TestREQBrokerPairing035_RejectedStopsRedialing` in `internal/link/dial_test.go`
+- **Status**: Implemented
+- **E2E test**: `test/e2e/links_test.go` `TestLinks/REQ-broker-pairing-035 rejected dialer stops`; "initiates no further connection within 10 minutes" is covered by `TestREQBrokerPairing035_RejectedStopsRedialing` in `internal/link/dial_test.go`; the card part is covered by `test/e2e/link_redial_commands_test.go` `TestREQBrokerPairing035_CardPeerRemedy`
 
 ### REQ-broker-pairing-036
 
@@ -582,8 +582,8 @@ A Broker MUST remove an ephemeral peer whose link has been down for longer than 
 `peers broker add` MUST state the role the other side must take when it adds this side's card and, when this side is the dialer, that the other side must have added this side's card before this side first dials it and how this side's dialing resumes after the other side refuses it.
 
 - **Acceptance**: Adding a card with `--role acceptor` states that the other side adds this side's card with `--role dialer`. Adding a card with `--role dialer`, on a running Broker and with `--dir`, states that the other side adds this side's card with `--role acceptor` before this side first dials it, that a dial the other side refuses stops this side's dialing, and that adding the other side's card here again, or `peers broker connect <broker>`, dials it again.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/link_redial_commands_test.go` `TestREQBrokerPairing075_AddLines`
 
 ### REQ-broker-pairing-076
 
@@ -638,24 +638,24 @@ A dialer MUST stop trying to establish the link with a peer once `link.redial_fo
 `peers broker connect <broker>` given no `--key`, and the tool `connect_broker` given `broker` alone, MUST, when the link with the peer they name is not established, make this Broker start an attempt to establish it at once, whichever this side's role, also when it has stopped trying under `REQ-broker-pairing-080`, and when that link is established make no attempt (`REQ-broker-pairing-083`); they name the peer as `REQ-broker-pairing-057` names one for unpairing, and need the same permission as pairing (`REQ-broker-config-021`). A name that is not a paired peer MUST fail with an error saying so; an argument that looks like an address given with no `--key` MUST fail saying that a key is needed to pair; `connect_broker` MUST accept only `address` with `key`, which pair, or `broker` alone, and return `invalid_argument` naming those two forms for any other combination.
 
 - **Acceptance**: Set on B `link.reconnect_grace` to 10 seconds, `link.redial_for` to 20 seconds and `link.reconnect_max` to 10 seconds. (a) A is B's acceptor and they reach each other directly; stop A's Broker until B lists A as `stopped` under `REQ-broker-pairing-080`. Start A's Broker again while the test's dial proxy refuses A's attempts to B's address, so that A's startup dial establishes no link, and run `peers broker connect <A's alias>` on B: an attempt of B reaches A's address within 1 second, the link is established with no pairing key, and after it goes down again B's attempts stop as `REQ-broker-pairing-080` specifies: they follow one another within 2 seconds during the first 10 seconds after the link went down, one starts between 12 and 20 seconds after it, none starts later than 20 seconds plus `link.dial_timeout` after it, and none in the 60 seconds after that. The same with `connect_broker` given `broker`. (b) A is B's acceptor; the test's dial proxy refuses B's attempts to A's address and resets the link, and B stops under `REQ-broker-pairing-080` while A waits. Run `peers broker connect <B's alias>` on A: an attempt of A reaches B's address within 1 second and the link is established with no pairing key. (c) B has peers C and D both aliased `hostC`: `peers broker connect hostC` fails, listing both aliases and fingerprints, and makes no attempt; with C's 8-digit fingerprint prefix it makes an attempt to C only. (d) `peers broker connect nosuchpeer` fails saying it is not a paired peer, and `peers broker connect 203.0.113.10:17443` with no `--key` fails saying a key is needed to pair, each making no attempt; `connect_broker` with `address` alone, with `key` alone, with `broker` and `key`, or with `broker` and `address` returns `invalid_argument` naming the two forms and makes no attempt; pairing with `address` and `key` is unchanged. (e) On a system Broker, an account without write permission on the configuration file runs `peers broker connect <broker>` and calls `connect_broker` given `broker`: each returns insufficient permission and makes no attempt.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/link_redial_commands_test.go` `TestREQBrokerPairing082_RedialStoppedDialer`, `TestREQBrokerPairing082_RedialAcceptor`, `TestREQBrokerPairing082_PeerNamesAndForms`; `test/e2e/system/redial_permission_test.go` `TestREQBrokerPairing082_RedialNeedsConfigWritePermission`
 
 ### REQ-broker-pairing-083
 
 The result of `peers broker connect <broker>` without `--key` and of `connect_broker` given `broker` MUST state whether the link with the peer is established, failed or not yet established when the call returns, as `REQ-broker-pairing-061` states it for a pairing.
 
 - **Acceptance**: In case (a) of `REQ-broker-pairing-082`, both results state that the link is established and direct; with the link relayed through relay R, that it is established through R. On a peer whose link is established, the call states that it is established and makes no attempt. With A's Broker stopped, B's call returns within 20 seconds stating that the link is not yet established and that B keeps trying; A's call for its dialer B with B's Broker stopped states that the link is not yet established. When A, the acceptor, knows no address of B, the call fails stating that no address of B is known and that the link returns when B connects.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/link_redial_commands_test.go` `TestREQBrokerPairing083_RedialOutcomes`
 
 ### REQ-broker-pairing-084
 
 `peers broker connect <broker> --json` without `--key` MUST write one document giving the members of `REQ-broker-pairing-070`'s document other than `shown_host`, which only a pairing has, namely `level`, `alias`, `fingerprint`, `link_outcome`, `link_path`, `relay_address` and `status_detail`, named, valued and present as `connect_broker` gives them for a pairing; `level` is left out when it is unknown. When the link failed or is not established yet, the command MUST write the document and exit 1 with nothing on standard error, as the text does.
 
 - **Acceptance**: A redial that establishes a direct link and one that establishes a link through relay R each write the document, the relayed one with `relay_address` keeping its `:443` port. A redial whose link is not established writes the document and exits 1 with nothing on standard error. A name matching no peer exits 1 with empty standard output and its standard-error line. Standard error and the exit code otherwise are the text's.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/link_redial_commands_test.go` `TestREQBrokerPairing084_RedialJSON`
 
 ### REQ-broker-pairing-085
 
@@ -726,8 +726,8 @@ A dialer that stopped under `REQ-broker-pairing-080` MUST begin trying again, fo
 A redial a user asks for on a dialer that stopped under `REQ-broker-pairing-035` MUST make an attempt with the peer, which begins its trying again under `REQ-broker-pairing-080`.
 
 - **Acceptance**: Set on B `link.reconnect_max` to 10 seconds, keeping `link.redial_for` at its default. After A unpairs B and B stops under `REQ-broker-pairing-035`, `peers broker connect <A's alias>` on B makes an attempt, A rejects it, B again marks that A has unpaired, and B makes no further attempt in the next 60 seconds. B adds C's card with `--role dialer` while C has not added B's card, so B's attempt is refused and B stops; C then adds B's card with `--role acceptor`, and `peers broker connect <C's alias>` on B establishes the link with no further `peers broker add`.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/link_redial_commands_test.go` `TestREQBrokerPairing093_RedialAfterRejection`
 
 ### REQ-broker-pairing-094
 

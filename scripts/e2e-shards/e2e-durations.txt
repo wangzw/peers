@@ -217,6 +217,15 @@ github.com/wangzw/peers/test/e2e TestREQBrokerDiscovery029_InvalidCardsMergeByPu
 github.com/wangzw/peers/test/e2e TestREQBrokerPairing048_OverLimitListRefusedWhole 0.51
 github.com/wangzw/peers/test/e2e TestREQBrokerPairing050_RefusedListsMergeByPeer 1.29
 github.com/wangzw/peers/test/e2e TestREQBrokerPairing053_RedialPresentsNoCertificateToAnotherHost 7.10
+github.com/wangzw/peers/test/e2e TestREQBrokerPairing035_CardPeerRemedy 26.12
+github.com/wangzw/peers/test/e2e TestREQBrokerPairing075_AddLines 29.04
+github.com/wangzw/peers/test/e2e TestREQBrokerPairing082_PeerNamesAndForms 38.80
+github.com/wangzw/peers/test/e2e TestREQBrokerPairing082_RedialAcceptor 44.56
+github.com/wangzw/peers/test/e2e TestREQBrokerPairing082_RedialStoppedDialer 214.75
+github.com/wangzw/peers/test/e2e TestREQBrokerPairing083_RedialOutcomes 78.96
+github.com/wangzw/peers/test/e2e TestREQBrokerPairing084_RedialJSON 57.60
+github.com/wangzw/peers/test/e2e TestREQBrokerPairing093_RedialAfterRejection 82.42
+github.com/wangzw/peers/test/e2e/system TestREQBrokerPairing082_RedialNeedsConfigWritePermission 97.73
 github.com/wangzw/peers/test/e2e TestREQFileTransfer001_NoFileBeforeAccept 5.02
 github.com/wangzw/peers/test/e2e TestREQFileTransfer002_OfferContents 3.46
 github.com/wangzw/peers/test/e2e TestREQFileTransfer003_PeerDecodesA2A 5.22
