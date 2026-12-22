@@ -41,7 +41,7 @@ func (l *Link) Track(peer Fingerprint) {
 		case pairing.RoleDialer:
 			rec := &record{fp: peer, role: role, phase: PhaseDialing, kick: make(chan struct{}, 1)}
 			l.records[peer] = rec
-			l.beginWindowLocked(rec, l.clock.Now(), windowPairing, cfg)
+			l.beginWindowLocked(rec, l.clock.Now(), windowTrack, cfg)
 		case pairing.RoleAcceptor:
 			l.records[peer] = &record{fp: peer, role: role, phase: PhaseWaiting, kick: make(chan struct{}, 1)}
 		}
