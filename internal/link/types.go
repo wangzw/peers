@@ -101,8 +101,9 @@ type RelayFailure struct {
 	DialWaitUntil time.Time
 }
 
-// FailureReport describes a dial round that ended in backoff or rejected, or an
-// incoming Hello refused for an incompatible link protocol version.
+// FailureReport describes a dial round that ended in backoff, rejected or
+// stopped, or an incoming Hello refused for an incompatible link protocol
+// version.
 type FailureReport struct {
 	// LastFailure is the record's most recent failure.
 	LastFailure FailReason

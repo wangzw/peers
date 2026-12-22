@@ -654,15 +654,9 @@ func TestKickSignalsOnlyADialerWait(t *testing.T) {
 	}
 
 	backoff := Fingerprint{15}
-	cB := newRecordConn(t, backoff, pairing.RoleDialer)
-	dB, ok := h.l.install(backoff, pairing.RoleDialer, cB, []byte("b"), h.l.dropGeneration(backoff))
-	if !ok {
-		t.Fatal("install backoff returned false")
-	}
-	<-dB
-	cB.closeAsync(FailConnectionLost)
-	cB.markStateDone()
-	h.l.teardown(cB)
+	h.l.mu.Lock()
+	h.l.ensureRecord(backoff, pairing.RoleDialer, PhaseBackoff)
+	h.l.mu.Unlock()
 
 	kicked := make(chan struct{})
 	go func() {
@@ -955,6 +949,13 @@ func TestOnFailureReportsPairDialHelloFailure(t *testing.T) {
 	}
 	if got.report.LastFailure != FailRoleMismatch {
 		t.Fatalf("LastFailure = %v, want role mismatch", got.report.LastFailure)
+	}
+	round := rec.next(t)
+	if round.peer != fpAcceptor {
+		t.Fatalf("immediate round report peer = %s, want %s", round.peer, fpAcceptor)
+	}
+	if round.report.LastFailure != FailRoleMismatch {
+		t.Fatalf("immediate round LastFailure = %v, want role mismatch", round.report.LastFailure)
 	}
 	rec.none(t, 200*time.Millisecond)
 }

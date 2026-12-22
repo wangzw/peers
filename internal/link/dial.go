@@ -37,13 +37,14 @@ func (l *Link) Start() {
 			l.ensureRecord(peer.Fingerprint, pairing.RoleAcceptor, PhaseWaiting)
 			l.mu.Unlock()
 		case pairing.RoleDialer:
+			now := l.clock.Now()
+			cfg := l.readWindowConfig()
 			l.mu.Lock()
 			rec := l.ensureRecord(peer.Fingerprint, pairing.RoleDialer, PhaseDialing)
-			start := rec.cancelLoop == nil && rec.conn == nil && rec.phase != PhaseEstablished
-			l.mu.Unlock()
-			if start {
-				l.startDialLoop(peer.Fingerprint, nil, nil, false)
+			if rec.conn == nil && rec.phase != PhaseEstablished {
+				l.beginWindowLocked(rec, now, windowStart, cfg)
 			}
+			l.mu.Unlock()
 		}
 	}
 }
@@ -100,16 +101,26 @@ func (l *Link) startDialLoop(fp Fingerprint, initial *conn, delivered <-chan str
 		}()
 		return
 	}
+	l.startDialLoopLocked(rec, initial, delivered, startWithBackoff)
+	l.mu.Unlock()
+}
+
+// startDialLoopLocked starts the dial loop of rec; the caller holds l.mu and
+// rec is the peer's live record. A loop already running for the record is
+// canceled first.
+func (l *Link) startDialLoopLocked(rec *record, initial *conn, delivered <-chan struct{}, startWithBackoff bool) {
 	if rec.cancelLoop != nil {
 		rec.cancelLoop()
 	}
 	ctx, cancel := context.WithCancel(l.rootCtx)
 	rec.cancelLoop = cancel
+	rec.loopGen++
+	gen := rec.loopGen
+	rec.loopExiting = false
 	l.wg.Add(1)
-	l.mu.Unlock()
-
 	go func() {
 		defer l.wg.Done()
+		defer l.clearDialLoop(rec, gen)
 		if l.beforeDialLoop != nil {
 			l.beforeDialLoop()
 		}
@@ -120,8 +131,29 @@ func (l *Link) startDialLoop(fp Fingerprint, initial *conn, delivered <-chan str
 			l.runConn(initial, delivered)
 			startWithBackoff = true
 		}
-		l.dialLoop(ctx, rec, startWithBackoff)
+		l.dialLoop(ctx, rec, gen, startWithBackoff)
 	}()
+}
+
+// markDialLoopExiting records that gen's dial loop has returned, before it
+// clears its cancelLoop, so a window begun meanwhile starts a fresh loop.
+func (l *Link) markDialLoopExiting(rec *record, gen uint64) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.records[rec.fp] == rec && rec.loopGen == gen {
+		rec.loopExiting = true
+	}
+}
+
+// clearDialLoop clears rec's cancelLoop when gen still identifies the loop
+// that is exiting.
+func (l *Link) clearDialLoop(rec *record, gen uint64) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.records[rec.fp] == rec && rec.loopGen == gen {
+		rec.cancelLoop = nil
+		rec.loopExiting = false
+	}
 }
 
 type dialOutcome int
@@ -130,16 +162,22 @@ const (
 	roundEstablished dialOutcome = iota
 	roundFailed
 	roundRejected
+	roundStopped
 )
 
-func (l *Link) dialLoop(ctx context.Context, rec *record, startWithBackoff bool) {
+func (l *Link) dialLoop(ctx context.Context, rec *record, gen uint64, startWithBackoff bool) {
+	defer l.markDialLoopExiting(rec, gen)
 	for {
 		if ctx.Err() != nil {
 			return
 		}
 
 		if !startWithBackoff {
-			if l.dialRound(ctx, rec) == roundRejected {
+			if !l.roundAllowed(ctx, rec) {
+				return
+			}
+			switch l.dialRound(ctx, rec) {
+			case roundRejected, roundStopped:
 				return
 			}
 		}
@@ -149,6 +187,57 @@ func (l *Link) dialLoop(ctx context.Context, rec *record, startWithBackoff bool)
 			return
 		}
 	}
+}
+
+// roundAllowed reports whether rec may begin a round: it is the live record
+// with no connection installed and its redial window is still open. When the
+// window has ended, it moves the record to PhaseStopped and writes the run log.
+func (l *Link) roundAllowed(ctx context.Context, rec *record) bool {
+	l.mu.Lock()
+	if ctx.Err() != nil || l.staleLocked(rec) || rec.phase == PhaseStopped {
+		l.mu.Unlock()
+		return false
+	}
+	if rec.windowEnded(l.clock.Now()) {
+		info, ok := l.stopLocked(rec, rec.redialUntil)
+		l.mu.Unlock()
+		if ok {
+			l.logStopped(info)
+		}
+		return false
+	}
+	l.mu.Unlock()
+	return true
+}
+
+// roundFailureLocked records a failed round's last failure on rec, posts its
+// FailureReport once, and moves the record to PhaseStopped when its redial
+// window has ended. A canceled loop records the failure but posts no report and
+// does not stop the record. The caller holds l.mu and writes the returned log
+// after releasing it.
+func (l *Link) roundFailureLocked(ctx context.Context, rec *record, failure FailReason, peerVersion uint32, report func() FailureReport) (stoppedLog, bool) {
+	if !l.recordLiveLocked(rec) {
+		return stoppedLog{}, false
+	}
+	rec.lastFailure = failure
+	rec.peerVersion = peerVersion
+	if ctx.Err() != nil {
+		return stoppedLog{}, false
+	}
+	built := failureReportLocked(rec)
+	if report != nil {
+		built = report()
+	}
+	now := l.clock.Now()
+	if rec.windowEnded(now) {
+		info, ok := l.stopLocked(rec, now)
+		if ok {
+			l.postFailure(rec.fp, built)
+		}
+		return info, ok
+	}
+	l.postFailure(rec.fp, built)
+	return stoppedLog{}, false
 }
 
 // staleLocked reports whether this dial loop no longer owns rec: the peer was
@@ -243,6 +332,9 @@ func (l *Link) dialRound(ctx context.Context, rec *record) dialOutcome {
 				if l.recordLiveLocked(rec) {
 					rec.phase = PhaseRejected
 					rec.lastFailure = FailNotAPeer
+					rec.redialUntil = time.Time{}
+					rec.windowFor = 0
+					rec.graceUntil = time.Time{}
 					if ctx.Err() == nil {
 						l.postFailure(fp, failureReportLocked(rec))
 					}
@@ -253,14 +345,12 @@ func (l *Link) dialRound(ctx context.Context, rec *record) dialOutcome {
 			}
 
 			l.mu.Lock()
-			if l.recordLiveLocked(rec) {
-				rec.lastFailure = failure
-				rec.peerVersion = peerVersion
-				if ctx.Err() == nil {
-					l.postFailure(fp, failureReportLocked(rec))
-				}
-			}
+			info, stopped := l.roundFailureLocked(ctx, rec, failure, peerVersion, nil)
 			l.mu.Unlock()
+			if stopped {
+				l.logStopped(info)
+				return roundStopped
+			}
 			return roundFailed
 		}
 
@@ -275,19 +365,17 @@ func (l *Link) dialRound(ctx context.Context, rec *record) dialOutcome {
 	}
 
 	l.mu.Lock()
-	if l.recordLiveLocked(rec) {
-		rec.lastFailure = FailUnreachable
-		rec.peerVersion = 0
-		// A canceled loop abandons the round: it records the failure to show in
-		// the state but posts no report.
-		if ctx.Err() == nil {
-			report := failureReportLocked(rec)
-			report.NotRegisteredOnly = relayTried && relayAllTargetNotRegistered &&
-				relayAllRegisteredBefore && !interruptedAt.IsZero()
-			l.postFailure(fp, report)
-		}
-	}
+	info, stopped := l.roundFailureLocked(ctx, rec, FailUnreachable, 0, func() FailureReport {
+		report := failureReportLocked(rec)
+		report.NotRegisteredOnly = relayTried && relayAllTargetNotRegistered &&
+			relayAllRegisteredBefore && !interruptedAt.IsZero()
+		return report
+	})
 	l.mu.Unlock()
+	if stopped {
+		l.logStopped(info)
+		return roundStopped
+	}
 	return roundFailed
 }
 
@@ -413,8 +501,20 @@ func (l *Link) waitBackoff(ctx context.Context, rec *record) bool {
 		l.mu.Unlock()
 		return false
 	}
+	if ctx.Err() != nil {
+		l.mu.Unlock()
+		return false
+	}
 
 	now := l.clock.Now()
+	if rec.windowEnded(now) {
+		info, ok := l.stopLocked(rec, rec.redialUntil)
+		l.mu.Unlock()
+		if ok {
+			l.logStopped(info)
+		}
+		return false
+	}
 	var interval time.Duration
 	switch {
 	case rec.interrupted:
@@ -439,6 +539,14 @@ func (l *Link) waitBackoff(ctx context.Context, rec *record) bool {
 		}
 	}
 	delay := interval + offset
+	wakeAt := now.Add(delay)
+	atWindowEnd := false
+	if rec.role == pairing.RoleDialer && !rec.redialUntil.IsZero() && !wakeAt.Before(rec.redialUntil) {
+		// No round starts at or after the window's end; the wait ends with it.
+		wakeAt = rec.redialUntil
+		delay = wakeAt.Sub(now)
+		atWindowEnd = true
+	}
 
 	// Arm the timer before publishing the backoff: an observer that sees
 	// PhaseBackoff may advance the clock to NextDial at once, and a timer armed
@@ -449,11 +557,28 @@ func (l *Link) waitBackoff(ctx context.Context, rec *record) bool {
 		once.Do(func() { close(signal) })
 	})
 	rec.phase = PhaseBackoff
-	rec.nextDial = now.Add(delay)
+	rec.nextDial = wakeAt
 	l.mu.Unlock()
 
 	select {
 	case <-signal:
+		if atWindowEnd {
+			l.mu.Lock()
+			if l.staleLocked(rec) || rec.phase != PhaseBackoff {
+				l.mu.Unlock()
+				return false
+			}
+			if !rec.windowEnded(l.clock.Now()) {
+				l.mu.Unlock()
+				return true
+			}
+			info, ok := l.stopLocked(rec, rec.redialUntil)
+			l.mu.Unlock()
+			if ok {
+				l.logStopped(info)
+			}
+			return false
+		}
 	case <-rec.kick:
 	case <-ctx.Done():
 		if stop != nil {

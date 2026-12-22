@@ -109,23 +109,22 @@ func (l *Link) PairDial(ctx context.Context, address string, expect []pairing.Fi
 	if handshakeErr != nil || failure != FailNone {
 		c.closeAfterFailedHandshake(failedHandshakeReason(failure))
 
+		cfg := l.readWindowConfig()
 		l.mu.Lock()
 		if !l.closed && l.dropGen[fp] == gen {
 			rec := l.ensureRecord(fp, pairing.RoleDialer, PhaseDialing)
 			// An established link already covers this peer; do not replace its
 			// state with the result of this extra pairing connection.
 			if rec.conn == nil {
-				// A pairing dial's failed Hello starts the waits again at
-				// link.reconnect_min.
-				rec.interrupted = false
-				rec.backoffStep = 0
 				if failure == FailNotAPeer {
 					l.setPhase(rec, PhaseRejected, FailNotAPeer)
+					l.postFailure(fp, failureReportLocked(rec))
 				} else {
 					rec.lastFailure = failure
 					rec.peerVersion = peerVersion
+					l.postFailure(fp, failureReportLocked(rec))
+					l.beginWindowLocked(rec, l.clock.Now(), windowPairing, cfg)
 				}
-				l.postFailure(fp, failureReportLocked(rec))
 			}
 		}
 		l.mu.Unlock()
@@ -134,8 +133,6 @@ func (l *Link) PairDial(ctx context.Context, address string, expect []pairing.Fi
 			l.auditPeerRejected(fp)
 			return nil
 		}
-
-		l.startDialLoop(fp, nil, nil, true)
 		return nil
 	}
 
