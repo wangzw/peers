@@ -228,7 +228,7 @@ func TestInstallLinuxUser(t *testing.T) {
 	if res.ConfigPath != "/home/alice/.peers/config.yaml" {
 		t.Errorf("ConfigPath = %q", res.ConfigPath)
 	}
-	if want := "/home/alice/.peers/audit.log"; res.AuditLog != want {
+	if want := "/home/alice/.peers/state/audit.log"; res.AuditLog != want {
 		t.Errorf("AuditLog = %q, want %q", res.AuditLog, want)
 	}
 }
@@ -3192,7 +3192,7 @@ func TestInstallReportsDegradedAfterReady(t *testing.T) {
 			if want := "journalctl --user -u peers.service"; res.RunLog != want {
 				t.Errorf("RunLog = %q, want %q", res.RunLog, want)
 			}
-			if want := "/home/alice/.peers/audit.log"; res.AuditLog != want {
+			if want := "/home/alice/.peers/state/audit.log"; res.AuditLog != want {
 				t.Errorf("AuditLog = %q, want %q", res.AuditLog, want)
 			}
 			for _, cmd := range cmds {
@@ -3253,7 +3253,7 @@ func TestInstallDarwinReportsDegradedAfterReady(t *testing.T) {
 	if want := "/Users/alice/Library/Logs/peers/broker.log"; res.RunLog != want {
 		t.Errorf("RunLog = %q, want %q", res.RunLog, want)
 	}
-	if want := "/Users/alice/.peers/audit.log"; res.AuditLog != want {
+	if want := "/Users/alice/.peers/state/audit.log"; res.AuditLog != want {
 		t.Errorf("AuditLog = %q, want %q", res.AuditLog, want)
 	}
 	if cmd := "launchctl disable gui/501/" + Label; slices.Contains(cmds, cmd) {
