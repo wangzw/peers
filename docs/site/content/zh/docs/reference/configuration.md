@@ -113,7 +113,7 @@ Broker 监视 `relays.yaml` 的方式与监视配置文件相同。手工修改�
 | `link.redial_for` | 时长 | `10m` | 拨号方在没有链路时持续重拨对端的时长，从链路断开、Broker 启动、本方以拨号方身份添加对端名片、配对完成但链路没有建立、`peers broker connect <broker>` 或给出 `broker` 的 `connect_broker` 要求重拨，或者能经由它连上对端的中继重新可用的那一刻算起。超过这段时间，拨号方停止重拨：对端仍保持配对，链路状态列为 `stopped`；对端连入、运行 `peers broker connect <broker>`，或者这样的中继变为可用时，链路恢复。不得小于 `link.reconnect_grace`。修改只对此后开始的重拨生效。 | 可以 |
 | `link.keepalive_interval` | 时长 | `15s` | 保活探测的间隔。小于 10 秒的间隔会提高到 10 秒。 | 可以 |
 | `link.keepalive_timeout` | 时长 | `10s` | 保活探测的应答期限。 | 可以 |
-| `link.direct_probe_interval` | 时长 | `5m` | 中继链路的拨号方尝试对端直连地址的间隔。`0` 关闭直连探测；负值不合法。 | 可以 |
+| `link.direct_probe_interval` | 时长 | `5m` | 打开中继链路当前连接的一方尝试对端直连地址的间隔。`0` 关闭直连探测；负值不合法。 | 可以 |
 | `log.level` | 字符串 | `info` | 运行日志级别：`debug`、`info`、`warn` 或 `error`。 | 可以 |
 | `log.audit_max_mib` | 整数 | `10` | 审计文件达到多少 MiB 后 Broker 轮转它。`0` 关闭轮转；取值 0 至 1024。修改从下一次写入起生效。 | 可以 |
 | `log.audit_keep` | 整数 | `5` | 审计文件旁保留的轮转代数。取值 1 至 100。修改从下一次写入起生效。 | 可以 |

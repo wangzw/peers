@@ -47,8 +47,11 @@ type conn struct {
 	// openedHere reports that this side opened the connection; set before
 	// install and read-only afterwards.
 	openedHere bool
-	stream     frameStream
-	abort      func() // closes the transport; must not block; safe to call repeatedly
+	// probe reports that this connection was opened by a direct probe; set
+	// before install and read-only afterwards.
+	probe  bool
+	stream frameStream
+	abort  func() // closes the transport; must not block; safe to call repeatedly
 
 	in       chan *linkpb.Frame
 	unreadMu sync.Mutex

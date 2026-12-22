@@ -356,7 +356,6 @@ func (l *Link) dropGeneration(peer Fingerprint) uint64 {
 // back state frames until subscribers know the link is up.
 func (l *Link) install(peer Fingerprint, role pairing.Role, c *conn, salt []byte, gen uint64) (<-chan struct{}, bool) {
 	var old *conn
-	var replacingByProbe bool
 	for {
 		l.mu.Lock()
 		if l.closed || l.dropGen[peer] != gen {
@@ -376,7 +375,6 @@ func (l *Link) install(peer Fingerprint, role pairing.Role, c *conn, salt []byte
 				return nil, false
 			}
 			old = rec.conn
-			replacingByProbe = rec.replacing
 			l.mu.Unlock()
 			old.closeAsync(FailConnectionLost)
 			<-old.stateDone
@@ -395,11 +393,18 @@ func (l *Link) install(peer Fingerprint, role pairing.Role, c *conn, salt []byte
 		switch {
 		case rec != nil && rec.replacedEnded:
 			rec.replacedEnded = false
-			replacedDown = failMovedToDirect
+			if c.probe {
+				replacedDown = failMovedToDirect
+			} else {
+				replacedDown = rec.replacedFailure
+				if replacedDown == FailNone {
+					replacedDown = FailConnectionLost
+				}
+			}
 			replaced = true
 		case old != nil && rec != nil && rec.conn == old:
 			replacedDown = old.reason()
-			if replacingByProbe {
+			if c.probe && rec.replacing {
 				replacedDown = failMovedToDirect
 			}
 			replaced = true
@@ -455,7 +460,7 @@ func (l *Link) install(peer Fingerprint, role pairing.Role, c *conn, salt []byte
 
 		delivered := make(chan struct{})
 		l.notifier.post(event{up: true, peer: peer, salt: append([]byte(nil), salt...), delivered: delivered})
-		relayed := role == pairing.RoleDialer && rec.relay != ""
+		relayed := rec.openedHere && rec.relay != ""
 		l.mu.Unlock()
 		if relayed {
 			l.armDirectProbe(rec, c)

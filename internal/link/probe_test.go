@@ -1,6 +1,7 @@
 package link
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -273,6 +274,211 @@ func probeEcho(_ context.Context, _ Fingerprint, f Frame) Frame {
 	return Frame{Kind: f.Kind, Payload: append([]byte(nil), f.Payload...)}
 }
 
+// openRelayedAsAcceptor establishes a relayed link opened by the acceptor through
+// the fake relay, calling configure before the opener dials. It returns the
+// acceptor opener, the dialer target, the acceptor's candidate override and the
+// channel receiving the acceptor dialRound outcome.
+func openRelayedAsAcceptor(t *testing.T, relays *relaylinktest.FakeRelays, configure func(acceptor, dialer *probeNode)) (*probeNode, *probeNode, *fixedCandidatePeers, chan dialOutcome) {
+	t.Helper()
+	acceptor := newProbeNode(t, "acceptor", relays)
+	dialer := newProbeNode(t, "dialer", relays)
+	fpAcceptor := acceptor.peers.Fingerprint()
+	fpDialer := dialer.peers.Fingerprint()
+	relay := testRelayOne
+	relays.Register(relay, relayIDFor(t, relay, fpDialer), func(c net.Conn) {
+		dialer.AcceptRelayed(c, relayclient.PurposeLink)
+	})
+	acceptor.peers.Add(fpDialer, pairing.RoleAcceptor, "dialer")
+	dialer.peers.Add(fpAcceptor, pairing.RoleDialer, "acceptor")
+	relayAddr := relayCandidateFor(t, relay, fpDialer)
+	cands := &fixedCandidatePeers{FakePeers: acceptor.peers, addrs: []string{relayAddr}}
+	acceptor.Link.peers = cands
+	if configure != nil {
+		configure(acceptor, dialer)
+	}
+
+	acceptor.mu.Lock()
+	rec := acceptor.ensureRecord(fpDialer, pairing.RoleAcceptor, PhaseWaiting)
+	acceptor.mu.Unlock()
+	done := make(chan dialOutcome, 1)
+	go func() {
+		done <- acceptor.dialRound(context.Background(), rec)
+	}()
+	acceptor.waitState(t, fpDialer, "acceptor-opened relayed establishment", func(st LinkState) bool {
+		return st.Phase == PhaseEstablished && st.Via == relay && st.OpenedHere
+	})
+	dialer.waitState(t, fpAcceptor, "dialer relayed establishment", func(st LinkState) bool {
+		return st.Phase == PhaseEstablished && st.Via == relay && !st.OpenedHere
+	})
+	acceptor.waitEvents(t, 1)
+	dialer.waitEvents(t, 1)
+	acceptor.settings.WaitEvent(t, config.EventLinkUp)
+	dialer.settings.WaitEvent(t, config.EventLinkUp)
+	return acceptor, dialer, cands, done
+}
+
+// TestDirectProbeAcceptorOpenedLinkMovesToDirect checks that an acceptor that
+// opened a relayed connection probes the dialer's direct addresses and moves
+// the link to direct, with the dialer running no probe.
+func TestDirectProbeAcceptorOpenedLinkMovesToDirect(t *testing.T) {
+	relays := relaylinktest.NewFakeRelays()
+	acceptor, dialer, cands, done := openRelayedAsAcceptor(t, relays, func(acceptor, dialer *probeNode) {
+		acceptor.settings.SetDirectProbeInterval(time.Minute)
+		dialer.settings.SetDirectProbeInterval(time.Minute)
+	})
+	fpAcceptor := acceptor.peers.Fingerprint()
+	fpDialer := dialer.peers.Fingerprint()
+	waitProbeArmed(t, acceptor, time.Minute)
+	if n := dialer.clock.Pending(); n != 0 {
+		t.Fatalf("dialer has %d pending probe timers, want none", n)
+	}
+
+	directAddr := dialer.listen(t)
+	cands.addrs = []string{directAddr}
+	var dialerDials atomic.Int32
+	dialer.onDial = func(string) { dialerDials.Add(1) }
+
+	acceptor.clock.Advance(time.Minute)
+	waitDirect(t, acceptor, fpDialer)
+	waitDirect(t, dialer, fpAcceptor)
+	acceptor.waitEvents(t, 3)
+	dialer.waitEvents(t, 3)
+
+	acceptorState := acceptor.State(fpDialer)
+	if !acceptorState.OpenedHere {
+		t.Fatalf("acceptor state after direct move = %+v, want OpenedHere true", acceptorState)
+	}
+	dialerState := dialer.State(fpAcceptor)
+	if dialerState.OpenedHere {
+		t.Fatalf("dialer state after direct move = %+v, want OpenedHere false", dialerState)
+	}
+	if n := dialerDials.Load(); n != 0 {
+		t.Fatalf("dialer made %d direct dials, want none", n)
+	}
+	select {
+	case <-done:
+	case <-time.After(eventTimeout):
+		t.Fatal("the acceptor's initial dialRound did not return after the replacement")
+	}
+}
+
+// TestDirectProbeNotOnDialerWhenAcceptorOpened checks that a dialer whose
+// acceptor opened the relayed connection arms no probe and dials no direct
+// address.
+func TestDirectProbeNotOnDialerWhenAcceptorOpened(t *testing.T) {
+	relays := relaylinktest.NewFakeRelays()
+	acceptor, dialer, _, _ := openRelayedAsAcceptor(t, relays, func(acceptor, dialer *probeNode) {
+		acceptor.settings.SetDirectProbeInterval(0)
+		dialer.settings.SetDirectProbeInterval(time.Minute)
+	})
+	fpAcceptor := acceptor.peers.Fingerprint()
+	fpDialer := dialer.peers.Fingerprint()
+	directAddr := acceptor.listen(t)
+	dialer.peers.SetCandidates(fpAcceptor, []string{directAddr}, "")
+	var dials atomic.Int32
+	dialer.onDial = func(string) { dials.Add(1) }
+
+	if n := dialer.clock.Pending(); n != 0 {
+		t.Fatalf("dialer has %d pending timers, want none", n)
+	}
+	for i := 0; i < 3; i++ {
+		dialer.clock.Advance(time.Minute)
+	}
+	time.Sleep(20 * time.Millisecond)
+	if n := dials.Load(); n != 0 {
+		t.Fatalf("dialer made %d direct dials, want none", n)
+	}
+	if st := dialer.State(fpAcceptor); st.Phase != PhaseEstablished || st.Via != testRelayOne {
+		t.Fatalf("dialer state = %+v, want the relayed link", st)
+	}
+	if st := acceptor.State(fpDialer); st.Phase != PhaseEstablished || st.Via != testRelayOne {
+		t.Fatalf("acceptor state = %+v, want the relayed link", st)
+	}
+}
+
+// TestProbeReplacementInboundInstallUsesRelayedFailure checks that an inbound
+// connection that installs while a probe replacement waits reports the relayed
+// connection's own failure, not moved_to_direct, which belongs to a probe
+// connection's install.
+func TestProbeReplacementInboundInstallUsesRelayedFailure(t *testing.T) {
+	relays := relaylinktest.NewFakeRelays()
+	one := newProbeNode(t, "one", relays)
+	two := newProbeNode(t, "two", relays)
+	dialer, acceptor := one, two
+	fpOne := one.peers.Fingerprint()
+	fpTwo := two.peers.Fingerprint()
+	if bytes.Compare(fpOne[:], fpTwo[:]) < 0 {
+		dialer, acceptor = two, one
+	}
+	dialer.settings.SetDirectProbeInterval(time.Minute)
+	directAddr := acceptor.listen(t)
+	establishRelayed(t, dialer, acceptor, relays)
+	fpAcceptor := acceptor.peers.Fingerprint()
+	dialer.peers.SetCandidates(fpAcceptor, []string{directAddr}, "")
+	_, unblockAcceptor := blockAcceptorInstall(acceptor)
+	defer unblockAcceptor()
+
+	probeEntered := make(chan struct{})
+	releaseProbe := make(chan struct{})
+	var once sync.Once
+	release := func() { once.Do(func() { close(releaseProbe) }) }
+	defer release()
+	SetTestKnobs(dialer.Link, TestKnobs{BeforeProbeInstall: func() {
+		close(probeEntered)
+		<-releaseProbe
+	}})
+
+	dialer.clock.Advance(time.Minute)
+	select {
+	case <-probeEntered:
+	case <-time.After(eventTimeout):
+		t.Fatal("the probe never reached its install")
+	}
+	closeRelayedConn(t, dialer, fpAcceptor)
+	inbound := newRecordConn(t, fpAcceptor, pairing.RoleDialer)
+	inbound.openedHere = false
+	delivered, ok := dialer.install(fpAcceptor, pairing.RoleDialer, inbound, []byte("inbound"), dialer.dropGeneration(fpAcceptor))
+	if !ok {
+		t.Fatal("the inbound connection was refused while the probe waited")
+	}
+	<-delivered
+	inbound.markStateDone()
+	st := dialer.waitState(t, fpAcceptor, "inbound direct link", func(st LinkState) bool {
+		return st.Phase == PhaseEstablished && st.Via == ""
+	})
+	if st.OpenedHere {
+		t.Fatalf("state after inbound install = %+v, want OpenedHere false", st)
+	}
+	release()
+	unblockAcceptor()
+	waitFor(t, func() bool {
+		dialer.mu.Lock()
+		defer dialer.mu.Unlock()
+		rec := dialer.records[fpAcceptor]
+		return rec != nil && !rec.probing
+	})
+	dialer.waitEvents(t, 3)
+	var downDetail string
+	waitFor(t, func() bool {
+		for _, ev := range dialer.settings.Events() {
+			if ev.Event == config.EventLinkDown {
+				downDetail = ev.Detail
+				return true
+			}
+		}
+		return false
+	})
+	if downDetail != FailConnectionLost.String() {
+		t.Fatalf("link_down detail = %q, want %q", downDetail, FailConnectionLost.String())
+	}
+	if hasAudit(dialer.settings, config.EventLinkDown, "moved_to_direct") {
+		t.Fatal("an inbound install was reported as moved_to_direct")
+	}
+	if got := dialer.State(fpAcceptor); got.Phase != PhaseEstablished || got.OpenedHere {
+		t.Fatalf("final state = %+v, want the inbound direct link", got)
+	}
+}
+
 // TestDirectProbeHelloCompletesWhileRelayedInstalled checks that the probe
 // connection is exempt from the close-before-Hello rule: its Hello completes
 // while the relayed connection it replaces is still installed.
@@ -324,6 +530,129 @@ func TestDirectProbeHelloCompletesWhileRelayedInstalled(t *testing.T) {
 	waitDirect(t, dialer, fpAcceptor)
 	dialer.waitEvents(t, 3)
 	acceptor.waitEvents(t, 3)
+}
+
+// TestDirectProbeAcceptorFailureChangesNothing checks that an acceptor's probe
+// that finds no direct address or whose Hello is rejected leaves its state,
+// failure reason and detail unchanged.
+func TestDirectProbeAcceptorFailureChangesNothing(t *testing.T) {
+	t.Run("no address passes", func(t *testing.T) {
+		relays := relaylinktest.NewFakeRelays()
+		acceptor, _, cands, _ := openRelayedAsAcceptor(t, relays, func(acceptor, dialer *probeNode) {
+			acceptor.settings.SetDirectProbeInterval(time.Minute)
+			dialer.settings.SetDirectProbeInterval(0)
+		})
+		fpDialer := acceptor.scanPeer()
+		before := acceptor.State(fpDialer)
+		events := len(acceptor.eventSnapshot())
+		audits := auditCount(acceptor.settings)
+		cands.addrs = []string{unreachableAddr}
+		var dials atomic.Int32
+		acceptor.onDial = func(string) { dials.Add(1) }
+
+		acceptor.clock.Advance(time.Minute)
+		waitFor(t, func() bool { return dials.Load() >= 1 })
+		waitProbeArmed(t, acceptor, time.Minute)
+
+		if got := acceptor.State(fpDialer); got != before {
+			t.Fatalf("state after failed probe = %+v, want unchanged %+v", got, before)
+		}
+		if n := len(acceptor.eventSnapshot()); n != events {
+			t.Fatalf("events = %d, want %d", n, events)
+		}
+		if n := auditCount(acceptor.settings); n != audits {
+			t.Fatalf("audit events = %d, want %d", n, audits)
+		}
+	})
+
+	t.Run("hello rejected", func(t *testing.T) {
+		relays := relaylinktest.NewFakeRelays()
+		acceptor, dialer, cands, _ := openRelayedAsAcceptor(t, relays, func(acceptor, dialer *probeNode) {
+			acceptor.settings.SetDirectProbeInterval(time.Minute)
+			dialer.settings.SetDirectProbeInterval(0)
+		})
+		fpDialer := acceptor.scanPeer()
+		fpAcceptor := dialer.scanPeer()
+		directAddr := dialer.listen(t)
+		dialer.peers.Remove(fpAcceptor)
+		before := acceptor.State(fpDialer)
+		events := len(acceptor.eventSnapshot())
+		audits := auditCount(acceptor.settings)
+		cands.addrs = []string{directAddr}
+		var dials atomic.Int32
+		acceptor.onDial = func(string) { dials.Add(1) }
+
+		acceptor.clock.Advance(time.Minute)
+		waitFor(t, func() bool { return dials.Load() >= 1 })
+		waitProbeArmed(t, acceptor, time.Minute)
+
+		if got := acceptor.State(fpDialer); got != before {
+			t.Fatalf("state after rejected probe = %+v, want unchanged %+v", got, before)
+		}
+		if n := len(acceptor.eventSnapshot()); n != events {
+			t.Fatalf("events = %d, want %d", n, events)
+		}
+		if n := auditCount(acceptor.settings); n != audits {
+			t.Fatalf("audit events = %d, want %d", n, audits)
+		}
+		if hasAudit(acceptor.settings, config.EventRejectedByPeer, "") {
+			t.Fatal("a probe's Reject wrote rejected_by_peer")
+		}
+	})
+}
+
+// TestDirectProbeAcceptorRelayedEndsDuringFailedHelloWaits checks that an
+// acceptor whose relayed connection ends while a probe's Hello fails follows
+// the loss by returning to waiting with no next dial.
+func TestDirectProbeAcceptorRelayedEndsDuringFailedHelloWaits(t *testing.T) {
+	relays := relaylinktest.NewFakeRelays()
+	acceptor, dialer, cands, done := openRelayedAsAcceptor(t, relays, func(acceptor, dialer *probeNode) {
+		acceptor.settings.SetDirectProbeInterval(time.Minute)
+		dialer.settings.SetDirectProbeInterval(0)
+	})
+	fpDialer := acceptor.scanPeer()
+	fpAcceptor := dialer.scanPeer()
+	directAddr := dialer.listen(t)
+	dialer.peers.Remove(fpAcceptor)
+	entered, unblock := blockAcceptorRole(dialer)
+	defer unblock()
+	cands.addrs = []string{directAddr}
+
+	acceptor.clock.Advance(time.Minute)
+	select {
+	case <-entered:
+	case <-time.After(eventTimeout):
+		t.Fatal("the dialer never held the probe's handshake")
+	}
+	waitProbeReplacing(t, acceptor, fpDialer)
+	closeRelayedConn(t, acceptor, fpDialer)
+	if st := acceptor.State(fpDialer); st.Phase != PhaseEstablished || st.Via != testRelayOne || st.LastFailure != FailNone {
+		t.Fatalf("state during the replacement = %+v, want the relayed link with no failure", st)
+	}
+	unblock()
+
+	st := acceptor.waitState(t, fpDialer, "waiting after the failed probe", func(st LinkState) bool {
+		return st.Phase == PhaseWaiting
+	})
+	if !st.NextDial.IsZero() {
+		t.Fatalf("next dial = %v, want none", st.NextDial)
+	}
+	if st.Via != "" || st.OpenedHere {
+		t.Fatalf("state = %+v, want no connection or opener recorded", st)
+	}
+	if st.LastFailure != FailConnectionLost {
+		t.Fatalf("last failure = %v, want connection_lost", st.LastFailure)
+	}
+	evs := acceptor.waitEvents(t, 2)
+	if len(evs) != 2 || !evs[0].up || evs[1].up {
+		t.Fatalf("events = %+v, want up, down", evs)
+	}
+	waitFor(t, func() bool { return acceptor.clock.Pending() == 0 })
+	select {
+	case <-done:
+	case <-time.After(eventTimeout):
+		t.Fatal("the acceptor's dialRound did not return after the relayed connection ended")
+	}
 }
 
 // TestDirectProbeMovesRelayedLinkToDirect checks the worked example: a probe

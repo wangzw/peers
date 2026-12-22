@@ -22,7 +22,7 @@ func (l *Link) armDirectProbe(rec *record, c *conn) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.closed || l.records[rec.fp] != rec || rec.conn != c || rec.phase != PhaseEstablished || rec.relay == "" || rec.probing {
+	if l.closed || l.records[rec.fp] != rec || rec.conn != c || rec.phase != PhaseEstablished || rec.relay == "" || !rec.openedHere || rec.probing {
 		return
 	}
 	if rec.probeStop != nil {
@@ -35,7 +35,7 @@ func (l *Link) armDirectProbe(rec *record, c *conn) {
 // own goroutine; a timer whose connection is no longer current is ignored.
 func (l *Link) probeTimerFired(rec *record, c *conn) {
 	l.mu.Lock()
-	if l.closed || l.records[rec.fp] != rec || rec.conn != c || rec.phase != PhaseEstablished || rec.relay == "" || rec.probing {
+	if l.closed || l.records[rec.fp] != rec || rec.conn != c || rec.phase != PhaseEstablished || rec.relay == "" || !rec.openedHere || rec.probing {
 		l.mu.Unlock()
 		return
 	}
@@ -82,7 +82,8 @@ func (l *Link) directProbe(ctx context.Context, rec *record, relayed *conn) {
 			l.clearReplacing(rec)
 			return
 		}
-		c.role = pairing.RoleDialer
+		c.role = rec.role
+		c.probe = true
 		if !l.setProbeConn(rec, c) {
 			c.closeAsync(FailConnectionLost)
 			return
@@ -100,13 +101,23 @@ func (l *Link) directProbe(ctx context.Context, rec *record, relayed *conn) {
 		}
 		l.setProbeConn(rec, nil)
 		l.peers.ObserveConnected(fp, addr)
-		delivered, ok := l.install(fp, pairing.RoleDialer, c, salt, gen)
+		delivered, ok := l.install(fp, rec.role, c, salt, gen)
 		if !ok {
 			c.closeAsync(FailConnectionLost)
 			l.clearReplacing(rec)
 			return
 		}
-		l.startDialLoop(fp, c, delivered, false)
+		if rec.role == pairing.RoleDialer {
+			l.startDialLoop(fp, c, delivered, false)
+		} else {
+			// An acceptor's direct replacement runs without a dial loop, as an
+			// accepted connection does.
+			l.wg.Add(1)
+			go func() {
+				defer l.wg.Done()
+				l.runConn(c, delivered)
+			}()
+		}
 		return
 	}
 }
@@ -119,7 +130,7 @@ func (l *Link) finishProbe(rec *record) {
 	rec.probeCancel = nil
 	live := l.records[rec.fp] == rec && !l.closed && !rec.replacing
 	c := rec.conn
-	relayed := live && c != nil && rec.phase == PhaseEstablished && rec.relay != ""
+	relayed := live && c != nil && rec.phase == PhaseEstablished && rec.relay != "" && rec.openedHere
 	l.mu.Unlock()
 	if relayed {
 		l.armDirectProbe(rec, c)
@@ -163,18 +174,21 @@ func clearReplacingLocked(rec *record) (down FailReason) {
 	}
 	if rec.replacedEnded {
 		// The relayed connection ended while the replacement ran and the
-		// replacement did not install: report its own end and, as a dialer,
-		// enter backoff in the same critical section, so no reader sees an
-		// established link with a failure.
+		// replacement did not install: report its own end and follow the loss by
+		// role in the same critical section, so no reader sees an established
+		// link with a failure.
 		down = rec.replacedFailure
 		if down == FailNone {
 			down = FailConnectionLost
 		}
 		rec.replacedEnded = false
 		rec.relay = ""
+		rec.openedHere = false
+		rec.lastFailure = down
 		if rec.role == pairing.RoleDialer {
 			rec.phase = PhaseBackoff
-			rec.lastFailure = down
+		} else {
+			rec.phase = PhaseWaiting
 		}
 	}
 	rec.replacedFailure = FailNone
