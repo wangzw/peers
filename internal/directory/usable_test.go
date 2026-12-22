@@ -69,6 +69,31 @@ func TestUsableAddressAsksCanonicalRelay(t *testing.T) {
 	}
 }
 
+// TestUsableAddressWithAsksCanonicalRelay checks that UsableAddressWith passes
+// hasRelayKey the canonical relay host:port for a non-canonical relay spelling.
+func TestUsableAddressWithAsksCanonicalRelay(t *testing.T) {
+	const relay = "relay.example:17443"
+	id, err := relayaddr.ID(relay, [32]byte{1})
+	if err != nil {
+		t.Fatalf("relayaddr.ID: %v", err)
+	}
+	nonCanonical := relayaddr.Format("RELAY.Example:17443", strings.ToUpper(id))
+	var asked []string
+	got := UsableAddressWith(
+		config.AdvertisedAddr{Kind: config.AdvertisedKindRelay, Addr: nonCanonical},
+		func(askedRelay string) bool {
+			asked = append(asked, askedRelay)
+			return askedRelay == relay
+		},
+	)
+	if !got {
+		t.Fatalf("UsableAddressWith(%q) = false, want true", nonCanonical)
+	}
+	if len(asked) != 1 || asked[0] != relay {
+		t.Errorf("hasRelayKey asked %v, want [%q]", asked, relay)
+	}
+}
+
 // TestRecognizeRelayExported checks that RecognizeRelay returns what the
 // recognition helper returns.
 func TestRecognizeRelayExported(t *testing.T) {

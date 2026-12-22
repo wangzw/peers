@@ -11,10 +11,10 @@ func RecognizeRelay(address string) (canonical, relay string, ok bool) {
 	return recognizeRelay(address)
 }
 
-// UsableAddress reports whether a is a usable advertised address: a legally
-// spelled direct item, or a legally spelled relay item whose relay the local
-// Broker holds a relay API key for. It reports false for every other item.
-func (d *Directory) UsableAddress(a config.AdvertisedAddr) bool {
+// UsableAddressWith reports whether a is a usable advertised address, asking
+// hasRelayKey whether the local Broker holds a relay API key for a relay item's
+// relay. It reports false for every other item.
+func UsableAddressWith(a config.AdvertisedAddr, hasRelayKey func(relay string) bool) bool {
 	switch a.Kind {
 	case config.AdvertisedKindDirect:
 		return validDirectAddr(a.Addr)
@@ -23,8 +23,15 @@ func (d *Directory) UsableAddress(a config.AdvertisedAddr) bool {
 		if !ok {
 			return false
 		}
-		return d.settings.HasRelayKey(relay)
+		return hasRelayKey(relay)
 	default:
 		return false
 	}
+}
+
+// UsableAddress reports whether a is a usable advertised address: a legally
+// spelled direct item, or a legally spelled relay item whose relay the local
+// Broker holds a relay API key for. It reports false for every other item.
+func (d *Directory) UsableAddress(a config.AdvertisedAddr) bool {
+	return UsableAddressWith(a, d.settings.HasRelayKey)
 }
