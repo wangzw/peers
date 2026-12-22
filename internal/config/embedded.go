@@ -59,8 +59,8 @@ func LoadEmbedded(o EmbeddedOptions) error {
 }
 
 // embeddedPaths resolves the paths of an embedded Broker: every path is empty
-// and InMemory is set without a persistence directory, and the three files live
-// in it otherwise.
+// and InMemory is set without a persistence directory, and the files and state
+// directory live in it otherwise.
 func embeddedPaths(persistDir string) (PathSet, error) {
 	if persistDir == "" {
 		return PathSet{InMemory: true}, nil
@@ -70,6 +70,7 @@ func embeddedPaths(persistDir string) (PathSet, error) {
 	}
 	return PathSet{
 		DataDir:    persistDir,
+		StateDir:   filepath.Join(persistDir, "state"),
 		ConfigFile: filepath.Join(persistDir, "config.yaml"),
 		RelaysFile: filepath.Join(persistDir, "relays.yaml"),
 		AuditLog:   filepath.Join(persistDir, "audit.log"),

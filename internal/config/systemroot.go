@@ -9,9 +9,9 @@ import "path/filepath"
 var systemPathRoot = func() string { return "" }
 
 // fixedSystemPaths returns the system level's configuration file, relay entries
-// file, data directory and audit log, under systemPathRoot when it names one.
-// The runtime directory is not part of the set: resolvePaths keeps deciding it
-// by account and filesystem state.
+// file, data directory, state directory and audit log, under systemPathRoot
+// when it names one. The runtime directory is not part of the set:
+// resolvePaths keeps deciding it by account and filesystem state.
 func fixedSystemPaths() PathSet {
 	root := systemPathRoot()
 	path := func(rel string) string {
@@ -20,10 +20,12 @@ func fixedSystemPaths() PathSet {
 		}
 		return filepath.Join(root, rel)
 	}
+	dataDir := path("var/lib/peers")
 	return PathSet{
 		ConfigFile: path("etc/peers/config.yaml"),
 		RelaysFile: path("etc/peers/relays.yaml"),
-		DataDir:    path("var/lib/peers"),
+		DataDir:    dataDir,
+		StateDir:   filepath.Join(dataDir, "state"),
 		AuditLog:   path("var/log/peers/audit.log"),
 	}
 }

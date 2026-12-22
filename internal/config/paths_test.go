@@ -44,6 +44,7 @@ func TestResolvePaths(t *testing.T) {
 				ConfigFile: filepath.Join(base, ".peers", "config.yaml"),
 				RelaysFile: filepath.Join(base, ".peers", "relays.yaml"),
 				DataDir:    filepath.Join(base, ".peers"),
+				StateDir:   filepath.Join(base, ".peers", "state"),
 				AuditLog:   filepath.Join(base, ".peers", "audit.log"),
 			},
 		},
@@ -56,6 +57,7 @@ func TestResolvePaths(t *testing.T) {
 				ConfigFile: "/etc/peers/config.yaml",
 				RelaysFile: "/etc/peers/relays.yaml",
 				DataDir:    "/var/lib/peers",
+				StateDir:   "/var/lib/peers/state",
 				AuditLog:   "/var/log/peers/audit.log",
 			},
 		},
@@ -1422,6 +1424,7 @@ func TestREQBrokerConfig022_PathRulesBothModes(t *testing.T) {
 		ConfigFile: filepath.Join(userData, "config.yaml"),
 		RelaysFile: filepath.Join(userData, "relays.yaml"),
 		DataDir:    userData,
+		StateDir:   filepath.Join(userData, "state"),
 		AuditLog:   filepath.Join(userData, "audit.log"),
 	}
 	if user != wantUser {
@@ -1438,9 +1441,40 @@ func TestREQBrokerConfig022_PathRulesBothModes(t *testing.T) {
 		ConfigFile: "/etc/peers/config.yaml",
 		RelaysFile: "/etc/peers/relays.yaml",
 		DataDir:    "/var/lib/peers",
+		StateDir:   "/var/lib/peers/state",
 		AuditLog:   "/var/log/peers/audit.log",
 	}
 	if system != wantSystem {
 		t.Errorf("system paths = %+v, want %+v", system, wantSystem)
+	}
+}
+
+// TestResolvePathsSystemTestHookFillsStateDir checks that the system test hook
+// leaving StateDir empty gets DataDir/state while AuditLog keeps its value.
+func TestResolvePathsSystemTestHookFillsStateDir(t *testing.T) {
+	base := t.TempDir()
+	dataDir := filepath.Join(base, "var", "lib", "peers")
+	auditLog := filepath.Join(base, "var", "log", "peers", "audit.log")
+	c := &core{
+		mode: ModeSystem,
+		euid: func() int { return 0 },
+		systemPaths: func() PathSet {
+			return PathSet{
+				ConfigFile: filepath.Join(base, "etc", "peers", "config.yaml"),
+				RelaysFile: filepath.Join(base, "etc", "peers", "relays.yaml"),
+				DataDir:    dataDir,
+				AuditLog:   auditLog,
+			}
+		},
+	}
+	got, err := c.resolvePaths()
+	if err != nil {
+		t.Fatalf("resolvePaths: %v", err)
+	}
+	if want := filepath.Join(dataDir, "state"); got.StateDir != want {
+		t.Errorf("StateDir = %q, want %q", got.StateDir, want)
+	}
+	if got.AuditLog != auditLog {
+		t.Errorf("AuditLog = %q, want unchanged %q", got.AuditLog, auditLog)
 	}
 }

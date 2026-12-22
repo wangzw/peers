@@ -51,11 +51,16 @@ func (c *core) resolvePaths() (PathSet, error) {
 			ConfigFile:         filepath.Join(dataDir, "config.yaml"),
 			RelaysFile:         filepath.Join(dataDir, "relays.yaml"),
 			DataDir:            dataDir,
+			StateDir:           filepath.Join(dataDir, "state"),
 			AuditLog:           filepath.Join(dataDir, "audit.log"),
 		}, nil
 	case ModeSystem:
 		if c.systemPaths != nil {
-			return c.systemPaths(), nil
+			paths := c.systemPaths()
+			if paths.StateDir == "" && paths.DataDir != "" {
+				paths.StateDir = filepath.Join(paths.DataDir, "state")
+			}
+			return paths, nil
 		}
 		paths := fixedSystemPaths()
 		paths.RuntimeDir = runtimeDir

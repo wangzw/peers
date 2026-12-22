@@ -111,7 +111,7 @@ func TestLoadEmbeddedInMemory(t *testing.T) {
 		t.Fatalf("LoadEmbedded() error = %v", err)
 	}
 
-	if got := Paths(); !got.InMemory || got.RuntimeDir != "" || got.ConfigFile != "" || got.DataDir != "" || got.AuditLog != "" {
+	if got := Paths(); !got.InMemory || got.RuntimeDir != "" || got.ConfigFile != "" || got.DataDir != "" || got.StateDir != "" || got.AuditLog != "" {
 		t.Errorf("Paths() = %+v, want PathSet{InMemory: true}", got)
 	}
 	for _, key := range embeddedFixedKeys {
@@ -167,6 +167,7 @@ pairing:
 
 	want := PathSet{
 		DataDir:    p,
+		StateDir:   filepath.Join(p, "state"),
 		ConfigFile: filepath.Join(p, "config.yaml"),
 		RelaysFile: filepath.Join(p, "relays.yaml"),
 		AuditLog:   filepath.Join(p, "audit.log"),

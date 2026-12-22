@@ -108,6 +108,7 @@ func TestTestSystemRootRedirectsSystemPaths(t *testing.T) {
 		"ConfigFile": {paths.ConfigFile, filepath.Join(root, "etc", "peers", "config.yaml")},
 		"RelaysFile": {paths.RelaysFile, filepath.Join(root, "etc", "peers", "relays.yaml")},
 		"DataDir":    {paths.DataDir, filepath.Join(root, "var", "lib", "peers")},
+		"StateDir":   {paths.StateDir, filepath.Join(root, "var", "lib", "peers", "state")},
 		"AuditLog":   {paths.AuditLog, filepath.Join(root, "var", "log", "peers", "audit.log")},
 	} {
 		if tc.got != tc.want {

@@ -249,6 +249,8 @@ type PathSet struct {
 	RelaysFile string
 	// DataDir is the data directory's path.
 	DataDir string
+	// StateDir is the state directory's path.
+	StateDir string
 	// AuditLog is the audit log's path.
 	AuditLog string
 	// InMemory reports an embedded Broker without a persistence directory:
@@ -381,8 +383,9 @@ func Close() {
 	}
 }
 
-// Paths returns the paths of the loaded instance, or a zero PathSet before
-// Load.
+// Paths returns the paths of the loaded instance: the runtime directory,
+// configuration file, relay entries file, data directory, state directory and
+// audit log; it returns a zero PathSet before Load.
 func Paths() PathSet {
 	c := currentCore()
 	if c == nil {
