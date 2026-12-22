@@ -2486,10 +2486,16 @@ func TestREQFileTransfer107_StartNotAnswered(t *testing.T) {
 	if len(starts) < 2 || len(ends) < 2 {
 		t.Fatalf("starts = %d ends = %d, want at least 2 each", len(starts), len(ends))
 	}
+	// A's ReadyTimeout starts when A sends Start, before the adapter records
+	// start_received, and both adapter timestamps are truncated to
+	// milliseconds, so the interval may fall slightly under 30 seconds by the
+	// delivery delay of Start.
+	const startDeliverySlack = 250 * time.Millisecond
+	low, high := 30*time.Second-startDeliverySlack, 35*time.Second
 	for i := 0; i < 2; i++ {
 		d := time.Duration(ends[i]-starts[i]) * time.Millisecond
-		if d < 30*time.Second || d > 35*time.Second {
-			t.Fatalf("connection %d was closed after %s, want between 30 and 35 seconds", i+1, d)
+		if d < low || d > high {
+			t.Fatalf("connection %d was closed after %s, want between %s and %s", i+1, d, low, high)
 		}
 	}
 	sender.Call(t, "cancel_transfer", map[string]any{"offer_id": offer.OfferID}).MustOK(t)
