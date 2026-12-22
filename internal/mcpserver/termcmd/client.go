@@ -153,7 +153,7 @@ func RunConfigGet(ctx context.Context, sel Selector, key string, w io.Writer, as
 // RunConfigSet connects to the selected Broker, sets one configuration value
 // and writes the old and new values to w.
 func RunConfigSet(ctx context.Context, sel Selector, key, value string, w io.Writer) error {
-	client, level, closeConn, err := dial(ctx, sel)
+	client, level, socketPath, closeConn, err := dialPath(ctx, sel)
 	if err != nil {
 		return err
 	}
@@ -166,13 +166,13 @@ func RunConfigSet(ctx context.Context, sel Selector, key, value string, w io.Wri
 	if err != nil {
 		return describedError(err)
 	}
-	return WriteConfigChange(w, level, key, resp.GetOldValue(), resp.GetNewValue())
+	return writeConfigChange(w, brokerLabel{level: level, socketPath: socketPath}, key, resp.GetOldValue(), resp.GetNewValue())
 }
 
 // RunSetOnline connects to the selected Broker, sets broker.offline and
 // reports the new state in one line, saying whether it changed.
 func RunSetOnline(ctx context.Context, sel Selector, online bool, w io.Writer) error {
-	client, level, closeConn, err := dial(ctx, sel)
+	client, level, socketPath, closeConn, err := dialPath(ctx, sel)
 	if err != nil {
 		return err
 	}
@@ -193,19 +193,19 @@ func RunSetOnline(ctx context.Context, sel Selector, online bool, w io.Writer) e
 		return describedError(err)
 	}
 	changed := resp.GetOldValue().GetBoolValue() != resp.GetNewValue().GetBoolValue()
-	_, err = fmt.Fprintln(w, brokerStateLine(level, online, changed))
+	_, err = fmt.Fprintln(w, brokerStateLine(brokerLabel{level: level, socketPath: socketPath}, online, changed))
 	return err
 }
 
-func brokerStateLine(level localpb.ServiceLevel, online, changed bool) string {
+func brokerStateLine(label brokerLabel, online, changed bool) string {
 	state := "offline"
 	if online {
 		state = "online"
 	}
 	if !changed {
-		return fmt.Sprintf("The %s was already %s; nothing changed.", levelBroker(level), state)
+		return fmt.Sprintf("The %s was already %s; nothing changed.", label.phrase(), state)
 	}
-	return fmt.Sprintf("The %s is now %s.", levelBroker(level), state)
+	return fmt.Sprintf("The %s is now %s.", label.phrase(), state)
 }
 
 // ParsePairingKeyLifetime parses a one-time key lifetime written as a Go
@@ -223,7 +223,7 @@ func ParsePairingKeyLifetime(s string) (time.Duration, error) {
 // and the reply carries none, the key is written as usual and an error says that
 // the key expires at its reported time.
 func RunPairingKeyCreate(ctx context.Context, sel Selector, lifetime time.Duration, w io.Writer, asJSON bool) error {
-	client, level, closeConn, err := dial(ctx, sel)
+	client, level, socketPath, closeConn, err := dialPath(ctx, sel)
 	if err != nil {
 		return err
 	}
@@ -253,7 +253,7 @@ func RunPairingKeyCreate(ctx context.Context, sel Selector, lifetime time.Durati
 		if err := WriteJSON(w, doc); err != nil {
 			return err
 		}
-	} else if err := WritePairingKey(w, level, resp); err != nil {
+	} else if err := writePairingKey(w, brokerLabel{level: level, socketPath: socketPath}, resp); err != nil {
 		return err
 	}
 	if lifetime != 0 && lifetime != localpb.DefaultPairingKeyLifetime && resp.GetLifetime() == nil {
@@ -333,7 +333,7 @@ func writeBrokerListJSON(w io.Writer, brokers []*localpb.BrokerInfo) error {
 // It returns ErrLinkNotEstablished after writing the result when the reply says
 // the link failed or is not up yet.
 func RunPeerConnect(ctx context.Context, sel Selector, address, key string, w io.Writer, asJSON bool) error {
-	client, level, closeConn, err := dial(ctx, sel)
+	client, level, socketPath, closeConn, err := dialPath(ctx, sel)
 	if err != nil {
 		return err
 	}
@@ -354,7 +354,7 @@ func RunPeerConnect(ctx context.Context, sel Selector, address, key string, w io
 		if err := WriteJSON(w, doc); err != nil {
 			return err
 		}
-	} else if err := WritePairingResult(w, level, resp); err != nil {
+	} else if err := writePairingResult(w, brokerLabel{level: level, socketPath: socketPath}, resp); err != nil {
 		return err
 	}
 	switch resp.GetLinkOutcome() {
@@ -400,7 +400,7 @@ func linkPathJSON(v localpb.LinkPath) string {
 // RunPeerDisconnect connects to the selected Broker, removes one paired Broker
 // and writes the line naming it.
 func RunPeerDisconnect(ctx context.Context, sel Selector, broker string, w io.Writer) error {
-	client, level, closeConn, err := dial(ctx, sel)
+	client, level, socketPath, closeConn, err := dialPath(ctx, sel)
 	if err != nil {
 		return err
 	}
@@ -412,7 +412,8 @@ func RunPeerDisconnect(ctx context.Context, sel Selector, broker string, w io.Wr
 	if _, err := client.Disconnect(callCtx, &localpb.DisconnectRequest{Broker: broker}); err != nil {
 		return errors.New(disconnectErrorText(err))
 	}
-	_, err = fmt.Fprintf(w, "Unpaired the %s from %s.\n", levelBroker(level), broker)
+	_, err = fmt.Fprintf(w, "Unpaired the %s from %s.\n",
+		brokerLabel{level: level, socketPath: socketPath}.phrase(), broker)
 	return err
 }
 
@@ -474,7 +475,7 @@ func RunPeerAdd(ctx context.Context, sel Selector, card, role string, w io.Write
 	if err != nil {
 		return err
 	}
-	client, level, closeConn, err := dial(ctx, sel)
+	client, level, socketPath, closeConn, err := dialPath(ctx, sel)
 	if err != nil {
 		return err
 	}
@@ -493,7 +494,7 @@ func RunPeerAdd(ctx context.Context, sel Selector, card, role string, w io.Write
 	if asJSON {
 		return writePeerAddJSON(w, resp, role)
 	}
-	return WritePeerAdd(w, level, resp, role)
+	return writePeerAdd(w, brokerLabel{level: level, socketPath: socketPath}, resp, role)
 }
 
 // PeerNames returns the completion candidates of a broker argument: an alias
@@ -539,20 +540,27 @@ func listBrokers(ctx context.Context, client localpb.LocalClient) (*localpb.List
 }
 
 func dial(ctx context.Context, sel Selector) (localpb.LocalClient, localpb.ServiceLevel, func(), error) {
+	client, level, _, closeConn, err := dialPath(ctx, sel)
+	return client, level, closeConn, err
+}
+
+// dialPath is dial with the socket path the selector returned, which names the
+// persistence directory of an embedded Broker in a command's output.
+func dialPath(ctx context.Context, sel Selector) (localpb.LocalClient, localpb.ServiceLevel, string, func(), error) {
 	path, open, err := sel(ctx)
 	if err != nil {
 		// A NoPermissionError already names the socket and the permission in
 		// a complete sentence, so it is returned as it is rather than wrapped.
 		var denied *localclient.NoPermissionError
 		if errors.As(err, &denied) {
-			return nil, 0, nil, denied
+			return nil, 0, "", nil, denied
 		}
-		return nil, 0, nil, fmt.Errorf("cannot reach the Broker: %w", err)
+		return nil, 0, "", nil, fmt.Errorf("cannot reach the Broker: %w", err)
 	}
 
 	conn, client, err := open()
 	if err != nil {
-		return nil, 0, nil, describedError(err)
+		return nil, 0, "", nil, describedError(err)
 	}
 	closeConn := func() { _ = conn.Close() }
 
@@ -563,16 +571,16 @@ func dial(ctx context.Context, sel Selector) (localpb.LocalClient, localpb.Servi
 	if err != nil {
 		closeConn()
 		if st, ok := status.FromError(err); ok && st.Code() == codes.Unavailable {
-			return nil, 0, nil, fmt.Errorf("cannot reach the Broker at %s: %s", path, sanitizeText(st.Message()))
+			return nil, 0, "", nil, fmt.Errorf("cannot reach the Broker at %s: %s", path, sanitizeText(st.Message()))
 		}
-		return nil, 0, nil, describedError(err)
+		return nil, 0, "", nil, describedError(err)
 	}
 	if !res.Compatible {
 		closeConn()
 		if res.Refusal != "" {
-			return nil, 0, nil, errors.New(versionMismatchText(res.Refusal))
+			return nil, 0, "", nil, errors.New(versionMismatchText(res.Refusal))
 		}
-		return nil, 0, nil, &VersionMismatchError{Broker: res.BrokerVersion, Client: localpb.ProtocolVersion}
+		return nil, 0, "", nil, &VersionMismatchError{Broker: res.BrokerVersion, Client: localpb.ProtocolVersion}
 	}
-	return client, res.Level, closeConn, nil
+	return client, res.Level, path, closeConn, nil
 }

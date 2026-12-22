@@ -376,7 +376,8 @@ func WriteConfigEntries(w io.Writer, entries []*localpb.ConfigEntry, doc KeyDoc)
 }
 
 // levelName is the word every output line uses for a level; it is empty when
-// Hello named none or a value this binary does not know.
+// Hello named none, a value this binary does not know, or the embedded level,
+// whose text is brokerLabel's phrase and whose JSON level is left out.
 func levelName(level localpb.ServiceLevel) string {
 	switch level {
 	case localpb.ServiceLevel_SERVICE_LEVEL_USER:
@@ -388,18 +389,31 @@ func levelName(level localpb.ServiceLevel) string {
 	}
 }
 
-func levelBroker(level localpb.ServiceLevel) string {
-	if name := levelName(level); name != "" {
+// brokerLabel is the Broker a command acted on: Hello's level and the socket
+// path that reached it.
+type brokerLabel struct {
+	level      localpb.ServiceLevel
+	socketPath string
+}
+
+// phrase names the Broker a command acted on: "<level>-level Broker" for the
+// user and system levels, "Broker" when Hello named no level, and "Broker of
+// persistence directory <socket path>" for the embedded level.
+func (b brokerLabel) phrase() string {
+	if b.level == localpb.ServiceLevel_SERVICE_LEVEL_EMBEDDED && b.socketPath != "" {
+		return "Broker of persistence directory " + sanitizeText(b.socketPath)
+	}
+	if name := levelName(b.level); name != "" {
 		return name + "-level Broker"
 	}
 	return "Broker"
 }
 
-// WriteConfigChange writes the line shown after one configuration change:
+// writeConfigChange writes the line shown after one configuration change:
 // "Changed <key> on the <level>-level Broker: <old> -> <new>".
-func WriteConfigChange(w io.Writer, level localpb.ServiceLevel, key string, oldValue, newValue *localpb.ConfigValue) error {
+func writeConfigChange(w io.Writer, label brokerLabel, key string, oldValue, newValue *localpb.ConfigValue) error {
 	_, err := fmt.Fprintf(w, "Changed %s on the %s: %s -> %s\n",
-		key, levelBroker(level), configValueText(oldValue), configValueText(newValue))
+		key, label.phrase(), configValueText(oldValue), configValueText(newValue))
 	return err
 }
 
@@ -422,15 +436,15 @@ func configValueText(v *localpb.ConfigValue) string {
 	return cell(FormatConfigValue(v))
 }
 
-// WritePairingKey writes a new one-time pairing key: the Broker's level, the key,
+// writePairingKey writes a new one-time pairing key: the Broker's level, the key,
 // its expiry as RFC 3339 in UTC, the addresses the other Broker can dial (each
 // indented by two spaces), and then the paste-ready connect prompt shared with
 // the MCP tool. A Broker with no address shows no prompt.
-func WritePairingKey(w io.Writer, level localpb.ServiceLevel, resp *localpb.CreatePairingKeyResponse) error {
+func writePairingKey(w io.Writer, label brokerLabel, resp *localpb.CreatePairingKeyResponse) error {
 	if resp == nil {
 		resp = &localpb.CreatePairingKeyResponse{}
 	}
-	if _, err := fmt.Fprintf(w, "One-time pairing key of the %s:\n", levelBroker(level)); err != nil {
+	if _, err := fmt.Fprintf(w, "One-time pairing key of the %s:\n", label.phrase()); err != nil {
 		return err
 	}
 	if _, err := fmt.Fprintf(w, "Key: %s\n", cell(resp.GetKey())); err != nil {
@@ -531,12 +545,12 @@ const (
 	peerAddNoUsableNoneLine = "No address in the card is usable from this side: the card holds none; the link cannot be dialed until a card of that Broker with an address is added."
 )
 
-// WritePeerAdd writes the lines shown after `peers broker add`: the first line
+// writePeerAdd writes the lines shown after `peers broker add`: the first line
 // names the peer, this side's role and whether an earlier entry was replaced;
 // the second names the role the other side takes; and for a dialer whose reply
 // reports no usable address, a line stating so and naming the relays of the
 // card's relay addresses without a relay entry, or the card holding none.
-func WritePeerAdd(w io.Writer, level localpb.ServiceLevel, resp *localpb.AddPeerResponse, role string) error {
+func writePeerAdd(w io.Writer, label brokerLabel, resp *localpb.AddPeerResponse, role string) error {
 	if resp == nil {
 		resp = &localpb.AddPeerResponse{}
 	}
@@ -545,12 +559,12 @@ func WritePeerAdd(w io.Writer, level localpb.ServiceLevel, resp *localpb.AddPeer
 	roleText := sanitizeText(role)
 	if resp.GetReplaced() {
 		if _, err := fmt.Fprintf(w, "Replaced the peer %s (%s) as a peer of the %s; this side is the %s.\n",
-			alias, fingerprint, levelBroker(level), roleText); err != nil {
+			alias, fingerprint, label.phrase(), roleText); err != nil {
 			return err
 		}
 	} else {
 		if _, err := fmt.Fprintf(w, "Added %s (%s) as a peer of the %s; this side is the %s.\n",
-			alias, fingerprint, levelBroker(level), roleText); err != nil {
+			alias, fingerprint, label.phrase(), roleText); err != nil {
 			return err
 		}
 	}
@@ -577,15 +591,15 @@ func WritePeerAdd(w io.Writer, level localpb.ServiceLevel, resp *localpb.AddPeer
 	return err
 }
 
-// WritePairingResult writes the lines shown after a successful pairing:
+// writePairingResult writes the lines shown after a successful pairing:
 // "Paired the <level>-level Broker with <alias> (<fingerprint>)." and, when the
 // reply reports a link outcome, one line stating it.
-func WritePairingResult(w io.Writer, level localpb.ServiceLevel, resp *localpb.ConnectResponse) error {
+func writePairingResult(w io.Writer, label brokerLabel, resp *localpb.ConnectResponse) error {
 	if resp == nil {
 		resp = &localpb.ConnectResponse{}
 	}
 	if _, err := fmt.Fprintf(w, "Paired the %s with %s (%s).\n",
-		levelBroker(level), cell(resp.GetAlias()), cell(fingerprintHex(resp.GetFingerprint()))); err != nil {
+		label.phrase(), cell(resp.GetAlias()), cell(fingerprintHex(resp.GetFingerprint()))); err != nil {
 		return err
 	}
 
