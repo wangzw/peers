@@ -34,7 +34,7 @@ Broker 写三类文件，文件的种类决定它何时改变。配置是配置�
 | `~/.peers/state/name-owners.json` | 名字归属表：每个名字的归属账户，以及名字最后一次被持有的时间，权限 `0600`。 |
 | `~/.peers/state/name-owners.json.corrupt-<time>` | 读不出来的名字归属表，Broker 下次写入时将它挪到一边；只保留最新的三份。 |
 | `~/.peers/state/audit.log` | 审计日志，权限 `0600`。 |
-| `~/.peers/state/audit.log.1` … `~/.peers/state/audit.log.<log.audit_keep>` | 轮转出的审计日志代，权限 `0600`；写入一条记录会使文件超过 [`log.audit_max_mib`]({{< relref "docs/reference/configuration" >}}#配置键) MiB 时先轮转，保留最新的 [`log.audit_keep`]({{< relref "docs/reference/configuration" >}}#配置键) 代。 |
+| `~/.peers/state/audit.log.1` 至 `~/.peers/state/audit.log.<log.audit_keep>` | 轮转出的审计日志代，权限 `0600`；写入一条记录会使文件超过 [`log.audit_max_mib`]({{< relref "docs/reference/configuration" >}}#配置键) MiB 时先轮转，保留最新的 [`log.audit_keep`]({{< relref "docs/reference/configuration" >}}#配置键) 代。 |
 | `/tmp/peers-<uid>/broker.sock` | 本机 socket，权限 `0600`。 |
 | `/tmp/peers-<uid>/handoff.sock` | 直接传输的交接监听 socket，权限和属组与本机 socket 相同。 |
 | `/tmp/peers-<uid>/broker.lock` | 账户锁，保证每个账户至多一个 Broker。 |
@@ -91,10 +91,10 @@ Broker 每分钟把账户锁、运行时目录与本机 socket 的时间戳设�
 | `P/state/name-owners.json` | 名字归属表：每个名字归哪个账户所有，以及每个名字上次被持有的时间。 |
 | `P/state/name-owners.json.corrupt-<time>` | 读不出来的名字归属表，Broker 下次写入时将它挪到一边；只保留最新的三份。 |
 | `P/state/audit.log` | 审计日志。 |
-| `P/state/audit.log.1` … `P/state/audit.log.<log.audit_keep>` | 轮转出的审计日志代，同样按 [`log.audit_max_mib`]({{< relref "docs/reference/configuration" >}}#配置键) 与 [`log.audit_keep`]({{< relref "docs/reference/configuration" >}}#配置键) 的规则。 |
+| `P/state/audit.log.1` 至 `P/state/audit.log.<log.audit_keep>` | 轮转出的审计日志代，同样按 [`log.audit_max_mib`]({{< relref "docs/reference/configuration" >}}#配置键) 与 [`log.audit_keep`]({{< relref "docs/reference/configuration" >}}#配置键) 的规则。 |
 | `P/state/lock` | 持有者记录：一行 `mcp <pid>` 或 `dir <pid>`，权限 `0600`，每次持有者启动时写入，从不删除。它只记录持有者；锁本身是加在 `P` 上的 `flock`。 |
 
-持久化目录可以放进 git 仓库。除 `state/` 之外全部提交：`state/` 保存运行时文件，不提交，应当加进仓库自己的忽略规则。检出后的目录权限是 `0755`，文件权限是 `0644`；Broker 启动时逐个修复并在每个路径写一条警告，git 看不到变化，因为它只记录文件是否可执行。除非会话的 Agent 修改配置、配对或解除配对，会话不改动已提交的文件；运行中建立的配对只有在作业提交 `peers.json` 之后才会留给之后的运行。[为 CI 准备持久化目录]({{< relref "embedded-broker.md" >}}#为-ci-准备持久化目录)一步步说明怎样设置。
+持久化目录可以放进 git 仓库。除 `state/` 之外全部提交：`state/` 保存运行时文件，不提交，应当加进仓库自己的忽略规则。检出后的目录权限是 `0755`，文件权限是 `0644`；Broker 启动时逐个修复并在每个路径写一条警告，git 看不到变化，因为它只记录文件是否可执行。除非会话的 Agent 修改配置、配对或解除配对，会话用 `PEERS_PAIR_ADDRESS` 与 `PEERS_PAIR_KEY` 配对，或者它的 `--relay` 选项与 `relays.yaml` 里存的条目不同并替换了它们，会话不改动已提交的文件；运行中建立的配对只有在作业提交 `peers.json` 之后才会留给之后的运行。[为 CI 准备持久化目录]({{< relref "embedded-broker.md" >}}#为-ci-准备持久化目录)一步步说明怎样设置。
 
 ## 聊天会话
 

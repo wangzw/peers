@@ -95,7 +95,7 @@ agent 程序依据会话的 MCP 服务配置启动 `peers mcp`。`--embedded-bro
 
 不带 `--persist-dir` 时，嵌入式 Broker 不写任何文件。它的身份密钥、对端、目录记录、名字归属和配置只存在于 MCP 服务进程的内存里，每次启动都是新的身份。
 
-给出持久化目录 P 时，P 不存在就按 0700 权限创建；Broker 把配置和数据放在 P 里，把运行时记录放在 `P/state` 里。P 里保存身份密钥与证书、`peers.json` 里的对端关系、`config.yaml` 里的配置和 `relays.yaml` 里的中继条目，每个文件权限 0600。这些文件只有运行会话的账户能读能写。之后用 P 启动的会话拥有相同的指纹和对端，它与某个对端的链路无需新密钥即可恢复。运行这个内嵌 Broker 的会话从不发送 P 下的文件，无论 `files.never_send` 怎么写，因为这个目录存着本 Broker 的密钥和对端表。
+给出持久化目录 P 时，P 不存在就按 0700 权限创建；Broker 把配置和数据放在 P 里，把运行时记录放在 `P/state` 里。P 里保存身份密钥与证书、`peers.json` 里的对端关系、`config.yaml` 里的配置和 `relays.yaml` 里的中继条目，每个文件权限 0600。这些文件只有运行会话的账户能读能写。之后用 P 启动的会话拥有相同的指纹和对端，它与某个对端的链路无需新密钥即可恢复。运行这个嵌入式 Broker 的会话从不发送 P 下的文件，无论 `files.never_send` 怎么写，因为这个目录存着本 Broker 的密钥和对端表。
 
 `P/state` 是状态目录（state directory），保存 Broker 运行期间记录的内容：从对端学到的别名与地址写在 `peers-observed.json`，名录记录写在 `directory.json`，还有 `name-owners.json`、`audit.log` 和记录持有者的 `lock`。`P/state` 缺失或为空不会丢失身份、配置、中继条目或对端：Broker 保留自己的指纹、别名、配置、中继地址、对端和角色，在对端再次告知之前失去从对端学到的别名与地址、名录记录、名字归属表和审计记录。
 
@@ -123,6 +123,8 @@ git -C /abs/repo add ci/peers && git -C /abs/repo commit -m "Add the CI session'
 ```
 
 这里 B 是一直运行的 Broker，R 是它的中继。`peers-broker init` 在目录缺失时以权限 `0700` 创建它，生成身份密钥与证书，把 `broker.alias` 写进 `config.yaml`，并创建 `state/`。`peers relay add` 把 R 的条目存成 `api_key_env` 写明 `PEERS_RELAY_API_KEY_R` 的形式，不存密钥。两条 `peers broker add` 通过名片交换（card exchange）让目录与 B 互为对端。提交之前，把 `state/` 加进仓库自己的忽略规则，例如在目录里的 `.gitignore` 写 `/state/`；`peers` 不写 `.gitignore`，`state/` 不能进入提交。
+
+对目录的名片，B 上的 `peers broker add` 会打印第三行：`No address in the card is usable from this side: the card holds none; this side cannot dial ci-runner until it learns an address of ci-runner, from a card of it added here or when ci-runner dials this side.` 这是预期结果：目录的名片不含任何地址，因为它的中继条目设为不注册，而嵌入式 Broker 不在任何地方监听；目录是拨号方，会主动拨号 B。
 
 作业用下面的 MCP 服务配置启动会话，其中 `--persist-dir` 指向检出里的这个目录，`PEERS_RELAY_API_KEY_R` 来自 CI 的秘密存储：
 

@@ -59,7 +59,7 @@ peers broker connect <address> --key <key>
 
 ## VPN 断开后消息会怎样？
 
-拨号方不需要密钥就会重连，最多持续 `link.redial_for`（默认 10 分钟）。在 `link.reconnect_grace`（默认 2 分钟）内，对端处于 `reconnecting`：它的 Agent 仍然列出、仍然可寻址，发给其中某个 Agent 的消息在 `send.request_timeout`（默认 20 秒）内等待链路。每一轮里，拨号方先试服务器的直接地址，再试它的中继地址，所以链路通常会经中继恢复，消息继续收发。链路一直没恢复时，消息不会排队：超过这段时间，对端变成 `unreachable`，它的 Agent 不再列出，发给它的消息立即以 `Not sent` 失败。一次发送如果投递请求已经发出却没有得到明确答复，会报告 `Delivery unknown`，这时再发一次可能送到两份。`link.redial_for` 过去后，笔记本停止重拨，把服务器列为 `stopped`；服务器重新可达后，在笔记本上运行 `peers broker connect <alias>`，或重启笔记本上的 Broker。笔记本既不在服务器能连上的地址上监听、也不在中继上注册时，服务器回来后无法拨号笔记本；服务器可能离线较久时，给笔记本配置一个注册的中继条目，并给服务器配置同一个中继的条目和中继 API 密钥，这个条目不必注册。[链路]({{< relref "/docs/concepts/links" >}})介绍这些状态和发送结果。
+拨号方不需要密钥就会重连，最多持续 `link.redial_for`（默认 10 分钟）。在 `link.reconnect_grace`（默认 2 分钟）内，对端处于 `reconnecting`：它的 Agent 仍然列出、仍然可寻址，发给其中某个 Agent 的消息在 `send.request_timeout`（默认 20 秒）内等待链路。在 `link.reconnect_grace` 内，每一轮先试链路上次使用的地址，链路本来走中继时就是中继地址；之后先试服务器的直接地址，再试它的中继地址，所以链路通常会经中继恢复，消息继续收发。链路一直没恢复时，消息不会排队：超过这段时间，对端变成 `unreachable`，它的 Agent 不再列出，发给它的消息立即以 `Not sent` 失败。一次发送如果投递请求已经发出却没有得到明确答复，会报告 `Delivery unknown`，这时再发一次可能送到两份。`link.redial_for` 过去后，笔记本停止重拨，把服务器列为 `stopped`；服务器重新可达后，在笔记本上运行 `peers broker connect <alias>`，或重启笔记本上的 Broker。笔记本既不在服务器能连上的地址上监听、也不在中继上注册时，服务器回来后无法拨号笔记本；服务器可能离线较久时，给笔记本配置一个注册的中继条目，并给服务器配置同一个中继的条目和中继 API 密钥，这个条目不必注册。[链路]({{< relref "/docs/concepts/links" >}})介绍这些状态和发送结果。
 
 ## 链路什么时候回到直接连接？
 

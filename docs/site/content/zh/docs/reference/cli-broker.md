@@ -84,7 +84,7 @@ peers-broker config list [flags]
 
 `pairing.static_key` 只打印 `set` 或 `unset`，不打印取值。时长按 Go 的形式打印，例如 `10m0s`；`get_config` 会把它缩成 `10m`。
 
-- `--dir <dir>` 作用于持久化目录 `<dir>`（绝对路径），而非运行中的 Broker：它在目录锁下经 `OpenDir` 列出该目录的配置，适用嵌入式 Broker 的固定键与中继键拒绝规则。目录必须已经初始化，不检查配置文件的权限。
+- `--dir <dir>` 作用于持久化目录 `<dir>`（绝对路径），而非运行中的 Broker：它在目录锁下列出该目录的配置，适用嵌入式 Broker 的固定键与中继键拒绝规则。目录必须已经初始化，不检查配置文件的权限。
 - `--json` 把结果打印成一个 JSON 文档，不再逐行打印：`{"format":1,"entries":[...]}`，`format` 在最前，`entries` 按 `key` 排序。每项有 `key`、`type`（`string`、`bool`、`int`、`duration`、`string_list` 或 `secret`），除密钥项外还有 `value`；密钥项只有 `set`（true 或 false）而没有 `value`，密钥的值永不打印。时长用 Go 的形式（`10m0s`），空字符串列表写成 `[]`。例如：
 
 ```json
@@ -114,7 +114,7 @@ peers-broker config get <key> [flags]
 
 `pairing.static_key` 只打印 `set` 或 `unset`，不打印取值。时长按 Go 的形式打印（`10m0s`），与 `peers-broker config list` 相同；`get_config` 会把它缩成 `10m`。未知的键会失败。shell 补全会给出配置键。
 
-- `--dir <dir>` 在目录锁下经 `OpenDir` 读取持久化目录 `<dir>`（绝对路径），而非运行中的 Broker，适用嵌入式 Broker 的固定键与中继键拒绝规则；不检查配置文件的权限。
+- `--dir <dir>` 在目录锁下读取持久化目录 `<dir>`（绝对路径），而非运行中的 Broker，适用嵌入式 Broker 的固定键与中继键拒绝规则；不检查配置文件的权限。
 - `--json` 打印与 `peers-broker config list` 相同的文档，只含一项。`format` 在最前，`entries` 里是该项的 `key` 与 `type`，以及 `value`，密钥项则是 `set`。例如：
 
 ```json
@@ -141,7 +141,7 @@ peers-broker config set <key> <value> [flags]
 修改一个配置项，并打印改动，写成 `Changed <key> on the <level>-level Broker: <old> -> <new>`。带 `--dir <dir>` 时，改动行用 `Broker of persistence directory <dir>` 代替 `<level>-level Broker`。
 
 - `key` 与 `value` 都必须给出。shell 补全会给出配置键。
-- `--dir <dir>` 修改持久化目录 `<dir>`（绝对路径）而非运行中的 Broker：它在目录锁下经 `OpenDir` 写入 `P/config.yaml`，适用嵌入式 Broker 的固定键与中继键拒绝规则，并把 `config_set` 审计记录以执行命令的账户追加到 `<dir>/state/audit.log`。不检查配置文件的权限。
+- `--dir <dir>` 修改持久化目录 `<dir>`（绝对路径）而非运行中的 Broker：它在目录锁下写入 `P/config.yaml`，适用嵌入式 Broker 的固定键与中继键拒绝规则，并把 `config_set` 审计记录以执行命令的账户追加到 `<dir>/state/audit.log`。不检查配置文件的权限。
 - `pairing.static_key` 不能在这里修改，只能在配置文件里设置。
 - relay 条目的任何键 `relays.<name>.<field>` 都不能在这里修改。命令会失败，并指出 `peers relay change`、`peers relay remove` 或 `peers relay add` 与 `relays.yaml`；relay 条目只能用 `peers relay` 或在 `relays.yaml` 里修改。
 

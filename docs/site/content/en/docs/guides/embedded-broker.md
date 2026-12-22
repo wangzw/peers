@@ -124,6 +124,8 @@ git -C /abs/repo add ci/peers && git -C /abs/repo commit -m "Add the CI session'
 
 Here B is the Broker that keeps running and R is its relay. `peers-broker init` creates the directory with mode `0700` when it is missing, generates its identity key and certificate, writes `broker.alias` to `config.yaml` and creates `state/`. `peers relay add` stores the entry for R with `api_key_env` naming `PEERS_RELAY_API_KEY_R` and no key. The `peers broker add` commands make the directory and B peers. Before the commit, add `state/` to the repository's own ignore rules, for example `/state/` in a `.gitignore` in the directory; `peers` writes no `.gitignore`, and `state/` must stay out of the commit.
 
+For the directory's card, B's `peers broker add` prints a third line: `No address in the card is usable from this side: the card holds none; this side cannot dial ci-runner until it learns an address of ci-runner, from a card of it added here or when ci-runner dials this side.` This is expected: the directory's card carries no address, because its relay entry is set not to register and an embedded Broker listens nowhere; the directory is the dialer and dials B.
+
 The job starts the session with this MCP server configuration, where `--persist-dir` names the directory in the checkout and `PEERS_RELAY_API_KEY_R` comes from the CI secret store:
 
 ```json

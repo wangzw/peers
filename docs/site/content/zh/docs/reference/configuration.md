@@ -6,7 +6,7 @@ description: "peers 的 Broker 读取它所在部署级别的配置文件，这�
 
 Broker 读取它所在部署级别的配置文件：用户级 Broker 读 `~/.peers/config.yaml`，系统级 Broker 读 `/etc/peers/config.yaml`。没有文件时 Broker 照常运行，每个键都可选，未出现的键取默认值。`peers-broker install` 如何生成这个文件，见下文[生成的配置文件](#生成的配置文件)一节。Broker 会监视该文件，所以无论是手工修改、经 `set_config` 修改，还是经 `peers-broker config set` 修改，合法的改动都会在运行期间生效。两个保活键和 `broker.session_scan_interval` 是例外：保活键在建立监听或链路时读取，改动只对之后建立的监听或链路生效；`broker.session_scan_interval` 在登记完成时读取，改动只对之后完成的登记生效。
 
-用户级 Broker 的配置目录 `~/.peers` 和状态目录 `~/.peers/state` 使用 0700 权限，它保存在这两个目录里的文件使用 0600 权限，组和其他账户都不能访问。目录不存在时 Broker 按此权限创建，`peers-broker install` 在该目录里写入权限为 0600 的配置文件。启动时，`~/.peers`、`~/.peers/state` 以及 Broker 保存在其中的文件属于运行账户却给组或其他账户任何权限时，Broker 会把它们收紧到 `0700` 和 `0600`，并为每个改动的路径写一条警告，不再因此拒绝启动。符号链接、类型不对或属于其他账户的目录和文件仍会被拒绝，Broker 不会用它们启动。系统级 Broker 的文件与目录见[文件与路径]({{< relref "/docs/reference/files" >}})。
+用户级 Broker 的配置目录 `~/.peers` 和状态目录 `~/.peers/state` 使用 0700 权限，它保存在这两个目录里的文件使用 0600 权限，组和其他账户都不能访问。目录不存在时 Broker 按此权限创建，`peers-broker install` 在该目录里写入权限为 0600 的配置文件。启动时，`~/.peers`、`~/.peers/state` 和 Broker 保存在其中的文件属于运行账户却给组或其他账户任何权限时，Broker 会把它们收紧到 `0700` 和 `0600`，并为每个改动的路径写一条警告，不再因此拒绝启动。符号链接、类型不对或属于其他账户的目录和文件仍会被拒绝，Broker 不会用它们启动。系统级 Broker 的文件与目录见[文件与路径]({{< relref "/docs/reference/files" >}})。
 
 ## 生成的配置文件
 
@@ -110,7 +110,7 @@ Broker 监视 `relays.yaml` 的方式与监视配置文件相同。手工修改�
 | `link.reconnect_min` | 时长 | `1s` | 重建链路的初始退避间隔。 | 可以 |
 | `link.reconnect_max` | 时长 | `1m` | 重建链路的最大退避间隔。 | 可以 |
 | `link.reconnect_grace` | 时长 | `2m` | 链路断开后对端保持重连中的时长：这段时间里，它的 Agent 仍会列出、仍可寻址，发给它的消息在 `send.request_timeout` 内等待链路恢复，拨号方每隔 `link.reconnect_min` 重拨一次。这段时间内，拨号方先试链路上次使用的地址。超过这段时间后，两次尝试之间的等待逐渐变长，最长到 `link.reconnect_max`。超过这段时间后，发给该对端的消息立即失败，直到链路重新建立。修改只对此后断开的链路生效。 | 可以 |
-| `link.redial_for` | 时长 | `10m` | 拨号方在没有链路时持续重拨对端的时长，从链路断开、Broker 启动、本方以拨号方身份添加对端名片、配对完成但链路没有建立、`peers broker connect <broker>` 或给出 `broker` 的 `connect_broker` 要求重拨，或者能经由它连上对端的中继重新可用的那一刻算起。超过这段时间，拨号方停止重拨：对端仍保持配对，链路状态列为 `stopped`；对端连入、运行 `peers broker connect <broker>`，或者这样的中继变为可用时，链路恢复。不得小于 `link.reconnect_grace`。修改只对此后开始的重拨生效。 | 可以 |
+| `link.redial_for` | 时长 | `10m` | 拨号方在没有链路时持续重拨对端的时长，从链路断开、Broker 启动、本方以拨号方身份添加对端名片、配对完成但链路没有建立、`peers broker connect <broker>` 或给出 `broker` 的 `connect_broker` 要求重拨，或者拨号方停止重拨之后，能经由它连上对端的中继重新可用的那一刻算起。超过这段时间，拨号方停止重拨：对端仍保持配对，链路状态列为 `stopped`；对端连入、运行 `peers broker connect <broker>`，或者这样的中继变为可用时，链路恢复。不得小于 `link.reconnect_grace`。修改只对此后开始的重拨生效。 | 可以 |
 | `link.keepalive_interval` | 时长 | `15s` | 保活探测的间隔。小于 10 秒的间隔会提高到 10 秒。 | 可以 |
 | `link.keepalive_timeout` | 时长 | `10s` | 保活探测的应答期限。 | 可以 |
 | `link.direct_probe_interval` | 时长 | `5m` | 打开中继链路当前连接的一方尝试对端直连地址的间隔。`0` 关闭直连探测；负值不合法。 | 可以 |

@@ -84,7 +84,7 @@ Prints every configuration item of a running Broker, sorted by `key`. Each item 
 
 `pairing.static_key` is printed as `set` or `unset`, never by value. A duration is printed in Go's form, for example `10m0s`; `get_config` trims it to `10m`.
 
-- `--dir <dir>` acts on the persistence directory `<dir>`, an absolute path, instead of a running Broker: it lists that directory's configuration through `OpenDir` under the directory's lock, with the embedded Broker's fixed keys and relay key refusals. The directory must be initialised, and no configuration-file permission is checked.
+- `--dir <dir>` acts on the persistence directory `<dir>`, an absolute path, instead of a running Broker: it lists that directory's configuration under the directory's lock, with the embedded Broker's fixed keys and relay key refusals. The directory must be initialised, and no configuration-file permission is checked.
 - `--json` prints the result as one JSON document instead of the lines: `{"format":1,"entries":[...]}`, `format` first and `entries` sorted by `key`. Each entry has a `key`, a `type` (`string`, `bool`, `int`, `duration`, `string_list` or `secret`) and, except for a secret, a `value`; a secret has `set` (true or false) and no `value`, and no secret value is ever printed. A duration is in Go's form (`10m0s`) and an empty string list is `[]`. For example:
 
 ```json
@@ -114,7 +114,7 @@ Prints the named configuration item as its `<key> = <value>` line and, when the 
 
 `pairing.static_key` is printed as `set` or `unset`, never by value. A duration is printed in Go's form (`10m0s`), as in `peers-broker config list`, unlike `get_config` (`10m`). An unknown key fails. The shell completion offers the configuration keys.
 
-- `--dir <dir>` reads the persistence directory `<dir>`, an absolute path, through `OpenDir` under its lock instead of a running Broker, with the embedded Broker's fixed keys and relay key refusals; no configuration-file permission is checked.
+- `--dir <dir>` reads the persistence directory `<dir>`, an absolute path, under its lock instead of a running Broker, with the embedded Broker's fixed keys and relay key refusals; no configuration-file permission is checked.
 - `--json` prints the same document as `peers-broker config list`, with one entry. It has `format` first and `entries` with the entry's `key` and `type`, and either `value`, or `set` for a secret. For example:
 
 ```json
@@ -141,7 +141,7 @@ peers-broker config set <key> <value> [flags]
 Changes one configuration item and prints the change as `Changed <key> on the <level>-level Broker: <old> -> <new>`. With `--dir <dir>` the change line names `Broker of persistence directory <dir>` in place of the `<level>-level Broker`.
 
 - `key` and `value` are both required. The shell completion offers the configuration keys.
-- `--dir <dir>` changes the persistence directory `<dir>`, an absolute path, instead of a running Broker: it writes `P/config.yaml` through `OpenDir` under the directory's lock, with the embedded Broker's fixed keys and relay key refusals, and appends the `config_set` audit record to `<dir>/state/audit.log` with the account running the command. No configuration-file permission is checked.
+- `--dir <dir>` changes the persistence directory `<dir>`, an absolute path, instead of a running Broker: it writes `P/config.yaml` under the directory's lock, with the embedded Broker's fixed keys and relay key refusals, and appends the `config_set` audit record to `<dir>/state/audit.log` with the account running the command. No configuration-file permission is checked.
 - `pairing.static_key` cannot be changed here; it is set in the configuration file only.
 - No key of a relay entry, `relays.<name>.<field>`, can be changed here. The command fails, naming `peers relay change`, `peers relay remove` or `peers relay add` and `relays.yaml`; relay entries change only with `peers relay` or in `relays.yaml`.
 

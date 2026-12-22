@@ -133,7 +133,7 @@ peers broker connect <broker> [flags]
 | `relay_address` | 字符串 | 经中继的链路 | 中继的 `host:port`，带端口 |
 | `status_detail` | 字符串 | 有时 | 链路未建立的原因 |
 
-给出对端名字时，`--json` 输出的成员与配对时相同，只是没有 `shown_host`，它只有配对才有：`level`、`alias`、`fingerprint`、`link_outcome`、`link_path`、`relay_address` 与 `status_detail`，出现与否按上表。直接恢复的链路给出 `{"format":1,"level":"user","alias":"hostb","fingerprint":"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd","link_outcome":"established","link_path":"direct"}`。
+给出对端名字时，`--json` 输出的成员与配对时相同，只是没有 `shown_host`，它只有配对才有：`level`、`alias`、`fingerprint`、`link_outcome`、`link_path`、`relay_address` 与 `status_detail`，出现与否按上表。直接恢复的链路给出 `{"format":1,"level":"user","alias":"hostb","fingerprint":"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd","link_outcome":"established","link_path":"direct"}`。
 
 `--key` 的取值不出现在标准输出与标准错误里。
 
@@ -153,7 +153,7 @@ peers broker card [--dir <dir>] [--json]
 
 作用于运行中的 Broker 时需要系统级或用户级 Broker 配置文件的读权限；带 `--dir` 时不检查配置文件的权限。
 
-- `--dir <dir>` 打印持久化目录 `<dir>`（绝对路径）的名片，而不是运行中 Broker 的名片。该目录的名片在每个设置为注册的中继条目处列出其 relay 地址，不联系任何中继。不检查配置文件权限；目录归运行命令的账户所有。
+- `--dir <dir>` 打印持久化目录 `<dir>`（绝对路径）的名片，而不是运行中 Broker 的名片。该目录的名片在每个设置为注册的中继条目处列出它的中继地址，不联系任何中继。不检查配置文件权限；目录归运行命令的账户所有。
 - `--json` 把名片作为一份 JSON 文档输出，而不是这一行（见下）。
 
 带 `--json` 时，命令输出 `format`、`card`、`fingerprint`、`alias` 与 `addresses`，其中 `addresses` 是名片上的对外地址列表，按名片中的顺序排列，每项给出 `kind` 与 `addr`，格式与 `peers broker list --json` 输出对外地址列表时相同。例如：
