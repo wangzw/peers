@@ -24,3 +24,8 @@ description: "peers 发送纯文本消息，并在两个 Agent 之间每个 offe
 - **在 Claude Code、Codex 或 opencode 升级后照常工作。** peers 依赖 Claude Code、Codex 和 opencode 的某些接口，这些程序没有承诺保持它们，其中包括 Claude Code 的 `sessionId`、`startedAt`、`jobId`、transcript 布局和 `continued-in` 行；其中任何一个升级都可能中断投递或会话延续，直到 peers 跟进。
 - **从 Codex 或 opencode Agent 取得状态。** Codex 或 opencode Agent 不上报状态，即使正在工作，也总被列为空闲。
 - **立刻结束 Codex 或 opencode Agent。** 退出 Codex 或关闭 opencode 终端不会立刻结束它的 Agent：它会一直保留登记，直到它的 MCP 服务退出。见[在 Codex 里使用 `peers`]({{< relref "guides/codex.md" >}})与[在 opencode 里使用 `peers`]({{< relref "guides/opencode.md" >}})。
+- **让持久化目录的首次运行从环境变量配对不止一次。** 无人值守配对（headless pairing）只尝试一次；对方拒绝的密钥或连不到的对端会被报告出来，这一次运行中不会重试。见[从环境变量在启动时配对]({{< relref "guides/embedded-broker.md" >}}#从环境变量在启动时配对)。
+- **判断对方是否添加了本方名片。** 名片交换（card exchange）中，添加名片是单向的；对方还没有添加本方名片的拨号方会被当作非对端拒绝，随即停止拨号，`peers broker list` 会显示对方还没有把本 Broker 当作对端。见[名片交换]({{< relref "guides/pair-hosts.md" >}}#名片交换)。
+- **把 CI 运行的审计记录留在仓库里。** 它们在 `state/` 里，不提交，应加入仓库自己的忽略规则，留在运行器上。
+- **让两个作业同时使用同一个持久化目录。** 不同主机上的两个会话共用一个身份，正如该指南关于锁的说明所说。见[磁盘上保留什么]({{< relref "guides/embedded-broker.md" >}}#磁盘上保留什么)。
+- **在更新到状态目录（state directory）之后保留名字归属和学到的对端地址。** 更新后的 Broker 不从较早版本写的文件里读取这两样：在系统级 Broker 上，名字会归最先登记它的账户的 Agent 所有，原先拥有它的账户的 Agent 随后要带消歧标识，直到名字释放；配对地址已经连不到对端的拨号方需要重新配对或添加对端的新名片。[从状态目录出现之前的版本更新]({{< relref "guides/update.md" >}}#从状态目录出现之前的版本更新)说明了怎样保留名字归属表。

@@ -1,10 +1,23 @@
 ---
 title: Files and paths
 weight: 7
-description: "A user or system Broker keeps its configuration, identity, peer table, directory, audit log, service definitions, completions and logs in fixed locations, an embedded Broker keeps the same files in its persistence directory or writes none, and the chat client keeps its sessions in the account's home directory. The relay service keeps its configuration, users and keys, data and status in fixed locations of its own."
+description: "A user or system Broker keeps its configuration, identity and peers in fixed locations and what it records while it runs in a state subdirectory; an embedded Broker keeps the same layout in its persistence directory or writes none, and the chat client keeps its sessions in the account's home directory. The relay service keeps its configuration, users and keys, data and status in fixed locations of its own."
 ---
 
-The Broker keeps its configuration, identity, peer table, directory and audit log in fixed locations. The command-line chat client keeps its chat sessions under the account's home directory. The Broker's locations are chosen by the form it takes: a user Broker serves one account, and a system Broker runs as root and serves every permitted account on the host; an embedded Broker runs inside one session's MCP server process and writes no file unless it is given a persistence directory.
+The Broker keeps its configuration, identity, peer relationships, relay entries and audit log in fixed locations, and what it records while it runs in the state subdirectory of its data directory. The command-line chat client keeps its chat sessions under the account's home directory. The Broker's locations are chosen by the form it takes: a user Broker serves one account, and a system Broker runs as root and serves every permitted account on the host; an embedded Broker runs inside one session's MCP server process and writes no file unless it is given a persistence directory.
+
+## Configuration, data and state
+
+A Broker writes three kinds of file, and the kind decides when a file changes. Configuration is the configuration file and the relay entries file. Data is the identity key and certificate and the peer relationships. State is everything the Broker records while it runs: what it observes about its peers, the directory, the name-owner table, the audit log and, for an embedded Broker, the record of the process holding its persistence directory. The state directory is always the `state` subdirectory of the data directory; no parameter or key names it.
+
+| Kind | Embedded with persistence directory P | User | System |
+|---|---|---|---|
+| Configuration | `P/config.yaml`, `P/relays.yaml` | `~/.peers/config.yaml`, `~/.peers/relays.yaml` | `/etc/peers/config.yaml`, `/etc/peers/relays.yaml` |
+| Data | `P/identity.key`, `P/identity.crt`, `P/peers.json` | `~/.peers/identity.key`, `~/.peers/identity.crt`, `~/.peers/peers.json` | `/var/lib/peers/identity.key`, `/var/lib/peers/identity.crt`, `/var/lib/peers/peers.json` |
+| State | `P/state/`: `peers-observed.json`, `directory.json`, `name-owners.json` and its set-asides | `~/.peers/state/`: the same files | `/var/lib/peers/state/`: the same files |
+| Audit log | `P/state/audit.log` and its rotated generations `audit.log.<n>` | `~/.peers/state/audit.log` and its generations | `/var/log/peers/audit.log` and its generations |
+
+Configuration and data change only when a persistence directory is initialised, a Broker pairs, adds a peer from its card or unpairs, when its configuration or relay entries change, or when a Broker that starts without an identity key and certificate generates them, or generates a certificate for a key it finds alone. Everything else the Broker writes on its own under its data directory goes to `state/`; a system Broker's audit log stays in `/var/log/peers`. A missing or empty state directory is created with mode `0700` at start: the Broker keeps its fingerprint, alias, configuration, relay addresses, peers and roles, and loses until it learns them again the aliases and addresses peers told it, the directory, the name-owner table and its audit records. A state directory that is a symbolic link, is not a directory, belongs to another account or cannot be created makes the data directory unavailable: a system or user Broker refuses to start or, with `--allow-degraded`, runs diagnostics only, and an embedded Broker's startup fails.
 
 ## User Broker
 
@@ -14,18 +27,20 @@ The Broker keeps its configuration, identity, peer table, directory and audit lo
 | `~/.peers/relays.yaml` | Relay entries, with the configuration file's owner, group and mode; a user Broker's configuration file is mode `0600`. Created by `peers relay add` or by hand; the installation does not create it. |
 | `~/.peers/identity.key` | The Broker's private key, mode `0600`. |
 | `~/.peers/identity.crt` | The self-signed certificate that matches the key, mode `0600`. |
-| `~/.peers/peers.json` | Paired peers, mode `0600`. |
-| `~/.peers/directory.json` | Broker cards and public-topic declarations this Broker knows. |
-| `~/.peers/name-owners.json` | The name-owner table: the account that owns each name and when each name was last held, mode `0600`. |
-| `~/.peers/name-owners.json.corrupt-<time>` | The unreadable name-owner table, set aside when the Broker next writes; the three newest set-asides are kept. |
-| `~/.peers/audit.log` | Audit log, mode `0600`. |
-| `~/.peers/audit.log.1` … `~/.peers/audit.log.<log.audit_keep>` | Rotated audit generations, mode `0600`; the audit log rotates before a record would push it past [`log.audit_max_mib`]({{< relref "docs/reference/configuration" >}}#keys) MiB, and the newest [`log.audit_keep`]({{< relref "docs/reference/configuration" >}}#keys) generations are kept. |
+| `~/.peers/peers.json` | Peer relationships: each peer's fingerprint, public key, this side's role, pairing time and the addresses known when it was paired or added from its card; written only by pairing, `peers broker add` and unpairing; mode `0600`. |
+| `~/.peers/state/` | The state directory, mode `0700`. A symbolic link, a file or another account's directory there stops the Broker, which names it and says to move it aside; with `--allow-degraded` the Broker runs diagnostics only. |
+| `~/.peers/state/peers-observed.json` | What the Broker observes about its peers: the alias each reports, the address list it tells and its card carries, and the address last connected; mode `0600`. |
+| `~/.peers/state/directory.json` | Broker cards and public-topic declarations this Broker knows. |
+| `~/.peers/state/name-owners.json` | The name-owner table: the account that owns each name and when each name was last held, mode `0600`. |
+| `~/.peers/state/name-owners.json.corrupt-<time>` | The unreadable name-owner table, set aside when the Broker next writes; the three newest set-asides are kept. |
+| `~/.peers/state/audit.log` | Audit log, mode `0600`. |
+| `~/.peers/state/audit.log.1` … `~/.peers/state/audit.log.<log.audit_keep>` | Rotated audit generations, mode `0600`; the audit log rotates before a record would push it past [`log.audit_max_mib`]({{< relref "docs/reference/configuration" >}}#keys) MiB, and the newest [`log.audit_keep`]({{< relref "docs/reference/configuration" >}}#keys) generations are kept. |
 | `/tmp/peers-<uid>/broker.sock` | Local socket, mode `0600`. |
 | `/tmp/peers-<uid>/handoff.sock` | Direct-transport handoff listener, same mode and group as the local socket. |
 | `/tmp/peers-<uid>/broker.lock` | Account lock that allows one Broker per account. |
 | `/tmp/peers-<uid>/update.lock` | The update lock, held while `peers update` updates this account's user level. |
 
-`<uid>` is the numeric account ID. The runtime directory is mode `0700`. The identity files are created at the Broker's first start; `peers.json` and `directory.json` appear when the Broker first has something to store. At each start, after taking the account lock, the Broker removes the temporary files an interrupted write left in the data directory and removes no other file. `peers.json` holds the paired peers; a local alias that a 0.6.x release stored for a peer stays in the file unchanged but is not used, so the peer is shown under the alias it reports. A Broker run as root is the system Broker, so it uses `/run/peers` on Linux or `/var/run/peers` on macOS. The install script generates the configuration file when it registers no service, and `peers-broker run` creates a missing `~/.peers` with mode `0700`; when the file does not exist, every key takes its default value.
+`<uid>` is the numeric account ID. The runtime directory is mode `0700`. The identity files are created at the Broker's first start; `peers.json` appears at the first pairing or `peers broker add`, and `peers-observed.json` and `directory.json` when the Broker first has something to record. At each start, after taking the account lock, the Broker removes the temporary files an interrupted write left in the data directory and in the state directory and removes no other file. `peers.json` holds the peer relationships; members an earlier release stored in it that the relationship does not hold, such as a stored alias, a local alias or the addresses a peer told after pairing, are not read and are left out when a management operation next writes the file, as [Update from a release before the state directory]({{< relref "../guides/update.md" >}}#update-from-a-release-before-the-state-directory) describes. State files an earlier release left directly in `~/.peers` are not read; each start writes one warning per file naming it and `~/.peers/state`, and you may move them into `state/` or remove them. A Broker run as root is the system Broker, so it uses `/run/peers` on Linux or `/var/run/peers` on macOS. The install script generates the configuration file when it registers no service, and `peers-broker run` creates a missing `~/.peers` with mode `0700`; when the file does not exist, every key takes its default value.
 
 The runtime directory is normally `/tmp/peers-<uid>`. When another account has taken that path (it is a symbolic link, it is not a directory or it is a directory owned by another account), the Broker uses a fallback directory: `/run/user/<uid>/peers/` on Linux, or `peers/` under the per-user temporary directory that `getconf DARWIN_USER_TEMP_DIR` reports on macOS. The local socket, the handoff socket and the lock files keep their names inside it. The Broker, sessions and the terminal commands look in both places. The fallback's parent directory must belong to the account, be a directory rather than a symbolic link and give no access to group or others; when neither location is usable, the Broker refuses to start and names the occupant. The runtime directory for root does not change.
 
@@ -39,10 +54,12 @@ Every minute, the Broker sets the account lock, the runtime directory and the lo
 | `/etc/peers/relays.yaml` | Relay entries, with the configuration file's owner, group and mode; the system-level default is root, the group `peers` and mode `0660`. Created by `peers relay add` or by hand; the installation does not create it. |
 | `/var/lib/peers/identity.key` | The Broker's private key, mode `0600`. |
 | `/var/lib/peers/identity.crt` | The matching self-signed certificate, mode `0600`. |
-| `/var/lib/peers/peers.json` | Paired peers, mode `0600`. |
-| `/var/lib/peers/directory.json` | Broker cards and public-topic declarations this Broker knows. |
-| `/var/lib/peers/name-owners.json` | The name-owner table: the account that owns each name and when each name was last held, mode `0600`. |
-| `/var/lib/peers/name-owners.json.corrupt-<time>` | The unreadable name-owner table, set aside when the Broker next writes; the three newest set-asides are kept. |
+| `/var/lib/peers/peers.json` | Peer relationships: each peer's fingerprint, public key, this side's role, pairing time and the addresses known when it was paired or added from its card; written only by pairing, `peers broker add` and unpairing; mode `0600`. |
+| `/var/lib/peers/state/` | The state directory, mode `0700`. A symbolic link, a file or another account's directory there stops the Broker, which names it and says to move it aside; with `--allow-degraded` the Broker runs diagnostics only. |
+| `/var/lib/peers/state/peers-observed.json` | What the Broker observes about its peers: the alias each reports, the address list it tells and its card carries, and the address last connected; mode `0600`. |
+| `/var/lib/peers/state/directory.json` | Broker cards and public-topic declarations this Broker knows. |
+| `/var/lib/peers/state/name-owners.json` | The name-owner table: the account that owns each name and when each name was last held, mode `0600`. |
+| `/var/lib/peers/state/name-owners.json.corrupt-<time>` | The unreadable name-owner table, set aside when the Broker next writes; the three newest set-asides are kept. |
 | `/var/lib/peers/admin-group` | The name of the admin group this installation created, if it created one, mode `0600`. |
 | `/var/log/peers/audit.log` | Audit log, mode `0600`. |
 | `/var/log/peers/audit.log.1` … `/var/log/peers/audit.log.<log.audit_keep>` | Rotated audit generations, mode `0600`, by the same [`log.audit_max_mib`]({{< relref "docs/reference/configuration" >}}#keys) and [`log.audit_keep`]({{< relref "docs/reference/configuration" >}}#keys) rule. |
@@ -53,27 +70,31 @@ Every minute, the Broker sets the account lock, the runtime directory and the lo
 | `/run/peers/broker.lock` or `/var/run/peers/broker.lock` | Account lock, in the same directory as the socket. |
 | `/run/peers/update.lock` or `/var/run/peers/update.lock` | The update lock, held while `peers update` updates the system level. |
 
-The runtime directory is mode `0755`. The socket's group and mode come from `broker.local_socket_group` and `broker.local_socket_mode`; the mode defaults to `0666`, which lets every local account connect, and the file permission on the configuration then decides what each account may do. At each start, after taking the account lock, the system Broker removes the temporary files an interrupted write left in the data directory and removes no other file.
+The runtime directory is mode `0755`. The socket's group and mode come from `broker.local_socket_group` and `broker.local_socket_mode`; the mode defaults to `0666`, which lets every local account connect, and the file permission on the configuration then decides what each account may do. At each start, after taking the account lock, the system Broker removes the temporary files an interrupted write left in the data directory and in the state directory and removes no other file. State files an earlier release left directly in `/var/lib/peers` are not read; each start writes one warning per file naming it and `/var/lib/peers/state`, and you may move them into `state/` or remove them.
 
 ## Embedded Broker
 
 An embedded Broker is the Broker a session runs inside its own MCP server process with `peers mcp --embedded-broker`; [Run an embedded Broker]({{< relref "embedded-broker.md" >}}) describes selecting it and [`peers mcp`]({{< relref "cli.md" >}}#peers-mcp) its options. Without `--persist-dir` it writes no file: its identity key, peer table, directory, name ownership and configuration stay in the memory of that process, and its audit records go to its run log on the process's standard error. It has no runtime directory, local socket or account lock.
 
-With persistence directory `P`, an absolute path, it keeps the files a user Broker keeps in `~/.peers`, each mode `0600`. The directory is created with mode `0700` when it is missing, and refused when it is a symbolic link, is not a directory, belongs to another account, grants any permission to group or others, is a system or user Broker's data directory, or is in use by another running embedded Broker. At start, once it holds `P/lock`, it removes the temporary files an interrupted write left there and removes no other file.
+With persistence directory `P`, an absolute path, it keeps the files a user Broker keeps in `~/.peers`, each mode `0600`, with configuration and data in `P` and the state directory in `P/state`. The directory is created with mode `0700` when it is missing. At start the Broker sets `P`, `P/state` and its files to `0700` and `0600` when they belong to the running account and give the group or others any permission, writing one warning per path; a symbolic link, a file or directory of the wrong type, or a path another account owns is refused, naming the path. The lock is held on `P` itself, so removing `state/` during a session lets no second session or `--dir` command in; the session's next write there, such as an audit record, creates `state/` again with mode `0700`. `P/state/lock` only names the holder, a session's MCP server process or a `--dir` command, and is written only when its holder starts. At start it also removes the temporary files an interrupted write left in `P` and `P/state` and removes no other file.
 
 | Path | Contents |
 |---|---|
 | `P/config.yaml` | Configuration, read once at start; a change another program makes during a run is not adopted. |
-| `P/relays.yaml` | Relay entries; `--relay` options replace them, and a change another program makes during a run is not adopted. |
+| `P/relays.yaml` | Relay entries, each naming the environment variable that holds its relay API key and never a key. `--relay` options replace them, written only when they differ from what the file holds; a change another program makes during a run is not adopted. |
 | `P/identity.key` | The Broker's private key. |
 | `P/identity.crt` | The self-signed certificate that matches the key. |
-| `P/peers.json` | Paired peers. An ephemeral peer is never written to it. |
-| `P/directory.json` | Broker cards and public-topic declarations this Broker knows. |
-| `P/name-owners.json` | The name-owner table: the account that owns each name and when each name was last held. |
-| `P/name-owners.json.corrupt-<time>` | The unreadable name-owner table, set aside when the Broker next writes; the three newest set-asides are kept. |
-| `P/audit.log` | Audit log. |
-| `P/audit.log.1` … `P/audit.log.<log.audit_keep>` | Rotated audit generations, by the same [`log.audit_max_mib`]({{< relref "docs/reference/configuration" >}}#keys) and [`log.audit_keep`]({{< relref "docs/reference/configuration" >}}#keys) rule. |
-| `P/lock` | The lock that lets one embedded Broker use the directory at a time. |
+| `P/peers.json` | Peer relationships: each peer's fingerprint, public key, this side's role, pairing time and the addresses known when it was paired or added from its card; written only by pairing, `peers broker add` and unpairing. An ephemeral peer is never written to it. |
+| `P/state/` | The state directory, mode `0700`. A symbolic link, a file or another account's directory there stops the Broker at start, which names it and says to move it aside or remove it. |
+| `P/state/peers-observed.json` | What the Broker observes about its peers: the alias each reports, the address list it tells and its card carries, and the address last connected. |
+| `P/state/directory.json` | Broker cards and public-topic declarations this Broker knows. |
+| `P/state/name-owners.json` | The name-owner table: the account that owns each name and when each name was last held. |
+| `P/state/name-owners.json.corrupt-<time>` | The unreadable name-owner table, set aside when the Broker next writes; the three newest set-asides are kept. |
+| `P/state/audit.log` | Audit log. |
+| `P/state/audit.log.1` … `P/state/audit.log.<log.audit_keep>` | Rotated audit generations, by the same [`log.audit_max_mib`]({{< relref "docs/reference/configuration" >}}#keys) and [`log.audit_keep`]({{< relref "docs/reference/configuration" >}}#keys) rule. |
+| `P/state/lock` | The holder record: one line `mcp <pid>` or `dir <pid>`, mode `0600`, written at the start of each holder and never removed. It only names the holder; the lock is a `flock` on `P` itself. |
+
+A persistence directory can be kept in a git repository. Commit everything but `state/`: `state/` holds run-time files, is not committed, and should be added to the repository's own ignore rules. A checkout gives directories mode `0755` and files `0644`; the Broker repairs them at start with a warning per path, and git shows no change because it records only whether a file is executable. No session changes a committed file unless the session's agent changes the configuration, pairs or unpairs, and a pairing made in a run is kept for later runs only if the job commits `peers.json`. [Prepare a persistence directory for CI]({{< relref "embedded-broker.md" >}}#prepare-a-persistence-directory-for-ci) walks through the setup.
 
 ## Chat sessions
 
@@ -266,7 +287,7 @@ The Broker writes its run log to standard error and the audit log to the audit f
 
 ## Permissions
 
-A user Broker runs as its account. The Broker creates the data directory with mode `0700` when it does not exist, creates its files with mode `0600` and binds the local socket with mode `0600`, so only that account can reach them.
+A user Broker runs as its account. The Broker creates the data directory and `state/` with mode `0700`, creates its files with mode `0600` and binds the local socket with mode `0600`, so only that account can reach them; at start it tightens them to those modes when they grant the group or others any permission, with a warning per path.
 
 A system Broker runs as root. The configuration file's permissions decide what other accounts may do with the management tools and the terminal commands: read access allows reading the configuration, the full status and the audit log; write access allows changing the configuration and managing pairings. The relay entries file `/etc/peers/relays.yaml` follows the same rules: read access allows listing the entries and write access allows adding, changing and removing them. The system installation already makes the default `peers` group own a new configuration file and gives the group write access; for an existing file, `chgrp` and `chmod` assign it to the group, as [Manage a Broker by file permission]({{< relref "management-permissions.md" >}}#the-admin-group) describes. When the file does not exist and the system Broker creates it through `set_config` or `peers-broker config set`, it writes the file as root with mode `0600` instead: the Broker does not know the admin group, and `0600` keeps `pairing.static_key` away from other accounts. A file created that way has no group write access until an administrator assigns it to the group with the commands in [the admin group]({{< relref "management-permissions.md" >}}#the-admin-group) section. Do not assign the file to the group when `broker.listen` uses a port below 1024; [Configuration keys]({{< relref "docs/reference/configuration" >}}#types-and-constraints) gives the rule and the fix. The Broker checks the caller's access to the actual file, so the tools and the terminal commands never let an account do more than editing the file directly would.
 

@@ -1,10 +1,23 @@
 ---
 title: 文件与路径
 weight: 7
-description: "用户级和系统级 Broker 把配置、身份、对端表、名录、审计日志、服务定义、补全脚本和日志放在固定位置，嵌入式 Broker 把这些文件放在持久化目录里或者一个都不写，聊天客户端把聊天会话放在账户的主目录下；中继服务则把配置、用户与密钥、数据和状态放在自己的固定位置。"
+description: "用户级和系统级 Broker 把配置、身份和对端放在固定位置，把运行时记录写在数据目录下的状态子目录里；嵌入式 Broker 在持久化目录里沿用同样的布局，或者一个文件都不写，聊天客户端把聊天会话放在账户的主目录下；中继服务则把配置、用户与密钥、数据和状态放在自己的固定位置。"
 ---
 
-Broker 把配置、身份、对端表、名录和审计日志放在固定位置；命令行聊天客户端把聊天会话放在账户的主目录下。Broker 的位置取决于它采取的形式：用户级 Broker 只服务一个账户；系统级 Broker 以 root 运行，服务本机上获准使用它的各个账户；嵌入式 Broker 运行在一个会话的 MCP 服务进程里，不给持久化目录就一个文件都不写。
+Broker 把配置、身份、对端关系、中继条目和审计日志放在固定位置，把运行时记录写在数据目录下的状态目录（state directory）里。命令行聊天客户端把聊天会话放在账户的主目录下。Broker 的位置取决于它采取的形式：用户级 Broker 只服务一个账户；系统级 Broker 以 root 运行，服务本机上获准使用它的各个账户；嵌入式 Broker 运行在一个会话的 MCP 服务进程里，不给持久化目录就一个文件都不写。
+
+## 配置、数据与状态
+
+Broker 写三类文件，文件的种类决定它何时改变。配置是配置文件和中继条目文件。数据是身份密钥与证书和对端关系。状态是 Broker 运行期间记录的一切：它观察到的对端情况、名录、名字归属表、审计日志，以及嵌入式 Broker 记录当前持有持久化目录的进程的文件。状态目录永远是数据目录下的 `state` 子目录；没有参数或配置键指定它。
+
+| 种类 | 带持久化目录 P 的嵌入式 Broker | 用户级 | 系统级 |
+|---|---|---|---|
+| 配置 | `P/config.yaml`、`P/relays.yaml` | `~/.peers/config.yaml`、`~/.peers/relays.yaml` | `/etc/peers/config.yaml`、`/etc/peers/relays.yaml` |
+| 数据 | `P/identity.key`、`P/identity.crt`、`P/peers.json` | `~/.peers/identity.key`、`~/.peers/identity.crt`、`~/.peers/peers.json` | `/var/lib/peers/identity.key`、`/var/lib/peers/identity.crt`、`/var/lib/peers/peers.json` |
+| 状态 | `P/state/`：`peers-observed.json`、`directory.json`、`name-owners.json` 及其另存文件 | `~/.peers/state/`：同样的文件 | `/var/lib/peers/state/`：同样的文件 |
+| 审计日志 | `P/state/audit.log` 及轮转出的 `audit.log.<n>` | `~/.peers/state/audit.log` 及各代 | `/var/log/peers/audit.log` 及各代 |
+
+配置和数据只在以下时候改变：初始化持久化目录，Broker 配对、从名片添加对端或解除配对，修改配置或中继条目，或者没有身份密钥与证书的 Broker 启动时生成它们，或为单独找到的密钥生成证书。Broker 在数据目录下自己写的其他文件都进 `state/`；系统级 Broker 的审计日志仍在 `/var/log/peers`。状态目录缺失或为空时，启动时以 `0700` 权限创建它：Broker 保留自己的指纹、别名、配置、中继地址、对端和角色，并且在对端再次告知之前失去从对端学到的别名与地址、名录、名字归属表和审计记录。状态目录是符号链接、不是目录、属于其他账户或无法创建时，数据目录视为不可用：系统级或用户级 Broker 拒绝启动，带 `--allow-degraded` 时只运行诊断；嵌入式 Broker 启动失败。
 
 ## 用户级 Broker
 
@@ -14,18 +27,20 @@ Broker 把配置、身份、对端表、名录和审计日志放在固定位置�
 | `~/.peers/relays.yaml` | 中继条目，属主、属组与权限随配置文件；用户级 Broker 的配置文件权限为 `0600`。由 `peers relay add` 或手工创建；安装过程不创建它。 |
 | `~/.peers/identity.key` | Broker 的私钥，权限 `0600`。 |
 | `~/.peers/identity.crt` | 与私钥配对的自签名证书，权限 `0600`。 |
-| `~/.peers/peers.json` | 已配对的对端，权限 `0600`。 |
-| `~/.peers/directory.json` | 本 Broker 已知的名片与公开 topic 声明。 |
-| `~/.peers/name-owners.json` | 名字归属表：每个名字的归属账户，以及名字最后一次被持有的时间，权限 `0600`。 |
-| `~/.peers/name-owners.json.corrupt-<time>` | 读不出来的名字归属表，Broker 下次写入时将它挪到一边；只保留最新的三份。 |
-| `~/.peers/audit.log` | 审计日志，权限 `0600`。 |
-| `~/.peers/audit.log.1` … `~/.peers/audit.log.<log.audit_keep>` | 轮转出的审计日志代，权限 `0600`；写入一条记录会使文件超过 [`log.audit_max_mib`]({{< relref "docs/reference/configuration" >}}#配置键) MiB 时先轮转，保留最新的 [`log.audit_keep`]({{< relref "docs/reference/configuration" >}}#配置键) 代。 |
+| `~/.peers/peers.json` | 对端关系：每个对端的指纹、公钥、本方的角色、配对时间，以及配对或从名片添加时已知的地址；只由配对、`peers broker add` 和解除配对写入；权限 `0600`。 |
+| `~/.peers/state/` | 状态目录，权限 `0700`。这里若是符号链接、普通文件或其他账户的目录，Broker 会停下并点名该路径、说明把它挪开；带 `--allow-degraded` 时只运行诊断。 |
+| `~/.peers/state/peers-observed.json` | Broker 观察到的对端情况：每个对端自报的别名、它告知的地址列表、名片携带的地址列表，以及最后连接的地址；权限 `0600`。 |
+| `~/.peers/state/directory.json` | 本 Broker 已知的名片与公开 topic 声明。 |
+| `~/.peers/state/name-owners.json` | 名字归属表：每个名字的归属账户，以及名字最后一次被持有的时间，权限 `0600`。 |
+| `~/.peers/state/name-owners.json.corrupt-<time>` | 读不出来的名字归属表，Broker 下次写入时将它挪到一边；只保留最新的三份。 |
+| `~/.peers/state/audit.log` | 审计日志，权限 `0600`。 |
+| `~/.peers/state/audit.log.1` … `~/.peers/state/audit.log.<log.audit_keep>` | 轮转出的审计日志代，权限 `0600`；写入一条记录会使文件超过 [`log.audit_max_mib`]({{< relref "docs/reference/configuration" >}}#配置键) MiB 时先轮转，保留最新的 [`log.audit_keep`]({{< relref "docs/reference/configuration" >}}#配置键) 代。 |
 | `/tmp/peers-<uid>/broker.sock` | 本机 socket，权限 `0600`。 |
 | `/tmp/peers-<uid>/handoff.sock` | 直接传输的交接监听 socket，权限和属组与本机 socket 相同。 |
 | `/tmp/peers-<uid>/broker.lock` | 账户锁，保证每个账户至多一个 Broker。 |
 | `/tmp/peers-<uid>/update.lock` | 更新锁，`peers update` 更新本账户的用户级时持有。 |
 
-`<uid>` 是账户的数字 ID。运行时目录权限为 `0700`。身份文件在 Broker 第一次启动时创建；`peers.json` 和 `directory.json` 在第一次有内容需要保存时出现。每次启动时，Broker 取得账户锁后会删除数据目录里中断的写入留下的临时文件，其他文件一概不动。`peers.json` 保存已配对的对端；0.6.x 版本为某个对端记下的本地别名原样留在文件里，但不参与任何用途，对端按它自报的别名显示。以 root 运行的 Broker 就是系统级 Broker，所以它用 Linux 上的 `/run/peers`、macOS 上的 `/var/run/peers`。安装脚本不注册服务时会生成配置文件，`peers-broker run` 会以权限 `0700` 创建缺失的 `~/.peers`；文件不存在时，全部键都取默认值。
+`<uid>` 是账户的数字 ID。运行时目录权限为 `0700`。身份文件在 Broker 第一次启动时创建；`peers.json` 在第一次配对或 `peers broker add` 时出现，`peers-observed.json` 和 `directory.json` 在第一次有内容需要保存时出现。每次启动时，Broker 取得账户锁后会删除数据目录和状态目录里中断的写入留下的临时文件，其他文件一概不动。`peers.json` 保存对端关系；较早版本存进去而关系并不持有的成员，例如存下的别名、本地别名或配对后对端告知的地址，不会被读取，并且会在下次管理操作写入文件时被略去，见[从状态目录出现之前的版本更新]({{< relref "../guides/update.md" >}}#从状态目录出现之前的版本更新)。较早版本直接留在 `~/.peers` 里的状态文件不会被读取；每次启动为每个文件写一条警告，点名该文件和 `~/.peers/state`，你可以把它们移进 `state/` 或删掉。以 root 运行的 Broker 就是系统级 Broker，所以它用 Linux 上的 `/run/peers`、macOS 上的 `/var/run/peers`。安装脚本不注册服务时会生成配置文件，`peers-broker run` 会以权限 `0700` 创建缺失的 `~/.peers`；文件不存在时，全部键都取默认值。
 
 运行时目录通常是 `/tmp/peers-<uid>`。这个路径被别的账户占用时（是符号链接、不是目录，或是别的账户拥有的目录），Broker 改用后备目录：Linux 上是 `/run/user/<uid>/peers/`，macOS 上是 `getconf DARWIN_USER_TEMP_DIR` 给出的每用户临时目录下的 `peers/`。本机 socket、交接 socket 与锁文件在其中沿用原来的文件名。Broker、会话与终端命令都会在这两处查找。后备目录的上级目录必须属于本账户，是目录而不是符号链接，并且组与其他人都没有任何权限；两处都不可用时，Broker 拒绝启动，错误写明占用者。root 的运行时目录不变。
 
@@ -39,10 +54,12 @@ Broker 每分钟把账户锁、运行时目录与本机 socket 的时间戳设�
 | `/etc/peers/relays.yaml` | 中继条目，属主、属组与权限随配置文件；系统级默认属主为 root、属组为 `peers`、权限 `0660`。由 `peers relay add` 或手工创建；安装过程不创建它。 |
 | `/var/lib/peers/identity.key` | Broker 的私钥，权限 `0600`。 |
 | `/var/lib/peers/identity.crt` | 与私钥配对的自签名证书，权限 `0600`。 |
-| `/var/lib/peers/peers.json` | 已配对的对端，权限 `0600`。 |
-| `/var/lib/peers/directory.json` | 本 Broker 已知的名片与公开 topic 声明。 |
-| `/var/lib/peers/name-owners.json` | 名字归属表：每个名字的归属账户，以及名字最后一次被持有的时间，权限 `0600`。 |
-| `/var/lib/peers/name-owners.json.corrupt-<time>` | 读不出来的名字归属表，Broker 下次写入时将它挪到一边；只保留最新的三份。 |
+| `/var/lib/peers/peers.json` | 对端关系：每个对端的指纹、公钥、本方的角色、配对时间，以及配对或从名片添加时已知的地址；只由配对、`peers broker add` 和解除配对写入；权限 `0600`。 |
+| `/var/lib/peers/state/` | 状态目录，权限 `0700`。这里若是符号链接、普通文件或其他账户的目录，Broker 会停下并点名该路径、说明把它挪开；带 `--allow-degraded` 时只运行诊断。 |
+| `/var/lib/peers/state/peers-observed.json` | Broker 观察到的对端情况：每个对端自报的别名、它告知的地址列表、名片携带的地址列表，以及最后连接的地址；权限 `0600`。 |
+| `/var/lib/peers/state/directory.json` | 本 Broker 已知的名片与公开 topic 声明。 |
+| `/var/lib/peers/state/name-owners.json` | 名字归属表：每个名字的归属账户，以及名字最后一次被持有的时间，权限 `0600`。 |
+| `/var/lib/peers/state/name-owners.json.corrupt-<time>` | 读不出来的名字归属表，Broker 下次写入时将它挪到一边；只保留最新的三份。 |
 | `/var/lib/peers/admin-group` | 本次安装创建的管理组名（创建过时才有），权限 `0600`。 |
 | `/var/log/peers/audit.log` | 审计日志，权限 `0600`。 |
 | `/var/log/peers/audit.log.1` … `/var/log/peers/audit.log.<log.audit_keep>` | 轮转出的审计日志代，权限 `0600`，同样按 [`log.audit_max_mib`]({{< relref "docs/reference/configuration" >}}#配置键) 与 [`log.audit_keep`]({{< relref "docs/reference/configuration" >}}#配置键) 的规则。 |
@@ -53,27 +70,31 @@ Broker 每分钟把账户锁、运行时目录与本机 socket 的时间戳设�
 | `/run/peers/broker.lock` 或 `/var/run/peers/broker.lock` | 账户锁，与 socket 在同一目录。 |
 | `/run/peers/update.lock` 或 `/var/run/peers/update.lock` | 更新锁，`peers update` 更新系统级时持有。 |
 
-运行时目录权限为 `0755`。socket 的属组与权限取自 `broker.local_socket_group` 和 `broker.local_socket_mode`；权限默认为 `0666`，本机任何账户都能连接，随后由配置文件的权限决定各账户能做什么。每次启动时，系统级 Broker 取得账户锁后会删除数据目录里中断的写入留下的临时文件，其他文件一概不动。
+运行时目录权限为 `0755`。socket 的属组与权限取自 `broker.local_socket_group` 和 `broker.local_socket_mode`；权限默认为 `0666`，本机任何账户都能连接，随后由配置文件的权限决定各账户能做什么。每次启动时，系统级 Broker 取得账户锁后会删除数据目录和状态目录里中断的写入留下的临时文件，其他文件一概不动。较早版本直接留在 `/var/lib/peers` 里的状态文件不会被读取；每次启动为每个文件写一条警告，点名该文件和 `/var/lib/peers/state`，你可以把它们移进 `state/` 或删掉。
 
 ## 嵌入式 Broker
 
 嵌入式 Broker 是会话用 `peers mcp --embedded-broker` 在自己的 MCP 服务进程里运行的那个 Broker；怎样选择它见[运行嵌入式 Broker]({{< relref "embedded-broker.md" >}})，选项见 [`peers mcp`]({{< relref "cli.md" >}}#peers-mcp)。不给 `--persist-dir` 时它不写任何文件：身份密钥、对端表、名录、名字归属与配置只留在该进程的内存里，审计记录写到该进程标准错误上的运行日志。它没有运行时目录、本机 socket 与账户锁。
 
-给出持久化目录 `P`（绝对路径）时，它把用户级 Broker 放在 `~/.peers` 里的那些文件放在 `P` 里，每个权限 `0600`。目录缺失时以权限 `0700` 创建；它是符号链接、不是目录、属于其他账户、给组或其他账户任何权限、是系统级或用户级 Broker 的数据目录，或者正被另一个运行中的嵌入式 Broker 使用，都会被拒绝。启动时它取得 `P/lock` 之后，会删除持久化目录里中断的写入留下的临时文件，其他文件一概不动。
+给出持久化目录 `P`（绝对路径）时，它把用户级 Broker 放在 `~/.peers` 里的那些文件放在 `P` 里，每个权限 `0600`，配置与数据在 `P`，状态目录在 `P/state`。目录缺失时以权限 `0700` 创建。启动时，`P`、`P/state` 及其中的文件属于运行账户而给组或其他账户任何权限时，Broker 把它们设为 `0700` 与 `0600`，每个路径写一条警告；符号链接、类型不对的文件或目录、属于其他账户的路径仍被拒绝，并点名该路径。锁加在 `P` 本身，所以会话期间删掉 `state/` 也不会放进第二个会话或 `--dir` 命令；会话下次写入那里时，例如写审计记录，会以权限 `0700` 再次创建 `state/`。`P/state/lock` 只记录持有者，即会话的 MCP 服务进程或一个 `--dir` 命令，并且只在持有者启动时写入。每次启动还会删除 `P` 和 `P/state` 里中断的写入留下的临时文件，其他文件一概不动。
 
 | 路径 | 内容 |
 |---|---|
 | `P/config.yaml` | 配置，启动时读取一次；运行期间别的程序改动它不会被采用。 |
-| `P/relays.yaml` | 中继条目；`--relay` 选项替换它们，运行期间别的程序改动它不会被采用。 |
+| `P/relays.yaml` | 中继条目，每个条目写明保存其中继 API 密钥的环境变量，绝不存密钥。`--relay` 选项替换它们，只在内容与文件现有内容不同时才写入；运行期间别的程序改动它不会被采用。 |
 | `P/identity.key` | Broker 的私钥。 |
 | `P/identity.crt` | 与私钥配对的自签名证书。 |
-| `P/peers.json` | 已配对的对端。临时对端永远不会写进去。 |
-| `P/directory.json` | 本 Broker 知道的名片与公开 topic 声明。 |
-| `P/name-owners.json` | 名字归属表：每个名字归哪个账户所有，以及每个名字上次被持有的时间。 |
-| `P/name-owners.json.corrupt-<time>` | 读不出来的名字归属表，Broker 下次写入时将它挪到一边；只保留最新的三份。 |
-| `P/audit.log` | 审计日志。 |
-| `P/audit.log.1` … `P/audit.log.<log.audit_keep>` | 轮转出的审计日志代，同样按 [`log.audit_max_mib`]({{< relref "docs/reference/configuration" >}}#配置键) 与 [`log.audit_keep`]({{< relref "docs/reference/configuration" >}}#配置键) 的规则。 |
-| `P/lock` | 让同一目录一次只被一个嵌入式 Broker 使用的锁。 |
+| `P/peers.json` | 对端关系：每个对端的指纹、公钥、本方的角色、配对时间，以及配对或从名片添加时已知的地址；只由配对、`peers broker add` 和解除配对写入。临时对端永远不会写进去。 |
+| `P/state/` | 状态目录，权限 `0700`。这里若是符号链接、普通文件或其他账户的目录，Broker 启动时停下，点名该路径并说明把它挪开或删掉。 |
+| `P/state/peers-observed.json` | Broker 观察到的对端情况：每个对端自报的别名、它告知的地址列表、名片携带的地址列表，以及最后连接的地址。 |
+| `P/state/directory.json` | 本 Broker 知道的名片与公开 topic 声明。 |
+| `P/state/name-owners.json` | 名字归属表：每个名字归哪个账户所有，以及每个名字上次被持有的时间。 |
+| `P/state/name-owners.json.corrupt-<time>` | 读不出来的名字归属表，Broker 下次写入时将它挪到一边；只保留最新的三份。 |
+| `P/state/audit.log` | 审计日志。 |
+| `P/state/audit.log.1` … `P/state/audit.log.<log.audit_keep>` | 轮转出的审计日志代，同样按 [`log.audit_max_mib`]({{< relref "docs/reference/configuration" >}}#配置键) 与 [`log.audit_keep`]({{< relref "docs/reference/configuration" >}}#配置键) 的规则。 |
+| `P/state/lock` | 持有者记录：一行 `mcp <pid>` 或 `dir <pid>`，权限 `0600`，每次持有者启动时写入，从不删除。它只记录持有者；锁本身是加在 `P` 上的 `flock`。 |
+
+持久化目录可以放进 git 仓库。除 `state/` 之外全部提交：`state/` 保存运行时文件，不提交，应当加进仓库自己的忽略规则。检出后的目录权限是 `0755`，文件权限是 `0644`；Broker 启动时逐个修复并在每个路径写一条警告，git 看不到变化，因为它只记录文件是否可执行。除非会话的 Agent 修改配置、配对或解除配对，会话不改动已提交的文件；运行中建立的配对只有在作业提交 `peers.json` 之后才会留给之后的运行。[为 CI 准备持久化目录]({{< relref "embedded-broker.md" >}}#为-ci-准备持久化目录)一步步说明怎样设置。
 
 ## 聊天会话
 
@@ -266,7 +287,7 @@ Broker 把运行日志写到标准错误，把审计日志写到上面的审计�
 
 ## 权限
 
-用户级 Broker 以该账户身份运行。Broker 在数据目录不存在时以 `0700` 创建它，以 `0600` 创建文件，并以 `0600` 绑定本机 socket，所以只有该账户能访问它们。
+用户级 Broker 以该账户身份运行。Broker 以 `0700` 创建数据目录和 `state/`，以 `0600` 创建文件，并以 `0600` 绑定本机 socket，所以只有该账户能访问它们；启动时，这些路径若给组或其他账户任何权限，Broker 会把它们收紧到上述权限，每个路径写一条警告。
 
 系统级 Broker 以 root 运行。配置文件的权限决定其他账户能用管理工具和终端命令做哪些事：读权限允许读取配置、完整状态与审计日志；写权限允许修改配置和管理配对。中继条目文件 `/etc/peers/relays.yaml` 遵守同样的规则：读权限允许列出条目，写权限允许增删改条目。系统级安装默认已经把新生成的配置文件以写权限交给 `peers` 组；已存在的文件用 `chgrp` 和 `chmod` 交给这个组，做法见[以配置文件权限管理 Broker]({{< relref "management-permissions.md" >}}#管理组)。文件不存在、由系统级 Broker 经 `set_config` 或 `peers-broker config set` 新建时，文件以 root 为属主、权限 `0600`：Broker 不知道管理组，`0600` 也让其他账户读不到 `pairing.static_key`。这样新建的文件没有组写权限，管理员要用[管理组]({{< relref "management-permissions.md" >}}#管理组)一节里的命令把它交给组。`broker.listen` 使用小于 1024 的端口时，不要把文件交给这个组；规则与修复方法见[配置键]({{< relref "docs/reference/configuration" >}}#类型与约束)。Broker 检查调用方对实际文件的访问权限，所以经工具或终端命令能做的事不超出直接编辑文件能做的事。
 

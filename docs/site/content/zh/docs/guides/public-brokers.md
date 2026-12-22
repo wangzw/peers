@@ -2,10 +2,10 @@
 title: 发现并连接公开 Broker
 linkTitle: 连接公开 Broker
 weight: 17
-description: "公开 Broker 会发布写明指纹、别名和对外地址的名片，供其他主机发现；与它配对仍然需要配对密钥。"
+description: "公开 Broker 会发布写明指纹、别名和对外地址的名片，供其他主机发现；它只通过配对密钥配对或通过交换名片（card exchange）成为对端。"
 ---
 
-Broker 默认不公开。公开 Broker 会发布一张名片，写明它的指纹、别名和对外地址列表，名片会在连通网络内传播。在公开 Broker 上声明的公开 topic 也以同样的方式可见。与公开 Broker 配对仍然需要一个配对密钥。
+Broker 默认不公开。公开 Broker 会发布一张名片，写明它的指纹、别名和对外地址列表，名片会在连通网络内传播。在公开 Broker 上声明的公开 topic 也以同样的方式可见。公开 Broker 要经配对密钥配对或经名片交换才能成为对端。导出私有 Broker 的名片不会让它变成公开 Broker。
 
 ## 把 Broker 设为公开
 
@@ -48,7 +48,7 @@ peers-broker config set broker.public true
 3. 说“加入 topic `<topic-name>`。”，名字用公开 topic 的名字（模型会调用 `join_topic`）。如果对方声明了简介，加入之前 `list_topics` 已经显示过它。
 4. 说“列出 Agent。”（模型会调用 `list_agents`），再用该 Agent 的 `unique_address` 说“给 `<address>` 发送 hello。”（模型会调用 `send_message`）。
 
-与公开 Broker 配对和其他配对是同一个握手过程。发现只告诉你它在哪里、自称什么。
+与公开 Broker 配对和其他配对是同一个握手过程。公开 Broker 也可以通过交换名片成为对端，不需要握手，也不需要配对密钥，见[两台主机配对]({{< relref "pair-hosts.md" >}}#名片交换)。发现只告诉你它在哪里、自称什么。
 
 ## 公开 Broker 不监听时
 

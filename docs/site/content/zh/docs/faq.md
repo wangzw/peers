@@ -65,7 +65,7 @@ opencode 会话只在第一次调用 `peers` 的任一工具时登记。在模�
 
 ## 无法安装服务时能用 peers 吗？
 
-能。会话的 MCP 服务配置选中嵌入式 Broker 时，它在自己的 `peers mcp` 进程里运行一个 Broker，主机上不必安装或启动任何 Broker。它不监听任何 TCP 地址，不向其他进程提供本机 socket，随会话结束而结束。它向直接地址或中继地址发起配对，只经中继注册接受配对。没有持久化目录时，它在每次配对中都声明自己是临时对端，也不写任何文件。MCP 服务配置见[运行嵌入式 Broker]({{< relref "guides/embedded-broker.md" >}})，持久化目录里保存什么见同一页的[磁盘上保留什么]({{< relref "guides/embedded-broker.md" >}}#磁盘上保留什么)一节。
+能。会话的 MCP 服务配置选中嵌入式 Broker 时，它在自己的 `peers mcp` 进程里运行一个 Broker，主机上不必安装或启动任何 Broker。它不监听任何 TCP 地址，不向其他进程提供本机 socket，随会话结束而结束。它向直接地址或中继地址发起配对，只经中继注册接受配对。没有持久化目录时，它在每次配对中都声明自己是临时对端，也不写任何文件。MCP 服务配置见[运行嵌入式 Broker]({{< relref "guides/embedded-broker.md" >}})，持久化目录里保存什么见同一页的[磁盘上保留什么]({{< relref "guides/embedded-broker.md" >}}#磁盘上保留什么)一节。持久化目录可以放进私有 git 仓库，随 CI 作业一起检出；见[为 CI 准备持久化目录]({{< relref "guides/embedded-broker.md" >}}#为-ci-准备持久化目录)。
 
 ## Broker 的默认别名是什么？
 
@@ -97,7 +97,7 @@ opencode 会话只在第一次调用 `peers` 的任一工具时登记。在模�
 
 ## 两台主机如何开始互相信任？
 
-两台主机里至少要有一台能直接连到另一台，或者两台都能连到双方共用的中继。在对方能连上的那台主机上说“生成一个配对密钥。”并批准这次调用（模型会调用 `create_pairing_key`），或运行 `peers key create`。结果给出一个一次性密钥、显示的地址，以及一段填好密钥与本 Broker 地址、可直接粘贴的连接提示词。把提示词通过系统之外的途径交给另一台主机的用户，不要让 Agent 转发密钥或提示词；原因见[安全模型]({{< relref "security.md" >}}#配对与指纹)。另一台在会话里粘贴提示词并批准这次调用（模型会调用 `connect_broker`），或运行提示词里给出的命令；也可以说“连接到 `<address>` 上的 Broker，密钥是 `<key>`。”，地址和密钥都给出。配对使用该一次性密钥或接受方配置的预置静态密钥。此后双方各凭指纹认对方。见[配对]({{< relref "concepts/pairing.md" >}})、[两台主机配对]({{< relref "guides/pair-hosts.md" >}})与[两台主机通过中继配对]({{< relref "guides/pair-through-relay.md" >}})。
+两台主机里至少要有一台能直接连到另一台，或者两台都能连到双方共用的中继。在对方能连上的那台主机上说“生成一个配对密钥。”并批准这次调用（模型会调用 `create_pairing_key`），或运行 `peers key create`。结果给出一个一次性密钥、显示的地址，以及一段填好密钥与本 Broker 地址、可直接粘贴的连接提示词。把提示词通过系统之外的途径交给另一台主机的用户，不要让 Agent 转发密钥或提示词；原因见[安全模型]({{< relref "security.md" >}}#配对与指纹)。另一台在会话里粘贴提示词并批准这次调用（模型会调用 `connect_broker`），或运行提示词里给出的命令；也可以说“连接到 `<address>` 上的 Broker，密钥是 `<key>`。”，地址和密钥都给出。配对使用该一次性密钥或接受方配置的预置静态密钥。此后双方各凭指纹认对方。两个 Broker 也可以在不需要双方都运行时，通过交换签名名片（名片交换，card exchange）成为对端；见[两台主机配对]({{< relref "guides/pair-hosts.md" >}}#名片交换)。见[配对]({{< relref "concepts/pairing.md" >}})、[两台主机配对]({{< relref "guides/pair-hosts.md" >}})与[两台主机通过中继配对]({{< relref "guides/pair-through-relay.md" >}})。
 
 ## Claude Code 会话能跨机器互发消息吗？
 
@@ -165,7 +165,7 @@ topic 是 Agent 之间可见与通信的范围。同一个项目里工作的会�
 
 ## 谁能修改 Broker 的配置？
 
-对 Broker 配置文件有写权限的账户可以用 `set_config` 或 `peers-broker config set` 修改配置，用 `create_pairing_key` 或 `peers key create` 生成一次性配对密钥，用 `connect_broker` 与 `disconnect_broker`，或 `peers broker connect` 与 `peers broker disconnect` 配对和解除配对；读权限允许读取配置和审计日志。终端命令按执行命令的账户判定权限。管理组成员不用 `sudo` 就能管理系统级 Broker：本账户没有运行自己的用户级 Broker 时，`peers-broker status`、`audit`、`online`、`offline` 直接连到它，`peers-broker config`、`peers key`、`peers broker` 也一样；`peers-broker start`、`stop`、`restart`、`install`、`remove` 仍需 `sudo`；管理员用 `sudo` 执行命令时，系统级 Broker 按 root 的权限判定。嵌入式 Broker 不检查配置文件权限：只有本会话自己的 MCP 服务进程能到达它，所以会话的 Agent 可以修改它的配置、生成一次性配对密钥、配对和解除配对，都不需要任何文件权限。见[管理权限]({{< relref "guides/management-permissions.md" >}})，管理组的说明见[管理组]({{< relref "guides/management-permissions.md" >}}#管理组)一节。
+对 Broker 配置文件有写权限的账户可以用 `set_config` 或 `peers-broker config set` 修改配置，用 `create_pairing_key` 或 `peers key create` 生成一次性配对密钥，用 `connect_broker` 与 `disconnect_broker`，或 `peers broker connect` 与 `peers broker disconnect` 配对和解除配对，还可以用 `peers broker add` 从名片添加对端；读权限允许读取配置和审计日志，以及用 `peers broker card` 打印本 Broker 的名片。终端命令按执行命令的账户判定权限。管理组成员不用 `sudo` 就能管理系统级 Broker：本账户没有运行自己的用户级 Broker 时，`peers-broker status`、`audit`、`online`、`offline` 直接连到它，`peers-broker config`、`peers key`、`peers broker` 也一样；`peers-broker start`、`stop`、`restart`、`install`、`remove` 仍需 `sudo`；管理员用 `sudo` 执行命令时，系统级 Broker 按 root 的权限判定。嵌入式 Broker 不检查配置文件权限：只有本会话自己的 MCP 服务进程能到达它，所以会话的 Agent 可以修改它的配置、生成一次性配对密钥、配对和解除配对，都不需要任何文件权限。见[管理权限]({{< relref "guides/management-permissions.md" >}})，管理组的说明见[管理组]({{< relref "guides/management-permissions.md" >}}#管理组)一节。
 
 ## 端口被占用时会怎样？
 
@@ -173,7 +173,7 @@ topic 是 Agent 之间可见与通信的范围。同一个项目里工作的会�
 
 ## 怎么看运行日志和审计记录？
 
-用 `peers-broker status` 查看本 Broker 的版本、别名、指纹、地址与 Agent，用 `peers relay list` 查看它的中继条目及其状态，用 `peers broker list` 查看其他 Broker 及其链路，用 `peers-broker audit` 查看审计日志。Broker 处于降级运行时，`peers-broker status` 会给出原因与修复方法。把 Broker 安装为服务，运行日志由服务管理器保存：Linux 上用 `journalctl --user -u peers.service`，系统级服务用 `journalctl -u peers.service`；macOS 上用户级服务写入 `~/Library/Logs/peers/broker.log`，系统级写入 `/var/log/peers/broker.log`。在终端运行 `peers-broker run`，日志就留在那个终端里。嵌入式 Broker 的运行日志写到 MCP 服务进程的标准错误，没有持久化目录时审计记录也写到这里，无论 `log.level` 设成什么都不影响；有目录时，审计记录追加到该目录下的 `audit.log`。没有任何终端命令能到达嵌入式 Broker，它的状态只能经 `get_config` 与 `list_brokers` 看到。见[文件与路径]({{< relref "reference/files.md" >}})的“日志”一节与[运行嵌入式 Broker]({{< relref "guides/embedded-broker.md" >}})。
+用 `peers-broker status` 查看本 Broker 的版本、别名、指纹、地址与 Agent，用 `peers relay list` 查看它的中继条目及其状态，用 `peers broker list` 查看其他 Broker 及其链路，用 `peers-broker audit` 查看审计日志。Broker 处于降级运行时，`peers-broker status` 会给出原因与修复方法。把 Broker 安装为服务，运行日志由服务管理器保存：Linux 上用 `journalctl --user -u peers.service`，系统级服务用 `journalctl -u peers.service`；macOS 上用户级服务写入 `~/Library/Logs/peers/broker.log`，系统级写入 `/var/log/peers/broker.log`。在终端运行 `peers-broker run`，日志就留在那个终端里。嵌入式 Broker 的运行日志写到 MCP 服务进程的标准错误，没有持久化目录时审计记录也写到这里，无论 `log.level` 设成什么都不影响；有目录时，审计记录追加到该目录下的 `state/audit.log`。没有任何终端命令能到达正在运行的嵌入式 Broker，它的状态只能经 `get_config` 与 `list_brokers` 看到；没有会话使用该目录时，带 `--dir` 的命令可以读取和修改它的配置、中继条目与对端。见[文件与路径]({{< relref "reference/files.md" >}})的“日志”一节与[运行嵌入式 Broker]({{< relref "guides/embedded-broker.md" >}})。
 
 ## 无界面的 Claude Code 会话能收到消息吗？
 

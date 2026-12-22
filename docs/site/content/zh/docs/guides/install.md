@@ -254,7 +254,7 @@ peers-broker install
 peers-broker run
 ```
 
-它会以权限 `0700` 创建缺失的 `~/.peers`；手工建好的 `~/.peers` 若给组或其他人任何权限，Broker 启动时会停下。
+它会以权限 `0700` 创建缺失的 `~/.peers`；手工建好的 `~/.peers` 若给组或其他人任何权限，Broker 启动时会把它连同其中的 Broker 文件收紧到 `0700` 与 `0600`，每个路径写一条警告。
 
 启动 Broker 之后，会话不必重新连接 MCP 服务。用户级与系统级，以及如何卸载服务，见[把 Broker 安装为服务]({{< relref "run-as-service.md" >}})。
 

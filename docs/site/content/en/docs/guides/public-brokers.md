@@ -2,10 +2,10 @@
 title: Discover and connect a public Broker
 linkTitle: Connect a public Broker
 weight: 17
-description: "A public Broker publishes a broker card with its fingerprint, alias and addresses so other hosts can find it; pairing with it still needs a pairing key."
+description: "A public Broker publishes a broker card with its fingerprint, alias and addresses so other hosts can find it; it becomes a peer only through pairing with a pairing key or through card exchange."
 ---
 
-A Broker is private by default. A public Broker publishes a broker card with its fingerprint, alias and advertised addresses, and the broker card spreads across the connected network. Public topics declared on a public Broker are visible in the same way. Pairing with a public Broker still needs a pairing key.
+A Broker is private by default. A public Broker publishes a broker card with its fingerprint, alias and advertised addresses, and the broker card spreads across the connected network. Public topics declared on a public Broker are visible in the same way. A public Broker becomes a peer through pairing with a pairing key or through card exchange. Exporting a private Broker's card does not make it public.
 
 ## Make a Broker public
 
@@ -48,7 +48,7 @@ Public topics appear in `list_topics`, with a name and an optional description. 
 3. Say “Join the topic `<topic-name>`.” with the public topic's name (the model calls `join_topic`). If the other side declared a description, `list_topics` showed it before you joined.
 4. Say “List the agents.” (the model calls `list_agents`), then “Send hello to `<address>`.” with the agent's `unique_address` (the model calls `send_message`).
 
-Pairing with a public Broker is the same handshake as any other pairing. Discovery only tells you where it is and what it calls itself.
+Pairing with a public Broker is the same handshake as any other pairing. A public Broker can also become a peer by exchanging broker cards, with no handshake and no pairing key, as [Pair two hosts]({{< relref "pair-hosts.md" >}}#pair-by-exchanging-cards) describes. Discovery only tells you where it is and what it calls itself.
 
 ## When the public Broker does not listen
 

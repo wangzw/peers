@@ -2,10 +2,10 @@
 title: 两台主机配对
 linkTitle: 两台主机配对
 weight: 7
-description: "在接受方主机创建一次性配对密钥，从另一台主机发起连接并检查链路，完成两个 Broker 的配对，让两台机器上同处一个 topic 的会话能够互相发现、互发消息。"
+description: "在接受方主机创建一次性配对密钥，从另一台主机发起连接并检查链路，或者交换名片，完成两个 Broker 的配对，让两台机器上同处一个 topic 的会话能够互相发现、互发消息。"
 ---
 
-配对让两个 Broker 凭指纹互相信任。这是连接两台主机的唯一途径，起点是一方生成、双方共有的配对密钥。
+配对让两个 Broker 凭指纹互相信任。两个 Broker 成为对端有两种方式：用一方生成、双方共有的密钥配对，或者交换名片（card exchange），两位用户各自把对方签名的名片带过去添加。整个过程不涉及证书颁发机构，信任是一对一对建立的。
 
 ## 开始之前
 
@@ -14,7 +14,7 @@ description: "在接受方主机创建一次性配对密钥，从另一台主机
 - 两台主机互相无法直接连接时，经过双方共用的中继（relay）配对；见[两台主机通过中继配对]({{< relref "pair-through-relay.md" >}})。
 - 两位用户之间有一条 peers 之外的可信途径，用来传递连接提示词与密钥。
 - 运行会话或终端命令的账户对各自的 Broker 配置文件有写权限。用户级 Broker 的配置文件属于该账户，所以自然满足。系统级 Broker 上，管理组拥有写权限：组成员在该侧直接执行命令；不在组内的账户请管理员把它加入组，或由管理员代为执行。本账户的用户级 Broker 正在运行时，用 `sudo` 访问系统级 Broker。管理组与权限规则见[管理组]({{< relref "management-permissions.md" >}}#管理组)。嵌入式 Broker 不检查配置文件权限。
-- 嵌入式 Broker 可以发起直接配对，但不能成为直接配对的接受方，因为它不监听任何地址。它怎样配对（经中继）见[运行嵌入式 Broker]({{< relref "embedded-broker.md" >}})。
+- 嵌入式 Broker 可以发起直接配对，但不能成为直接配对的接受方，因为它不监听任何地址。它怎样配对（经中继）见[运行嵌入式 Broker]({{< relref "embedded-broker.md" >}})。持久化目录也可以在没有任何 Broker 运行时通过交换名片预先配好：见[名片交换](#名片交换)与[为 CI 准备持久化目录]({{< relref "embedded-broker.md" >}}#为-ci-准备持久化目录)。
 
 ## 生成配对密钥
 
@@ -57,6 +57,32 @@ Link established, direct.
 
 网络中断后，拨号方无需用户操作就会重新建立链路。接受方从不主动拨号，因此这条双向链路只需要一个方向可达。
 
+## 名片交换
+
+两个 Broker 也可以不用配对密钥，通过交换名片成为对端。名片是一行文本，由 `peers broker card` 打印、由它的 Broker 签名；它不是秘密，但必须原样送达，因为签名把别名和地址绑定到指纹上，信任建立在用户原样携带名片之上。不要在名录里发布名片；导出的名片带有特定签名，任何 Broker 的名录都不接受它。
+
+两边各自打印名片，并把它带给对方的用户：
+
+```sh
+peers broker card
+```
+
+两边各自添加对方的名片，写明本方承担的角色：
+
+```sh
+peers broker add '<card>' --role <dialer|acceptor>
+```
+
+两边的角色互补。地址能被对方连到的一方是接受方；两边互相都能连到时，只在某些时间运行的 Broker，例如 CI 会话，是拨号方。两个 Broker 都在运行时，先在接受方一侧添加名片，因为拨号方一侧一添加名片就会立即拨号；拨号方一侧先添加时，它的尝试被拒绝，随即停止拨号，直到本方用户再次添加名片（见[特殊情况](#特殊情况)）。命令会打印对方必须承担的角色；本方是拨号方时还会打印添加的先后顺序：
+
+```text
+Added <alias> (<fingerprint>) as a peer of the <level>-level Broker; this side is the <role>.
+```
+
+替换指纹相同的已有对端时，第一行改为以 `Replaced the peer <alias> (<fingerprint>) …` 开头。第二行在本方是接受方时是 `On the other side, add this side's card with --role dialer.`；本方是拨号方时，它说明对方必须在本次拨号之前用 `--role acceptor` 添加本方名片，并说明一次被拒绝的拨号会让本方停止拨号。带 `--dir` 的命令把其他命令里的 `the <level>-level Broker` 换成 `Broker of persistence directory <dir>`。
+
+两边都添加之后，链路无需密钥就能建立：正在运行的拨号方立即拨号，接受方不主动拨号。在第一条链路建立之前，两个 Broker 之间不传递任何东西；链路的认证与配对之后一样凭指纹进行。添加名片需要对配置文件的写权限，带 `--dir` 时需要对持久化目录的所有权；打印名片需要对配置文件的读权限。名片里带有中继地址的拨号方需要为那台中继配置一个中继条目；嵌入式 Broker 的条目见[通过中继配对两台主机]({{< relref "pair-through-relay.md" >}}#嵌入式-broker)。持久化目录可以在任何会话启动之前这样配好；完整步骤见[为 CI 准备持久化目录]({{< relref "embedded-broker.md" >}}#为-ci-准备持久化目录)。
+
 ## 特殊情况
 
 - 密钥过期或已经用过一次。一次性配对密钥有效期默认 10 分钟，或为生成时所选的有效期，成功配对一次后失效。超过时间再使用会返回密钥无效或已过期的错误，双方都不保存对方的身份。重新生成一个密钥，从头再来。
@@ -68,3 +94,5 @@ Link established, direct.
 - 链路一直建不起来，详情显示版本不兼容。两个 Broker 只有使用同一个链路协议版本才能建立链路。`peers broker list` 的 `DETAIL` 列与 `list_brokers` 的 `status_detail` 显示 `link protocol version incompatible with this peer; upgrade the older Broker`；本方是接受方时，后面还有 `: peer speaks link protocol version <N>`。拨号方以 `backoff` 状态持续重试，接受方停在 `waiting`。运行日志里有 `link: protocol version mismatch`。把较旧的一台更新到与另一台相同的版本，拨号方会自动重新建立链路，不用重新配对。
 - 重复部署。接受方 Broker 也可以在配置文件里预置静态密钥，键为 `pairing.static_key`。取值 16 至 128 个字符，不过期，可以反复使用。工具不会生成、设置或返回它；部署之前在配置文件里取消 `static_key` 一行的注释，填入密钥，例如 `openssl rand -hex 32` 的输出。直接运行 Broker、用 `peers-broker config set` 写出的文件没有这一行；这时在 `pairing:` 段下加上 `static_key: "<key>"`。配对时说“连接到 `<address>` 上的 Broker，密钥是 `<key>`。”，密钥用这个值（模型会调用 `connect_broker`），或者运行 `peers broker connect <address> --key <key>`。
 - 有名片列着这个地址。本 Broker 持有的名片里，有写着你要配对的主机名或全局可路由 IP 地址的，而在那里应答的 Broker 出示的指纹与为这个地址持有的任一张名片都对不上时，配对以 `pairing_rejected` 失败，报错信息会列出每张名片的发布者。[发现并连接公开 Broker]({{< relref "/docs/guides/public-brokers" >}}) 给出了完整的报错与处理办法。
+- 两边以相同的角色添加了名片。两个 Broker 都以 `--role dialer` 添加了对方的名片时，与两个 Broker 都认为自己是拨号方一样建立不了链路，详情也相同；两个接受方永远建立不了链路；其中一方重启后，它的 `peers broker list` 会显示双方都认为自己是接受方。在两边以互补的角色重新添加名片：添加名片会替换指纹相同的对端，角色也就随之对调。
+- 拨号方一侧先添加了名片。两个 Broker 都在运行，而拨号方一侧在接受方一侧添加它的名片之前就添加了对方的名片时，拨号方的尝试被拒绝，随即停止拨号。它在 `peers broker list` 的 `DETAIL` 列里显示对方没有把本 Broker 当作对端；对方添加了本方名片之后，本方用户再次添加对方名片，链路即可建立。

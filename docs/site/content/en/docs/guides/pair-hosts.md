@@ -2,10 +2,10 @@
 title: Pair two hosts
 linkTitle: Pair two hosts
 weight: 7
-description: "Pair two Brokers by creating a one-time key on the accepting host, connecting from the other host and checking that the link is up, so sessions on the two machines that share a topic can find and message each other."
+description: "Pair two Brokers by creating a one-time key on the accepting host, connecting from the other host and checking that the link is up, or by exchanging broker cards, so sessions on the two machines that share a topic can find and message each other."
 ---
 
-Pairing makes two Brokers trust each other by their fingerprints. It is the only way to connect two hosts, and it starts with a key that one side creates and both sides share.
+Pairing makes two Brokers trust each other by their fingerprints. Two Brokers become peers in one of two ways: by pairing with a key that one side creates and both sides share, or by exchanging broker cards, each side's user carrying the other's signed card to it. No certificate authority is involved, and trust is built one pair at a time.
 
 ## Before you start
 
@@ -14,7 +14,7 @@ Pairing makes two Brokers trust each other by their fingerprints. It is the only
 - Hosts that cannot reach each other directly pair through a relay that both use; [Pair two hosts through a relay]({{< relref "pair-through-relay.md" >}}) covers it.
 - The two users have a trusted channel outside `peers` for the connect prompt and the key.
 - The account running each session or command has write permission on its Broker's configuration file. A user Broker belongs to that account, so it does. On a system Broker, the admin group holds write permission: a member of the group runs the commands on that side directly, and an account that is not in the group asks an administrator to add it to the group or to run the commands on its behalf. An account whose own user Broker is running uses `sudo` to reach the system Broker. [The admin group]({{< relref "management-permissions.md" >}}#the-admin-group) covers the group and the permission rules. An embedded Broker checks no configuration-file permission.
-- An embedded Broker can initiate a direct pairing but cannot be the accepting side of one, because it listens on no address. [Run an embedded Broker]({{< relref "embedded-broker.md" >}}) covers how it pairs, through a relay.
+- An embedded Broker can initiate a direct pairing but cannot be the accepting side of one, because it listens on no address. [Run an embedded Broker]({{< relref "embedded-broker.md" >}}) covers how it pairs, through a relay. A persistence directory can be prepared in advance by exchanging cards, with no Broker running: see [Pair by exchanging cards](#pair-by-exchanging-cards) and [Prepare a persistence directory for CI]({{< relref "embedded-broker.md" >}}#prepare-a-persistence-directory-for-ci).
 
 ## Create the pairing key
 
@@ -57,6 +57,32 @@ Say “List the Brokers this Broker knows.” on both hosts (the model calls `li
 
 The dialer re-establishes the link after a network interruption without any user action. The acceptor never dials, so the two-way link only needs one reachable direction.
 
+## Pair by exchanging cards
+
+Two Brokers can also become peers without a pairing key, by exchanging broker cards. A broker card is one line of text, printed by `peers broker card` and signed by its Broker; it is not secret, but it must arrive unaltered, because the signature binds its alias and addresses to its fingerprint and trust rests on the user carrying it unaltered. Do not publish a card in the directory; an exported card is signed so that no Broker's directory accepts it.
+
+On each side, print the card and carry it to the other side's user:
+
+```sh
+peers broker card
+```
+
+On each side, add the other side's card with the role this side takes:
+
+```sh
+peers broker add '<card>' --role <dialer|acceptor>
+```
+
+The roles are complementary. The side whose address the other can reach is the acceptor; of two sides that can reach each other, a Broker that runs only at times, such as a CI session, is the dialer. When both Brokers run, add on the acceptor's side first, because the dialer dials as soon as its card is added; if the dialer's side adds first, its attempt is refused and it stops dialing until its user adds the card again (see [Special cases](#special-cases)). The command prints the role the other side must take, and for a dialer the order to follow:
+
+```text
+Added <alias> (<fingerprint>) as a peer of the <level>-level Broker; this side is the <role>.
+```
+
+When it replaces an existing peer with the same fingerprint, the first line starts `Replaced the peer <alias> (<fingerprint>) …` instead. The second line is, for an acceptor, `On the other side, add this side's card with --role dialer.`; for a dialer it says that the other side must add this side's card with `--role acceptor` before this side first dials it, and that a dial it refuses stops this side's dialing. A command given `--dir` says `Broker of persistence directory <dir>` where the others say `the <level>-level Broker`.
+
+Once both sides have added, the link comes up without a key: a running dialer dials at once, and an acceptor dials nothing. Nothing passes between the two Brokers until that first link, which authenticates by fingerprint as after pairing. Adding a card requires write permission on the configuration file, or ownership of the persistence directory with `--dir`; printing a card requires read permission on the configuration file. A dialer whose card holds a relay address needs a relay entry for that relay; [Pair two hosts through a relay]({{< relref "pair-through-relay.md" >}}#embedded-broker) describes the embedded Broker's entries. A persistence directory can be prepared this way before any session starts; [Prepare a persistence directory for CI]({{< relref "embedded-broker.md" >}}#prepare-a-persistence-directory-for-ci) shows the whole setup.
+
 ## Special cases
 
 - The key expired or was used. A one-time key is valid for 10 minutes, or for the validity chosen when it was created, and for one pairing. Using it later returns an error that the key is invalid or expired, and neither side stores the other's identity. Create a new key and start again.
@@ -68,3 +94,5 @@ The dialer re-establishes the link after a network interruption without any user
 - The link never comes up and the detail says the versions are incompatible. Two Brokers link only when they speak the same link protocol version. The `DETAIL` column of `peers broker list` and `status_detail` from `list_brokers` show `link protocol version incompatible with this peer; upgrade the older Broker`; on the accepting side it continues `: peer speaks link protocol version <N>`. The dialer keeps retrying in `backoff`, and the acceptor stays in `waiting`. The Broker's run log contains `link: protocol version mismatch`. Bring the older Broker to the same version as the newer one; the dialer re-establishes the link, and you do not pair again.
 - You deploy many hosts the same way. Instead of a one-time key, the accepting Broker can have a pre-provisioned static key in its configuration file, under `pairing.static_key`. The value is 16 to 128 characters, does not expire and works for any number of pairings. The tools never generate it, set it or return it; before the deployment, uncomment the `static_key` line in the configuration file and fill in a key such as the output of `openssl rand -hex 32`. A file written by running the Broker or `peers-broker config set` directly has no such line; in that case add `static_key: "<key>"` under `pairing:`. Then say “Connect to the Broker at `<address>` with the key `<key>`.” with that key (the model calls `connect_broker`), or run `peers broker connect <address> --key <key>`.
 - A broker card lists the address. When this Broker holds a broker card that lists a host name or globally routable IP address you pair with, and the Broker there presents a fingerprint that matches none of the cards held for it, the pairing fails with `pairing_rejected` and the message names each card's publisher. [Public Brokers]({{< relref "/docs/guides/public-brokers" >}}) shows the message and what to do.
+- Both cards were added with the same role. Two Brokers that each added the other's card with `--role dialer` fail to link as two Brokers that both consider themselves the dialer do, with the same detail; two acceptors never link, and once either of them restarts, its `peers broker list` shows that both consider themselves the acceptor. Add the cards again on both sides with complementary roles: adding a card replaces the peer with the same fingerprint, so it also swaps the roles.
+- The dialer's side added its card first. When both Brokers run and the dialer's side adds the other's card before the acceptor's side adds its card, the dialer's attempt is refused and it stops dialing. It shows in the `DETAIL` column of `peers broker list` that the other side does not hold this Broker as its peer, and links once its user adds the card again after the other side has added its card.

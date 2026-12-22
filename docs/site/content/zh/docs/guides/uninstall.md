@@ -25,7 +25,7 @@ sudo peers uninstall
 
 ## 保留还是删除数据
 
-账户的 peers 数据目录 `~/.peers` 属于账户本身，而不属于它的用户级安装：配置、中继条目文件 `relays.yaml`、身份、审计与服务日志，以及聊天会话与消息记录，都存放在这里。对 root 询问 `Also remove configuration, identity, audit and service logs? [y/N]`；对其他账户询问 `Also remove configuration, identity, audit and service logs, and the chat sessions and their message records in <data directory>? [y/N]`，其中 `<data directory>` 是该账户 `~/.peers` 的绝对路径。除非回答 `y`，这些数据都会保留。
+账户的 peers 数据目录 `~/.peers` 属于账户本身，而不属于它的用户级安装：配置、中继条目文件 `relays.yaml`、状态目录（state directory）`state/`、身份、审计与服务日志，以及聊天会话与消息记录，都存放在这里。对 root 询问 `Also remove configuration, identity, audit and service logs? [y/N]`；对其他账户询问 `Also remove configuration, identity, audit and service logs, and the chat sessions and their message records in <data directory>? [y/N]`，其中 `<data directory>` 是该账户 `~/.peers` 的绝对路径。除非回答 `y`，这些数据都会保留。
 
 root 以外的账户只给 `--purge` 而不给 `--yes` 时，命令在读取或删除任何内容之前询问 `Remove <data directory>, including the chat sessions and their message records? [y/N]`。回答其他内容时输出 `Nothing was removed.`，以退出码 0 结束。
 
@@ -45,6 +45,6 @@ root 以外的账户只给 `--purge` 而不给 `--yes` 时，命令在读取或�
 
 ## 嵌入式 Broker
 
-嵌入式 Broker 只存在于运行它的会话期间，会话结束它就结束。不给持久化目录时它不写任何文件，会话结束后磁盘上没有需要删除的东西。给了持久化目录时，会话结束后该目录及其中的文件都会保留：身份密钥、对端、目录记录、名字归属记录、配置与审计日志，只有运行会话的账户能读能写。
+嵌入式 Broker 只存在于运行它的会话期间，会话结束它就结束。不给持久化目录时它不写任何文件，会话结束后磁盘上没有需要删除的东西。给了持久化目录时，会话结束后该目录及其中的文件都会保留：身份密钥、对端、配置，以及存有观察记录、名录记录、名字归属记录和审计日志的状态目录，只有运行会话的账户能读能写。
 
-`peers uninstall` 不移除持久化目录：它移除安装，加 `--purge` 时只移除该层级的数据路径，因此不再有会话使用该目录时请自行删除。位于 `~/.peers` 内的持久化目录是例外：用户层级的 `peers uninstall --purge` 会移除整个 `~/.peers`，该目录也随之移除。
+`peers uninstall` 不移除持久化目录：它移除安装，加 `--purge` 时只移除该层级的数据路径，因此不再有会话使用该目录时请自行删除。放进 git 仓库的持久化目录从仓库中移除即可删除；它的 `state/` 目录未被跟踪，应加进仓库自己的忽略规则，只留在本地检出里。位于 `~/.peers` 内的持久化目录是例外：用户层级的 `peers uninstall --purge` 会移除整个 `~/.peers`，该目录也随之移除。

@@ -18,7 +18,7 @@ description: "通过双方都能到达的中继，把无法直接互连的两个
 - 每个 Broker 的 `relays.yaml` 都用该用户的密钥写明了这个中继，下一节说明写法。两个条目写的是同一个中继；条目名称本身只是本地标签，不必相同。
 - 两台主机都能到达中继。两台主机之间不需要互相可达。
 - 运行会话或终端命令的账户对各自 Broker 的 `relays.yaml` 有写权限。
-- 用户级 Broker 把文件放在 `~/.peers`，这个目录必须是 0700 权限。首次启动时 Broker 会按此权限创建目录。在此之前创建目录的人（例如要先写配置文件），运行 `mkdir -m 700 ~/.peers`，因为组或其他账户能访问的目录会让 Broker 拒绝启动，报 `cannot use <path>: must not be accessible by group or other`；以 `--allow-degraded` 启动的服务改为降级运行。已存在的目录用 `chmod 700 ~/.peers` 修正。权限要求见[配置键]({{< relref "/docs/reference/configuration" >}})。
+- 用户级 Broker 把文件放在 `~/.peers`，这个目录的权限为 0700。首次启动时 Broker 会按此权限创建目录。在此之前创建目录的人（例如要先写配置文件），运行 `mkdir -m 700 ~/.peers`，这仍是好习惯：启动时，`~/.peers`、`~/.peers/state` 和 Broker 放在其中的文件属于运行账户而给组或其他账户任何权限时，Broker 把它们收紧到 `0700` 与 `0600`，每个路径写一条警告。符号链接、类型不对的路径或属于其他账户的路径仍被拒绝，并点名该路径。权限要求见[配置键]({{< relref "/docs/reference/configuration" >}})。
 - 两位用户之间有一条 peers 之外的可信途径，用来传递配对密钥。密钥为何不能经由 Agent 转交，见[安全模型]({{< relref "/docs/security" >}})。
 
 ## 添加中继条目
@@ -29,11 +29,26 @@ description: "通过双方都能到达的中继，把无法直接互连的两个
 peers relay add home --address relay.example.net --key-file -
 ```
 
-`<name>` 是本地标签，显示在 Relays 表和 `list_brokers` 里；`--address` 是中继的主机名，中继不在 443 端口监听时再加上 `:<port>`。`--key-file -` 从标准输入读取中继 API 密钥：标准输入是终端时，命令提示 `Relay API key: `，读取这一行时也不回显。没有任何选项直接接受密钥。也可以用 `--key-file <path>` 指定一个 0600 权限的文件；其他账户能读或能写的文件会被拒绝，并提示 `chmod 600`。`--register` 默认为 true；`--register=false` 添加时关闭注册，本 Broker 仍可通过该中继拨号，但不注册，也不发布中继地址。`--trust-self-signed` 接受自签名证书；证书由公共证书颁发机构签发的中继不要加这个选项。
+`<name>` 是本地标签，显示在 Relays 表和 `list_brokers` 里；`--address` 是中继的主机名，中继不在 443 端口监听时再加上 `:<port>`。`--key-file -` 从标准输入读取中继 API 密钥：标准输入是终端时，命令提示 `Relay API key: `，读取这一行时也不回显。没有任何选项直接接受密钥。也可以用 `--key-file <path>` 指定一个 0600 权限的文件；其他账户能读或能写的文件会被拒绝，并提示 `chmod 600`。`--key-env <variable>` 则指定 Broker 进程中保存密钥的环境变量：条目里存的是 `api_key_env: <variable>`，即变量名，而不是密钥。每个条目只能有 `api_key` 与 `api_key_env` 之一；变量在启动时以及每次重新加载 `relays.yaml` 时从 Broker 的环境里读取，变量未设置、为空或格式不对时，启动被拒绝，重新加载时保留当前条目，报错点名条目和变量，不引用取值。`--register` 默认为 true；`--register=false` 添加时关闭注册，本 Broker 仍可通过该中继拨号，但不注册，也不发布中继地址。`--trust-self-signed` 接受自签名证书；证书由公共证书颁发机构签发的中继不要加这个选项。
+
+系统级或用户级 Broker 把该变量留在自己的进程环境里，所以服务从服务管理器取得它。在 Linux 上，加一个 drop-in，用 `Environment=` 或 `EnvironmentFile=` 设置变量；`peers-broker install` 不写这个 drop-in，更新会保留它：
+
+```sh
+systemctl --user edit peers.service
+```
+
+系统级服务用 `sudo systemctl edit peers.service`。在 drop-in 里设置变量；密钥应放在 `EnvironmentFile=` 指向的文件里，因为 `systemctl show` 会把 unit 的 `Environment=` 设置打印给每个本机账户。系统级下，root 创建 `/etc/peers/relay.env`，权限 0600，drop-in 指定它：
+
+```ini
+[Service]
+EnvironmentFile=/etc/peers/relay.env
+```
+
+用户级下，该文件属于账户，权限 0600，drop-in 改为指定该文件。文件每行一个变量，例如 `PEERS_RELAY_API_KEY_HOME=prk_…`。在 macOS 上，把变量加进 `peers-broker install` 写出的服务定义里的 `EnvironmentVariables` 字典，用户级 Broker 的定义是 `~/Library/LaunchAgents/io.github.wangzw.peers.plist`，`peers-broker install` 不会替你写入它。改完后重启 Broker。
 
 Broker 在运行时，命令会等它采纳改动并报告结果。添加成功输出 `The Broker adopted it; relay home is registered.`，退出码 0。关闭注册时等 Broker 确认密钥：中继报告了该条目的中继用户时输出 `The Broker adopted it; relay home is registration off and the relay accepted its key.` 并退出 0；Broker 停止使用该中继时输出 `The Broker adopted it; relay home is registration off: <detail>.` 并退出 1，否则按 `peers relay add` 所述在 Broker 重试期间继续等待。Broker 没有及时采纳，结果失败或仍未定时，命令以退出码 1 结束；条目留在文件里，原因见 `peers-broker status`。
 
-`peers relay change home` 修改你给出的字段（`--address`、`--key-file`、`--register=<bool>`、`--trust-self-signed=<bool>`），`peers relay remove home` 删除条目，`peers relay list` 列出每个条目的地址、注册设置、自签名设置、密钥是否已设置以及中继状态。任何工具都不能修改中继条目，`peers-broker config set` 也不能。
+`peers relay change home` 修改你给出的字段（`--address`、`--key-file`、`--key-env`、`--register=<bool>`、`--trust-self-signed=<bool>`）；`--key-env` 把存的密钥换成变量名，`--key-file` 把变量名换成密钥。`peers relay remove home` 删除条目，`peers relay list` 列出每个条目的地址、注册设置、自签名设置、密钥是否已设置（条目指定变量时显示 `env:<variable>`）以及中继状态。任何工具都不能修改中继条目，`peers-broker config set` 也不能。
 
 也可以直接编辑 `relays.yaml` 来添加条目；Broker 会采纳运行期间新建或修改的文件。文件不存在时（安装过程不创建它），按配置文件的属主、属组与权限创建；没有配置文件时，以本账户为属主、权限 0600 创建。用户级 Broker 的配置文件权限为 0600，所以在用户级就是这样：
 
@@ -53,7 +68,7 @@ relays:
     trust_self_signed: false
 ```
 
-`<name>` 是本地标签，显示在 `peers-broker status` 的 Relays 表和 `list_brokers` 里。`address` 是中继的主机名，中继不在 443 端口监听时再加上 `:<port>`。`api_key` 是中继管理员交给用户的中继 API 密钥；没有任何命令或工具会显示它，设置或替换它无需重启即可生效。证书由公共证书颁发机构签发的中继，`trust_self_signed` 保持 `false`，Broker 会按中继的主机验证证书。只有确知某个中继出示自签名证书，比如你自己运行的中继，才把它设为 `true`：Broker 此后接受写明中继主机、且在有效期内的自签名证书，并且不记住关于它的任何信息。`peers-broker config set` 和工具都不能修改这个键。条目里遗留的 `fingerprint` 键已不再使用，会被忽略；Broker 会在运行日志里给出警告，`peers-broker status` 也会一直列出这个键，直到你把它删掉。`register: true` 让 Broker 在中继上保持一个中继注册（relay registration），并在那里发布本 Broker 的中继地址（relay address）；`register: false` 仍允许本 Broker 通过该中继拨号，但不注册，也不发布中继地址。最多四个条目可以设为 `register: true`。每个键及其默认值见[配置键]({{< relref "/docs/reference/configuration" >}})。配置文件里遗留的 `relays` 段不会被读取：Broker 会忽略它，并在运行日志和 `peers-broker status` 里给出警告，所以要把条目搬进 `relays.yaml`，再从配置文件里删掉这个段。
+`<name>` 是本地标签，显示在 `peers-broker status` 的 Relays 表和 `list_brokers` 里。`address` 是中继的主机名，中继不在 443 端口监听时再加上 `:<port>`。每个条目只能有 `api_key` 与 `api_key_env` 之一。`api_key` 是中继管理员交给用户的中继 API 密钥；没有任何命令或工具会显示它，设置或替换它无需重启即可生效。`api_key_env` 是 Broker 进程里保存密钥的环境变量，形式是一个 ASCII 字母或 `_`，后面最多跟 127 个 ASCII 字母、数字或 `_`。变量名不是秘密，`peers relay list` 把它显示为 `env:<variable>`。证书由公共证书颁发机构签发的中继，`trust_self_signed` 保持 `false`，Broker 会按中继的主机验证证书。只有确知某个中继出示自签名证书，比如你自己运行的中继，才把它设为 `true`：Broker 此后接受写明中继主机、且在有效期内的自签名证书，并且不记住关于它的任何信息。`peers-broker config set` 和工具都不能修改这个键。条目里遗留的 `fingerprint` 键已不再使用，会被忽略；Broker 会在运行日志里给出警告，`peers-broker status` 也会一直列出这个键，直到你把它删掉。`register: true` 让 Broker 在中继上保持一个中继注册（relay registration），并在那里发布本 Broker 的中继地址（relay address）；`register: false` 仍允许本 Broker 通过该中继拨号，但不注册，也不发布中继地址。最多四个条目可以设为 `register: true`。每个键及其默认值见[配置键]({{< relref "/docs/reference/configuration" >}})。配置文件里遗留的 `relays` 段不会被读取：Broker 会忽略它，并在运行日志和 `peers-broker status` 里给出警告，所以要把条目搬进 `relays.yaml`，再从配置文件里删掉这个段。
 
 ## 经 HTTP 代理访问中继
 
@@ -110,15 +125,15 @@ NO_PROXY=localhost,127.0.0.1,.internal
 
 ## 嵌入式 Broker
 
-嵌入式 Broker 不读部署级别的配置文件。它的中继条目来自会话 MCP 服务配置里的 `--relay` 选项；有持久化目录且没有 `--relay` 选项时，条目连同密钥都来自该目录里的 `P/relays.yaml`。带 `--relay` 选项时，每个条目的中继 API 密钥来自环境变量 `PEERS_RELAY_API_KEY_<NAME>`，其中 `<NAME>` 是条目名转为大写并把 `-` 换成 `_` 之后的写法：
+嵌入式 Broker 不读部署级别的配置文件。它的中继条目来自会话 MCP 服务配置里的 `--relay` 选项；有持久化目录且没有 `--relay` 选项时，条目来自该目录里的 `P/relays.yaml`。存在持久化目录里的条目用 `api_key_env` 写明保存密钥的环境变量，绝不存密钥；`--relay` 选项替换存的条目，并以 `api_key_env` 写明 `PEERS_RELAY_API_KEY_<NAME>` 写入，其中 `<NAME>` 是条目名转为大写并把 `-` 换成 `_` 之后的写法，只在条目与文件现有内容不同时才写入：
 
 ```text
 --relay <name>=<address>[,register=<true|false>][,trust_self_signed=<true|false>]
 ```
 
-设为 register 的条目在中继上持有中继注册，并在那里发布嵌入式 Broker 的中继地址，因而对方 Broker 能到达它并发起配对；`register` 默认为 true。只发起配对的会话可以把条目的 `register` 设为 false，因为在中继地址上配对只需要这个条目和它的密钥，不需要注册。最多四个条目可以设为 register。
+设为 register 的条目在中继上持有中继注册，并在那里发布嵌入式 Broker 的中继地址，因而对方 Broker 能到达它并发起配对；`register` 默认为 true。持久化目录的名片在条目设为注册的每台中继上列出它的中继地址，添加这张名片的拨号方需要为那台中继配置一个中继条目；缺少时 `peers broker add` 会说明。只发起配对的会话可以把条目的 `register` 设为 false，因为在中继地址上配对只需要这个条目和它的密钥，不需要注册。最多四个条目可以设为 register。
 
-`--relay` 条目在启动时失败，会让每个需要 Broker 的工具调用都失败，直到会话重启：密钥变量未设置或为空、密钥格式不对、条目名重复、地址无法规范化，或者设为 register 的条目超过四个。启动失败及其报错原文、密钥环境变量，以及嵌入式 Broker 中继处理的其余内容，见[运行嵌入式 Broker]({{< relref "embedded-broker.md" >}}#启动失败时)。
+条目在启动时失败，会让每个需要 Broker 的工具调用都失败，直到会话重启：密钥变量未设置或为空、密钥格式不对、存的条目带有 `api_key`、条目名重复、地址无法规范化，或者设为 register 的条目超过四个。没有会话持有目录时，带 `--dir` 的 `peers relay add`、`change`、`remove` 修改目录里的 `relays.yaml`；`peers relay change <name> --key-env <variable> --dir <P>` 修复存有密钥的条目。启动失败及其报错原文、密钥环境变量，以及嵌入式 Broker 中继处理的其余内容，见[运行嵌入式 Broker]({{< relref "embedded-broker.md" >}}#启动失败时)。
 
 ## 检查注册
 

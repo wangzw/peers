@@ -1,10 +1,10 @@
 ---
 title: Pairing
 weight: 5
-description: "Pairing lets two Brokers establish trust with a one-time key; each side then recognizes the other by its public-key fingerprint, with no certificate authority."
+description: "Two Brokers establish trust with a pairing key or by exchanging signed broker cards; each side then recognizes the other by its public-key fingerprint, with no certificate authority."
 ---
 
-Pairing is how two Brokers establish trust. The accepting side creates a one-time pairing key, and the initiating side uses it to connect; after a successful handshake each Broker saves the other's identity and recognizes it by its public-key fingerprint. No certificate authority is involved, and the trust is built one pair at a time.
+Two Brokers become peers in one of two ways: by pairing with a key, or by exchanging broker cards. With a pairing key, the accepting side creates a one-time pairing key and the initiating side uses it to connect; after a successful handshake each Broker saves the other's identity and recognizes it by its public-key fingerprint. With card exchange, each side's user carries the other's signed card to it and adds it; no handshake takes place, and a persistence directory exports and adds cards with no Broker running. No certificate authority is involved, and the trust is built one pair at a time.
 
 ## Pairing keys
 
@@ -16,6 +16,12 @@ An embedded Broker accepts only one-time pairing keys: it holds no pre-provision
 
 The initiating side says “Connect to the Broker at `<address>` with the key `<key>`.” (the model calls `connect_broker`), or runs `peers broker connect <address> --key <key>`, with the other Broker's address and the key. The address is written `host:port`, `hostname(host:port)`, `relay://<relay host:port>/<rendezvous id>`, or `hostname(relay://…)`; the parenthesized forms are how `create_pairing_key` and the output of `peers key create` show it, and a Broker reachable only through [a relay]({{< relref "/docs/concepts/relay" >}}) shows the relay form. A wrong, expired or already used key makes the pairing fail, and neither side saves the other's identity. The pairing also fails when too many requests arrive too quickly, or when the two Brokers speak different link protocol versions; [Pair two hosts]({{< relref "/docs/guides/pair-hosts" >}}) describes both.
 
+## Card exchange
+
+Two Brokers can also become peers without a pairing key, by exchanging broker cards. A broker card is a record signed by its Broker stating its fingerprint, alias and advertised addresses; a Broker, or a persistence directory with no Broker running, exports it as one line of text with `peers broker card`. The signature binds the alias and addresses to the fingerprint, so the receiver checks that the alias and addresses come from the holder of that key; whether that key is the intended Broker rests on the user who carried the card unaltered. A card is not secret, but the channel that carries it must keep it unaltered. An exported card is signed so that no Broker's directory accepts it, so it cannot be published in the directory.
+
+Each side adds the other's card once, with `peers broker add <card> --role <dialer|acceptor>`, naming its own role. The roles are complementary: the side whose address the other can reach is the acceptor, and of two sides that can reach each other, a Broker that runs only at times, such as a CI session, is the dialer. When both Brokers run, the acceptor's side adds first, because a running dialer dials as soon as its user adds the card. No handshake takes place, a persistence directory needs no Broker running, and nothing passes between the two Brokers until their first link, which authenticates by fingerprint as after pairing. [Pair two hosts]({{< relref "/docs/guides/pair-hosts" >}}#pair-by-exchanging-cards) describes the steps.
+
 ## After pairing
 
 The two Brokers are now peers. Each Broker shows the other under the alias that Broker reports for itself. Aliases need not be unique: this Broker's own alias, another peer's alias and the aliases of several peers may all be equal, and pairing never asks for a local alias. The new peer appears under the alias it reports.
@@ -24,7 +30,7 @@ When a peer changes its alias, this Broker shows it, and the display addresses o
 
 ## Pairing survives a restart
 
-Pairing survives a restart of either Broker, and re-establishing a link after a network failure needs no pairing key. The exception is an ephemeral peer: the other side keeps it only in memory, so it is gone after that side restarts, and the two sides pair again with a new key.
+Pairing survives a restart of either Broker, and so does a peer added from its broker card; re-establishing a link after a network failure needs no pairing key. It also survives the loss of the state directory: the Broker keeps its peers and roles, shows a peer under its fingerprint prefix until it reports its alias again, and a dialer tries only the addresses recorded with the relationship until the peer tells its list again, so a dialer whose acceptor has moved since it was recorded does not reach it until its user adds the acceptor's fresh card or pairs again, or until the acceptor's Broker restarts and its startup dial reaches the dialer and tells it the new addresses. The exception is an ephemeral peer: the other side keeps it only in memory, so it is gone after that side restarts, and the two sides pair again with a new key.
 
 ## Ephemeral peers
 

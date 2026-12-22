@@ -254,7 +254,7 @@ The user installation must not run as root, and on macOS it needs a graphical lo
 peers-broker run
 ```
 
-It creates a missing `~/.peers` with mode `0700`; a `~/.peers` made by hand that gives the group or others any permission stops the Broker at start.
+It creates a missing `~/.peers` with mode `0700`; a `~/.peers` made by hand that gives the group or others any permission, and the files it keeps there, are tightened to `0700` and `0600` by the Broker at start, with a warning per path.
 
 Starting the Broker does not require reconnecting the MCP server. [Run the Broker as a service]({{< relref "run-as-service.md" >}}) covers the user and the system level, and how to uninstall the service.
 
