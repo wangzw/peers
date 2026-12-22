@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -45,14 +46,15 @@ func (c *core) resolvePaths() (PathSet, error) {
 			return PathSet{}, err
 		}
 		dataDir := filepath.Join(home, ".peers")
+		stateDir := filepath.Join(dataDir, "state")
 		return PathSet{
 			RuntimeDir:         runtimeDir,
 			RuntimeDirFallback: choice.fallback,
 			ConfigFile:         filepath.Join(dataDir, "config.yaml"),
 			RelaysFile:         filepath.Join(dataDir, "relays.yaml"),
 			DataDir:            dataDir,
-			StateDir:           filepath.Join(dataDir, "state"),
-			AuditLog:           filepath.Join(dataDir, "audit.log"),
+			StateDir:           stateDir,
+			AuditLog:           filepath.Join(stateDir, "audit.log"),
 		}, nil
 	case ModeSystem:
 		if c.systemPaths != nil {
@@ -407,12 +409,66 @@ func checkDirPermission(perm os.FileMode, euid int, rule permRule) error {
 	return nil
 }
 
+// ensureOwnedDir creates path with mode when it is missing, whatever the
+// process umask, and checks an existing path and repairs a loose mode through
+// OpenOwned. A symbolic link, a path of the wrong type or another account's is
+// refused with ErrNotOwned.
+func ensureOwnedDir(path string, mode os.FileMode, euid int, logger *slog.Logger) error {
+	if err := os.MkdirAll(filepath.Dir(path), mode); err != nil {
+		return fmt.Errorf("cannot create %s: %w", path, err)
+	}
+	if err := os.Mkdir(path, mode); err != nil {
+		if !errors.Is(err, fs.ErrExist) {
+			return fmt.Errorf("cannot create %s: %w", path, err)
+		}
+	} else {
+		afterDirCreate(path)
+		if err := setCreatedDirMode(path, mode, euid, permData); err != nil {
+			return err
+		}
+	}
+	f, err := openOwned(path, true, os.O_RDONLY, logger)
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
+
+// repairOwnedUserFile checks a user-level configuration file or relay entries
+// file through OpenOwned when it exists, repairing a loose mode. A missing file
+// is left for Load to treat as absent.
+func repairOwnedUserFile(path string, logger *slog.Logger) error {
+	if path == "" {
+		return nil
+	}
+	f, err := openOwned(path, false, os.O_RDONLY, logger)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	return f.Close()
+}
+
 func (c *core) prepareDataDirs(paths PathSet) error {
 	euid := c.euid()
+	logger := c.logger
+	if paths.StateDir == "" && paths.DataDir != "" {
+		paths.StateDir = filepath.Join(paths.DataDir, "state")
+	}
 	switch c.mode {
 	case ModeUser:
-		if err := ensureDir(paths.DataDir, 0o700, euid, permData); err != nil {
+		if err := ensureOwnedDir(paths.DataDir, 0o700, euid, logger); err != nil {
 			return err
+		}
+		if err := ensureStateDir(paths, logger); err != nil {
+			return err
+		}
+		for _, file := range []string{paths.ConfigFile, paths.RelaysFile} {
+			if err := repairOwnedUserFile(file, logger); err != nil {
+				return err
+			}
 		}
 	case ModeSystem:
 		if euid != 0 {
@@ -421,7 +477,10 @@ func (c *core) prepareDataDirs(paths PathSet) error {
 		if err := ensureDir(filepath.Dir(paths.ConfigFile), 0o755, euid, permShared); err != nil {
 			return err
 		}
-		if err := ensureDir(paths.DataDir, 0o700, euid, permData); err != nil {
+		if err := ensureOwnedDir(paths.DataDir, 0o700, euid, logger); err != nil {
+			return err
+		}
+		if err := ensureStateDir(paths, logger); err != nil {
 			return err
 		}
 		if err := ensureDir(filepath.Dir(paths.AuditLog), 0o755, euid, permShared); err != nil {

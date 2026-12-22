@@ -830,7 +830,7 @@ func TestEmbeddedPersistMergeWindowFlushedByFlushAudit(t *testing.T) {
 	c.auditMu.Unlock()
 	installCoreForTest(t, c)
 
-	path := filepath.Join(p, "audit.log")
+	path := filepath.Join(p, "state", "audit.log")
 	base := c.now()
 	merge := "source:203.0.113.7/32"
 	for _, offset := range []time.Duration{0, time.Minute} {

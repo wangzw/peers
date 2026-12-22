@@ -217,7 +217,7 @@ func TestAuditLimitKeysApplyAtTheNextWrite(t *testing.T) {
 			t.Fatalf("the loaded keys did not rotate: %v", err)
 		}
 
-		writeLoadTestConfig(t, filepath.Dir(filepath.Dir(c.paths.AuditLog)), "log:\n  audit_max_mib: 4\n  audit_keep: 3\n")
+		writeLoadTestConfig(t, filepath.Dir(filepath.Dir(filepath.Dir(c.paths.AuditLog))), "log:\n  audit_max_mib: 4\n  audit_keep: 3\n")
 		c.reloadFromDisk()
 
 		writeAuditRecords(c, base, 300, 600)

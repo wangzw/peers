@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"errors"
+	"fmt"
+	"io/fs"
 	"log/slog"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -677,19 +680,25 @@ func dataLoadCore(t *testing.T, home string) *core {
 func TestLoadClassifiesDataDirectoryFailure(t *testing.T) {
 	home := t.TempDir()
 	c := dataLoadCore(t, home)
-	// A group- or world-accessible data directory is refused on its mode, a
-	// rule root meets too; only a merely unwritable home would be bypassed.
+	// A symbolic link at the data directory is refused for every account.
 	dataDir := filepath.Join(home, ".peers")
-	if err := os.Mkdir(dataDir, 0o755); err != nil {
+	target := filepath.Join(home, "target")
+	if err := os.Mkdir(target, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(dataDir, 0o755); err != nil {
+	if err := os.Symlink(target, dataDir); err != nil {
 		t.Fatal(err)
 	}
 
 	err := c.load(ModeUser, "")
 	if !errors.Is(err, ErrDataUnavailable) {
 		t.Fatalf("load error = %v, want ErrDataUnavailable", err)
+	}
+	if !errors.Is(err, ErrNotOwned) {
+		t.Fatalf("load error = %v, want ErrNotOwned", err)
+	}
+	if !strings.Contains(err.Error(), dataDir) {
+		t.Errorf("load error = %v, want it to name %s", err, dataDir)
 	}
 	var de *DataUnavailableError
 	if !errors.As(err, &de) {
@@ -708,7 +717,7 @@ func TestLoadClassifiesDataDirectoryFailure(t *testing.T) {
 // one; longer paths go first because the others live under them.
 func errorTextWithoutPaths(err error, paths PathSet) string {
 	text := err.Error()
-	for _, p := range []string{paths.AuditLog, paths.ConfigFile, paths.DataDir, paths.RuntimeDir} {
+	for _, p := range []string{paths.AuditLog, paths.StateDir, paths.ConfigFile, paths.DataDir, paths.RuntimeDir} {
 		if p != "" {
 			text = strings.ReplaceAll(text, p, "")
 		}
@@ -728,7 +737,7 @@ func TestLoadCarriesSocketSettingsOnAuditFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := filepath.Join(home, ".peers")
-	if err := os.MkdirAll(filepath.Join(dir, "audit.log"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, "state", "audit.log"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	body := "broker:\n  local_socket_group: agents\n  local_socket_mode: \"0660\"\n"
@@ -762,16 +771,14 @@ func TestLoadCarriesSocketSettingsOnAuditFailure(t *testing.T) {
 func TestLoadReportsParseErrorBeforeDataUnavailable(t *testing.T) {
 	home := t.TempDir()
 	dir := filepath.Join(home, ".peers")
-	// A group- or world-accessible data directory is refused on its mode, a
-	// rule root meets too, so the parse error is reported ahead of a data
-	// directory that every account finds unusable.
-	if err := os.Mkdir(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(dir, 0o755); err != nil {
+	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("broker: [unclosed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// A symbolic link at the state directory is refused for every account.
+	if err := os.Symlink(t.TempDir(), filepath.Join(dir, "state")); err != nil {
 		t.Fatal(err)
 	}
 	c := dataLoadCore(t, home)
@@ -790,20 +797,21 @@ func TestLoadReportsParseErrorBeforeDataUnavailable(t *testing.T) {
 func TestLoadCanBeRetriedAfterDataUnavailable(t *testing.T) {
 	home := t.TempDir()
 	c := dataLoadCore(t, home)
-	// The same mode rule as above: an over-permissive data directory is
-	// refused whatever account runs the load, so the first attempt fails for
-	// root as it does for an unprivileged account.
+	// A symbolic link at the state directory is refused whatever account runs
+	// the load, so the first attempt fails for root as it does for an
+	// unprivileged account.
 	dataDir := filepath.Join(home, ".peers")
-	if err := os.Mkdir(dataDir, 0o755); err != nil {
+	if err := os.Mkdir(dataDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(dataDir, 0o755); err != nil {
+	stateLink := filepath.Join(dataDir, "state")
+	if err := os.Symlink(t.TempDir(), stateLink); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.load(ModeUser, ""); !errors.Is(err, ErrDataUnavailable) {
 		t.Fatalf("first load error = %v, want ErrDataUnavailable", err)
 	}
-	if err := os.Chmod(dataDir, 0o700); err != nil {
+	if err := os.Remove(stateLink); err != nil {
 		t.Fatal(err)
 	}
 
@@ -812,6 +820,301 @@ func TestLoadCanBeRetriedAfterDataUnavailable(t *testing.T) {
 	}
 	if c.audit == nil {
 		t.Error("the retried load did not open the audit log")
+	}
+}
+
+// systemLoadTestCore builds a system-mode core whose fixed paths live under
+// root. The returned configure function replaces the system path set.
+func systemLoadTestCore(t *testing.T, root string, paths *PathSet) *core {
+	t.Helper()
+	c := newLoadTestCore(t, t.TempDir(), oneRoute(t, "192.0.2.20"))
+	c.skipDataCheck = false
+	c.euid = func() int { return 0 }
+	c.systemPaths = func() PathSet { return *paths }
+	return c
+}
+
+// TestLoadCreatesMissingStateDirectory checks that Load creates a missing
+// state directory with mode 0700 whatever the umask, for the user and system
+// levels.
+func TestLoadCreatesMissingStateDirectory(t *testing.T) {
+	for _, mask := range []int{0o027, 0o077} {
+		t.Run(fmt.Sprintf("user umask %03o", mask), func(t *testing.T) {
+			old := syscall.Umask(mask)
+			t.Cleanup(func() { syscall.Umask(old) })
+			home := t.TempDir()
+			dataDir := filepath.Join(home, ".peers")
+			if err := os.Mkdir(dataDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			c := dataLoadCore(t, home)
+			if err := c.load(ModeUser, ""); err != nil {
+				t.Fatalf("load() error = %v", err)
+			}
+			assertDirMode(t, filepath.Join(dataDir, "state"), 0o700)
+		})
+	}
+
+	t.Run("system", func(t *testing.T) {
+		old := syscall.Umask(0o077)
+		t.Cleanup(func() { syscall.Umask(old) })
+		withDirOwner(t, 0)
+		root := t.TempDir()
+		dataDir := filepath.Join(root, "var", "lib", "peers")
+		paths := PathSet{
+			ConfigFile: filepath.Join(root, "etc", "peers", "config.yaml"),
+			RelaysFile: filepath.Join(root, "etc", "peers", "relays.yaml"),
+			DataDir:    dataDir,
+			StateDir:   filepath.Join(dataDir, "state"),
+			AuditLog:   filepath.Join(root, "var", "log", "peers", "audit.log"),
+		}
+		c := systemLoadTestCore(t, root, &paths)
+		if err := c.load(ModeSystem, ""); err != nil {
+			t.Fatalf("load() error = %v", err)
+		}
+		assertDirMode(t, paths.StateDir, 0o700)
+		assertDirMode(t, paths.DataDir, 0o700)
+	})
+}
+
+// TestLoadRepairsLooseUserPaths checks that Load tightens a loose user data
+// directory, state directory, configuration file and relay entries file, logs
+// one mode_repaired line for each, and repairs nothing on a second Load.
+func TestLoadRepairsLooseUserPaths(t *testing.T) {
+	home := t.TempDir()
+	dataDir := filepath.Join(home, ".peers")
+	stateDir := filepath.Join(dataDir, "state")
+	mkdir(t, dataDir, 0o755)
+	mkdir(t, stateDir, 0o755)
+	configFile := writeLoadTestConfig(t, home, "broker:\n  alias: loose\n")
+	if err := os.Chmod(configFile, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	relaysFile := filepath.Join(dataDir, "relays.yaml")
+	if err := os.WriteFile(relaysFile, []byte("relays: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(relaysFile, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := &recordHandler{}
+	c := dataLoadCore(t, home)
+	c.logger = slog.New(rec)
+	if err := c.load(ModeUser, ""); err != nil {
+		t.Fatalf("load() error = %v", err)
+	}
+	assertDirMode(t, dataDir, 0o700)
+	assertDirMode(t, stateDir, 0o700)
+	assertFilePerm(t, configFile, 0o600)
+	assertFilePerm(t, relaysFile, 0o600)
+
+	repairs := ownedModeRepairedRecords(rec.snapshot())
+	if len(repairs) != 4 {
+		t.Fatalf("mode_repaired records = %d, want one for each of 4 paths", len(repairs))
+	}
+	want := map[string][2]string{
+		dataDir:    {"0755", "0700"},
+		stateDir:   {"0755", "0700"},
+		configFile: {"0644", "0600"},
+		relaysFile: {"0644", "0600"},
+	}
+	for _, r := range repairs {
+		attrs := ownedRecordAttrs(r)
+		w, ok := want[attrs["path"]]
+		if !ok {
+			t.Errorf("unexpected mode_repaired path %q", attrs["path"])
+			continue
+		}
+		if attrs["old_mode"] != w[0] || attrs["new_mode"] != w[1] {
+			t.Errorf("mode_repaired %s = %s -> %s, want %s -> %s", attrs["path"], attrs["old_mode"], attrs["new_mode"], w[0], w[1])
+		}
+	}
+
+	rec2 := &recordHandler{}
+	c2 := dataLoadCore(t, home)
+	c2.logger = slog.New(rec2)
+	if err := c2.load(ModeUser, ""); err != nil {
+		t.Fatalf("second load() error = %v", err)
+	}
+	if got := len(ownedModeRepairedRecords(rec2.snapshot())); got != 0 {
+		t.Fatalf("second load wrote %d mode_repaired records, want none", got)
+	}
+}
+
+// TestLoadRefusesOwnedDataAndStatePaths checks that a symbolic link, a regular
+// file or another account's ownership at the data or state directory fails Load
+// as an unavailable data directory wrapping ErrNotOwned and naming the path.
+func TestLoadRefusesOwnedDataAndStatePaths(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, home string) (path string)
+	}{
+		{"data symbolic link", func(t *testing.T, home string) string {
+			target := filepath.Join(home, "target")
+			mkdir(t, target, 0o700)
+			path := filepath.Join(home, ".peers")
+			symlink(t, target, path)
+			return path
+		}},
+		{"data regular file", func(t *testing.T, home string) string {
+			path := filepath.Join(home, ".peers")
+			writeFile(t, path)
+			return path
+		}},
+		{"data another owner", func(t *testing.T, home string) string {
+			path := filepath.Join(home, ".peers")
+			mkdir(t, path, 0o700)
+			old := ownedEUID
+			ownedEUID = func() int { return os.Geteuid() + 1 }
+			t.Cleanup(func() { ownedEUID = old })
+			return path
+		}},
+		{"state symbolic link", func(t *testing.T, home string) string {
+			dataDir := filepath.Join(home, ".peers")
+			mkdir(t, dataDir, 0o700)
+			target := filepath.Join(home, "target")
+			mkdir(t, target, 0o700)
+			path := filepath.Join(dataDir, "state")
+			symlink(t, target, path)
+			return path
+		}},
+		{"state regular file", func(t *testing.T, home string) string {
+			dataDir := filepath.Join(home, ".peers")
+			mkdir(t, dataDir, 0o700)
+			path := filepath.Join(dataDir, "state")
+			writeFile(t, path)
+			return path
+		}},
+		{"state another owner", func(t *testing.T, home string) string {
+			dataDir := filepath.Join(home, ".peers")
+			mkdir(t, dataDir, 0o700)
+			stateDir := filepath.Join(dataDir, "state")
+			mkdir(t, stateDir, 0o700)
+			old := ownedEUID
+			calls := 0
+			ownedEUID = func() int {
+				calls++
+				if calls == 1 {
+					return os.Geteuid()
+				}
+				return os.Geteuid() + 1
+			}
+			t.Cleanup(func() { ownedEUID = old })
+			return stateDir
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			wantPath := tc.setup(t, home)
+			c := dataLoadCore(t, home)
+			err := c.load(ModeUser, "")
+			if !errors.Is(err, ErrDataUnavailable) {
+				t.Fatalf("load error = %v, want ErrDataUnavailable", err)
+			}
+			if !errors.Is(err, ErrNotOwned) {
+				t.Fatalf("load error = %v, want ErrNotOwned", err)
+			}
+			if !strings.Contains(err.Error(), wantPath) {
+				t.Errorf("load error = %v, want it to name %s", err, wantPath)
+			}
+		})
+	}
+}
+
+// TestLoadRefusesOtherOwnersDataDirectoryOnPermissionDenied checks that a
+// configuration read refused with EACCES, as when the data directory belongs to
+// another account, fails Load as an unavailable data directory wrapping
+// ErrNotOwned and naming the directory.
+func TestLoadRefusesOtherOwnersDataDirectoryOnPermissionDenied(t *testing.T) {
+	home := t.TempDir()
+	dataDir := filepath.Join(home, ".peers")
+	if err := os.Mkdir(dataDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c := dataLoadCore(t, home)
+	c.readFile = func(string) ([]byte, error) { return nil, fs.ErrPermission }
+	old := ownedEUID
+	ownedEUID = func() int { return os.Geteuid() + 1 }
+	t.Cleanup(func() { ownedEUID = old })
+
+	err := c.load(ModeUser, "")
+	if !errors.Is(err, ErrDataUnavailable) {
+		t.Fatalf("load error = %v, want ErrDataUnavailable", err)
+	}
+	if !errors.Is(err, ErrNotOwned) {
+		t.Fatalf("load error = %v, want ErrNotOwned", err)
+	}
+	if !strings.Contains(err.Error(), dataDir) {
+		t.Errorf("load error = %v, want it to name %s", err, dataDir)
+	}
+}
+
+// TestLoadStateDirectoryCreationFailureIsDataUnavailable checks that a state
+// directory that cannot be created fails Load as an unavailable data directory.
+func TestLoadStateDirectoryCreationFailureIsDataUnavailable(t *testing.T) {
+	withDirOwner(t, 0)
+	root := t.TempDir()
+	dataDir := filepath.Join(root, "var", "lib", "peers")
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	blocker := filepath.Join(dataDir, "blocker")
+	writeFile(t, blocker)
+	stateDir := filepath.Join(blocker, "state")
+	paths := PathSet{
+		ConfigFile: filepath.Join(root, "etc", "peers", "config.yaml"),
+		RelaysFile: filepath.Join(root, "etc", "peers", "relays.yaml"),
+		DataDir:    dataDir,
+		StateDir:   stateDir,
+		AuditLog:   filepath.Join(root, "var", "log", "peers", "audit.log"),
+	}
+	c := systemLoadTestCore(t, root, &paths)
+	err := c.load(ModeSystem, "")
+	if !errors.Is(err, ErrDataUnavailable) {
+		t.Fatalf("load error = %v, want ErrDataUnavailable", err)
+	}
+	if !strings.Contains(err.Error(), stateDir) {
+		t.Errorf("load error = %v, want it to name %s", err, stateDir)
+	}
+}
+
+// TestLoadSystemLeavesConfigMode checks that a system Load leaves a
+// root-owned configuration file with its configured group and mode.
+func TestLoadSystemLeavesConfigMode(t *testing.T) {
+	withDirOwner(t, 0)
+	root := t.TempDir()
+	configDir := filepath.Join(root, "etc", "peers")
+	if err := os.MkdirAll(configDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	configFile := filepath.Join(configDir, "config.yaml")
+	if err := os.WriteFile(configFile, []byte("broker:\n  alias: system\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(configFile, 0o660); err != nil {
+		t.Fatal(err)
+	}
+	dataDir := filepath.Join(root, "var", "lib", "peers")
+	paths := PathSet{
+		ConfigFile: configFile,
+		RelaysFile: filepath.Join(configDir, "relays.yaml"),
+		DataDir:    dataDir,
+		StateDir:   filepath.Join(dataDir, "state"),
+		AuditLog:   filepath.Join(root, "var", "log", "peers", "audit.log"),
+	}
+	rec := &recordHandler{}
+	c := systemLoadTestCore(t, root, &paths)
+	c.logger = slog.New(rec)
+	if err := c.load(ModeSystem, ""); err != nil {
+		t.Fatalf("load() error = %v", err)
+	}
+	assertFilePerm(t, configFile, 0o660)
+	for _, r := range ownedModeRepairedRecords(rec.snapshot()) {
+		if ownedRecordAttrs(r)["path"] == configFile {
+			t.Errorf("system Load repaired %s, want it unchanged", configFile)
+		}
 	}
 }
 

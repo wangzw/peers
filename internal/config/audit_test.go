@@ -4133,23 +4133,24 @@ func TestEmbeddedAuditRotatesPersistenceLog(t *testing.T) {
 		})
 	}
 
+	stateDir := filepath.Join(p, "state")
 	var names []string
-	for _, name := range auditDirectoryNames(t, p) {
+	for _, name := range auditDirectoryNames(t, stateDir) {
 		if name == "audit.log" || strings.HasPrefix(name, "audit.log.") {
 			names = append(names, name)
 		}
 	}
 	want := []string{"audit.log", "audit.log.1", "audit.log.2"}
 	if !reflect.DeepEqual(names, want) {
-		t.Fatalf("the persistence directory holds %v, want %v", names, want)
+		t.Fatalf("the persistence directory's state directory holds %v, want %v", names, want)
 	}
 	for _, name := range names {
-		if info, err := os.Stat(filepath.Join(p, name)); err != nil {
+		if info, err := os.Stat(filepath.Join(stateDir, name)); err != nil {
 			t.Fatalf("stat %s: %v", name, err)
 		} else if info.Size() > 1<<10 {
 			t.Errorf("%s is %d bytes, past the 1 KiB limit", name, info.Size())
 		}
-		for _, event := range auditFileRecords(t, filepath.Join(p, name)) {
+		for _, event := range auditFileRecords(t, filepath.Join(stateDir, name)) {
 			if event.Detail == "" {
 				t.Errorf("%s holds an empty record", name)
 			}
