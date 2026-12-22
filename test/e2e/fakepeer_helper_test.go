@@ -56,6 +56,7 @@ type fakePeerWire struct {
 	Delivered   bool                 `json:"delivered"`
 	Code        string               `json:"code"`
 	Parts       []fakePeerWirePart   `json:"parts"`
+	Card        string               `json:"card"`
 }
 
 // fakePeerWirePart is one A2A Part a file_message event reports.
@@ -131,6 +132,18 @@ func startFakePeer(t *testing.T) *fakePeer {
 // as its static pairing key, so it can accept a pairing as the acceptor.
 func startFakePeerWithKey(t *testing.T, staticKey string) *fakePeer {
 	t.Helper()
+	return startFakePeerEnv(t, staticKey, nil)
+}
+
+// startEphemeralFakePeer starts a fake peer that declares itself ephemeral and
+// keeps its identity in memory.
+func startEphemeralFakePeer(t *testing.T) *fakePeer {
+	t.Helper()
+	return startFakePeerEnv(t, "", []string{"PEERS_TEST_EPHEMERAL=1"})
+}
+
+func startFakePeerEnv(t *testing.T, staticKey string, extraEnv []string) *fakePeer {
+	t.Helper()
 
 	bin := harness.BuildPackage(t, "./test/e2e/fakepeer", runtime.GOOS, runtime.GOARCH, "e2e", "peers_testenv")
 	home := t.TempDir()
@@ -151,6 +164,7 @@ func startFakePeerWithKey(t *testing.T, staticKey string) *fakePeer {
 	if staticKey != "" {
 		cmd.Env = append(cmd.Env, "PEERS_TEST_STATIC_KEY="+staticKey)
 	}
+	cmd.Env = append(cmd.Env, extraEnv...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatalf("opening the fake peer's stdin: %v", err)
@@ -246,6 +260,17 @@ func (f *fakePeer) Pair(t *testing.T, address, key string) string {
 		t.Fatal("the fake peer's paired event carries no fingerprint")
 	}
 	return event.Fingerprint
+}
+
+// Card asks the fake peer for its broker card through directory.ExportCard.
+func (f *fakePeer) Card(t *testing.T) string {
+	t.Helper()
+	f.send(t, map[string]any{"cmd": "card"})
+	event := f.waitEvent(t, "card", fakePeerCommandBound)
+	if event.Card == "" {
+		t.Fatal("the fake peer's card event carries no card")
+	}
+	return event.Card
 }
 
 func (f *fakePeer) WaitLinked(t *testing.T, bound time.Duration) string {
@@ -363,12 +388,46 @@ func (f *fakePeer) FileMessageCount(kind string) int {
 
 func (f *fakePeer) Records(t *testing.T, records ...*directorypb.Record) {
 	t.Helper()
-	wire := make([]map[string]string, 0, len(records))
-	for _, record := range records {
-		wire = append(wire, map[string]string{
-			"raw":       base64.StdEncoding.EncodeToString(record.GetRaw()),
-			"signature": base64.StdEncoding.EncodeToString(record.GetSignature()),
-		})
+	f.RecordsWithMetadata(t, listedRecords(records)...)
+}
+
+// fakePeerListedRecord is one record a test gives the fake peer, with optional
+// list metadata for raw bytes that do not decode as a record body.
+type fakePeerListedRecord struct {
+	record    *directorypb.Record
+	publisher string // 64 hex digits
+	kind      string // "card" or "topic"
+	object    string
+	version   uint64
+}
+
+func listedRecords(records []*directorypb.Record) []fakePeerListedRecord {
+	out := make([]fakePeerListedRecord, len(records))
+	for i, r := range records {
+		out[i] = fakePeerListedRecord{record: r}
+	}
+	return out
+}
+
+// RecordsWithMetadata sets the fake peer's records, giving list metadata for an
+// entry whose publisher is non-empty.
+func (f *fakePeer) RecordsWithMetadata(t *testing.T, records ...fakePeerListedRecord) {
+	t.Helper()
+	wire := make([]map[string]any, 0, len(records))
+	for _, entry := range records {
+		w := map[string]any{
+			"raw":       base64.StdEncoding.EncodeToString(entry.record.GetRaw()),
+			"signature": base64.StdEncoding.EncodeToString(entry.record.GetSignature()),
+		}
+		if entry.publisher != "" {
+			w["list"] = map[string]any{
+				"publisher": entry.publisher,
+				"kind":      entry.kind,
+				"object":    entry.object,
+				"version":   entry.version,
+			}
+		}
+		wire = append(wire, w)
 	}
 	f.send(t, map[string]any{"cmd": "records", "once": f.once, "records": wire})
 	event := f.waitEvent(t, "records_set", harness.EventTimeout)

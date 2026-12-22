@@ -79,6 +79,8 @@ github.com/wangzw/peers/test/e2e TestBrokerOfflineDirectory 17.62
 github.com/wangzw/peers/test/e2e TestBrokerProcessInContainer 3.93
 github.com/wangzw/peers/test/e2e TestBrokerProcessLocal 2.69
 github.com/wangzw/peers/test/e2e TestBrokerSweepsStaleTemporariesAtStart 2.90
+github.com/wangzw/peers/test/e2e TestCardExchange 18.43
+github.com/wangzw/peers/test/e2e TestCardExchangeThroughRelay 84.06
 github.com/wangzw/peers/test/e2e TestCardExpiresAfterSevenDays 1.72
 github.com/wangzw/peers/test/e2e TestCardFollowsAddressChange 8.07
 github.com/wangzw/peers/test/e2e TestCardRenewedDaily 70.68
@@ -99,6 +101,7 @@ github.com/wangzw/peers/test/e2e TestDirectoryHoldsRapidRecordReplacement 3.57
 github.com/wangzw/peers/test/e2e TestDirectoryMalformedDirectAddress 0.31
 github.com/wangzw/peers/test/e2e TestDirectoryPerLinkLimit 2.91
 github.com/wangzw/peers/test/e2e TestDirectoryPublicTopicReceiveLimits 2.00
+github.com/wangzw/peers/test/e2e TestDirectoryRejectsExportedCards 19.33
 github.com/wangzw/peers/test/e2e TestDirectoryRejectsTamperedCards 10.32
 github.com/wangzw/peers/test/e2e TestDirectoryRejectsUnpairedSource 1.47
 github.com/wangzw/peers/test/e2e TestDirectoryTotalLimitKeepsRenewals 9.23
@@ -453,6 +456,7 @@ github.com/wangzw/peers/test/e2e/fakepeer TestRecordSetAnswer 0.00
 github.com/wangzw/peers/test/e2e/fakepeer TestRecordSetAnswerOnce 0.00
 github.com/wangzw/peers/test/e2e/fakepeer TestRecordSetAnswerRepeatsWithoutOnce 0.00
 github.com/wangzw/peers/test/e2e/fakepeer TestRecordSetList 0.00
+github.com/wangzw/peers/test/e2e/fakepeer TestRecordSetListMetadata 0.00
 github.com/wangzw/peers/test/e2e/fakepeer/fakerec TestBuildRecordVerifies 0.00
 github.com/wangzw/peers/test/e2e/fakepeer/fakerec TestSeedDeterministic 0.00
 github.com/wangzw/peers/test/e2e/fakepeer/fakerec TestTamperAddressesBreaksSignature 0.00
@@ -1295,6 +1299,8 @@ github.com/wangzw/peers/test/e2e/system TestREQBrokerConfig162_NoMCPMakesNoRegis
 github.com/wangzw/peers/test/e2e/system TestREQBrokerConfig162_SystemInstallRegistersOpencode 8.03
 github.com/wangzw/peers/test/e2e/system TestREQBrokerConfig162_UserInstallRegistersOpencode 8.68
 github.com/wangzw/peers/test/e2e/system TestREQBrokerConfig162_WithoutOpencode 5.21
+github.com/wangzw/peers/test/e2e/system TestREQBrokerConfig176_AddPeerNeedsConfigWritePermission 42.20
+github.com/wangzw/peers/test/e2e/system TestREQBrokerConfig177_ExportCardNeedsConfigReadPermission 42.49
 github.com/wangzw/peers/test/e2e/system TestREQBrokerDiscovery033_PeerListWithoutConfigRead 23.97
 github.com/wangzw/peers/test/e2e/system TestREQBrokerDiscovery034_SystemBrokerRelays 3.32
 github.com/wangzw/peers/test/e2e/system TestREQBrokerDiscovery039_RelayListByPermission 20.08

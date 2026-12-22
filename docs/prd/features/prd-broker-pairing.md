@@ -566,16 +566,16 @@ A Broker MUST remove an ephemeral peer whose link has been down for longer than 
 `peers broker add` MUST replace an existing peer whose fingerprint is the card's with the card's Broker on which this side takes the given role.
 
 - **Acceptance**: B has A as a peer with B as the dialer; `peers broker add <A's card> --role acceptor` on B: B lists A once, with B as the acceptor, and B makes no further connection to A. B has ephemeral peer E; adding E's card on B makes E a peer that is not ephemeral, which B still lists after a restart.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/card_exchange_test.go` `TestCardExchange`
 
 ### REQ-broker-pairing-074
 
 `peers broker add` MUST refuse, changing no peer, text that is not a broker card, a card whose signature does not verify against the identity its fingerprint names, and this Broker's own card.
 
 - **Acceptance**: A card with one character of its signature changed, a card whose alias was altered after signing, a truncated card, arbitrary text and the Broker's own card are each refused with exit 1 and a reason, and `peers broker list` is unchanged after each.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/card_exchange_test.go` `TestCardExchange`
 
 ### REQ-broker-pairing-075
 
@@ -590,16 +590,16 @@ A Broker MUST remove an ephemeral peer whose link has been down for longer than 
 When a peer's card is added on a running Broker with this side as the dialer, the Broker MUST begin establishing the link with that peer at once, without user action and without a pairing key, whatever state its earlier attempts with that peer were in.
 
 - **Acceptance**: C runs and holds B's card as the acceptor; add C's card on B with `--role dialer`: the link is established with no further action and no pairing key. Add A's card on B with `--role dialer` while A has not added B's card, so that B's attempt is refused and B stops as `REQ-broker-pairing-035` specifies; A then adds B's card with `--role acceptor`, B's user adds A's card on B again, and the link is established with no further action and no pairing key.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/card_exchange_test.go` `TestCardExchange`
 
 ### REQ-broker-pairing-077
 
 When `peers broker add` makes this side the dialer of a Broker whose card holds no address this side can use, it MUST state so and name each relay of the card's relay addresses for which this side has no relay entry.
 
 - **Acceptance**: B has no relay entry for relay R; adding with `--role dialer` a card whose only address is a relay address at R records the peer, states that no address is usable and names R. After `peers relay add` for R on B, B establishes the link with no further `peers broker add`.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/card_exchange_test.go` `TestCardExchangeThroughRelay`
 
 ### REQ-broker-pairing-078
 
@@ -614,8 +614,8 @@ When `peers broker add` makes this side the dialer of a Broker whose card holds 
 `peers broker add --json` MUST write one document giving `format`, `fingerprint`, `alias`, `role`, `other_role`, `replaced` and `usable`, and a refused card MUST write nothing to standard output.
 
 - **Acceptance**: Adding a new card as dialer gives `role` `dialer`, `other_role` `acceptor` and `replaced` false; adding it again as acceptor gives `replaced` true; a card with no usable address gives `usable` false, added as dialer or as acceptor. A refused card exits 1 with empty standard output and its standard-error line.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/card_exchange_test.go` `TestCardExchange`
 
 ### REQ-broker-pairing-080
 

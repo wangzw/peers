@@ -15,6 +15,7 @@ import (
 type recordSet struct {
 	mu     sync.Mutex
 	recs   []*directorypb.Record
+	metas  []*directorypb.RecordBody
 	once   bool
 	served map[string]bool
 }
@@ -36,9 +37,14 @@ func (s *recordSet) setAnswerOnce(once bool) {
 }
 
 func (s *recordSet) set(recs []*directorypb.Record) {
+	s.setWithMeta(recs, nil)
+}
+
+func (s *recordSet) setWithMeta(recs []*directorypb.Record, metas []*directorypb.RecordBody) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.recs = append([]*directorypb.Record(nil), recs...)
+	s.metas = append([]*directorypb.RecordBody(nil), metas...)
 }
 
 func (s *recordSet) all() []*directorypb.Record {
@@ -47,14 +53,15 @@ func (s *recordSet) all() []*directorypb.Record {
 	return append([]*directorypb.Record(nil), s.recs...)
 }
 
-// list skips a record whose raw body does not parse.
+// list skips a record whose raw body does not parse, unless it carries list
+// metadata.
 func (s *recordSet) list() *directorypb.RecordList {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := &directorypb.RecordList{Records: make([]*directorypb.RecordVersion, 0, len(s.recs))}
-	for _, rec := range s.recs {
-		body := new(directorypb.RecordBody)
-		if err := proto.Unmarshal(rec.GetRaw(), body); err != nil {
+	for i := range s.recs {
+		body := s.bodyAtLocked(i)
+		if body == nil {
 			continue
 		}
 		out.Records = append(out.Records, &directorypb.RecordVersion{
@@ -69,6 +76,16 @@ func (s *recordSet) list() *directorypb.RecordList {
 	return out
 }
 
+func (s *recordSet) bodyAtLocked(i int) *directorypb.RecordBody {
+	if body := parseBody(s.recs[i]); body != nil {
+		return body
+	}
+	if i < len(s.metas) {
+		return s.metas[i]
+	}
+	return nil
+}
+
 // answer returns every requested record and the versions it returned. With
 // answer-once set it returns at most one unserved version per requested
 // identifier and marks the version served.
@@ -78,8 +95,8 @@ func (s *recordSet) answer(req *directorypb.RecordRequest) (*directorypb.Records
 	out := &directorypb.Records{}
 	served := []servedRecord{}
 	if !s.once {
-		for _, rec := range s.recs {
-			body := parseBody(rec)
+		for i, rec := range s.recs {
+			body := s.bodyAtLocked(i)
 			if body == nil || !matchesAny(req, body) {
 				continue
 			}
@@ -89,8 +106,8 @@ func (s *recordSet) answer(req *directorypb.RecordRequest) (*directorypb.Records
 		return out, served
 	}
 	for _, id := range req.GetRecords() {
-		for _, rec := range s.recs {
-			body := parseBody(rec)
+		for i, rec := range s.recs {
+			body := s.bodyAtLocked(i)
 			if body == nil || !matches(id, body) {
 				continue
 			}

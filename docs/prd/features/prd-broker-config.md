@@ -1416,16 +1416,16 @@ Adding a peer from its broker card MUST be written to the audit log, recording t
 On a system or user Broker, adding a peer from its broker card MUST require write permission on the Broker's configuration file, as `REQ-broker-config-021` requires for pairing, and without it MUST return insufficient permission and change no peer.
 
 - **Acceptance**: On a system Broker, an account without write permission on the configuration file runs `peers broker add <card> --role acceptor`: it fails with insufficient permission, and the Broker's peers are unchanged; after the administrator grants that account's group write permission on the configuration file, the same command succeeds.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/card_permission_test.go` `TestREQBrokerConfig176_AddPeerNeedsConfigWritePermission`
 
 ### REQ-broker-config-177
 
 On a system or user Broker, exporting its broker card MUST require read permission on the Broker's configuration file, as `REQ-broker-config-022` requires for reading configuration, and without it MUST return insufficient permission and no card.
 
 - **Acceptance**: On a system Broker, an account without read permission on the configuration file runs `peers broker card`: it fails with insufficient permission and prints no card; an account with read permission gets the card.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/card_permission_test.go` `TestREQBrokerConfig177_ExportCardNeedsConfigReadPermission`
 
 ### REQ-broker-config-178
 

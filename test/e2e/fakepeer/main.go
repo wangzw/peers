@@ -6,9 +6,10 @@
 // per line on stdout.
 //
 // Commands: listen starts the link listen address; advertise sets the
-// advertised address list; drop cuts a link; pair pairs with a Broker; records
-// answers directory requests; dial_unpaired runs a raw link handshake;
-// echo_digests, digests, roster and roster_delta send topic records.
+// advertised address list; drop cuts a link; pair pairs with a Broker; card
+// prints this peer's broker card; records answers directory requests;
+// dial_unpaired runs a raw link handshake; echo_digests, digests, roster and
+// roster_delta send topic records.
 //
 // File-message mode: file_send builds one A2A file message (an offer, accept,
 // decline, content or result, with every member of its kind or with data and
@@ -36,6 +37,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -48,6 +50,7 @@ import (
 
 	"github.com/wangzw/peers/internal/broker/deliverpb"
 	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/internal/directory"
 	"github.com/wangzw/peers/internal/directory/directorypb"
 	"github.com/wangzw/peers/internal/link"
 	"github.com/wangzw/peers/internal/link/linkpb"
@@ -133,6 +136,11 @@ type linkedEvent struct {
 type pairedEvent struct {
 	Event       string `json:"event"`
 	Fingerprint string `json:"fingerprint"`
+}
+
+type cardEvent struct {
+	Event string `json:"event"`
+	Card  string `json:"card"`
 }
 
 type recordsSetEvent struct {
@@ -513,6 +521,16 @@ type command struct {
 type wireRecord struct {
 	Raw       string `json:"raw"`
 	Signature string `json:"signature"`
+	// List carries the identifier and version under which a record whose raw
+	// bytes do not decode is listed and answered.
+	List *wireRecordListMeta `json:"list,omitempty"`
+}
+
+type wireRecordListMeta struct {
+	Publisher string `json:"publisher"`
+	Kind      string `json:"kind"`
+	Object    string `json:"object"`
+	Version   uint64 `json:"version"`
 }
 
 type wireMember struct {
@@ -548,11 +566,18 @@ func main() {
 }
 
 func run() error {
-	if err := prepareHome(); err != nil {
-		return err
-	}
-	if err := config.Load(config.ModeUser, ""); err != nil {
-		return fmt.Errorf("load config: %w", err)
+	if os.Getenv("PEERS_TEST_EPHEMERAL") == "1" {
+		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+		if err := config.LoadEmbedded(config.EmbeddedOptions{Logger: logger}); err != nil {
+			return fmt.Errorf("load embedded config: %w", err)
+		}
+	} else {
+		if err := prepareHome(); err != nil {
+			return err
+		}
+		if err := config.Load(config.ModeUser, ""); err != nil {
+			return fmt.Errorf("load config: %w", err)
+		}
 	}
 	defer config.Close()
 
@@ -778,14 +803,33 @@ func handleCommand(line []byte, p *pairing.Pairing, l *link.Link, settings *adve
 			return
 		}
 		e.emit(pairedEvent{Event: "paired", Fingerprint: peer.Fingerprint.String()})
+	case "card":
+		id, err := directory.NewIdentity(p)
+		if err != nil {
+			e.emit(errorEvent{Event: "error", Message: "card: " + err.Error()})
+			return
+		}
+		alias := ""
+		if v, err := config.Get("broker.alias"); err == nil {
+			alias = v.String
+		}
+		if alias == "" {
+			alias = "fakepeer"
+		}
+		text, err := directory.ExportCard(id, alias, nil, time.Now())
+		if err != nil {
+			e.emit(errorEvent{Event: "error", Message: "card: " + err.Error()})
+			return
+		}
+		e.emit(cardEvent{Event: "card", Card: text})
 	case "records":
-		recs, err := decodeRecords(cmd.Records)
+		recs, metas, err := decodeRecords(cmd.Records)
 		if err != nil {
 			e.emit(errorEvent{Event: "error", Message: err.Error()})
 			return
 		}
 		set.setAnswerOnce(cmd.Once)
-		set.set(recs)
+		set.setWithMeta(recs, metas)
 		payload := marshal(set.list())
 		for _, peer := range established.snapshot() {
 			_ = l.Send(peer, link.Frame{Kind: directorypb.KindRecordList, Payload: payload})
@@ -861,18 +905,40 @@ func parseFingerprint(s string) (pairing.Fingerprint, error) {
 	return fp, nil
 }
 
-func decodeRecords(wire []wireRecord) ([]*directorypb.Record, error) {
+func decodeRecords(wire []wireRecord) ([]*directorypb.Record, []*directorypb.RecordBody, error) {
 	recs := make([]*directorypb.Record, 0, len(wire))
+	metas := make([]*directorypb.RecordBody, len(wire))
 	for i, w := range wire {
 		raw, err := base64.StdEncoding.DecodeString(w.Raw)
 		if err != nil {
-			return nil, fmt.Errorf("record %d: decode raw: %w", i, err)
+			return nil, nil, fmt.Errorf("record %d: decode raw: %w", i, err)
 		}
 		sig, err := base64.StdEncoding.DecodeString(w.Signature)
 		if err != nil {
-			return nil, fmt.Errorf("record %d: decode signature: %w", i, err)
+			return nil, nil, fmt.Errorf("record %d: decode signature: %w", i, err)
 		}
 		recs = append(recs, &directorypb.Record{Raw: raw, Signature: sig})
+		if w.List != nil {
+			pub, err := hex.DecodeString(w.List.Publisher)
+			if err != nil || len(pub) != 32 {
+				return nil, nil, fmt.Errorf("record %d: list publisher must be 64 hexadecimal characters", i)
+			}
+			var kind directorypb.RecordKind
+			switch w.List.Kind {
+			case "card":
+				kind = directorypb.RecordKind_RECORD_KIND_BROKER_CARD
+			case "topic":
+				kind = directorypb.RecordKind_RECORD_KIND_TOPIC_ANNOUNCEMENT
+			default:
+				return nil, nil, fmt.Errorf("record %d: unknown list kind %q", i, w.List.Kind)
+			}
+			metas[i] = &directorypb.RecordBody{
+				Publisher: pub,
+				Kind:      kind,
+				Object:    w.List.Object,
+				Version:   w.List.Version,
+			}
+		}
 	}
-	return recs, nil
+	return recs, metas, nil
 }

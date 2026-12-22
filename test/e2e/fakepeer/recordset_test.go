@@ -90,6 +90,48 @@ func TestRecordSetList(t *testing.T) {
 	}
 }
 
+// TestRecordSetListMetadata checks that list omits an undecodable record unless
+// it carries list metadata, and that answer serves it under that identifier.
+func TestRecordSetListMetadata(t *testing.T) {
+	record := &directorypb.Record{Raw: []byte{0x00, 0x01}, Signature: []byte{1, 2}}
+	publisher := bytes.Repeat([]byte{0xab}, 32)
+	meta := &directorypb.RecordBody{
+		Publisher: publisher,
+		Kind:      directorypb.RecordKind_RECORD_KIND_BROKER_CARD,
+		Version:   9,
+	}
+	set := &recordSet{}
+	set.setWithMeta([]*directorypb.Record{record}, []*directorypb.RecordBody{meta})
+
+	list := set.list()
+	if got := len(list.GetRecords()); got != 1 {
+		t.Fatalf("list has %d records, want 1", got)
+	}
+	entry := list.GetRecords()[0]
+	if !bytes.Equal(entry.GetId().GetPublisher(), publisher) ||
+		entry.GetId().GetKind() != directorypb.RecordKind_RECORD_KIND_BROKER_CARD ||
+		entry.GetId().GetObject() != "" || entry.GetVersion() != 9 {
+		t.Fatalf("list entry = %+v, want publisher %x, card kind, empty object, version 9", entry, publisher)
+	}
+
+	req := &directorypb.RecordRequest{Records: []*directorypb.RecordId{{
+		Publisher: publisher,
+		Kind:      directorypb.RecordKind_RECORD_KIND_BROKER_CARD,
+		Object:    "",
+	}}}
+	got, served := set.answer(req)
+	if len(served) != 1 || served[0].version != 9 {
+		t.Errorf("answer served %+v, want version 9", served)
+	}
+	if len(got.GetRecords()) != 1 {
+		t.Fatalf("answer has %d records, want 1", len(got.GetRecords()))
+	}
+	if !bytes.Equal(got.GetRecords()[0].GetRaw(), record.GetRaw()) ||
+		!bytes.Equal(got.GetRecords()[0].GetSignature(), record.GetSignature()) {
+		t.Errorf("answer changed the record or its signature")
+	}
+}
+
 // TestRecordSetAnswer checks that answer returns the requested record with its
 // raw bytes and signature unchanged.
 func TestRecordSetAnswer(t *testing.T) {

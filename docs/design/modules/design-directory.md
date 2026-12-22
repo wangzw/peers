@@ -342,4 +342,4 @@ The directory is protected by one read-write lock. The checks and writes of issu
 | Publishers of the cards listing an address | Implemented | `internal/directory/views.go` (`CardsByAddress`) |
 | Memory-only directory | Implemented | `internal/directory/settings.go` (`configSettings.DataDir`), `internal/directory/directory.go` (`openWith`, `persistIfDirty`) |
 | `directory.json` in the state directory | Not implemented | |
-| Card text export and verification under the card signing context | Not implemented | |
+| Card text export and verification under the card signing context | Implemented | `internal/directory/cardtext.go` (`ExportCard`, `ParseCard`), `internal/directory/publish.go` (`CardAddrsWithinCaps`), `internal/directory/record.go` (`checkRecord`) |
