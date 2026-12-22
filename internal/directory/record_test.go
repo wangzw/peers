@@ -3,6 +3,7 @@ package directory
 import (
 	"bytes"
 	"crypto/ed25519"
+	"encoding/base64"
 	"errors"
 	"reflect"
 	"strings"
@@ -496,4 +497,56 @@ func TestSignRecordRejectsOversizedRaw(t *testing.T) {
 	if !errors.Is(err, errMalformed) {
 		t.Fatalf("signRecord error = %v, want it to wrap errMalformed", err)
 	}
+}
+
+// TestParseRecordRejectsExportedCardForms checks that an exported card's bytes
+// offered to the record check fail either as a bad signature or as malformed,
+// and that a published card fails ParseCard.
+func TestParseRecordRejectsExportedCardForms(t *testing.T) {
+	id := newTestIdentity(31)
+	now := time.Date(2026, 12, 22, 11, 0, 0, 0, time.UTC)
+	text, err := ExportCard(id, "hostA", []config.AdvertisedAddr{
+		{Kind: config.AdvertisedKindDirect, Addr: "198.51.100.4:17443"},
+	}, now)
+	if err != nil {
+		t.Fatalf("ExportCard: %v", err)
+	}
+	parts := strings.Split(text, ".")
+	if len(parts) != 3 {
+		t.Fatalf("card text has %d parts, want 3", len(parts))
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		t.Fatalf("decode raw: %v", err)
+	}
+	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
+	if err != nil {
+		t.Fatalf("decode signature: %v", err)
+	}
+
+	t.Run("raw bytes with the card signature", func(t *testing.T) {
+		_, err := parseRecord(&directorypb.Record{Raw: raw, Signature: sig})
+		if !errors.Is(err, errBadSignature) {
+			t.Fatalf("parseRecord error = %v, want errBadSignature", err)
+		}
+	})
+	t.Run("signed bytes with the same signature", func(t *testing.T) {
+		signed := make([]byte, 0, len(cardSigningContext)+len(raw))
+		signed = append(signed, cardSigningContext...)
+		signed = append(signed, raw...)
+		_, err := parseRecord(&directorypb.Record{Raw: signed, Signature: sig})
+		if !errors.Is(err, errMalformed) {
+			t.Fatalf("parseRecord error = %v, want errMalformed", err)
+		}
+	})
+	t.Run("published card fails ParseCard", func(t *testing.T) {
+		pub, priv := recTestKey(32)
+		body := recTestBody(pub, recKindCard, "", 1, recTestExpiry(), recTestCard("hostA",
+			&directorypb.AdvertisedAddress{Kind: "direct", Addr: "198.51.100.4:17443"}))
+		wire := recTestWire(t, body, priv)
+		published := cardPrefix + base64.RawURLEncoding.EncodeToString(wire.Raw) + "." + base64.RawURLEncoding.EncodeToString(wire.Signature)
+		if _, err := ParseCard(published); err == nil || !strings.Contains(err.Error(), "signature") {
+			t.Fatalf("ParseCard(published card) error = %v, want a signature refusal", err)
+		}
+	})
 }
