@@ -972,3 +972,61 @@ func valueContains(v slog.Value, needle string) bool {
 		return strings.Contains(fmt.Sprint(v.Any()), needle)
 	}
 }
+
+// TestRelayAPIKeyEnvGetAndAll checks that Get returns an api_key_env name
+// without reading any key, that api_key reads as set for either form, that All
+// lists api_key_env only for an entry that names a variable, and that Set
+// refuses api_key_env like every relay key.
+func TestRelayAPIKeyEnvGetAndAll(t *testing.T) {
+	setRelayLookup(t, func(name string) (string, bool) {
+		if name == "PEERS_KEY_HOME" {
+			return relayTestSecret, true
+		}
+		return "", false
+	})
+	body := "broker:\n  listen: 127.0.0.1:7777\nrelays:\n  home:\n    address: relay.example.net:17444\n    api_key: " + relayTestSecret + "\n  ci:\n    address: ci.example.net:17445\n    api_key_env: PEERS_KEY_HOME\n"
+	c, _ := newRelayCore(t, body)
+	installCoreForTest(t, c)
+
+	if v, err := Get("relays.ci.api_key_env"); err != nil || v.Kind != KindString || v.String != "PEERS_KEY_HOME" {
+		t.Errorf("Get(relays.ci.api_key_env) = %+v, %v; want PEERS_KEY_HOME", v, err)
+	}
+	if v, err := Get("relays.home.api_key_env"); err != nil || v.Kind != KindString || v.String != "" {
+		t.Errorf("Get(relays.home.api_key_env) = %+v, %v; want an empty string", v, err)
+	}
+	for _, name := range []string{"home", "ci"} {
+		v, err := Get("relays." + name + ".api_key")
+		if err != nil || v.Kind != KindSecret || !v.SecretIsSet || v.String != "" {
+			t.Errorf("Get(%s api_key) = %+v, %v; want a set secret without its value", name, v, err)
+		}
+	}
+	if v, err := Get("relays.ci.address"); err != nil || v.String != "ci.example.net:17445" {
+		t.Errorf("Get(relays.ci.address) = %+v, %v", v, err)
+	}
+
+	byKey := make(map[string]Entry)
+	for _, e := range All() {
+		byKey[e.Key] = e
+	}
+	if e, ok := byKey["relays.ci.api_key_env"]; !ok || e.Value.Kind != KindString || e.Value.String != "PEERS_KEY_HOME" {
+		t.Errorf("All relays.ci.api_key_env = %+v, %v; want PEERS_KEY_HOME", e, ok)
+	}
+	if _, ok := byKey["relays.home.api_key_env"]; ok {
+		t.Error("All lists relays.home.api_key_env for an entry that stores api_key")
+	}
+	if got, want := len(All()), len(keyTable)+4+5; got != want {
+		t.Errorf("All returned %d entries, want %d", got, want)
+	}
+
+	before := Relays()
+	_, err := Set(Actor{Account: "ana", Agent: "hostA/ana"}, "relays.ci.api_key_env", stringValue("OTHER"))
+	if !errors.Is(err, ErrRelayEntryReadOnly) {
+		t.Fatalf("Set(api_key_env) error = %v, want ErrRelayEntryReadOnly", err)
+	}
+	if got := Relays(); !relaysEqual(got, before) {
+		t.Errorf("Relays() = %+v after the refused Set, want %+v", got, before)
+	}
+	if errors.Is(ErrStoredRelayKey, ErrRelayKeyVariable) || errors.Is(ErrStoredRelayKey, ErrInvalidValue) || errors.Is(ErrRelayKeyVariable, ErrInvalidValue) {
+		t.Error("the new relay sentinels match each other or ErrInvalidValue")
+	}
+}

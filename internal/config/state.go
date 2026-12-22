@@ -48,6 +48,9 @@ func (c *core) allLocked() []Entry {
 	}
 	for _, entry := range c.relays {
 		for _, field := range relayFields {
+			if field == "api_key_env" && entry.APIKeyEnv == "" {
+				continue
+			}
 			out = append(out, Entry{Key: "relays." + entry.Name + "." + field, Value: relayFieldValue(entry, field)})
 		}
 	}
@@ -72,7 +75,9 @@ func relayFieldValue(entry RelayEntry, field string) Value {
 	case "address":
 		return stringValue(entry.Address)
 	case "api_key":
-		return Value{Kind: KindSecret, SecretIsSet: entry.APIKey != ""}
+		return Value{Kind: KindSecret, SecretIsSet: entry.APIKey != "" || entry.APIKeyEnv != ""}
+	case "api_key_env":
+		return stringValue(entry.APIKeyEnv)
 	case "register":
 		return boolValue(entry.Register)
 	case "trust_self_signed":
@@ -218,6 +223,9 @@ func relayAuditAdoptions(oldEntries, newEntries []RelayEntry) []relayAdoption {
 				}
 				continue
 			}
+			if field == "api_key_env" && entry.APIKeyEnv == "" && (!existed || old.APIKeyEnv == "") {
+				continue
+			}
 			if !existed {
 				out = append(out, relayAdoption{key: key, new: ptrRelayFieldValue(entry, field)})
 				continue
@@ -225,7 +233,14 @@ func relayAuditAdoptions(oldEntries, newEntries []RelayEntry) []relayAdoption {
 			if relayFieldEqual(old, entry, field) {
 				continue
 			}
-			out = append(out, relayAdoption{key: key, old: ptrRelayFieldValue(old, field), new: ptrRelayFieldValue(entry, field)})
+			var oldValue, newValue *Value
+			if field != "api_key_env" || old.APIKeyEnv != "" {
+				oldValue = ptrRelayFieldValue(old, field)
+			}
+			if field != "api_key_env" || entry.APIKeyEnv != "" {
+				newValue = ptrRelayFieldValue(entry, field)
+			}
+			out = append(out, relayAdoption{key: key, old: oldValue, new: newValue})
 		}
 	}
 	for _, entry := range oldEntries {
@@ -233,6 +248,9 @@ func relayAuditAdoptions(oldEntries, newEntries []RelayEntry) []relayAdoption {
 			continue
 		}
 		for _, field := range relayFields {
+			if field == "api_key_env" && entry.APIKeyEnv == "" {
+				continue
+			}
 			key := "relays." + entry.Name + "." + field
 			if field == "api_key" {
 				out = append(out, relayAdoption{key: key})
@@ -250,6 +268,8 @@ func relayFieldEqual(a, b RelayEntry, field string) bool {
 		return a.Address == b.Address
 	case "api_key":
 		return a.APIKey == b.APIKey
+	case "api_key_env":
+		return a.APIKeyEnv == b.APIKeyEnv
 	case "register":
 		return a.Register == b.Register
 	case "trust_self_signed":
@@ -1077,16 +1097,21 @@ func (c *core) reloadRelaysLocked() error {
 	if hash == c.lastRelaysHash {
 		return nil
 	}
+	resolved, err := resolveRelayKeyVariables(doc.relays, lookupRelayEnv)
+	if err != nil {
+		c.logger.Error("config: keeping the current relay entries; relays.yaml cannot be used", "error", err)
+		return nil
+	}
 	c.lastRelaysHash = hash
 
 	old := copyRelays(c.relays)
 	oldObsolete := copyStrings(c.relaysObsolete)
-	changed := !relaysEqual(old, doc.relays)
+	changed := !relaysEqual(old, resolved)
 	var adoptions []relayAdoption
 	if changed {
-		adoptions = relayAuditAdoptions(old, doc.relays)
+		adoptions = relayAuditAdoptions(old, resolved)
 	}
-	c.relays = copyRelays(doc.relays)
+	c.relays = copyRelays(resolved)
 	c.relaysObsolete = copyStrings(doc.relaysObsolete)
 	if !stringsEqual(oldObsolete, c.relaysObsolete) {
 		for _, key := range c.relaysObsolete {
