@@ -73,6 +73,7 @@ This directory records the architecture decisions in force in peers whose reason
 | [Default the advertised address to the default route's interface address](adr-advertised-address.md) |
 | [Fail a pairing whose endpoint matches no held card for a globally unique address](adr-card-mismatch-fails-pairing.md) |
 | [Let the side that initiates pairing re-establish the link](adr-initiator-redials.md) |
+| [Bound the dialer's redialing and let either side dial at startup](adr-bounded-redial-startup-dial.md) |
 | [Keep a peer that declares itself ephemeral only in memory](adr-ephemeral-peer.md) |
 | [Limit unauthenticated connections by source](adr-unauthenticated-connection-limits.md) |
 | [Limit authenticated peers by source](adr-peer-resource-limits.md) |

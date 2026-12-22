@@ -47,6 +47,8 @@ Every run of the CI session links with B without a pairing key, the repository h
 - `REQ-broker-pairing-071`
 - `REQ-broker-pairing-072`
 - `REQ-broker-pairing-075`
+- `REQ-broker-pairing-085`
+- `REQ-broker-pairing-086`
 
 ## End-to-End Test
 

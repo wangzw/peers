@@ -2,7 +2,7 @@
 
 ## Context
 
-An [embedded Broker](../glossary.md) without a persistence directory has a new identity in every session (`REQ-embedded-broker-011`), so every session pairs anew, as initiator or, through a relay registration, as acceptor ([ADR-broker-deployment-modes](adr-broker-deployment-modes.md)). The other side of such a pairing is often a long-lived Broker that pairs with many sessions. A peer is written to disk and survives a restart (`REQ-broker-pairing-017`); a dialer that unpairs does not notify the acceptor; a dialer retries a lost link with no limit on the total duration. Each ended session therefore leaves the other side a peer that never connects again: an acceptor lists it until its user unpairs it by hand, and a dialer keeps dialing its relay address.
+An [embedded Broker](../glossary.md) without a persistence directory has a new identity in every session (`REQ-embedded-broker-011`), so every session pairs anew, as initiator or, through a relay registration, as acceptor ([ADR-broker-deployment-modes](adr-broker-deployment-modes.md)). The other side of such a pairing is often a long-lived Broker that pairs with many sessions. A peer is written to disk and survives a restart (`REQ-broker-pairing-017`); a dialer that unpairs does not notify the acceptor; a dialer retries a lost link for `link.redial_for` and then stops, and every Broker dials such a peer again, within those bounds, each time it starts ([ADR-bounded-redial-startup-dial](adr-bounded-redial-startup-dial.md)). Each ended session therefore leaves the other side a peer that never connects again: an acceptor lists it until its user unpairs it by hand, and the other side dials its relay address after the link drops and at each of its starts.
 
 Only the embedded Broker knows that its identity ends with its session. The other side sees an ended session the same way as a long-lived peer that is switched off or out of reach.
 
@@ -12,7 +12,7 @@ Only the embedded Broker knows that its identity ends with its session. The othe
 
 The other side writes the peer to disk like any other, and its user unpairs ended sessions by hand.
 
-**Rejected**: the peer list and the dialing grow with every session, and stop growing only when a user notices.
+**Rejected**: the peer list, and the dialing at each start of the other side, grow with every session, and stop growing only when a user notices.
 
 ### Remove any peer whose link has been down for a set time
 

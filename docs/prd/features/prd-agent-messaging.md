@@ -1247,6 +1247,14 @@ An agent whose adapter reports no session for it, that is an agent of the Codex 
 - **Status**: Implemented
 - **E2E test**: `test/e2e/sdk_test.go` `TestSDKSameHost`; `test/conformance/reconnect_test.go` `TestConformanceReconnect`; `test/e2e/session_lifecycle_test.go` `TestLocalSessionChanges/REQ-topics-022 membership ends with session and returns after broker restart`; `test/e2e/codex_test.go` `TestCodexAgentType/REQ-agent-messaging-108 registers on the first tool call`
 
+### REQ-agent-messaging-152
+
+When the target's Broker is a peer this Broker has stopped trying to link with (`REQ-broker-pairing-080`), the error of a send that fails because that Broker is unreachable MUST state that this Broker stopped redialing and name `peers broker connect <broker>`.
+
+- **Acceptance**: In the stopped case of `REQ-broker-pairing-080`, a send from B to an agent of A returns an error starting `Not sent: Broker <alias> has been unreachable since` (`REQ-agent-messaging-105`) that states that B stopped redialing and names `peers broker connect <broker>` with A's alias. Before B stops, the error states that B keeps trying to reconnect.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
 ## Data Requirements
 
 A message body exists in a Broker's memory only during delivery; neither the Broker nor a [relay](../../glossary.md) writes it to disk. The [command-line client](../../glossary.md) keeps a [chat session](../../glossary.md)'s message record (`REQ-human-channel-021`). An agent's registration is kept only while its adapter holds it. Name ownership is kept in the Broker's state directory until the name is released, and is lost with that directory (`REQ-broker-config-174`); an embedded Broker without a persistence directory keeps it only in memory.

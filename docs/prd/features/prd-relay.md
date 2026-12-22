@@ -138,7 +138,7 @@ A relay MUST join a dialer only to a Broker registered at that same relay.
 
 ### REQ-relay-014
 
-A dialer MUST try a peer's direct addresses first and then, except as `REQ-relay-034` provides, the relay addresses of relays for which it holds a relay API key, whatever its registration setting for that relay. While the peer is reconnecting (`REQ-broker-pairing-062`), the dialer MUST instead try first the address over which the link was last established, while that address is still a candidate and `REQ-relay-034` does not exclude it.
+A Broker dialing a peer MUST try the peer's direct addresses first and then, except as `REQ-relay-034` provides, the relay addresses of relays for which it holds a relay API key, whatever its registration setting for that relay, except as `REQ-broker-pairing-086` restricts a round of the startup dial. While the peer is reconnecting (`REQ-broker-pairing-062`), the dialer MUST instead try first the address over which the link was last established, while that address is still a candidate and `REQ-relay-034` does not exclude it.
 
 - **Acceptance**: A peer reachable directly is linked directly. With the direct path blocked, the link is relayed through a relay for which the dialer holds a key. With the direct path blocked and the dialer's registration set off for relay R (`REQ-broker-config-073`), the dialer still dials the peer's relay address at R and the link is established through R. With default settings, A is registered at relay R, its direct address is advertised but the path to it drops packets, so attempts on it time out rather than being refused, and B, A's dialer, is linked to A through R. Cut B's path to R for 10 seconds, so that the relayed connection ends and attempts to R time out, and restore it at an arbitrary moment: no round that starts after the restore tries the direct address before R, and both sides show connected within `link.dial_timeout` plus 3 seconds of the restore.
 - **Status**: Implemented
@@ -146,7 +146,7 @@ A dialer MUST try a peer's direct addresses first and then, except as `REQ-relay
 
 ### REQ-relay-015
 
-While a link is relayed, the dialer MUST try the peer's direct addresses at the direct probe interval (`REQ-broker-config-074`) and move the link to a direct connection when one succeeds.
+While a link is relayed, the side that opened the link's current connection MUST try the peer's direct addresses at the direct probe interval (`REQ-broker-config-074`) and move the link to a direct connection when one succeeds.
 
 - **Acceptance**: With the direct path blocked, the dialer's `list_brokers` result shows the link as relayed (`REQ-broker-discovery-019`). Unblock the direct path: within one interval the `list_brokers` result shows the link as direct, with no user action. With the interval set to 0, the link stays relayed after the direct path is unblocked.
 - **Status**: Implemented
@@ -418,7 +418,7 @@ A relay MUST let each per-user limit of `REQ-relay-024`, and the traffic quota a
 
 ### REQ-relay-056
 
-A dialer MUST NOT dial a relay address of a relay for which it holds no relay API key.
+A Broker MUST NOT dial a relay address of a relay for which it holds no relay API key.
 
 - **Acceptance**: Peer A's advertised address list has relay addresses at relays R1 and R2, and the dialer holds a relay API key for R1 only. Block the direct path and cut the link: the link is re-established through R1, and no connection from the dialer reaches R2. Make R1 unreachable as well and cut the link again: the link stays down and still no connection from the dialer reaches R2.
 - **Status**: Implemented
@@ -1039,6 +1039,14 @@ A relay MUST take a relayed connection's connection type from the dialing Broker
 - **Acceptance**: A Broker's relayed link and relayed file transfer are each charged against the per-connection limit of their type. A test client sends a dial request without a connection type: it is refused as invalid, and no dial notification reaches the target. The target Broker's record of each dial notification names the type the dialer declared.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/file_path_test.go` `TestREQRelay135_ConnectionType`
+
+### REQ-relay-136
+
+While a link whose current connection the pair's acceptor opened is relayed, the acceptor MUST try the dialer's direct addresses at the direct probe interval (`REQ-broker-config-074`) and move the link to a direct connection when one succeeds.
+
+- **Acceptance**: A is B's acceptor, both are registered at relay R and hold relay API keys for R, and A holds B's direct address (`REQ-broker-pairing-089`). Set on B `link.reconnect_grace` to 20 seconds and `link.redial_for` to 1 minute, and the interval to 1 minute on A. Have the test's dial proxy refuse A's and B's attempts to each other's direct addresses, stop A's Broker until B shows A as `stopped` (`REQ-broker-pairing-081`), and start A: the link is established through R, opened by A. Remove the refusal: within one interval A's and B's `list_brokers` results show the link as direct, the dial proxy records the direct connection as opened by A, and B makes no attempt to A's direct addresses.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
 
 ## Data Requirements
 

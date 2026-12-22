@@ -304,7 +304,7 @@ A file of at most 750 000 bytes MUST travel inside a message on the [link](../..
 
 ### REQ-file-transfer-035
 
-A file-transfer connection MUST be established by the two Brokers apart from their link, only over the path the link's current connection uses, to the same address or through the same relay, with the link's [dialer](../../glossary.md) dialing, and the link MUST keep carrying messages while a transfer runs. When that path fails, the Broker MUST NOT try another address of the peer for the file-transfer connection.
+A file-transfer connection MUST be established by the two Brokers apart from their link, only over the path the link's current connection uses, to the same address or through the same relay, with the side that opened the link's current connection dialing, and the link MUST keep carrying messages while a transfer runs. When that path fails, the Broker MUST NOT try another address of the peer for the file-transfer connection.
 
 - **Acceptance**: In a topology where the hosts connect directly and in one where they reach each other only through a relay, a 50 MiB file arrives intact, the run log gives the path as direct and as relayed, and a text message sent during each transfer is delivered before the transfer ends. A test peer advertises further direct addresses served by test listeners while its link runs through a relay, and the relay refuses the file-transfer connection: none of the listeners receives a connection.
 - **Status**: Implemented
@@ -962,7 +962,7 @@ On Linux, the receiving side MUST refuse a receiving directory on a tmpfs or ram
 
 When the other Broker does not open the file-transfer connection of an accepted transfer, a Broker that waits for it MUST stop waiting `link.dial_timeout` plus 10 seconds after the adapter's request and report the connection as unreachable to that adapter, which treats it as a dropped connection. A direct copy between two adapters of one Broker does not wait for a file-transfer connection or a Broker transport stream. A direct-transport handoff between two adapters of one Broker waits for both adapters for at most 10 seconds from the handoff message and then falls back to the sealed local splice; it does not wait for a file-transfer connection.
 
-- **Acceptance**: A test peer Broker, the dialer of its pair with B's Broker, sends B an offer of a file larger than 750 000 bytes and, after B accepts it, never opens a file-transfer connection: B's adapter's request for the connection is answered as unreachable no earlier than `link.dial_timeout` plus 10 seconds and within `link.dial_timeout` plus 15 seconds after it was made, and B's adapter requests it again. A direct handoff whose adapter does not connect falls back to the sealed local splice after the bounded wait and the transfer completes.
+- **Acceptance**: A test peer Broker, the dialer of its pair with B's Broker and the side that opened the link's current connection, sends B an offer of a file larger than 750 000 bytes and, after B accepts it, never opens a file-transfer connection: B's adapter's request for the connection is answered as unreachable no earlier than `link.dial_timeout` plus 10 seconds and within `link.dial_timeout` plus 15 seconds after it was made, and B's adapter requests it again. A direct handoff whose adapter does not connect falls back to the sealed local splice after the bounded wait and the transfer completes.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/file_hostile_test.go` `TestREQFileTransfer117_DialerNeverOpens`; `internal/broker/directtransfer_test.go` `TestDirectHandoffFallback`; `test/e2e/system/file_direct_transport_test.go` `TestREQFileTransfer036_SystemBrokerDirectTransport`
 
@@ -989,6 +989,14 @@ For every offer its Broker accepted, the sending side MUST report that the offer
 - **Acceptance**: With a receiving program that accepts each offer as soon as it is reported, and with one that handles no offers and so declines at once, in every pair of SDK languages the sender's events for the offer begin with `offer_sent`, followed by `accepted` or by `declined`; a sending session receives the notice that its offer was made before the notice that it was declined; an offer refused `busy` at its first send is reported declined with `busy` and never as made.
 - **Status**: Implemented
 - **E2E test**: `test/conformance/files_test.go` `TestConformanceFiles` (scenarios `accept-at-once` and `no-handler`); `test/e2e/file_receive_test.go` `TestREQFileTransfer053_NoticeFromName`, `TestREQFileTransfer075_GoProgramNoHandler`; `pkg/peers/internal/transfer/messages_test.go` `TestDeclineDuringOfferSendReportsOfferSentFirst`, `TestReplyDuringOfferSendOutlivesRefusal`, `TestAcceptDuringOfferSendAccepted`, `TestSendFileBusyDeclined`, `TestSendFileDefiniteRefusalExpired`; SDK engine tests that busy and definite refusals of an offer's first send report no `offer_sent`: Python `sdk/python/tests/_transfer/test__engine.py` `test_a_busy_offer_is_declined` and `test_a_definitely_refused_offer_expires_without_offer_sent`, TypeScript `sdk/typescript/test/transfer/engine.test.ts` "ends an offer as declined with busy when the Broker answers busy" and "ends an offer as expired without offer_sent when the Broker definitely refuses it"
+
+### REQ-file-transfer-121
+
+When the pair's acceptor opened the link's current connection, a file transfer in either direction MUST complete over that connection's path.
+
+- **Acceptance**: B is A's dialer; A does not listen and is registered at relay R; B listens. Set on B `link.reconnect_grace` to 20 seconds and `link.redial_for` to 1 minute. Stop A's Broker until B shows A as `stopped` (`REQ-broker-pairing-081`), then start A, whose startup dial establishes the link to B's direct address. A 5 MiB file from an agent on A to an agent on B and one from B to A each arrive intact, the run logs give the path as direct, and no connection of B for either transfer reaches R.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
 
 ## Data Requirements
 

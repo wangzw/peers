@@ -725,7 +725,7 @@ A Broker MUST register at a configured relay unless that relay's entry sets regi
 
 ### REQ-broker-config-074
 
-The direct probe interval, at which the dialer of a [relayed link](../../glossary.md) tries the peer's direct addresses (`REQ-relay-015`), MUST be configurable with a default of 5 minutes.
+The direct probe interval, at which the side that opened a [relayed link](../../glossary.md)'s current connection tries the peer's direct addresses (`REQ-relay-015`), MUST be configurable with a default of 5 minutes.
 
 - **Acceptance**: Reading configuration on a Broker with the default configuration gives 5 minutes. Set the interval to 1 minute, link two peers through a relay while their direct path is blocked, then unblock it: within one interval the dialer's `list_brokers` result shows the link as direct (`REQ-broker-discovery-019`).
 - **Status**: Implemented
@@ -1424,6 +1424,22 @@ On a system or user Broker, adding a peer from its broker card MUST require writ
 On a system or user Broker, exporting its broker card MUST require read permission on the Broker's configuration file, as `REQ-broker-config-022` requires for reading configuration, and without it MUST return insufficient permission and no card.
 
 - **Acceptance**: On a system Broker, an account without read permission on the configuration file runs `peers broker card`: it fails with insufficient permission and prints no card; an account with read permission gets the card.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-178
+
+The time for which a dialer keeps trying to establish a link before it stops (`REQ-broker-pairing-080`) MUST be configurable as `link.redial_for`, with a default of 10 minutes.
+
+- **Acceptance**: On a Broker with the default configuration, `get_config` and `peers-broker config get` read `link.redial_for` as 10 minutes. Set it to 3 minutes on dialer B through `set_config`, keeping `link.reconnect_grace` at 2 minutes, and stop acceptor A's Broker: B's attempts to A follow one another within 2 seconds during the first 2 minutes after the link went down, none starts later than 3 minutes plus `link.dial_timeout` after it, and none in the 5 minutes after that. Set it to 4 minutes by editing B's configuration file, without restarting B, start A, wait for the link, and stop A's Broker again: none of B's attempts starts later than 4 minutes plus `link.dial_timeout` after the link went down, and one starts later than 3 minutes after it.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-179
+
+A Broker MUST refuse a value of `link.redial_for` less than `link.reconnect_grace`, and a value of `link.reconnect_grace` greater than `link.redial_for`, keeping both keys' earlier values.
+
+- **Acceptance**: With `link.reconnect_grace` at its default of 2 minutes, setting `link.redial_for` to 1 minute through `set_config` and through `peers-broker config set` fails with an error naming both keys, and `get_config` reads both unchanged; setting `link.reconnect_grace` to 11 minutes with `link.redial_for` at its default fails the same way. Editing the running Broker's configuration file to `link.redial_for: 1m` is not adopted: `get_config` reads 10 minutes, and a dialer whose acceptor is stopped keeps trying for 10 minutes.
 - **Status**: Not implemented
 - **E2E test**: Not implemented
 
