@@ -70,6 +70,10 @@ type Link struct {
 	// holds a slot. Guarded by mu.
 	slots map[Fingerprint]chan struct{}
 
+	// roundSlots is the pool of 4 round slots shared by every dial round of the
+	// Link. Guarded by mu.
+	roundSlots roundSlotPool
+
 	// --- file-transfer connections ---
 	// dataMu guards dataPeers, dataHandler, dataAccepted and dataSeq. It is
 	// taken after mu, never before.
@@ -109,4 +113,7 @@ type Link struct {
 	// link sent KindDataAccept and before it marks the connection established;
 	// tests use it to close the connection in that window.
 	afterDataAccept func(*dataConn)
+	// afterRoundSlotWait, when non-nil, runs when acquireRoundSlot abandons a
+	// wait and before roundAbandoned decides the round's outcome.
+	afterRoundSlotWait func()
 }

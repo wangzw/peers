@@ -155,6 +155,7 @@ func (l *Link) Drop(peer Fingerprint) {
 	delete(l.records, peer)
 	l.dropGen[peer]++
 	l.forgetSlotsLocked(peer)
+	l.abandonRoundWaitersPeerLocked(peer)
 	// A dropped peer loses its file-transfer connections too, whichever side
 	// dialed them, and any handshake in flight is abandoned.
 	l.markDataDropped(peer)
@@ -402,6 +403,7 @@ func (l *Link) install(peer Fingerprint, role pairing.Role, c *conn, salt []byte
 		if replaced {
 			l.notifier.post(event{peer: peer, reason: replacedDown})
 		}
+		l.abandonRoundWaitersPeerLocked(peer)
 
 		rec.conn = c
 		rec.salt = append([]byte(nil), salt...)
