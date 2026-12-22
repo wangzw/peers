@@ -280,6 +280,50 @@ func (l *Link) dialRound(ctx context.Context, rec *record) dialOutcome {
 		candidates = orderCandidates(addrs, last, local)
 	}
 
+	usableRelays := map[string]bool{}
+	tryable := false
+	for _, addr := range candidates {
+		if !isRelayAddress(addr) {
+			tryable = true
+			break
+		}
+	}
+	if !tryable {
+		for _, addr := range candidates {
+			relay, _, err := relayaddr.Parse(addr)
+			if err != nil {
+				continue
+			}
+			usable, ok := usableRelays[relay]
+			if !ok {
+				usable = l.relayUsable(relay)
+				usableRelays[relay] = usable
+			}
+			if usable {
+				tryable = true
+			}
+		}
+	}
+	var releaseSlot func()
+	if tryable {
+		var ok bool
+		releaseSlot, ok = l.acquireRoundSlot(ctx, rec, now)
+		if !ok {
+			if l.afterRoundSlotWait != nil {
+				l.afterRoundSlotWait()
+			}
+			return l.roundAbandoned(ctx, rec)
+		}
+		defer func() {
+			if releaseSlot != nil {
+				releaseSlot()
+			}
+		}()
+		// The cache only decides whether the round can run; each attempt asks
+		// Relays.Usable again at the moment it starts.
+		usableRelays = nil
+	}
+
 	relayTried := false
 	relayAllTargetNotRegistered := true
 	relayAllRegisteredBefore := true
@@ -290,7 +334,7 @@ func (l *Link) dialRound(ctx context.Context, rec *record) dialOutcome {
 		}
 
 		gen := l.dropGeneration(fp)
-		tc, id, target, attempt, ok := l.dialCandidate(ctx, rec, fp, addr, interruptedAt)
+		tc, id, target, attempt, ok := l.dialCandidate(ctx, rec, fp, addr, interruptedAt, usableRelays)
 		if attempt.tried {
 			relayTried = true
 			// An attempt that got past TLS to the peer proves the target is
@@ -360,6 +404,10 @@ func (l *Link) dialRound(ctx context.Context, rec *record) dialOutcome {
 			c.closeAsync(FailConnectionLost)
 			return roundRejected
 		}
+		if releaseSlot != nil {
+			releaseSlot()
+			releaseSlot = nil
+		}
 		l.runConn(c, delivered)
 		return roundEstablished
 	}
@@ -400,7 +448,7 @@ type relayAttempt struct {
 // relayed attempt, addr for a direct one. A relay attempt records its outcome
 // in LastRelayFailure and reports it in the returned relayAttempt; a direct
 // attempt or a skipped relay changes nothing.
-func (l *Link) dialCandidate(ctx context.Context, rec *record, fp Fingerprint, addr string, interruptedAt time.Time) (*tls.Conn, peerIdentity, string, relayAttempt, bool) {
+func (l *Link) dialCandidate(ctx context.Context, rec *record, fp Fingerprint, addr string, interruptedAt time.Time, usableRelays map[string]bool) (*tls.Conn, peerIdentity, string, relayAttempt, bool) {
 	check := func(presented Fingerprint) bool { return presented == fp }
 
 	if !isRelayAddress(addr) {
@@ -415,7 +463,17 @@ func (l *Link) dialCandidate(ctx context.Context, rec *record, fp Fingerprint, a
 	if err != nil {
 		return nil, peerIdentity{}, "", relayAttempt{}, false
 	}
-	if l.relays == nil || !l.relays.Usable(relay) {
+	usable := false
+	if usableRelays != nil {
+		var cached bool
+		usable, cached = usableRelays[relay]
+		if !cached {
+			usable = l.relayUsable(relay)
+		}
+	} else {
+		usable = l.relayUsable(relay)
+	}
+	if !usable {
 		return nil, peerIdentity{}, "", relayAttempt{}, false
 	}
 	tc, id, err := l.dialRelayTLS(ctx, relay, rendezvous, relayclient.PurposeLink, check)

@@ -1992,6 +1992,50 @@ func TestDialRoundSkipsRelayCandidate(t *testing.T) {
 	})
 }
 
+// TestDialRoundRechecksRelayUsableAfterSlotWait checks that a round waiting for
+// a slot asks Relays.Usable again when its attempts start: a relay disabled
+// while it waited is skipped and a relay enabled while it waited is dialed.
+func TestDialRoundRechecksRelayUsableAfterSlotWait(t *testing.T) {
+	relays := relaylinktest.NewFakeRelays()
+	dialer := newAcceptTestLink(t, "a", relays)
+	SetTestKnobs(dialer.Link, TestKnobs{Offset: zeroOffset})
+	dialer.settings.SetReconnect(time.Second, time.Second)
+	dialer.settings.SetRedialFor(10 * time.Second)
+
+	holderFP := linktest.NewFakePeers(t).Fingerprint()
+	dialer.peers.Add(holderFP, pairing.RoleAcceptor, "holder")
+	dialer.mu.Lock()
+	holder := dialer.ensureRecord(holderFP, pairing.RoleAcceptor, PhaseWaiting)
+	dialer.mu.Unlock()
+	held := holdRoundSlots(t, dialer.Link, holder, roundSlotLimit)
+	t.Cleanup(func() { releaseSlotReleases(held) })
+
+	relays.SetUsable(roundRelayOne, true)
+	relays.SetUsable(roundRelayTwo, false)
+	relays.SetDialError(roundRelayOne, &relayclient.Error{Reason: relayclient.TargetNotRegistered, Relay: roundRelayOne})
+	relays.SetDialError(roundRelayTwo, &relayclient.Error{Reason: relayclient.TargetNotRegistered, Relay: roundRelayTwo})
+	fp := linktest.NewFakePeers(t).Fingerprint()
+	dialer.peers.Add(fp, pairing.RoleDialer, "peer",
+		relayCandidateFor(t, roundRelayOne, fp),
+		relayCandidateFor(t, roundRelayTwo, fp))
+	dialer.Start()
+	waitFor(t, func() bool {
+		_, waiters := slotCounts(dialer.Link)
+		return waiters == 1
+	})
+
+	relays.SetUsable(roundRelayOne, false)
+	relays.SetUsable(roundRelayTwo, true)
+	held[0]()
+	waitFor(t, func() bool { return dialer.State(fp).Phase == PhaseBackoff })
+	if got := relays.DialCount(roundRelayOne); got != 0 {
+		t.Fatalf("relay disabled during the slot wait was dialed %d times, want 0", got)
+	}
+	if got := relays.DialCount(roundRelayTwo); got != 1 {
+		t.Fatalf("relay enabled during the slot wait was dialed %d times, want 1", got)
+	}
+}
+
 // TestDialRoundWrongEndpoint checks REQ-relay-004: a relay that joins the dial
 // to another endpoint is recorded as a wrong endpoint and receives no client
 // certificate.

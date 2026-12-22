@@ -77,6 +77,7 @@ func (l *Link) Close() {
 		return
 	}
 	l.closed = true
+	l.abandonAllRoundWaitersLocked()
 	lis := l.lis
 	l.lis = nil
 	relayLis := l.relayLis
