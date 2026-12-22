@@ -141,6 +141,9 @@ func (e *Embedded) runHeadlessPairing(lifeCtx context.Context, pair *EmbeddedPai
 			return
 		}
 	}
+	if !holdHeadlessPairing(lifeCtx) {
+		return
+	}
 
 	ctx, cancel := context.WithTimeout(lifeCtx, headlessPairTimeout)
 	defer cancel()
