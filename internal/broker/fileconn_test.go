@@ -2468,59 +2468,138 @@ func TestFileCopyDoneAfterEndJudgedAtArrival(t *testing.T) {
 	}
 }
 
-// TestFileSpliceForwardsRecordReadBeforeCancel checks that when the first-opened
-// stream of a local splice sends a record and cancels, the Broker forwards that
-// record to the other stream before the splice ends.
+// scriptedTransferStream is a fake Transfer server stream whose Recv returns
+// the messages a test scripts and whose Send records the records the Broker
+// forwards.
+type scriptedTransferStream struct {
+	grpc.ServerStream
+	ctx  context.Context
+	recv func() (*localpb.TransferUp, error)
+	mu   sync.Mutex
+	sent []*localpb.TransferDown
+}
+
+func (s *scriptedTransferStream) Context() context.Context { return s.ctx }
+
+func (s *scriptedTransferStream) Send(m *localpb.TransferDown) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sent = append(s.sent, m)
+	return nil
+}
+
+func (s *scriptedTransferStream) Recv() (*localpb.TransferUp, error) { return s.recv() }
+
+// records returns the records the Broker sent to the stream.
+func (s *scriptedTransferStream) records() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []string
+	for _, m := range s.sent {
+		if rec := m.GetRecord(); rec != nil {
+			out = append(out, string(rec))
+		}
+	}
+	return out
+}
+
+// TestFileSpliceForwardsRecordReadBeforeCancel checks that a local splice
+// forwards the record its first-opened stream sent before that stream and the
+// Broker's reader see its cancellation.
+//
+// The streams are scripted because with gRPC streams a cancel right after Send
+// can reach the server before its Recv returns the buffered record.
 func TestFileSpliceForwardsRecordReadBeforeCancel(t *testing.T) {
-	for i := 0; i < 5; i++ {
-		tb := newTransferBroker(t)
-		a := registerAgentAs(t, tb, nil, "alice")
-		b := registerAgentAs(t, tb, nil, "bob")
-		admitLocalPair(t, tb.b, a.id, b.id, a.uniqueAddress, b.uniqueAddress, transferTestOffer)
+	tb := newTransferBroker(t)
+	a := registerAgentAs(t, tb, nil, "alice")
+	b := registerAgentAs(t, tb, nil, "bob")
+	admitLocalPair(t, tb.b, a.id, b.id, a.uniqueAddress, b.uniqueAddress, transferTestOffer)
 
-		// The receiver opens first, so its handler awaits the splice when the
-		// sender joins.
-		bStream, bCancel := startTransfer(t, tb.client,
-			transferOpen(string(b.id), transferTestOffer, a.uniqueAddress))
-		deadline := time.Now().Add(eventTimeout)
-		for time.Now().Before(deadline) {
-			if _, _, locals := tb.b.offers.transfers.sizes(); locals == 1 {
-				break
+	outKey := offerKey{side: localOfferSide, sender: string(a.id), offerID: transferTestOffer, dir: outgoing}
+	inKey := offerKey{side: localOfferSide, sender: string(a.id), offerID: transferTestOffer, dir: incoming}
+	var outEntry, inEntry *offerEntry
+	tb.b.offers.mu.Lock()
+	if e := tb.b.offers.entries[outKey]; e != nil {
+		outEntry = snapshotEntry(e)
+	}
+	if e := tb.b.offers.entries[inKey]; e != nil {
+		inEntry = snapshotEntry(e)
+	}
+	tb.b.offers.mu.Unlock()
+	if outEntry == nil || inEntry == nil {
+		t.Fatal("the local entries were not admitted")
+	}
+
+	senderCtx, cancelSender := context.WithCancel(context.Background())
+	defer cancelSender()
+	receiverCtx, cancelReceiver := context.WithCancel(context.Background())
+	defer cancelReceiver()
+
+	senderStream := &scriptedTransferStream{ctx: senderCtx}
+	senderStream.recv = func() (*localpb.TransferUp, error) {
+		<-senderCtx.Done()
+		return nil, status.FromContextError(senderCtx.Err()).Err()
+	}
+	receiverStream := &scriptedTransferStream{ctx: receiverCtx}
+	var receiverEnd *localEnd
+	recvs := 0
+	receiverStream.recv = func() (*localpb.TransferUp, error) {
+		recvs++
+		switch recvs {
+		case 1:
+			return transferRecord([]byte("warmup")), nil
+		case 2:
+			// Cancellation reaches awaitLocalSplice before the reader returns
+			// the record, so copyOne must still forward it.
+			cancelReceiver()
+			receiverEnd.requestCancel()
+			return transferRecord([]byte("Abort{token_rejected}")), nil
+		default:
+			return nil, status.FromContextError(receiverCtx.Err()).Err()
+		}
+	}
+
+	// The receiver opens first, so its handler awaits the splice when the
+	// sender joins.
+	receiverDone := make(chan error, 1)
+	go func() {
+		receiverDone <- tb.b.beginLocalTransferWith(receiverCtx, receiverStream, inEntry, false, Caller{})
+	}()
+	deadline := time.Now().Add(eventTimeout)
+	for receiverEnd == nil {
+		tb.b.offers.transfers.mu.Lock()
+		receiverEnd = tb.b.offers.transfers.locals[localJoinKey{offerID: transferTestOffer, dir: incoming}]
+		tb.b.offers.transfers.mu.Unlock()
+		if receiverEnd != nil {
+			break
+		}
+		if !time.Now().Before(deadline) {
+			t.Fatal("the receiver stream did not register")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	senderDone := make(chan error, 1)
+	go func() {
+		senderDone <- tb.b.beginLocalTransferWith(senderCtx, senderStream, outEntry, false, Caller{})
+	}()
+
+	for _, stream := range []struct {
+		name string
+		done <-chan error
+	}{{"sender", senderDone}, {"receiver", receiverDone}} {
+		select {
+		case err := <-stream.done:
+			if detail := errorDetailOf(t, err); detail.Code != localpb.ErrorCode_ERROR_CODE_CONNECTION_LOST {
+				t.Fatalf("%s stream ended with %v, want connection_lost", stream.name, detail.Code)
 			}
-			time.Sleep(time.Millisecond)
+		case <-time.After(eventTimeout):
+			t.Fatalf("%s stream did not end", stream.name)
 		}
-		if _, _, locals := tb.b.offers.transfers.sizes(); locals != 1 {
-			t.Fatalf("attempt %d: the receiver stream did not register", i)
-		}
-		aStream, _ := startTransfer(t, tb.client,
-			transferOpen(string(a.id), transferTestOffer, b.uniqueAddress))
-		recvTransferOpened(t, aStream)
-		recvTransferOpened(t, bStream)
+	}
 
-		// Warm up the copy before cancelling, so the Abort is not raced by the
-		// receiver stream's cancellation.
-		if err := bStream.Send(transferRecord([]byte("warmup"))); err != nil {
-			t.Fatalf("attempt %d: receiver warmup send: %v", i, err)
-		}
-		if got := recvTransferRecord(t, aStream); string(got) != "warmup" {
-			t.Fatalf("attempt %d: sender got %q, want the warmup", i, got)
-		}
-
-		if err := bStream.Send(transferRecord([]byte("Abort{token_rejected}"))); err != nil {
-			t.Fatalf("attempt %d: receiver send: %v", i, err)
-		}
-		bCancel()
-
-		down, err := aStream.Recv()
-		if err != nil {
-			t.Fatalf("attempt %d: sender stream ended before the Abort record: %v", i, err)
-		}
-		if down.GetOpened() != nil {
-			t.Fatalf("attempt %d: sender got TransferOpened, want the record", i)
-		}
-		if got := string(down.GetRecord()); !strings.Contains(got, "token_rejected") {
-			t.Fatalf("attempt %d: sender got record %q, want the Abort", i, got)
-		}
+	records := senderStream.records()
+	if len(records) != 2 || records[0] != "warmup" || !strings.Contains(records[1], "token_rejected") {
+		t.Fatalf("sender stream records = %q, want the warmup and the Abort record", records)
 	}
 }
 
