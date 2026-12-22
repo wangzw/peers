@@ -218,7 +218,7 @@ export async function sendOne(client: Client): Promise<void> {
 
 ## 测试你的程序
 
-`@wangzw85/peers/testing` 里的 `FakeBroker` 是 Broker 本机接口的公开假实现。`FakeBroker.start()` 在一个短到足以容纳套接字路径的临时目录里用 Unix 套接字提供本机接口；把它的 `socketPath` 传给 `Client`。`nextAgent()` 按顺序 resolve 测试启动的每个登记流，测试在上面用 `recv()` 读取 SDK 发出的帧，用 `complete`、`notRegistered`、`changed`、`deliver`、`refuse` 和 `end` 作答；每个单次调用由测试设置的处理器应答，`calls` 按顺序记录它们；`agentStreams` 统计当前打开的登记流数量，包括首帧尚未到达的流。`stop()` 结束所有流并停止监听，只有 `restart()` 会在同一路径上重新提供服务，`close()` 停止服务器并删除目录。它在测试自己的进程里运行，所以账户检查接受它；它属于包的不稳定 API。
+`@wangzw85/peers/testing` 里的 `FakeBroker` 是 Broker 本机接口的公开假实现。`FakeBroker.start()` 在一个短到足以容纳套接字路径的临时目录里用 Unix 套接字提供本机接口；把它的 `socketPath` 传给 `Client`。`nextAgent()` 按顺序 resolve 测试启动的每个登记流，测试在上面用 `recv()` 读取 SDK 发出的帧，用 `complete`、`notRegistered`、`changed`、`deliver`、`refuse` 和 `end` 作答；每个单次调用由测试设置的处理器应答，`calls` 按顺序记录它们；假实现应答本机接口的每个单次调用，包括 `ExportCard`、`AddPeer` 和 `Redial`：`Handlers` 通过 `exportCard`、`addPeer` 和 `redial` 应答这三项；除 `Hello` 外，未设置处理器的调用应答 `Unimplemented`，未设置处理器的 `Hello` 应答 SDK 的协议版本；`agentStreams` 统计当前打开的登记流数量，包括首帧尚未到达的流。`stop()` 结束所有流并停止监听，只有 `restart()` 会在同一路径上重新提供服务，`close()` 停止服务器并删除目录。它在测试自己的进程里运行，所以账户检查接受它；它属于包的不稳定 API。
 
 对于绑定会话的程序，`complete` 把可选的会话扫描间隔（毫秒）作为最后一个参数（`0` 不发送该字段，负值按原样发送）；`sessionReports` 按到达顺序记录每个登记帧或 `session_report` 帧携带的会话报告，其中包含记住的会话值；`sessionValue(value)` 发送测试提供的会话值。假实现不保存会话条目。
 

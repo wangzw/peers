@@ -19,7 +19,7 @@ curl -fsSL https://github.com/wangzw/peers/releases/latest/download/install.sh |
 
 系统级 Broker 取的是 root 的账户锁。如果 root 名下已有一个不是本服务启动的 Broker 在运行，系统级安装会失败，并提示先停掉它。
 
-系统级 Broker 使用 `/etc/peers/config.yaml`、`/var/log/peers/audit.log` 和 `/var/lib/peers`。配置文件不存在时，安装会生成它，内容是一份列出全部键的模板，属主为 root，属组为默认的 `peers`，权限 `0660`；已存在的文件不改动。该组的成员在本账户没有运行自己的用户级 Broker 时，不用 `sudo` 就能管理 Broker；这个组及它的限制见[以配置文件权限管理 Broker]({{< relref "management-permissions.md" >}}#管理组)。不注册服务的安装，无论是传了 `--no-service` 还是主机没有服务管理器，都会以属主 root、权限 `0600` 生成这个文件，也不创建管理组；要给某个组授权，先在组不存在时创建它，再用[以配置文件权限管理 Broker]({{< relref "management-permissions.md" >}}#管理组)里的 `chgrp` 和 `chmod` 命令把文件交给这个组。
+系统级 Broker 使用 `/etc/peers/config.yaml`、`/var/log/peers/audit.log` 和 `/var/lib/peers`，状态目录是 `/var/lib/peers/state`。配置文件不存在时，安装会生成它，内容是一份列出全部键的模板，属主为 root，属组为默认的 `peers`，权限 `0660`；已存在的文件不改动。该组的成员在本账户没有运行自己的用户级 Broker 时，不用 `sudo` 就能管理 Broker；这个组及它的限制见[以配置文件权限管理 Broker]({{< relref "management-permissions.md" >}}#管理组)。不注册服务的安装，无论是传了 `--no-service` 还是主机没有服务管理器，都会以属主 root、权限 `0600` 生成这个文件，也不创建管理组；要给某个组授权，先在组不存在时创建它，再用[以配置文件权限管理 Broker]({{< relref "management-permissions.md" >}}#管理组)里的 `chgrp` 和 `chmod` 命令把文件交给这个组。
 
 ## 允许账户使用它
 
@@ -51,7 +51,7 @@ claude mcp add --scope user peer -- /usr/local/bin/peers mcp --agent-type claude
 
 一个账户有权使用系统级 Broker，但它自己的用户级 Broker 正在运行，会话会登记到用户级 Broker 上。要让它的会话改用系统级 Broker，就不要在这个账户上运行用户级 Broker。
 
-终端命令 `peers-broker config`、`peers key` 和 `peers broker` 按同样的顺序选择 Broker，只查找正在运行的 Broker，不会启动 Broker。`peers-broker status`、`peers-broker audit`、`peers-broker online`、`peers-broker offline` 也按这个顺序选择。`peers-broker` 的服务命令，也就是安装、移除、启动、停止和重启服务的命令，不选择 Broker：它们作用于执行命令的账户的级别，以 root 运行（包括 `sudo`）时是系统级，其他账户则是该账户的用户级，不回退到另一级。任何命令都没有选择级别的选项。本账户有用户级 Broker 在运行时，用 `peers-broker config`、`peers key` 或 `peers broker` 管理系统级 Broker 要加 `sudo`；root 直接选中系统级 Broker。
+终端命令 `peers-broker config`、`peers key` 和 `peers broker` 按同样的顺序选择 Broker，只查找正在运行的 Broker，不会启动 Broker。带 `--dir <dir>` 时，`peers-broker config list`、`get`、`set`，`peers broker disconnect`、`list`、`card`、`add` 和 `peers relay add`、`change`、`remove`、`list` 作用于该持久化目录，而不是正在运行的 Broker；`peers-broker init --dir <dir> --alias <alias>` 初始化持久化目录；这些命令既不需要运行中的 Broker，也不会启动 Broker。`peers-broker status`、`peers-broker audit`、`peers-broker online`、`peers-broker offline` 也按这个顺序选择。`peers-broker` 的服务命令，也就是安装、移除、启动、停止和重启服务的命令，不选择 Broker：它们作用于执行命令的账户的级别，以 root 运行（包括 `sudo`）时是系统级，其他账户则是该账户的用户级，不回退到另一级。任何命令都没有选择级别的选项。本账户有用户级 Broker 在运行时，用 `peers-broker config`、`peers key` 或 `peers broker` 管理系统级 Broker 要加 `sudo`；root 直接选中系统级 Broker。
 
 ## 多个账户共用一个身份
 

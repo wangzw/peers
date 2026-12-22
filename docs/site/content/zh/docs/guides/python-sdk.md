@@ -217,7 +217,7 @@ async def main() -> None:
 
 ## 测试你的程序
 
-`peers.testing.FakeBroker` 是 Broker 本机接口的公开假实现。它是一个异步上下文管理器，在一个短到足以容纳套接字路径的临时目录里用 Unix 套接字提供本机接口；把它的 `socket_path` 传给 `Client`。`next_agent()` 按顺序返回测试启动的每个登记流，测试在上面读取 SDK 发出的帧，用 `complete`、`not_registered` 和其他事件作答；`Handlers` 的值负责应答测试选定的单次调用。它在测试自己的进程里运行，所以账户检查接受它；它属于包的不稳定 API。
+`peers.testing.FakeBroker` 是 Broker 本机接口的公开假实现。它是一个异步上下文管理器，在一个短到足以容纳套接字路径的临时目录里用 Unix 套接字提供本机接口；把它的 `socket_path` 传给 `Client`。`next_agent()` 按顺序返回测试启动的每个登记流，测试在上面读取 SDK 发出的帧，用 `complete`、`not_registered` 和其他事件作答；`Handlers` 的值负责应答测试选定的单次调用。假实现应答本机接口的每个单次调用，包括 `ExportCard`、`AddPeer` 和 `Redial`：`Handlers` 通过 `export_card`、`add_peer` 和 `redial` 应答这三项；除 `Hello` 外，未设置处理函数的调用应答 `Unimplemented`，未设置处理函数的 `Hello` 应答 SDK 的协议版本。它在测试自己的进程里运行，所以账户检查接受它；它属于包的不稳定 API。
 
 要测试程序的文件传输，`Handlers` 应答 `get_file_policy` 和 `report_file_event`；`default_file_policy()` 返回 Broker 的默认值，`file_policy_answer(policy)` 构造一个策略应答，`route_file_messages(broker, sender_allowed=True)` 返回一个 `send` 处理函数，把文件消息投递给它的地址所命名的已登记 Agent。
 
