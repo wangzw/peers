@@ -24,8 +24,15 @@ func advertisedAddresses(addrs []config.AdvertisedAddr) []*localpb.AdvertisedAdd
 	return out
 }
 
-// SourceCard candidates are skipped: they can come from a withdrawn or expired
-// card.
+// peerAddresses builds the fallback advertised address list when the directory
+// does not list the peer: the observed peer list when this side is the dialer
+// and holds one, and otherwise the recorded list (the card a peer was added
+// from whichever the role, the acceptor's PairChallenge list for a dialer, and
+// none for a peer accepted at pairing). Direct items come first, then relay
+// items in canonical spelling; SourceCard and SourcePairing candidates are not
+// part of the fallback. The recorded list is taken from Peer.Recorded, so a
+// recorded address also present in the observed card list is not hidden by
+// deduplication.
 func peerAddresses(p pairing.Peer) []*localpb.AdvertisedAddress {
 	direct := make([]*localpb.AdvertisedAddress, 0, len(p.Candidates))
 	relay := make([]*localpb.AdvertisedAddress, 0, len(p.Candidates))
@@ -47,11 +54,19 @@ func peerAddresses(p pairing.Peer) []*localpb.AdvertisedAddress {
 		direct = append(direct, &localpb.AdvertisedAddress{Kind: config.AdvertisedKindDirect, Addr: addr})
 	}
 	if p.Role == pairing.RoleDialer {
+		observed := false
 		for _, c := range p.Candidates {
-			if c.Source == pairing.SourceAcceptor {
+			if c.Source == pairing.SourcePeer {
+				observed = true
 				add(c.Addr)
 			}
 		}
+		if observed {
+			return append(direct, relay...)
+		}
+	}
+	for _, addr := range p.Recorded {
+		add(addr)
 	}
 	return append(direct, relay...)
 }

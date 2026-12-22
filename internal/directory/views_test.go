@@ -109,7 +109,7 @@ func TestBrokersListsPeersAndCardHolders(t *testing.T) {
 		Alias:       "alpha",
 		Role:        pairing.RoleDialer,
 		Candidates: []pairing.Candidate{
-			{Source: pairing.SourceAcceptor, Addr: "203.0.113.5:17443"},
+			{Source: pairing.SourcePeer, Addr: "203.0.113.5:17443"},
 			{Source: pairing.SourcePairing, Addr: "192.0.2.1:17443"},
 			{Source: pairing.SourceCard, Addr: "198.51.100.7:17443"},
 		},
@@ -119,7 +119,7 @@ func TestBrokersListsPeersAndCardHolders(t *testing.T) {
 		Alias:       "beta",
 		Role:        pairing.RoleAcceptor,
 		Candidates: []pairing.Candidate{
-			{Source: pairing.SourceAcceptor, Addr: "203.0.113.6:17443"},
+			{Source: pairing.SourcePeer, Addr: "203.0.113.6:17443"},
 			{Source: pairing.SourceCard, Addr: "198.51.100.14:17443"},
 		},
 	})
@@ -202,7 +202,7 @@ func TestBrokersStatus(t *testing.T) {
 		Fingerprint: fpAddr,
 		Alias:       "addr",
 		Role:        pairing.RoleDialer,
-		Candidates:  []pairing.Candidate{{Source: pairing.SourceAcceptor, Addr: "198.51.100.9:17443"}},
+		Candidates:  []pairing.Candidate{{Source: pairing.SourcePeer, Addr: "198.51.100.9:17443"}},
 	})
 	peers.Add(pairing.Peer{Fingerprint: fpNone, Alias: "none", Role: pairing.RoleAcceptor})
 	viewCard(t, d, 5, "unknown", 1, now.Add(recordTTL), advAddr("future", "198.51.100.10:17443"))
@@ -311,8 +311,8 @@ func TestBrokersPeerRelayCandidates(t *testing.T) {
 		Alias:       "p",
 		Role:        pairing.RoleDialer,
 		Candidates: []pairing.Candidate{
-			{Source: pairing.SourceAcceptor, Addr: "203.0.113.5:17443"},
-			{Source: pairing.SourceAcceptor, Addr: other},
+			{Source: pairing.SourcePeer, Addr: "203.0.113.5:17443"},
+			{Source: pairing.SourcePeer, Addr: other},
 			{Source: pairing.SourcePairing, Addr: "192.0.2.1:17443"},
 		},
 	})

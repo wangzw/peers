@@ -7,9 +7,11 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -30,6 +32,7 @@ const testWaitBound = 30 * time.Second
 type hsSettings struct {
 	mu             sync.Mutex
 	dataDir        string
+	stateDir       string
 	alias          string
 	hostname       string
 	advertised     []config.AdvertisedAddr
@@ -42,12 +45,16 @@ type hsSettings struct {
 	audits         []config.Event
 	aliasFunc      func() (string, error)
 	aliasCalls     int
+	ensureCalls    int
+	ensureErr      error
+	ensureFunc     func() error
 }
 
 func newHSSettings(t *testing.T) *hsSettings {
 	t.Helper()
 	return &hsSettings{
 		dataDir:     t.TempDir(),
+		stateDir:    t.TempDir(),
 		alias:       "self",
 		hostname:    "testhost",
 		listen:      "127.0.0.1:17443",
@@ -56,7 +63,37 @@ func newHSSettings(t *testing.T) *hsSettings {
 	}
 }
 
-func (s *hsSettings) DataDir() (string, error)  { return s.dataDir, nil }
+func (s *hsSettings) DataDir() (string, error) { return s.dataDir, nil }
+func (s *hsSettings) StateDir() (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.stateDir, nil
+}
+
+// EnsureStateDir creates the state directory when missing, as config's does,
+// and records the call unless a test installed a hook.
+func (s *hsSettings) EnsureStateDir() error {
+	s.mu.Lock()
+	s.ensureCalls++
+	err := s.ensureErr
+	f := s.ensureFunc
+	dir := s.stateDir
+	s.mu.Unlock()
+	if f != nil {
+		return f()
+	}
+	if err != nil {
+		return err
+	}
+	if dir == "" {
+		return nil
+	}
+	if mkErr := os.Mkdir(dir, 0o700); mkErr != nil && !errors.Is(mkErr, os.ErrExist) {
+		return mkErr
+	}
+	return nil
+}
+
 func (s *hsSettings) Hostname() (string, error) { return s.hostname, nil }
 func (s *hsSettings) ListenAddress() (string, error) {
 	s.mu.Lock()
@@ -433,7 +470,11 @@ func hsNewPairing(t *testing.T, s *hsSettings, tr Transport, clk *hsClock) *Pair
 	if err != nil {
 		t.Fatalf("generateIdentity: %v", err)
 	}
-	table, err := loadPeerTable(filepath.Join(s.dataDir, "peers.json"), realFileOps{})
+	statePath := ""
+	if s.stateDir != "" {
+		statePath = filepath.Join(s.stateDir, peersObservedFileName)
+	}
+	table, err := loadPeerTable(filepath.Join(s.dataDir, "peers.json"), statePath, realFileOps{})
 	if err != nil {
 		t.Fatalf("loadPeerTable: %v", err)
 	}
@@ -1052,11 +1093,13 @@ func TestAcceptAuditNamesAliasAfterConcurrentUnpair(t *testing.T) {
 	initP, initTr := newInitiatorPairing(t, clk)
 	initFP := initP.identity.fingerprint()
 	if _, err := accP.peers.put(peerEntry{
-		fingerprint: initFP,
-		publicKey:   initP.identity.publicKey(),
-		alias:       "alpha",
-		role:        RoleAcceptor,
-		pairedAt:    clk.Now(),
+		rel: peerRelationship{
+			fingerprint: initFP,
+			publicKey:   initP.identity.publicKey(),
+			role:        RoleAcceptor,
+			pairedAt:    clk.Now(),
+		},
+		obs: peerObservation{alias: "alpha"},
 	}); err != nil {
 		t.Fatalf("seed the existing entry: %v", err)
 	}
@@ -1100,11 +1143,13 @@ func TestInitiatorRefusalAuditNamesAliasAfterConcurrentUnpair(t *testing.T) {
 
 	responderFP, responderPub := hsKey(t)
 	if _, err := initP.peers.put(peerEntry{
-		fingerprint: responderFP,
-		publicKey:   responderPub,
-		alias:       "beta",
-		role:        RoleDialer,
-		pairedAt:    clk.Now(),
+		rel: peerRelationship{
+			fingerprint: responderFP,
+			publicKey:   responderPub,
+			role:        RoleDialer,
+			pairedAt:    clk.Now(),
+		},
+		obs: peerObservation{alias: "beta"},
 	}); err != nil {
 		t.Fatalf("seed the existing entry: %v", err)
 	}
@@ -4162,11 +4207,13 @@ func TestInitiatorCommitsResponderAliasAfterObservedRename(t *testing.T) {
 	accFP := accP.identity.fingerprint()
 	accPub := accP.identity.publicKey()
 	if _, err := initP.peers.put(peerEntry{
-		fingerprint: accFP,
-		publicKey:   accPub,
-		alias:       "old",
-		role:        RoleDialer,
-		pairedAt:    clk.Now(),
+		rel: peerRelationship{
+			fingerprint: accFP,
+			publicKey:   accPub,
+			role:        RoleDialer,
+			pairedAt:    clk.Now(),
+		},
+		obs: peerObservation{alias: "old"},
 	}); err != nil {
 		t.Fatalf("seed peer: %v", err)
 	}
@@ -4432,10 +4479,11 @@ func TestAcceptorOverwriteDropsOldLinkAndCandidates(t *testing.T) {
 
 	accP.peers.mu.Lock()
 	entry := accP.peers.peers[fp]
-	entry.acceptor = append(entry.acceptor, direct("acceptor:1"))
-	entry.card = append(entry.card, direct("card:2"))
-	entry.pairingAddr = "pairing:3"
-	entry.lastConnected = "pairing:3"
+	entry.rel.recorded = append(entry.rel.recorded, direct("recorded:1"))
+	entry.obs.peer = append(entry.obs.peer, direct("acceptor:1"))
+	entry.obs.card = append(entry.obs.card, direct("card:2"))
+	entry.rel.pairingAddr = "pairing:3"
+	entry.obs.lastConnected = "pairing:3"
 	accP.peers.mu.Unlock()
 
 	if _, connectErr, acceptErr := pairWithHello(t, initP, accP, initTr, "STATIC-KEY"); connectErr != nil || acceptErr != nil {
@@ -4449,7 +4497,7 @@ func TestAcceptorOverwriteDropsOldLinkAndCandidates(t *testing.T) {
 	if !ok {
 		t.Fatal("the re-paired peer is missing")
 	}
-	if len(stored.acceptor) != 0 || len(stored.card) != 0 || stored.pairingAddr != "" || stored.lastConnected != "" {
+	if len(stored.rel.recorded) != 0 || len(stored.obs.peer) != 0 || len(stored.obs.card) != 0 || stored.rel.pairingAddr != "" || stored.obs.lastConnected != "" {
 		t.Fatalf("acceptor re-pairing kept candidates: %+v", stored)
 	}
 	if len(accTr.drops) != 1 || accTr.drops[0] != fp {
@@ -4722,11 +4770,8 @@ func TestREQBrokerPairing054_AcceptorAcceptsOwnAlias(t *testing.T) {
 	if !ok {
 		t.Fatal("the acceptor did not commit the peer")
 	}
-	if entry.alias != "same" {
-		t.Fatalf("reported alias = %q, want %q", entry.alias, "same")
-	}
-	if entry.localAlias != "" {
-		t.Fatalf("a local alias was assigned: %q", entry.localAlias)
+	if entry.obs.alias != "same" {
+		t.Fatalf("reported alias = %q, want %q", entry.obs.alias, "same")
 	}
 	if got, ok := accP.Alias(initFP); !ok || got != "same" {
 		t.Fatalf("alias = %q, %v, want same, true", got, ok)
@@ -4881,11 +4926,13 @@ func TestREQBrokerPairing054_PeerAliasEqualToAnotherPeer(t *testing.T) {
 
 	existingFP, existingPub := hsKey(t)
 	if _, err := initP.peers.put(peerEntry{
-		fingerprint: existingFP,
-		publicKey:   existingPub,
-		alias:       "macbook",
-		role:        RoleDialer,
-		pairedAt:    clk.Now(),
+		rel: peerRelationship{
+			fingerprint: existingFP,
+			publicKey:   existingPub,
+			role:        RoleDialer,
+			pairedAt:    clk.Now(),
+		},
+		obs: peerObservation{alias: "macbook"},
 	}); err != nil {
 		t.Fatalf("seed the existing peer: %v", err)
 	}
@@ -4931,11 +4978,13 @@ func TestREQBrokerPairing054_AcceptorAcceptsAliasOfExistingPeer(t *testing.T) {
 
 	existingFP, existingPub := hsKey(t)
 	if _, err := accP.peers.put(peerEntry{
-		fingerprint: existingFP,
-		publicKey:   existingPub,
-		alias:       "macbook",
-		role:        RoleDialer,
-		pairedAt:    clk.Now(),
+		rel: peerRelationship{
+			fingerprint: existingFP,
+			publicKey:   existingPub,
+			role:        RoleDialer,
+			pairedAt:    clk.Now(),
+		},
+		obs: peerObservation{alias: "macbook"},
 	}); err != nil {
 		t.Fatalf("seed the existing peer: %v", err)
 	}
@@ -4957,13 +5006,6 @@ func TestREQBrokerPairing054_AcceptorAcceptsAliasOfExistingPeer(t *testing.T) {
 	for _, peer := range peers {
 		if peer.Alias != "macbook" {
 			t.Fatalf("peer %s is shown as %q, want macbook", peer.Fingerprint, peer.Alias)
-		}
-		entry, ok := accP.peers.get(peer.Fingerprint)
-		if !ok {
-			t.Fatalf("peer %s is listed but not in the table", peer.Fingerprint)
-		}
-		if entry.localAlias != "" {
-			t.Fatalf("peer %s was assigned a local alias %q", peer.Fingerprint, entry.localAlias)
 		}
 	}
 	if !accP.IsPeer(initP.identity.fingerprint()) {
@@ -5200,5 +5242,174 @@ func TestRejectErrorMalformedPayload(t *testing.T) {
 	err := rejectError([]byte{0xff})
 	if !errors.Is(err, ErrProtocol) || !strings.Contains(err.Error(), "cannot decode PairReject") {
 		t.Fatalf("rejectError(malformed) = %v, want ErrProtocol naming the decode failure", err)
+	}
+}
+
+// TestPeerRecordedFromPairing checks that a paired dialer's Peer.Recorded holds
+// the PairChallenge list in stored order and a paired acceptor's is empty.
+func TestPeerRecordedFromPairing(t *testing.T) {
+	clk := newHSClock()
+	initS := newHSSettings(t)
+	initS.alias = "alpha"
+	accS := newHSSettings(t)
+	accS.alias = "beta"
+	accS.staticKey = "STATIC-KEY"
+	accS.advertised = []config.AdvertisedAddr{
+		relay("z.example:17444", testRelayID),
+		direct("b.example:17443"),
+		direct("a.example:17443"),
+		relay("a.example:17444", testRelayID),
+	}
+	initTr := &hsTransport{}
+	initP := hsNewPairing(t, initS, initTr, clk)
+	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+
+	if _, _, connectErr, acceptErr := hsPair(t, initP, accP, initTr, "STATIC-KEY", func(ctx context.Context, raw PairConn) error {
+		return hsSendHello(raw)
+	}); connectErr != nil || acceptErr != nil {
+		t.Fatalf("pairing: Connect=%v Accept=%v", connectErr, acceptErr)
+	}
+	want := []string{
+		accS.advertised[0].Addr,
+		accS.advertised[1].Addr,
+		accS.advertised[2].Addr,
+		accS.advertised[3].Addr,
+	}
+	dialer, ok := initP.Peer(accP.Fingerprint())
+	if !ok {
+		t.Fatal("the dialer peer is missing")
+	}
+	if !slices.Equal(dialer.Recorded, want) {
+		t.Fatalf("dialer Peer.Recorded = %v, want PairChallenge order %v", dialer.Recorded, want)
+	}
+	acceptor, ok := accP.Peer(initP.Fingerprint())
+	if !ok {
+		t.Fatal("the acceptor peer is missing")
+	}
+	if len(acceptor.Recorded) != 0 {
+		t.Fatalf("acceptor Peer.Recorded = %v, want empty", acceptor.Recorded)
+	}
+}
+
+// TestStoredFormatsOfPairingCommits checks that the initiator and acceptor
+// commits write peers.json and peers-observed.json with exactly the members of
+// the stored formats.
+func TestStoredFormatsOfPairingCommits(t *testing.T) {
+	clk := newHSClock()
+	initS := newHSSettings(t)
+	initS.alias = "alpha"
+	accS := newHSSettings(t)
+	accS.alias = "beta"
+	accS.staticKey = "STATIC-KEY"
+	accS.advertised = []config.AdvertisedAddr{direct("192.0.2.10:17443")}
+	initTr := &hsTransport{}
+	initP := hsNewPairing(t, initS, initTr, clk)
+	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+	accFP := accP.identity.fingerprint()
+	initFP := initP.Fingerprint()
+
+	if _, _, connectErr, acceptErr := hsPair(t, initP, accP, initTr, "STATIC-KEY", func(ctx context.Context, raw PairConn) error {
+		return hsSendHello(raw)
+	}); connectErr != nil || acceptErr != nil {
+		t.Fatalf("pairing: Connect=%v Accept=%v", connectErr, acceptErr)
+	}
+
+	readRecord := func(path string) map[string]json.RawMessage {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		doc := decodeJSONMap(t, data)
+		var records []map[string]json.RawMessage
+		if err := json.Unmarshal(doc["peers"], &records); err != nil {
+			t.Fatalf("decode %s peers: %v", path, err)
+		}
+		if len(records) != 1 {
+			t.Fatalf("%s records = %d, want 1", path, len(records))
+		}
+		return records[0]
+	}
+	readState := func(path string) (int, map[string]json.RawMessage) {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		var doc struct {
+			Format int                          `json:"format"`
+			Peers  []map[string]json.RawMessage `json:"peers"`
+		}
+		if err := json.Unmarshal(data, &doc); err != nil {
+			t.Fatalf("decode %s: %v", path, err)
+		}
+		if len(doc.Peers) != 1 {
+			t.Fatalf("%s records = %d, want 1", path, len(doc.Peers))
+		}
+		return doc.Format, doc.Peers[0]
+	}
+
+	initPeersPath := filepath.Join(initS.dataDir, peersFileName)
+	initRec := readRecord(initPeersPath)
+	requireKeys(t, initRec, "fingerprint", "public_key", "role", "paired_at", "addresses")
+	if string(initRec["role"]) != `"dialer"` {
+		t.Fatalf("initiator role = %s, want dialer", initRec["role"])
+	}
+	if string(initRec["fingerprint"]) != `"`+accFP.String()+`"` {
+		t.Fatalf("initiator peer fingerprint = %s, want %s", initRec["fingerprint"], accFP)
+	}
+	var initAddrs map[string]json.RawMessage
+	if err := json.Unmarshal(initRec["addresses"], &initAddrs); err != nil {
+		t.Fatalf("decode initiator addresses: %v", err)
+	}
+	requireKeys(t, initAddrs, "pairing", "recorded")
+	if string(initAddrs["pairing"]) != `"127.0.0.1:17443"` {
+		t.Fatalf("initiator pairing address = %s, want 127.0.0.1:17443", initAddrs["pairing"])
+	}
+	var recorded []map[string]string
+	if err := json.Unmarshal(initAddrs["recorded"], &recorded); err != nil {
+		t.Fatalf("decode recorded: %v", err)
+	}
+	if len(recorded) != 1 || recorded[0]["kind"] != "direct" || recorded[0]["addr"] != "192.0.2.10:17443" {
+		t.Fatalf("initiator recorded = %v, want the advertised address", recorded)
+	}
+
+	initFormat, initObs := readState(filepath.Join(initS.stateDir, peersObservedFileName))
+	if initFormat != 1 {
+		t.Fatalf("initiator observations format = %d, want 1", initFormat)
+	}
+	requireKeys(t, initObs, "fingerprint", "alias", "peer", "card", "last_connected")
+	if string(initObs["alias"]) != `"beta"` {
+		t.Fatalf("initiator observed alias = %s, want beta", initObs["alias"])
+	}
+	var obsPeer []map[string]string
+	if err := json.Unmarshal(initObs["peer"], &obsPeer); err != nil {
+		t.Fatalf("decode observed peer list: %v", err)
+	}
+	if len(obsPeer) != 1 || obsPeer[0]["addr"] != "192.0.2.10:17443" {
+		t.Fatalf("initiator observed peer list = %v, want the adopted list", obsPeer)
+	}
+	if string(initObs["card"]) != `[]` {
+		t.Fatalf("initiator observed card list = %s, want []", initObs["card"])
+	}
+	if string(initObs["last_connected"]) != `"127.0.0.1:17443"` {
+		t.Fatalf("initiator last connected = %s, want 127.0.0.1:17443", initObs["last_connected"])
+	}
+
+	accRec := readRecord(filepath.Join(accS.dataDir, peersFileName))
+	requireKeys(t, accRec, "fingerprint", "public_key", "role", "paired_at")
+	if string(accRec["role"]) != `"acceptor"` {
+		t.Fatalf("acceptor role = %s, want acceptor", accRec["role"])
+	}
+	if string(accRec["fingerprint"]) != `"`+initFP.String()+`"` {
+		t.Fatalf("acceptor peer fingerprint = %s, want %s", accRec["fingerprint"], initFP)
+	}
+	accFormat, accObs := readState(filepath.Join(accS.stateDir, peersObservedFileName))
+	if accFormat != 1 {
+		t.Fatalf("acceptor observations format = %d, want 1", accFormat)
+	}
+	requireKeys(t, accObs, "fingerprint", "alias")
+	if string(accObs["alias"]) != `"alpha"` {
+		t.Fatalf("acceptor observed alias = %s, want alpha", accObs["alias"])
 	}
 }

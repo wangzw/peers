@@ -5,9 +5,11 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"syscall"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/wangzw/peers/internal/config"
 )
 
 // TestWriteIfChanged checks that writeIfChanged leaves the file untouched when
@@ -89,15 +91,15 @@ func TestRealFileOpsAndReadErrors(t *testing.T) {
 	if err := os.WriteFile(present, []byte("v"), 0o600); err != nil {
 		t.Fatalf("prepare file: %v", err)
 	}
-	data, missing, err := readFileOrNotExist(ops, present)
+	data, missing, err := readFileOrNotExist(present)
 	if err != nil || missing || string(data) != "v" {
 		t.Fatalf("readFileOrNotExist(present) = %q, missing=%v, err=%v, want v, false, nil", data, missing, err)
 	}
-	if _, missing, err := readFileOrNotExist(ops, filepath.Join(dir, "absent")); err != nil || !missing {
+	if _, missing, err := readFileOrNotExist(filepath.Join(dir, "absent")); err != nil || !missing {
 		t.Fatalf("readFileOrNotExist(absent) = missing=%v, err=%v, want missing=true, err=nil", missing, err)
 	}
-	if _, missing, err := readFileOrNotExist(ops, dir); !errors.Is(err, syscall.EISDIR) || missing {
-		t.Fatalf("readFileOrNotExist(directory) = missing=%v, err=%v, want EISDIR", missing, err)
+	if _, missing, err := readFileOrNotExist(dir); !errors.Is(err, config.ErrNotOwned) || missing {
+		t.Fatalf("readFileOrNotExist(directory) = missing=%v, err=%v, want config.ErrNotOwned", missing, err)
 	}
 }
 
@@ -108,23 +110,23 @@ func TestNewMemoryPeerTableKeepsEntriesWithoutFile(t *testing.T) {
 	table := newMemoryPeerTable(noFileOps{t})
 	fp, pub := hsKey(t)
 	entry := peerEntry{
-		fingerprint: fp,
-		publicKey:   pub,
-		alias:       "peer",
-		role:        RoleAcceptor,
-		pairedAt:    time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC),
+		rel: peerRelationship{
+			fingerprint: fp,
+			publicKey:   pub,
+			role:        RoleAcceptor,
+			pairedAt:    time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC),
+		},
+		obs: peerObservation{alias: "peer"},
 	}
 	if _, err := table.put(entry); err != nil {
 		t.Fatalf("put on an in-memory table = %v, want nil", err)
 	}
-	if got, ok := table.get(fp); !ok || got.alias != "peer" {
+	if got, ok := table.get(fp); !ok || got.obs.alias != "peer" {
 		t.Fatalf("get after put = %+v, %v, want the entry", got, ok)
 	}
 
-	if err := table.observeAlias(fp, "renamed"); err != nil {
-		t.Fatalf("observeAlias on an in-memory table = %v, want nil", err)
-	}
-	if got, ok := table.get(fp); !ok || got.alias != "renamed" {
+	table.observeAlias(fp, "renamed")
+	if got, ok := table.get(fp); !ok || got.obs.alias != "renamed" {
 		t.Fatalf("get after observeAlias = %+v, %v, want the renamed entry", got, ok)
 	}
 
@@ -169,7 +171,9 @@ func TestRemoveStaleTemps(t *testing.T) {
 		"x." + peersFileName + ".tmp-0123456789abcdef",
 		"." + peersFileName + ".tmp-",
 		"." + peersFileName + ".tmp-0123",
-		"." + peersFileName + ".tmp-0123456789ABCDEF",
+		// The upper-case suffix must not be the lower-case planted suffix with letter
+		// case changed, because macOS file systems compare names case-insensitively.
+		"." + peersFileName + ".tmp-ABCDEF0123456789",
 		"." + peersFileName + ".tmp-0123456789abcde",
 		"." + peersFileName + ".tmp-0123456789abcdefx",
 		"." + identityKeyFileName + "-",
@@ -180,40 +184,58 @@ func TestRemoveStaleTemps(t *testing.T) {
 		".session-abc.json",
 		".name-owners.json.tmp-1",
 		"directory.json.tmp-0123456789abcdef",
-	}
-	for _, name := range keep {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte("keep"), 0o600); err != nil {
-			t.Fatalf("write %s: %v", name, err)
-		}
+		"." + peersObservedFileName + ".tmp-",
+		"." + peersObservedFileName + ".tmp-0123",
+		"." + peersObservedFileName + ".tmp-ABCDEF0123456789",
+		"." + peersObservedFileName + ".tmp-0123456789abcdefx",
+		"x." + peersObservedFileName + ".tmp-0123456789abcdef",
 	}
 	plantedIdentity := []string{
 		"." + identityKeyFileName + "-12345",
 		"." + identityCertFileName + "-67890",
+	}
+	// The writer's fallback suffix is time.Now().UnixNano(), an 18- or 19-digit
+	// decimal; a 19-digit one must match the same pattern.
+	plantedDecimal := filepath.Join(dir, "."+peersFileName+".tmp-1234567890123456789")
+	plantedObserved := filepath.Join(dir, "."+peersObservedFileName+".tmp-0123456789abcdef")
+	plantedObservedDecimal := filepath.Join(dir, "."+peersObservedFileName+".tmp-1234567890123456789")
+	dirAsTemp := filepath.Join(dir, "."+peersFileName+".tmp-fedcba9876543210")
+	linkAsTemp := filepath.Join(dir, "."+peersFileName+".tmp-1111111111111111")
+	sub := filepath.Join(dir, "sub")
+	subTemp := filepath.Join(sub, "."+peersFileName+".tmp-2222222222222222")
+	names := append([]string{
+		plantedDecimal, plantedObserved, plantedObservedDecimal, dirAsTemp, linkAsTemp, subTemp,
+	}, plantedIdentity...)
+	names = append(names, keep...)
+	assertCaseDistinct(t, names...)
+	for _, name := range keep {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("keep"), 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
 	}
 	for _, name := range plantedIdentity {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("temp"), 0o600); err != nil {
 			t.Fatalf("write %s: %v", name, err)
 		}
 	}
-	// The writer's fallback suffix is time.Now().UnixNano(), an 18- or 19-digit
-	// decimal; a 19-digit one must match the same pattern.
-	plantedDecimal := filepath.Join(dir, "."+peersFileName+".tmp-1234567890123456789")
 	if err := os.WriteFile(plantedDecimal, []byte("temp"), 0o600); err != nil {
 		t.Fatalf("write %s: %v", plantedDecimal, err)
 	}
-	dirAsTemp := filepath.Join(dir, "."+peersFileName+".tmp-fedcba9876543210")
+	if err := os.WriteFile(plantedObserved, []byte("temp"), 0o600); err != nil {
+		t.Fatalf("write %s: %v", plantedObserved, err)
+	}
+	if err := os.WriteFile(plantedObservedDecimal, []byte("temp"), 0o600); err != nil {
+		t.Fatalf("write %s: %v", plantedObservedDecimal, err)
+	}
 	if err := os.Mkdir(dirAsTemp, 0o700); err != nil {
 		t.Fatalf("mkdir %s: %v", dirAsTemp, err)
 	}
-	linkAsTemp := filepath.Join(dir, "."+peersFileName+".tmp-1111111111111111")
 	if err := os.Symlink(dirAsTemp, linkAsTemp); err != nil {
 		t.Fatalf("symlink %s: %v", linkAsTemp, err)
 	}
-	sub := filepath.Join(dir, "sub")
 	if err := os.Mkdir(sub, 0o700); err != nil {
 		t.Fatalf("mkdir %s: %v", sub, err)
 	}
-	subTemp := filepath.Join(sub, "."+peersFileName+".tmp-2222222222222222")
 	if err := os.WriteFile(subTemp, []byte("keep"), 0o600); err != nil {
 		t.Fatalf("write %s: %v", subTemp, err)
 	}
@@ -221,7 +243,7 @@ func TestRemoveStaleTemps(t *testing.T) {
 	if err := RemoveStaleTemps(dir); err != nil {
 		t.Fatalf("RemoveStaleTemps = %v, want nil", err)
 	}
-	for _, name := range append(append(append([]string(nil), planted...), plantedIdentity...), plantedDecimal) {
+	for _, name := range append(append(append(append(append([]string(nil), planted...), plantedIdentity...), plantedDecimal), plantedObserved), plantedObservedDecimal) {
 		if _, err := os.Stat(name); !errors.Is(err, fs.ErrNotExist) {
 			t.Fatalf("%s after the sweep = %v, want it removed", name, err)
 		}
@@ -239,6 +261,21 @@ func TestRemoveStaleTemps(t *testing.T) {
 
 	if err := RemoveStaleTemps(filepath.Join(dir, "missing")); err != nil {
 		t.Fatalf("RemoveStaleTemps on a missing dir = %v, want nil", err)
+	}
+}
+
+// assertCaseDistinct fails when two test paths differ only by letter case,
+// because a case-insensitive file system would give them one directory entry.
+func assertCaseDistinct(t *testing.T, names ...string) {
+	t.Helper()
+	seen := make(map[string]string, len(names))
+	for _, name := range names {
+		base := filepath.Base(name)
+		lower := strings.ToLower(base)
+		if prev, ok := seen[lower]; ok {
+			t.Fatalf("test names %q and %q differ only by letter case", prev, base)
+		}
+		seen[lower] = base
 	}
 }
 

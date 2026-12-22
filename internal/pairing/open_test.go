@@ -1,11 +1,14 @@
 package pairing
 
 import (
+	"bytes"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/wangzw/peers/internal/config"
@@ -285,4 +288,236 @@ func TestNewPairingInMemory(t *testing.T) {
 
 	requireNoFiles(t, home)
 	requireNoFiles(t, tmp)
+}
+
+// TestOpenMissingStateDirDoesNotCreateIt checks that opening with a missing
+// state directory is not an error and that pairing creates no state directory.
+func TestOpenMissingStateDirDoesNotCreateIt(t *testing.T) {
+	base := t.TempDir()
+	s := newHSSettings(t)
+	s.stateDir = filepath.Join(base, "missing-state")
+	p, err := newPairing(s, &hsTransport{}, newHSClock(), realFileOps{}, rand.Read)
+	if err != nil {
+		t.Fatalf("open with a missing state directory: %v", err)
+	}
+	if p == nil {
+		t.Fatal("open returned no instance")
+	}
+	if _, err := os.Stat(s.stateDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("state directory after open = %v, want it absent", err)
+	}
+}
+
+// TestEarlierPeersFileFixture checks that a v0.16.1 peers.json loads its
+// relationships and pairing addresses, ignores the other members, stays byte
+// for byte unchanged through Open and observations, and is rewritten without
+// them by the next management operation.
+func TestEarlierPeersFileFixture(t *testing.T) {
+	fixture, err := os.ReadFile(filepath.Join("testdata", "peers-v0.16.1.json"))
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	var raw struct {
+		Peers []struct {
+			Fingerprint string `json:"fingerprint"`
+			Role        string `json:"role"`
+			Addresses   *struct {
+				Pairing string `json:"pairing"`
+			} `json:"addresses"`
+		} `json:"peers"`
+	}
+	if err := json.Unmarshal(fixture, &raw); err != nil {
+		t.Fatalf("parse fixture: %v", err)
+	}
+	if len(raw.Peers) != 3 {
+		t.Fatalf("fixture peers = %d, want 3", len(raw.Peers))
+	}
+
+	s := newHSSettings(t)
+	clk := newHSClock()
+	if _, err := generateIdentity(s.dataDir, clk.Now); err != nil {
+		t.Fatalf("prepare identity: %v", err)
+	}
+	path := filepath.Join(s.dataDir, peersFileName)
+	if err := os.WriteFile(path, fixture, peersFileMode); err != nil {
+		t.Fatalf("write fixture: %v", err)
+	}
+
+	p, err := newPairing(s, &hsTransport{}, clk, realFileOps{}, rand.Read)
+	if err != nil {
+		t.Fatalf("open fixture: %v", err)
+	}
+	if got := len(p.Peers()); got != 3 {
+		t.Fatalf("opened peers = %d, want 3", got)
+	}
+	for _, rec := range raw.Peers {
+		fp, err := parseFingerprint(rec.Fingerprint)
+		if err != nil {
+			t.Fatalf("parse fixture fingerprint: %v", err)
+		}
+		wantRole := RoleDialer
+		if rec.Role == "acceptor" {
+			wantRole = RoleAcceptor
+		}
+		if got := p.Role(fp); got != wantRole {
+			t.Errorf("role of %s = %v, want %v", rec.Fingerprint, got, wantRole)
+		}
+		if got, ok := p.Alias(fp); !ok || got != rec.Fingerprint[:renderedPrefixLen] {
+			t.Errorf("alias of %s = %q, %v, want fingerprint prefix", rec.Fingerprint, got, ok)
+		}
+	}
+	var dialerFP, acceptorFP Fingerprint
+	for _, rec := range raw.Peers {
+		fp, _ := parseFingerprint(rec.Fingerprint)
+		if rec.Role == "dialer" {
+			dialerFP = fp
+			want := []string{rec.Addresses.Pairing}
+			addrs, last := p.Candidates(fp)
+			if strings.Join(addrs, ",") != strings.Join(want, ",") {
+				t.Fatalf("dialer candidates = %v, want only the pairing address %v", addrs, want)
+			}
+			if last != "" {
+				t.Fatalf("dialer last connected = %q, want empty after the state directory starts empty", last)
+			}
+			if peer, ok := p.Peer(fp); !ok || peer.FromCard {
+				t.Fatalf("dialer peer = %+v, %v, want paired dialer with FromCard false", peer, ok)
+			}
+		} else {
+			if addrs, last := p.Candidates(fp); len(addrs) != 0 || last != "" {
+				t.Fatalf("acceptor candidates = %v, %q, want none", addrs, last)
+			}
+			acceptorFP = fp
+		}
+	}
+
+	if afterOpen, err := os.ReadFile(path); err != nil || !bytes.Equal(afterOpen, fixture) {
+		t.Fatalf("peers.json after Open differs from the fixture: err=%v", err)
+	}
+
+	p.ObserveAlias(dialerFP, "hostD")
+	p.ObserveAcceptorAddresses(dialerFP, []config.AdvertisedAddr{direct("198.51.100.7:17443")})
+	p.ObserveConnected(dialerFP, "198.51.100.7:17443")
+	if afterObs, err := os.ReadFile(path); err != nil || !bytes.Equal(afterObs, fixture) {
+		t.Fatalf("peers.json after observations differs from the fixture: err=%v", err)
+	}
+	stateData, err := os.ReadFile(filepath.Join(s.stateDir, peersObservedFileName))
+	if err != nil {
+		t.Fatalf("read peers-observed.json: %v", err)
+	}
+	var stateDoc observedFile
+	if err := json.Unmarshal(stateData, &stateDoc); err != nil {
+		t.Fatalf("parse peers-observed.json: %v", err)
+	}
+	foundDialer := false
+	for _, rec := range stateDoc.Peers {
+		if rec.Fingerprint == dialerFP.String() {
+			foundDialer = true
+			if rec.Alias != "hostD" {
+				t.Errorf("observed alias = %q, want hostD", rec.Alias)
+			}
+		}
+	}
+	if !foundDialer {
+		t.Fatal("observed file does not hold the dialer")
+	}
+
+	if err := p.Unpair(acceptorFP); err != nil {
+		t.Fatalf("Unpair: %v", err)
+	}
+	rewritten, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read rewritten peers.json: %v", err)
+	}
+	doc := decodeJSONMap(t, rewritten)
+	var records []map[string]json.RawMessage
+	if err := json.Unmarshal(doc["peers"], &records); err != nil {
+		t.Fatalf("decode rewritten peers: %v", err)
+	}
+	if len(records) != 2 {
+		t.Fatalf("rewritten peers = %d, want 2", len(records))
+	}
+	for _, rec := range records {
+		for _, key := range []string{"alias", "local_alias", "retired_aliases", "last_connected"} {
+			if _, ok := rec[key]; ok {
+				t.Errorf("rewritten record still holds %q", key)
+			}
+		}
+		if addrsRaw, ok := rec["addresses"]; ok {
+			var addrs map[string]json.RawMessage
+			if err := json.Unmarshal(addrsRaw, &addrs); err != nil {
+				t.Fatalf("decode addresses: %v", err)
+			}
+			for _, key := range []string{"acceptor", "card"} {
+				if _, present := addrs[key]; present {
+					t.Errorf("rewritten addresses still holds %q", key)
+				}
+			}
+		}
+	}
+}
+
+// TestObservedFileUnreadableReadsEmpty checks that an observations file the
+// account owns but cannot read (mode 0000) is logged at error level and read as
+// empty, the Broker starts, and the next observation replaces the file.
+func TestObservedFileUnreadableReadsEmpty(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read a file with no permission bits")
+	}
+	dir := t.TempDir()
+	stateDir := filepath.Join(dir, "state")
+	if err := os.Mkdir(stateDir, 0o700); err != nil {
+		t.Fatalf("mkdir state: %v", err)
+	}
+	dataPath := filepath.Join(dir, peersFileName)
+	statePath := filepath.Join(stateDir, peersObservedFileName)
+	table, err := loadPeerTable(dataPath, statePath, realFileOps{})
+	if err != nil {
+		t.Fatalf("loadPeerTable: %v", err)
+	}
+	fp, pub := peerTestKey(t)
+	if _, err := table.put(peerTestEntry(fp, pub, "old", RoleDialer)); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	if err := os.Chmod(statePath, 0o000); err != nil {
+		t.Fatalf("chmod observations: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(statePath, 0o600) })
+
+	logs := captureSlog(t)
+	s := newHSSettings(t)
+	s.dataDir = dir
+	s.stateDir = stateDir
+	p, err := newPairing(s, &hsTransport{}, newHSClock(), realFileOps{}, rand.Read)
+	if err != nil {
+		t.Fatalf("Open with an unreadable observations file = %v, want it to start", err)
+	}
+	if !p.IsPeer(fp) {
+		t.Fatal("the peer was lost with the unreadable observations file")
+	}
+	if got, ok := p.Alias(fp); !ok || got != fp.String()[:renderedPrefixLen] {
+		t.Fatalf("alias = %q, %v, want the fingerprint prefix", got, ok)
+	}
+	if got := countLogLines(logs, "level=WARN", observationsReadFailedEvent, statePath, "permission denied"); got != 1 {
+		t.Fatalf("observations_read_failed lines for the unreadable file = %d, want 1 (logs: %q)", got, logs.String())
+	}
+
+	p.ObserveAlias(fp, "recovered")
+	data, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatalf("read replaced observations file: %v", err)
+	}
+	var file observedFile
+	if err := json.Unmarshal(data, &file); err != nil {
+		t.Fatalf("parse replaced observations file: %v", err)
+	}
+	if len(file.Peers) != 1 || file.Peers[0].Alias != "recovered" {
+		t.Fatalf("replaced observations = %+v, want alias recovered", file.Peers)
+	}
+	info, err := os.Stat(statePath)
+	if err != nil {
+		t.Fatalf("stat replaced observations file: %v", err)
+	}
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Fatalf("replaced observations mode = %#o, want 0600", got)
+	}
 }

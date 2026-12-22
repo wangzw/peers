@@ -273,3 +273,30 @@ func TestConfigSettingsZeroValueUsesConfigAPI(t *testing.T) {
 		t.Errorf("Hostname() = %q, want config.Hostname() = %q", got, config.Hostname())
 	}
 }
+
+// TestConfigSettingsStateDir checks StateDir over a PathSet: the state
+// directory's path, errNoStateDir when it is missing outside an in-memory
+// configuration, and empty for an in-memory configuration.
+func TestConfigSettingsStateDir(t *testing.T) {
+	s := configSettings{paths: func() config.PathSet {
+		return config.PathSet{DataDir: "/var/lib/test-peers", StateDir: "/var/lib/test-peers/state"}
+	}}
+	dir, err := s.StateDir()
+	if err != nil || dir != "/var/lib/test-peers/state" {
+		t.Fatalf("StateDir() = %q, %v, want /var/lib/test-peers/state", dir, err)
+	}
+
+	empty := configSettings{paths: func() config.PathSet {
+		return config.PathSet{DataDir: "/var/lib/test-peers"}
+	}}
+	if _, err := empty.StateDir(); !errors.Is(err, errNoStateDir) {
+		t.Fatalf("StateDir() without a state directory error = %v, want errNoStateDir", err)
+	}
+
+	inMemory := configSettings{paths: func() config.PathSet {
+		return config.PathSet{InMemory: true}
+	}}
+	if dir, err := inMemory.StateDir(); err != nil || dir != "" {
+		t.Fatalf("StateDir() under InMemory = %q, %v, want empty and no error", dir, err)
+	}
+}

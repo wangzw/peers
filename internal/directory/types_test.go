@@ -42,7 +42,7 @@ func TestPairingSatisfiesPeerTable(t *testing.T) {
 		Alias:         "peer-alias",
 		Role:          pairing.RoleDialer,
 		PairedAt:      time.Unix(0, 0),
-		Candidates:    []pairing.Candidate{{Source: pairing.SourceAcceptor, Addr: "host:1"}},
+		Candidates:    []pairing.Candidate{{Source: pairing.SourcePeer, Addr: "host:1"}},
 		LastConnected: "2026-11-18",
 	}}
 	if peers[0].Fingerprint != fp {
@@ -51,8 +51,8 @@ func TestPairingSatisfiesPeerTable(t *testing.T) {
 	if peers[0].Role != pairing.RoleDialer {
 		t.Fatalf("pairing.Peer.Role = %v, want RoleDialer", peers[0].Role)
 	}
-	if got := peers[0].Candidates[0].Source; got != pairing.SourceAcceptor {
-		t.Fatalf("pairing.Candidate.Source = %v, want SourceAcceptor", got)
+	if got := peers[0].Candidates[0].Source; got != pairing.SourcePeer {
+		t.Fatalf("pairing.Candidate.Source = %v, want SourcePeer", got)
 	}
 }
 

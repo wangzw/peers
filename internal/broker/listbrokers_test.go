@@ -143,7 +143,7 @@ func TestListBrokersDialerAndAcceptor(t *testing.T) {
 			Alias:       "hostB",
 			Role:        pairing.RoleDialer,
 			Candidates: []pairing.Candidate{
-				{Source: pairing.SourceAcceptor, Addr: "203.0.113.5:17443"},
+				{Source: pairing.SourcePeer, Addr: "203.0.113.5:17443"},
 			},
 		},
 		{Fingerprint: fp(3), Alias: "hostC", Role: pairing.RoleAcceptor},
@@ -316,7 +316,7 @@ func TestListBrokersMergesNonPeers(t *testing.T) {
 			Alias:       "hostB",
 			Role:        pairing.RoleDialer,
 			Candidates: []pairing.Candidate{
-				{Source: pairing.SourceAcceptor, Addr: "203.0.113.5:17443"},
+				{Source: pairing.SourcePeer, Addr: "203.0.113.5:17443"},
 			},
 		},
 		{Fingerprint: fp(3), Alias: "hostC", Role: pairing.RoleAcceptor},
@@ -398,7 +398,7 @@ func TestListBrokersMatchesPeerInfos(t *testing.T) {
 			Alias:       "hostB",
 			Role:        pairing.RoleDialer,
 			Candidates: []pairing.Candidate{
-				{Source: pairing.SourceAcceptor, Addr: "203.0.113.5:17443"},
+				{Source: pairing.SourcePeer, Addr: "203.0.113.5:17443"},
 			},
 		},
 		{Fingerprint: fp(3), Alias: "hostC", Role: pairing.RoleAcceptor},

@@ -114,8 +114,14 @@ func validAdvertisedAddr(addr string) bool {
 	return stored <= maxAdvertisedAddrLen
 }
 
+// mergeCandidateList returns the candidates of an entry in dial order. For a
+// dialer the direct addresses come first, merged and deduplicated by canonical
+// form in the order observed peer, observed card, recorded, pairing, followed by
+// the relay addresses merged and deduplicated by canonical relay address in the
+// same source order. For an acceptor it returns its recorded list, the card it
+// was added from, which link does not dial.
 func mergeCandidateList(e *peerEntry) []Candidate {
-	if e == nil || e.role != RoleDialer {
+	if e == nil || (e.rel.role != RoleDialer && e.rel.role != RoleAcceptor) {
 		return nil
 	}
 
@@ -127,10 +133,11 @@ func mergeCandidateList(e *peerEntry) []Candidate {
 		if addr == "" {
 			return
 		}
-		if _, dup := seenDirect[addr]; dup {
+		key := CanonicalAddress(addr)
+		if _, dup := seenDirect[key]; dup {
 			return
 		}
-		seenDirect[addr] = struct{}{}
+		seenDirect[key] = struct{}{}
 		direct = append(direct, Candidate{Source: source, Addr: addr})
 	}
 	appendRelay := func(addr string, source AddressSource) {
@@ -145,70 +152,87 @@ func mergeCandidateList(e *peerEntry) []Candidate {
 		seenRelay[canonical] = struct{}{}
 		relay = append(relay, Candidate{Source: source, Addr: canonical})
 	}
+	appendDirectList := func(addrs []config.AdvertisedAddr, source AddressSource) {
+		for _, a := range addrs {
+			if a.Kind == config.AdvertisedKindDirect {
+				appendDirect(a.Addr, source)
+			}
+		}
+	}
+	appendRelayList := func(addrs []config.AdvertisedAddr, source AddressSource) {
+		for _, a := range addrs {
+			if a.Kind == config.AdvertisedKindRelay {
+				appendRelay(a.Addr, source)
+			}
+		}
+	}
 
-	for _, a := range e.acceptor {
-		if a.Kind == config.AdvertisedKindDirect {
-			appendDirect(a.Addr, SourceAcceptor)
-		}
+	if e.rel.role == RoleAcceptor {
+		appendDirectList(e.rel.recorded, SourceRecorded)
+		appendRelayList(e.rel.recorded, SourceRecorded)
+		return append(direct, relay...)
 	}
-	for _, a := range e.card {
-		if a.Kind == config.AdvertisedKindDirect {
-			appendDirect(a.Addr, SourceCard)
-		}
+
+	sources := []struct {
+		addrs  []config.AdvertisedAddr
+		source AddressSource
+	}{
+		{e.obs.peer, SourcePeer},
+		{e.obs.card, SourceCard},
+		{e.rel.recorded, SourceRecorded},
 	}
-	pairingIsRelay := len(e.pairingAddr) >= len(relayaddr.Scheme) &&
-		strings.EqualFold(e.pairingAddr[:len(relayaddr.Scheme)], relayaddr.Scheme)
+	for _, s := range sources {
+		appendDirectList(s.addrs, s.source)
+	}
+	pairingIsRelay := len(e.rel.pairingAddr) >= len(relayaddr.Scheme) &&
+		strings.EqualFold(e.rel.pairingAddr[:len(relayaddr.Scheme)], relayaddr.Scheme)
 	if !pairingIsRelay {
-		appendDirect(e.pairingAddr, SourcePairing)
+		appendDirect(e.rel.pairingAddr, SourcePairing)
 	}
-
-	for _, a := range e.acceptor {
-		if a.Kind == config.AdvertisedKindRelay {
-			appendRelay(a.Addr, SourceAcceptor)
-		}
-	}
-	for _, a := range e.card {
-		if a.Kind == config.AdvertisedKindRelay {
-			appendRelay(a.Addr, SourceCard)
-		}
+	for _, s := range sources {
+		appendRelayList(s.addrs, s.source)
 	}
 	if pairingIsRelay {
-		appendRelay(e.pairingAddr, SourcePairing)
+		appendRelay(e.rel.pairingAddr, SourcePairing)
 	}
-
 	return append(direct, relay...)
 }
 
 // The last connected address is returned even when no candidate source is
 // populated, so link can still redial the address that last worked.
 func mergeCandidates(e *peerEntry) ([]string, string) {
-	if e == nil || e.role != RoleDialer {
+	if e == nil || (e.rel.role != RoleDialer && e.rel.role != RoleAcceptor) {
 		return nil, ""
+	}
+	last := ""
+	if e.rel.role == RoleDialer {
+		last = e.obs.lastConnected
 	}
 	list := mergeCandidateList(e)
 	if len(list) == 0 {
-		return nil, e.lastConnected
+		return nil, last
 	}
 	addrs := make([]string, 0, len(list))
 	for _, c := range list {
 		addrs = append(addrs, c.Addr)
 	}
-	return addrs, e.lastConnected
+	return addrs, last
 }
 
-// ObserveAcceptorAddresses adopts the acceptor-sourced candidate list of a dialer
-// peer, or refuses it whole when it holds more than a cap: the previous list
-// stays, the peer's refusal mark is set and an address_list_refused event is
-// written. Calls for unknown or acceptor peers are ignored; a persistence failure
-// keeps the old list and is logged.
+// ObserveAcceptorAddresses adopts the list as the observed peer list of a
+// dialer peer, or refuses it whole when it holds more than a cap: the previous
+// list stays, the peer's refusal mark is set and an address_list_refused event
+// is written. Calls for unknown or acceptor peers are ignored; a persistence
+// failure keeps the new value in memory and is logged.
 func (p *Pairing) ObserveAcceptorAddresses(fp Fingerprint, addresses []config.AdvertisedAddr) {
 	if p == nil || p.peers == nil {
 		slog.Error("pairing: ObserveAcceptorAddresses on an unopened instance", "fingerprint", fingerprintHex(fp))
 		return
 	}
-	refused, alias, err := p.peers.updateSource(fp, SourceAcceptor, addresses)
+	obsErr := p.prepareObservedWrite()
+	refused, alias, err := p.peers.updateSourceWith(fp, SourcePeer, addresses, obsErr)
 	if err != nil {
-		slog.Error("pairing: persist acceptor addresses", "fingerprint", fingerprintHex(fp), "error", err)
+		slog.Error("pairing: persist peer addresses", "fingerprint", fingerprintHex(fp), "error", err)
 		return
 	}
 	if refused && p.settings != nil {
@@ -216,23 +240,26 @@ func (p *Pairing) ObserveAcceptorAddresses(fp Fingerprint, addresses []config.Ad
 	}
 }
 
-// UpdateCardAddresses replaces the directory-card-sourced candidate list of a
+// UpdateCardAddresses replaces the directory-card-sourced observed list of a
 // dialer peer. The list is neither counted nor capped. Calls for unknown or
-// acceptor peers are ignored; a persistence failure keeps the old list and is
-// logged.
+// acceptor peers are ignored; a persistence failure keeps the new value in
+// memory and is logged.
 func (p *Pairing) UpdateCardAddresses(fp Fingerprint, addresses []config.AdvertisedAddr) {
 	if p == nil || p.peers == nil {
 		slog.Error("pairing: UpdateCardAddresses on an unopened instance", "fingerprint", fingerprintHex(fp))
 		return
 	}
-	if _, _, err := p.peers.updateSource(fp, SourceCard, addresses); err != nil {
+	obsErr := p.prepareObservedWrite()
+	if _, _, err := p.peers.updateSourceWith(fp, SourceCard, addresses, obsErr); err != nil {
 		slog.Error("pairing: persist card addresses", "fingerprint", fingerprintHex(fp), "error", err)
 	}
 }
 
-// Candidates returns the candidate addresses of a dialer peer in dial order and
-// the last connected address. Acceptor peers and unknown fingerprints have no
-// candidates.
+// Candidates returns the candidate addresses of a peer in dial order and the
+// last connected address. For a dialer the sources are observed peer, observed
+// card, recorded and pairing; for an acceptor only the recorded list of the
+// card it was added from, with no last connected address. Unknown fingerprints
+// have no candidates.
 func (p *Pairing) Candidates(fp Fingerprint) (addresses []string, last string) {
 	if p == nil || p.peers == nil {
 		return nil, ""

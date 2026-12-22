@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -97,20 +98,24 @@ func tempSuffix() string {
 }
 
 // peersTempPattern matches the temporary file atomicWrite creates next to
-// peers.json: the dotted base name, then tempSuffix's 16 lower-case hex digits
-// or, when the random source fails, the 18- or 19-digit decimal of
-// time.Now().UnixNano().
-var peersTempPattern = regexp.MustCompile(
-	`^` + regexp.QuoteMeta("."+peersFileName+".tmp-") + `(?:[0-9a-f]{16}|[0-9]{18,19})$`)
+// peers.json, and observedTempPattern the one next to peers-observed.json: the
+// dotted base name, then tempSuffix's 16 lower-case hex digits or, when the
+// random source fails, the 18- or 19-digit decimal of time.Now().UnixNano().
+var (
+	peersTempPattern = regexp.MustCompile(
+		`^` + regexp.QuoteMeta("."+peersFileName+".tmp-") + `(?:[0-9a-f]{16}|[0-9]{18,19})$`)
+	observedTempPattern = regexp.MustCompile(
+		`^` + regexp.QuoteMeta("."+peersObservedFileName+".tmp-") + `(?:[0-9a-f]{16}|[0-9]{18,19})$`)
+)
 
 // RemoveStaleTemps removes the temporary files an interrupted atomic write left
-// in dir: the peers.json temporaries and the identity key and certificate
-// temporaries writeIdentityTempFile creates. It removes only regular files
-// whose whole name matches one of the writers' patterns, never recursing, and
-// returns the first removal error other than not-exist after trying every
-// match. A missing dir reports no error.
+// in dir: the peers.json and peers-observed.json temporaries and the identity
+// key and certificate temporaries writeIdentityTempFile creates. It removes
+// only regular files whose whole name matches one of the writers' patterns,
+// never recursing, and returns the first removal error other than not-exist
+// after trying every match. A missing dir reports no error.
 func RemoveStaleTemps(dir string) error {
-	return removeStaleTemps(dir, peersTempPattern, identityKeyTempPattern, identityCertTempPattern)
+	return removeStaleTemps(dir, peersTempPattern, observedTempPattern, identityKeyTempPattern, identityCertTempPattern)
 }
 
 func removeStaleTemps(dir string, patterns ...*regexp.Regexp) error {
@@ -157,18 +162,20 @@ func matchesAny(patterns []*regexp.Regexp, name string) bool {
 	return false
 }
 
-func readFileOrNotExist(ops fileOps, path string) (data []byte, missing bool, err error) {
-	if ops == nil {
-		ops = realFileOps{}
+func readFileOrNotExist(path string) (data []byte, missing bool, err error) {
+	f, err := openOwned(path, false, os.O_RDONLY)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, true, nil
+		}
+		return nil, false, err
 	}
-	data, err = ops.ReadFile(path)
-	if err == nil {
-		return data, false, nil
+	defer func() { _ = f.Close() }()
+	data, err = io.ReadAll(f)
+	if err != nil {
+		return nil, false, err
 	}
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, true, nil
-	}
-	return nil, false, err
+	return data, false, nil
 }
 
 // newMemoryPeerTable returns an empty peer table that keeps every entry in
