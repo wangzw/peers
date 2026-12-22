@@ -372,7 +372,7 @@ func TestEarlierPeersFileFixture(t *testing.T) {
 		if rec.Role == "dialer" {
 			dialerFP = fp
 			want := []string{rec.Addresses.Pairing}
-			addrs, last := p.Candidates(fp)
+			addrs, _, last := p.Candidates(fp)
 			if strings.Join(addrs, ",") != strings.Join(want, ",") {
 				t.Fatalf("dialer candidates = %v, want only the pairing address %v", addrs, want)
 			}
@@ -383,7 +383,7 @@ func TestEarlierPeersFileFixture(t *testing.T) {
 				t.Fatalf("dialer peer = %+v, %v, want paired dialer with FromCard false", peer, ok)
 			}
 		} else {
-			if addrs, last := p.Candidates(fp); len(addrs) != 0 || last != "" {
+			if addrs, _, last := p.Candidates(fp); len(addrs) != 0 || last != "" {
 				t.Fatalf("acceptor candidates = %v, %q, want none", addrs, last)
 			}
 			acceptorFP = fp

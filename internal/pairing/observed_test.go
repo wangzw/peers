@@ -248,7 +248,7 @@ func TestAcceptorListsAndLastConnectedSurviveReopen(t *testing.T) {
 		t.Fatalf("reopened last connected = %q, want 192.0.2.9:17443", got.obs.lastConnected)
 	}
 	rp := &Pairing{peers: reopened}
-	addrs, last := rp.Candidates(fp)
+	addrs, _, last := rp.Candidates(fp)
 	want := []string{"peer.example:17443", "card.example:17443", rPeer.Addr, rCard.Addr}
 	if !slices.Equal(addrs, want) || last != "192.0.2.9:17443" {
 		t.Fatalf("Candidates after reopen = %v, %q, want %v and 192.0.2.9:17443", addrs, last, want)

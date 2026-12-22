@@ -28,9 +28,12 @@ type Peers interface {
 	// fingerprint prefix when that alias is empty; ok is false when fp is not a
 	// peer.
 	Alias(fp pairing.Fingerprint) (string, bool)
-	// Candidates returns the candidate addresses of a dialer peer in dial order
-	// and its last connected address.
-	Candidates(fp pairing.Fingerprint) (addresses []string, last string)
+	// Candidates returns the candidate addresses of fp in dial order, direct then
+	// relay, for every peer whichever this side's role; relationship holds those of
+	// addresses that come from the recorded or pairing source, in the same spelling
+	// as in addresses; last is the address over which this side last opened a link
+	// with fp, empty when none is recorded.
+	Candidates(fp pairing.Fingerprint) (addresses []string, relationship []string, last string)
 	// ObserveAlias records the alias fp reported for itself.
 	ObserveAlias(fp pairing.Fingerprint, alias string)
 	// ObservePeerAddresses replaces the observed peer list of fp, the list the peer

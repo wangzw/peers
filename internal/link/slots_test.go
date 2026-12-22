@@ -541,7 +541,7 @@ func TestRoundSlotsProbeAndOpenDataTakeNoSlot(t *testing.T) {
 			return rec != nil && rec.probeStop != nil
 		})
 		const probeTarget = "127.0.0.1:9"
-		dialer.peers.SetCandidates(fpA, []string{probeTarget}, "")
+		dialer.peers.SetCandidates(fpA, []string{probeTarget}, nil, "")
 		probed := make(chan string, 1)
 		dialer.dialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
 			if address == probeTarget {

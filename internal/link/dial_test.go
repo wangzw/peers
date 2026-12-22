@@ -266,8 +266,8 @@ type fixedCandidatePeers struct {
 	addrs []string
 }
 
-func (p *fixedCandidatePeers) Candidates(pairing.Fingerprint) ([]string, string) {
-	return append([]string(nil), p.addrs...), ""
+func (p *fixedCandidatePeers) Candidates(pairing.Fingerprint) ([]string, []string, string) {
+	return append([]string(nil), p.addrs...), nil, ""
 }
 
 // TestREQBrokerPairing085_AcceptorOpenerInstallsAndReportsOpenedHere checks
@@ -622,7 +622,7 @@ func TestDialOrderUsesLastConnectedFirst(t *testing.T) {
 	dialerFP := dialer.peers.Fingerprint()
 	acceptorFP := acceptor.peers.Fingerprint()
 	dialer.peers.Add(acceptorFP, pairing.RoleDialer, "acceptor", bad, good)
-	dialer.peers.SetCandidates(acceptorFP, []string{bad, good}, good)
+	dialer.peers.SetCandidates(acceptorFP, []string{bad, good}, nil, good)
 	acceptor.peers.Add(dialerFP, pairing.RoleAcceptor, "dialer")
 
 	dialer.start()
@@ -747,7 +747,7 @@ func TestREQBrokerPairing053_RedialPresentsNoCertificateToAnotherHost(t *testing
 	})
 
 	// The peer's only candidate address now leads to another host.
-	dialer.peers.SetCandidates(targetFP, []string{impostor.addr}, "")
+	dialer.peers.SetCandidates(targetFP, []string{impostor.addr}, nil, "")
 
 	for round := 1; round <= 2; round++ {
 		st := dialer.waitState(t, targetFP, "backoff before a redial", func(st LinkState) bool {
@@ -771,7 +771,7 @@ func TestREQBrokerPairing053_RedialPresentsNoCertificateToAnotherHost(t *testing
 	}
 
 	// The address leads to the peer again; the link recovers with no call.
-	dialer.peers.SetCandidates(targetFP, []string{targetAddr}, "")
+	dialer.peers.SetCandidates(targetFP, []string{targetAddr}, nil, "")
 	st := dialer.waitState(t, targetFP, "backoff before recovery", func(st LinkState) bool {
 		return st.Phase == PhaseBackoff && st.NextDial.After(dialer.clock.Now())
 	})
@@ -1067,7 +1067,7 @@ func TestSuccessResetsBackoff(t *testing.T) {
 		t.Fatalf("second next dial = %v, want %v", second.NextDial, want)
 	}
 
-	dialer.peers.SetCandidates(acceptorFP, []string{proxy.Addr()}, "")
+	dialer.peers.SetCandidates(acceptorFP, []string{proxy.Addr()}, nil, "")
 	dialer.clock.WaitPending(t, 1)
 	dialer.clock.Advance(2 * time.Second)
 	dialer.waitUp(t, acceptorFP)
@@ -1122,7 +1122,7 @@ func TestSuccessResetsBackoffOutsideTheGracePeriod(t *testing.T) {
 	if d := st.NextDial.Sub(dialer.clock.Now()); d != 4*time.Second {
 		t.Fatalf("third wait before the link = %v, want 4s", d)
 	}
-	dialer.peers.SetCandidates(fp, []string{proxy.Addr()}, "")
+	dialer.peers.SetCandidates(fp, []string{proxy.Addr()}, nil, "")
 	dialer.clock.Advance(4 * time.Second)
 	dialer.waitUp(t, fp)
 
@@ -1362,7 +1362,7 @@ func TestReconnectGraceChangeAppliesToTheNextInterruption(t *testing.T) {
 	}
 
 	proxy2 := linktest.NewProxy(t, target)
-	dialer.peers.SetCandidates(fp, []string{proxy2.Addr()}, "")
+	dialer.peers.SetCandidates(fp, []string{proxy2.Addr()}, nil, "")
 	advance()
 	waitFor(t, func() bool { return dialer.upCount(fp) >= 2 })
 	// The interruption below must be the one the test waits for: wait until
@@ -1930,7 +1930,7 @@ func TestFailureReportNotRegisteredOnly(t *testing.T) {
 			dialer.peers.SetCandidates(fp, []string{
 				relayCandidateFor(t, roundRelayOne, fp),
 				relayCandidateFor(t, roundRelayTwo, fp),
-			}, "")
+			}, nil, "")
 			relays.SetDialError(roundRelayOne, &relayclient.Error{Reason: relayclient.TargetNotRegistered, Relay: roundRelayOne})
 			relays.SetDialError(roundRelayTwo, &relayclient.Error{Reason: relayclient.TargetNotRegistered, Relay: roundRelayTwo})
 			tc.setup(t, dialer, relays, fp)
@@ -1949,7 +1949,7 @@ func TestFailureReportNotRegisteredOnly(t *testing.T) {
 		dialer.peers.SetCandidates(fp, []string{
 			relayCandidateFor(t, roundRelayOne, fp),
 			relayCandidateFor(t, roundRelayTwo, fp),
-		}, "")
+		}, nil, "")
 		// Both registrations began before the interruption, so only the
 		// attempts' outcomes decide the result.
 		relays.SetRegisteredSince(roundRelayOne, dialer.clock.Now().Add(-time.Minute))
@@ -1982,7 +1982,7 @@ func TestFailureReportNotRegisteredOnly(t *testing.T) {
 		dialer.peers.SetCandidates(fp, []string{
 			relayCandidateFor(t, roundRelayOne, fp),
 			relayCandidateFor(t, roundRelayTwo, fp),
-		}, "")
+		}, nil, "")
 		relays.SetUsable(roundRelayOne, false)
 		relays.SetUsable(roundRelayTwo, false)
 		cut.cut()
@@ -2766,7 +2766,7 @@ func TestDialRoundGraceLastNotACandidateKeepsTodayOrder(t *testing.T) {
 	start := f.order.count()
 	otherDirect := failingDirectAddr(t)
 	otherRelay := relayCandidateFor(t, roundRelayTwo, f.fp)
-	f.dialer.peers.SetCandidates(f.fp, []string{otherDirect, otherRelay}, f.relay)
+	f.dialer.peers.SetCandidates(f.fp, []string{otherDirect, otherRelay}, nil, f.relay)
 	f.relays.SetDialError(roundRelayOne, &relayclient.Error{Reason: relayclient.UserLimit, Relay: roundRelayOne})
 	f.relays.SetDialError(roundRelayTwo, &relayclient.Error{Reason: relayclient.UserLimit, Relay: roundRelayTwo})
 	f.cut.cut()

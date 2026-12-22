@@ -355,7 +355,7 @@ func TestOpenDataFailedAttemptTriesNoOtherCandidate(t *testing.T) {
 		t.Fatalf("Listen: %v", err)
 	}
 	alternate := acceptor2.Addr().String()
-	dialer.peers.SetCandidates(fpA, []string{addr, alternate}, addr)
+	dialer.peers.SetCandidates(fpA, []string{addr, alternate}, nil, addr)
 	if err := acceptor.Listen(""); err != nil {
 		t.Fatalf("stop listening: %v", err)
 	}

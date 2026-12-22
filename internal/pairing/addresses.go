@@ -192,22 +192,76 @@ func mergeCandidateList(e *peerEntry) []Candidate {
 	return append(direct, relay...)
 }
 
+// relationshipAddresses returns the addresses whose canonical form matches an
+// address of the recorded source or, for a dialer, the pairing source, in the
+// spelling addrs carries after deduplication.
+func relationshipAddresses(e *peerEntry, addrs []string) []string {
+	if e == nil {
+		return nil
+	}
+	directKeys := make(map[string]struct{})
+	relayKeys := make(map[string]struct{})
+	addSource := func(kind, addr string) {
+		switch kind {
+		case config.AdvertisedKindDirect:
+			if addr != "" {
+				directKeys[CanonicalAddress(addr)] = struct{}{}
+			}
+		case config.AdvertisedKindRelay:
+			if canonical, ok := canonicalRelayAddr(addr); ok {
+				relayKeys[canonical] = struct{}{}
+			}
+		}
+	}
+	for _, a := range e.rel.recorded {
+		addSource(a.Kind, a.Addr)
+	}
+	if e.rel.role == RoleDialer && e.rel.pairingAddr != "" {
+		if isRelayAddress(e.rel.pairingAddr) {
+			addSource(config.AdvertisedKindRelay, e.rel.pairingAddr)
+		} else {
+			addSource(config.AdvertisedKindDirect, e.rel.pairingAddr)
+		}
+	}
+	if len(directKeys) == 0 && len(relayKeys) == 0 {
+		return nil
+	}
+	var out []string
+	for _, addr := range addrs {
+		if isRelayAddress(addr) {
+			canonical, ok := canonicalRelayAddr(addr)
+			if !ok {
+				continue
+			}
+			if _, ok := relayKeys[canonical]; ok {
+				out = append(out, addr)
+			}
+			continue
+		}
+		if _, ok := directKeys[CanonicalAddress(addr)]; ok {
+			out = append(out, addr)
+		}
+	}
+	return out
+}
+
 // The last connected address is returned even when no candidate source is
 // populated, so link can still redial the address that last worked.
-func mergeCandidates(e *peerEntry) ([]string, string) {
+func mergeCandidates(e *peerEntry) (addresses, relationship []string, last string) {
 	if e == nil || (e.rel.role != RoleDialer && e.rel.role != RoleAcceptor) {
-		return nil, ""
+		return nil, nil, ""
 	}
-	last := e.obs.lastConnected
+	last = e.obs.lastConnected
 	list := mergeCandidateList(e)
 	if len(list) == 0 {
-		return nil, last
+		return nil, nil, last
 	}
-	addrs := make([]string, 0, len(list))
+	addresses = make([]string, 0, len(list))
 	for _, c := range list {
-		addrs = append(addrs, c.Addr)
+		addresses = append(addresses, c.Addr)
 	}
-	return addrs, last
+	relationship = relationshipAddresses(e, addresses)
+	return addresses, relationship, last
 }
 
 // ObservePeerAddresses adopts the list as the observed peer list of a peer,
@@ -247,17 +301,18 @@ func (p *Pairing) UpdateCardAddresses(fp Fingerprint, addresses []config.Adverti
 	}
 }
 
-// Candidates returns the candidate addresses of a peer in dial order and the
-// last connected address, for every peer whichever this side's role. The
-// sources are observed peer, observed card, recorded and, for a dialer,
-// pairing. Unknown fingerprints have no candidates.
-func (p *Pairing) Candidates(fp Fingerprint) (addresses []string, last string) {
+// Candidates returns the candidate addresses of fp in dial order, direct then
+// relay, for every peer whichever this side's role; relationship holds those of
+// addresses that come from the recorded or pairing source, in the same spelling
+// as in addresses; last is the address over which this side last opened a link
+// with fp, empty when none is recorded.
+func (p *Pairing) Candidates(fp Fingerprint) (addresses []string, relationship []string, last string) {
 	if p == nil || p.peers == nil {
-		return nil, ""
+		return nil, nil, ""
 	}
 	entry, ok := p.peers.get(fp)
 	if !ok {
-		return nil, ""
+		return nil, nil, ""
 	}
 	return mergeCandidates(&entry)
 }

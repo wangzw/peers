@@ -250,7 +250,7 @@ func (l *Link) KickRelay(relay string) {
 	min := l.settings.ReconnectMin()
 	cfg := l.readWindowConfig()
 	for _, rec := range peers {
-		addrs, _ := l.peers.Candidates(rec.fp)
+		addrs, _, _ := l.peers.Candidates(rec.fp)
 		if !candidatesRelayAt(addrs, relay) {
 			continue
 		}

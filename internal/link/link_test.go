@@ -703,7 +703,7 @@ func TestAcceptorReplacesStaleConnection(t *testing.T) {
 	dialer.Close()
 
 	restarted := newNodeFrom(t, dialer.Peers, dialer.Settings, linktest.NewFakeClock(time.Unix(1_700_000_000, 0)))
-	restarted.Peers.SetCandidates(fpAcceptor, []string{directAddr}, directAddr)
+	restarted.Peers.SetCandidates(fpAcceptor, []string{directAddr}, nil, directAddr)
 	received := make(chan []byte, 1)
 	restarted.HandleState(200, func(_ link.Fingerprint, f link.Frame) {
 		received <- append([]byte(nil), f.Payload...)

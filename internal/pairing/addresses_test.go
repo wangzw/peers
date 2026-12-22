@@ -85,12 +85,15 @@ func TestCandidateMergeOrderAndDedup(t *testing.T) {
 			t.Fatalf("candidate %d = %+v, want %+v", i, got[i], want[i])
 		}
 	}
-	addrs, last := mergeCandidates(e)
+	addrs, relationship, last := mergeCandidates(e)
 	if last != "" {
 		t.Errorf("last connected = %q, want empty", last)
 	}
 	if len(addrs) != 5 || addrs[0] != "a1:1" || addrs[3] != "a4:4" || addrs[4] != r1.Addr {
 		t.Errorf("addresses = %v", addrs)
+	}
+	if !slices.Equal(relationship, []string{"a4:4"}) {
+		t.Errorf("relationship = %v, want [a4:4]", relationship)
 	}
 }
 
@@ -132,12 +135,60 @@ func TestCandidateRelayOrderAndDedup(t *testing.T) {
 		wantAddrs[i] = want[i].Addr
 	}
 	p := &Pairing{peers: table}
-	addrs, last := p.Candidates(fp)
+	addrs, relationship, last := p.Candidates(fp)
 	if !slices.Equal(addrs, wantAddrs) {
 		t.Fatalf("Candidates = %v, want %v", addrs, wantAddrs)
 	}
+	wantRel := []string{"c1:2", "r2:2", rPairing.Addr}
+	if !slices.Equal(relationship, wantRel) {
+		t.Errorf("relationship = %v, want %v", relationship, wantRel)
+	}
 	if last != "" {
 		t.Errorf("last connected = %q, want empty", last)
+	}
+}
+
+// TestCandidatesRelationshipUsesMergedSpelling checks that a relationship
+// address comes back in the spelling addresses carries, including a relay
+// address spelled differently in the pairing source.
+func TestCandidatesRelationshipUsesMergedSpelling(t *testing.T) {
+	t.Parallel()
+	canonicalRelay := relay("r4.example:17444", testRelayID).Addr
+	upperSpelling := "RELAY://r4.example:17444/" + strings.ToUpper(testRelayID)
+	e := &peerEntry{
+		rel: peerRelationship{
+			role:        RoleDialer,
+			pairingAddr: upperSpelling,
+		},
+	}
+	addrs, relationship, _ := mergeCandidates(e)
+	if !slices.Equal(addrs, []string{canonicalRelay}) {
+		t.Fatalf("addresses = %v, want [%s]", addrs, canonicalRelay)
+	}
+	if !slices.Equal(relationship, []string{canonicalRelay}) {
+		t.Fatalf("relationship = %v, want [%s]", relationship, canonicalRelay)
+	}
+
+	duplicate := &peerEntry{
+		rel: peerRelationship{
+			role:        RoleDialer,
+			pairingAddr: "10.0.0.1:17443",
+		},
+		obs: peerObservation{
+			peer: []config.AdvertisedAddr{direct("10.0.0.1:17443")},
+		},
+	}
+	addrs, relationship, _ = mergeCandidates(duplicate)
+	if !slices.Equal(addrs, []string{"10.0.0.1:17443"}) {
+		t.Fatalf("addresses = %v, want [10.0.0.1:17443]", addrs)
+	}
+	if !slices.Equal(relationship, []string{"10.0.0.1:17443"}) {
+		t.Fatalf("relationship = %v, want [10.0.0.1:17443]", relationship)
+	}
+
+	unpaired := &peerEntry{rel: peerRelationship{role: RoleDialer}}
+	if addrs, relationship, _ := mergeCandidates(unpaired); addrs != nil || relationship != nil {
+		t.Fatalf("mergeCandidates without sources = (%v, %v), want (nil, nil)", addrs, relationship)
 	}
 }
 
@@ -173,8 +224,8 @@ func TestCandidateRelayLastConnected(t *testing.T) {
 	t.Parallel()
 	last := relay("r9.example:17444", testRelayID).Addr
 	e := &peerEntry{rel: peerRelationship{role: RoleDialer}, obs: peerObservation{lastConnected: last}}
-	if addrs, gotLast := mergeCandidates(e); addrs != nil || gotLast != last {
-		t.Fatalf("mergeCandidates = (%v, %q), want (nil, %q)", addrs, gotLast, last)
+	if addrs, relationship, gotLast := mergeCandidates(e); addrs != nil || relationship != nil || gotLast != last {
+		t.Fatalf("mergeCandidates = (%v, %v, %q), want (nil, nil, %q)", addrs, relationship, gotLast, last)
 	}
 
 	table, _, _ := newPeerTestTable(t)
@@ -183,9 +234,9 @@ func TestCandidateRelayLastConnected(t *testing.T) {
 	entry.obs.lastConnected = last
 	mustPut(t, table, entry)
 	p := &Pairing{peers: table}
-	addrs, gotLast := p.Candidates(fp)
-	if addrs != nil || gotLast != last {
-		t.Fatalf("Candidates = (%v, %q), want (nil, %q)", addrs, gotLast, last)
+	addrs, relationship, gotLast := p.Candidates(fp)
+	if addrs != nil || relationship != nil || gotLast != last {
+		t.Fatalf("Candidates = (%v, %v, %q), want (nil, nil, %q)", addrs, relationship, gotLast, last)
 	}
 }
 
@@ -305,9 +356,12 @@ func TestCandidatesForAcceptorMergeEverySource(t *testing.T) {
 	for i := range want {
 		wantAddrs[i] = want[i].Addr
 	}
-	addrs, last := mergeCandidates(e)
+	addrs, relationship, last := mergeCandidates(e)
 	if !slices.Equal(addrs, wantAddrs) || last != "last.example:17443" {
 		t.Fatalf("acceptor Candidates = %v, %q, want %v, last.example:17443", addrs, last, wantAddrs)
+	}
+	if wantRel := []string{"recorded.example:17443", rRecorded.Addr}; !slices.Equal(relationship, wantRel) {
+		t.Fatalf("acceptor relationship = %v, want %v", relationship, wantRel)
 	}
 	peer := e.toPeer()
 	if !slices.Equal(peer.Candidates, want) {
@@ -339,7 +393,7 @@ func TestREQBrokerPairing034_ObservePeerAddressesReplacesSource(t *testing.T) {
 	if len(got.obs.card) != 1 || got.obs.card[0].Addr != "card:2" {
 		t.Fatalf("card source changed: %v", got.obs.card)
 	}
-	addrs, _ := p.Candidates(fp)
+	addrs, _, _ := p.Candidates(fp)
 	if len(addrs) != 2 || addrs[0] != "new:3" || addrs[1] != "card:2" {
 		t.Fatalf("Candidates = %v, want [new:3 card:2]", addrs)
 	}
@@ -355,7 +409,7 @@ func TestREQBrokerPairing034_CandidatesUseUpdatedSource(t *testing.T) {
 	p := &Pairing{peers: table}
 	p.ObservePeerAddresses(fp, []config.AdvertisedAddr{direct("one:1")})
 	p.ObservePeerAddresses(fp, []config.AdvertisedAddr{direct("two:2")})
-	addrs, _ := p.Candidates(fp)
+	addrs, _, _ := p.Candidates(fp)
 	if len(addrs) != 1 || addrs[0] != "two:2" {
 		t.Fatalf("Candidates = %v, want only the latest source", addrs)
 	}
@@ -407,10 +461,10 @@ func TestObserveConnectedForEveryPeer(t *testing.T) {
 	if acceptor.obs.lastConnected != "203.0.113.5:17443" {
 		t.Fatalf("acceptor last connected = %q, want 203.0.113.5:17443", acceptor.obs.lastConnected)
 	}
-	if _, last := p.Candidates(fpDialer); last != "192.0.2.10:17443" {
+	if _, _, last := p.Candidates(fpDialer); last != "192.0.2.10:17443" {
 		t.Fatalf("dialer Candidates last = %q", last)
 	}
-	if _, last := p.Candidates(fpAcceptor); last != "203.0.113.5:17443" {
+	if _, _, last := p.Candidates(fpAcceptor); last != "203.0.113.5:17443" {
 		t.Fatalf("acceptor Candidates last = %q", last)
 	}
 	if peer, ok := p.Peer(fpAcceptor); !ok || peer.LastConnected != "203.0.113.5:17443" {
@@ -783,7 +837,7 @@ func TestObservePeerAddressesOverLimitKeepsPrevious(t *testing.T) {
 	if !got.refused {
 		t.Fatal("the peer does not carry the refusal mark")
 	}
-	addrs, _ := p.Candidates(fp)
+	addrs, _, _ := p.Candidates(fp)
 	if len(addrs) != 2 {
 		t.Fatalf("Candidates = %v, want the two adopted addresses", addrs)
 	}
@@ -1103,7 +1157,7 @@ func TestAcceptorOverLimitListRefusedWhole(t *testing.T) {
 			if e.Detail != refusedDetail || e.MergeKey != "peer:"+fp.String() {
 				t.Fatalf("Detail/MergeKey = %q/%q", e.Detail, e.MergeKey)
 			}
-			addrs, _ := p.Candidates(fp)
+			addrs, _, _ := p.Candidates(fp)
 			if strings.Join(addrs, ",") != "keep0:1,keep1:1,card:1" {
 				t.Fatalf("Candidates = %v, want the previous observed list and the card", addrs)
 			}
@@ -1561,12 +1615,15 @@ func TestCandidatesUnknownPeer(t *testing.T) {
 	mustPut(t, table, entry)
 	unknown, _ := peerTestKey(t)
 	p := &Pairing{peers: table}
-	if addrs, last := p.Candidates(unknown); addrs != nil || last != "" {
-		t.Fatalf("Candidates(unknown) = (%v, %q), want (nil, \"\")", addrs, last)
+	if addrs, relationship, last := p.Candidates(unknown); addrs != nil || relationship != nil || last != "" {
+		t.Fatalf("Candidates(unknown) = (%v, %v, %q), want (nil, nil, \"\")", addrs, relationship, last)
 	}
-	addrs, _ := p.Candidates(fp)
+	addrs, relationship, _ := p.Candidates(fp)
 	if len(addrs) != 1 || addrs[0] != "192.0.2.9:17443" {
 		t.Fatalf("Candidates(known) = %v, want [192.0.2.9:17443]", addrs)
+	}
+	if !slices.Equal(relationship, []string{"192.0.2.9:17443"}) {
+		t.Fatalf("Candidates(known) relationship = %v, want [192.0.2.9:17443]", relationship)
 	}
 }
 
@@ -1610,6 +1667,62 @@ func TestCandidateMergeRecordedAndCanonicalDedup(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("candidates = %v, want %v", got, want)
 	}
+	addrs, relationship, last := mergeCandidates(e)
+	wantAddrs := make([]string, len(want))
+	for i := range want {
+		wantAddrs[i] = want[i].Addr
+	}
+	if !slices.Equal(addrs, wantAddrs) || last != "" {
+		t.Fatalf("mergeCandidates = %v, %q, want %v, empty", addrs, last, wantAddrs)
+	}
+	wantRel := []string{"Example.COM:80", "recorded.example:17443", relay("r-shared.example:17444", testRelayID).Addr, relay("r-recorded.example:17444", testRelayID).Addr}
+	if !slices.Equal(relationship, wantRel) {
+		t.Fatalf("relationship = %v, want %v", relationship, wantRel)
+	}
+}
+
+// TestCandidatesRelationshipForPeerAddedFromCard checks that recorded addresses
+// from a card give the relationship, in the merged spelling, for a dialer and an
+// acceptor, while observed and last connected addresses stay outside it.
+func TestCandidatesRelationshipForPeerAddedFromCard(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		role Role
+	}{
+		{"acceptor", RoleAcceptor},
+		{"dialer", RoleDialer},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newCardTestEnv(t)
+			rRecorded := relay("r-recorded.example:17444", testRelayID)
+			card := newTestCard(t, "hostA",
+				direct("10.0.0.1:17443"),
+				direct("10.0.0.1:17443"),
+				rRecorded,
+			)
+			if _, err := env.p.AddFromCard(card, tc.role); err != nil {
+				t.Fatalf("AddFromCard: %v", err)
+			}
+			fp := card.Fingerprint
+			env.p.ObservePeerAddresses(fp, []config.AdvertisedAddr{direct("peer.example:17443")})
+			env.p.UpdateCardAddresses(fp, []config.AdvertisedAddr{direct("card.example:17443")})
+			env.p.ObserveConnected(fp, "last.example:17443")
+
+			addrs, relationship, last := env.p.Candidates(fp)
+			wantAddrs := []string{"peer.example:17443", "card.example:17443", "10.0.0.1:17443", rRecorded.Addr}
+			if !slices.Equal(addrs, wantAddrs) {
+				t.Fatalf("addresses = %v, want %v", addrs, wantAddrs)
+			}
+			wantRel := []string{"10.0.0.1:17443", rRecorded.Addr}
+			if !slices.Equal(relationship, wantRel) {
+				t.Fatalf("relationship = %v, want %v", relationship, wantRel)
+			}
+			if last != "last.example:17443" {
+				t.Fatalf("last = %q, want last.example:17443", last)
+			}
+		})
+	}
 }
 
 // TestAcceptorObservationCandidatesSourceOrder checks that an acceptor peer
@@ -1638,13 +1751,16 @@ func TestAcceptorObservationCandidatesSourceOrder(t *testing.T) {
 		{Source: SourcePeer, Addr: rPeer.Addr},
 		{Source: SourceCard, Addr: rCard.Addr},
 	}
-	addrs, last := p.Candidates(fp)
+	addrs, relationship, last := p.Candidates(fp)
 	wantAddrs := make([]string, len(want))
 	for i := range want {
 		wantAddrs[i] = want[i].Addr
 	}
 	if !slices.Equal(addrs, wantAddrs) || last != "192.0.2.9:17443" {
 		t.Fatalf("Candidates = %v, %q, want %v, 192.0.2.9:17443", addrs, last, wantAddrs)
+	}
+	if wantRel := []string{"recorded.example:17443"}; !slices.Equal(relationship, wantRel) {
+		t.Fatalf("relationship = %v, want %v", relationship, wantRel)
 	}
 	peer, ok := p.Peer(fp)
 	if !ok {
@@ -1660,7 +1776,7 @@ func TestAcceptorObservationCandidatesSourceOrder(t *testing.T) {
 	if got := mergeCandidateList(paired); got != nil {
 		t.Fatalf("paired acceptor without lists candidates = %v, want none", got)
 	}
-	if addrs, last := mergeCandidates(paired); addrs != nil || last != "" {
+	if addrs, _, last := mergeCandidates(paired); addrs != nil || last != "" {
 		t.Fatalf("paired acceptor without lists Candidates = %v, %q, want none", addrs, last)
 	}
 }

@@ -216,7 +216,7 @@ func TestREQBrokerPairing058_DormantLocalAliasFields(t *testing.T) {
 	if got := p.Role(fpA); got != RoleDialer {
 		t.Fatalf("Role = %v, want dialer", got)
 	}
-	if got, last := p.Candidates(fpA); len(got) != 1 || got[0] != "192.0.2.10:17443" || last != "" {
+	if got, _, last := p.Candidates(fpA); len(got) != 1 || got[0] != "192.0.2.10:17443" || last != "" {
 		t.Fatalf("Candidates = %v, %q, want only the pairing address and no last connected", got, last)
 	}
 

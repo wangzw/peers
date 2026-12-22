@@ -314,8 +314,11 @@ func TestEphemeralObservationsWriteNoFile(t *testing.T) {
 		t.Fatalf("UpdateCardAddresses performed %d file operations, want none", got-base)
 	}
 
-	addrs, last := p.Candidates(fpEphemeral)
+	addrs, relationship, last := p.Candidates(fpEphemeral)
 	want := []string{"198.51.100.7:17443", "card.example:17443"}
+	if relationship != nil {
+		t.Fatalf("relationship = %v, want nil", relationship)
+	}
 	if strings.Join(addrs, ",") != strings.Join(want, ",") {
 		t.Fatalf("candidates = %v, want %v", addrs, want)
 	}
@@ -346,10 +349,13 @@ func TestEphemeralAcceptorObservationsWriteNoFile(t *testing.T) {
 	if got := ops.count(); got != base {
 		t.Fatalf("ephemeral acceptor observations performed %d file operations, want none", got-base)
 	}
-	addrs, last := p.Candidates(fpEphemeral)
+	addrs, relationship, last := p.Candidates(fpEphemeral)
 	want := []string{"198.51.100.7:17443", "card.example:17443", "recorded.example:17443"}
 	if strings.Join(addrs, ",") != strings.Join(want, ",") {
 		t.Fatalf("candidates = %v, want %v", addrs, want)
+	}
+	if strings.Join(relationship, ",") != "recorded.example:17443" {
+		t.Fatalf("relationship = %v, want [recorded.example:17443]", relationship)
 	}
 	if last != "203.0.113.5:17443" {
 		t.Fatalf("last connected = %q, want 203.0.113.5:17443", last)
@@ -472,10 +478,13 @@ func TestREQBrokerPairing017_PeersSurviveReopen(t *testing.T) {
 	if got.obs.lastConnected != "192.0.2.10:17443" {
 		t.Errorf("last connected = %q", got.obs.lastConnected)
 	}
-	addrs, last := mergeCandidates(&got)
+	addrs, relationship, last := mergeCandidates(&got)
 	want := []string{"192.0.2.10:17443", "card.example:17443", "recorded.example:17443"}
 	if strings.Join(addrs, ",") != strings.Join(want, ",") {
 		t.Errorf("candidates = %v, want %v", addrs, want)
+	}
+	if strings.Join(relationship, ",") != "192.0.2.10:17443,recorded.example:17443" {
+		t.Errorf("relationship = %v, want [192.0.2.10:17443 recorded.example:17443]", relationship)
 	}
 	if last != "192.0.2.10:17443" {
 		t.Errorf("last connected view = %q", last)
@@ -1077,8 +1086,8 @@ func TestZeroPairingAnswersEmpty(t *testing.T) {
 	if _, ok := p.Alias(fp); ok {
 		t.Errorf("Alias on zero value = true")
 	}
-	if addrs, last := p.Candidates(fp); addrs != nil || last != "" {
-		t.Errorf("Candidates on zero value = %v, %q", addrs, last)
+	if addrs, relationship, last := p.Candidates(fp); addrs != nil || relationship != nil || last != "" {
+		t.Errorf("Candidates on zero value = %v, %v, %q", addrs, relationship, last)
 	}
 	if err := p.Unpair(fp); !errors.Is(err, ErrNotOpen) {
 		t.Errorf("Unpair on zero value = %v, want ErrNotOpen", err)
@@ -2307,7 +2316,7 @@ func TestReopenWithStateDirectoryLost(t *testing.T) {
 				t.Fatalf("observations survived the lost state directory: %+v", got.obs)
 			}
 			p := &Pairing{peers: reopened}
-			addrs, last := p.Candidates(fp)
+			addrs, _, last := p.Candidates(fp)
 			want := []string{"recorded.example:17443", "192.0.2.10:17443", rRecorded.Addr}
 			if strings.Join(addrs, ",") != strings.Join(want, ",") {
 				t.Fatalf("Candidates = %v, want recorded then pairing %v", addrs, want)

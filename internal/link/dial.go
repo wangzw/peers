@@ -271,7 +271,7 @@ func (l *Link) dialRound(ctx context.Context, rec *record) dialOutcome {
 	interruptedAt := rec.interruptedAt
 	l.mu.Unlock()
 
-	addrs, last := l.peers.Candidates(fp)
+	addrs, _, last := l.peers.Candidates(fp)
 	local := l.localNetworks()
 	var candidates []string
 	if inGrace {

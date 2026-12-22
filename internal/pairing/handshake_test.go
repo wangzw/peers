@@ -2804,12 +2804,15 @@ func TestConnectRelayAddressPairsAndRecordsCanonicalAddress(t *testing.T) {
 			if res.peer.LastConnected != relayTestAddress {
 				t.Fatalf("last connected address = %q, want %q", res.peer.LastConnected, relayTestAddress)
 			}
-			candidates, last := res.initP.Candidates(res.peer.Fingerprint)
+			candidates, relationship, last := res.initP.Candidates(res.peer.Fingerprint)
 			if last != relayTestAddress {
 				t.Fatalf("Candidates last = %q, want %q", last, relayTestAddress)
 			}
 			if !slices.Contains(candidates, relayTestAddress) {
 				t.Fatalf("candidates %v do not hold %q", candidates, relayTestAddress)
+			}
+			if !slices.Contains(relationship, relayTestAddress) {
+				t.Fatalf("relationship %v does not hold %q", relationship, relayTestAddress)
 			}
 		})
 	}
@@ -5131,7 +5134,7 @@ func TestPairConfirmCarriesInitiatorAddressList(t *testing.T) {
 		t.Fatal("an adopted list set the refusal mark")
 	}
 	wantAddrs := []string{want[0].Addr, want[1].Addr}
-	addrs, last := accP.Candidates(initFP)
+	addrs, _, last := accP.Candidates(initFP)
 	if !slices.Equal(addrs, wantAddrs) || last != "" {
 		t.Fatalf("acceptor Candidates = %v, %q, want %v and empty last", addrs, last, wantAddrs)
 	}
@@ -5311,7 +5314,7 @@ func TestPairConfirmAtTheCapsAdoptedWhole(t *testing.T) {
 			for i := range tc.want {
 				wantAddrs[i] = tc.want[i].Addr
 			}
-			addrs, _ := accP.Candidates(initFP)
+			addrs, _, _ := accP.Candidates(initFP)
 			if !slices.Equal(addrs, wantAddrs) {
 				t.Fatalf("Candidates = %v, want %v", addrs, wantAddrs)
 			}

@@ -1831,7 +1831,7 @@ func TestPairDialHelloFailureThenKickEndsTheWaitAfterTheRound(t *testing.T) {
 		if err := linktest.FakePairRun(dialer.peers, "acceptor")(pc); err != nil {
 			return err
 		}
-		dialer.peers.SetCandidates(pc.PeerFingerprint(), []string{addr}, "")
+		dialer.peers.SetCandidates(pc.PeerFingerprint(), []string{addr}, nil, "")
 		return nil
 	}
 

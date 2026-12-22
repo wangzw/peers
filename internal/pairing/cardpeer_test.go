@@ -510,7 +510,7 @@ func TestAddFromCardInMemory(t *testing.T) {
 	if !ok || peer.Alias != "hostB" || peer.Role != RoleDialer || !peer.FromCard {
 		t.Fatalf("in-memory peer = %+v, %v", peer, ok)
 	}
-	if addrs, _ := p.Candidates(card.Fingerprint); len(addrs) != 1 || addrs[0] != "192.0.2.10:17443" {
+	if addrs, _, _ := p.Candidates(card.Fingerprint); len(addrs) != 1 || addrs[0] != "192.0.2.10:17443" {
 		t.Fatalf("in-memory candidates = %v", addrs)
 	}
 }
@@ -571,7 +571,7 @@ func TestAddFromCardReplacesDialerDropsObservations(t *testing.T) {
 	if got.obs.alias != "new" {
 		t.Fatalf("alias = %q, want new", got.obs.alias)
 	}
-	if addrs, last := env.p.Candidates(first.Fingerprint); len(addrs) != 1 || addrs[0] != "192.0.2.2:17443" || last != "" {
+	if addrs, _, last := env.p.Candidates(first.Fingerprint); len(addrs) != 1 || addrs[0] != "192.0.2.2:17443" || last != "" {
 		t.Fatalf("Candidates = %v, %q, want only the new recorded address", addrs, last)
 	}
 	obsRec := readObservedRecord(t, env.statePath, first.Fingerprint)

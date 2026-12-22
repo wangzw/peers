@@ -61,7 +61,7 @@ func (l *Link) directProbe(ctx context.Context, rec *record, relayed *conn) {
 	defer l.finishProbe(rec)
 
 	fp := rec.fp
-	addrs, last := l.peers.Candidates(fp)
+	addrs, _, last := l.peers.Candidates(fp)
 	check := func(presented Fingerprint) bool { return presented == fp }
 	gen := l.dropGeneration(fp)
 

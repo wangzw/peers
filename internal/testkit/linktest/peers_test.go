@@ -42,9 +42,9 @@ func TestRelayAddressAndIntroduceRelayed(t *testing.T) {
 		t.Fatalf("address = %q/%q, want %q/%q", gotRelay, id, relay, wantID)
 	}
 
-	addrs, last := dialer.Candidates(acceptor.Fingerprint())
-	if len(addrs) != 1 || addrs[0] != addr || last != "" {
-		t.Fatalf("dialer candidates = %v, last %q, want only %q", addrs, last, addr)
+	addrs, relationship, last := dialer.Candidates(acceptor.Fingerprint())
+	if len(addrs) != 1 || addrs[0] != addr || relationship != nil || last != "" {
+		t.Fatalf("dialer candidates = %v, relationship %v, last %q, want only %q", addrs, relationship, last, addr)
 	}
 	if role := acceptor.Role(dialer.Fingerprint()); role != pairing.RoleAcceptor {
 		t.Fatalf("acceptor role in the pair = %v, want RoleAcceptor", role)
@@ -91,24 +91,39 @@ func TestFakePeersCandidatesOrder(t *testing.T) {
 		{Kind: config.AdvertisedKindRelay, Addr: "relay://not a relay"},
 	})
 
-	got, last := peers.Candidates(dialPeer)
+	got, relationship, last := peers.Candidates(dialPeer)
 	want := []string{"c", "a", "b", validRelay}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Candidates() = %v, want %v", got, want)
+	}
+	if relationship != nil {
+		t.Fatalf("Candidates() relationship = %v, want nil", relationship)
 	}
 	if last != "" {
 		t.Fatalf("Candidates() last = %q, want empty", last)
 	}
 
 	peers.ObserveConnected(dialPeer, "192.0.2.7:17443")
-	if _, last := peers.Candidates(dialPeer); last != "192.0.2.7:17443" {
+	if _, _, last := peers.Candidates(dialPeer); last != "192.0.2.7:17443" {
 		t.Fatalf("Candidates() last = %q, want the observed address", last)
 	}
 
 	peers.Add(acceptorPeer, pairing.RoleAcceptor, "dialer")
-	got, last = peers.Candidates(acceptorPeer)
-	if len(got) != 0 || last != "" {
-		t.Fatalf("acceptor peer Candidates() = %v, %q; want empty", got, last)
+	got, relationship, last = peers.Candidates(acceptorPeer)
+	if len(got) != 0 || relationship != nil || last != "" {
+		t.Fatalf("acceptor peer Candidates() = %v, %v, %q; want empty", got, relationship, last)
+	}
+	peers.SetCandidates(acceptorPeer, []string{"acceptor.example:17443"}, []string{"acceptor.example:17443"}, "last.example:17443")
+	got, relationship, last = peers.Candidates(acceptorPeer)
+	if !reflect.DeepEqual(got, []string{"acceptor.example:17443"}) ||
+		!reflect.DeepEqual(relationship, []string{"acceptor.example:17443"}) ||
+		last != "last.example:17443" {
+		t.Fatalf("acceptor peer Candidates() = %v, %v, %q; want configured values", got, relationship, last)
+	}
+
+	unknown := NewIdentity(t).Fingerprint
+	if addrs, relationship, last := peers.Candidates(unknown); addrs != nil || relationship != nil || last != "" {
+		t.Fatalf("unknown peer Candidates() = %v, %v, %q; want empty", addrs, relationship, last)
 	}
 }
 

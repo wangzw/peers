@@ -44,10 +44,11 @@ type FakePeers struct {
 }
 
 type fakePeer struct {
-	role       pairing.Role
-	alias      string
-	candidates []string
-	last       string
+	role         pairing.Role
+	alias        string
+	candidates   []string
+	relationship []string
+	last         string
 }
 
 // NewFakePeers returns a peer table whose identity is a freshly generated
@@ -66,8 +67,7 @@ func NewFakePeers(t testing.TB) *FakePeers {
 func (p *FakePeers) Identity() Identity { return p.identity }
 
 // Add records fp as a peer with the given role and alias. candidates are the
-// static dial candidates, used only when fp is a dialer peer. An existing entry
-// for fp is replaced.
+// static dial candidates. An existing entry for fp is replaced.
 func (p *FakePeers) Add(fp pairing.Fingerprint, role pairing.Role, alias string, candidates ...string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -87,9 +87,10 @@ func (p *FakePeers) Remove(fp pairing.Fingerprint) {
 	p.notifyLocked()
 }
 
-// SetCandidates replaces the static dial candidates of fp and its last
-// connected address. An absent fp is created with RoleUnknown.
-func (p *FakePeers) SetCandidates(fp pairing.Fingerprint, addrs []string, last string) {
+// SetCandidates replaces the static dial candidates of fp, its relationship
+// addresses and its last connected address. An absent fp is created with
+// RoleUnknown.
+func (p *FakePeers) SetCandidates(fp pairing.Fingerprint, addrs, relationship []string, last string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	peer, ok := p.peers[fp]
@@ -98,6 +99,7 @@ func (p *FakePeers) SetCandidates(fp pairing.Fingerprint, addrs []string, last s
 		p.peers[fp] = peer
 	}
 	peer.candidates = append([]string(nil), addrs...)
+	peer.relationship = append([]string(nil), relationship...)
 	peer.last = last
 	p.notifyLocked()
 }
@@ -273,19 +275,19 @@ func sortFingerprints(fps []pairing.Fingerprint) {
 	})
 }
 
-// Candidates returns the dial addresses for a dialer peer: the direct
-// addresses from the most recent ObservePeerAddresses call first, then the
-// static candidates, then the relay addresses from that call that parse as
-// relay addresses, de-duplicated and order-preserving. Other address kinds are
-// skipped. Non-dialer peers have no candidates. The second result is the last
-// connected address when one was observed, otherwise the last address given to
-// SetCandidates.
-func (p *FakePeers) Candidates(fp pairing.Fingerprint) (addresses []string, last string) {
+// Candidates returns the dial addresses for a peer: the direct addresses from
+// the most recent ObservePeerAddresses call first, then the static candidates,
+// then the relay addresses from that call that parse as relay addresses,
+// de-duplicated and order-preserving. Other address kinds are skipped. The
+// second result is the relationship addresses given to SetCandidates, and the
+// third is the last connected address when one was observed, otherwise the
+// last address given to SetCandidates.
+func (p *FakePeers) Candidates(fp pairing.Fingerprint) (addresses, relationship []string, last string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	peer, ok := p.peers[fp]
-	if !ok || peer.role != pairing.RoleDialer {
-		return nil, ""
+	if !ok {
+		return nil, nil, ""
 	}
 	seen := make(map[string]bool)
 	add := func(addr string) {
@@ -315,11 +317,12 @@ func (p *FakePeers) Candidates(fp pairing.Fingerprint) (addresses []string, last
 			}
 		}
 	}
+	relationship = append([]string(nil), peer.relationship...)
 	last = peer.last
 	if obs != nil && len(obs.Connected) > 0 {
 		last = obs.Connected[len(obs.Connected)-1]
 	}
-	return addresses, last
+	return addresses, relationship, last
 }
 
 // ObserveAlias records the alias link learned from fp.

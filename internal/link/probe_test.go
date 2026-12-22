@@ -374,7 +374,7 @@ func TestDirectProbeNotOnDialerWhenAcceptorOpened(t *testing.T) {
 	fpAcceptor := acceptor.peers.Fingerprint()
 	fpDialer := dialer.peers.Fingerprint()
 	directAddr := acceptor.listen(t)
-	dialer.peers.SetCandidates(fpAcceptor, []string{directAddr}, "")
+	dialer.peers.SetCandidates(fpAcceptor, []string{directAddr}, nil, "")
 	var dials atomic.Int32
 	dialer.onDial = func(string) { dials.Add(1) }
 
@@ -414,7 +414,7 @@ func TestProbeReplacementInboundInstallUsesRelayedFailure(t *testing.T) {
 	directAddr := acceptor.listen(t)
 	establishRelayed(t, dialer, acceptor, relays)
 	fpAcceptor := acceptor.peers.Fingerprint()
-	dialer.peers.SetCandidates(fpAcceptor, []string{directAddr}, "")
+	dialer.peers.SetCandidates(fpAcceptor, []string{directAddr}, nil, "")
 	_, unblockAcceptor := blockAcceptorInstall(acceptor)
 	defer unblockAcceptor()
 
@@ -490,7 +490,7 @@ func TestDirectProbeHelloCompletesWhileRelayedInstalled(t *testing.T) {
 	directAddr := acceptor.listen(t)
 	establishRelayed(t, dialer, acceptor, relays)
 	fpAcceptor := acceptor.peers.Fingerprint()
-	dialer.peers.SetCandidates(fpAcceptor, []string{directAddr}, "")
+	dialer.peers.SetCandidates(fpAcceptor, []string{directAddr}, nil, "")
 
 	acceptorEntered, unblockAcceptor := blockAcceptorInstall(acceptor)
 	defer unblockAcceptor()
@@ -669,7 +669,7 @@ func TestDirectProbeMovesRelayedLinkToDirect(t *testing.T) {
 	dialer.settings.SetDirectProbeInterval(time.Minute)
 	directAddr := acceptor.listen(t)
 	establishRelayed(t, dialer, acceptor, relays)
-	dialer.peers.SetCandidates(acceptorFP, []string{directAddr}, "")
+	dialer.peers.SetCandidates(acceptorFP, []string{directAddr}, nil, "")
 
 	entered, unblock := blockAcceptorInstall(acceptor)
 	defer unblock()
@@ -769,7 +769,7 @@ func TestDirectProbeIntervalZeroDisables(t *testing.T) {
 	dialer.settings.SetDirectProbeInterval(0)
 	directAddr := acceptor.listen(t)
 	establishRelayed(t, dialer, acceptor, relays)
-	dialer.peers.SetCandidates(acceptorFP, []string{directAddr}, "")
+	dialer.peers.SetCandidates(acceptorFP, []string{directAddr}, nil, "")
 
 	var dials atomic.Int32
 	dialer.onDial = func(string) { dials.Add(1) }
@@ -800,7 +800,7 @@ func TestDirectProbeIntervalIsReadAtArming(t *testing.T) {
 	dialer.settings.SetDirectProbeInterval(5 * time.Minute)
 	directAddr := acceptor.listen(t)
 	establishRelayed(t, dialer, acceptor, relays)
-	dialer.peers.SetCandidates(acceptorFP, []string{unreachableAddr}, "")
+	dialer.peers.SetCandidates(acceptorFP, []string{unreachableAddr}, nil, "")
 
 	var dials atomic.Int32
 	dialer.onDial = func(string) { dials.Add(1) }
@@ -823,7 +823,7 @@ func TestDirectProbeIntervalIsReadAtArming(t *testing.T) {
 	waitFor(t, func() bool { return dials.Load() >= 1 })
 	waitProbeArmed(t, dialer, time.Minute)
 
-	dialer.peers.SetCandidates(acceptorFP, []string{directAddr}, "")
+	dialer.peers.SetCandidates(acceptorFP, []string{directAddr}, nil, "")
 	dialer.clock.Advance(time.Minute)
 	waitDirect(t, dialer, acceptorFP)
 }
@@ -928,7 +928,7 @@ func TestDirectProbeFailureChangesNothing(t *testing.T) {
 	t.Run("no address passes", func(t *testing.T) {
 		dialer, _, _, directAddr := newPair(t, 5*time.Minute)
 		acceptorFP := dialer.scanPeer()
-		dialer.peers.SetCandidates(acceptorFP, []string{unreachableAddr}, "")
+		dialer.peers.SetCandidates(acceptorFP, []string{unreachableAddr}, nil, "")
 		var dials atomic.Int32
 		dialer.onDial = func(string) { dials.Add(1) }
 		before := dialer.State(acceptorFP)
@@ -949,7 +949,7 @@ func TestDirectProbeFailureChangesNothing(t *testing.T) {
 			t.Fatalf("%d audit events, want %d", n, audits)
 		}
 
-		dialer.peers.SetCandidates(acceptorFP, []string{directAddr}, "")
+		dialer.peers.SetCandidates(acceptorFP, []string{directAddr}, nil, "")
 		dialer.clock.Advance(5 * time.Minute)
 		waitDirect(t, dialer, acceptorFP)
 	})
@@ -958,7 +958,7 @@ func TestDirectProbeFailureChangesNothing(t *testing.T) {
 		dialer, _, _, directAddr := newPair(t, 5*time.Minute)
 		acceptorFP := dialer.scanPeer()
 		impostor := startTLSRecorder(t, linktest.NewIdentity(t))
-		dialer.peers.SetCandidates(acceptorFP, []string{impostor.addr}, "")
+		dialer.peers.SetCandidates(acceptorFP, []string{impostor.addr}, nil, "")
 		var dials atomic.Int32
 		dialer.onDial = func(string) { dials.Add(1) }
 		before := dialer.State(acceptorFP)
@@ -981,7 +981,7 @@ func TestDirectProbeFailureChangesNothing(t *testing.T) {
 			t.Fatalf("%d audit events, want %d", n, audits)
 		}
 
-		dialer.peers.SetCandidates(acceptorFP, []string{directAddr}, "")
+		dialer.peers.SetCandidates(acceptorFP, []string{directAddr}, nil, "")
 		dialer.clock.Advance(5 * time.Minute)
 		waitDirect(t, dialer, acceptorFP)
 	})
@@ -991,7 +991,7 @@ func TestDirectProbeFailureChangesNothing(t *testing.T) {
 		acceptorFP := dialer.scanPeer()
 		dialerFP := acceptor.scanPeer()
 		acceptor.peers.Remove(dialerFP)
-		dialer.peers.SetCandidates(acceptorFP, []string{directAddr}, "")
+		dialer.peers.SetCandidates(acceptorFP, []string{directAddr}, nil, "")
 		var dials atomic.Int32
 		dialer.onDial = func(string) { dials.Add(1) }
 		before := dialer.State(acceptorFP)
@@ -1040,7 +1040,7 @@ func TestDirectProbeRelayedEndsDuringHello(t *testing.T) {
 	t.Run("hello succeeds", func(t *testing.T) {
 		dialer, acceptor, _, directAddr := newPair(t)
 		acceptorFP := dialer.scanPeer()
-		dialer.peers.SetCandidates(acceptorFP, []string{directAddr}, "")
+		dialer.peers.SetCandidates(acceptorFP, []string{directAddr}, nil, "")
 		entered, unblock := blockAcceptorRole(acceptor)
 		defer unblock()
 
@@ -1076,7 +1076,7 @@ func TestDirectProbeRelayedEndsDuringHello(t *testing.T) {
 		acceptorFP := dialer.scanPeer()
 		dialerFP := acceptor.scanPeer()
 		acceptor.peers.Remove(dialerFP)
-		dialer.peers.SetCandidates(acceptorFP, []string{directAddr}, "")
+		dialer.peers.SetCandidates(acceptorFP, []string{directAddr}, nil, "")
 		entered, unblock := blockAcceptorRole(acceptor)
 		defer unblock()
 
@@ -1127,7 +1127,7 @@ func TestDirectProbeDropAndClose(t *testing.T) {
 		dialer, acceptor, directAddr := newPair(t)
 		acceptorFP := dialer.scanPeer()
 		dialerFP := acceptor.scanPeer()
-		dialer.peers.SetCandidates(acceptorFP, []string{directAddr}, "")
+		dialer.peers.SetCandidates(acceptorFP, []string{directAddr}, nil, "")
 
 		_, unblockAcceptor := blockAcceptorInstall(acceptor)
 		defer unblockAcceptor()
@@ -1190,7 +1190,7 @@ func TestDirectProbeDropAndClose(t *testing.T) {
 	t.Run("close", func(t *testing.T) {
 		dialer, acceptor, directAddr := newPair(t)
 		acceptorFP := dialer.scanPeer()
-		dialer.peers.SetCandidates(acceptorFP, []string{directAddr}, "")
+		dialer.peers.SetCandidates(acceptorFP, []string{directAddr}, nil, "")
 		entered, unblock := blockAcceptorRole(acceptor)
 		defer unblock()
 
@@ -1285,7 +1285,7 @@ func TestDirectProbeStartsNoSecondDial(t *testing.T) {
 	dialer.settings.SetDirectProbeInterval(time.Minute)
 	directAddr := acceptor.listen(t)
 	establishRelayed(t, dialer, acceptor, relays)
-	dialer.peers.SetCandidates(acceptorFP, []string{directAddr}, "")
+	dialer.peers.SetCandidates(acceptorFP, []string{directAddr}, nil, "")
 
 	var dials atomic.Int32
 	dialer.onDial = func(string) { dials.Add(1) }
@@ -1356,7 +1356,7 @@ func TestDirectProbeAcceptorClosesRelayedFirst(t *testing.T) {
 	dialer.settings.SetDirectProbeInterval(time.Minute)
 	directAddr := acceptor.listen(t)
 	establishRelayed(t, dialer, acceptor, relays)
-	dialer.peers.SetCandidates(acceptorFP, []string{directAddr}, "")
+	dialer.peers.SetCandidates(acceptorFP, []string{directAddr}, nil, "")
 
 	entered := make(chan struct{})
 	release := make(chan struct{})
@@ -1412,7 +1412,7 @@ func TestDirectProbeReplacementCarriesInFlightRequests(t *testing.T) {
 	dialer.settings.SetDirectProbeInterval(time.Minute)
 	directAddr := acceptor.listen(t)
 	establishRelayed(t, dialer, acceptor, relays)
-	dialer.peers.SetCandidates(acceptorFP, []string{directAddr}, "")
+	dialer.peers.SetCandidates(acceptorFP, []string{directAddr}, nil, "")
 
 	responderDialer := newInflightResponder(5)
 	responderAcceptor := newInflightResponder(5)
@@ -1723,7 +1723,7 @@ func TestSendsInFlightAcrossRelayedReplacement(t *testing.T) {
 		return st.Phase == PhaseEstablished && st.Via == relay
 	})
 
-	dialerPeers.SetCandidates(acceptorFP, []string{directAddr}, "")
+	dialerPeers.SetCandidates(acceptorFP, []string{directAddr}, nil, "")
 
 	responderDialer := newInflightResponder(inflightHeldPerSide)
 	responderAcceptor := newInflightResponder(inflightHeldPerSide)
