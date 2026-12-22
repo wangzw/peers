@@ -21,6 +21,8 @@ service Local {
   rpc Connect(ConnectRequest) returns (ConnectResponse);
   rpc Disconnect(DisconnectRequest) returns (DisconnectResponse);
   rpc CreatePairingKey(CreatePairingKeyRequest) returns (CreatePairingKeyResponse);
+  rpc ExportCard(ExportCardRequest) returns (ExportCardResponse);   // this Broker's card text, alias, fingerprint and addresses
+  rpc AddPeer(AddPeerRequest) returns (AddPeerResponse);            // add a peer from a card with this side's role
   rpc GetConfig(GetConfigRequest) returns (GetConfigResponse);
   rpc SetConfig(SetConfigRequest) returns (SetConfigResponse);
   rpc Status(StatusRequest) returns (StatusResponse);
@@ -574,6 +576,30 @@ message CreatePairingKeyResponse {
   google.protobuf.Duration lifetime = 4;
 }
 
+message ExportCardRequest {}
+
+message ExportCardResponse {
+  string card = 1;                          // pcard1.<raw>.<signature>
+  string fingerprint = 2;                   // 64 lowercase hex
+  string alias = 3;
+  repeated AdvertisedAddress addresses = 4; // card order, relay items included
+}
+
+message AddPeerRequest {
+  string card = 1;
+  PeerRole role = 2;                        // this side's role
+  string agent_id = 3;
+}
+
+message AddPeerResponse {
+  string fingerprint = 1;
+  string alias = 2;
+  PeerRole role = 3;                        // this side's role, as given
+  bool replaced = 4;
+  bool usable = 5;
+  repeated string relays_without_entry = 6; // canonical host:port, card order, deduplicated
+}
+
 message GetConfigRequest {
   string key = 1;
 }
@@ -758,6 +784,8 @@ enum AuditEventKind {
   // AUDIT_EVENT_KIND_FILE_TRANSFER_REFUSED records a file message or
   // file-transfer connection the Broker refused.
   AUDIT_EVENT_KIND_FILE_TRANSFER_REFUSED = 21;
+  // AUDIT_EVENT_KIND_PEER_ADDED records a peer added from a card.
+  AUDIT_EVENT_KIND_PEER_ADDED = 22;
 }
 
 message PeerRef {

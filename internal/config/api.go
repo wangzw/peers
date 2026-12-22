@@ -162,6 +162,7 @@ const (
 	EventUpdateFailed       EventKind = "update_failed"
 	EventAddressListRefused EventKind = "address_list_refused"
 	EventCardInvalid        EventKind = "card_invalid"
+	EventPeerAdded          EventKind = "peer_added"
 
 	EventFileTokenRejected   EventKind = "file_token_rejected"
 	EventFileContentMismatch EventKind = "file_content_mismatch"
@@ -187,6 +188,7 @@ var allEventKinds = map[EventKind]bool{
 	EventUpdateFailed:        true,
 	EventAddressListRefused:  true,
 	EventCardInvalid:         true,
+	EventPeerAdded:           true,
 	EventFileTokenRejected:   true,
 	EventFileContentMismatch: true,
 	EventFileSendRefused:     true,

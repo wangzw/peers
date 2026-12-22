@@ -874,6 +874,7 @@ func TestFileTransferDescriptor(t *testing.T) {
 				"AUDIT_EVENT_KIND_FILE_SEND_REFUSED":     19,
 				"AUDIT_EVENT_KIND_FILE_WRITE_REFUSED":    20,
 				"AUDIT_EVENT_KIND_FILE_TRANSFER_REFUSED": 21,
+				"AUDIT_EVENT_KIND_PEER_ADDED":            22,
 			},
 		},
 		{
@@ -925,6 +926,8 @@ func TestFileTransferDescriptor(t *testing.T) {
 			input, output protoreflect.FullName
 		}{
 			{"Transfer", true, true, "internal.broker.localpb.TransferUp", "internal.broker.localpb.TransferDown"},
+			{"ExportCard", false, false, "internal.broker.localpb.ExportCardRequest", "internal.broker.localpb.ExportCardResponse"},
+			{"AddPeer", false, false, "internal.broker.localpb.AddPeerRequest", "internal.broker.localpb.AddPeerResponse"},
 			{"GetFilePolicy", false, false, "internal.broker.localpb.FilePolicyRequest", "internal.broker.localpb.FilePolicy"},
 			{"ReportFileEvent", false, false, "internal.broker.localpb.FileEventRequest", "internal.broker.localpb.FileEventResponse"},
 			{"ReportFileProgress", false, false, "internal.broker.localpb.ReportFileProgressRequest", "internal.broker.localpb.ReportFileProgressResponse"},
@@ -940,6 +943,135 @@ func TestFileTransferDescriptor(t *testing.T) {
 			}
 			if got := md.IsStreamingServer(); got != c.server {
 				t.Errorf("%s IsStreamingServer = %v, want %v", c.method, got, c.server)
+			}
+			if got := md.Input().FullName(); got != c.input {
+				t.Errorf("%s input = %s, want %s", c.method, got, c.input)
+			}
+			if got := md.Output().FullName(); got != c.output {
+				t.Errorf("%s output = %s, want %s", c.method, got, c.output)
+			}
+		}
+	})
+
+	t.Run("protocol_version", func(t *testing.T) {
+		if ProtocolVersion != 1 {
+			t.Fatalf("ProtocolVersion = %d, want 1", ProtocolVersion)
+		}
+	})
+}
+
+// TestCardCallsDescriptor pins the card-call contract of the local interface:
+// the four messages and their field numbers, kinds and repeated fields, the
+// ExportCard and AddPeer unary methods, and that ProtocolVersion stays 1.
+func TestCardCallsDescriptor(t *testing.T) {
+	file := File_pkg_peers_localpb_local_proto
+
+	type field struct {
+		name     protoreflect.Name
+		number   protoreflect.FieldNumber
+		kind     protoreflect.Kind
+		typeName protoreflect.FullName // message or enum type; empty for scalars
+		list     bool                  // repeated
+	}
+	messages := []struct {
+		message protoreflect.FullName
+		fields  []field
+	}{
+		{
+			"internal.broker.localpb.ExportCardRequest",
+			nil,
+		},
+		{
+			"internal.broker.localpb.ExportCardResponse",
+			[]field{
+				{"card", 1, protoreflect.StringKind, "", false},
+				{"fingerprint", 2, protoreflect.StringKind, "", false},
+				{"alias", 3, protoreflect.StringKind, "", false},
+				{"addresses", 4, protoreflect.MessageKind, "internal.broker.localpb.AdvertisedAddress", true},
+			},
+		},
+		{
+			"internal.broker.localpb.AddPeerRequest",
+			[]field{
+				{"card", 1, protoreflect.StringKind, "", false},
+				{"role", 2, protoreflect.EnumKind, "internal.broker.localpb.PeerRole", false},
+				{"agent_id", 3, protoreflect.StringKind, "", false},
+			},
+		},
+		{
+			"internal.broker.localpb.AddPeerResponse",
+			[]field{
+				{"fingerprint", 1, protoreflect.StringKind, "", false},
+				{"alias", 2, protoreflect.StringKind, "", false},
+				{"role", 3, protoreflect.EnumKind, "internal.broker.localpb.PeerRole", false},
+				{"replaced", 4, protoreflect.BoolKind, "", false},
+				{"usable", 5, protoreflect.BoolKind, "", false},
+				{"relays_without_entry", 6, protoreflect.StringKind, "", true},
+			},
+		},
+	}
+	for _, tc := range messages {
+		t.Run(string(tc.message.Name()), func(t *testing.T) {
+			md := file.Messages().ByName(tc.message.Name())
+			if md == nil {
+				t.Fatalf("message %s not found", tc.message)
+			}
+			fields := md.Fields()
+			if got, want := fields.Len(), len(tc.fields); got != want {
+				t.Fatalf("field count = %d, want %d", got, want)
+			}
+			for _, want := range tc.fields {
+				fd := fields.ByName(want.name)
+				if fd == nil {
+					t.Errorf("field %s not found", want.name)
+					continue
+				}
+				if got := fd.Number(); got != want.number {
+					t.Errorf("%s number = %d, want %d", want.name, got, want.number)
+				}
+				if got := fd.Kind(); got != want.kind {
+					t.Errorf("%s kind = %s, want %s", want.name, got, want.kind)
+				}
+				if got := fd.IsList(); got != want.list {
+					t.Errorf("%s IsList = %v, want %v", want.name, got, want.list)
+				}
+				switch want.kind {
+				case protoreflect.MessageKind:
+					if got := fd.Message().FullName(); got != want.typeName {
+						t.Errorf("%s message type = %s, want %s", want.name, got, want.typeName)
+					}
+				case protoreflect.EnumKind:
+					if got := fd.Enum().FullName(); got != want.typeName {
+						t.Errorf("%s enum type = %s, want %s", want.name, got, want.typeName)
+					}
+				}
+				if oneof := fd.ContainingOneof(); oneof != nil {
+					t.Errorf("%s belongs to oneof %s, want none", want.name, oneof.Name())
+				}
+			}
+		})
+	}
+
+	t.Run("methods", func(t *testing.T) {
+		svc := file.Services().ByName("Local")
+		if svc == nil {
+			t.Fatal("service Local not found")
+		}
+		cases := []struct {
+			method        protoreflect.Name
+			input, output protoreflect.FullName
+		}{
+			{"ExportCard", "internal.broker.localpb.ExportCardRequest", "internal.broker.localpb.ExportCardResponse"},
+			{"AddPeer", "internal.broker.localpb.AddPeerRequest", "internal.broker.localpb.AddPeerResponse"},
+		}
+		for _, c := range cases {
+			md := svc.Methods().ByName(c.method)
+			if md == nil {
+				t.Errorf("method %s not found", c.method)
+				continue
+			}
+			if md.IsStreamingClient() || md.IsStreamingServer() {
+				t.Errorf("%s should not stream", c.method)
 			}
 			if got := md.Input().FullName(); got != c.input {
 				t.Errorf("%s input = %s, want %s", c.method, got, c.input)

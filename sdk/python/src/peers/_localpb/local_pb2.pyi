@@ -124,6 +124,7 @@ class AuditEventKind(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     AUDIT_EVENT_KIND_FILE_SEND_REFUSED: _ClassVar[AuditEventKind]
     AUDIT_EVENT_KIND_FILE_WRITE_REFUSED: _ClassVar[AuditEventKind]
     AUDIT_EVENT_KIND_FILE_TRANSFER_REFUSED: _ClassVar[AuditEventKind]
+    AUDIT_EVENT_KIND_PEER_ADDED: _ClassVar[AuditEventKind]
 
 class ErrorCode(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
@@ -244,6 +245,7 @@ AUDIT_EVENT_KIND_FILE_CONTENT_MISMATCH: AuditEventKind
 AUDIT_EVENT_KIND_FILE_SEND_REFUSED: AuditEventKind
 AUDIT_EVENT_KIND_FILE_WRITE_REFUSED: AuditEventKind
 AUDIT_EVENT_KIND_FILE_TRANSFER_REFUSED: AuditEventKind
+AUDIT_EVENT_KIND_PEER_ADDED: AuditEventKind
 ERROR_CODE_UNSPECIFIED: ErrorCode
 ERROR_CODE_INVALID_ARGUMENT: ErrorCode
 ERROR_CODE_TOO_LARGE: ErrorCode
@@ -778,6 +780,48 @@ class CreatePairingKeyResponse(_message.Message):
     shown_addresses: _containers.RepeatedScalarFieldContainer[str]
     lifetime: _duration_pb2.Duration
     def __init__(self, key: _Optional[str] = ..., expires_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., shown_addresses: _Optional[_Iterable[str]] = ..., lifetime: _Optional[_Union[datetime.timedelta, _duration_pb2.Duration, _Mapping]] = ...) -> None: ...
+
+class ExportCardRequest(_message.Message):
+    __slots__ = ()
+    def __init__(self) -> None: ...
+
+class ExportCardResponse(_message.Message):
+    __slots__ = ("card", "fingerprint", "alias", "addresses")
+    CARD_FIELD_NUMBER: _ClassVar[int]
+    FINGERPRINT_FIELD_NUMBER: _ClassVar[int]
+    ALIAS_FIELD_NUMBER: _ClassVar[int]
+    ADDRESSES_FIELD_NUMBER: _ClassVar[int]
+    card: str
+    fingerprint: str
+    alias: str
+    addresses: _containers.RepeatedCompositeFieldContainer[AdvertisedAddress]
+    def __init__(self, card: _Optional[str] = ..., fingerprint: _Optional[str] = ..., alias: _Optional[str] = ..., addresses: _Optional[_Iterable[_Union[AdvertisedAddress, _Mapping]]] = ...) -> None: ...
+
+class AddPeerRequest(_message.Message):
+    __slots__ = ("card", "role", "agent_id")
+    CARD_FIELD_NUMBER: _ClassVar[int]
+    ROLE_FIELD_NUMBER: _ClassVar[int]
+    AGENT_ID_FIELD_NUMBER: _ClassVar[int]
+    card: str
+    role: PeerRole
+    agent_id: str
+    def __init__(self, card: _Optional[str] = ..., role: _Optional[_Union[PeerRole, str]] = ..., agent_id: _Optional[str] = ...) -> None: ...
+
+class AddPeerResponse(_message.Message):
+    __slots__ = ("fingerprint", "alias", "role", "replaced", "usable", "relays_without_entry")
+    FINGERPRINT_FIELD_NUMBER: _ClassVar[int]
+    ALIAS_FIELD_NUMBER: _ClassVar[int]
+    ROLE_FIELD_NUMBER: _ClassVar[int]
+    REPLACED_FIELD_NUMBER: _ClassVar[int]
+    USABLE_FIELD_NUMBER: _ClassVar[int]
+    RELAYS_WITHOUT_ENTRY_FIELD_NUMBER: _ClassVar[int]
+    fingerprint: str
+    alias: str
+    role: PeerRole
+    replaced: bool
+    usable: bool
+    relays_without_entry: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, fingerprint: _Optional[str] = ..., alias: _Optional[str] = ..., role: _Optional[_Union[PeerRole, str]] = ..., replaced: _Optional[bool] = ..., usable: _Optional[bool] = ..., relays_without_entry: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class GetConfigRequest(_message.Message):
     __slots__ = ("key",)

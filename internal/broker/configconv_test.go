@@ -226,6 +226,7 @@ func TestAuditEventKindMappingIsComplete(t *testing.T) {
 		config.EventFileSendRefused,
 		config.EventFileWriteRefused,
 		config.EventFileTransferRefused,
+		config.EventPeerAdded,
 	}
 	seen := make(map[localpb.AuditEventKind]config.EventKind, len(kinds))
 	for _, kind := range kinds {
@@ -308,6 +309,17 @@ func TestFileAuditEventNumbersMatchTheProtocol(t *testing.T) {
 		if got := int32(tc.wire); got != tc.number {
 			t.Errorf("%s has protocol number %d, want %d", tc.wire, got, tc.number)
 		}
+	}
+}
+
+// TestPeerAddedAuditEventNumberMatchesTheProtocol checks that peer_added maps
+// to its assigned local-protocol number.
+func TestPeerAddedAuditEventNumberMatchesTheProtocol(t *testing.T) {
+	if got, want := toAuditEventKind(config.EventPeerAdded), localpb.AuditEventKind_AUDIT_EVENT_KIND_PEER_ADDED; got != want {
+		t.Fatalf("toAuditEventKind(peer_added) = %s, want %s", got, want)
+	}
+	if got, want := int32(localpb.AuditEventKind_AUDIT_EVENT_KIND_PEER_ADDED), int32(22); got != want {
+		t.Fatalf("AUDIT_EVENT_KIND_PEER_ADDED = %d, want %d", got, want)
 	}
 }
 

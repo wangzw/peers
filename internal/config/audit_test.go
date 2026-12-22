@@ -4641,3 +4641,49 @@ func TestConfigAuditFileWindowReadsOpenAndFlushes(t *testing.T) {
 			len(records), auditCounts(records))
 	}
 }
+
+// TestPeerAddedEventRoundTrips checks that peer_added is written and read back
+// with its peer and detail and that it is not merged.
+func TestPeerAddedEventRoundTrips(t *testing.T) {
+	log, path, _ := newAuditTestLog(t, 0o700)
+	peer := &PeerRef{Fingerprint: testFingerprint(0x51), Alias: "peer"}
+	when := auditTestClock(t)
+	first := Event{Time: when, Event: EventPeerAdded, Peer: peer, Detail: "dialer"}
+	if _, ok := auditMergeKey(first); ok {
+		t.Fatal("auditMergeKey reports peer_added as mergeable")
+	}
+	if err := log.append(first); err != nil {
+		t.Fatalf("append peer_added: %v", err)
+	}
+	second := first
+	second.Time = when.Add(time.Second)
+	if err := log.append(second); err != nil {
+		t.Fatalf("append second peer_added: %v", err)
+	}
+
+	events, err := log.read(time.Time{}, 0)
+	if err != nil {
+		t.Fatalf("read audit log: %v", err)
+	}
+	if len(events) != 2 {
+		t.Fatalf("read %d events, want 2 unmerged peer_added records", len(events))
+	}
+	for i, got := range events {
+		if got.Event != EventPeerAdded {
+			t.Errorf("event %d = %q, want %q", i, got.Event, EventPeerAdded)
+		}
+		if got.Peer == nil || *got.Peer != *peer {
+			t.Errorf("event %d peer = %+v, want %+v", i, got.Peer, peer)
+		}
+		if got.Detail != "dialer" {
+			t.Errorf("event %d detail = %q, want dialer", i, got.Detail)
+		}
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read file: %v", err)
+	}
+	if got := strings.Count(string(data), `"event":"peer_added"`); got != 2 {
+		t.Errorf("raw file holds %d peer_added records, want 2: %s", got, data)
+	}
+}

@@ -1870,3 +1870,18 @@ func TestFileTransferCallsAnswer(t *testing.T) {
 		t.Errorf("Transfer detail code = %v, want refused", detail.Code)
 	}
 }
+
+// TestCardCallsAnswerUnimplemented checks that an allowed caller reaches the
+// unimplemented card-call stubs and gets Unimplemented.
+func TestCardCallsAnswerUnimplemented(t *testing.T) {
+	tb := newTestBroker(t)
+	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
+	defer cancel()
+
+	if _, err := tb.client.ExportCard(ctx, &localpb.ExportCardRequest{}); status.Code(err) != codes.Unimplemented {
+		t.Errorf("ExportCard code = %v, want Unimplemented (err %v)", status.Code(err), err)
+	}
+	if _, err := tb.client.AddPeer(ctx, &localpb.AddPeerRequest{}); status.Code(err) != codes.Unimplemented {
+		t.Errorf("AddPeer code = %v, want Unimplemented (err %v)", status.Code(err), err)
+	}
+}

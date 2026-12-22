@@ -88,6 +88,8 @@ func toAuditEventKind(k config.EventKind) localpb.AuditEventKind {
 		return localpb.AuditEventKind_AUDIT_EVENT_KIND_FILE_WRITE_REFUSED
 	case config.EventFileTransferRefused:
 		return localpb.AuditEventKind_AUDIT_EVENT_KIND_FILE_TRANSFER_REFUSED
+	case config.EventPeerAdded:
+		return localpb.AuditEventKind_AUDIT_EVENT_KIND_PEER_ADDED
 	default:
 		return localpb.AuditEventKind_AUDIT_EVENT_KIND_UNSPECIFIED
 	}

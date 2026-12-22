@@ -31,6 +31,8 @@ const (
 	Local_Connect_FullMethodName            = "/internal.broker.localpb.Local/Connect"
 	Local_Disconnect_FullMethodName         = "/internal.broker.localpb.Local/Disconnect"
 	Local_CreatePairingKey_FullMethodName   = "/internal.broker.localpb.Local/CreatePairingKey"
+	Local_ExportCard_FullMethodName         = "/internal.broker.localpb.Local/ExportCard"
+	Local_AddPeer_FullMethodName            = "/internal.broker.localpb.Local/AddPeer"
 	Local_GetConfig_FullMethodName          = "/internal.broker.localpb.Local/GetConfig"
 	Local_SetConfig_FullMethodName          = "/internal.broker.localpb.Local/SetConfig"
 	Local_Status_FullMethodName             = "/internal.broker.localpb.Local/Status"
@@ -59,6 +61,8 @@ type LocalClient interface {
 	Connect(ctx context.Context, in *ConnectRequest, opts ...grpc.CallOption) (*ConnectResponse, error)
 	Disconnect(ctx context.Context, in *DisconnectRequest, opts ...grpc.CallOption) (*DisconnectResponse, error)
 	CreatePairingKey(ctx context.Context, in *CreatePairingKeyRequest, opts ...grpc.CallOption) (*CreatePairingKeyResponse, error)
+	ExportCard(ctx context.Context, in *ExportCardRequest, opts ...grpc.CallOption) (*ExportCardResponse, error)
+	AddPeer(ctx context.Context, in *AddPeerRequest, opts ...grpc.CallOption) (*AddPeerResponse, error)
 	GetConfig(ctx context.Context, in *GetConfigRequest, opts ...grpc.CallOption) (*GetConfigResponse, error)
 	SetConfig(ctx context.Context, in *SetConfigRequest, opts ...grpc.CallOption) (*SetConfigResponse, error)
 	Status(ctx context.Context, in *StatusRequest, opts ...grpc.CallOption) (*StatusResponse, error)
@@ -211,6 +215,26 @@ func (c *localClient) CreatePairingKey(ctx context.Context, in *CreatePairingKey
 	return out, nil
 }
 
+func (c *localClient) ExportCard(ctx context.Context, in *ExportCardRequest, opts ...grpc.CallOption) (*ExportCardResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ExportCardResponse)
+	err := c.cc.Invoke(ctx, Local_ExportCard_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *localClient) AddPeer(ctx context.Context, in *AddPeerRequest, opts ...grpc.CallOption) (*AddPeerResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AddPeerResponse)
+	err := c.cc.Invoke(ctx, Local_AddPeer_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *localClient) GetConfig(ctx context.Context, in *GetConfigRequest, opts ...grpc.CallOption) (*GetConfigResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(GetConfigResponse)
@@ -330,6 +354,8 @@ type LocalServer interface {
 	Connect(context.Context, *ConnectRequest) (*ConnectResponse, error)
 	Disconnect(context.Context, *DisconnectRequest) (*DisconnectResponse, error)
 	CreatePairingKey(context.Context, *CreatePairingKeyRequest) (*CreatePairingKeyResponse, error)
+	ExportCard(context.Context, *ExportCardRequest) (*ExportCardResponse, error)
+	AddPeer(context.Context, *AddPeerRequest) (*AddPeerResponse, error)
 	GetConfig(context.Context, *GetConfigRequest) (*GetConfigResponse, error)
 	SetConfig(context.Context, *SetConfigRequest) (*SetConfigResponse, error)
 	Status(context.Context, *StatusRequest) (*StatusResponse, error)
@@ -391,6 +417,12 @@ func (UnimplementedLocalServer) Disconnect(context.Context, *DisconnectRequest) 
 }
 func (UnimplementedLocalServer) CreatePairingKey(context.Context, *CreatePairingKeyRequest) (*CreatePairingKeyResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method CreatePairingKey not implemented")
+}
+func (UnimplementedLocalServer) ExportCard(context.Context, *ExportCardRequest) (*ExportCardResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ExportCard not implemented")
+}
+func (UnimplementedLocalServer) AddPeer(context.Context, *AddPeerRequest) (*AddPeerResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method AddPeer not implemented")
 }
 func (UnimplementedLocalServer) GetConfig(context.Context, *GetConfigRequest) (*GetConfigResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetConfig not implemented")
@@ -634,6 +666,42 @@ func _Local_CreatePairingKey_Handler(srv interface{}, ctx context.Context, dec f
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Local_ExportCard_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ExportCardRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(LocalServer).ExportCard(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Local_ExportCard_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(LocalServer).ExportCard(ctx, req.(*ExportCardRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Local_AddPeer_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(AddPeerRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(LocalServer).AddPeer(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Local_AddPeer_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(LocalServer).AddPeer(ctx, req.(*AddPeerRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _Local_GetConfig_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(GetConfigRequest)
 	if err := dec(in); err != nil {
@@ -824,6 +892,14 @@ var Local_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "CreatePairingKey",
 			Handler:    _Local_CreatePairingKey_Handler,
+		},
+		{
+			MethodName: "ExportCard",
+			Handler:    _Local_ExportCard_Handler,
+		},
+		{
+			MethodName: "AddPeer",
+			Handler:    _Local_AddPeer_Handler,
 		},
 		{
 			MethodName: "GetConfig",

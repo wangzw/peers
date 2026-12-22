@@ -65,6 +65,14 @@ class LocalBase(abc.ABC):
         pass
 
     @abc.abstractmethod
+    async def ExportCard(self, stream: 'grpclib.server.Stream[local_pb2.ExportCardRequest, local_pb2.ExportCardResponse]') -> None:
+        pass
+
+    @abc.abstractmethod
+    async def AddPeer(self, stream: 'grpclib.server.Stream[local_pb2.AddPeerRequest, local_pb2.AddPeerResponse]') -> None:
+        pass
+
+    @abc.abstractmethod
     async def GetConfig(self, stream: 'grpclib.server.Stream[local_pb2.GetConfigRequest, local_pb2.GetConfigResponse]') -> None:
         pass
 
@@ -173,6 +181,18 @@ class LocalBase(abc.ABC):
                 grpclib.const.Cardinality.UNARY_UNARY,
                 local_pb2.CreatePairingKeyRequest,
                 local_pb2.CreatePairingKeyResponse,
+            ),
+            '/internal.broker.localpb.Local/ExportCard': grpclib.const.Handler(
+                self.ExportCard,
+                grpclib.const.Cardinality.UNARY_UNARY,
+                local_pb2.ExportCardRequest,
+                local_pb2.ExportCardResponse,
+            ),
+            '/internal.broker.localpb.Local/AddPeer': grpclib.const.Handler(
+                self.AddPeer,
+                grpclib.const.Cardinality.UNARY_UNARY,
+                local_pb2.AddPeerRequest,
+                local_pb2.AddPeerResponse,
             ),
             '/internal.broker.localpb.Local/GetConfig': grpclib.const.Handler(
                 self.GetConfig,
@@ -305,6 +325,18 @@ class LocalStub:
             '/internal.broker.localpb.Local/CreatePairingKey',
             local_pb2.CreatePairingKeyRequest,
             local_pb2.CreatePairingKeyResponse,
+        )
+        self.ExportCard = grpclib.client.UnaryUnaryMethod(
+            channel,
+            '/internal.broker.localpb.Local/ExportCard',
+            local_pb2.ExportCardRequest,
+            local_pb2.ExportCardResponse,
+        )
+        self.AddPeer = grpclib.client.UnaryUnaryMethod(
+            channel,
+            '/internal.broker.localpb.Local/AddPeer',
+            local_pb2.AddPeerRequest,
+            local_pb2.AddPeerResponse,
         )
         self.GetConfig = grpclib.client.UnaryUnaryMethod(
             channel,

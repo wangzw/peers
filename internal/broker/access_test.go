@@ -135,10 +135,12 @@ func TestAccessRulesMatchDesign(t *testing.T) {
 		localpb.Local_ListBrokers_FullMethodName:        {need: AccessNone},
 		localpb.Local_GetConfig_FullMethodName:          {need: AccessRead},
 		localpb.Local_Audit_FullMethodName:              {need: AccessRead},
+		localpb.Local_ExportCard_FullMethodName:         {need: AccessRead},
 		localpb.Local_Status_FullMethodName:             {need: AccessRead, filterOnDeny: true},
 		localpb.Local_UpdateStatus_FullMethodName:       {need: AccessNone},
 		localpb.Local_SetConfig_FullMethodName:          {need: AccessWrite},
 		localpb.Local_CreatePairingKey_FullMethodName:   {need: AccessWrite},
+		localpb.Local_AddPeer_FullMethodName:            {need: AccessWrite},
 		localpb.Local_Connect_FullMethodName:            {need: AccessWrite},
 		localpb.Local_Disconnect_FullMethodName:         {need: AccessWrite},
 		localpb.Local_Transfer_FullMethodName:           {need: AccessNone},
@@ -225,6 +227,7 @@ func TestWriteDeniedDoesNotReachHandler(t *testing.T) {
 		localpb.Local_CreatePairingKey_FullMethodName,
 		localpb.Local_Connect_FullMethodName,
 		localpb.Local_Disconnect_FullMethodName,
+		localpb.Local_AddPeer_FullMethodName,
 	}
 	ctx := accessCallerContext(1000, "alice")
 	checker := &fakeAccessChecker{granted: false}
@@ -315,6 +318,21 @@ func TestReadDenied(t *testing.T) {
 	}
 	if handled != 0 {
 		t.Errorf("Audit: handler called %d times, want 0", handled)
+	}
+
+	handled = 0
+	err = runAccessUnary(accessUnaryInterceptor(checker, accessPath), ctx, localpb.Local_ExportCard_FullMethodName, unaryHandler)
+	if err == nil {
+		t.Fatal("ExportCard was allowed without read permission")
+	}
+	if code := accessErrorCode(t, err); code != localpb.ErrorCode_ERROR_CODE_PERMISSION_DENIED {
+		t.Errorf("ExportCard: code = %v, want PERMISSION_DENIED", code)
+	}
+	if !strings.Contains(err.Error(), "cannot read") {
+		t.Errorf("ExportCard: message %q does not name read permission", err)
+	}
+	if handled != 0 {
+		t.Errorf("ExportCard: handler called %d times, want 0", handled)
 	}
 }
 
