@@ -212,11 +212,11 @@ func TestRepeatedAliases(t *testing.T) {
 
 	t.Run("REQ-broker-pairing-058 and 059 the 0.6.3 round trip", func(t *testing.T) {
 		image := harness.ReleaseImage(t, "v0.6.3")
-		c := harness.Up(t, harness.TopoFlat(3).
+		c := harness.Up(t, harness.TopoFlat(4).
 			WithHostImage("hostA", image).
 			WithHostImage("hostB", image).
 			WithHostImage("hostC", image))
-		aNode, bNode, cNode := c.Node("hostA"), c.Node("hostB"), c.Node("hostC")
+		aNode, bNode, cNode, dNode := c.Node("hostA"), c.Node("hostB"), c.Node("hostC"), c.Node("hostD")
 		raStartBroker(t, aNode, harness.BrokerSpec{Args: []string{"--user"}, ConfigYAML: alConfig()})
 		// A v0.6.3 Broker has no injection point and the internal network has no
 		// default route, so each one that creates a key is told what to advertise.
@@ -224,6 +224,7 @@ func TestRepeatedAliases(t *testing.T) {
 			ConfigYAML: harness.ConfigYAML(alConfig("broker:\n  alias: hostB\n"), c.SelfAdvertise("hostB", "net"))})
 		raStartBroker(t, cNode, harness.BrokerSpec{Args: []string{"--user"},
 			ConfigYAML: harness.ConfigYAML(alConfig("broker:\n  alias: hostB\n"), c.SelfAdvertise("hostC", "net"))})
+		raStartBroker(t, dNode, harness.BrokerSpec{ConfigYAML: alConfig("broker:\n  alias: hostD\n")})
 		aOp, bOp, cOp := alOperator(t, aNode), alOperator(t, bNode), alOperator(t, cNode)
 
 		// Under 0.6.3 A assigns B its own alias and C a local alias.
@@ -250,25 +251,43 @@ func TestRepeatedAliases(t *testing.T) {
 
 		// The same data directory starts this build: both peers are shown under
 		// the alias each reports, and the links come back without user action.
-		raInstallUnderTest(t, c, "hostA")
-
 		aOp.End(t)
 		aNode.StopBroker(t, syscall.SIGTERM)
+		peersPath := filepath.Join(aNode.AccountHome(), ".peers", "peers.json")
+		peersBefore := aNode.ReadFile(t, peersPath)
+		raInstallUnderTest(t, c, "hostA")
 		raStartBroker(t, aNode, harness.BrokerSpec{Path: underTestPath})
 		raWaitPeerAliases(t, aNode, []string{"hostB", "hostB"}, raRelinkBound)
 
-		// A rename forces this build to write peers.json; the dormant local_alias
-		// read from 0.6.3 stays on C's entry.
-		cFP := alIdentityFingerprint(t, cNode)
-		cOp.Call(t, "set_config", map[string]any{"key": "broker.alias", "value": "hostC"}).MustOK(t)
-		raWaitPeerAliases(t, aNode, []string{"hostB", "hostC"}, raRelinkBound)
-		if rec := raPeerRecordFor(t, aNode, cFP); rec.Alias != "hostC" {
-			t.Fatalf("A's peers.json records C under alias %q after the rename, want hostC", rec.Alias)
+		// With no management operation, the running Broker leaves the earlier
+		// release's peers.json byte for byte unchanged and keeps its observations
+		// in state/peers-observed.json.
+		if peersAfter := aNode.ReadFile(t, peersPath); string(peersAfter) != string(peersBefore) {
+			t.Fatalf("A's peers.json changed while the Broker under test ran with no management operation")
 		}
-		cOp.Call(t, "set_config", map[string]any{"key": "broker.alias", "value": "hostB"}).MustOK(t)
-		raWaitPeerAliases(t, aNode, []string{"hostB", "hostB"}, raRelinkBound)
-		if rec := raPeerRecordFor(t, aNode, cFP); rec.LocalAlias != "hostB-2" {
-			t.Fatalf("C's local_alias after a rename under this build = %q, want hostB-2", rec.LocalAlias)
+		stateData := aNode.ReadFile(t, filepath.Join(aNode.AccountHome(), ".peers", "state", "peers-observed.json"))
+		var observed struct {
+			Format int `json:"format"`
+			Peers  []struct {
+				Fingerprint string `json:"fingerprint"`
+				Alias       string `json:"alias"`
+			} `json:"peers"`
+		}
+		if err := json.Unmarshal(stateData, &observed); err != nil {
+			t.Fatalf("parsing peers-observed.json: %v", err)
+		}
+		if observed.Format != 1 {
+			t.Fatalf("peers-observed.json format = %d, want 1", observed.Format)
+		}
+		aliases := map[string]string{}
+		for _, rec := range observed.Peers {
+			aliases[rec.Fingerprint] = rec.Alias
+		}
+		for _, node := range []*harness.Node{bNode, cNode} {
+			fp := alIdentityFingerprint(t, node)
+			if aliases[fp] != "hostB" {
+				t.Fatalf("observed alias of %s = %q, want hostB", fp, aliases[fp])
+			}
 		}
 
 		aOp = raOperator(t, aNode, underTestPath)
@@ -290,119 +309,49 @@ func TestRepeatedAliases(t *testing.T) {
 			t.Fatalf("C's c1 received %q through its unique address, want %q", body, marker)
 		}
 
-		// Back on 0.6.3 the stored local aliases are still there.
-		a1.End(t)
-		aOp.End(t)
-		aNode.StopBroker(t, syscall.SIGTERM)
-		raStartBroker(t, aNode, harness.BrokerSpec{Args: []string{"--user"}})
-		raWaitPeerAliases(t, aNode, []string{"hostB", "hostB-2"}, raRelinkBound)
-
-		a1 = raAgent(t, aNode, "a1", "")
-		// A 0.6.3 Broker reports the link established before the peer's roster
-		// has been replicated, so the send waits until A lists c1.
-		alWaitAgentSuffix(t, a1, "c1", "@hostB-2", harness.ListAgentsWaitBound)
-		marker = vrMark("to-063-")
-		a1.Call(t, "send_message", map[string]any{"to": "c1@hostB-2", "message": marker}).MustOK(t)
-		if body := vrEnvelopeBody(t, c1.WaitFrame(t, raWaitBound).Content); body != marker {
-			t.Fatalf("C's c1 received %q under 0.6.3, want %q", body, marker)
-		}
-		a1.End(t)
-	})
-
-	t.Run("REQ-broker-pairing-059 a shared reported alias refuses the 0.6.3 table", func(t *testing.T) {
-		image := harness.ReleaseImage(t, "v0.6.3")
-		c := harness.Up(t, harness.TopoFlat(4).
-			WithHostImage("hostA", image).
-			WithHostImage("hostB", image).
-			WithHostImage("hostC", image).
-			WithHostImage("hostD", image))
-		aNode, bNode, cNode, dNode := c.Node("hostA"), c.Node("hostB"), c.Node("hostC"), c.Node("hostD")
-		raStartBroker(t, aNode, harness.BrokerSpec{Args: []string{"--user"}, ConfigYAML: alConfig()})
-		raStartBroker(t, bNode, harness.BrokerSpec{Args: []string{"--user"},
-			ConfigYAML: harness.ConfigYAML(alConfig("broker:\n  alias: hostB\n"), c.SelfAdvertise("hostB", "net"))})
-		raStartBroker(t, cNode, harness.BrokerSpec{Args: []string{"--user"},
-			ConfigYAML: harness.ConfigYAML(alConfig("broker:\n  alias: hostB\n"), c.SelfAdvertise("hostC", "net"))})
-		raStartBroker(t, dNode, harness.BrokerSpec{Args: []string{"--user"},
-			ConfigYAML: harness.ConfigYAML(alConfig("broker:\n  alias: hostB\n"), c.SelfAdvertise("hostD", "net"))})
-		aOp, bOp, cOp, dOp := alOperator(t, aNode), alOperator(t, bNode), alOperator(t, cNode), alOperator(t, dNode)
-
-		// Under 0.6.3 A assigns B its own alias and C a local alias.
-		keyB := alCreateKey(t, bOp)
-		aOp.Call(t, "connect_broker", map[string]any{
-			"address":     alShownAddress(t, c, "hostB", keyB.Addresses),
-			"key":         keyB.Key,
-			"local_alias": "hostB",
-		}).MustOK(t)
-		keyC := alCreateKey(t, cOp)
-		aOp.Call(t, "connect_broker", map[string]any{
-			"address":     alShownAddress(t, c, "hostC", keyC.Addresses),
-			"key":         keyC.Key,
-			"local_alias": "hostB-2",
-		}).MustOK(t)
-		raWaitPeerAliases(t, aNode, []string{"hostB", "hostB-2"}, raRelinkBound)
-
-		// Under the Broker under test A pairs D, which reports hostB and gets no
-		// assigned alias, so B and D resolve to the same alias on disk.
-		raInstallUnderTest(t, c, "hostA")
-		aOp.End(t)
-		aNode.StopBroker(t, syscall.SIGTERM)
-		raStartBroker(t, aNode, harness.BrokerSpec{Path: underTestPath})
-		raWaitPeerAliases(t, aNode, []string{"hostB", "hostB"}, raRelinkBound)
-		aOp = raOperator(t, aNode, underTestPath)
+		// Pair A with the further peer D: the rewritten peers.json holds B and C
+		// without any member an earlier release wrote for their observations.
+		dOp := alOperator(t, dNode)
 		keyD := alCreateKey(t, dOp)
 		alConnect(t, aOp, alShownAddress(t, c, "hostD", keyD.Addresses), keyD.Key).MustOK(t)
-		raWaitPeerAliases(t, aNode, []string{"hostB", "hostB", "hostB"}, raRelinkBound)
+		raWaitPeerAliases(t, aNode, []string{"hostB", "hostB", "hostD"}, raRelinkBound)
 
-		// Back on 0.6.3 the shared alias refuses the table.
-		aOp.End(t)
-		aNode.StopBroker(t, syscall.SIGTERM)
-		start := aNode.StartBroker(t, harness.BrokerSpec{Args: []string{"--user"}})
-		if start.Running {
-			t.Fatal("v0.6.3 started on a table where two peers resolve to hostB")
+		var file struct {
+			Peers []map[string]json.RawMessage `json:"peers"`
 		}
-		if !strings.Contains(start.StderrLast, "duplicate effective alias") {
-			t.Fatalf("v0.6.3 refused the table with %q, want a duplicate effective alias error", strings.TrimSpace(start.StderrLast))
+		if err := json.Unmarshal(aNode.ReadFile(t, peersPath), &file); err != nil {
+			t.Fatalf("parsing rewritten peers.json: %v", err)
 		}
-	})
-
-	t.Run("REQ-broker-pairing-059 a retired alias refuses the 0.6.3 table", func(t *testing.T) {
-		image := harness.ReleaseImage(t, "v0.6.3")
-		c := harness.Up(t, harness.TopoFlat(2).
-			WithHostImage("hostA", image).
-			WithHostImage("hostB", image))
-		aNode, eNode := c.Node("hostA"), c.Node("hostB")
-		raStartBroker(t, aNode, harness.BrokerSpec{Args: []string{"--user"}, ConfigYAML: alConfig()})
-		raStartBroker(t, eNode, harness.BrokerSpec{Args: []string{"--user"},
-			ConfigYAML: harness.ConfigYAML(alConfig("broker:\n  alias: hostX\n"), c.SelfAdvertise("hostB", "net"))})
-		aOp, eOp := alOperator(t, aNode), alOperator(t, eNode)
-
-		keyE := alCreateKey(t, eOp)
-		alConnect(t, aOp, alShownAddress(t, c, "hostB", keyE.Addresses), keyE.Key).MustOK(t)
-		raWaitPeerAliases(t, aNode, []string{"hostX"}, raRelinkBound)
-
-		// Under 0.6.3 E renames to hostY, so A records hostX as an alias E used
-		// before and retired.
-		eOp.Call(t, "set_config", map[string]any{"key": "broker.alias", "value": "hostY"}).MustOK(t)
-		raWaitPeerAliases(t, aNode, []string{"hostY"}, raRelinkBound)
-
-		// Under this build E renames back to hostX; the retired alias 0.6.3 wrote
-		// stays on the entry.
-		raInstallUnderTest(t, c, "hostA")
-		aOp.End(t)
-		aNode.StopBroker(t, syscall.SIGTERM)
-		raStartBroker(t, aNode, harness.BrokerSpec{Path: underTestPath})
-		raWaitPeerAliases(t, aNode, []string{"hostY"}, raRelinkBound)
-		eOp.Call(t, "set_config", map[string]any{"key": "broker.alias", "value": "hostX"}).MustOK(t)
-		raWaitPeerAliases(t, aNode, []string{"hostX"}, raRelinkBound)
-
-		// Back on 0.6.3 the retired alias refuses the table.
-		aNode.StopBroker(t, syscall.SIGTERM)
-		start := aNode.StartBroker(t, harness.BrokerSpec{Args: []string{"--user"}})
-		if start.Running {
-			t.Fatal("v0.6.3 started on a table whose current alias is a retired alias")
+		records := map[string]map[string]json.RawMessage{}
+		for _, rec := range file.Peers {
+			var fp string
+			if err := json.Unmarshal(rec["fingerprint"], &fp); err != nil {
+				t.Fatalf("decoding record fingerprint: %v", err)
+			}
+			records[fp] = rec
 		}
-		if !strings.Contains(start.StderrLast, "retires alias") {
-			t.Fatalf("v0.6.3 refused the table with %q, want a retires-alias error", strings.TrimSpace(start.StderrLast))
+		for _, node := range []*harness.Node{bNode, cNode} {
+			fp := alIdentityFingerprint(t, node)
+			rec, ok := records[fp]
+			if !ok {
+				t.Fatalf("rewritten peers.json has no record for %s", fp)
+			}
+			for _, key := range []string{"local_alias", "retired_aliases", "alias", "last_connected"} {
+				if _, present := rec[key]; present {
+					t.Errorf("rewritten record for %s still holds %q", fp, key)
+				}
+			}
+			if addrsRaw, ok := rec["addresses"]; ok {
+				var addrs map[string]json.RawMessage
+				if err := json.Unmarshal(addrsRaw, &addrs); err != nil {
+					t.Fatalf("decoding addresses for %s: %v", fp, err)
+				}
+				for _, key := range []string{"acceptor", "card"} {
+					if _, present := addrs[key]; present {
+						t.Errorf("rewritten addresses for %s still holds %q", fp, key)
+					}
+				}
+			}
 		}
 	})
 
@@ -470,33 +419,6 @@ func raInstallUnderTest(t *testing.T, c *harness.Cluster, node string) {
 	if res := c.Node(node).Exec(t, []string{"install", "-m", "0755", "/ctl/peers-under-test", underTestPath}, nil); res.ExitCode != 0 {
 		t.Fatalf("installing the binary on the node exited %d\nstderr:\n%s", res.ExitCode, res.Stderr)
 	}
-}
-
-// raPeerRecord is the part of a peers.json entry this file reads back.
-type raPeerRecord struct {
-	Fingerprint    string   `json:"fingerprint"`
-	Alias          string   `json:"alias"`
-	LocalAlias     string   `json:"local_alias"`
-	RetiredAliases []string `json:"retired_aliases"`
-}
-
-// raPeerRecordFor returns the peer record with fp from node's peers.json.
-func raPeerRecordFor(t *testing.T, node *harness.Node, fp string) raPeerRecord {
-	t.Helper()
-	path := filepath.Join(node.AccountHome(), ".peers", "peers.json")
-	var file struct {
-		Peers []raPeerRecord `json:"peers"`
-	}
-	if err := json.Unmarshal(node.ReadFile(t, path), &file); err != nil {
-		t.Fatalf("parsing %s: %v", path, err)
-	}
-	for _, rec := range file.Peers {
-		if rec.Fingerprint == fp {
-			return rec
-		}
-	}
-	t.Fatalf("%s has no record for %s", path, fp)
-	return raPeerRecord{}
 }
 
 func raDecodeConnect(t *testing.T, r harness.Result) mcpserver.ConnectBrokerOut {

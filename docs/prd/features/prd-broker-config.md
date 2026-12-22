@@ -1392,8 +1392,8 @@ A Broker MUST NOT start with a relay entry that gives both a relay API key and a
 A Broker started on a data directory whose `peers.json` an earlier release wrote MUST keep every peer with its role, reading for a peer on which it is the dialer only the address it paired at, MUST establish without a pairing key its links with the peers for which it is the dialer and that address still reaches the peer, and MUST accept without a pairing key the links the peers for which it is the acceptor open to it.
 
 - **Acceptance**: Under the release tagged `v0.16.1`, A is the dialer of B and the acceptor of C, and C keeps running. Stop A and, within one minute, start the Broker under test on A's data directory: A lists B and C with their roles, both links are established with no user action and no pairing key, and A's `peers.json` is unchanged until a management operation. Under `v0.16.1`, A is also the dialer of D, paired at D's address A1, and holds D's later address A2 that D told after pairing; D moves from A1 to A2 and A is upgraded: A lists D with its role and makes its attempts to A1 only, and after A pairs again with a pairing key D generates, the link is established.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/peers_file_upgrade_test.go` `TestREQBrokerConfig173_EarlierPeersFile`
 
 ### REQ-broker-config-174
 

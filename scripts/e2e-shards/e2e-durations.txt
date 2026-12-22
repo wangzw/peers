@@ -199,6 +199,7 @@ github.com/wangzw/peers/test/e2e TestREQBrokerConfig069_RejectedConnectionsMerge
 github.com/wangzw/peers/test/e2e TestREQBrokerConfig138_AuditRotation 5.55
 github.com/wangzw/peers/test/e2e TestREQBrokerConfig148_ProgramNames 0.17
 github.com/wangzw/peers/test/e2e TestREQBrokerConfig149_VersionOutput 0.10
+github.com/wangzw/peers/test/e2e TestREQBrokerConfig173_EarlierPeersFile 92.47
 github.com/wangzw/peers/test/e2e TestREQBrokerDiscovery021_RelayAddressUsableWithKey 0.31
 github.com/wangzw/peers/test/e2e TestREQBrokerDiscovery027_OverLimitCardInvalid 2.90
 github.com/wangzw/peers/test/e2e TestREQBrokerDiscovery029_InvalidCardsMergeByPublisher 0.88

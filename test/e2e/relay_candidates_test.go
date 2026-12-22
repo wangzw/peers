@@ -5,6 +5,7 @@ package e2e
 import (
 	"fmt"
 	"net"
+	"syscall"
 	"testing"
 	"time"
 
@@ -22,6 +23,11 @@ func TestRelayCandidates(t *testing.T) {
 	t.Run("REQ-broker-pairing-045 twelve items", func(t *testing.T) {
 		t.Parallel()
 		rpcCandidatesTwelveItems(t)
+	})
+
+	t.Run("REQ-broker-pairing-045 recorded list after empty state directory", func(t *testing.T) {
+		t.Parallel()
+		rpcRecordedAfterEmptyState(t)
 	})
 
 	t.Run("REQ-relay-056 no key no dial", func(t *testing.T) {
@@ -194,6 +200,88 @@ func rpcNoKeyNoDial(t *testing.T) {
 		}
 		return true, ""
 	})
+}
+
+// rpcRecordedAfterEmptyState checks that a dialer whose state directory starts
+// empty re-establishes its link through a relay item of its recorded list when
+// every recorded direct item is blocked.
+func rpcRecordedAfterEmptyState(t *testing.T) {
+	t.Helper()
+	c := harness.Up(t, harness.TopoRelay(2, 2))
+	ca := c.CA(t)
+	relay1 := c.StartRelayNode(t, "relay1", harness.RelayNodeSpec{})
+	relay2 := c.StartRelayNode(t, "relay2", harness.RelayNodeSpec{})
+	for _, name := range []string{"hostA", "hostB"} {
+		c.TrustCA(t, name, ca.CertPEM())
+	}
+	relay1.AddUser(t, "alice")
+	k1, _ := relay1.IssueKey(t, "alice")
+	relay2.AddUser(t, "carol")
+	k2, _ := relay2.IssueKey(t, "carol")
+	rsWaitKeys(t, relay1, 1)
+	rsWaitKeys(t, relay2, 1)
+
+	hostA, hostB := c.Node("hostA"), c.Node("hostB")
+	realAddr := net.JoinHostPort(c.Addr("hostA", "net"), "17443")
+	configA := harness.ConfigYAML(harness.FastTimers,
+		"link:\n  dial_timeout: 1s\n",
+		fmt.Sprintf("broker:\n  advertise: a2.example\n  advertise_extra: [%s]\n", realAddr))
+	configB := harness.ConfigYAML(harness.FastTimers, "link:\n  dial_timeout: 1s\n")
+	rstStartBroker(t, hostA, configA, harness.RelayEntriesYAML(
+		harness.RelayEntry{Name: "r1", Address: relay1.Address(), APIKey: k1, Register: true},
+		harness.RelayEntry{Name: "r2", Address: relay2.Address(), APIKey: k2, Register: true},
+	))
+	entriesB := harness.RelayEntriesYAML(
+		harness.RelayEntry{Name: "r1", Address: relay1.Address(), APIKey: k1, Register: false},
+		harness.RelayEntry{Name: "r2", Address: relay2.Address(), APIKey: k2, Register: false},
+	)
+	rstStartBroker(t, hostB, configB, entriesB)
+	rsWaitRegistered(t, relay1, 1)
+	rsWaitRegistered(t, relay2, 1)
+
+	opA := rstOperator(t, hostA)
+	defer opA.End(t)
+	opB := rstOperator(t, hostB)
+
+	key := rstCreateKey(t, opA)
+	r := opB.Call(t, "connect_broker", map[string]any{"address": realAddr, "key": key.Key})
+	r.MustOK(t)
+	rweWaitConnected(t, hostB, "hostA.peer")
+	rweWaitConnected(t, hostA, "hostB.peer")
+	rpcWaitAdvertised(t, opB, "hostA.peer", 2, 2)
+
+	out, err := rsListBrokers(t, opB, time.Now().Add(harness.EventTimeout))
+	if err != nil {
+		t.Fatalf("list_brokers on B: %v", err)
+	}
+	var directAddrs []string
+	for _, broker := range out.Brokers {
+		if broker.Alias != "hostA.peer" {
+			continue
+		}
+		for _, address := range broker.Addresses {
+			if address.Kind == "direct" {
+				directAddrs = append(directAddrs, address.Addr)
+			}
+		}
+	}
+	if len(directAddrs) != 2 {
+		t.Fatalf("A's direct advertised items = %v, want 2", directAddrs)
+	}
+
+	opB.End(t)
+	hostB.StopBroker(t, syscall.SIGTERM)
+	lkRemoveStateDir(t, hostB)
+	for _, addr := range directAddrs {
+		undo := c.Block(t, "hostB", addr)
+		t.Cleanup(undo)
+	}
+
+	rstStartBroker(t, hostB, configB, entriesB)
+	opB2 := rstOperator(t, hostB)
+	defer opB2.End(t)
+	rpkWaitPath(t, harness.EventTimeout, opB2, "hostA.peer", "relayed", relay1.Address())
+	rweWaitConnected(t, hostA, "hostB.peer")
 }
 
 // rpcWaitAdvertised waits until list_brokers shows alias with direct direct
