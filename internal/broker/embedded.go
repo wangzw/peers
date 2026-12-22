@@ -172,7 +172,7 @@ func (e *Embedded) startup(ctx, lifeCtx context.Context, o EmbeddedOptions, seam
 			return fmt.Errorf("cannot determine the system Broker's data directory: %w", dirErr)
 		}
 		var err error
-		lock, err = openPersistDir(o.PersistDir, systemDir, userDir)
+		lock, err = openPersistDirAsLogged(o.PersistDir, systemDir, userDir, persistHolderSession, true, logger)
 		if err != nil {
 			return err
 		}
