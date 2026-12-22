@@ -150,18 +150,6 @@ func TestPeerAssemblerIdentityErrorFailsAssembly(t *testing.T) {
 	}
 }
 
-// TestPeerLinkAdapterForwardsTrack checks that the adapter passes the peer to
-// the link's Track unchanged.
-func TestPeerLinkAdapterForwardsTrack(t *testing.T) {
-	rec := &peerLinkRecorder{}
-	a := peerLinkAdapter{l: rec}
-	peer := fp(6)
-	a.Track(peer)
-	if !slices.Equal(rec.tracked, []pairing.Fingerprint{peer}) {
-		t.Fatalf("link Track got %v, want [%v]", rec.tracked, peer)
-	}
-}
-
 // peerLinkRecorder records what peerLinkAdapter forwards to its link.
 type peerLinkRecorder struct {
 	address  string

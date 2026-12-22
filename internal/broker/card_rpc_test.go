@@ -5,6 +5,9 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
+	"errors"
+	"fmt"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -268,5 +271,496 @@ func TestExportCardClockProvidesIssueTime(t *testing.T) {
 	}
 	if got, want := body.GetExpires().AsTime(), now.Add(7*24*time.Hour); !got.Equal(want) {
 		t.Errorf("expires = %v, want %v", got, want)
+	}
+}
+
+func cardTextFor(t *testing.T, id *cardTestIdentity, alias string, addrs []config.AdvertisedAddr) string {
+	t.Helper()
+	text, err := directory.ExportCard(id, alias, addrs, time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatalf("ExportCard: %v", err)
+	}
+	return text
+}
+
+func callAddPeer(t *testing.T, tb *testBroker, req *localpb.AddPeerRequest) (*localpb.AddPeerResponse, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
+	defer cancel()
+	return tb.client.AddPeer(ctx, req)
+}
+
+func addFromCardCallsOf(p *fakePairing) []addFromCardCall {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]addFromCardCall(nil), p.addFromCardCall...)
+}
+
+func newAddPeerTestBroker(t *testing.T, p *fakePairing, l *fakePeerLinks, reach *fakeReachabilityOps, catalog *fakeCatalog) *testBroker {
+	t.Helper()
+	return newTestBroker(t, func(d *Deps) {
+		d.Pairing = p
+		if l != nil {
+			d.PeerLinks = l
+		}
+		d.Reachability = reach
+		d.Catalog = catalog
+	})
+}
+
+// relayKeyCatalog reports every direct item usable and a relay item usable when
+// entries names its relay's canonical host:port.
+func relayKeyCatalog(entries map[string]bool) *fakeCatalog {
+	return &fakeCatalog{usable: func(a config.AdvertisedAddr) bool {
+		switch a.Kind {
+		case config.AdvertisedKindDirect:
+			return true
+		case config.AdvertisedKindRelay:
+			_, relay, ok := directory.RecognizeRelay(a.Addr)
+			return ok && entries[relay]
+		default:
+			return false
+		}
+	}}
+}
+
+// TestAddPeerRefusals checks that every refused call changes nothing, writes no
+// audit record and calls no link method.
+func TestAddPeerRefusals(t *testing.T) {
+	peerID := newCardTestIdentity(t, 31)
+	goodCard := cardTextFor(t, peerID, "hostB", []config.AdvertisedAddr{
+		{Kind: config.AdvertisedKindDirect, Addr: "198.51.100.4:17443"},
+	})
+
+	cases := []struct {
+		name     string
+		req      *localpb.AddPeerRequest
+		setup    func(*fakePairing)
+		wantCode localpb.ErrorCode
+		wantText string
+		calls    int
+	}{
+		{
+			name:     "unparseable card",
+			req:      &localpb.AddPeerRequest{Card: "not a card", Role: localpb.PeerRole_PEER_ROLE_DIALER},
+			wantCode: localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT,
+			wantText: "prefix",
+			calls:    0,
+		},
+		{
+			name: "own card",
+			req:  &localpb.AddPeerRequest{Card: goodCard, Role: localpb.PeerRole_PEER_ROLE_DIALER},
+			setup: func(p *fakePairing) {
+				p.addFromCardErr = pairing.ErrOwnCard
+			},
+			wantCode: localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT,
+			wantText: "own card",
+			calls:    1,
+		},
+		{
+			name:     "unspecified role",
+			req:      &localpb.AddPeerRequest{Card: goodCard},
+			wantCode: localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT,
+			wantText: "role",
+			calls:    0,
+		},
+		{
+			name: "invalid card input",
+			req:  &localpb.AddPeerRequest{Card: goodCard, Role: localpb.PeerRole_PEER_ROLE_DIALER},
+			setup: func(p *fakePairing) {
+				p.addFromCardErr = errors.New("card fingerprint does not match public key")
+			},
+			wantCode: localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT,
+			wantText: "does not match public key",
+			calls:    1,
+		},
+		{
+			name: "store failure",
+			req:  &localpb.AddPeerRequest{Card: goodCard, Role: localpb.PeerRole_PEER_ROLE_ACCEPTOR},
+			setup: func(p *fakePairing) {
+				p.addFromCardErr = fmt.Errorf("%w: disk full", pairing.ErrStore)
+			},
+			wantCode: localpb.ErrorCode_ERROR_CODE_INTERNAL,
+			wantText: "adding the peer failed",
+			calls:    1,
+		},
+		{
+			name: "pairing not open",
+			req:  &localpb.AddPeerRequest{Card: goodCard, Role: localpb.PeerRole_PEER_ROLE_ACCEPTOR},
+			setup: func(p *fakePairing) {
+				p.addFromCardErr = pairing.ErrNotOpen
+			},
+			wantCode: localpb.ErrorCode_ERROR_CODE_INTERNAL,
+			wantText: "adding the peer failed",
+			calls:    1,
+		},
+		{
+			name:     "bad agent id",
+			req:      &localpb.AddPeerRequest{Card: goodCard, Role: localpb.PeerRole_PEER_ROLE_DIALER, AgentId: "nope"},
+			wantCode: localpb.ErrorCode_ERROR_CODE_NOT_REGISTERED,
+			wantText: "not registered",
+			calls:    0,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &fakePairing{}
+			if tc.setup != nil {
+				tc.setup(p)
+			}
+			links := &fakePeerLinks{}
+			reach := newFakeReachabilityOps()
+			tb := newAddPeerTestBroker(t, p, links, reach, relayKeyCatalog(nil))
+
+			_, err := callAddPeer(t, tb, tc.req)
+			detail := wantErrorDetail(t, err, tc.wantCode)
+			if !strings.Contains(detail.GetMessage(), tc.wantText) {
+				t.Errorf("message = %q, want it to contain %q", detail.GetMessage(), tc.wantText)
+			}
+			if got := len(addFromCardCallsOf(p)); got != tc.calls {
+				t.Errorf("AddFromCard calls = %d, want %d", got, tc.calls)
+			}
+			p.mu.Lock()
+			peers := append([]pairing.Peer(nil), p.peers...)
+			p.mu.Unlock()
+			if len(peers) != 0 {
+				t.Errorf("peer table changed: %v", peers)
+			}
+			if len(links.calls) != 0 {
+				t.Errorf("link calls = %v, want none", links.calls)
+			}
+			if commits := reach.Commits(); len(commits) != 0 {
+				t.Errorf("reachability commits = %v, want none", commits)
+			}
+			if evs := auditsOf(tb.cfg, config.EventPeerAdded); len(evs) != 0 {
+				t.Errorf("peer_added events = %v, want none", evs)
+			}
+		})
+	}
+
+	t.Run("missing pairing", func(t *testing.T) {
+		reach := newFakeReachabilityOps()
+		tb := newTestBroker(t, func(d *Deps) {
+			d.Reachability = reach
+			d.Catalog = relayKeyCatalog(nil)
+		})
+		_, err := callAddPeer(t, tb, &localpb.AddPeerRequest{Card: goodCard, Role: localpb.PeerRole_PEER_ROLE_DIALER})
+		detail := wantErrorDetail(t, err, localpb.ErrorCode_ERROR_CODE_INTERNAL)
+		if !strings.Contains(detail.GetMessage(), "peer management is not available") {
+			t.Errorf("message = %q, want the peer-management wording", detail.GetMessage())
+		}
+		if commits := reach.Commits(); len(commits) != 0 {
+			t.Errorf("reachability commits = %v, want none", commits)
+		}
+		if evs := auditsOf(tb.cfg, config.EventPeerAdded); len(evs) != 0 {
+			t.Errorf("peer_added events = %v, want none", evs)
+		}
+	})
+}
+
+// TestAddPeerSuccessAsDialerAndAcceptor checks that a successful add parses the
+// card, calls AddFromCard with it and the role, tracks the peer, records
+// reachability and writes the peer_added audit record.
+func TestAddPeerSuccessAsDialerAndAcceptor(t *testing.T) {
+	peerID := newCardTestIdentity(t, 32)
+	relayHost := "relay.example:17443"
+	relay := cardTestRelayAddress(t, relayHost, 1)
+	addrs := []config.AdvertisedAddr{
+		{Kind: config.AdvertisedKindDirect, Addr: "198.51.100.4:17443"},
+		{Kind: config.AdvertisedKindRelay, Addr: relay},
+	}
+	cardText := cardTextFor(t, peerID, "hostB", addrs)
+
+	cases := []struct {
+		name     string
+		role     localpb.PeerRole
+		wantRole pairing.Role
+		wantWord string
+		fromCard bool
+	}{
+		{"dialer", localpb.PeerRole_PEER_ROLE_DIALER, pairing.RoleDialer, "dialer", true},
+		{"acceptor", localpb.PeerRole_PEER_ROLE_ACCEPTOR, pairing.RoleAcceptor, "acceptor", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &fakePairing{}
+			links := &fakePeerLinks{}
+			reach := newFakeReachabilityOps()
+			tb := newAddPeerTestBroker(t, p, links, reach, relayKeyCatalog(map[string]bool{relayHost: true}))
+
+			resp, err := callAddPeer(t, tb, &localpb.AddPeerRequest{Card: cardText, Role: tc.role})
+			if err != nil {
+				t.Fatalf("AddPeer: %v", err)
+			}
+			if got, want := resp.GetFingerprint(), peerID.Fingerprint().String(); got != want {
+				t.Errorf("Fingerprint = %q, want %q", got, want)
+			}
+			if got := resp.GetAlias(); got != "hostB" {
+				t.Errorf("Alias = %q, want hostB", got)
+			}
+			if got := resp.GetRole(); got != tc.role {
+				t.Errorf("Role = %v, want %v", got, tc.role)
+			}
+			if resp.GetReplaced() {
+				t.Errorf("Replaced = true, want false")
+			}
+			if !resp.GetUsable() {
+				t.Errorf("Usable = false, want true")
+			}
+			if got := resp.GetRelaysWithoutEntry(); len(got) != 0 {
+				t.Errorf("RelaysWithoutEntry = %v, want empty", got)
+			}
+
+			calls := addFromCardCallsOf(p)
+			if len(calls) != 1 {
+				t.Fatalf("AddFromCard calls = %d, want 1", len(calls))
+			}
+			if calls[0].role != tc.wantRole {
+				t.Errorf("AddFromCard role = %v, want %v", calls[0].role, tc.wantRole)
+			}
+			card := calls[0].card
+			if card.Fingerprint != peerID.Fingerprint() {
+				t.Errorf("card Fingerprint = %v, want %v", card.Fingerprint, peerID.Fingerprint())
+			}
+			if !bytes.Equal(card.PublicKey, peerID.PublicKey()) {
+				t.Errorf("card PublicKey = %x, want %x", card.PublicKey, peerID.PublicKey())
+			}
+			if card.Alias != "hostB" {
+				t.Errorf("card Alias = %q, want hostB", card.Alias)
+			}
+			if !reflect.DeepEqual(card.Addresses, addrs) {
+				t.Errorf("card Addresses = %v, want %v", card.Addresses, addrs)
+			}
+
+			fp8 := peerID.Fingerprint().String()[:8]
+			if want := []string{"Track " + fp8}; !reflect.DeepEqual(links.calls, want) {
+				t.Errorf("link calls = %v, want %v", links.calls, want)
+			}
+			commits := reach.Commits()
+			if len(commits) != 1 {
+				t.Fatalf("reachability commits = %d, want 1", len(commits))
+			}
+			if commits[0].Fingerprint != peerID.Fingerprint() || commits[0].Alias != "hostB" ||
+				commits[0].Role != tc.wantRole || commits[0].FromCard != tc.fromCard {
+				t.Errorf("committed peer = %+v, want fingerprint, hostB, role %v, FromCard %v",
+					commits[0], tc.wantRole, tc.fromCard)
+			}
+
+			evs := auditsOf(tb.cfg, config.EventPeerAdded)
+			if len(evs) != 1 {
+				t.Fatalf("peer_added events = %d, want 1", len(evs))
+			}
+			ev := evs[0]
+			if ev.Peer == nil {
+				t.Fatal("Peer = nil, want the peer reference")
+			}
+			if ev.Peer.Fingerprint != peerID.Fingerprint() || ev.Peer.Alias != "hostB" {
+				t.Errorf("Peer = %+v, want fingerprint %v alias hostB", ev.Peer, peerID.Fingerprint())
+			}
+			if ev.Detail != tc.wantWord {
+				t.Errorf("Detail = %q, want %q", ev.Detail, tc.wantWord)
+			}
+			if ev.Account != usernameFor(uint32(os.Geteuid())) {
+				t.Errorf("Account = %q, want %q", ev.Account, usernameFor(uint32(os.Geteuid())))
+			}
+			if ev.Actor != "" {
+				t.Errorf("Actor = %q, want empty without an agent id", ev.Actor)
+			}
+			if strings.Contains(ev.Detail+ev.Account+ev.Actor+ev.Peer.Alias, cardText) {
+				t.Errorf("audit record carries the card text")
+			}
+			if !ev.Time.IsZero() {
+				t.Errorf("Time = %v, want the zero time", ev.Time)
+			}
+		})
+	}
+}
+
+// TestAddPeerReplacedDropsThenTracks checks that a replaced peer's link is
+// dropped before the link tracks the added peer.
+func TestAddPeerReplacedDropsThenTracks(t *testing.T) {
+	peerID := newCardTestIdentity(t, 33)
+	cardText := cardTextFor(t, peerID, "hostB", []config.AdvertisedAddr{
+		{Kind: config.AdvertisedKindDirect, Addr: "198.51.100.4:17443"},
+	})
+	p := &fakePairing{addFromCardReplaced: true}
+	links := &fakePeerLinks{}
+	reach := newFakeReachabilityOps()
+	tb := newAddPeerTestBroker(t, p, links, reach, relayKeyCatalog(nil))
+
+	resp, err := callAddPeer(t, tb, &localpb.AddPeerRequest{Card: cardText, Role: localpb.PeerRole_PEER_ROLE_ACCEPTOR})
+	if err != nil {
+		t.Fatalf("AddPeer: %v", err)
+	}
+	if !resp.GetReplaced() {
+		t.Errorf("Replaced = false, want true")
+	}
+	fp8 := peerID.Fingerprint().String()[:8]
+	want := []string{"Drop " + fp8, "Track " + fp8}
+	if !reflect.DeepEqual(links.calls, want) {
+		t.Errorf("link calls = %v, want %v", links.calls, want)
+	}
+}
+
+// TestAddPeerNilLinksSkipsLinkStep checks that a source whose Links is nil
+// commits and audits the peer and calls no link method.
+func TestAddPeerNilLinksSkipsLinkStep(t *testing.T) {
+	peerID := newCardTestIdentity(t, 34)
+	cardText := cardTextFor(t, peerID, "hostB", []config.AdvertisedAddr{
+		{Kind: config.AdvertisedKindDirect, Addr: "198.51.100.4:17443"},
+	})
+	p := &fakePairing{}
+	reach := newFakeReachabilityOps()
+	tb := newTestBroker(t, func(d *Deps) {
+		d.Pairing = p
+		d.PeerLinks = nil
+		d.Reachability = reach
+		d.Catalog = relayKeyCatalog(nil)
+	})
+
+	if _, err := callAddPeer(t, tb, &localpb.AddPeerRequest{Card: cardText, Role: localpb.PeerRole_PEER_ROLE_DIALER}); err != nil {
+		t.Fatalf("AddPeer: %v", err)
+	}
+	if got := len(addFromCardCallsOf(p)); got != 1 {
+		t.Errorf("AddFromCard calls = %d, want 1", got)
+	}
+	if commits := reach.Commits(); len(commits) != 1 {
+		t.Errorf("reachability commits = %d, want 1", len(commits))
+	}
+	if evs := auditsOf(tb.cfg, config.EventPeerAdded); len(evs) != 1 {
+		t.Errorf("peer_added events = %d, want 1", len(evs))
+	}
+}
+
+// TestAddPeerUsabilityAndRelaysWithoutEntry checks usable and
+// relays_without_entry for cards with relays without an entry, a direct item,
+// mixed relays, and no address, for both roles.
+func TestAddPeerUsabilityAndRelaysWithoutEntry(t *testing.T) {
+	relay1Host := "relay1.example:17443"
+	relay2Host := "relay2.example:17444"
+	relay1 := cardTestRelayAddress(t, relay1Host, 1)
+	relay2 := cardTestRelayAddress(t, relay2Host, 2)
+	direct := "198.51.100.4:17443"
+	peerID := newCardTestIdentity(t, 35)
+
+	cases := []struct {
+		name      string
+		role      localpb.PeerRole
+		addrs     []config.AdvertisedAddr
+		entries   map[string]bool
+		wantOK    bool
+		wantRelay []string
+	}{
+		{
+			name:      "only a relay without entry",
+			role:      localpb.PeerRole_PEER_ROLE_DIALER,
+			addrs:     []config.AdvertisedAddr{{Kind: config.AdvertisedKindRelay, Addr: relay1}},
+			entries:   nil,
+			wantOK:    false,
+			wantRelay: []string{relay1Host},
+		},
+		{
+			name:    "only a relay with entry",
+			role:    localpb.PeerRole_PEER_ROLE_DIALER,
+			addrs:   []config.AdvertisedAddr{{Kind: config.AdvertisedKindRelay, Addr: relay1}},
+			entries: map[string]bool{relay1Host: true},
+			wantOK:  true,
+		},
+		{
+			name:   "direct item",
+			role:   localpb.PeerRole_PEER_ROLE_ACCEPTOR,
+			addrs:  []config.AdvertisedAddr{{Kind: config.AdvertisedKindDirect, Addr: direct}},
+			wantOK: true,
+		},
+		{
+			name: "mixed relays deduplicated in card order",
+			role: localpb.PeerRole_PEER_ROLE_DIALER,
+			addrs: []config.AdvertisedAddr{
+				{Kind: config.AdvertisedKindRelay, Addr: relay1},
+				{Kind: config.AdvertisedKindDirect, Addr: direct},
+				{Kind: config.AdvertisedKindRelay, Addr: relay2},
+				{Kind: config.AdvertisedKindRelay, Addr: relay1},
+			},
+			entries:   map[string]bool{relay1Host: true},
+			wantOK:    true,
+			wantRelay: []string{relay2Host},
+		},
+		{
+			name:      "mixed relays all without entry",
+			role:      localpb.PeerRole_PEER_ROLE_DIALER,
+			addrs:     []config.AdvertisedAddr{{Kind: config.AdvertisedKindRelay, Addr: relay2}, {Kind: config.AdvertisedKindRelay, Addr: relay1}, {Kind: config.AdvertisedKindRelay, Addr: relay2}},
+			entries:   nil,
+			wantOK:    false,
+			wantRelay: []string{relay2Host, relay1Host},
+		},
+		{
+			name:   "no address as dialer",
+			role:   localpb.PeerRole_PEER_ROLE_DIALER,
+			addrs:  nil,
+			wantOK: false,
+		},
+		{
+			name:   "no address as acceptor",
+			role:   localpb.PeerRole_PEER_ROLE_ACCEPTOR,
+			addrs:  nil,
+			wantOK: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cardText := cardTextFor(t, peerID, "hostB", tc.addrs)
+			p := &fakePairing{}
+			links := &fakePeerLinks{}
+			reach := newFakeReachabilityOps()
+			tb := newAddPeerTestBroker(t, p, links, reach, relayKeyCatalog(tc.entries))
+
+			resp, err := callAddPeer(t, tb, &localpb.AddPeerRequest{Card: cardText, Role: tc.role})
+			if err != nil {
+				t.Fatalf("AddPeer: %v", err)
+			}
+			if resp.GetUsable() != tc.wantOK {
+				t.Errorf("Usable = %v, want %v", resp.GetUsable(), tc.wantOK)
+			}
+			if !reflect.DeepEqual(resp.GetRelaysWithoutEntry(), tc.wantRelay) {
+				t.Errorf("RelaysWithoutEntry = %v, want %v", resp.GetRelaysWithoutEntry(), tc.wantRelay)
+			}
+			if got := len(addFromCardCallsOf(p)); got != 1 {
+				t.Errorf("AddFromCard calls = %d, want 1", got)
+			}
+			fp8 := peerID.Fingerprint().String()[:8]
+			if want := []string{"Track " + fp8}; !reflect.DeepEqual(links.calls, want) {
+				t.Errorf("link calls = %v, want %v", links.calls, want)
+			}
+			if commits := reach.Commits(); len(commits) != 1 {
+				t.Errorf("reachability commits = %d, want 1", len(commits))
+			}
+			if evs := auditsOf(tb.cfg, config.EventPeerAdded); len(evs) != 1 {
+				t.Errorf("peer_added events = %d, want 1", len(evs))
+			}
+		})
+	}
+}
+
+// TestAddPeerRefusedLocallyOnly checks that a local-only degraded Broker returns
+// broker_degraded with the reason and fix.
+func TestAddPeerRefusedLocallyOnly(t *testing.T) {
+	b := degradedTestBroker(t)
+	state := &localpb.DegradedState{
+		Level:  localpb.DegradedLevel_DEGRADED_LEVEL_LOCAL_ONLY,
+		Step:   "listen",
+		Reason: "listen address :17443 is unavailable: address already in use",
+		Fix:    "peers-broker config set broker.listen <free address>",
+	}
+	b.setDegraded(state)
+
+	_, err := b.AddPeer(context.Background(), &localpb.AddPeerRequest{})
+	detail := errorDetailOf(t, err)
+	if detail.GetCode() != localpb.ErrorCode_ERROR_CODE_BROKER_DEGRADED {
+		t.Errorf("code = %v, want broker_degraded", detail.GetCode())
+	}
+	for _, want := range []string{":17443", "broker.listen", "peers-broker config set"} {
+		if !strings.Contains(detail.GetMessage(), want) {
+			t.Errorf("message %q does not contain %q", detail.GetMessage(), want)
+		}
 	}
 }

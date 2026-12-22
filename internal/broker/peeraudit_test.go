@@ -474,3 +474,37 @@ func TestFileRefusalDetail(t *testing.T) {
 		t.Fatalf("malformed detail = %q", malformed)
 	}
 }
+
+// TestPeerAddedEvent checks that the peer_added record names the peer and the
+// role word as detail, with the actor and account and no card text.
+func TestPeerAddedEvent(t *testing.T) {
+	actor := config.Actor{Account: "alice", Agent: "api-worker@hostA"}
+	peer := fp(0x2b)
+	for _, tc := range []struct {
+		role pairing.Role
+		want string
+	}{
+		{pairing.RoleDialer, "dialer"},
+		{pairing.RoleAcceptor, "acceptor"},
+	} {
+		e := peerAddedEvent(actor, peer, "hostB", tc.role)
+		if e.Event != config.EventPeerAdded {
+			t.Errorf("Event = %v, want peer_added", e.Event)
+		}
+		if e.Actor != actor.Agent || e.Account != actor.Account {
+			t.Errorf("actor = (%q, %q), want (%q, %q)", e.Actor, e.Account, actor.Agent, actor.Account)
+		}
+		if e.Peer == nil {
+			t.Fatal("Peer = nil, want the peer reference")
+		}
+		if e.Peer.Fingerprint != peer || e.Peer.Alias != "hostB" {
+			t.Errorf("Peer = %+v, want fingerprint %v alias hostB", e.Peer, peer)
+		}
+		if e.Detail != tc.want {
+			t.Errorf("Detail = %q, want %q", e.Detail, tc.want)
+		}
+		if !e.Time.IsZero() {
+			t.Errorf("Time = %v, want the zero time", e.Time)
+		}
+	}
+}

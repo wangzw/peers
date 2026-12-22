@@ -133,6 +133,19 @@ func unpairedEvent(actor config.Actor, fp pairing.Fingerprint, alias string) con
 	}
 }
 
+// peerAddedEvent is the audit record of a peer added from its card: the peer's
+// fingerprint and alias, the actor and account, and the role word as detail. It
+// never carries the card text.
+func peerAddedEvent(actor config.Actor, fp pairing.Fingerprint, alias string, role pairing.Role) config.Event {
+	return config.Event{
+		Event:   config.EventPeerAdded,
+		Actor:   actor.Agent,
+		Account: actor.Account,
+		Peer:    &config.PeerRef{Fingerprint: fp, Alias: alias},
+		Detail:  role.String(),
+	}
+}
+
 // ephemeralRemovalDetail is the detail of the unpaired record written when an
 // ephemeral peer's link stayed down for the whole reconnect grace.
 const ephemeralRemovalDetail = "ephemeral peer removed after its link was down for longer than link.reconnect_grace"

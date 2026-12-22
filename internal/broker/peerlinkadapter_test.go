@@ -3,6 +3,7 @@ package broker
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -302,5 +303,17 @@ func TestPeerLinkAdapterForwardsOpenData(t *testing.T) {
 	}
 	if rec.openPeer != peer || rec.openID != "offer-1" {
 		t.Fatalf("link got peer %x offer %q, want %x offer-1", rec.openPeer, rec.openID, peer)
+	}
+}
+
+// TestPeerLinkAdapterForwardsTrack checks that the adapter passes the peer to
+// the link's Track unchanged.
+func TestPeerLinkAdapterForwardsTrack(t *testing.T) {
+	rec := &peerLinkRecorder{}
+	a := peerLinkAdapter{l: rec}
+	peer := fp(6)
+	a.Track(peer)
+	if !slices.Equal(rec.tracked, []pairing.Fingerprint{peer}) {
+		t.Fatalf("link Track got %v, want [%v]", rec.tracked, peer)
 	}
 }

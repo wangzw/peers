@@ -1465,18 +1465,26 @@ var (
 	_ BrokerCatalog = (*fakeCatalog)(nil)
 )
 
+type addFromCardCall struct {
+	card pairing.CardInfo
+	role pairing.Role
+}
+
 type fakePairing struct {
 	mu    sync.Mutex
 	peers []pairing.Peer
 
-	connectFn func(ctx context.Context, address, key string) (pairing.Peer, string, error)
-	keyFn     func() (string, time.Time, []string, error)
-	unpairErr error
+	connectFn           func(ctx context.Context, address, key string) (pairing.Peer, string, error)
+	keyFn               func() (string, time.Time, []string, error)
+	unpairErr           error
+	addFromCardReplaced bool
+	addFromCardErr      error
 
-	calls        []string
-	keys         []string // keys Connect received; kept out of calls so logs stay key-free
-	keyLifetimes []time.Duration
-	fingerprint  pairing.Fingerprint
+	calls           []string
+	keys            []string // keys Connect received; kept out of calls so logs stay key-free
+	keyLifetimes    []time.Duration
+	addFromCardCall []addFromCardCall
+	fingerprint     pairing.Fingerprint
 }
 
 func (f *fakePairing) recordLocked(call string) { f.calls = append(f.calls, call) }
@@ -1598,6 +1606,17 @@ func (f *fakePairing) Unpair(fp pairing.Fingerprint) error {
 	}
 	f.peers = kept
 	return nil
+}
+
+func (f *fakePairing) AddFromCard(c pairing.CardInfo, role pairing.Role) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.recordLocked("AddFromCard")
+	f.addFromCardCall = append(f.addFromCardCall, addFromCardCall{card: c, role: role})
+	if f.addFromCardErr != nil {
+		return false, f.addFromCardErr
+	}
+	return f.addFromCardReplaced, nil
 }
 
 type fakePeerLinks struct {
@@ -1874,17 +1893,5 @@ func TestFileTransferCallsAnswer(t *testing.T) {
 		t.Errorf("Transfer Recv code = %v, want FailedPrecondition (err %v)", status.Code(err), err)
 	} else if detail := errorDetailOf(t, err); detail.Code != localpb.ErrorCode_ERROR_CODE_REFUSED {
 		t.Errorf("Transfer detail code = %v, want refused", detail.Code)
-	}
-}
-
-// TestAddPeerAnswersUnimplemented checks that an allowed caller reaches the
-// unimplemented AddPeer stub and gets Unimplemented.
-func TestAddPeerAnswersUnimplemented(t *testing.T) {
-	tb := newTestBroker(t)
-	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
-	defer cancel()
-
-	if _, err := tb.client.AddPeer(ctx, &localpb.AddPeerRequest{}); status.Code(err) != codes.Unimplemented {
-		t.Errorf("AddPeer code = %v, want Unimplemented (err %v)", status.Code(err), err)
 	}
 }
