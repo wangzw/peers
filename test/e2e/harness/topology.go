@@ -181,12 +181,12 @@ func (c *Cluster) publicAddr2(node, port string) (string, error) {
 }
 
 // TopoFlat returns a topology of n hosts on one flat network, named hostA to
-// hostD. n must be between 2 and 4.
+// hostG. n must be between 2 and 7.
 func TopoFlat(n int) Topology {
-	if n < 2 || n > 4 {
-		panic(fmt.Sprintf("harness.TopoFlat: n must be between 2 and 4, got %d", n))
+	if n < 2 || n > 7 {
+		panic(fmt.Sprintf("harness.TopoFlat: n must be between 2 and 7, got %d", n))
 	}
-	all := []string{"hostA", "hostB", "hostC", "hostD"}
+	all := []string{"hostA", "hostB", "hostC", "hostD", "hostE", "hostF", "hostG"}
 	nodes := append([]string(nil), all[:n]...)
 	networks := make(map[string]string, n)
 	views := make(map[string]NetView, n)

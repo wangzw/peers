@@ -1,5 +1,5 @@
-# hostA has no profile and always runs; profile 2, 3 or 4 adds the next hosts,
-# so "docker compose --profile 3 up" starts hostA, hostB and hostC.
+# hostA has no profile and always runs; profile 2, 3, 4, 5, 6 or 7 adds the next
+# hosts, so "docker compose --profile 3 up" starts hostA, hostB and hostC.
 services:
   hostA:
     image: ${E2E_IMAGE}
@@ -22,7 +22,7 @@ services:
       E2E_DIAL_PROXY: "${E2E_DIAL_PROXY:-}"
       PEERS_TEST_NET_DIR: /ctl/net
     networks: [net]
-    profiles: ["2", "3", "4"]
+    profiles: ["2", "3", "4", "5", "6", "7"]
 
   hostC:
     image: ${E2E_IMAGE}
@@ -34,7 +34,7 @@ services:
       E2E_DIAL_PROXY: "${E2E_DIAL_PROXY:-}"
       PEERS_TEST_NET_DIR: /ctl/net
     networks: [net]
-    profiles: ["3", "4"]
+    profiles: ["3", "4", "5", "6", "7"]
 
   hostD:
     image: ${E2E_IMAGE}
@@ -46,7 +46,43 @@ services:
       E2E_DIAL_PROXY: "${E2E_DIAL_PROXY:-}"
       PEERS_TEST_NET_DIR: /ctl/net
     networks: [net]
-    profiles: ["4"]
+    profiles: ["4", "5", "6", "7"]
+
+  hostE:
+    image: ${E2E_IMAGE}
+    hostname: ${HOSTE_NAME:-hostE}
+    init: true
+    cap_drop: [NET_RAW]
+    volumes: ["${CTL_HOSTE}:/ctl"]
+    environment:
+      E2E_DIAL_PROXY: "${E2E_DIAL_PROXY:-}"
+      PEERS_TEST_NET_DIR: /ctl/net
+    networks: [net]
+    profiles: ["5", "6", "7"]
+
+  hostF:
+    image: ${E2E_IMAGE}
+    hostname: ${HOSTF_NAME:-hostF}
+    init: true
+    cap_drop: [NET_RAW]
+    volumes: ["${CTL_HOSTF}:/ctl"]
+    environment:
+      E2E_DIAL_PROXY: "${E2E_DIAL_PROXY:-}"
+      PEERS_TEST_NET_DIR: /ctl/net
+    networks: [net]
+    profiles: ["6", "7"]
+
+  hostG:
+    image: ${E2E_IMAGE}
+    hostname: ${HOSTG_NAME:-hostG}
+    init: true
+    cap_drop: [NET_RAW]
+    volumes: ["${CTL_HOSTG}:/ctl"]
+    environment:
+      E2E_DIAL_PROXY: "${E2E_DIAL_PROXY:-}"
+      PEERS_TEST_NET_DIR: /ctl/net
+    networks: [net]
+    profiles: ["7"]
 
 # The subnet is pinned inside 10.213.0.0/16, a private range the product treats
 # as private, so this private-network topology gets the checks a private address

@@ -98,6 +98,9 @@ type fakePeer struct {
 	cmd         *exec.Cmd
 	stdin       io.WriteCloser
 	stderr      lockedBuffer
+	chat        *harness.Chat
+	node        *harness.Node
+	stderrPath  string
 	fingerprint string
 
 	once bool
@@ -189,6 +192,49 @@ func startFakePeerEnv(t *testing.T, staticKey string, extraEnv []string) *fakePe
 	return f
 }
 
+// startFakePeerOnNode starts a fake peer inside node, so a Broker in that
+// node's container can reach it on the container network. It runs the same
+// binary and line protocol as startFakePeerWithKey.
+func startFakePeerOnNode(t *testing.T, node *harness.Node, staticKey string) *fakePeer {
+	t.Helper()
+
+	bin := harness.BuildPackage(t, "./test/e2e/fakepeer", "linux", runtime.GOARCH, "e2e", "peers_testenv")
+	data, err := os.ReadFile(bin)
+	if err != nil {
+		t.Fatalf("reading the fake peer binary: %v", err)
+	}
+	work := node.Workspace(t, "plain", "", "")
+	fakeBin := filepath.Join(work, "fakepeer")
+	stderrPath := filepath.Join(work, "fakepeer.stderr")
+	node.WriteFile(t, fakeBin, data, 0o755)
+	env := map[string]string{
+		"PEERS_TEST_HOME":         filepath.Join(work, "home"),
+		"PEERS_TEST_RUNTIME_ROOT": filepath.Join(work, "runtime"),
+		"PEERS_TEST_DIAL_PROXY":   "",
+	}
+	if staticKey != "" {
+		env["PEERS_TEST_STATIC_KEY"] = staticKey
+	}
+	chat := node.StartProgram(t, harness.ProgramSpec{
+		Path:    "/bin/sh",
+		Args:    []string{"-c", `exec "$0" 2>"$1"`, fakeBin, stderrPath},
+		Env:     env,
+		Workdir: work,
+	})
+	f := &fakePeer{chat: chat, node: node, stderrPath: stderrPath}
+	stop := make(chan struct{})
+	t.Cleanup(func() { close(stop) })
+	go f.readChat(chat, stop)
+	t.Cleanup(f.close)
+
+	ready := f.waitEvent(t, "ready", harness.EventTimeout)
+	if ready.Fingerprint == "" {
+		t.Fatal("the fake peer's ready event carries no fingerprint")
+	}
+	f.fingerprint = ready.Fingerprint
+	return f
+}
+
 func (f *fakePeer) read(r io.Reader) {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 64<<10), 32<<20)
@@ -200,6 +246,49 @@ func (f *fakePeer) read(r io.Reader) {
 		f.mu.Lock()
 		f.events = append(f.events, &fakePeerEvent{fakePeerWire: wire})
 		f.mu.Unlock()
+	}
+}
+
+// stderrText returns the fake peer's standard error so far: the captured buffer
+// of a host-local fake peer, or the file the shell wrapper of a node fake peer
+// writes.
+func (f *fakePeer) stderrText(t *testing.T) string {
+	t.Helper()
+	if f.node == nil {
+		return f.stderr.String()
+	}
+	res := f.node.Exec(t, []string{"cat", f.stderrPath}, nil)
+	if res.ExitCode != 0 {
+		return ""
+	}
+	return res.Stdout
+}
+
+// readChat follows a fake peer running through a node's StartProgram, which
+// exposes its standard output as a line slice.
+func (f *fakePeer) readChat(chat *harness.Chat, stop <-chan struct{}) {
+	cursor := 0
+	for {
+		select {
+		case <-stop:
+			return
+		default:
+		}
+		lines := chat.Lines()
+		for ; cursor < len(lines); cursor++ {
+			var wire fakePeerWire
+			if err := json.Unmarshal([]byte(lines[cursor]), &wire); err != nil {
+				continue
+			}
+			f.mu.Lock()
+			f.events = append(f.events, &fakePeerEvent{fakePeerWire: wire})
+			f.mu.Unlock()
+		}
+		select {
+		case <-stop:
+			return
+		case <-time.After(20 * time.Millisecond):
+		}
 	}
 }
 
@@ -216,7 +305,7 @@ func (f *fakePeer) waitEvent(t *testing.T, kind string, bound time.Duration) *fa
 				event.consumed = true
 				message := event.Message
 				f.mu.Unlock()
-				t.Fatalf("the fake peer reported an error: %s", message)
+				t.Fatalf("the fake peer reported an error: %s (stderr: %s)", message, f.stderrText(t))
 				return nil
 			}
 			if event.Event == kind {
@@ -234,7 +323,7 @@ func (f *fakePeer) waitEvent(t *testing.T, kind string, bound time.Duration) *fa
 				seen = append(seen, event.Event)
 			}
 			f.mu.Unlock()
-			t.Fatalf("the fake peer sent no %q event within %s (events: %v; stderr: %s)", kind, bound, seen, f.stderr.String())
+			t.Fatalf("the fake peer sent no %q event within %s (events: %v; stderr: %s)", kind, bound, seen, f.stderrText(t))
 			return nil
 		}
 		time.Sleep(20 * time.Millisecond)
@@ -246,6 +335,10 @@ func (f *fakePeer) send(t *testing.T, command any) {
 	data, err := json.Marshal(command)
 	if err != nil {
 		t.Fatalf("encoding a fake peer command: %v", err)
+	}
+	if f.chat != nil {
+		f.chat.WriteLine(t, string(data))
+		return
 	}
 	if _, err := f.stdin.Write(append(data, '\n')); err != nil {
 		t.Fatalf("writing a fake peer command: %v", err)
@@ -365,7 +458,7 @@ func (f *fakePeer) WaitFileMessageKind(t *testing.T, kind string, bound time.Dur
 				}
 			}
 			f.mu.Unlock()
-			t.Fatalf("the fake peer received no %q file message within %s (seen kinds: %v; stderr: %s)", kind, bound, seen, f.stderr.String())
+			t.Fatalf("the fake peer received no %q file message within %s (seen kinds: %v; stderr: %s)", kind, bound, seen, f.stderrText(t))
 			return nil
 		}
 		time.Sleep(20 * time.Millisecond)
@@ -499,7 +592,7 @@ func (f *fakePeer) WaitServed(t *testing.T, publisher string, bound time.Duratio
 		}
 		f.mu.Unlock()
 		if !time.Now().Before(deadline) {
-			t.Fatalf("the fake peer served no record of %s within %s (stderr: %s)", publisher, bound, f.stderr.String())
+			t.Fatalf("the fake peer served no record of %s within %s (stderr: %s)", publisher, bound, f.stderrText(t))
 			return nil
 		}
 		time.Sleep(20 * time.Millisecond)
@@ -606,7 +699,7 @@ func (f *fakePeer) WaitTopicRosterFence(t *testing.T, fence, allowed string, bou
 			return fenceWire
 		}
 		if !time.Now().Before(deadline) {
-			t.Fatalf("the peer received no Roster under the fence %s within %s (stderr: %s)", fence, bound, f.stderr.String())
+			t.Fatalf("the peer received no Roster under the fence %s within %s (stderr: %s)", fence, bound, f.stderrText(t))
 			return nil
 		}
 		time.Sleep(20 * time.Millisecond)
@@ -659,6 +752,9 @@ func TestFakePeerSendsTopicDigestsBeforePeerDigests(t *testing.T) {
 }
 
 func (f *fakePeer) close() {
+	if f.chat != nil {
+		return
+	}
 	_ = f.stdin.Close()
 	done := make(chan struct{})
 	go func() {

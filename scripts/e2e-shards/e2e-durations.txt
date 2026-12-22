@@ -2288,3 +2288,27 @@ github.com/wangzw/peers/test/e2e TestPersistDirRelayKeys 37.61
 github.com/wangzw/peers/test/e2e TestPersistDirStateDirectory 32.99
 github.com/wangzw/peers/test/e2e TestStateDirectoryUserLevel 25.07
 github.com/wangzw/peers/test/e2e/system TestStateDirectorySystemLevel 32.32
+
+# Measured on 2026-12-22 with go test -tags e2e -timeout 70m -json -p 4 -parallel 4:
+# the twelve tests shared with the earlier base measured on d524b9447 in one run;
+# on 72f9a0a5d the persistence-directory test has one make e2e E2E_RUN, the 087
+# redial test three -count runs, and the 090 redial test and TestREQRelay136 two
+# -count runs; each value is the largest top-level subtree elapsed of its run(s).
+github.com/wangzw/peers/test/e2e TestREQBrokerPairing085_StartupDialDirect 55.12
+github.com/wangzw/peers/test/e2e TestREQBrokerPairing085_StartupDialRelay 53.39
+github.com/wangzw/peers/test/e2e TestREQBrokerPairing085_PersistenceDirectory 46.06
+github.com/wangzw/peers/test/e2e TestREQBrokerPairing086_DirectA 53.87
+github.com/wangzw/peers/test/e2e TestREQBrokerPairing086_DirectBE 40.80
+github.com/wangzw/peers/test/e2e TestREQBrokerPairing086_Relay 49.31
+github.com/wangzw/peers/test/e2e TestREQBrokerPairing087_Startup 107.94
+github.com/wangzw/peers/test/e2e TestREQBrokerPairing087_Redial 151.91
+github.com/wangzw/peers/test/e2e TestREQBrokerPairing088 136.89
+github.com/wangzw/peers/test/e2e TestREQBrokerPairing089 27.44
+github.com/wangzw/peers/test/e2e TestREQBrokerPairing090_Startup 74.22
+github.com/wangzw/peers/test/e2e TestREQBrokerPairing090_Redial 54.63
+github.com/wangzw/peers/test/e2e TestREQBrokerPairing091 13.96
+github.com/wangzw/peers/test/e2e TestREQBrokerPairing094 42.80
+github.com/wangzw/peers/test/e2e TestREQFileTransfer121 85.05
+github.com/wangzw/peers/test/e2e TestREQRelay136 145.24
+github.com/wangzw/peers/test/e2e/harness TestFlatComposeProfilesSelectTheTopoFlatNodes 0.01
+github.com/wangzw/peers/test/e2e/harness TestTopoFlatPanicsOutsideTheRange 0.01

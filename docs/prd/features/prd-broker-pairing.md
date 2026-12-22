@@ -630,8 +630,8 @@ A dialer MUST stop trying to establish the link with a peer once `link.redial_fo
 `list_brokers` and `peers broker list` MUST show a peer this Broker has stopped trying to link with under `REQ-broker-pairing-080` with the link state `stopped` and a status detail stating that it stopped redialing and naming `peers broker connect <broker>`.
 
 - **Acceptance**: In the stopped case of `REQ-broker-pairing-080`, from 1 minute plus twice `link.dial_timeout` after the link went down, A's `link_state` in B's `list_brokers` result is `stopped`, `peers broker list` shows the same state, and both give a status detail stating that B stopped redialing after `link.redial_for` without a link and naming `peers broker connect <broker>` with A's alias; during the first minute the state is not `stopped`. Once A connects in, both show the link established.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/link_redial_window_test.go` `TestLinkRedialWindowStops`, `test/e2e/link_startup_dial_test.go` `TestREQBrokerPairing085_StartupDialDirect`
 
 ### REQ-broker-pairing-082
 
@@ -662,56 +662,56 @@ The result of `peers broker connect <broker>` without `--key` and of `connect_br
 When a Broker starts, it MUST try to establish the link with each of its peers, whichever this side's role, without user action and without a pairing key, at the peer's addresses `REQ-broker-pairing-086` allows: its [startup dial](../../glossary.md).
 
 - **Acceptance**: Set on A and B `link.reconnect_grace` to 10 seconds and `link.redial_for` to 20 seconds. (a) A is B's acceptor and they reach each other directly on one container network. Stop A's Broker and wait until B shows A as `stopped` (`REQ-broker-pairing-081`); start A: within 10 seconds of A's start the link is established, opened by an attempt of A to B's address recorded at the test's dial proxy, with no user action and no pairing key, and an agent on each side sends a message to an agent on the other. (b) The same with A and B not listening, each registered at relay R and holding a relay API key for R, B having paired with A's relay address at R: within 10 seconds of A's start the link is established through R, opened by A. (c) Stop B's Broker instead, for 40 seconds, twice `link.redial_for`, then start it: within 10 seconds the link is established, opened by B, in the topology of (a) directly and in that of (b) through R. (d) B is registered at relay R, holds R's relay API key and does not listen; persistence directory P2 holds a relay entry for R set to register, so P2's card lists P2's relay address at R (`REQ-broker-pairing-071`). Add B's card, which lists B's relay address at R, with `peers broker add <B's card> --role acceptor --dir P2`, and P2's card on B with `peers broker add <P2's card> --role dialer`, which succeeds; while no session runs with P2, nothing is registered at P2's relay address, B's attempts to it through R fail, and B lists P2 as `stopped` once its trying ends. Remove `P2/state`, as a fresh checkout has none, and start a session with P2 and R's relay API key in its variable: within 10 seconds of the session's start the link is established through R, opened by P2 at B's relay address, with no command on B and no pairing key.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/link_startup_dial_test.go` `TestREQBrokerPairing085_StartupDialDirect`, `test/e2e/link_startup_dial_test.go` `TestREQBrokerPairing085_StartupDialRelay`, `test/e2e/link_startup_dial_test.go` `TestREQBrokerPairing085_PersistenceDirectory`
 
 ### REQ-broker-pairing-086
 
 In each round of its startup dial, which is an acceptor's rounds after it starts (`REQ-broker-pairing-087`) and a dialer's trying that began when it started (`REQ-broker-pairing-080`), a Broker MUST try only the peer's addresses that, when the round starts, are a relay address at a relay for which it holds a relay API key it has not stopped using (`REQ-relay-034`); a direct address whose host is a domain name, whether it names one host from every network as `REQ-broker-pairing-065` defines it or is local, as `localhost`, a single-label name and a name under `.local` are; a direct address whose host is a globally routable IP address as `REQ-broker-pairing-065` defines it; a direct address whose host is a loopback address or an IP address inside the network of one of this host's interface addresses; an address recorded with the peer when this Broker paired with it or added its card, which is the address it dialed at pairing, the address list the peer told at pairing and the address list of the peer's card, a relay address among them only when it also qualifies as a relay address above; or the address over which this Broker last opened a link with that peer. A round in which none qualifies MUST make no attempt.
 
 - **Acceptance**: In (a) and (b), A runs in a test build with the link wait divisor `PEERS_TEST_LINK_WAIT_DIVISOR` set to 6, so that its startup rounds as B's acceptor are due at its start and about 5 and 20 seconds after it. (a) A is B's acceptor and they reach each other directly on one container network, on which B listens at port 17443; B paired with A while advertising no address, and then, while the link was up, changed its list to only an address in `10.0.0.0/8` outside every network of A's interfaces, which A holds as B's only address (`REQ-broker-pairing-089`). The test's dial proxy refuses B's attempts to A, and its host table maps `b.example.test`, `b.local`, `b` and `203.0.113.20` to B's address. Restart A: the proxy records no attempt of A to B within 30 seconds of A's start, and A then lists B as waiting. Then, for each host H of `b.example.test`, `b.local`, `b` and `203.0.113.20` in turn: let B's attempts to A through until the link is up, make B's list `H:17443`, refuse B's attempts to A again together with A's attempts to the hosts used before, and restart A: within 10 seconds an attempt of A to `H:17443` is recorded and the link is established. (b) B advertises both that `10.0.0.0/8` address and its address on the shared network, and B's Broker is stopped: restarting A records attempts of A to the shared-network address and none to the `10.0.0.0/8` address within 30 seconds of A's start. (c) B is A's dialer and A's only address is its relay address at relay R, for which B has no relay entry. Restart B: no attempt of B is recorded within 30 seconds, and B does not list A as `stopped`; add a relay entry for R on B with `peers relay add`: within 10 seconds an attempt of B reaches A through R and the link is established. (d) A initiated pairing with B at `10.9.9.9:17443` while B advertised no address; while the link is up B's list becomes only `10.9.9.8:17443`; the host table maps both to B's address. The proxy refuses A's attempts to `10.9.9.9:17443` and resets the link, and A's next link is opened at `10.9.9.8:17443`. Restart A with its state directory kept: within 10 seconds an attempt of A to `10.9.9.8:17443` is recorded and the link is established. (e) A initiated pairing with B at `10.9.9.9:17443`, which the host table maps to B's address, while B advertised no address. Stop A's Broker, remove A's state directory and start A: within 10 seconds an attempt of A to `10.9.9.9:17443` is recorded and the link is established. The same when, instead of pairing, A added with `--role dialer` B's card listing only `10.9.9.9:17443`, B advertising that address, and B added A's card with `--role acceptor`; and the same with the roles reversed, the proxy refusing B's attempts to A, when A added B's card with `--role acceptor` and B added A's card with `--role dialer`. Loopback and this host's own name are covered by a unit test of `internal/link` with the interface enumeration injected: `127.0.0.1:17443`, `[::1]:17443`, `localhost:17443` and the host's name pass the test, and `10.0.0.5:17443` outside the injected networks, never connected over, fails it.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/link_startup_addresses_test.go` `TestREQBrokerPairing086_DirectA`, `test/e2e/link_startup_addresses_test.go` `TestREQBrokerPairing086_DirectBE`, `test/e2e/link_startup_addresses_test.go` `TestREQBrokerPairing086_Relay`; loopback and this host's own name are covered by `TestPassesStartupTest` in `internal/link/startuptest_test.go`
 
 ### REQ-broker-pairing-087
 
 A Broker that is a peer's acceptor MUST make at most 3 rounds of attempts with that peer in its startup dial, and at most 3 on each redial a user asks for, each round trying each address it dials once, and no attempt after them until it restarts or a user asks for a redial.
 
 - **Acceptance**: A, B's acceptor, runs in a test build with the link wait divisor `PEERS_TEST_LINK_WAIT_DIVISOR` set to 6, so that the rounds of its startup dial and of a redial are due at its start or the call and about 5 and 20 seconds after it, and with `link.reconnect_min` kept at 1 second; B advertises two addresses on A's network, and B's Broker is stopped. Restart A: the test's dial proxy records at most 3 attempts of A to each of B's addresses, all within 30 seconds of A's start, and none in the 60 seconds after; A lists B as waiting. Run `peers broker connect <B's alias>` on A: at most 3 further attempts to each address within 30 seconds of the call, then none in the next 60 seconds. With A as B's dialer in the same setup, A's attempts continue after the first 3 rounds, as `REQ-broker-pairing-080` specifies.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/link_round_bounds_test.go` `TestREQBrokerPairing087_Startup`, `test/e2e/link_round_bounds_test.go` `TestREQBrokerPairing087_Redial`
 
 ### REQ-broker-pairing-088
 
 A Broker MUST have at most 4 rounds of attempts in progress at once across all its peers, whether a round belongs to its startup dial, to a dialer's trying after a link went down, or to a redial a user asks for.
 
 - **Acceptance**: A has six peers, three it paired with as initiator and three that paired with it, each advertising one address on A's network, and their Brokers are stopped. Have the test's dial proxy hold every attempt of A and restart A: at no time does the proxy hold more than 4 attempts of A, and within 1 minute each of the six peers has received an attempt. Start the six Brokers, wait until all six links are established, remove the hold, then hold again and stop the six Brokers at once: at no time does the proxy hold more than 4 attempts of A, and each of the three peers A paired with as initiator receives an attempt within 1 minute.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/link_round_bounds_test.go` `TestREQBrokerPairing088`
 
 ### REQ-broker-pairing-089
 
 The acceptor of a pair MUST hold, as the dialer's advertised address list, the list the dialer last told it: at pairing, and on an established link whenever the dialer's list changes.
 
-- **Acceptance**: B advertises `192.0.2.20:17443` and its relay address at relay R, and initiates pairing with A's address: in A's `list_brokers` result, B's advertised address list has both items. While the link is up, add the advertised address `b.vpn.example` to B: within 5 seconds A's result has all three. Restart A: the list is the same. B's update of its list to 9 direct items is refused as `REQ-broker-pairing-048` specifies, and A's result keeps the three items.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Acceptance**: B advertises `192.0.2.20:17443` and its relay address at relay R, and initiates pairing with A's address: in A's `list_brokers` result, B's advertised address list has both items. While the link is up, add the advertised address `b.vpn.example` to B: within 5 seconds A's result has all three. Restart A: the list is the same. A Broker never advertises more than 8 direct items, so a test dialer paired with A, whose list holds those three items, sends an update of its list holding 9 direct items: the update is refused as `REQ-broker-pairing-048` specifies, and A's result keeps the three items.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/link_addresses_both_ways_test.go` `TestREQBrokerPairing089`
 
 ### REQ-broker-pairing-090
 
 When two peers open link connections to each other at the same time, exactly one connection MUST remain carrying their link, the same one on both sides.
 
 - **Acceptance**: A and B are peers that reach each other directly and run in test builds with the link wait divisor `PEERS_TEST_LINK_WAIT_DIVISOR` set to 6, so that the acceptor's later rounds, of its startup dial and of a redial, are due about 5 and 20 seconds after its start or the call; their Brokers are stopped. Have the test's dial proxy hold every attempt between them, start both Brokers, and once an attempt of each is held, release them together: within 10 seconds both list each other as connected, exactly one connection between them stays open, no further link connection between them is established in the next 30 seconds, and a message sent each way is delivered. Over 10 repetitions each ends that way; which Broker opened the remaining connection may differ between repetitions. The same holds when both Brokers run, the link is down, and `peers broker connect <broker>` runs on both at once.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/link_one_link_test.go` `TestREQBrokerPairing090_Startup`, `test/e2e/link_one_link_test.go` `TestREQBrokerPairing090_Redial`
 
 ### REQ-broker-pairing-091
 
 When a peer refuses this Broker's attempt because both Brokers consider themselves the acceptor of the pair, this Broker MUST hold that peer as unreachable at once, with a reason stating that both consider themselves the acceptor and that pairing again fixes it.
 
 - **Acceptance**: A and B run this release, reach each other directly, and each holds the other as a peer with this side as the acceptor, having added the other's card with `--role acceptor` (`REQ-broker-pairing-072`). Restart A: within 2 seconds of B's refusal of A's attempt, A's `list_brokers` and `peers broker list` show B as unreachable with the reason `both Brokers consider themselves the acceptor for this pair; pair again to fix the roles`, and a send from A to an agent of B fails at once stating that reason.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/link_one_link_test.go` `TestREQBrokerPairing091`
 
 ### REQ-broker-pairing-092
 
@@ -734,8 +734,8 @@ A redial a user asks for on a dialer that stopped under `REQ-broker-pairing-035`
 When no link with a peer is established before, a Broker that is the peer's acceptor MUST start the last round of its startup dial no earlier than 2 minutes after it started.
 
 - **Acceptance**: A is B's acceptor and runs in a test build with the link wait divisor `PEERS_TEST_LINK_WAIT_DIVISOR` set to 6, which divides its round times of 30 seconds and 2 minutes after its start, and their offsets below 15 seconds, by 6; B advertises its address on A's network, and the test's dial proxy refuses B's attempts to A. Stop both Brokers, start A, and start B 14 seconds later: the proxy records three attempts of A to B, the first within 10 seconds of A's start, the second between 4 and 8 seconds after the first and the third between 19 and 23 seconds after the first, and the third establishes the link with no user action. A unit test of `internal/link` with its clock injected and no divisor asserts the undivided times: an acceptor's second startup round starts between 30 and 45 seconds after `Start` and its third between 2 minutes and 2 minutes 15 seconds after it.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/link_startup_addresses_test.go` `TestREQBrokerPairing094`; the undivided round times are covered by `TestAcceptorStartupUndividedRoundTimes` in `internal/link/acceptor_test.go`
 
 ### REQ-broker-pairing-095
 

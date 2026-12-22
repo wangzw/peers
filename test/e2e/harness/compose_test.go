@@ -45,7 +45,7 @@ func TestComposeServices(t *testing.T) {
 	if err != nil {
 		t.Fatalf("composeServices: %v", err)
 	}
-	want := []string{"hostA", "hostB", "hostC", "hostD"}
+	want := []string{"hostA", "hostB", "hostC", "hostD", "hostE", "hostF", "hostG"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("composeServices = %v, want %v", got, want)
 	}

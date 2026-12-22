@@ -995,8 +995,8 @@ For every offer its Broker accepted, the sending side MUST report that the offer
 When the pair's acceptor opened the link's current connection, a file transfer in either direction MUST complete over that connection's path.
 
 - **Acceptance**: B is A's dialer; A does not listen and is registered at relay R; B listens. Set on B `link.reconnect_grace` to 20 seconds and `link.redial_for` to 1 minute. Stop A's Broker until B shows A as `stopped` (`REQ-broker-pairing-081`), then start A, whose startup dial establishes the link to B's direct address. A 5 MiB file from an agent on A to an agent on B and one from B to A each arrive intact, the run logs give the path as direct, and no connection of B for either transfer reaches R.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/link_opener_paths_test.go` `TestREQFileTransfer121`
 
 ## Data Requirements
 

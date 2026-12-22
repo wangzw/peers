@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -294,5 +295,70 @@ func TestPublicAddr2RejectsEveryNodeButHostA(t *testing.T) {
 	mitm := &Cluster{t: t, topology: TopoMITM}
 	if _, err := mitm.publicAddr2("hostA", "17443"); err == nil {
 		t.Fatal("publicAddr2 accepted TopoMITM; only the NAT topology has a second forwarded address")
+	}
+}
+
+// readFlatCompose reads the services and networks of flat.yaml.
+func readFlatCompose(t *testing.T) relayComposeDoc {
+	t.Helper()
+	path, err := composeSourcePath("flat.yaml")
+	if err != nil {
+		t.Fatalf("locating flat.yaml: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading flat.yaml: %v", err)
+	}
+	var doc relayComposeDoc
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		t.Fatalf("parsing flat.yaml: %v", err)
+	}
+	return doc
+}
+
+// TestFlatComposeProfilesSelectTheTopoFlatNodes checks that the profile a
+// TopoFlat starts with selects exactly the nodes it names, at every size from 2
+// to 7.
+func TestFlatComposeProfilesSelectTheTopoFlatNodes(t *testing.T) {
+	doc := readFlatCompose(t)
+	for n := 2; n <= 7; n++ {
+		n := n
+		t.Run(fmt.Sprintf("hosts=%d", n), func(t *testing.T) {
+			topo := TopoFlat(n)
+			active := map[string]bool{}
+			for _, profile := range strings.Split(topo.env["COMPOSE_PROFILES"], ",") {
+				if profile != "" {
+					active[profile] = true
+				}
+			}
+			var selected []string
+			for service, def := range doc.Services {
+				if len(def.Profiles) == 0 || anyProfileActive(active, def.Profiles) {
+					selected = append(selected, service)
+				}
+			}
+			sort.Strings(selected)
+			want := append([]string(nil), topo.nodes...)
+			sort.Strings(want)
+			if !slices.Equal(selected, want) {
+				t.Fatalf("COMPOSE_PROFILES=%q selects %v, want %v", topo.env["COMPOSE_PROFILES"], selected, want)
+			}
+		})
+	}
+}
+
+// TestTopoFlatPanicsOutsideTheRange checks that TopoFlat panics for fewer than
+// 2 or more than 7 hosts.
+func TestTopoFlatPanicsOutsideTheRange(t *testing.T) {
+	for _, n := range []int{1, 8} {
+		n := n
+		t.Run(fmt.Sprintf("hosts=%d", n), func(t *testing.T) {
+			defer func() {
+				if recover() == nil {
+					t.Fatalf("TopoFlat(%d) did not panic", n)
+				}
+			}()
+			TopoFlat(n)
+		})
 	}
 }

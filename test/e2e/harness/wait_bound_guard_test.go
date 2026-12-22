@@ -719,6 +719,29 @@ var boundGuardExpectedSkips = []boundGuardSkipRecord{
 	boundGuardSkipAt("session_continuation_test.go", "TestLocalSessionRestartMemoryOrder", "EventuallyPoll", 1, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("system/session_continuation_test.go", "sysWaitTopics", "EventuallyPoll", 1, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("system/session_continuation_test.go", "sysWaitNoAgent", "EventuallyPoll", 1, "the callback polls no statically resolvable tool"),
+	// The link startup-dial and opener-path tests read dial-proxy records and
+	// the local interface rather than polling a tool inside these waits.
+	boundGuardSkipAt("link_startup_dial_test.go", "lsdWaitPeer", "EventuallyPoll", 1, "bound is not static: caller-provided, every caller passes harness.EventTimeout (30s) or a longer product-timer bound for list_brokers (28s), checked by hand"),
+	boundGuardSkipAt("link_startup_dial_test.go", "lsdWaitConnected", "lsdWaitPeer", 1, "bound is not static: forwards the caller's bound for list_brokers (28s), checked by hand"),
+	boundGuardSkipAt("link_startup_dial_test.go", "lsdWaitLinkState", "lsdWaitPeer", 1, "bound is not static: forwards the caller's bound for list_brokers (28s), checked by hand"),
+	boundGuardSkipAt("link_startup_dial_test.go", "lsdWaitAdvertised", "lsdWaitPeer", 1, "bound is not static: forwards the caller's bound for list_brokers (28s), checked by hand"),
+	boundGuardSkipAt("link_startup_dial_test.go", "TestREQBrokerPairing085_StartupDialDirect", "lsdWaitOpenLink", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("link_startup_dial_test.go", "TestREQBrokerPairing085_StartupDialDirect", "lsdWaitOpenLink", 2, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("link_startup_dial_test.go", "TestREQBrokerPairing085_StartupDialRelay", "lsdWaitOpenLink", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("link_startup_dial_test.go", "TestREQBrokerPairing085_StartupDialRelay", "lsdWaitOpenLink", 2, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("link_startup_dial_test.go", "TestREQBrokerPairing085_PersistenceDirectory", "lsdWaitOpenLink", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("link_startup_addresses_test.go", "runREQBrokerPairing086Direct", "lsdWaitOpenLink", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("link_startup_addresses_test.go", "runREQBrokerPairing086Direct", "lsdWaitOpenLink", 2, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("link_startup_addresses_test.go", "runREQBrokerPairing086Direct", "lsdWaitOpenLink", 3, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("link_startup_addresses_test.go", "runREQBrokerPairing086Direct", "lsdWaitOpenLink", 4, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("link_startup_addresses_test.go", "runREQBrokerPairing086Direct", "lsdWaitOpenLink", 5, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("link_startup_addresses_test.go", "runREQBrokerPairing086Direct", "lsdWaitOpenLink", 6, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("link_startup_addresses_test.go", "TestREQBrokerPairing086_Relay", "lsdWaitOpenLink", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("link_round_bounds_test.go", "TestREQBrokerPairing088", "lsdWaitOracleConnected", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("link_round_bounds_test.go", "TestREQBrokerPairing088", "lsdWaitOracleConnected", 2, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("link_opener_paths_test.go", "TestREQRelay136", "lsdWaitOpenLink", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("link_opener_paths_test.go", "TestREQRelay136", "lsdWaitOpenLink", 2, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("link_opener_paths_test.go", "TestREQFileTransfer121", "lsdWaitOpenLink", 1, "the callback polls no statically resolvable tool"),
 }
 
 // boundGuardNotStaticReason is the reason the walk records for a wait whose
