@@ -22,6 +22,7 @@ const (
 	EvEmbeddedBrokerStarted     = "embedded_broker_started"
 	EvEmbeddedBrokerStartFailed = "embedded_broker_start_failed"
 	EvEmbeddedBrokerStopped     = "embedded_broker_stopped"
+	EvEmbeddedBrokerPairing     = "embedded_broker_pairing"
 )
 
 // ErrEmbeddedStopped is returned by DialLocal once Stop has begun.
@@ -109,6 +110,13 @@ type Embedded struct {
 	cfg      ConfigSource
 	lock     *persistDirLock
 	logger   *slog.Logger
+
+	// pairWG tracks the headless pairing goroutine Stop waits for.
+	pairWG sync.WaitGroup
+	// pairMu protects the headless pairing's notice.
+	pairMu       sync.Mutex
+	pairNotice   string
+	pairNoticeOK bool
 }
 
 // StartEmbedded starts an embedded Broker in its own goroutine and returns at
@@ -299,13 +307,16 @@ func (e *Embedded) startup(ctx, lifeCtx context.Context, o EmbeddedOptions, seam
 	e.mu.Lock()
 	e.running = &embeddedRun{cfg: cfg, deps: lc.deps, b: lc.broker, asm: asm, components: lc.started, lock: lock}
 	e.mu.Unlock()
+	e.startHeadlessPairing(lifeCtx, o.Pair, logger)
 	return nil
 }
 
 // PairNotice returns the text reporting the headless pairing's outcome once the
 // attempt has ended; ok is false before that, and when Pair was nil.
 func (e *Embedded) PairNotice() (text string, ok bool) {
-	return "", false
+	e.pairMu.Lock()
+	defer e.pairMu.Unlock()
+	return e.pairNotice, e.pairNoticeOK
 }
 
 // DialLocal waits, bounded by ctx, for the startup to end, then returns one end
@@ -355,9 +366,13 @@ func (e *Embedded) Stop() {
 		e.mu.Unlock()
 
 		e.cancelStart()
-		// End the Broker's lifetime so the periodic update checks stop.
+		// End the Broker's lifetime so the periodic update checks and a
+		// headless pairing still running stop.
 		e.cancelLife()
 		<-e.done
+		// Wait for the headless pairing goroutine before writing the audit
+		// windows it may still touch; an attempt ended by Stop sets no notice.
+		e.pairWG.Wait()
 
 		// Stop's first step, once the startup has ended: write every open audit
 		// merge window before the relay client, any link or any component closes.

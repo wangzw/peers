@@ -1,0 +1,161 @@
+package broker
+
+import (
+	"context"
+	"encoding/hex"
+	"fmt"
+	"log/slog"
+	"net"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
+
+	"github.com/wangzw/peers/pkg/peers/localpb"
+	"github.com/wangzw/peers/pkg/relay/relayaddr"
+)
+
+// headlessPairTimeout bounds the headless pairing's Connect call; it is the
+// connect_broker tool's time limit.
+const headlessPairTimeout = 50 * time.Second
+
+// startHeadlessPairing runs the headless pairing in its own goroutine once the
+// startup has succeeded. It does nothing when pair is nil.
+func (e *Embedded) startHeadlessPairing(lifeCtx context.Context, pair *EmbeddedPair, logger *slog.Logger) {
+	if pair == nil {
+		return
+	}
+	e.pairWG.Add(1)
+	go func() {
+		defer e.pairWG.Done()
+		e.runHeadlessPairing(lifeCtx, pair, logger)
+	}()
+}
+
+func (e *Embedded) setPairNotice(text string) {
+	e.pairMu.Lock()
+	e.pairNotice = text
+	e.pairNoticeOK = true
+	e.pairMu.Unlock()
+}
+
+// runHeadlessPairing makes the one pairing attempt the startup's environment
+// asks for, or reports why none was made. Stopping the Broker ends it without a
+// notice.
+func (e *Embedded) runHeadlessPairing(lifeCtx context.Context, pair *EmbeddedPair, logger *slog.Logger) {
+	if lifeCtx.Err() != nil {
+		return
+	}
+	if pair.Problem != "" {
+		logger.Info(EvEmbeddedBrokerPairing, "outcome", "skipped", "address", pair.Address, "error", pair.Problem)
+		e.setPairNotice(fmt.Sprintf("peers: no pairing was attempted from PEERS_PAIR_ADDRESS and PEERS_PAIR_KEY: %s", pair.Problem))
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(lifeCtx, headlessPairTimeout)
+	defer cancel()
+	resp, err := e.headlessConnect(ctx, pair.Address, pair.Key)
+	if lifeCtx.Err() != nil {
+		return
+	}
+	if err != nil {
+		description := status.Convert(err).Message()
+		logger.Warn(EvEmbeddedBrokerPairing, "outcome", "failed", "address", pair.Address, "error", description)
+		e.setPairNotice(fmt.Sprintf("peers: not paired with the Broker at %s from PEERS_PAIR_ADDRESS: %s", pair.Address, description))
+		return
+	}
+	fingerprint := hex.EncodeToString(resp.GetFingerprint())
+	notice := fmt.Sprintf("peers: paired with %s (%s) at %s from PEERS_PAIR_ADDRESS; %s",
+		resp.GetAlias(), fingerprint, pair.Address, headlessLinkOutcomeLine(resp))
+	logger.Info(EvEmbeddedBrokerPairing, "outcome", "paired", "address", pair.Address, "fingerprint", fingerprint)
+	e.setPairNotice(notice)
+}
+
+// headlessConnect makes the headless pairing's Connect call over the embedded
+// Broker's in-process local interface, so the call carries this process's
+// caller identity and its audit record names this process's account.
+func (e *Embedded) headlessConnect(ctx context.Context, address, key string) (*localpb.ConnectResponse, error) {
+	cc, err := grpc.NewClient("passthrough:///embedded",
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
+			return e.DialLocal(ctx)
+		}))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = cc.Close() }()
+	return localpb.NewLocalClient(cc).Connect(ctx, &localpb.ConnectRequest{
+		Address: address,
+		Key:     key,
+	})
+}
+
+// headlessLinkOutcomeLine returns the link outcome line termcmd.WritePairingResult
+// writes for resp, including its final period, or "" when resp carries no link
+// outcome. broker cannot import termcmd, so the words and the sanitizing rule
+// are repeated here; the tests pin them to the same literals.
+func headlessLinkOutcomeLine(resp *localpb.ConnectResponse) string {
+	switch resp.GetLinkOutcome() {
+	case localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_ESTABLISHED:
+		if resp.GetLinkPath() == localpb.LinkPath_LINK_PATH_RELAYED {
+			return fmt.Sprintf("Link established through relay %s.", headlessCell(relayaddr.Display(resp.GetRelayAddress())))
+		}
+		return "Link established, direct."
+	case localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_FAILED:
+		if detail := headlessSanitize(resp.GetStatusDetail()); detail != "" {
+			return fmt.Sprintf("Link failed: %s.", detail)
+		}
+		return "Link failed."
+	case localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_NOT_ESTABLISHED:
+		if detail := headlessSanitize(resp.GetStatusDetail()); detail != "" {
+			return fmt.Sprintf("Link not established yet: %s; this Broker keeps trying, and peers broker list shows when it is up.", detail)
+		}
+		return "Link not established yet; this Broker keeps trying, and peers broker list shows when it is up."
+	default:
+		return ""
+	}
+}
+
+// headlessCell renders a value for a line, or "-" when it is empty, as
+// termcmd writes cells.
+func headlessCell(v string) string {
+	if v == "" {
+		return "-"
+	}
+	return headlessSanitize(v)
+}
+
+// headlessSanitize renders text as one line: a tab, line break, line separator
+// or paragraph separator becomes a space, and any other control or Unicode
+// format character is shown as an escape by its code point.
+func headlessSanitize(s string) string {
+	var b []byte
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			b = append(b, fmt.Sprintf(`\x%02x`, s[i])...)
+			i++
+			continue
+		}
+		switch {
+		case r == '\t' || r == '\n' || r == '\r' || r == 0x2028 || r == 0x2029:
+			b = append(b, ' ')
+		case unicode.IsControl(r) || unicode.Is(unicode.Cf, r):
+			switch {
+			case r < 0x100:
+				b = append(b, fmt.Sprintf(`\x%02x`, r)...)
+			case r <= 0xFFFF:
+				b = append(b, fmt.Sprintf(`\u%04x`, r)...)
+			default:
+				b = append(b, fmt.Sprintf(`\U%08x`, r)...)
+			}
+		default:
+			b = append(b, s[i:i+size]...)
+		}
+		i += size
+	}
+	return string(b)
+}
