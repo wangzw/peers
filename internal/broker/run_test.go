@@ -3093,6 +3093,127 @@ func TestRunSweepsStaleTemporariesBeforeAssemblers(t *testing.T) {
 	assertTempFiles(t, dataDir, keptTempNames, true)
 }
 
+// TestRunWarnsStateFilesBeforeAssemblers checks that Run warns about a state
+// file left in the data directory before the first assembler runs.
+func TestRunWarnsStateFilesBeforeAssemblers(t *testing.T) {
+	dataDir := t.TempDir()
+	stateDir := filepath.Join(dataDir, "state")
+	leftover := filepath.Join(dataDir, "directory.json")
+	if err := os.WriteFile(leftover, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var ran atomic.Bool
+	rt := newRunTest(t, func(rt *runTest) {
+		base := rt.cfg.Paths()
+		rt.opts.Deps.Config = &pathsConfig{
+			fakeConfig: rt.cfg,
+			paths: config.PathSet{
+				RuntimeDir: base.RuntimeDir,
+				ConfigFile: base.ConfigFile,
+				RelaysFile: base.RelaysFile,
+				DataDir:    dataDir,
+				StateDir:   stateDir,
+				AuditLog:   filepath.Join(stateDir, "audit.log"),
+			},
+		}
+		rt.opts.Assemblers = []Assembler{&fakeAssembler{name: "check", fn: func(_ context.Context, _ ConfigSource, deps *Deps, _ *Assembly) ([]Component, error) {
+			deps.Logger.Info("first_assembler_started")
+			ran.Store(true)
+			return nil, nil
+		}}}
+	})
+	rt.start()
+	if got := rt.readyLine(); got != "ok\n" {
+		t.Fatalf("readiness line = %q, want ok", got)
+	}
+	rt.cancel()
+	if err := rt.waitErr(); err != nil {
+		t.Fatalf("Run error = %v, want nil", err)
+	}
+	if !ran.Load() {
+		t.Fatal("the first assembler did not run")
+	}
+	warnIdx, asmIdx := -1, -1
+	for i, rec := range decodeLogLines(t, rt.logs.String()) {
+		switch rec["event"] {
+		case EvStateFileIgnored:
+			if warnIdx < 0 {
+				warnIdx = i
+			}
+			if rec["file"] != leftover {
+				t.Errorf("state_file_ignored file = %v, want %s", rec["file"], leftover)
+			}
+			if rec["state_dir"] != stateDir {
+				t.Errorf("state_file_ignored state_dir = %v, want %s", rec["state_dir"], stateDir)
+			}
+		case "first_assembler_started":
+			asmIdx = i
+		}
+	}
+	if warnIdx < 0 {
+		t.Fatalf("the run log has no %s event: %s", EvStateFileIgnored, rt.logs.String())
+	}
+	if asmIdx < 0 {
+		t.Fatalf("the run log has no assembler event: %s", rt.logs.String())
+	}
+	if warnIdx > asmIdx {
+		t.Fatalf("state_file_ignored at line %d comes after the first assembler at line %d", warnIdx, asmIdx)
+	}
+}
+
+// TestRunWarnsStateFilesOnceAcrossDegradedRetries checks that a diagnostics
+// retry does not repeat state_file_ignored.
+func TestRunWarnsStateFilesOnceAcrossDegradedRetries(t *testing.T) {
+	dataDir := t.TempDir()
+	stateDir := filepath.Join(dataDir, "state")
+	if err := os.WriteFile(filepath.Join(dataDir, "directory.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	retried := make(chan struct{}, 1)
+	asm := &fakeAssembler{name: "check", fn: func(context.Context, ConfigSource, *Deps, *Assembly) ([]Component, error) {
+		if calls.Add(1) == 2 {
+			retried <- struct{}{}
+		}
+		return nil, wrapDataUnavailable(dataKindDirectory, errors.New("state directory refused"))
+	}}
+	rt := newRunTest(t, func(rt *runTest) {
+		rt.opts.AllowDegraded = true
+		base := rt.cfg.Paths()
+		rt.opts.Deps.Config = &pathsConfig{
+			fakeConfig: rt.cfg,
+			paths: config.PathSet{
+				RuntimeDir: base.RuntimeDir,
+				ConfigFile: base.ConfigFile,
+				RelaysFile: base.RelaysFile,
+				DataDir:    dataDir,
+				StateDir:   stateDir,
+				AuditLog:   filepath.Join(stateDir, "audit.log"),
+			},
+		}
+		rt.opts.Assemblers = []Assembler{asm}
+	})
+	rt.start()
+	sock := rt.socketPath()
+	waitForAnswer(t, sock)
+	waitForStatus(t, sock, func(s *localpb.StatusResponse) bool {
+		return s.GetDegraded() != nil && s.GetDegraded().GetStep() == "state directory"
+	})
+	rt.ticks <- time.Now()
+	select {
+	case <-retried:
+	case <-time.After(runWaitBound):
+		t.Fatal("the diagnostics retry did not run the assembler a second time")
+	}
+	rt.cancel()
+	if err := rt.waitErr(); err != nil {
+		t.Fatalf("Run after cancel: %v", err)
+	}
+	if got := countString(logEvents(t, rt.logs.String()), EvStateFileIgnored); got != 1 {
+		t.Fatalf("state_file_ignored events = %d, want 1; log: %s", got, rt.logs.String())
+	}
+}
+
 // TestRunKeepsTemporariesWithoutTheAccountLock checks that a Run that fails to
 // take the account lock removes nothing.
 func TestRunKeepsTemporariesWithoutTheAccountLock(t *testing.T) {

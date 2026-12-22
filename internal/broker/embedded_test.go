@@ -855,6 +855,51 @@ func TestEmbeddedSweepsStaleTemporariesWithPersistDir(t *testing.T) {
 	assertTempFiles(t, persist, keptTempNames, true)
 }
 
+// TestEmbeddedWarnsStateFilesBeforeAssemblers checks that an embedded Broker
+// warns about a state file left in the persistence directory before the first
+// assembler runs.
+func TestEmbeddedWarnsStateFilesBeforeAssemblers(t *testing.T) {
+	persist := newPersistDir(t)
+	leftover := filepath.Join(persist, "directory.json")
+	if err := os.WriteFile(leftover, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stateDir := filepath.Join(persist, "state")
+	cfg := &dataDirConfig{fakeConfig: newFakeConfig(t.TempDir()), dataDir: persist, stateDir: stateDir}
+	logs := &syncBuffer{}
+	asm := &embeddedAssembler{name: "check", fn: func(_ context.Context, deps *Deps, _ *Assembly) ([]Component, error) {
+		deps.Logger.Info("first_assembler_started")
+		return nil, nil
+	}}
+	e := startEmbeddedForTest(t, cfg, EmbeddedOptions{PersistDir: persist, LogOutput: logs}, asm)
+	conn := waitEmbeddedDial(t, e)
+	_ = conn.Close()
+
+	warnIdx, asmIdx := -1, -1
+	for i, rec := range decodeLogLines(t, logs.String()) {
+		switch rec["event"] {
+		case EvStateFileIgnored:
+			if warnIdx < 0 {
+				warnIdx = i
+			}
+			if rec["file"] != leftover {
+				t.Errorf("state_file_ignored file = %v, want %s", rec["file"], leftover)
+			}
+		case "first_assembler_started":
+			asmIdx = i
+		}
+	}
+	if warnIdx < 0 {
+		t.Fatalf("the run log has no %s event: %s", EvStateFileIgnored, logs.String())
+	}
+	if asmIdx < 0 {
+		t.Fatalf("the run log has no assembler event: %s", logs.String())
+	}
+	if warnIdx > asmIdx {
+		t.Fatalf("state_file_ignored at line %d comes after the first assembler at line %d", warnIdx, asmIdx)
+	}
+}
+
 // TestEmbeddedWithoutPersistDirSweepsNothing checks that an embedded Broker
 // without a persistence directory calls no module sweep.
 func TestEmbeddedWithoutPersistDirSweepsNothing(t *testing.T) {

@@ -786,8 +786,8 @@ The degraded service's fault description contains no configuration item value or
 | Step | `fix` |
 |---|---|
 | Listen bind | `peers-broker config set broker.listen <free address>`, or edit `broker.listen` in `<configuration file path>`; add `sudo` for system. When the low-port rule refuses, instead `chmod g-w <configuration file>`, or use a port above 1024 |
-| Data directory (identity, peer table) | Check `<data directory>`'s owner and permission, then `peers-broker restart`; without a restart it retries every minute |
-| State directory (peer observations, directory, name ownership) | Check `<state directory>`'s owner and permission; when it is a symbolic link, not a directory or another account's, move it aside or remove it, and the next start creates a new one; then `peers-broker restart`; without a restart it retries every minute |
+| `identity`, `peer table`, `data directory` | check the owner and permissions of `<data directory>`, then run `peers-broker restart` (for the system Broker, `sudo peers-broker restart`); otherwise the Broker retries every minute |
+| `state directory` | Check `<state directory>`'s owner and permission; when it is a symbolic link, not a directory or another account's, move it aside or remove it, and the next start creates a new one; then `peers-broker restart` (for the system Broker, `sudo peers-broker restart`); without a restart it retries every minute |
 | Audit log | Check `<audit log path>`'s owner and permission, then `peers-broker restart`; without a restart it retries every minute |
 
 ### Caller Identification and Permission Decision

@@ -101,3 +101,35 @@ func TestDirectoryAssemblerMarksReadFailures(t *testing.T) {
 		t.Fatalf("a wiring failure was marked data unavailable: %v", err)
 	}
 }
+
+// TestClassifyDataUnavailableStateDirectory checks that a Load or state-file
+// failure naming the state directory is classified as a state-directory
+// failure, while an audit log or data-directory failure keeps its own kind.
+func TestClassifyDataUnavailableStateDirectory(t *testing.T) {
+	paths := config.PathSet{
+		DataDir:  "/home/u/.peers",
+		StateDir: "/home/u/.peers/state",
+		AuditLog: "/home/u/.peers/state/audit.log",
+	}
+	stateErr := &config.DataUnavailableError{
+		Paths: paths,
+		Err:   fmt.Errorf("%w: /home/u/.peers/state: it is a symbolic link; move it aside or remove it", config.ErrNotOwned),
+	}
+	if kind, _, ok := classifyDataUnavailable(stateErr); !ok || kind != dataKindDirectory {
+		t.Fatalf("state error kind = %v (ok %v), want directory", kind, ok)
+	}
+	auditErr := &config.DataUnavailableError{
+		Paths: paths,
+		Err:   errors.New("cannot open /home/u/.peers/state/audit.log: is a directory"),
+	}
+	if kind, _, ok := classifyDataUnavailable(auditErr); !ok || kind != dataKindAudit {
+		t.Fatalf("audit error kind = %v (ok %v), want audit", kind, ok)
+	}
+	dataErr := &config.DataUnavailableError{
+		Paths: paths,
+		Err:   fmt.Errorf("%w: /home/u/.peers: it is a symbolic link; move it aside or remove it", config.ErrNotOwned),
+	}
+	if kind, _, ok := classifyDataUnavailable(dataErr); !ok || kind != dataKindDataDir {
+		t.Fatalf("data error kind = %v (ok %v), want data directory", kind, ok)
+	}
+}

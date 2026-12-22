@@ -7,6 +7,7 @@ const (
 	EvBrokerStopping                = "broker_stopping"
 	EvStartupFailed                 = "startup_failed"
 	EvStaleTempsSweepFailed         = "broker_stale_temps_sweep_failed"
+	EvStateFileIgnored              = "state_file_ignored"
 	EvDegradedEntered               = "degraded_entered"
 	EvDegradedLeft                  = "degraded_left"
 	EvDegradedReasonChanged         = "degraded_reason_changed"

@@ -258,7 +258,7 @@ func findAuditRecord(buf *syncBuffer, kind, key string) (runLogRecord, bool) {
 	return runLogRecord{}, false
 }
 
-// auditFileRecord is one record of P/audit.log.
+// auditFileRecord is one record of P/state/audit.log.
 type auditFileRecord struct {
 	Event string `json:"event"`
 	Key   string `json:"key"`
@@ -338,16 +338,41 @@ func assertPersistFiles0600(t *testing.T, dir string) {
 		t.Fatalf("reading %s: %v", dir, err)
 	}
 	for _, entry := range entries {
-		if entry.IsDir() {
-			t.Errorf("unexpected directory %s in the persistence directory", entry.Name())
-			continue
-		}
+		path := filepath.Join(dir, entry.Name())
 		fi, err := entry.Info()
 		if err != nil {
-			t.Fatalf("stat %s: %v", filepath.Join(dir, entry.Name()), err)
+			t.Fatalf("stat %s: %v", path, err)
+		}
+		if entry.IsDir() {
+			if entry.Name() != "state" {
+				t.Errorf("unexpected directory %s in the persistence directory", entry.Name())
+				continue
+			}
+			if got := fi.Mode().Perm(); got != 0o700 {
+				t.Errorf("%s mode = %#o, want 0700", path, got)
+			}
+			stateEntries, err := os.ReadDir(path)
+			if err != nil {
+				t.Fatalf("reading %s: %v", path, err)
+			}
+			for _, stateEntry := range stateEntries {
+				statePath := filepath.Join(path, stateEntry.Name())
+				if stateEntry.IsDir() {
+					t.Errorf("unexpected directory %s in the state directory", statePath)
+					continue
+				}
+				stateInfo, err := stateEntry.Info()
+				if err != nil {
+					t.Fatalf("stat %s: %v", statePath, err)
+				}
+				if got := stateInfo.Mode().Perm(); got != 0o600 {
+					t.Errorf("%s mode = %#o, want 0600", statePath, got)
+				}
+			}
+			continue
 		}
 		if got := fi.Mode().Perm(); got != 0o600 {
-			t.Errorf("%s mode = %#o, want 0600", filepath.Join(dir, entry.Name()), got)
+			t.Errorf("%s mode = %#o, want 0600", path, got)
 		}
 	}
 }
@@ -556,7 +581,7 @@ func TestEmbeddedRealPackagesPersistDir(t *testing.T) {
 	defer cancel()
 
 	assertPersistFiles0600(t, persist)
-	auditPath := filepath.Join(persist, "audit.log")
+	auditPath := filepath.Join(persist, "state", "audit.log")
 
 	first, err := client.Status(ctx, &localpb.StatusRequest{})
 	if err != nil {
