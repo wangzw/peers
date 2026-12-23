@@ -691,6 +691,10 @@ func (b recordingEmbeddedBroker) DialLocal(context.Context) (net.Conn, error) {
 
 func (b recordingEmbeddedBroker) PairNotice() (string, bool) { return "", false }
 
+func (b recordingEmbeddedBroker) PairPending() (string, bool) { return "", false }
+
+func (b recordingEmbeddedBroker) WaitPairOutcome(context.Context) {}
+
 func (b recordingEmbeddedBroker) Stop() { *b.events = append(*b.events, "stop") }
 
 // TestMCPPersistDirIsNeverSend checks that --persist-dir P reaches the MCP
@@ -754,6 +758,12 @@ func TestMCPWithoutEmbeddedBrokerStartsNoBroker(t *testing.T) {
 	if stub.mcpRunOptions[0].StartupNotice != nil {
 		t.Fatal("StartupNotice is non-nil without --embedded-broker")
 	}
+	if stub.mcpRunOptions[0].StartupPending != nil {
+		t.Fatal("StartupPending is non-nil without --embedded-broker")
+	}
+	if stub.mcpRunOptions[0].StartupWait != nil {
+		t.Fatal("StartupWait is non-nil without --embedded-broker")
+	}
 	for name, want := range map[string]string{"PEERS_PAIR_ADDRESS": address, "PEERS_PAIR_KEY": key} {
 		if got, ok := os.LookupEnv(name); !ok || got != want {
 			t.Errorf("%s = (%q, %v), want it left set as %q", name, got, ok, want)
@@ -763,7 +773,8 @@ func TestMCPWithoutEmbeddedBrokerStartsNoBroker(t *testing.T) {
 
 // TestMCPEmbeddedPairWiring checks that the pairing variables reach the
 // embedded Broker as Pair, are removed from the process environment, and that
-// the started Broker's PairNotice is the server's StartupNotice.
+// the started Broker's PairNotice, PairPending and WaitPairOutcome become the
+// server's StartupNotice, StartupPending and StartupWait.
 func TestMCPEmbeddedPairWiring(t *testing.T) {
 	const (
 		address = "192.0.2.10:17443"
@@ -772,7 +783,14 @@ func TestMCPEmbeddedPairWiring(t *testing.T) {
 	t.Setenv("PEERS_PAIR_ADDRESS", address)
 	t.Setenv("PEERS_PAIR_KEY", key)
 	const wantNotice = "peers: paired with hostB at 192.0.2.10:17443 from PEERS_PAIR_ADDRESS; Link established, direct."
-	embedded := &stubEmbeddedBroker{notice: func() (string, bool) { return wantNotice, true }}
+	const wantPending = "peers: pairing with the Broker at 192.0.2.10:17443 from PEERS_PAIR_ADDRESS is still in progress; its outcome comes with a later tool result"
+	type ctxKey struct{}
+	var waitedCtx context.Context
+	embedded := &stubEmbeddedBroker{
+		notice:  func() (string, bool) { return wantNotice, true },
+		pending: func() (string, bool) { return wantPending, true },
+		wait:    func(ctx context.Context) { waitedCtx = ctx },
+	}
 	stub := &stubDeps{}
 	stub.startEmbedded = func(context.Context, broker.EmbeddedOptions) mcpEmbeddedBroker {
 		return embedded
@@ -803,6 +821,22 @@ func TestMCPEmbeddedPairWiring(t *testing.T) {
 	}
 	if text, ok := notice(); !ok || text != wantNotice {
 		t.Errorf("StartupNotice() = (%q, %v), want (%q, true)", text, ok, wantNotice)
+	}
+	pending := stub.mcpRunOptions[0].StartupPending
+	if pending == nil {
+		t.Fatal("StartupPending = nil, want the embedded Broker's PairPending")
+	}
+	if text, pendingNow := pending(); !pendingNow || text != wantPending {
+		t.Errorf("StartupPending() = (%q, %v), want (%q, true)", text, pendingNow, wantPending)
+	}
+	wait := stub.mcpRunOptions[0].StartupWait
+	if wait == nil {
+		t.Fatal("StartupWait = nil, want the embedded Broker's WaitPairOutcome")
+	}
+	ctx := context.WithValue(context.Background(), ctxKey{}, "marker")
+	wait(ctx)
+	if waitedCtx != ctx {
+		t.Error("StartupWait did not reach the embedded Broker's WaitPairOutcome with its context")
 	}
 }
 

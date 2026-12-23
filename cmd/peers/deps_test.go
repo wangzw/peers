@@ -69,6 +69,8 @@ type stubDeps struct {
 type stubEmbeddedBroker struct {
 	dial    func(ctx context.Context) (net.Conn, error)
 	notice  func() (string, bool)
+	pending func() (string, bool)
+	wait    func(ctx context.Context)
 	stopped bool
 }
 
@@ -84,6 +86,19 @@ func (b *stubEmbeddedBroker) PairNotice() (string, bool) {
 		return b.notice()
 	}
 	return "", false
+}
+
+func (b *stubEmbeddedBroker) PairPending() (string, bool) {
+	if b.pending != nil {
+		return b.pending()
+	}
+	return "", false
+}
+
+func (b *stubEmbeddedBroker) WaitPairOutcome(ctx context.Context) {
+	if b.wait != nil {
+		b.wait(ctx)
+	}
 }
 
 func (b *stubEmbeddedBroker) Stop() { b.stopped = true }

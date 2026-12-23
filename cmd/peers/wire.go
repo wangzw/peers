@@ -31,6 +31,12 @@ var protocolOverrides = func() (local, link uint32) { return 0, 0 }
 // so a test can record the RunOptions without starting a real Broker.
 var brokerRun = broker.Run
 
+// mcpServerRun is the process entry point behind the mcp subcommand, a variable
+// so a test can record the Options without starting a real server.
+var mcpServerRun = mcpserver.Run
+
+var _ mcpEmbeddedBroker = (*broker.Embedded)(nil)
+
 // bindDial adapts localclient.Dial, which takes the selected target, to the
 // terminal commands' zero-argument dialer. Its type parameters keep the
 // protobuf client type out of this package's imports; the result is exactly
@@ -88,13 +94,15 @@ func realDeps(version string) deps {
 			return broker.StartEmbedded(ctx, o)
 		},
 		runMCP: func(ctx context.Context, o mcpRunOptions) error {
-			return mcpserver.Run(ctx, mcpserver.Options{
+			return mcpServerRun(ctx, mcpserver.Options{
 				Version:              version,
 				LocalProtocolVersion: o.LocalProtocolVersion,
 				EmbeddedDial:         o.EmbeddedDial,
 				AgentType:            o.AgentType,
 				NeverSend:            o.NeverSend,
 				StartupNotice:        o.StartupNotice,
+				StartupPending:       o.StartupPending,
+				StartupWait:          o.StartupWait,
 			})
 		},
 		runStatus: func(ctx context.Context, stdout io.Writer, asJSON bool) error {

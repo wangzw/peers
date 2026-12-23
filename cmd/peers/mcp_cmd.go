@@ -104,6 +104,8 @@ func (a *app) mcpCmd(ctx context.Context, args []string) int {
 	if embedded != nil {
 		runOptions.EmbeddedDial = embedded.DialLocal
 		runOptions.StartupNotice = embedded.PairNotice
+		runOptions.StartupPending = embedded.PairPending
+		runOptions.StartupWait = embedded.WaitPairOutcome
 	}
 	if embeddedOpts.Enabled && embeddedOpts.PersistDir != "" {
 		runOptions.NeverSend = []string{embeddedOpts.PersistDir}

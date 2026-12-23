@@ -185,12 +185,20 @@ type mcpRunOptions struct {
 	// StartupNotice reports the startup notice of the embedded Broker, wired to
 	// its PairNotice; nil without an embedded Broker.
 	StartupNotice func() (text string, ok bool)
+	// StartupPending reports whether the embedded Broker's headless pairing is
+	// in progress, wired to its PairPending; nil without an embedded Broker.
+	StartupPending func() (text string, pending bool)
+	// StartupWait waits for the embedded Broker's headless pairing to end,
+	// wired to its WaitPairOutcome; nil without an embedded Broker.
+	StartupWait func(ctx context.Context)
 }
 
 // mcpEmbeddedBroker is a started embedded Broker as the mcp command uses it.
 type mcpEmbeddedBroker interface {
 	DialLocal(ctx context.Context) (net.Conn, error)
 	PairNotice() (text string, ok bool)
+	PairPending() (text string, pending bool)
+	WaitPairOutcome(ctx context.Context)
 	Stop()
 }
 

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/wangzw/peers/internal/broker"
 	"github.com/wangzw/peers/internal/chat/cli"
+	"github.com/wangzw/peers/internal/mcpserver"
 	"github.com/wangzw/peers/internal/progname"
 	"github.com/wangzw/peers/internal/relay"
 	"github.com/wangzw/peers/internal/testkit/fakelocal"
@@ -177,6 +178,50 @@ func TestRealDepsRunMCPPassesAgentType(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "gemini") {
 		t.Fatalf("runMCP error = %q, want it to name the value", err)
+	}
+}
+
+// TestRealDepsRunMCPWiresStartupWait checks that the MCP runner realDeps builds
+// passes the startup pending and wait sources to mcpserver.Run.
+func TestRealDepsRunMCPWiresStartupWait(t *testing.T) {
+	// The mcpServerRun variable is package state; keep this test serial.
+	original := mcpServerRun
+	t.Cleanup(func() { mcpServerRun = original })
+
+	var got []mcpserver.Options
+	mcpServerRun = func(_ context.Context, opts mcpserver.Options) error {
+		got = append(got, opts)
+		return nil
+	}
+
+	pending := func() (string, bool) { return "pending text", true }
+	type ctxKey struct{}
+	var waitedCtx context.Context
+	wait := func(ctx context.Context) { waitedCtx = ctx }
+	err := realDeps("v").runMCP(context.Background(), mcpRunOptions{
+		AgentType:      "claude-code",
+		StartupPending: pending,
+		StartupWait:    wait,
+	})
+	if err != nil {
+		t.Fatalf("runMCP: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("mcpserver.Run called %d times, want 1", len(got))
+	}
+	if got[0].StartupPending == nil {
+		t.Fatal("Options.StartupPending = nil, want the run option")
+	}
+	if text, ok := got[0].StartupPending(); text != "pending text" || !ok {
+		t.Errorf("Options.StartupPending() = (%q, %v), want (%q, true)", text, ok, "pending text")
+	}
+	if got[0].StartupWait == nil {
+		t.Fatal("Options.StartupWait = nil, want the run option")
+	}
+	ctx := context.WithValue(context.Background(), ctxKey{}, "marker")
+	got[0].StartupWait(ctx)
+	if waitedCtx != ctx {
+		t.Errorf("Options.StartupWait did not pass its context to the run option")
 	}
 }
 
