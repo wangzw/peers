@@ -30,15 +30,17 @@ const headlessPairWaitFallback = 5 * time.Second
 // to record the duration.
 var newPairWaitTimer = time.NewTimer
 
-// PairPending reports whether the headless pairing attempt is in progress, and
-// the in-progress notice for it. text is empty when pending is false.
+// PairPending reports whether a headless pairing without a Problem is still
+// pending, and the in-progress notice for it. It is pending from StartEmbedded
+// until the attempt ends or the startup fails; text is empty when not pending.
 func (e *Embedded) PairPending() (text string, pending bool) {
 	e.pairMu.Lock()
 	defer e.pairMu.Unlock()
 	return e.pairPendingText, e.pairPending
 }
 
-// WaitPairOutcome returns once no attempt is in progress, ctx ends, or
+// WaitPairOutcome returns at once when no headless pairing is pending;
+// otherwise it returns once the pairing is no longer pending, ctx ends, or
 // link.dial_timeout, read when it is called, has elapsed. It uses 5 seconds
 // when that value cannot be read or is not positive.
 func (e *Embedded) WaitPairOutcome(ctx context.Context) {
@@ -69,20 +71,23 @@ func (e *Embedded) linkDialTimeout() time.Duration {
 	return headlessPairWaitFallback
 }
 
+// headlessPairInProgressNotice is the notice carried while the headless pairing
+// with the Broker at address is pending.
+func headlessPairInProgressNotice(address string) string {
+	return fmt.Sprintf("peers: pairing with the Broker at %s from PEERS_PAIR_ADDRESS is still in progress; its outcome comes with a later tool result", address)
+}
+
+// notAttemptedPairNotice is the notice carried when problem kept the headless
+// pairing from being attempted.
+func notAttemptedPairNotice(problem string) string {
+	return fmt.Sprintf("peers: no pairing was attempted from PEERS_PAIR_ADDRESS and PEERS_PAIR_KEY: %s", problem)
+}
+
 // startHeadlessPairing runs the headless pairing in its own goroutine once the
 // startup has succeeded. It does nothing when pair is nil.
 func (e *Embedded) startHeadlessPairing(lifeCtx context.Context, pair *EmbeddedPair, pairing PairingOps, logger *slog.Logger) {
 	if pair == nil {
 		return
-	}
-	if pair.Problem == "" {
-		// Mark the attempt in progress before starting the goroutine: a call
-		// arriving as soon as startup succeeds must find it.
-		e.pairMu.Lock()
-		e.pairPending = true
-		e.pairPendingText = fmt.Sprintf("peers: pairing with the Broker at %s from PEERS_PAIR_ADDRESS is still in progress; its outcome comes with a later tool result", pair.Address)
-		e.pairDone = make(chan struct{})
-		e.pairMu.Unlock()
 	}
 	e.pairWG.Add(1)
 	go func() {
@@ -128,7 +133,6 @@ func (e *Embedded) runHeadlessPairing(lifeCtx context.Context, pair *EmbeddedPai
 	}
 	if pair.Problem != "" {
 		logger.Info(EvEmbeddedBrokerPairing, "outcome", "skipped", "address", pair.Address, "error", pair.Problem)
-		e.setPairNotice(fmt.Sprintf("peers: no pairing was attempted from PEERS_PAIR_ADDRESS and PEERS_PAIR_KEY: %s", pair.Problem))
 		return
 	}
 	if !e.keepsRecordsInMemory() && pairing != nil {

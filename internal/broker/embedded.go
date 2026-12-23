@@ -148,6 +148,19 @@ func startEmbedded(ctx context.Context, o EmbeddedOptions, seams embeddedSeams) 
 		listener:    newEmbeddedListener(),
 		cfg:         cfg,
 	}
+	// Set the pairing state before the startup goroutine starts: a tool call
+	// that arrives during the startup must already see it.
+	if o.Pair != nil {
+		if o.Pair.Problem != "" {
+			e.setPairNotice(notAttemptedPairNotice(o.Pair.Problem))
+		} else {
+			e.pairMu.Lock()
+			e.pairPending = true
+			e.pairPendingText = headlessPairInProgressNotice(o.Pair.Address)
+			e.pairDone = make(chan struct{})
+			e.pairMu.Unlock()
+		}
+	}
 	go e.run(startCtx, lifeCtx, o, seams)
 	return e
 }
@@ -178,6 +191,7 @@ func (e *Embedded) run(ctx, lifeCtx context.Context, o EmbeddedOptions, seams em
 		e.mu.Lock()
 		e.err = err
 		e.mu.Unlock()
+		e.finishHeadlessPairing()
 		logger.Error(EvEmbeddedBrokerStartFailed, "error", err.Error())
 	}
 }
@@ -314,8 +328,9 @@ func (e *Embedded) startup(ctx, lifeCtx context.Context, o EmbeddedOptions, seam
 	return nil
 }
 
-// PairNotice returns the text reporting the headless pairing's outcome once the
-// attempt has ended; ok is false before that, and when Pair was nil.
+// PairNotice returns the text reporting the headless pairing's outcome once it
+// is known. ok is false before the outcome is known, after a startup that
+// failed or stopped before the outcome was known, and when Pair was nil.
 func (e *Embedded) PairNotice() (text string, ok bool) {
 	e.pairMu.Lock()
 	defer e.pairMu.Unlock()

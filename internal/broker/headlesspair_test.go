@@ -426,6 +426,9 @@ func TestHeadlessPairingProblem(t *testing.T) {
 			if n := countPairingLookupCalls(p); n != 0 {
 				t.Errorf("PeerAtPairingAddress calls = %d, want 0 with a Problem", n)
 			}
+			waitForReg(t, "the skipped pairing event", func() bool {
+				return len(headlessPairingEvents(t, logs)) == 1
+			})
 			events := headlessPairingEvents(t, logs)
 			if len(events) != 1 {
 				t.Fatalf("embedded_broker_pairing records = %d, want 1 (%s)", len(events), logs.String())
@@ -750,6 +753,228 @@ func startHeldHeadlessTestBroker(t *testing.T, cfg ConfigSource, p *fakePairing,
 		t.Fatal("the pairing attempt did not reach Connect")
 	}
 	return e
+}
+
+// holdStartupAssembler returns an assembler that installs p and links and then
+// holds the startup until release closes, returning startErr after it.
+func holdStartupAssembler(p *fakePairing, links *fakePeerLinks, entered, release chan struct{}, startErr error) *embeddedAssembler {
+	var once sync.Once
+	return &embeddedAssembler{name: "hold startup", fn: func(ctx context.Context, deps *Deps, _ *Assembly) ([]Component, error) {
+		deps.Pairing = p
+		deps.PeerLinks = links
+		once.Do(func() { close(entered) })
+		select {
+		case <-release:
+			return nil, startErr
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}}
+}
+
+// TestHeadlessPairingPendingDuringStartup checks that PairPending reports the
+// in-progress notice while the embedded Broker's startup is held before the
+// Broker is served.
+func TestHeadlessPairingPendingDuringStartup(t *testing.T) {
+	const (
+		address = "192.0.2.10:17443"
+		key     = "K7QF-2M9X-HT4C-PWZ3"
+	)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	p := &fakePairing{connectFn: connectFunc(connectSuccessPeer(), "", nil)}
+	links := &fakePeerLinks{statusFn: fixedStatus(PeerLinkStatus{Phase: LinkEstablished})}
+	cfg := newFakeConfig(t.TempDir())
+	e := startEmbedded(context.Background(), EmbeddedOptions{
+		Pair: &EmbeddedPair{Address: address, Key: key},
+	}, embeddedSeams{
+		Config:     cfg,
+		Assemblers: []Assembler{holdStartupAssembler(p, links, entered, release, nil)},
+	})
+	t.Cleanup(e.Stop)
+
+	select {
+	case <-entered:
+	case <-time.After(embeddedWait):
+		t.Fatal("the embedded Broker's startup did not reach the assembler")
+	}
+	want := wantHeadlessInProgressText(address)
+	if text, pending := e.PairPending(); !pending || text != want {
+		t.Fatalf("PairPending during startup = (%q, %v), want (%q, true)", text, pending, want)
+	}
+	if notice, ok := e.PairNotice(); ok || notice != "" {
+		t.Errorf("PairNotice during startup = (%q, %v), want (\"\", false)", notice, ok)
+	}
+
+	close(release)
+	conn := waitEmbeddedDial(t, e)
+	_ = conn.Close()
+	if got := waitHeadlessPairNotice(t, e); !strings.HasPrefix(got, "peers: paired with hostA") {
+		t.Errorf("PairNotice after startup = %q, want the paired notice", got)
+	}
+	if text, pending := e.PairPending(); pending || text != "" {
+		t.Errorf("PairPending after the attempt = (%q, %v), want (\"\", false)", text, pending)
+	}
+}
+
+// TestHeadlessPairWaitStartedDuringStartup checks that WaitPairOutcome started
+// while the startup is held returns only after the pairing attempt ends.
+func TestHeadlessPairWaitStartedDuringStartup(t *testing.T) {
+	const address = "192.0.2.10:17443"
+	entered := make(chan struct{})
+	releaseStartup := make(chan struct{})
+	p, enteredConnect, releaseConnect := heldConnect()
+	links := &fakePeerLinks{statusFn: fixedStatus(PeerLinkStatus{Phase: LinkEstablished})}
+	cfg := newFakeConfig(t.TempDir())
+	cfg.setValue("link.dial_timeout", config.Value{Kind: config.KindDuration, Duration: 10 * time.Second})
+	e := startEmbedded(context.Background(), EmbeddedOptions{
+		Pair: &EmbeddedPair{Address: address, Key: "K"},
+	}, embeddedSeams{
+		Config:     cfg,
+		Assemblers: []Assembler{holdStartupAssembler(p, links, entered, releaseStartup, nil)},
+	})
+	t.Cleanup(e.Stop)
+
+	select {
+	case <-entered:
+	case <-time.After(embeddedWait):
+		t.Fatal("the embedded Broker's startup did not reach the assembler")
+	}
+	done := make(chan struct{})
+	go func() {
+		e.WaitPairOutcome(context.Background())
+		close(done)
+	}()
+	select {
+	case <-done:
+		t.Fatal("WaitPairOutcome returned while the startup was held")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	close(releaseStartup)
+	select {
+	case <-enteredConnect:
+	case <-time.After(embeddedWait):
+		t.Fatal("the pairing attempt did not reach Connect")
+	}
+	select {
+	case <-done:
+		t.Fatal("WaitPairOutcome returned while the pairing attempt was still in progress")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	close(releaseConnect)
+	select {
+	case <-done:
+	case <-time.After(embeddedWait):
+		t.Fatal("WaitPairOutcome did not return after the pairing attempt ended")
+	}
+	if notice, ok := e.PairNotice(); !ok || !strings.HasPrefix(notice, "peers: paired with hostA") {
+		t.Errorf("PairNotice after WaitPairOutcome = (%q, %v), want the paired notice", notice, ok)
+	}
+}
+
+// TestHeadlessPairingFailedStartupDuringHoldReleasesWaiter checks that a
+// startup that fails while its pairing is pending ends the pending state
+// without a notice and releases a waiter.
+func TestHeadlessPairingFailedStartupDuringHoldReleasesWaiter(t *testing.T) {
+	const address = "192.0.2.10:17443"
+	startErr := errors.New("assemble failed")
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	p := &fakePairing{connectFn: connectFunc(connectSuccessPeer(), "", nil)}
+	cfg := newFakeConfig(t.TempDir())
+	cfg.setValue("link.dial_timeout", config.Value{Kind: config.KindDuration, Duration: 10 * time.Second})
+	e := startEmbedded(context.Background(), EmbeddedOptions{
+		Pair: &EmbeddedPair{Address: address, Key: "K"},
+	}, embeddedSeams{
+		Config:     cfg,
+		Assemblers: []Assembler{holdStartupAssembler(p, &fakePeerLinks{}, entered, release, startErr)},
+	})
+	t.Cleanup(e.Stop)
+
+	select {
+	case <-entered:
+	case <-time.After(embeddedWait):
+		t.Fatal("the embedded Broker's startup did not reach the assembler")
+	}
+	if text, pending := e.PairPending(); !pending || text != wantHeadlessInProgressText(address) {
+		t.Fatalf("PairPending during startup = (%q, %v), want the in-progress notice", text, pending)
+	}
+	done := make(chan struct{})
+	go func() {
+		e.WaitPairOutcome(context.Background())
+		close(done)
+	}()
+	select {
+	case <-done:
+		t.Fatal("WaitPairOutcome returned before the startup failed")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	close(release)
+	select {
+	case <-done:
+	case <-time.After(embeddedWait):
+		t.Fatal("WaitPairOutcome did not return after the startup failed")
+	}
+	if text, pending := e.PairPending(); pending || text != "" {
+		t.Errorf("PairPending after the failed startup = (%q, %v), want (\"\", false)", text, pending)
+	}
+	if notice, ok := e.PairNotice(); ok || notice != "" {
+		t.Errorf("PairNotice after the failed startup = (%q, %v), want (\"\", false)", notice, ok)
+	}
+	if _, err := e.DialLocal(context.Background()); !errors.Is(err, startErr) {
+		t.Errorf("DialLocal after the failed startup = %v, want %v", err, startErr)
+	}
+}
+
+// TestHeadlessPairingProblemNoticeBeforeStartupEnds checks that a Problem
+// publishes the not-attempted notice before the embedded Broker's startup ends.
+func TestHeadlessPairingProblemNoticeBeforeStartupEnds(t *testing.T) {
+	const (
+		address = "192.0.2.10:17443"
+		problem = "PEERS_PAIR_KEY is not set"
+	)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	p := &fakePairing{}
+	logs := &syncBuffer{}
+	cfg := newFakeConfig(t.TempDir())
+	e := startEmbedded(context.Background(), EmbeddedOptions{
+		Pair:      &EmbeddedPair{Address: address, Problem: problem},
+		LogOutput: logs,
+	}, embeddedSeams{
+		Config:     cfg,
+		Assemblers: []Assembler{holdStartupAssembler(p, &fakePeerLinks{}, entered, release, nil)},
+	})
+	t.Cleanup(e.Stop)
+
+	select {
+	case <-entered:
+	case <-time.After(embeddedWait):
+		t.Fatal("the embedded Broker's startup did not reach the assembler")
+	}
+	want := "peers: no pairing was attempted from PEERS_PAIR_ADDRESS and PEERS_PAIR_KEY: " + problem
+	if got, ok := e.PairNotice(); !ok || got != want {
+		t.Fatalf("PairNotice during startup = (%q, %v), want (%q, true)", got, ok, want)
+	}
+	if text, pending := e.PairPending(); pending || text != "" {
+		t.Errorf("PairPending with a Problem = (%q, %v), want (\"\", false)", text, pending)
+	}
+
+	close(release)
+	conn := waitEmbeddedDial(t, e)
+	_ = conn.Close()
+	if got := waitHeadlessPairNotice(t, e); got != want {
+		t.Errorf("PairNotice after startup = %q, want %q", got, want)
+	}
+	if n := countPairingConnectCalls(p); n != 0 {
+		t.Errorf("Connect calls = %d, want 0", n)
+	}
+	waitForReg(t, "the skipped pairing event", func() bool {
+		return len(headlessPairingEvents(t, logs)) == 1
+	})
 }
 
 // TestHeadlessPairingNotPendingWithoutAttempt checks that PairPending reports no
