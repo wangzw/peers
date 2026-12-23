@@ -270,17 +270,18 @@ func ehpWaitEmbeddedStarted(t *testing.T, host *harness.Node, s *harness.Session
 
 // ehpAsyncCall is a tool call made from another goroutine.
 type ehpAsyncCall struct {
-	res     harness.Result
-	err     error
-	elapsed time.Duration
+	res        harness.Result
+	err        error
+	elapsed    time.Duration
+	returnedAt time.Time
 }
 
 // ehpOrderDelay lets a waiting tool call reach the MCP server before a second
 // call starts, so the second call does not take the wait.
 const ehpOrderDelay = 1500 * time.Millisecond
 
-// ehpHeldPairing is a session whose headless pairing attempt is held before
-// its pairing call until holdPath exists.
+// ehpHeldPairing is a session whose embedded Broker startup or headless
+// pairing attempt is held until holdPath exists.
 type ehpHeldPairing struct {
 	hostA        *harness.Node
 	session      *harness.Session
@@ -292,10 +293,10 @@ type ehpHeldPairing struct {
 	pairedNotice string
 }
 
-// ehpStartHeldPairing starts B registered at a relay, starts P with
-// link.dial_timeout and a headless pairing attempt held before its pairing
-// call, and waits until P's MCP server log reports its embedded Broker started.
-func ehpStartHeldPairing(t *testing.T, name string, dialTimeout time.Duration) *ehpHeldPairing {
+// ehpStartHeldSession starts B registered at a relay and starts P with
+// link.dial_timeout and the holdEnv variable naming the hold path, which does
+// not exist yet; it returns without waiting for the hold to end.
+func ehpStartHeldSession(t *testing.T, name string, dialTimeout time.Duration, holdEnv string) *ehpHeldPairing {
 	t.Helper()
 	c := ebRelayTopo(t, 2, 1)
 	hostA, hostB := c.Node("hostA"), c.Node("hostB")
@@ -327,13 +328,12 @@ func ehpStartHeldPairing(t *testing.T, name string, dialTimeout time.Duration) *
 		Name: name,
 		Args: []string{"--persist-dir", persistDir, "--relay", ebRelayOption(ebRelayName, relay.Address(), false)},
 		Env: map[string]string{
-			ebRelayKeyEnv(ebRelayName):      keyEmb,
-			"PEERS_PAIR_ADDRESS":            relayAddr,
-			"PEERS_PAIR_KEY":                key.Key,
-			"PEERS_TEST_HEADLESS_PAIR_HOLD": holdPath,
+			ebRelayKeyEnv(ebRelayName): keyEmb,
+			"PEERS_PAIR_ADDRESS":       relayAddr,
+			"PEERS_PAIR_KEY":           key.Key,
+			holdEnv:                    holdPath,
 		},
 	})
-	ehpWaitEmbeddedStarted(t, hostA, session)
 	return &ehpHeldPairing{
 		hostA:        hostA,
 		session:      session,
@@ -344,6 +344,16 @@ func ehpStartHeldPairing(t *testing.T, name string, dialTimeout time.Duration) *
 		holdPath:     holdPath,
 		pairedNotice: ehpPairedNotice(bAlias, bFP, relayAddr, "Link established through relay "+relay.Address()+"."),
 	}
+}
+
+// ehpStartHeldPairing starts B registered at a relay, starts P with
+// link.dial_timeout and a headless pairing attempt held before its pairing
+// call, and waits until P's MCP server log reports its embedded Broker started.
+func ehpStartHeldPairing(t *testing.T, name string, dialTimeout time.Duration) *ehpHeldPairing {
+	t.Helper()
+	h := ehpStartHeldSession(t, name, dialTimeout, "PEERS_TEST_HEADLESS_PAIR_HOLD")
+	ehpWaitEmbeddedStarted(t, h.hostA, h.session)
+	return h
 }
 
 func ehpAuditEventsSince(t *testing.T, host *harness.Node, since time.Time) []*localpb.AuditEvent {
@@ -735,6 +745,65 @@ func TestEmbeddedBrokerHeadlessPairing(t *testing.T) {
 		later := h.session.Call(t, "get_config", map[string]any{"key": "broker.alias"})
 		later.MustOK(t)
 		ehpRequireNoNotices(t, "a later tool result", later.Text, h.pairedNotice, wantInProgress)
+		h.session.StopMCP(t, syscall.SIGTERM)
+	})
+
+	t.Run("REQ-embedded-broker-037 first call during startup waits for the outcome", func(t *testing.T) {
+		t.Parallel()
+		h := ehpStartHeldSession(t, "p037-startup-hold", 10*time.Second, "PEERS_TEST_EMBEDDED_START_HOLD")
+		wantInProgress := ehpInProgressNotice(h.relayAddr)
+
+		brokersCh := make(chan ehpAsyncCall, 1)
+		started := make(chan struct{})
+		go func() {
+			close(started)
+			res, err := h.session.CallErr("list_brokers", nil)
+			brokersCh <- ehpAsyncCall{res: res, err: err, returnedAt: time.Now()}
+		}()
+		<-started
+		time.Sleep(time.Second)
+		beforeRelease := ebMCPLog(t, h.hostA, h.session)
+		if strings.Contains(beforeRelease, `"event":"embedded_broker_started"`) {
+			t.Fatalf("the embedded Broker logged embedded_broker_started before the hold was released:\n%s", beforeRelease)
+		}
+		releaseAt := time.Now()
+		h.hostA.WriteFile(t, h.holdPath, nil, 0o600)
+
+		got := <-brokersCh
+		if got.err != nil {
+			t.Fatalf("list_brokers: %v", got.err)
+		}
+		callStart := got.returnedAt.Add(-got.res.Elapsed)
+		if !callStart.Before(releaseAt) {
+			t.Fatalf("list_brokers started at %s, want before the hold was released at %s (returned at %s, elapsed %s)", callStart, releaseAt, got.returnedAt, got.res.Elapsed)
+		}
+		if got.res.Elapsed < 900*time.Millisecond {
+			t.Fatalf("list_brokers returned after %s, want the 1-second release delay to elapse first", got.res.Elapsed)
+		}
+		if got.res.Elapsed >= 10*time.Second {
+			t.Fatalf("list_brokers returned after %s, want less than 10s", got.res.Elapsed)
+		}
+		got.res.MustOK(t)
+		ehpRequireNoticeOnce(t, "the list_brokers result", got.res.Text, h.pairedNotice, wantInProgress)
+		ehpRequireNoKey(t, "the paired notice", got.res.Text, h.pairKey)
+		ehpRequireNoKey(t, "the in-progress notice", wantInProgress, h.pairKey)
+
+		out, err := harness.Decode[mcpserver.ListBrokersOut](string(got.res.Structured))
+		if err != nil {
+			t.Fatalf("decoding list_brokers: %v", err)
+		}
+		b, ok := ebPeer(out, h.bAlias)
+		if !ok {
+			t.Fatalf("list_brokers does not list B alias %q: %+v", h.bAlias, out.Brokers)
+		}
+		if !b.IsPeer || b.Status != "connected" || b.Fingerprint != h.bFP {
+			t.Fatalf("list_brokers lists B as %+v, want a connected peer with fingerprint %s", b, ebShort(h.bFP))
+		}
+
+		later := h.session.Call(t, "get_config", map[string]any{"key": "broker.alias"})
+		later.MustOK(t)
+		ehpRequireNoNotices(t, "a later tool result", later.Text, h.pairedNotice, wantInProgress)
+		ehpRequireNoKey(t, "the session's MCP server log", ehpMCPLogWithPairing(t, h.hostA, h.session), h.pairKey)
 		h.session.StopMCP(t, syscall.SIGTERM)
 	})
 
