@@ -2312,3 +2312,4 @@ github.com/wangzw/peers/test/e2e TestREQFileTransfer121 85.05
 github.com/wangzw/peers/test/e2e TestREQRelay136 145.24
 github.com/wangzw/peers/test/e2e/harness TestFlatComposeProfilesSelectTheTopoFlatNodes 0.01
 github.com/wangzw/peers/test/e2e/harness TestTopoFlatPanicsOutsideTheRange 0.01
+github.com/wangzw/peers/test/e2e TestREQBrokerPairing096_AliasWhenAdded 46.47
