@@ -234,6 +234,11 @@ func (e *Embedded) startup(ctx, lifeCtx context.Context, o EmbeddedOptions, seam
 		releaseLock()
 		return err
 	}
+	if !holdEmbeddedStart(ctx) {
+		cfg.Close()
+		releaseLock()
+		return ctx.Err()
+	}
 
 	deps := seams.Deps
 	deps.Config = cfg

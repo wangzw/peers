@@ -1400,6 +1400,8 @@ The same build reads `PEERS_TEST_HOLD_SESSION_MEMORY`, in a file compiled only u
 
 The same build reads `PEERS_TEST_HEADLESS_PAIR_HOLD`, in a file compiled only under that tag. When it names a path, the headless pairing of an embedded Broker (step 5 of "Embedded Broker Startup and End") waits, after the skip check and before its `Connect` call and its 50-second bound, holding no lock, until that path exists or the Broker's life ends, and then goes on; the attempt is in progress throughout. An end-to-end test thereby holds the attempt past `link.dial_timeout` without changing a network path, which a held dial cannot do because each dial of the attempt is itself bounded by `link.dial_timeout` (`REQ-embedded-broker-037`). A release build does not contain this hook.
 
+The same build reads `PEERS_TEST_EMBEDDED_START_HOLD`, in a file compiled only under that tag. When it names a path, the startup of an embedded Broker waits, after step 1 of "Embedded Broker Startup and End" has taken the persistence directory lock and before step 2 loads the configuration, until that path exists or the startup ends, and then goes on. An end-to-end test thereby makes a tool call arrive before the Broker is served (`REQ-embedded-broker-037`). A release build does not contain this hook.
+
 ## Extension Points
 
 An agent of a new kind joins as a new adapter on the local interface, with no change to the Broker: it states names and a stable identifier string, reports status, and accepts or refuses each delivery ([adapter](design-adapter.md)). Every adapter is bound by the same account rules and limits.
