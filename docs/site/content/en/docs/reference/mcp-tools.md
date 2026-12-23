@@ -52,7 +52,7 @@ Every tool call that reaches the Broker has a fixed limit, and the MCP server re
 | `send_file`, `accept_file`, `decline_file`, `cancel_transfer` | 30 seconds |
 | `list_transfers` | 10 seconds |
 
-The limits are fixed values in the MCP server. They do not follow `send.request_timeout`, `link.dial_timeout` or any other configuration key, so setting one of those past the matching limit makes the tool return first, except for `send.request_timeout`: the Broker ends a send one second before the `send_message` limit and returns its own result. The call's deadline also applies to the Broker, so the Broker stops its handling when the tool gives up, and whatever was sent before then may already have taken effect: the message may have been delivered or the pairing may have completed, and the Messages and Brokers sections say how to check. On timeout, `send_message` returns `Delivery unknown` with the code `delivery_unknown`, and `connect_broker` returns `Not connected`; every other tool returns `<tool> failed: the Broker did not answer: <error> (code: internal)`, except that a nameless `join_topic` or `leave_topic` names the topics it handled and the one it stopped at, as `join_topic failed: joined "<a>", "<b>"; joining "<topic>" failed: the Broker did not answer: <error> (code: internal)` or `leave_topic failed: left "<a>", "<b>"; leaving "<topic>" failed: the Broker did not answer: <error> (code: internal)`, and leaves out the handled part when it handled none. The Messages and Brokers sections give the full text for those two tools.
+The limits are fixed values in the MCP server. They do not follow `send.request_timeout`, `link.dial_timeout` or any other configuration key, so setting one of those past the matching limit makes the tool return first, except for `send.request_timeout`: the Broker ends a send one second before the `send_message` limit and returns its own result. The first tool call made during an embedded Broker's headless pairing waits up to `link.dial_timeout` for the pairing's outcome before its limit starts (see [Pairing notice]({{< relref "/docs/reference/mcp-tools" >}}#pairing-notice)). The call's deadline also applies to the Broker, so the Broker stops its handling when the tool gives up, and whatever was sent before then may already have taken effect: the message may have been delivered or the pairing may have completed, and the Messages and Brokers sections say how to check. On timeout, `send_message` returns `Delivery unknown` with the code `delivery_unknown`, and `connect_broker` returns `Not connected`; every other tool returns `<tool> failed: the Broker did not answer: <error> (code: internal)`, except that a nameless `join_topic` or `leave_topic` names the topics it handled and the one it stopped at, as `join_topic failed: joined "<a>", "<b>"; joining "<topic>" failed: the Broker did not answer: <error> (code: internal)` or `leave_topic failed: left "<a>", "<b>"; leaving "<topic>" failed: the Broker did not answer: <error> (code: internal)`, and leaves out the handled part when it handled none. The Messages and Brokers sections give the full text for those two tools.
 
 ### Agents
 
@@ -92,7 +92,7 @@ peers <latest> is available (this Broker runs <installed>). To update, the user 
 
 ### Pairing notice
 
-A session started with `peers mcp --embedded-broker` given both `PEERS_PAIR_ADDRESS` and `PEERS_PAIR_KEY` makes one pairing attempt as the dialer after the embedded Broker starts, without a tool call. The first tool result after the attempt ends carries one more text block, once per process; a later tool result does not carry it again. When the result also carries the update notice, the pairing notice follows it. A tool call that ends in a tool error still carries it, and a failed or skipped pairing never becomes a tool error. The notice never contains the pairing key.
+A session started with `peers mcp --embedded-broker` given both `PEERS_PAIR_ADDRESS` and `PEERS_PAIR_KEY` makes one pairing attempt as the dialer after the embedded Broker starts, without a tool call. The first tool call that starts while the attempt is in progress waits for the outcome, for at most `link.dial_timeout`, before the tool runs; no other tool call waits. When the outcome is known by the time that call's tool has returned, its result carries the pairing notice below; otherwise its result carries the in-progress notice, and the pairing notice comes with the first tool call that ends with a result, and was not cancelled, after both the outcome is known and the waiting call has ended. Each notice is one more text block, once per process; a later tool result does not carry it again. When the result also carries the update notice, the pairing notice follows it. A tool call that ends in a tool error still carries it, and a failed or skipped pairing never becomes a tool error. The notice never contains the pairing key.
 
 When the pairing succeeds, the notice reads:
 
@@ -123,6 +123,12 @@ peers: no pairing was attempted from PEERS_PAIR_ADDRESS and PEERS_PAIR_KEY: <pro
 ```
 
 `<problem>` names each variable that is missing or empty, `PEERS_PAIR_ADDRESS` first, joined by ` and `: `PEERS_PAIR_ADDRESS is not set`, `PEERS_PAIR_ADDRESS is empty`, `PEERS_PAIR_KEY is not set` or `PEERS_PAIR_KEY is empty`.
+
+When the waiting tool call's tool returns while the attempt is still in progress, its result carries the in-progress notice, at most once:
+
+```text
+peers: pairing with the Broker at <address> from PEERS_PAIR_ADDRESS is still in progress; its outcome comes with a later tool result
+```
 
 ## Embedded Broker
 

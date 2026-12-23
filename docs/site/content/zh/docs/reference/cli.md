@@ -640,7 +640,7 @@ peers mcp --agent-type <claude-code|codex|opencode> [--embedded-broker [--persis
 
 嵌入式 Broker 只从自身进程的环境变量读取条目的中继 API 密钥：`--relay` 选项给出的条目读取 `PEERS_RELAY_API_KEY_<NAME>`，其中 `<NAME>` 是条目名的大写形式，`-` 换成 `_`（条目 `ci-relay` 读取 `PEERS_RELAY_API_KEY_CI_RELAY`）；持久化目录里保存的条目读取其 `api_key_env` 命名的变量，由 `--relay` 选项保存的条目这个名字相同。给出持久化目录时，条目以该 `api_key_env` 保存在那里，永不保存密钥，而且只在条目发生变化时才写文件。这些变量在启动时读取一次，随后从进程环境里删除，子进程不会继承它们；密钥也绝不出现在命令行上，因为主机上每个账户都能在进程列表里看到命令行。不带 `--embedded-broker` 时，不读取也不删除任何这类变量。
 
-带 `--embedded-broker` 时，嵌入式 Broker 在启动时读取一次 `PEERS_PAIR_ADDRESS` 与 `PEERS_PAIR_KEY`，并把这两个变量都从进程环境中删除，子进程不会继承它们。地址采用 `connect_broker` 接受的写法。嵌入式 Broker 启动后以拨号方身份配对一次；持久化目录里已经持有在该地址配对过的对端时跳过这次尝试（从名片添加的对端不算），并在尝试结束后的第一次工具结果里报告结果，详见[配对提示]({{< relref "/docs/reference/mcp-tools" >}}#配对提示)。只设置了其中一个变量，或其中一个为空时，它不发起尝试，并报告缺失或为空的那个变量。不带 `--embedded-broker` 时，这两个变量都不读取，也不删除。
+带 `--embedded-broker` 时，嵌入式 Broker 在启动时读取一次 `PEERS_PAIR_ADDRESS` 与 `PEERS_PAIR_KEY`，并把这两个变量都从进程环境中删除，子进程不会继承它们。地址采用 `connect_broker` 接受的写法。嵌入式 Broker 启动后以拨号方身份配对一次；持久化目录里已经持有在该地址配对过的对端时跳过这次尝试（从名片添加的对端不算），并按照[配对提示]({{< relref "/docs/reference/mcp-tools" >}}#配对提示)所述报告结果，尝试期间发起的第一次工具调用会等待结果，最多等 `link.dial_timeout`。只设置了其中一个变量，或其中一个为空时，它不发起尝试，并报告缺失或为空的那个变量。不带 `--embedded-broker` 时，这两个变量都不读取，也不删除。
 
 不带 `--embedded-broker` 或带 `--embedded-broker=false` 却给出 `--persist-dir` 或 `--relay`，`--persist-dir` 是相对路径或重复给出，`--relay` 规格格式不对，都属于用法错误。嵌入式 Broker 启动失败则不然，这类失败会出现在每次工具调用里，会话的模型与用户都能读到，包括条目命名的变量未设置、为空或取值不符合格式（无论条目来自 `--relay` 选项还是已保存）、密钥不符合中继 API 密钥格式、条目名重复、地址无法规范化、设为 register 的条目超过四个，以及持久化目录的 `relays.yaml` 保存了中继 API 密钥。
 

@@ -52,7 +52,7 @@ Broker 在运行时的两种拒绝各有自己的报错。Broker 拒绝本会话
 | `send_file`、`accept_file`、`decline_file`、`cancel_transfer` | 30 秒 |
 | `list_transfers` | 10 秒 |
 
-这些时限是 MCP 服务里的固定值，不随 `send.request_timeout`、`link.dial_timeout` 等配置键变化；把其中任一配置调到超过对应时限，工具会先返回；`send.request_timeout` 例外，Broker 会在 `send_message` 时限到达前一秒结束这次发送，并返回自己的结果。工具调用的截止时间同样作用于 Broker，工具放弃时 Broker 侧的处理随之停止；超时前已发出的部分可能已经生效，消息可能已送达、配对可能已完成，核实办法见消息与 Broker 两节。超时时，`send_message` 返回 `Delivery unknown`，错误码为 `delivery_unknown`；`connect_broker` 返回 `Not connected`；其余工具返回 `<tool> failed: the Broker did not answer: <error> (code: internal)`，不带名字的 `join_topic` 或 `leave_topic` 会列出已处理的 topic 和出错的那个，写作 `join_topic failed: joined "<a>", "<b>"; joining "<topic>" failed: the Broker did not answer: <error> (code: internal)` 或 `leave_topic failed: left "<a>", "<b>"; leaving "<topic>" failed: the Broker did not answer: <error> (code: internal)`，没有已处理的 topic 时省略这一段。这两个工具的完整原文见消息与 Broker 两节。
+这些时限是 MCP 服务里的固定值，不随 `send.request_timeout`、`link.dial_timeout` 等配置键变化；把其中任一配置调到超过对应时限，工具会先返回；`send.request_timeout` 例外，Broker 会在 `send_message` 时限到达前一秒结束这次发送，并返回自己的结果。嵌入式 Broker 进行无人值守配对时，第一次工具调用会在其时限开始之前先等待配对结果，最多等 `link.dial_timeout`（见[配对提示]({{< relref "/docs/reference/mcp-tools" >}}#配对提示)）。工具调用的截止时间同样作用于 Broker，工具放弃时 Broker 侧的处理随之停止；超时前已发出的部分可能已经生效，消息可能已送达、配对可能已完成，核实办法见消息与 Broker 两节。超时时，`send_message` 返回 `Delivery unknown`，错误码为 `delivery_unknown`；`connect_broker` 返回 `Not connected`；其余工具返回 `<tool> failed: the Broker did not answer: <error> (code: internal)`，不带名字的 `join_topic` 或 `leave_topic` 会列出已处理的 topic 和出错的那个，写作 `join_topic failed: joined "<a>", "<b>"; joining "<topic>" failed: the Broker did not answer: <error> (code: internal)` 或 `leave_topic failed: left "<a>", "<b>"; leaving "<topic>" failed: the Broker did not answer: <error> (code: internal)`，没有已处理的 topic 时省略这一段。这两个工具的完整原文见消息与 Broker 两节。
 
 ### Agent
 
@@ -92,7 +92,7 @@ peers <latest> is available (this Broker runs <installed>). To update, the user 
 
 ### 配对提示
 
-以 `peers mcp --embedded-broker` 启动、同时给出 `PEERS_PAIR_ADDRESS` 与 `PEERS_PAIR_KEY` 的会话，在嵌入式 Broker 启动后以拨号方身份配对一次，不需要工具调用。尝试结束后第一次工具结果里会多出一段文本，每个进程只出现一次，之后的工具结果不再附带。工具结果同时带有更新提示时，配对提示排在更新提示之后。以工具错误结束的调用同样附带这段提示，配对失败或被跳过不会让工具调用失败。提示里从不包含配对密钥。
+以 `peers mcp --embedded-broker` 启动、同时给出 `PEERS_PAIR_ADDRESS` 与 `PEERS_PAIR_KEY` 的会话，在嵌入式 Broker 启动后以拨号方身份配对一次，不需要工具调用。尝试进行期间发起的第一次工具调用会在工具运行前等待配对结果，最多等 `link.dial_timeout`，其他工具调用都不等待。这次调用的工具返回时若配对结果已知，其结果附带下方的配对提示；否则附带进行中提示，配对提示则在配对结果已知且等待的这次调用结束之后，由第一个返回了工具结果且未被取消的工具调用附带。每段提示都是多出的一段文本，每个进程只出现一次，之后的工具结果不再附带。工具结果同时带有更新提示时，配对提示排在更新提示之后。以工具错误结束的调用同样附带这段提示，配对失败或被跳过不会让工具调用失败。提示里从不包含配对密钥。
 
 配对成功时，提示为：
 
@@ -123,6 +123,12 @@ peers: no pairing was attempted from PEERS_PAIR_ADDRESS and PEERS_PAIR_KEY: <pro
 ```
 
 `<problem>` 依次列出缺失或为空的变量，`PEERS_PAIR_ADDRESS` 在前，用 ` and ` 连接：`PEERS_PAIR_ADDRESS is not set`、`PEERS_PAIR_ADDRESS is empty`、`PEERS_PAIR_KEY is not set` 或 `PEERS_PAIR_KEY is empty`。
+
+等待的工具调用返回时若尝试仍在进行，其结果附带进行中提示，最多一次：
+
+```text
+peers: pairing with the Broker at <address> from PEERS_PAIR_ADDRESS is still in progress; its outcome comes with a later tool result
+```
 
 ## 嵌入式 Broker
 
