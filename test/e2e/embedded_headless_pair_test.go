@@ -40,6 +40,10 @@ func ehpFailedNotice(address, description string) string {
 	return fmt.Sprintf("peers: not paired with the Broker at %s from PEERS_PAIR_ADDRESS: %s", address, description)
 }
 
+func ehpInProgressNotice(address string) string {
+	return fmt.Sprintf("peers: pairing with the Broker at %s from PEERS_PAIR_ADDRESS is still in progress; its outcome comes with a later tool result", address)
+}
+
 func ehpRelayAddress(t *testing.T, addresses []string) string {
 	t.Helper()
 	for _, address := range addresses {
@@ -165,6 +169,57 @@ func ehpWaitNoticePrefix(t *testing.T, s *harness.Session, prefix string) harnes
 	return got
 }
 
+// ehpRequireNoNotices fails when text contains any of notices.
+func ehpRequireNoNotices(t *testing.T, what, text string, notices ...string) {
+	t.Helper()
+	for _, notice := range notices {
+		if strings.Contains(text, notice) {
+			t.Fatalf("%s carries a pairing notice:\n%s\nnotice:\n%s", what, text, notice)
+		}
+	}
+}
+
+// ehpRequireNoticeOnce fails unless text carries want once as its last text
+// block and none of absent.
+func ehpRequireNoticeOnce(t *testing.T, what, text, want string, absent ...string) {
+	t.Helper()
+	if n := strings.Count(text, want); n != 1 {
+		t.Fatalf("%s carries the notice %d times, want once:\n%s", what, n, text)
+	}
+	if !strings.HasSuffix(text, want) {
+		t.Fatalf("%s does not end with the notice:\n%s\nwant suffix:\n%s", what, text, want)
+	}
+	ehpRequireNoNotices(t, what, text, absent...)
+}
+
+// ehpWaitNoticeThenAbsent polls get_config until a result carries want once as
+// its last text block and none of absent, then checks that a later result
+// carries neither want nor any of absent.
+func ehpWaitNoticeThenAbsent(t *testing.T, s *harness.Session, want string, absent ...string) harness.Result {
+	t.Helper()
+	args := map[string]any{"key": "broker.alias"}
+	var got harness.Result
+	harness.EventuallyPoll(t, harness.EventTimeout, "a tool result carries the pairing notice", func(deadline time.Time) (bool, string) {
+		r, err := s.PollCall(t, deadline, "get_config", args)
+		if err != nil {
+			return false, err.Error()
+		}
+		if r.IsError {
+			return false, r.Text
+		}
+		if !strings.Contains(r.Text, want) {
+			return false, "no notice yet"
+		}
+		got = r
+		return true, ""
+	})
+	ehpRequireNoticeOnce(t, "the tool result", got.Text, want, absent...)
+	later := s.Call(t, "get_config", args)
+	later.MustOK(t)
+	ehpRequireNoNotices(t, "a later tool result", later.Text, append([]string{want}, absent...)...)
+	return got
+}
+
 func ehpListAgentsSucceeds(t *testing.T, s *harness.Session) harness.Result {
 	t.Helper()
 	var got harness.Result
@@ -196,6 +251,99 @@ func ehpMCPLogWithPairing(t *testing.T, host *harness.Node, s *harness.Session) 
 		t.Fatalf("the MCP server's standard error log holds no embedded_broker_pairing event:\n%s", log)
 	}
 	return log
+}
+
+// ehpWaitEmbeddedStarted waits until the session's MCP server log reports that
+// its embedded Broker started and returns the log.
+func ehpWaitEmbeddedStarted(t *testing.T, host *harness.Node, s *harness.Session) string {
+	t.Helper()
+	var log string
+	harness.Eventually(t, harness.EventTimeout, "the session's MCP server log reports the embedded Broker started", func() (bool, string) {
+		log = ebMCPLog(t, host, s)
+		if !strings.Contains(log, `"event":"embedded_broker_started"`) {
+			return false, "no embedded_broker_started event yet"
+		}
+		return true, ""
+	})
+	return log
+}
+
+// ehpAsyncCall is a tool call made from another goroutine.
+type ehpAsyncCall struct {
+	res     harness.Result
+	err     error
+	elapsed time.Duration
+}
+
+// ehpOrderDelay lets a waiting tool call reach the MCP server before a second
+// call starts, so the second call does not take the wait.
+const ehpOrderDelay = 1500 * time.Millisecond
+
+// ehpHeldPairing is a session whose headless pairing attempt is held before
+// its pairing call until holdPath exists.
+type ehpHeldPairing struct {
+	hostA        *harness.Node
+	session      *harness.Session
+	relayAddr    string
+	bAlias       string
+	bFP          string
+	pairKey      string
+	holdPath     string
+	pairedNotice string
+}
+
+// ehpStartHeldPairing starts B registered at a relay, starts P with
+// link.dial_timeout and a headless pairing attempt held before its pairing
+// call, and waits until P's MCP server log reports its embedded Broker started.
+func ehpStartHeldPairing(t *testing.T, name string, dialTimeout time.Duration) *ehpHeldPairing {
+	t.Helper()
+	c := ebRelayTopo(t, 2, 1)
+	hostA, hostB := c.Node("hostA"), c.Node("hostB")
+	relay := c.StartRelayNode(t, "relay1", harness.RelayNodeSpec{})
+	ebTrust(t, c, "hostA", "hostB")
+	relay.AddUser(t, "emb")
+	keyEmb, _ := relay.IssueKey(t, "emb")
+	relay.AddUser(t, "bob")
+	keyBob, _ := relay.IssueKey(t, "bob")
+	rsWaitKeys(t, relay, 2)
+
+	ebStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers),
+		harness.RelayEntriesYAML(relay.Entry(ebRelayName, keyBob, true)))
+	rsWaitRegistered(t, relay, 1)
+	bop := ebOperator(t, hostB)
+	bAlias := ebConfigValue(t, bop, "broker.alias")
+	bFP := rsIdentityFingerprint(t, hostB)
+
+	key := ehpCreateKeyCLI(t, hostB)
+	relayAddr := ehpRelayAddress(t, key.ShownAddresses)
+	persistDir := ebPersistDir(t, hostA, name)
+	hostA.WriteFile(t, filepath.Join(persistDir, "config.yaml"),
+		[]byte(harness.ConfigYAML(harness.FastTimers, fmt.Sprintf("link:\n  dial_timeout: %s\n", dialTimeout))), 0o600)
+	holdPath := filepath.Join(hostA.AccountHome(), name+"-hold")
+	if pdcExists(t, hostA, holdPath) {
+		t.Fatalf("the hold path %s already exists", holdPath)
+	}
+	session := ebStart(t, hostA, ebSpec{
+		Name: name,
+		Args: []string{"--persist-dir", persistDir, "--relay", ebRelayOption(ebRelayName, relay.Address(), false)},
+		Env: map[string]string{
+			ebRelayKeyEnv(ebRelayName):      keyEmb,
+			"PEERS_PAIR_ADDRESS":            relayAddr,
+			"PEERS_PAIR_KEY":                key.Key,
+			"PEERS_TEST_HEADLESS_PAIR_HOLD": holdPath,
+		},
+	})
+	ehpWaitEmbeddedStarted(t, hostA, session)
+	return &ehpHeldPairing{
+		hostA:        hostA,
+		session:      session,
+		relayAddr:    relayAddr,
+		bAlias:       bAlias,
+		bFP:          bFP,
+		pairKey:      key.Key,
+		holdPath:     holdPath,
+		pairedNotice: ehpPairedNotice(bAlias, bFP, relayAddr, "Link established through relay "+relay.Address()+"."),
+	}
 }
 
 func ehpAuditEventsSince(t *testing.T, host *harness.Node, since time.Time) []*localpb.AuditEvent {
@@ -486,6 +634,108 @@ func TestEmbeddedBrokerHeadlessPairing(t *testing.T) {
 			t.Fatalf("B's audit log contains a pairing key")
 		}
 		refused.StopMCP(t, syscall.SIGTERM)
+	})
+
+	t.Run("REQ-embedded-broker-037 in-progress notice then the outcome", func(t *testing.T) {
+		t.Parallel()
+		h := ehpStartHeldPairing(t, "p037-in-progress", 3*time.Second)
+		wantInProgress := ehpInProgressNotice(h.relayAddr)
+		args := map[string]any{"key": "broker.alias"}
+
+		getConfigCh := make(chan ehpAsyncCall, 1)
+		started := make(chan struct{})
+		go func() {
+			close(started)
+			res, err := h.session.CallErr("get_config", args)
+			getConfigCh <- ehpAsyncCall{res: res, err: err}
+		}()
+		<-started
+		time.Sleep(ehpOrderDelay)
+
+		agents := h.session.Call(t, "list_agents", nil)
+		if agents.Elapsed >= time.Second {
+			t.Fatalf("list_agents started while the wait was in flight returned after %s, want less than 1s", agents.Elapsed)
+		}
+		agents.MustOK(t)
+		ehpRequireNoNotices(t, "list_agents started while the wait was in flight", agents.Text, wantInProgress, h.pairedNotice)
+
+		got := <-getConfigCh
+		if got.err != nil {
+			t.Fatalf("get_config: %v", got.err)
+		}
+		if got.res.Elapsed < 3*time.Second || got.res.Elapsed >= 5*time.Second {
+			t.Fatalf("the waiting get_config returned after %s, want no sooner than 3s and less than 5s", got.res.Elapsed)
+		}
+		got.res.MustOK(t)
+		out, err := harness.Decode[mcpserver.GetConfigOut](string(got.res.Structured))
+		if err != nil {
+			t.Fatalf("decoding get_config: %v", err)
+		}
+		if len(out.Entries) != 1 || out.Entries[0].Key != "broker.alias" {
+			t.Fatalf("get_config returned %+v, want its own entry", out.Entries)
+		}
+		ehpRequireNoticeOnce(t, "the waiting get_config result", got.res.Text, wantInProgress, h.pairedNotice)
+		ehpRequireNoKey(t, "the in-progress notice", got.res.Text, h.pairKey)
+
+		after := h.session.Call(t, "get_config", args)
+		if after.Elapsed >= time.Second {
+			t.Fatalf("get_config after the waiting call returned in %s, want less than 1s", after.Elapsed)
+		}
+		after.MustOK(t)
+		ehpRequireNoNotices(t, "get_config after the waiting call", after.Text, wantInProgress, h.pairedNotice)
+
+		h.hostA.WriteFile(t, h.holdPath, nil, 0o600)
+		paired := ehpWaitNoticeThenAbsent(t, h.session, h.pairedNotice, wantInProgress)
+		ehpRequireNoKey(t, "the paired notice", paired.Text, h.pairKey)
+		ehpRequireNoKey(t, "the session's MCP server log", ehpMCPLogWithPairing(t, h.hostA, h.session), h.pairKey)
+		h.session.StopMCP(t, syscall.SIGTERM)
+	})
+
+	t.Run("REQ-embedded-broker-037 first call waits for the outcome", func(t *testing.T) {
+		t.Parallel()
+		h := ehpStartHeldPairing(t, "p037-first-call-wait", 10*time.Second)
+		wantInProgress := ehpInProgressNotice(h.relayAddr)
+
+		brokersCh := make(chan ehpAsyncCall, 1)
+		started := make(chan time.Time, 1)
+		go func() {
+			start := time.Now()
+			started <- start
+			res, err := h.session.CallErr("list_brokers", nil)
+			brokersCh <- ehpAsyncCall{res: res, err: err, elapsed: time.Since(start)}
+		}()
+		callStart := <-started
+		time.Sleep(time.Second)
+		h.hostA.WriteFile(t, h.holdPath, nil, 0o600)
+
+		got := <-brokersCh
+		if got.err != nil {
+			t.Fatalf("list_brokers: %v", got.err)
+		}
+		if got.elapsed >= 10*time.Second || time.Since(callStart) >= 10*time.Second {
+			t.Fatalf("list_brokers returned after %s, want less than 10s", got.elapsed)
+		}
+		got.res.MustOK(t)
+		ehpRequireNoticeOnce(t, "the list_brokers result", got.res.Text, h.pairedNotice, wantInProgress)
+		ehpRequireNoKey(t, "the paired notice", got.res.Text, h.pairKey)
+		ehpRequireNoKey(t, "the in-progress notice", wantInProgress, h.pairKey)
+
+		out, err := harness.Decode[mcpserver.ListBrokersOut](string(got.res.Structured))
+		if err != nil {
+			t.Fatalf("decoding list_brokers: %v", err)
+		}
+		b, ok := ebPeer(out, h.bAlias)
+		if !ok {
+			t.Fatalf("list_brokers does not list B alias %q: %+v", h.bAlias, out.Brokers)
+		}
+		if !b.IsPeer || b.Status != "connected" || b.Fingerprint != h.bFP {
+			t.Fatalf("list_brokers lists B as %+v, want a connected peer with fingerprint %s", b, ebShort(h.bFP))
+		}
+
+		later := h.session.Call(t, "get_config", map[string]any{"key": "broker.alias"})
+		later.MustOK(t)
+		ehpRequireNoNotices(t, "a later tool result", later.Text, h.pairedNotice, wantInProgress)
+		h.session.StopMCP(t, syscall.SIGTERM)
 	})
 
 	t.Run("REQ-embedded-broker-038 failed or unset pairing keeps Broker and links", func(t *testing.T) {
